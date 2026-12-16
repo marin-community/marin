@@ -9,7 +9,9 @@ the selected compute and storage. Daytona runs also need a credential; see
 [Daytona and verifier credentials](../../docs/tutorials/run-lm-evals.md#daytona-and-verifier-credentials).
 
 For Hugging Face checkpoint preparation, cache placement, and failure behavior,
-see [running evaluations](../../docs/tutorials/run-lm-evals.md).
+see [running evaluations](../../docs/tutorials/run-lm-evals.md). For canonical
+eval-policy runs (`experiments.evaluation.cli policy ...`), see
+[eval policies](policy/README.md).
 
 ## Launch
 
@@ -220,10 +222,10 @@ a `ModelConfig`. The returned `EvaluationResult.results_paths` lists
 the FineStore archives. Downstream steps should consume that result instead of
 rebuilding paths.
 
-When a checkpoint pipeline itself runs on Iris, submit its parent with
-`--container-profile CONTAINER_PROFILE_PRIVILEGED`. Curated evaluation groups and
-their isolated grader workers inherit this profile; Iris forbids a default task
-from elevating a child to it.
+Bubblewrap evaluation workers run under Iris's non-elevated
+`CONTAINER_PROFILE_USERNS` profile, which requires a Kubernetes cluster (Docker
+workers reject `USERNS`). Parent checkpoint pipelines run under the default
+profile.
 
 Evaluation workers create their environment with the Iris task image's
 `/usr/local/bin/python3.12`. Shellbox requires its Linux namespace and pidfd APIs;
@@ -268,8 +270,11 @@ source files. Read each command's `--help` before writing to production storage.
 Micro210 uses a [Together serverless judge](judge_config.py) and a
 [content-pinned policy](micro210_policy.py). Scores are not directly comparable
 to the 2026.11.18 MiniMax policy; see [#11818](https://github.com/marin-community/marin/pull/11818)
-for the proposed paired re-score. To launch a run, save `TOGETHER_API_KEY` in
-the submitter's [job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+for the proposed paired re-score. To launch a run on CoreWeave, store `TOGETHER_API_KEY` in OpenBao
+(`uv run iris --cluster=marin secret put together TOGETHER_API_KEY`) and pass
+`--secret-ref secret/tasks/users/me/together` to `experiments.evaluation.cli launch`
+(or save it in the submitter's [job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs)
+with `IRIS_ENABLE_INSECURE_SECRET=1`).
 
 To read a past run's policy, pass the `policy_reference` from its
 `canonical-evaluation.json` to `read_micro210_policy` in the policy module.

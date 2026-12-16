@@ -880,6 +880,8 @@ class EmojiSentenceChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if the response includes an emoji at the end of every sentence."""
 
+		# Drop list numbers that start a line of text: the sentence splitter reads "1." as a sentence.
+		value = re.sub(r'^[ \t]*\d+\.(?=[ \t]+\S)', '', value, flags=re.MULTILINE)
 		sentences = instructions_util.split_into_sentences(value)
 		for i, sentence in enumerate(sentences):
 			stripped = sentence.translate(str.maketrans('', '', string.punctuation)).strip()
@@ -1488,18 +1490,17 @@ class SomeBulletPointsChecker(Instruction):
 		"""Checks if the response includes at least two sentences
 		followed by at least two lines that start with *."""
 		lines = value.split('\n')
-		sentences = True
 		count_sentences = 0
 		count_bullets = 0
 		for line in lines:
+			if not line.strip():
+				continue
 			if line.strip().startswith('*'):
-				sentences = False
 				if count_sentences < 2:
 					return False
 				count_bullets += 1
-			elif sentences:
-				sentences = instructions_util.split_into_sentences(line.strip())
-				count_sentences += len(sentences)
+			elif count_bullets == 0:
+				count_sentences += len(instructions_util.split_into_sentences(line.strip()))
 			else:
 				return False
 		return count_bullets >= 2
@@ -1546,11 +1547,14 @@ class MultipleChoiceQuestionsChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if the response generates 4 multiple choice questions with 5 options."""
 		# Split into questions using expanded pattern to include "Question N" format
+		value = value.lstrip()
 		new_value = value[value.find('Question'):]
 		if new_value != value:
 			return False  # failed no explanation
 		value = new_value
-		questions = re.split(r'\n*(?:Question \d+[\.|\):;]?\s*)', value)
+		# A label without a number counts only at a line start, where a question begins;
+		# a label with a number is left to the first pattern.
+		questions = re.split(r'\n*(?:Question \d+[\.|\):;]?\s*)|(?:^|\n)\s*Question(?!\s*\d)[\.|\):;]?\s*', value)
 		if questions[0] == '':
 			questions = questions[1:]
 		questions = [q.strip() for q in questions if q.strip()]

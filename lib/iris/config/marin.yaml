@@ -39,6 +39,10 @@ auth:
   user_roles:
     "principal:human-080": user
     "principal:human-079": user
+  openbao_api_addr: https://openbao.oa.dev
+  secret_group_members:
+    research:
+      - "*@openathena.ai"
   cf_access:
     url: https://iris.oa.dev
     team_domain: openathena-ai-pages.cloudflareaccess.com

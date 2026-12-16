@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import traceback
-from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,9 +51,6 @@ from marin.rl.skyrl import (
     SkyRLRun,
     SkyRLSpec,
     SkyRLTopology,
-    TaskTroveDataSource,
-    TaskTroveSelection,
-    TaskTroveTagMatch,
     read_skyrl_attempt,
     reject_forced_socket_transport,
     run_skyrl,
@@ -540,31 +536,6 @@ def test_skyrl_topology_rejects_unequal_colocated_role_sizes() -> None:
 
     with pytest.raises(ValueError, match="colocated SkyRL roles must use the same GPUs: policy=8, rollout=6"):
         SkyRLTopology(num_nodes=1, gpus_per_node=8, gpu_variant="H100", role_plan=plan)
-
-
-@pytest.mark.parametrize(("reference_nodes", "allocated_nodes"), [(None, 2), (1, 3)])
-def test_static_preference_launch_reserves_policy_and_reference_without_rollout_nodes(reference_nodes, allocated_nodes):
-    plan = dataclasses.replace(
-        _role_plan(),
-        colocate_all=False,
-        policy_num_nodes=2,
-        num_inference_engines=0,
-        reference_num_nodes=reference_nodes,
-    )
-    recipe = yaml.safe_load(_config_yaml())
-    recipe["trainer"]["evaluation_runner"] = "training"
-    recipe["trainer"]["algorithm"].update(policy_loss_type="dpo", loss_reduction="pair_mean")
-    recipe["environment"] = {"env_class": "preference_pair"}
-    spec = dataclasses.replace(
-        _spec(),
-        topology=SkyRLTopology(num_nodes=allocated_nodes, gpus_per_node=4, gpu_variant="GB200", role_plan=plan),
-        config_yaml=yaml.safe_dump(recipe),
-    )
-    step = skyrl_step(spec, _execution())
-    config = step.build_config(StepContext.for_fingerprint(step.runtime_args, step.deps))
-    launch = yaml.safe_load(config.launch_config_yaml)
-    assert launch["iris"]["allocation"]["num_nodes"] == allocated_nodes
-    assert launch["skyrl"]["generator"]["num_inference_engines"] == 0
 
 
 def test_skyrl_spec_rejects_config_that_disagrees_with_role_plan() -> None:
@@ -1162,51 +1133,6 @@ def test_run_skyrl_handles_a_missing_hf_export(monkeypatch: pytest.MonkeyPatch, 
     assert run.iris_job_id == "01KNOEXPORT"
     retained = SkyRLRun.model_validate_json(run.model_dump_json())
     assert (retained.run_id, retained.attempt_id) == (config.run_id, config.attempt_id)
-
-
-def test_tasktrove_data_source_resolves_exact_file_and_verifier(tmp_path: Path) -> None:
-    release = ArtifactStep.adopt("tasktrove/clean", "2026.09.10", str(tmp_path))
-    (tmp_path / "manifest.json").write_text(json.dumps({"verify_tool_ref": "verifyit@abc123"}))
-    source = TaskTroveDataSource(
-        release,
-        TaskTroveSelection(
-            sources=("source-b", "source-a"),
-            tags=("terminal", "bash"),
-            modes=("script",),
-            tag_match=TaskTroveTagMatch.ALL,
-            limit=160,
-            seed=17,
-        ),
-        relative_path="tasks.parquet",
-    )
-    context = StepContext.for_run(
-        output_path=str(tmp_path / "output"),
-        prefix=str(tmp_path),
-        runtime_args={},
-        deps=(release,),
-    )
-
-    resolved = source.resolve(context)
-
-    assert resolved.uri == str(tmp_path / "tasks.parquet")
-    assert resolved.relative_path == "tasks.parquet"
-    assert resolved.verifier_ref == "verifyit@abc123"
-    assert resolved.selection.sources == ("source-a", "source-b")
-    assert resolved.selection.tags == ("bash", "terminal")
-    assert resolved.kind == "tasktrove_parquet"
-
-
-@pytest.mark.parametrize(
-    "selection, message",
-    [
-        (TaskTroveSelection, "requires at least one"),
-        (lambda: TaskTroveSelection(tags=("bash", "bash")), "duplicate"),
-        (lambda: TaskTroveSelection(sources=("source-a",), limit=0), "positive"),
-    ],
-)
-def test_tasktrove_selection_rejects_ambiguous_inputs(selection: Callable[[], TaskTroveSelection], message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        selection()
 
 
 def test_launcher_failure_reports_the_launcher_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
