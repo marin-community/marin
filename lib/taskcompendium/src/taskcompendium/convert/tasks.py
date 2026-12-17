@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
 
+from shellbox.image import TaskResource
 from verifyit.spec import PytestSpec, Spec
 
 from taskcompendium.convert.answers import evidence_resource
@@ -20,7 +21,6 @@ from taskcompendium.models import (
     GraderMachine,
     PlainText,
     ResourceGroups,
-    TaskResource,
     TaskSpec,
     TextMessage,
 )

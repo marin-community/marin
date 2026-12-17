@@ -188,9 +188,9 @@ assuming a path beneath its output directory. `endpoint.txt` contains the
 OpenAI-compatible base URL. Supply its credential in
 `OPENAI_API_KEY`, or select another variable with `--api-key-env`. Repeat
 `--dataset` for mixed-corpus runs; `source_limit` applies separately to each
-corpus before trial expansion. Library callers install `marin-core` and supply
-clients and machine factories to
-`run_evaluation`.
+corpus before trial expansion. Set the Shellbox worker's order and backend
+options in `EvaluationRunConfig.deployment`. Library callers pass an open
+Shellbox context to the evaluation runtime.
 
 Concurrency defaults to 64 attempts across generation and grading. The explicit
 run `max_tokens` is further bounded by the protocol and available context. A null
@@ -209,32 +209,40 @@ options. For Grug or Snowball served without a reasoning parser, use
 reasoning. The option is recorded in the run descriptor; changing it requires a
 new result root.
 
-Agent episodes require a `task_machine` in the run configuration. Its `backend`
-selects the Shellbox factory, and its resources are defaults for items that set none.
-The episode's limits replace the run's turn, token, model, agent, verifier, and attempt
-limits; the run still supplies `tool_turn_timeout` and `cleanup_timeout`. Machine
+Agent episodes require a `task_machine` in the run configuration. Its resources
+are defaults for items that set none. The worker's `deployment` configures
+the Shellbox deployment used by both agents and verifiers.
+The episode's limits replace the run's turn, token, agent, verifier, and attempt
+limits; a finite protocol `model_turn_timeout` is extended to the run's larger
+`model_turn_timeout` (keeping `null` unlimited), and the run still supplies
+`tool_turn_timeout` and `cleanup_timeout`. Machine
 settings are part of the run identity, so changing the backend requires a new result
-root. The worker builds factories for the `local`, `docker`, and `daytona` backends that
-the task and verifier machines select, and rejects others. Daytona uses the eval
-account: the CLI reads its key from `DAYTONA_EVAL_API_KEY` (or `--daytona-api-key-env`),
-then passes the key to the Iris worker as `DAYTONA_API_KEY`
-and installs `marin-core`'s `daytona` extra. Harness names resolve through
+root. The worker supports `local`, `docker`, `daytona`, and `shellsim` deployments.
+Daytona requires `deployment.options.daytona.api_key_env` in the run config.
+Curated runs use `DAYTONA_EVAL_API_KEY`. The launcher forwards
+credentials declared by the deployment and installs its Shellbox extras. The
+Daytona factory reads the credential when it opens a provider connection.
+Harness names resolve through
 `marin.evaluation.task_worker.episode_harnesses`; library callers pass their own
 `harnesses` mapping to `run_evaluation`.
 
-A task machine's variables may read host values through whole-value `${NAME}` or
-`${NAME:-default}` templates. The worker resolves them from its own environment when it creates the machine, so the
-run declares each name it supplies in `task_secrets`; `run_evaluation` rejects a task
-that reads any other name before its first attempt. A curated launch sets
-`run.task_secrets` to ordered secret references for each name, as `judge_api_key`
-does for the judge, and the worker receives the values as Iris secrets.
-`task_driver` reads each declared name with `require_secret` for an Iris worker;
-with `--local`, the names must be set in its environment. The run descriptor records
-the names, never the values.
+Task machine variables can read a credential with `${NAME}` or `${NAME:-default}`.
+Declare each name in `task_secrets`. The worker rejects tasks that request an
+undeclared name. For a curated launch, set `run.task_secrets` to the ordered
+secret references for each name, as you would for `judge_api_key`.
+For `task_driver`, put each credential in a [named file](../tutorials/installation.md#credentials-for-iris-jobs)
+on the submitting machine. Local runs read these files directly. For remote runs,
+set `IRIS_ENABLE_INSECURE_SECRET=1` when submitting from a workstation so Iris
+delivers the per-run endpoint and credentials to the worker. For curated
+`experiments.evaluation.cli launch` runs on CoreWeave, prefer storing static
+credentials in OpenBao (`iris secret put`) and passing `--secret-ref`. The run
+descriptor records only the names.
 
-Omit `--local` to submit a disposable privileged Iris CPU worker. Shellbox's
-bubblewrap backend needs permission to create namespaces; local execution needs
-a host with the same support. Grader machines deny network access unless the
+Omit `--local` to submit a disposable Iris CPU worker (non-privileged;
+deployments that include the local bubblewrap backend run in a Kubernetes user
+namespace, which Docker-worker clusters reject). Shellbox's bubblewrap backend
+needs permission to create namespaces; local execution needs a host with the
+same support. Grader machines deny network access unless the
 grader's environment declares the `network` capability, and take the CPU, memory
 and disk of the task's own machine; a Harbor package whose separate verifier asks for more
 than its agent is not published. Choose a cluster near the corpora, results,
@@ -443,12 +451,13 @@ weighted mean of `win_rate` over judged games, so 0.5 is parity with the
 baseline: the paper's o3-mini, or o3 for the `-o3` variants. SimpleQA and
 SimpleQAMini use classification summaries.
 
-Generation benchmarks also report `length_stop_count`, the number of scored
-attempts whose rollout stopped with reason `length`, and
-`length_stop_fraction`, that number divided by the scored attempts, for the
+Generation and agent benchmarks also report `length_stop_count` and
+`length_stop_fraction` for scored attempts whose rollout stopped with reason
+`length`, alongside `timeout_stop_count` and `timeout_stop_fraction` for scored
+attempts whose rollout stopped with reason `total_turn_timeout`, for the
 benchmark and for each group label. A population in which a scored attempt has
 no recorded stop reason, as with likelihood scoring or a result root written
-before attempts recorded stop reasons, reports neither.
+before attempts recorded stop reasons, reports none of these counters.
 
 Stop reason `length` means the model reached a token limit: the request's
 output limit or the context window. A prompt that leaves no room for any

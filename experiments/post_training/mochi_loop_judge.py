@@ -12,18 +12,21 @@ marin-logbooks issue #105 for the design record.
 
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 
 from experiments.post_training import rl
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
 from experiments.post_training.rl_presets import (
     STOP_TOKEN_IDS,
+    Draft,
     Layout,
     ModelPresets,
     Preset,
     Recipe,
     Training,
 )
+from experiments.post_training.task_sets import task_set_ref
 
 # The design's initializer: the exp3-v5 SFT export step-2100.
 _INITIALIZER = ArtifactHfModel(
@@ -40,7 +43,7 @@ _INITIALIZER = ArtifactHfModel(
 # Both arms share one layout: PP24/CP4/EP4/TP1 with 96 policy GPUs (PP16 was
 # disqualified at legal maximum). The inference engines keep the serving shape
 # (5 engines, TP1/PP1, DP16/EP16) and the dspark draft model.
-_DSPARK = sections.SpeculatorModel(
+_DSPARK = sections.DraftModel(
     source_uri="s3://marin-us-east-08a/marin/checkpoints/dspark/mochi/ablation-interleaved-two-layer/2026.11.25-skyrl",
     source_identity="sha256:e163ef4fb50cbdfd578f1d26a27adf35b7c22e5a597a8da63b4591a2190aa468",
 )
@@ -60,11 +63,7 @@ _ROLE_PLAN = SkyRLRolePlan(
     entrypoint="standard",
 )
 
-_POOL_NAME = "v2-mix-026@2026.11.27.709"
-# The pinned v2-mix-026 pool (published artifact
-# `rl-data-campaign/v2-mix-026/pools@2026.11.27.709`, fingerprint 25563c6a).
-# Both arms consume the identical pool; the pool is supplied at run time via
-# --tasks so the binding never rebuilds it.
+_POOL_NAME = task_set_ref("v2-mix-026")
 
 _JUDGE_LAYOUT = Layout(
     name="mochi-loop-judge",
@@ -178,9 +177,7 @@ _SHARED_PROTOCOL = RecipePatch(
     ),
 )
 
-# LoopJudge is mounted on the Generator section; the launch derives the
-# durable trace root as <ctx.output_path>/trace_jobs/loop_judge_traces.
-# The control arm differs ONLY here — enabled=False.
+# The launch derives the trace root as <ctx.output_path>/trace_jobs/loop_judge_traces.
 _JUDGE_PATCH = RecipePatch(
     generator=sections.Generator(
         loop_judge=sections.LoopJudge(
@@ -188,12 +185,28 @@ _JUDGE_PATCH = RecipePatch(
             penalty=1.0,
             reward_floor=-2.0,
             max_concurrent=4,
+            judge_masked_timeouts=False,
         ),
     ),
 )
 
-_CONTROL_RECIPE = Recipe(layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL)
-_JUDGE_RECIPE = Recipe(layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL.merge(_JUDGE_PATCH))
+# Wall-clock timeouts that fail grading are MASKED in both arms. The
+# pre-classification audit (marin-logbooks #105) measured 21% of reasoning_gym
+# and 27% of POLARIS episodes ending on total_turn_timeout with 20-60k
+# unclosed-think tokens acting as negatives in mixed groups. A passing timeout
+# keeps its reward. This is a deliberate deviation from the audited runs,
+# which had no timeout masking. Both arms exclude masked timeouts from the
+# baseline and keep them unjudged to preserve the matched comparison.
+_TIMEOUT_MASK = RecipePatch(
+    generator=sections.Generator(
+        error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
+    ),
+)
+
+_CONTROL_RECIPE = Recipe(layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL.merge(_TIMEOUT_MASK))
+_JUDGE_RECIPE = Recipe(
+    layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL.merge(_TIMEOUT_MASK).merge(_JUDGE_PATCH)
+)
 
 
 def _arm(name: str, recipe: Recipe) -> Preset:
@@ -208,7 +221,7 @@ def _arm(name: str, recipe: Recipe) -> Preset:
         checkpoints="none",
         tasks=_POOL_NAME,
         model=_INITIALIZER,
-        speculative_decoding_model=_DSPARK,
+        default_draft=Draft("dspark-two-layer", target=_INITIALIZER.step, model=_DSPARK),
         evaluations=(),
         seed=20261020,
         sample_namespace="datasets/mochi-rl",

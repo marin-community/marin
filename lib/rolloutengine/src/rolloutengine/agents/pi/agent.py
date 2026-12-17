@@ -25,11 +25,13 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from shellbox import http_service
+from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
-from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
 
@@ -40,6 +42,8 @@ PROVIDER = "hosted_vllm"
 """Pi's provider name for the policy model, Harbor's name for a hosted vLLM endpoint."""
 RELAY_PORT = 8788
 """The task machine's loopback port of the model relay: Harbor's candidate-model relay port."""
+RELAY_TIMEOUT_MARGIN = 30.0
+"""Slack added above the model-turn deadline so RolloutEngine's turn timeout fires before the HTTP relay's 504."""
 API_KEY = "EMPTY"
 """The credential that Pi sends. The relay ignores it; the policy model's credentials stay on the host."""
 AGENT_LOGS_DIR = "/logs/agent"
@@ -65,6 +69,8 @@ deadline bounds Pi's requests instead."""
 AUTHENTICATION_FAILURE_MARKER = "HARBOR_PI_MODEL_AUTHENTICATION_ERROR"
 CONTEXT_LENGTH_FAILURE_MARKER = "HARBOR_PI_CONTEXT_LENGTH_EXCEEDED"
 CONNECTION_FAILURE_MARKER = "HARBOR_PI_MODEL_CONNECTION_ERROR"
+AUTHENTICATION_PATTERN = "authentication required|authenticationerror"
+CONTEXT_LENGTH_PATTERN = "maximum context length|context_length_exceeded"
 OUTPUT_PREVIEW_CHARACTERS = 1000
 VALIDATE_OUTPUT_SCRIPT = (
     """
@@ -88,9 +94,9 @@ lines.on("line", (line) => {
 });
 lines.on("close", () => {
   if (lastAssistantStopReason !== "error") return;
-  if (/authentication required|authenticationerror/i.test(lastAssistantErrorMessage ?? "")) {
+  if (/__AUTHENTICATION_PATTERN__/i.test(lastAssistantErrorMessage ?? "")) {
     process.stderr.write("__AUTHENTICATION_FAILURE_MARKER__\\n");
-  } else if (/maximum context length|context_length_exceeded/i.test(lastAssistantErrorMessage ?? "")) {
+  } else if (/__CONTEXT_LENGTH_PATTERN__/i.test(lastAssistantErrorMessage ?? "")) {
     process.stderr.write("__CONTEXT_LENGTH_FAILURE_MARKER__\\n");
   } else if (["Connection error.", "Request timed out."].includes(lastAssistantErrorMessage)) {
     process.stderr.write("__CONNECTION_FAILURE_MARKER__\\n");
@@ -100,6 +106,8 @@ lines.on("close", () => {
 """.replace(
         "__AUTHENTICATION_FAILURE_MARKER__", AUTHENTICATION_FAILURE_MARKER
     )
+    .replace("__AUTHENTICATION_PATTERN__", AUTHENTICATION_PATTERN)
+    .replace("__CONTEXT_LENGTH_PATTERN__", CONTEXT_LENGTH_PATTERN)
     .replace("__CONTEXT_LENGTH_FAILURE_MARKER__", CONTEXT_LENGTH_FAILURE_MARKER)
     .replace("__CONNECTION_FAILURE_MARKER__", CONNECTION_FAILURE_MARKER)
     .strip()
@@ -356,6 +364,54 @@ class PiOptions:
     def api_base(self) -> str:
         return f"http://127.0.0.1:{self.relay_port}/v1"
 
+    def context_budget_extension(self, api_base: str) -> str:
+        """Render Pi's prompt budgeting extension for the selected model relay."""
+        return (
+            CONTEXT_BUDGET_EXTENSION.replace("__TOKENIZE_URL__", json.dumps(tokenize_url(api_base))).replace(
+                "__CONTEXT_WINDOW__", str(self.max_input_tokens)
+            )
+            + "\n"
+        )
+
+    def provider_document(self) -> dict[str, Any]:
+        return {
+            "providers": {
+                PROVIDER: {
+                    "baseUrl": "",
+                    "api": "openai-completions",
+                    "apiKey": API_KEY_ENV,
+                    "compat": {
+                        "supportsDeveloperRole": False,
+                        "supportsReasoningEffort": False,
+                        "requiresReasoningContentOnAssistantMessages": True,
+                        "thinkingFormat": self.thinking_format.value,
+                        "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}},
+                    },
+                    "models": [
+                        {
+                            "id": self.model,
+                            "name": self.model,
+                            "reasoning": True,
+                            "input": ["text"],
+                            "contextWindow": self.max_input_tokens,
+                            "maxTokens": self.max_output_tokens,
+                            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                        }
+                    ],
+                }
+            }
+        }
+
+    def settings_document(self) -> dict[str, Any]:
+        return {
+            "compaction": {
+                "enabled": True,
+                "reserveTokens": self.reserve_tokens,
+                "keepRecentTokens": self.keep_recent_tokens,
+            },
+            "httpIdleTimeoutMs": HTTP_IDLE_TIMEOUT_MS,
+        }
+
 
 class NonZeroAgentExitCodeError(RuntimeError):
     """A Pi command exited with a non-zero exit code."""
@@ -382,12 +438,14 @@ class ContextLengthExceededError(Exception):
 
 
 @dataclass(frozen=True)
-class PiHarness:
+class PiHarness(Harness):
     """A harness that runs Pi on the task machine, with the task's MCP servers.
 
     ``check`` accepts the task's ``mcp:v1`` tool providers, which Pi's MCP extension serves, and otherwise
     applies ``AgentHarness.check``. The task context must be one user instruction.
     """
+
+    required_machine_capabilities = HTTP_SERVICE_CAPABILITIES
 
     harness: AgentHarness
 
@@ -453,13 +511,21 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
     return servers
 
 
+def _relay_request_timeout(limits: RolloutLimits) -> float:
+    """Return the relay request timeout, extending past any configured turn deadline so RolloutEngine fires first."""
+    budget = limits.model_turn_timeout or limits.total_turn_timeout or limits.attempt_timeout
+    if budget is None:
+        return http_service.REQUEST_TIMEOUT
+    return max(http_service.REQUEST_TIMEOUT, budget + RELAY_TIMEOUT_MARGIN)
+
+
 async def run_pi(
     options: PiOptions, tokenize: PromptTokenizer, context: HarnessContext, complete: AgentCompletion
 ) -> None:
     """Check the image's Pi, then run it on the task's instruction with the model relay.
 
-    Signal kills, authentication errors, and upstream tokenizer failures fail the attempt.
-    Context-length exits and ordinary non-zero exits after a completed turn let the engine grade Pi's work.
+    Signal kills, authentication errors, and host failures that the relay recorded fail the attempt.
+    Other context-length exits and ordinary non-zero exits after a completed turn let the engine grade Pi's work.
     An ordinary non-zero exit before a completed turn raises ``ConnectionError`` for transport failures
     and propagates the command error otherwise.
 
@@ -483,7 +549,9 @@ async def run_pi(
         return turn
 
     relay = ModelRelay(relayed_complete, tokenize)
-    async with serve_model_relay(context.machine, relay, port=options.relay_port):
+    async with serve_model_relay(
+        context.machine, relay, port=options.relay_port, request_timeout=_relay_request_timeout(context.limits)
+    ):
         await agent.setup()
         if options.setup_timeout is not None:
             context.begin_turn_budget()
@@ -493,7 +561,7 @@ async def run_pi(
             raise
         except (NonZeroAgentExitCodeError, ContextLengthExceededError) as error:
             if relay.upstream_failure is not None:
-                # Pi stopped because the relay could not reach the policy model, so the attempt fails with that error.
+                # Pi stopped after the host failed its request, so the attempt fails with the host's error.
                 raise relay.upstream_failure from error
             if not completed_turn and isinstance(error, NonZeroAgentExitCodeError):
                 if CONNECTION_FAILURE_MARKER in error.result.stderr.splitlines():
@@ -584,34 +652,7 @@ class PiAgent:
 
     def register_provider_command(self) -> str:
         """A shell command that registers the relay as Pi's OpenAI-compatible provider of the model."""
-        provider_document = {
-            "providers": {
-                PROVIDER: {
-                    "baseUrl": "",
-                    "api": "openai-completions",
-                    "apiKey": API_KEY_ENV,
-                    "compat": {
-                        "supportsDeveloperRole": False,
-                        "supportsReasoningEffort": False,
-                        "requiresReasoningContentOnAssistantMessages": True,
-                        "thinkingFormat": self.options.thinking_format.value,
-                        "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}},
-                    },
-                    "models": [
-                        {
-                            "id": self.options.model,
-                            "name": self.options.model,
-                            "reasoning": True,
-                            "input": ["text"],
-                            "contextWindow": self.options.max_input_tokens,
-                            "maxTokens": self.options.max_output_tokens,
-                            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-                        }
-                    ],
-                }
-            }
-        }
-        serialized = json.dumps(provider_document, separators=(",", ":"))
+        serialized = json.dumps(self.options.provider_document(), separators=(",", ":"))
         return (
             f"node -e {shlex.quote(REGISTER_PROVIDER_SCRIPT)} "
             f"{shlex.quote(serialized)} {shlex.quote(PROVIDER)} "
@@ -621,15 +662,7 @@ class PiAgent:
 
     def register_settings_command(self) -> str:
         """A shell command that sets Pi's compaction and disables its HTTP idle timeout."""
-        settings = {
-            "compaction": {
-                "enabled": True,
-                "reserveTokens": self.options.reserve_tokens,
-                "keepRecentTokens": self.options.keep_recent_tokens,
-            },
-            "httpIdleTimeoutMs": HTTP_IDLE_TIMEOUT_MS,
-        }
-        serialized = json.dumps(settings, separators=(",", ":"))
+        serialized = json.dumps(self.options.settings_document(), separators=(",", ":"))
         return (
             f"node -e {shlex.quote(REGISTER_SETTINGS_SCRIPT)} "
             f"{shlex.quote(serialized)} "
@@ -652,12 +685,7 @@ class PiAgent:
 
     async def _stage_context_budget_extension(self, target_path: PurePosixPath) -> None:
         """Stage exact vLLM request budgeting for the hosted Pi provider."""
-        extension = (
-            CONTEXT_BUDGET_EXTENSION.replace(
-                "__TOKENIZE_URL__", json.dumps(tokenize_url(self.options.api_base))
-            ).replace("__CONTEXT_WINDOW__", str(self.options.max_input_tokens))
-            + "\n"
-        )
+        extension = self.options.context_budget_extension(self.options.api_base)
         await self._upload_staged_text(extension, CONTEXT_BUDGET_EXTENSION_FILENAME, target_path)
 
     async def _upload_staged_text(self, contents: str, filename: str, target_path: PurePosixPath) -> None:

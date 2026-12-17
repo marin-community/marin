@@ -2,20 +2,66 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 
 import pytest
 import requests
 
 from skyrl_gym.envs.nemotron_ultra.jailbreak import grade_jailbreak
 from skyrl_gym.envs.nemotron_ultra.judge import OpenAIJudge
+from skyrl_gym.envs.nemotron_ultra.judge_profiles_verifyit import grade_judge_profile_verifyit
 from skyrl_gym.envs.nemotron_ultra.judge_verifiers import grade_abstention
+from skyrl_gym.envs.nemotron_ultra.math_judge_verifyit import grade_math_verifyit
 
 
 def judge_response(verdict: str) -> requests.Response:
     response = requests.Response()
     response.status_code = 200
-    response._content = json.dumps({"choices": [{"message": {"content": verdict}, "finish_reason": "stop"}]}).encode()
+    response._content = json.dumps(
+        {"choices": [{"message": {"role": "assistant", "content": verdict}, "finish_reason": "stop"}]}
+    ).encode()
     return response
+
+
+@pytest.mark.parametrize("grader", ["math", "abstention"])
+def test_verifyit_grader_authenticates_with_mounted_key(grader, tmp_path, monkeypatch):
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    monkeypatch.delenv("TOGETHER_API_KEY", raising=False)
+    (tmp_path / "TOGETHER_API_KEY").write_text("mounted-judge-key")
+
+    class JudgeHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Authorization") != "Bearer mounted-judge-key":
+                self.send_error(401)
+                return
+            body = judge_response("[[A=B]]" if grader == "math" else "A").content
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with HTTPServer(("127.0.0.1", 0), JudgeHandler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            judge = OpenAIJudge(f"http://127.0.0.1:{server.server_port}/v1", "fixture", api_key_env="TOGETHER_API_KEY")
+            if grader == "math":
+                record = {
+                    "question": "Name the shape.",
+                    "expected_answer": "triangle",
+                    "math_reference_kind": "semantic",
+                }
+                reward, detail = grade_math_verifyit("a triangle", record, judge=judge)
+            else:
+                record = {"question": "Capital of France?", "answer": "Paris"}
+                reward, detail = grade_judge_profile_verifyit("Paris", record, judge, kind="abstention")
+        finally:
+            server.shutdown()
+            thread.join()
+    assert reward == 1.0, detail
 
 
 @pytest.mark.parametrize(
