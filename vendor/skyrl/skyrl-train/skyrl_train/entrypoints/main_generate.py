@@ -88,14 +88,11 @@ class EvalOnlyEntrypoint(BasePPOExp):
         try:
             await trajectory_runner.startup()
             started = time.perf_counter()
-            collect = scan if self.cfg.generator.scan_stages else evaluate
-            results: dict[str, Any] = await collect(
-                eval_dataloader=build_eval_dataloader(self.cfg, self.eval_dataset),
-                trajectory_runner=trajectory_runner,
-                cfg=self.cfg,
-                global_step=None,
-                tokenizer=self.tokenizer,
-            )
+            dataloader = build_eval_dataloader(self.cfg, self.eval_dataset)
+            if self.cfg.generator.scan_stages:
+                results = await scan(dataloader, trajectory_runner, self.cfg)
+            else:
+                results = await evaluate(dataloader, trajectory_runner, self.cfg, None, self.tokenizer)
             elapsed = time.perf_counter() - started
             tokens = results["eval/all/response_tokens"]
             results.update(

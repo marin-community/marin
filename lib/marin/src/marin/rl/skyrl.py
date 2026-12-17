@@ -1132,7 +1132,6 @@ def skyrl_step(
     execution: IrisSkyRLExecution,
     *,
     export_hf: bool = False,
-    export_root: str | None = None,
 ) -> ArtifactStep[SkyRLRun]:
     """Build a versioned SkyRL training artifact."""
     step_name = spec.name
@@ -1164,7 +1163,7 @@ def skyrl_step(
             checkpoint_root=prefix_join(
                 ctx.output_path if spec.retention.checkpoints_in_run_output else temporary_root, "checkpoints"
             ),
-            export_root=export_root or prefix_join(ctx.output_path, EXPORTS_SUBDIRECTORY),
+            export_root=prefix_join(ctx.output_path, EXPORTS_SUBDIRECTORY),
             attempts_root=attempts_root,
             resolved_config_uri=prefix_join(ctx.output_path, RESOLVED_LAUNCH_FILENAME),
             terminal_manifest_uri=prefix_join(ctx.output_path, TERMINAL_RECEIPT_FILENAME),

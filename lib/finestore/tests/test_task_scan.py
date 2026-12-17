@@ -9,9 +9,10 @@ def test_scan_stage_rules():
     zero = ScanRollout(RolloutOutcome(status=GradeStatus.GRADED, reward=0), "stop")
     passed = ScanRollout(RolloutOutcome(status=GradeStatus.GRADED, reward=1), "stop")
     infra = ScanRollout(RolloutOutcome(status=GradeStatus.INFRA_ERROR, reward=None), "error")
+    missing = ScanRollout(RolloutOutcome(status=GradeStatus.SUBMISSION_FAILURE, reward=None), "stop")
     for rollouts, verdict, remaining in (
         ([zero, zero], ScanVerdict.UNFINISHED, 2),
-        ([zero] * 4, ScanVerdict.SAME_REWARD, 0),
+        ([zero, missing] * 2, ScanVerdict.SAME_REWARD, 0),
         ([passed, zero] * 2, ScanVerdict.UNFINISHED, 2),
         ([passed, zero] * 3, ScanVerdict.MIXED, 0),
         ([zero, infra], ScanVerdict.UNFINISHED, 1),

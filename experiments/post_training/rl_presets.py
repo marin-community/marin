@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
@@ -562,15 +562,19 @@ def curriculum_preset(preset: Preset, *, name: str, holdout: int, every: int, wi
     )
 
 
-def scan_preset(base: Preset, name: str) -> Preset:
+def scan_preset(base: Preset) -> Preset:
     """Reuse a training preset's rollout recipe for staged generation."""
     stages = (8, 32, 64)
     recipe = base.recipe
     plan = recipe.layout.workload.plan
-    assert isinstance(plan, SkyRLRolePlan)
     generation = SkyRLGenerationPlan(
         gpus_per_node=plan.gpus_per_node,
-        **{f.name: getattr(plan, f.name) for f in fields(SkyRLGenerationPlan) if f.name != "gpus_per_node"},
+        num_inference_engines=plan.num_inference_engines,
+        inference_engine_tensor_parallel_size=plan.inference_engine_tensor_parallel_size,
+        inference_engine_pipeline_parallel_size=plan.inference_engine_pipeline_parallel_size,
+        inference_engine_data_parallel_size=plan.inference_engine_data_parallel_size,
+        inference_engine_expert_parallel_size=plan.inference_engine_expert_parallel_size,
+        n_samples_per_prompt=plan.n_samples_per_prompt,
     )
     sampling = recipe.config.generator.sampling_params.model_dump()
     sampling.update(min_tokens=0, logprobs=None, ignore_eos=recipe.fixed_reply_tokens is not None)
@@ -580,7 +584,7 @@ def scan_preset(base: Preset, name: str) -> Preset:
     )
     profile = EvaluationProfile(n_samples_per_prompt=8, sampling_params=EvalSamplingParams(**sampling))
     return Preset(
-        name=name,
+        name="data-scan",
         model=base.model,
         tasks=base.tasks,
         seed=base.seed,

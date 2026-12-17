@@ -789,7 +789,7 @@ def test_cat_count_scan_resumes_by_content(
     cfg = cat_count_config(root, cat_count_policy)
     task = _scan_canary_tasks(cfg)
     cfg.generator.scan_stages = [2, 4]
-    cfg.generator.max_num_seqs = 4
+    cfg.generator.trajectory_reward_shaping.enabled = True
     cfg.generator.eval_n_samples_per_prompt = 2
     cfg.generator.eval_sampling_params.ignore_eos = True
     cfg.generator.eval_sampling_params.max_generate_length = 8
@@ -807,10 +807,14 @@ def test_cat_count_scan_resumes_by_content(
             lambda _: {"family": "scan", "source": "cat-count", "agentic": False},
         )
         run_process(forkserver_context, root, cfg, run_cat_count_generate)
-        history = read_scan_rollouts(run_records_root(str(root / "exports")))
+        export = str(root / "exports")
+        records = run_records_root(export)
+        history = read_scan_rollouts(records)
+        rows = (row for key in read_attempts(export) for row in iter_rollouts(records, attempt_id=key, evaluation="scan"))
+        assert any(row.attempt.task_digest and row.attempt.loop_hit is not None for row in rows)
         facts = Counter((name, len(rows), scan_progress(rows, (2, 4))[0]) for (name, _), rows in history.items())
         assert facts == {
-            ("limited", 2, ScanVerdict.ALWAYS_LIMITED): 1,
+            ("limited", 2, ScanVerdict.ALL_PATHOLOGICAL): 1,
             ("passing", 4, ScanVerdict.SAME_REWARD): 1 + attempt,
             ("invalid", 2, ScanVerdict.NO_VALID_ROLLOUT): 1,
         }

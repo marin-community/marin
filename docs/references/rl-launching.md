@@ -111,6 +111,31 @@ uv run --isolated --frozen --project vendor/skyrl --extra cpu python -m cloud.ir
 The `cpu` extra runs on macOS. The `vllm` and `megatron` extras and GPU torch
 builds do not run on macOS; export and training jobs run on Iris.
 
+## Task scans
+
+Use `data-scan` in either launcher to diagnose every task in a locked selection:
+
+```bash
+uv run python -m experiments.post_training.snowball_rl --preset data-scan --tasks NAME --version YYYY.MM.DD --run
+```
+
+Use `experiments.post_training.mochi_rl` for Mochi on two racks. `--init` selects
+the checkpoint. Scans cover the training and validation splits and refuse `--set`.
+The launch command without `--run` shows status, including counts once the scan finishes.
+
+Run `uv run python -m experiments.post_training.task_scan STORE --tasks NAME@VERSION`
+with the scan output's `exports` directory. Add `--output FILE` for one JSON line per task.
+The store is under the cluster's `rl-data/task-scans` prefix and spans code versions.
+Each rollout's attempt records its launch. Relaunching with the same model and rollout
+settings reuses rows by task ID and content digest. A family-label change alone does
+not rerun a task. Launches on one store take turns.
+
+Scans use the training harness, grader, limits, and sampling settings in the evaluation
+phase. Each task gets up to eight replacements for infrastructure failures per launch.
+One failed request ends the job. Prompts dropped by the length filter are unscanned.
+Scans omit task-health receipts, evaluation task rows, router replay, and training's
+engine-side behavior logprobs.
+
 ## One Hydra launch document
 
 Marin and MarinSkyRL share one `SkyRLLaunchConfig` YAML document. There is no parallel request
@@ -605,35 +630,3 @@ does not establish correctness for every message size or topology. Check resolve
 role settings and the effective `NCCL_BUFFSIZE` in worker INIT logs before scaling
 a new configuration. Reference workers now retain larger buffers, so include that
 memory in colocated-role capacity estimates.
-
-## Task scans
-
-To scan a locked training selection with Snowball, run:
-
-```bash
-uv run python -m experiments.post_training.snowball_rl --preset scan --tasks NAME --version YYYY.MM.DD --run
-```
-
-The Mochi launcher provides
-`big-mochi-scan` on two racks. `--init` selects the starting model.
-The launch plan shows the scan store under the cluster's `rl-data/task-scans`
-prefix. Relaunch with the same model and rollout settings to continue. A task
-with identical content reuses its stored rollouts, including across selection
-versions. Concurrent scans can collect extra samples for the same task.
-
-Run `uv run python -m experiments.post_training.task_scan STORE --tasks NAME@VERSION`
-for a family summary. Add `--output FILE` for JSON Lines with one row per task.
-After a scan finishes, the launcher shows group and verdict counts in `--status`.
-The report reads archived results while a scan is running.
-
-Scans derive sampling settings from training and draw up to eight rollouts at a time.
-At eight or more valid results, they stop if every valid rollout failed by a limit,
-a missing submission, or an invalid task. They also stop at 32 or more valid results
-with equal rewards, or at 64 valid results. Infrastructure failures get a bounded number of
-retries per task per launch. Tasks dropped by the prompt-length filter have
-no rollouts.
-
-Scans run the evaluation phase. They use the training task limits, harness,
-grader and prompt settings. They write rollout attempts without evaluation
-task rows or task-health receipts, and run without router replay or training's
-engine-side behavior logprob options.

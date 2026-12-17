@@ -210,6 +210,7 @@ class RolloutAttempt(BaseModel):
     finished_at_ms: int
     task_id: str
     task_digest: str | None = None
+    loop_hit: bool | None = None
     native_uid: str
     harness: str
     input_row: TaskInputRow | None = None

@@ -540,7 +540,7 @@ _PRESETS = (
         ),
     ),
     _TRAIN_MEDIUM_AGENTIC,
-    scan_preset(_TRAIN_LONG_AGENTIC, "scan"),
+    scan_preset(_TRAIN_LONG_AGENTIC),
     _TRAIN_LONG_AGENTIC,
     # 36 * 64 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
     curriculum_preset(

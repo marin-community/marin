@@ -29,11 +29,12 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
         counts.update(tasks=1, unscanned=int(not rows), rollouts=len(rows))
         counts[verdict.value] += 1
         facts = dict(
-            reward=sum(row.outcome.reward or 0 for row in rows if row.valid),
+            reward=sum(row.reward for row in rows if row.valid),
             valid=sum(row.valid for row in rows),
             limited=sum(row.hit_limit for row in rows),
             did_not_submit=sum(row.outcome.status == GradeStatus.SUBMISSION_FAILURE for row in rows),
-            loop_hit=sum(row.loop_hit for row in rows),
+            loop_hit=sum(row.loop_hit is True for row in rows),
+            loop_not_judged=sum(row.loop_hit is None for row in rows),
             infra_or_unavailable=sum(not row.valid for row in rows),
         )
         counts.update(facts)
@@ -49,7 +50,7 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
         )
     for counts in summaries.values():
         counts["reward"] = counts["reward"] / counts["valid"] if counts["valid"] else None
-        for key in ("limited", "did_not_submit", "loop_hit", "infra_or_unavailable"):
+        for key in ("limited", "did_not_submit", "loop_hit", "loop_not_judged", "infra_or_unavailable"):
             counts[key] = counts[key] / counts["rollouts"] if counts["rollouts"] else None
     return dict(summaries), per_task
 
@@ -65,11 +66,13 @@ def main(store: str, tasks: str, output: Path | None) -> None:
     manifest = read_selection_manifest(selection.path())
     if manifest is None:
         raise click.ClickException("The locked selection has no manifest")
-    configs = [row.config for row in read_attempts(store).values() if row.config is not None]
-    if not configs:
+    attempts = (row for row in read_attempts(store).values() if row.config is not None)
+    latest = max(attempts, key=lambda row: row.started_at or "", default=None)
+    if latest is None or latest.config is None:
         raise click.ClickException("The store has no recorded scan attempts")
-    families, per_task = summarize(store, manifest, tuple(configs[0]["skyrl"]["generator"]["scan_stages"]))
-    model = configs[0]["inputs"]["model"]["identity"]
+    config = latest.config
+    families, per_task = summarize(store, manifest, tuple(config["skyrl"]["generator"]["scan_stages"]))
+    model = config["inputs"]["model"]["identity"]
     click.echo(json.dumps({"model": model, "tasks": selection.version, "families": families}, indent=2))
     if output is not None:
         output.write_text("".join(json.dumps(row) + "\n" for row in per_task))

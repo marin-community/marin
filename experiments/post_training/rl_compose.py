@@ -128,7 +128,7 @@ _DERIVED_RECIPE_KEYS = frozenset(
         "generator.inference_engine_expert_parallel_size",
     }
 )
-RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.run_engines_locally"}
+RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.run_engines_locally", "generator.scan_stages"}
 _GATED_KEYS = frozenset(
     {
         "trainer.max_steps",
@@ -689,6 +689,9 @@ def run_spec(
             )
             expected_tasks = answer_count // evaluation.answers
             if scanning:
+                stages, size = config.generator.scan_stages, evaluation.answers
+                if len(stages) < 2 or tuple(sorted(set(stages))) != stages or any(n % size for n in stages):
+                    raise ValueError("scan stages must be increasing multiples of the rollout group size")
                 answer_count = workload.plan.num_inference_engines * config.generator.max_num_seqs
             config = config.merge(
                 RecipePatch(
@@ -769,35 +772,29 @@ def _recipe_env(value: object) -> Iterator[str]:
             yield from _recipe_env(child)
 
 
-_SCAN_ROLLOUT_KEYS = (
-    "context_budget",
-    "data.shuffle",
-    "environment",
-    "trajectory_runner.command_timeout",
-    "trainer.max_prompt_length",
-    "trainer.policy.model",
-    "trainer.policy.megatron_config.moe_router_replay",
-)
+_SCAN_ROLLOUT_KEYS = """
+    context_budget environment trajectory_runner.command_timeout trainer.max_prompt_length
+    trainer.policy.model trainer.policy.megatron_config.moe_router_replay
+    generator.model_dtype generator.timeout_multiplier generator.error_handling
+    generator.chat_template generator.chat_template_kwargs generator.sampling_params
+    generator.eval_sampling_params generator.eval_n_samples_per_prompt generator.loop_judge
+    generator.trajectory_reward_shaping generator.apply_overlong_filtering
+    generator.rope_scaling generator.rope_theta generator.speculative_decoding
+""".split()
 
 
 def scan_store(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
     model = spec.model
     if not isinstance(model, ResolvedModelLocator):
         model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
-    config_path = REPO_ROOT / "vendor/skyrl/skyrl-train/skyrl_train/config/ppo_base_config.yaml"
-    defaults = yaml.safe_load(config_path.read_text())
-    session_defaults = yaml.safe_load((config_path.parent / "task_session_config/default.yaml").read_text())
-    effective = merge_mappings(merge_mappings(defaults, {"environment": {"task_sessions": session_defaults}}), config)
-    rollout = {key: get_path(effective, key) for key in _SCAN_ROLLOUT_KEYS if get_path(effective, key) is not MISSING}
-    rollout["generator"] = {
-        key: value
-        for key, value in effective["generator"].items()
-        if key not in {"num_inference_engines", "gpu_memory_utilization", "max_num_seqs"}
-    }
-    digest = canonical_sha256({"model": asdict(model), "seed": spec.seed, "config": rollout})
+    rollout = {key: value for key in _SCAN_ROLLOUT_KEYS if (value := get_path(config, key)) is not MISSING}
+    digest = canonical_sha256(
+        {"model": asdict(model), "fixed_reply_tokens": preset.recipe.fixed_reply_tokens, "config": rollout}
+    )
+    model_name = "-".join(PurePosixPath(model.identity.partition("@")[0]).parts[-2:])
     return prefix_join(
         artifact_prefix(preset.recipe.layout.cluster),
-        f"rl-data/task-scans/{preset.name}/{PurePosixPath(model.local_path).name}-{digest}",
+        f"rl-data/task-scans/{spec.model_family or 'model'}-{model_name}-{digest}",
     )
 
 
@@ -807,7 +804,11 @@ def run_step(
     """Bind an RL specification to its declared execution resources."""
     layout = preset.recipe.layout
     config = yaml.safe_load(spec.config_yaml)
-    export_root = scan_store(preset, spec, config) if config.get("generator", {}).get("scan_stages") else None
+    scan_prefix = None
+    if config.get("generator", {}).get("scan_stages"):
+        store = scan_store(preset, spec, config)
+        scan_prefix, name = store.rsplit("/", 1)
+        spec = replace(spec, name=name)
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)
@@ -817,7 +818,7 @@ def run_step(
     for name in (*Backend, "evaluation_backend_options"):
         task_sessions.pop(name, None)
     required_env += tuple(_recipe_env(config))
-    return skyrl_step(
+    step = skyrl_step(
         spec,
         IrisSkyRLExecution(
             cluster=layout.cluster,
@@ -837,8 +838,8 @@ def run_step(
             role_topology=layout.role_topology,
         ),
         export_hf=preset.export != "none",
-        export_root=export_root,
     )
+    return replace(step, output_path_prefix=scan_prefix) if scan_prefix else step
 
 
 def evaluation_source(

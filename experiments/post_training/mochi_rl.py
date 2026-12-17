@@ -405,7 +405,7 @@ _BIG_MOCHI = _big_mochi_preset()
 MOCHI = ModelPresets(
     model="mochi",
     presets=(
-        scan_preset(_BIG_MOCHI, "big-mochi-scan"),
+        scan_preset(_BIG_MOCHI),
         _BIG_MOCHI,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,
