@@ -117,7 +117,7 @@ def _arguments(arguments: Any) -> tuple[str, str | None]:
         try:
             parsed = json.loads(arguments)
         except ValueError:
-            return json.dumps(arguments), None
+            return json.dumps({"unparsed": arguments}), None
     else:
         parsed = arguments
     command = parsed.get("command") if isinstance(parsed, Mapping) else None
@@ -180,11 +180,11 @@ async def complete_agent_prompt(
     """Serve an external agent's prompt as a repeat, reply, or new conversation.
 
     A prompt that repeats the last turn's messages exactly, with the same options, is a reply. Under
-    ``ReplyMatch.NORMALIZED``, so is one whose messages match after normalization, unless that turn was cut by
-    its output limit. ``length_stop`` decides whether a prompt that extends a cut turn exactly is a reply,
-    which ends the attempt, or a new conversation. A request that answers the last turn reports that turn's
-    calls and, on the new-conversation path, records the messages the agent added, so the session's optional
-    stall limit sees them even when the prompt restarts the conversation.
+    ``ReplyMatch.NORMALIZED``, so is one whose messages match after normalization and that pins no tokens,
+    unless that turn was cut by its output limit. ``length_stop`` decides whether a prompt that extends a cut
+    turn exactly is a reply, which ends the attempt, or a new conversation. A request that answers the last
+    turn reports that turn's calls. When stall detection is on and the turn has actions, it also reports the
+    messages the agent added, even on the new-conversation path.
     """
     if last is None:
         return await session.start(prompt)
@@ -213,9 +213,7 @@ async def complete_agent_prompt(
         return await session.reply(
             observations, token_ids=prompt.token_ids, options=prompt.options, tool_actions=actions
         )
-    if observations and actions:
-        session.record(observations=observations)
-    return await session.start(prompt, tool_actions=actions)
+    return await session.start(prompt, observations=observations, tool_actions=actions)
 
 
 class _Completions:

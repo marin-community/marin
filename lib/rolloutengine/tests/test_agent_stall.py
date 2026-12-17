@@ -56,6 +56,7 @@ async def run_agent(agent, model, limits, *, actions=default_stall_actions, repl
     return await runner.run_task(rollout_spec(arithmetic_task(), harness="agent", max_turns=12, **limits))
 
 
+@pytest.mark.parametrize("annotated", [False, True])
 @pytest.mark.parametrize(
     "actions, content",
     [
@@ -63,9 +64,12 @@ async def run_agent(agent, model, limits, *, actions=default_stall_actions, repl
         (TERMINUS_XML, terminus_xml("cat notes.txt")),
     ],
 )
-async def test_agent_stall_stop_fires_on_repeated_actions(actions, content):
+async def test_agent_stall_stop_fires_on_repeated_actions(annotated, actions, content):
+    """An agent that resends its history as a new conversation still stalls on the same actions."""
     model = ReplayModel([{"role": "assistant", "content": content}] * TURNS)
-    result = await run_agent(replay_agent(TURNS, model.messages), model, stall_limits(), actions=actions)
+    result = await run_agent(
+        replay_agent(TURNS, model.messages, annotated=annotated), model, stall_limits(), actions=actions
+    )
 
     assert result.rollout.stop_reason == "repeat_stall"
     assert len(model.requests) == 3
@@ -147,12 +151,13 @@ async def test_empty_annotations_keep_one_conversation_without_a_stall_limit():
     assert len(result.rollout.conversations[0].steps) == TURNS
 
 
-async def test_restarted_conversation_counts_for_the_stall():
-    """An agent that resends its history as a new conversation still stalls on the same actions."""
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
-    result = await run_agent(
-        replay_agent(TURNS, model.messages, annotated=True), model, stall_limits(), actions=TERMINUS_JSON
+@pytest.mark.parametrize("arguments", ["not json", '{"command": "cat notes.txt"'])
+def test_unparsable_arguments_have_their_own_identity(arguments):
+    """A malformed call and a valid one that spells the same text stay different actions."""
+    [action] = default_stall_actions(
+        {"role": "assistant", "tool_calls": [{"function": {"name": "bash", "arguments": arguments}}]}
     )
-
-    assert result.rollout.stop_reason == "repeat_stall"
-    assert len(model.requests) == 3
+    [other] = default_stall_actions(
+        {"role": "assistant", "tool_calls": [{"function": {"name": "bash", "arguments": json.dumps(arguments)}}]}
+    )
+    assert action.arguments_json != other.arguments_json

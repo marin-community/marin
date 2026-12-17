@@ -85,12 +85,20 @@ class ModelSession(Protocol):
     raises, so a harness that asks again in a loop does not stop other attempts.
     """
 
-    async def start(self, prompt: Prompt, *, tool_actions: tuple[ToolAction, ...] = ()) -> ModelTurn:
+    async def start(
+        self,
+        prompt: Prompt,
+        *,
+        observations: tuple[dict[str, Any], ...] = (),
+        tool_actions: tuple[ToolAction, ...] = (),
+    ) -> ModelTurn:
         """Start a new conversation with ``prompt`` and return the model's turn.
 
         A later ``start`` replaces the chat, for example after the harness makes its history shorter or
-        changes its tools. The rollout keeps the earlier conversations. ``tool_actions`` are the calls of
-        the completed turn that this request answers, for the optional stall limit.
+        changes its tools. The rollout keeps the earlier conversations. ``observations`` are messages that the
+        model never receives, such as the ones a restarting agent already put in ``prompt``, and they end the
+        last turn's step. ``tool_actions`` are the calls of the completed turn that this request answers, for
+        the optional stall limit.
         """
         ...
 

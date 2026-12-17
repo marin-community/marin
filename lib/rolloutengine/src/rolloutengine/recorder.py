@@ -251,8 +251,16 @@ class _Recorder:
             return conversation.record(self._incomplete())
         return next((record for record in reversed(self.earlier) if record.steps), None)
 
-    async def start(self, prompt: Prompt, *, tool_actions: tuple[ToolAction, ...] = ()) -> ModelTurn:
+    async def start(
+        self,
+        prompt: Prompt,
+        *,
+        observations: tuple[dict[str, Any], ...] = (),
+        tool_actions: tuple[ToolAction, ...] = (),
+    ) -> ModelTurn:
         await self._enter()
+        if observations:
+            self.record(observations=observations)
         current = self.conversation
         if current is not None and (
             self.budget_reached or (self.limits.max_turns is not None and self.turns >= self.limits.max_turns)

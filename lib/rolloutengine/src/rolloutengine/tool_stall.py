@@ -6,7 +6,9 @@
 import json
 import re
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 # The 16-copy Mochi replay caught cycles of up to five tool turns. Eight leaves
 # room for longer cycles while bounding the history.
@@ -45,20 +47,26 @@ type ToolBatch = tuple[tuple[ToolAction, str], ...]
 
 def completed_batch(
     actions: tuple[ToolAction, ...],
-    observations: tuple[dict, ...],
+    observations: tuple[Mapping[str, Any], ...],
 ) -> ToolBatch | None:
-    """Pair a turn's calls with its results, or with the turn's joined observations.
+    """Pair a turn's calls with its results.
 
-    A harness that returns one result per call gets one batch entry per call. An agent harness reports the
-    messages that answered its turn, so every call shares the exact contents of those messages.
+    When the turn has one observation per call, each call pairs with its own content. Otherwise every call
+    shares the joined contents of the turn's observations, which is how an agent harness reports the messages
+    that answered its turn.
     """
     if not actions:
         return None
-    contents = [observation.get("content") for observation in observations]
+    contents = [_content(observation) for observation in observations]
     if len(contents) == len(actions):
         return tuple(zip(actions, contents, strict=True))
-    joined = json.dumps(contents, default=str)
+    joined = json.dumps(contents)
     return tuple((action, joined) for action in actions)
+
+
+def _content(observation: Mapping[str, Any]) -> str:
+    content = observation.get("content")
+    return content if isinstance(content, str) else json.dumps(content, default=str)
 
 
 class ToolStallWindow:
