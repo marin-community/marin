@@ -45,6 +45,8 @@ SNAPSHOT_BUILD_RETRIES = 2
 SNAPSHOT_REQUEST_POLLS = 10
 """Create-or-wait rounds to spend before a snapshot's record is treated as lost."""
 FAILED_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED, SnapshotState.INACTIVE})
+_SNAPSHOT_POLL_INITIAL = 1
+_SNAPSHOT_POLL_MAXIMUM = 10
 
 
 @dataclass(frozen=True)
@@ -181,10 +183,8 @@ async def ensure_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> str
     hiccup must not poison a name every task on the image shares.
     """
     name = request.name
-    snapshot = await _snapshot_record(client, name)
-    if snapshot is None:
-        snapshot = await _request_snapshot(client, request)
-    backoff = ExponentialBackoff(initial=1, maximum=10)
+    snapshot = await _find_or_request_snapshot(client, request)
+    backoff = ExponentialBackoff(initial=_SNAPSHOT_POLL_INITIAL, maximum=_SNAPSHOT_POLL_MAXIMUM)
     rebuilds = 0
     while snapshot.state != SnapshotState.ACTIVE:
         if snapshot.state in FAILED_SNAPSHOT_STATES:
@@ -192,16 +192,16 @@ async def ensure_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> str
                 raise RuntimeError(f"Daytona snapshot {name} is {snapshot.state}: {snapshot.error_reason}")
             rebuilds += 1
             await client.snapshot.delete(snapshot)
-            snapshot = await _snapshot_record(client, name)
-            if snapshot is None:
-                snapshot = await _request_snapshot(client, request)
+            snapshot = await _find_or_request_snapshot(client, request)
             continue
         await asyncio.sleep(backoff.next_interval())
-        snapshot = await _snapshot_record(client, name)
-        if snapshot is None:
-            # A concurrent delete removed the record; request the build again.
-            snapshot = await _request_snapshot(client, request)
+        snapshot = await _find_or_request_snapshot(client, request)
     return name
+
+
+async def _find_or_request_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> Snapshot:
+    snapshot = await _snapshot_record(client, request.name)
+    return snapshot if snapshot is not None else await _request_snapshot(client, request)
 
 
 async def _snapshot_record(client: AsyncDaytona, name: str) -> Snapshot | None:
@@ -215,7 +215,7 @@ async def _snapshot_record(client: AsyncDaytona, name: str) -> Snapshot | None:
 async def _request_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> Snapshot:
     """Create the snapshot and return its record, riding out the provider's lag."""
     name = request.name
-    backoff = ExponentialBackoff(initial=1, maximum=10)
+    backoff = ExponentialBackoff(initial=_SNAPSHOT_POLL_INITIAL, maximum=_SNAPSHOT_POLL_MAXIMUM)
     for _ in range(SNAPSHOT_REQUEST_POLLS):
         try:
             record = await client.snapshot.create(
