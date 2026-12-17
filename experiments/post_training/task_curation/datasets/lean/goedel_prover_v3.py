@@ -6,8 +6,14 @@
 Each upstream row is a proved Lean 4 agent trajectory where the statement lived in
 ``/work/Main.lean`` inside the training sandbox. This converter extracts the unmodified
 ``Main.lean`` from the first pre-edit inspection tool output on segment 0, freezes the
-protected declaration with ``statement_contract``, and grades proofs via Lean 4.34.0
+protected declaration with ``statement_contract``, and grades proofs via Lean 4.34.1
 kernel replay (``proof_task``).
+
+The header extraction is the root cause of the invalid frozen references a QC pass
+found in the converted release; the repaired population is
+``open-athena/goedel-prover-v3-train-iter12-qc-repair-20261215-v1``, and
+``datasets/lean/goedel_qc_repair.py`` records the per-task transform and why each
+unrepairable defect cannot be recovered from the upstream trajectories.
 """
 
 import json
