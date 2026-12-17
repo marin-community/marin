@@ -30,7 +30,7 @@ from haliax import Axis
 from haliax.partitioning import set_mesh
 from jax.sharding import PartitionSpec as P
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import grug_lm_example_from_named
+from levanter.data.text.examples import GrugLmExample, grug_lm_example_from_named
 from levanter.grug.attention import AttentionMask, fa4_cute_segment_bounds
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.lm_model import LmExample
@@ -92,29 +92,37 @@ class ResidualLogConfig:
 
 def block_outputs(block: Block, x, mask, is_global) -> tuple[jax.Array, jax.Array]:
     """The attention and MLP branch outputs that ``Block.__call__`` adds to ``x``, in order."""
+    segment_ids = None if mask.segment_ids is None else mask.segment_ids[0]
     attn_out = block.attn(block.attn_gated_norm(block.rms_attn(x)), mask, disable_rope=is_global, is_global=is_global)
     if block.sconv_attn is not None:
-        attn_out = block.sconv_attn(attn_out, None)
+        attn_out = block.sconv_attn(attn_out, segment_ids)
     x = x + attn_out
     mlp_in = block.mlp_gated_norm(block.rms_mlp(x))
     mlp_out, _ = block.mlp(mlp_in, jnp.ones(x.shape[:2], dtype=bool, out_sharding=_BATCH_SPEC))
     for shared_expert in block.shared or ():
         mlp_out = mlp_out + shared_expert(mlp_in, activation=ActivationFunctionEnum.silu)
     if block.sconv_mlp is not None:
-        mlp_out = block.sconv_mlp(mlp_out, None)
+        mlp_out = block.sconv_mlp(mlp_out, segment_ids)
     return attn_out, mlp_out
 
 
-def scan_layers_open(model: Transformer, token_ids: jax.Array, layer) -> tuple[jax.Array, jax.Array, dict]:
-    """Run ``layer(x, block, mask, is_global) -> (x, reads)`` over depth on unpacked causal rows.
+def scan_layers_open(
+    model: Transformer, token_ids: jax.Array, segment_ids: jax.Array | None, layer
+) -> tuple[jax.Array, jax.Array, dict]:
+    """Run ``layer(x, block, mask, is_global) -> (x, reads)`` over depth.
+
+    ``segment_ids`` keeps attention and the short convs inside each document, as in training; None lets them cross.
 
     Returns the embedding output, the last layer's output and the reads stacked over layers.
     """
     cfg = model.config
     batch_size, seq_len = token_ids.shape
     start = model.embed_gated_norm(model.embed_norm(_embedding_gather(model.token_embed, token_ids)))
-    short_mask = AttentionMask(is_causal=True, sliding_window=cfg.sliding_window)
-    long_mask = AttentionMask(is_causal=True, sliding_window=None)
+    if segment_ids is not None:
+        segment_ids = jax.sharding.reshard(segment_ids, _BATCH_SPEC)
+    segments = None if segment_ids is None else (segment_ids, segment_ids)
+    short_mask = AttentionMask(is_causal=True, sliding_window=cfg.sliding_window, segment_ids=segments)
+    long_mask = AttentionMask(is_causal=True, sliding_window=None, segment_ids=segments)
     long_bounds, valid = fa4_cute_segment_bounds(long_mask, batch_size=batch_size, seq_len=seq_len, sliding_window=None)
     short_bounds, _ = fa4_cute_segment_bounds(
         short_mask, batch_size=batch_size, seq_len=seq_len, sliding_window=cfg.sliding_window
@@ -132,7 +140,7 @@ def scan_layers_open(model: Transformer, token_ids: jax.Array, layer) -> tuple[j
     return start, end, reads
 
 
-def residual_forward(model: Transformer, token_ids, rows, positions, weight):
+def residual_forward(model: Transformer, token_ids, segment_ids, rows, positions, weight):
     """Final hidden states and, per read point, the residual at (rows, positions), all norms, and weighted moments."""
 
     def norm(x):
@@ -154,7 +162,7 @@ def residual_forward(model: Transformer, token_ids, rows, positions, weight):
         reads = {"after_attn": read(after_attn), "after_mlp": read(after_mlp)}
         return after_mlp, {**reads, "attn_out_norm": norm(attn_out), "mlp_out_norm": norm(mlp_out)}
 
-    start, hidden, layers = scan_layers_open(model, token_ids, layer)
+    start, hidden, layers = scan_layers_open(model, token_ids, segment_ids, layer)
     return model.final_gated_norm(model.final_norm(hidden)), read(start), layers
 
 
@@ -167,18 +175,27 @@ def depth_ordered(start: dict, layers: dict) -> dict[str, np.ndarray]:
     return out
 
 
-def held_out_batch(data: LmDataConfig, batch_size: int, seq_len: int) -> tuple[np.ndarray, list[str]]:
-    """Leading windows of the validation sets, taken round-robin, and the set each row came from."""
+def example_segment_ids(example: GrugLmExample) -> np.ndarray:
+    """Which document each token belongs to."""
+    segment_ids = example.attn_mask.segment_ids
+    if segment_ids is None:
+        raise ValueError("The validation data does not mask attention across documents")
+    return np.asarray(segment_ids[0]).reshape(-1)
+
+
+def held_out_batch(data: LmDataConfig, batch_size: int, seq_len: int) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Leading windows of the validation sets, taken round-robin: tokens, document ids and each row's set."""
     sets = data.tagged_eval_sets(Axis("position", seq_len))
-    rows, names = [], []
+    rows, segments, names = [], [], []
     for i in range(batch_size):
         dataset, tags = sets[i % len(sets)]
         example = asyncio.run(dataset.get_batch([i // len(sets)]))[0]
         if isinstance(example, LmExample):
             example = grug_lm_example_from_named(example)
         rows.append(np.asarray(example.tokens).reshape(-1))
+        segments.append(example_segment_ids(example))
         names.append(tags[-1])
-    return np.stack(rows).astype(np.int32), names
+    return np.stack(rows).astype(np.int32), np.stack(segments).astype(np.int32), names
 
 
 def log_residuals(config: ResidualLogConfig) -> dict[str, np.ndarray]:
@@ -191,7 +208,7 @@ def log_residuals(config: ResidualLogConfig) -> dict[str, np.ndarray]:
         prompt_batch[i, : len(ids)] = ids
     rows = np.concatenate([np.full(len(ids), i) for i, ids in enumerate(prompt_ids)]).astype(np.int32)
     positions = np.concatenate([np.arange(len(ids)) for ids in prompt_ids]).astype(np.int32)
-    text_batch, text_names = held_out_batch(config.data, config.batch_size, config.seq_len)
+    text_batch, text_segments, text_names = held_out_batch(config.data, config.batch_size, config.seq_len)
 
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
     batch_sharding = jax.sharding.NamedSharding(mesh, _BATCH_SPEC)
@@ -200,21 +217,21 @@ def log_residuals(config: ResidualLogConfig) -> dict[str, np.ndarray]:
         return jax.make_array_from_callback(x.shape, batch_sharding, lambda index: x[index])
 
     @jax.jit
-    def run(params, ids, r, p, weight):
+    def run(params, ids, segment_ids, r, p, weight):
         model = _to_dropless_local(
             config.trainer.mp.cast_to_compute(params), implementation=config.dropless_moe_implementation
         )
-        hidden, start, layers = residual_forward(model, ids, r, p, weight)
+        hidden, start, layers = residual_forward(model, ids, segment_ids, r, p, weight)
         logits = jnp.einsum("nd,dv->nv", hidden.at[r, p].get(out_sharding=P()), model.output_proj, out_sharding=P())
         logprobs, top = jax.lax.top_k(jax.nn.log_softmax(logits.astype(jnp.float32)), 5)
         return start, layers, hidden, logprobs, top
 
     @jax.jit
-    def own_forward(params, ids):
+    def own_forward(params, ids, segment_ids):
         model = _to_dropless_local(
             config.trainer.mp.cast_to_compute(params), implementation=config.dropless_moe_implementation
         )
-        return model(ids)[0]
+        return model(ids, AttentionMask.causal().with_segment_ids(segment_ids))[0]
 
     @jax.jit
     def token_losses(params, hidden, ids):
@@ -237,14 +254,14 @@ def log_residuals(config: ResidualLogConfig) -> dict[str, np.ndarray]:
         # A sharded axis cannot be rolled in place.
         return jax.sharding.reshard(jnp.roll(jax.sharding.reshard(x, P()), 1, axis=0), P(*_BATCH_SPEC, None))
 
-    def forward_check(params, batch, hidden, where, what):
+    def forward_check(params, batch, segments, hidden, where, what):
         """Errors of the opened-up forward against the model's own, beside the model's own run-to-run noise.
 
         The noise is the model scored again with its rows moved one device over, which changes only rounding.
         """
         ids = on_mesh(batch)
-        expected = own_forward(params, ids)
-        moved_back = roll_rows(own_forward(params, on_mesh(np.roll(batch, -1, axis=0))))
+        expected = own_forward(params, ids, on_mesh(segments))
+        moved_back = roll_rows(own_forward(params, *(on_mesh(np.roll(x, -1, axis=0)) for x in (batch, segments))))
         check = {}
         for name, other in (("probe", hidden), ("noise", moved_back)):
             errors = np.asarray(token_errors(other, expected))[where]
@@ -257,20 +274,28 @@ def log_residuals(config: ResidualLogConfig) -> dict[str, np.ndarray]:
     with set_mesh(mesh):
         params = load_checkpoint_params(config.model, config.checkpoint, mesh=mesh, mp=config.trainer.mp)
         ones = np.ones(prompt_batch.shape, dtype=np.float32)
-        start, layers, hidden, logprobs, top = run(params, on_mesh(prompt_batch), rows, positions, on_mesh(ones))
+        one_document = np.zeros_like(prompt_batch)
+        start, layers, hidden, logprobs, top = run(
+            params, on_mesh(prompt_batch), on_mesh(one_document), rows, positions, on_mesh(ones)
+        )
         start, layers, logprobs, top = jax.device_get((start, layers, logprobs, top))
         is_prompt = np.zeros(prompt_batch.shape, dtype=bool)
         is_prompt[rows, positions] = True
-        forward_check(params, prompt_batch, hidden, is_prompt, "prompts")
+        forward_check(params, prompt_batch, one_document, hidden, is_prompt, "prompts")
         prompt_reads = depth_ordered(start, layers)
         # A document's first token has no context and an outlying norm, so it is summarized apart.
         ordinary = text_batch != BOS_ID
         ordinary[:, 0] = False
         start, layers, hidden, _, _ = run(
-            params, on_mesh(text_batch), rows, positions, on_mesh(ordinary.astype(np.float32))
+            params,
+            on_mesh(text_batch),
+            on_mesh(text_segments),
+            rows,
+            positions,
+            on_mesh(ordinary.astype(np.float32)),
         )
         start, layers = jax.device_get((start, layers))
-        check = forward_check(params, text_batch, hidden, ordinary, "held-out text")
+        check = forward_check(params, text_batch, text_segments, hidden, ordinary, "held-out text")
         text_reads = depth_ordered(start, layers)
 
     def quantiles(norms, where):

@@ -3,6 +3,8 @@
 
 """Trace the windows on which the hero's late residual spike fails to cancel.
 
+These forwards do NOT mask attention across documents, unlike training and the evals: the collapse was found that way.
+
 On most tokens layer 46's MLP writes a large, nearly constant vector and layer 47's attention writes its negative. This
 job scores the branch ablation's probe windows token by token and records both writes along that vector, then scores
 them again with the two writers frozen at their means and with a start-of-text token put first. It also compares the
@@ -95,11 +97,13 @@ def trace(config: CollapseProbeConfig) -> dict[str, np.ndarray]:
     with fsspec.open(config.means_path, "rb") as f:
         saved = np.load(io.BytesIO(f.read()))
         means = BranchMeans(**{field.name: saved[field.name] for field in dataclasses.fields(BranchMeans)})
-    tokens, row_sets = probe_batch(base.data, config.probe_rows, PROBE_SEQ_LEN)
+    probe = probe_batch(base.data, config.probe_rows, PROBE_SEQ_LEN)
+    tokens, row_sets = probe.tokens, probe.sets
     long_rows = base.eval_tokens_per_batch // base.seq_len
     long_sets_available = base.data.tagged_eval_sets(Axis("position", base.seq_len))
     available = sum(asyncio.run(dataset.async_len()) for dataset, _ in long_sets_available)
-    long_tokens, long_sets = probe_batch(base.data, available, base.seq_len)
+    long_probe = probe_batch(base.data, available, base.seq_len)
+    long_tokens, long_sets = long_probe.tokens, long_probe.sets
     padding = -available % long_rows
     direction = means.mlp[spike, 0] / np.linalg.norm(means.mlp[spike, 0])
 
@@ -135,7 +139,7 @@ def trace(config: CollapseProbeConfig) -> dict[str, np.ndarray]:
             reads = {"attn_along": along(out["attn"]), "mlp_along": along(out["mlp"]), "stream_norm": norm(after)}
             return after, {**reads, "attn_norm": norm(out["attn"]), "mlp_norm": norm(out["mlp"])}
 
-        reads = scan_layers_open(to_dropless(cast(params)), ids, layer)[2]
+        reads = scan_layers_open(to_dropless(cast(params)), ids, None, layer)[2]
         per_token = {
             "mlp_along": reads["mlp_along"][spike],
             "mlp_norm": reads["mlp_norm"][spike],

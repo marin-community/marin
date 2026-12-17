@@ -20,6 +20,7 @@ import functools
 import io
 import json
 import logging
+import operator
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -57,7 +58,7 @@ from experiments.grug.moe_hero_ep.launch_neuron_ablation import (
     build_neuron_ablation,
     load_checkpoint_params,
 )
-from experiments.grug.moe_hero_ep.launch_residual_log import BOS_ID, scan_layers_open
+from experiments.grug.moe_hero_ep.launch_residual_log import BOS_ID, example_segment_ids, scan_layers_open
 from experiments.grug.moe_hero_ep.train import (
     GrugEvalConfig,
     _apply_hero_ep_runtime_defaults,
@@ -195,8 +196,18 @@ class BranchAblationConfig:
     output_path: str
 
 
-def probe_batch(data: LmDataConfig, num_rows: int, seq_len: int) -> tuple[np.ndarray, list[str]]:
-    """Leading windows of every validation set, taken evenly, and the set each row came from."""
+@dataclass(frozen=True)
+class ProbeBatch:
+    tokens: np.ndarray
+    segment_ids: np.ndarray
+    """The document each token belongs to; attention stays inside one, as in training."""
+    loss_weight: np.ndarray
+    sets: list[str]
+    """The validation set each row came from."""
+
+
+def probe_batch(data: LmDataConfig, num_rows: int, seq_len: int) -> ProbeBatch:
+    """Leading windows of every validation set, taken evenly."""
     sets = data.tagged_eval_sets(Axis("position", seq_len))
     lengths = [asyncio.run(dataset.async_len()) for dataset, _ in sets]
     picks: list[tuple[int, int]] = []
@@ -207,19 +218,26 @@ def probe_batch(data: LmDataConfig, num_rows: int, seq_len: int) -> tuple[np.nda
     if len(picks) < num_rows:
         raise ValueError(f"The validation sets hold only {len(picks)} windows of {seq_len} tokens")
     picks = sorted(picks[:num_rows])
-    rows = []
+    rows, segments, weights = [], [], []
     for i, (dataset, _) in enumerate(sets):
         for example in asyncio.run(dataset.get_batch([window for j, window in picks if j == i])):
             if isinstance(example, LmExample):
                 example = grug_lm_example_from_named(example)
             rows.append(np.asarray(example.tokens).reshape(-1))
-    return np.stack(rows).astype(np.int32), [sets[i][1][-1] for i, _ in picks]
+            segments.append(example_segment_ids(example))
+            weights.append(np.asarray(example.loss_weight).reshape(-1))
+    return ProbeBatch(
+        tokens=np.stack(rows).astype(np.int32),
+        segment_ids=np.stack(segments).astype(np.int32),
+        loss_weight=np.stack(weights).astype(np.float32),
+        sets=[sets[i][1][-1] for i, _ in picks],
+    )
 
 
 def run_arms(config: BranchAblationConfig) -> None:
     base = config.base
     num_layers, hidden_dim = base.model.num_layers, base.model.hidden_dim
-    tokens, row_sets = probe_batch(base.data, config.probe_rows, PROBE_SEQ_LEN)
+    probe = probe_batch(base.data, config.probe_rows, PROBE_SEQ_LEN)
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
     to_dropless = functools.partial(_to_dropless_local, implementation=base.dropless_moe_implementation)
     cast = base.trainer.mp.cast_to_compute
@@ -230,7 +248,7 @@ def run_arms(config: BranchAblationConfig) -> None:
         return bool(multihost_utils.broadcast_one_to_all(np.int32(is_main and path.exists())))
 
     @jax.jit
-    def branch_means(params, ids) -> dict[str, jax.Array]:
+    def branch_means(params, ids, segment_ids) -> dict[str, jax.Array]:
         is_bos = ids == BOS_ID
         weights = jnp.stack([~is_bos, is_bos]).astype(jnp.float32)
         nothing = jax.tree.map(lambda x: jnp.asarray(x[0]), LayerEdits.none(1, hidden_dim))
@@ -242,14 +260,16 @@ def run_arms(config: BranchAblationConfig) -> None:
                 for name, out in outputs.items()
             }
 
-        sums = scan_layers_open(to_dropless(cast(params)), ids, layer)[2]
+        sums = scan_layers_open(to_dropless(cast(params)), ids, segment_ids, layer)[2]
         counts = jnp.maximum(jnp.sum(weights, axis=(1, 2)), 1.0)
         return {name: jax.sharding.reshard(total, P()) / counts[None, :, None] for name, total in sums.items()}
 
     @jax.jit
-    def row_losses(model, ids) -> jax.Array:
-        losses = to_dropless(cast(model)).next_token_loss(ids, None, mask=AttentionMask.causal(), reduction="none")
-        return jax.sharding.reshard(jnp.mean(losses[:, :-1], axis=1), P())
+    def row_losses(model, ids, segment_ids, loss_weight) -> jax.Array:
+        mask = AttentionMask.causal().with_segment_ids(segment_ids)
+        losses = to_dropless(cast(model)).next_token_loss(ids, None, mask=mask, reduction="none")
+        row_means = jnp.sum(losses * loss_weight, axis=1) / jnp.sum(loss_weight, axis=1)
+        return jax.sharding.reshard(row_means, P())
 
     with set_mesh(mesh):
         evaluator = build_tagged_evaluator(
@@ -265,11 +285,14 @@ def run_arms(config: BranchAblationConfig) -> None:
         assert evaluator is not None
         params = load_checkpoint_params(base.model, base.checkpoint, mesh=mesh, mp=base.trainer.mp)
         sharding = jax.sharding.NamedSharding(mesh, _BATCH_SPEC)
-        ids = jax.make_array_from_callback(tokens.shape, sharding, lambda index: tokens[index])
-        means = BranchMeans(**{name: np.asarray(x) for name, x in branch_means(params, ids).items()})
+        ids, segment_ids, loss_weight = (
+            jax.make_array_from_callback(x.shape, sharding, functools.partial(operator.getitem, x))
+            for x in (probe.tokens, probe.segment_ids, probe.loss_weight)
+        )
+        means = BranchMeans(**{name: np.asarray(x) for name, x in branch_means(params, ids, segment_ids).items()})
         if is_main:
             buffer = io.BytesIO()
-            np.savez_compressed(buffer, **dataclasses.asdict(means), bos_tokens=(tokens == BOS_ID).sum())
+            np.savez_compressed(buffer, **dataclasses.asdict(means), bos_tokens=(probe.tokens == BOS_ID).sum())
             with fsspec.open(prefix_join(config.output_path, "means.npz"), "wb") as f:
                 f.write(buffer.getvalue())
 
@@ -283,17 +306,17 @@ def run_arms(config: BranchAblationConfig) -> None:
             return edited_model(params, edits, arm.experts_per_token or base.model.num_experts_per_token)
 
         arms = build_arms(num_layers, config.spike_layer)
-        plain = np.asarray(row_losses(params, ids))
+        plain = np.asarray(row_losses(params, ids, segment_ids, loss_weight))
         for arm in arms:
             path = StoragePath(prefix_join(config.output_path, f"probe/{arm.name}.json"))
             if is_done(path):
                 continue
             began = time.monotonic()
-            losses = np.asarray(row_losses(arm_model(arm), ids))
+            losses = np.asarray(row_losses(arm_model(arm), ids, segment_ids, loss_weight))
             if arm.name == "baseline":
                 logger.info("UNEDITED worst row difference from the model %g", np.abs(losses - plain).max())
             if is_main:
-                path.write_text(json.dumps({"losses": losses.tolist(), "sets": row_sets}))
+                path.write_text(json.dumps({"losses": losses.tolist(), "sets": probe.sets}))
                 logger.info("PROBE %s %.5f in %.1fs", arm.name, losses.mean(), time.monotonic() - began)
         for arm in (arm for arm in arms if arm.full):
             path = StoragePath(prefix_join(config.output_path, f"arms/{arm.name}.json"))
