@@ -14,7 +14,7 @@ from pathlib import Path
 CLUSTER = "marin"
 TARGET = "cw-rno2a"
 COMMIT = "MATHTIR_ROLLOUT_COMMIT"
-SECRET_REFS = ("secret/tasks/users/me/hf", "secret/tasks/users/me/daytona")
+SECRET_REFS = ("secret/tasks/users/me/daytona",)
 
 
 def head_commit() -> str:

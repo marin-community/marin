@@ -4,12 +4,12 @@
 """The math_tir teacher-rollout campaign: source release, sampling settings, endpoint, and attempt specs."""
 
 import hashlib
+import io
 import json
 from dataclasses import dataclass
 from typing import Any
 
 import pyarrow.parquet as pq
-from huggingface_hub import hf_hub_download
 from iris.client.client import iris_ctx
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.models import RolloutLimits, TaskRolloutSpec, TraceMode
@@ -19,6 +19,7 @@ from taskcompendium.models import TaskSpec
 
 SOURCE_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-qc-20261215-v4"
 SOURCE_REVISION = "285b929a0b84c38bb227d3b0707fde1798cf7fe6"
+SOURCE_SHA256 = "47dd548582d50907868f3228fcf6177d09185c600fed42f84980eb4412e8e31e"
 SOURCE_ROWS = 1401
 ATTEMPTS_PER_TASK = 8
 
@@ -32,6 +33,8 @@ TOP_P = 1.0
 MAX_TOTAL_TOKENS = 240_000
 
 OUTPUT = "s3://marin-rno2a/marin/users/benfeuer/mathtir-teacher-rollouts-20261217"
+SOURCE_TASKS = f"{OUTPUT}/source/tasks.parquet"
+"""The release's ``tasks.parquet``, copied once from the manifest URI in us-east-02a into this region."""
 TRIES = f"{OUTPUT}/tries"
 ENDPOINT_RECORD = f"{OUTPUT}/serving/endpoint.json"
 # The trace-repair lane wrote the shared server's record here; this lane only reads it.
@@ -77,10 +80,12 @@ def read_endpoint(record_url: str = SHARED_ENDPOINT_RECORD) -> Endpoint:
     return Endpoint(base_url=base_url, model=record["model"], endpoint_name=name, record_url=record_url)
 
 
-def load_source_tasks() -> list[SourceTask]:
-    """Download the pinned release and parse every task, ordered by task ID for stable sharding."""
-    path = hf_hub_download(SOURCE_REPO, "tasks.parquet", repo_type="dataset", revision=SOURCE_REVISION)
-    table = pq.read_table(path, columns=["id", "task_spec", "task_sha256"])
+def load_source_tasks(url: str = SOURCE_TASKS) -> list[SourceTask]:
+    """Read the pinned release's tasks, verify its bytes, and order them by task ID for stable sharding."""
+    data = StoragePath(url).read_bytes()
+    if hashlib.sha256(data).hexdigest() != SOURCE_SHA256:
+        raise ValueError(f"{url} does not have the release's sha256")
+    table = pq.read_table(io.BytesIO(data), columns=["id", "task_spec", "task_sha256"])
     if table.num_rows != SOURCE_ROWS:
         raise ValueError(f"{SOURCE_REPO}@{SOURCE_REVISION} has {table.num_rows} rows, not {SOURCE_ROWS}")
     parsed = [
