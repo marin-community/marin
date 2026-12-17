@@ -47,11 +47,8 @@ from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.python_tests import (
+    CURRICULUM_EASY_QC_COHORT,
     CURRICULUM_EASY_QC_RECIPE_REVISION,
-    CURRICULUM_EASY_QC_REPO,
-    CURRICULUM_EASY_QC_REVISION,
-    CURRICULUM_EASY_QC_ROWS,
-    CURRICULUM_EASY_QC_VERSION,
 )
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
@@ -510,14 +507,11 @@ def sources() -> list[RlDataSource]:
                 level=OversightLevel.NONE,
             ),
         ),
-        _rebuilt_cohort(
-            config=PrebuiltCohort(
-                name="curriculum-easy-qc-20261215",
-                version=CURRICULUM_EASY_QC_VERSION,
-                repo=CURRICULUM_EASY_QC_REPO,
-                revision=CURRICULUM_EASY_QC_REVISION,
-                expected_rows=CURRICULUM_EASY_QC_ROWS,
-            ),
+        _canonical_cohort(
+            # The build recipe rewrites the canonical task_spec rows, not the lowered envelopes,
+            # so the release reads through the canonical reader, as python_tests.py does. The pin
+            # is shared with python_tests.py; only the campaign inventory name differs.
+            config=replace(CURRICULUM_EASY_QC_COHORT, name="curriculum-easy-qc-20261215"),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="tasktrove-curriculum-easy-qc-20261215",

@@ -224,10 +224,10 @@ SOURCES = {
             tags=("agentic", "multi-turn", "language:python"),
             notes=(
                 "Self-contained pytest tasks. In a 10-task sample, empty and trivial submissions "
-                "failed every task. Kept with the kata tag. The 2026-12-04 canonical release is "
-                "minted by experiments/post_training/task_curation/scripts/release_mint.py @ "
-                "71f91c2cd0a184350d1686f5ef4efd130ad60a5f on the atlas-env-audit branch from this "
-                "module's converter."
+                "failed every task. Kept with the kata tag. This source resolves to the QC release "
+                "open-athena/task-trove-curriculum-easy-qc-20261215-v1, whose build is recorded in "
+                "CURRICULUM_EASY_QC_RECIPE_REVISION and which repairs the 2026-11-16 retained "
+                "release; the 2026-12-04 canonical release belongs to the earlier curation run."
             ),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
@@ -428,8 +428,10 @@ CURRICULUM_EASY_QC_RECIPE_REVISION = (
     "643c97856c3b8a33eccdaadf520adea5e9667ae6 "
     "logbooks/12695-curriculum-easy-qc/scripts/build_release.py"
 )
-"""The campaign scripts that rebuilt and published the release: it repairs 22 task specs, excludes
-3, and moves the verifier environment to the extended curriculum grader lock."""
+"""The campaign scripts that rebuilt and published the release: they repair 22 task specs, exclude
+3, and move the verifier environment to the extended curriculum grader lock. The per-task repair
+records that the build reads, and the test and reference files themselves, stay in the private
+pending release, so this pin records the procedure and not its inputs."""
 
 CURRICULUM_EASY_QC_COHORT = PrebuiltCohort(
     name="tasktrove-curriculum_easy",
