@@ -14,7 +14,7 @@ import dataclasses
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
-from typing import Any, Literal, get_origin
+from typing import Any, Literal, get_args, get_origin
 
 from verifyit.closure_scoring import ClosureFormat
 from verifyit.compat import StrEnum, tomllib
@@ -32,6 +32,8 @@ class Mode(StrEnum):
     UNSOLVABLE = "unsolvable"
     STRUCTURED_EXACT = "structured_exact"
     PREDICTED_ACTION = "predicted_action"
+    PIVOT_TOOL_CALL = "pivot_tool_call"
+    TERMINUS = "terminus"
     MCQ = "mcq"
     MATH = "math"
     NUMERIC = "numeric"
@@ -135,6 +137,35 @@ class ReasoningMarkupSpec:
 class PredictedActionSpec:
     expected_calls: tuple[FunctionCall, ...]
     numeric_tolerance: float | None = None
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
+class PivotToolCallSpec:
+    """An expert's next tool call, scored as NeMo Gym's SWE pivot verifier scores it.
+
+    ``expected_calls`` holds exactly one call. The reward is NeMo's argument match at the SWE pivot
+    agent's word-overlap threshold of 0.0; ``detail["metrics"]`` also scores the tool name alone
+    and exact arguments.
+    """
+
+    expected_calls: tuple[FunctionCall, ...]
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
+class TerminusSpec:
+    """An expert's Terminus-2 JSON action, compared by keystrokes.
+
+    The reward is NeMo Gym's string-only Terminus verifier: the concatenated keystrokes are at
+    least 0.9 similar to the expert's. A reply must parse as the Terminus-2 agent parses it, and
+    must declare the task complete when the expert did.
+    """
+
+    expected_keystrokes: tuple[str, ...]
+    expected_task_complete: bool = False
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
 
@@ -484,6 +515,8 @@ Spec = (
     UnsolvableSpec
     | StructuredExactSpec
     | PredictedActionSpec
+    | PivotToolCallSpec
+    | TerminusSpec
     | McqSpec
     | MathSpec
     | NumericSpec
@@ -535,6 +568,14 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
         "grade_predicted_action",
         CandidateEntrypoints("validate_predicted_action", "grade_predicted_action_candidate"),
     ),
+    Mode.PIVOT_TOOL_CALL: ModeDescriptor(
+        PivotToolCallSpec,
+        "grade_pivot_tool_call",
+        CandidateEntrypoints("validate_pivot_tool_call", "grade_pivot_tool_call_candidate"),
+    ),
+    Mode.TERMINUS: ModeDescriptor(
+        TerminusSpec, "grade_terminus", CandidateEntrypoints("validate_terminus", "grade_terminus_candidate")
+    ),
     Mode.MCQ: ModeDescriptor(McqSpec, "grade_mcq", CandidateEntrypoints("validate_mcq", "grade_mcq_candidate")),
     Mode.MATH: ModeDescriptor(
         MathSpec, "grade_math", CandidateEntrypoints("validate_math", "grade_math_text_candidate")
@@ -580,6 +621,9 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
+FunctionCallSpec = PredictedActionSpec | PivotToolCallSpec
+"""Specs whose candidate is the reply's final function calls."""
+FUNCTION_CALL_MODES = frozenset(MODES[spec_type] for spec_type in get_args(FunctionCallSpec))
 
 
 def mode_of(spec: Spec) -> Mode:
@@ -715,7 +759,7 @@ def spec_from_table(table: dict[str, Any]) -> Spec:
 
 def parse_spec(text: str) -> Spec:
     table = tomllib.loads(text)
-    if table.get("mode") == Mode.PREDICTED_ACTION and isinstance(table.get("expected_calls"), list):
+    if table.get("mode") in FUNCTION_CALL_MODES and isinstance(table.get("expected_calls"), list):
         for call in table.get("expected_calls", []):
             if isinstance(call, dict) and isinstance(call.get("arguments"), str):
                 call["arguments"] = json.loads(call["arguments"], object_pairs_hook=unique_object)
