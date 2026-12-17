@@ -89,6 +89,9 @@ def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:AMC23")})
 
 
+OLYMPIAD_JUDGE_MAX_COMPLETION_TOKENS = 32768
+
+
 def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -> TaskSpec:
     answers = reference_answers(row.data["answer"])
     judge = (
@@ -114,7 +117,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             },
             label_scan="whole",
             label_case="upper",
-            max_completion_tokens=32768,
+            max_completion_tokens=OLYMPIAD_JUDGE_MAX_COMPLETION_TOKENS,
         )
         if judged
         else None
