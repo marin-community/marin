@@ -46,7 +46,7 @@ from experiments.post_training.task_curation.verify_empty_submissions import (
 class _ShellSimDockerFactory(MachineFactory):
     backend = Backend.DOCKER
 
-    def matches(self, spec: MachineSpec) -> bool:
+    def matches(self, _spec: MachineSpec) -> bool:
         return True
 
     async def create(self, spec: MachineSpec) -> Machine:
@@ -61,26 +61,12 @@ _DIGEST_IMAGE = f"ubuntu:24.04@sha256:{'0' * 64}"
 def _agent_machine_lowered_spec(
     *, setup_command: str, answer_type: AnswerType = AnswerType.WORKSPACE_STATE
 ) -> LoweredSpec:
-    if answer_type is AnswerType.TEXT:
-        verifier = (
-            "#!/bin/sh\n"
-            "mkdir -p /logs/verifier\n"
-            "if [ -f /app/answer.txt ]; then\n"
-            '  printf \'{"reward": 0.0, "total": 2, "report": 1}\\n\' > /logs/verifier/reward.json\n'
-            "  exit 0\n"
-            "fi\n"
-            "exit 1\n"
-        )
-    else:
-        verifier = (
-            "#!/bin/sh\n"
-            "mkdir -p /logs/verifier\n"
-            'if [ "$(cat /etc/task-ready)" = "yes" ]; then\n'
-            '  printf \'{"reward": 0.0, "total": 2, "report": 1}\\n\' > /logs/verifier/reward.json\n'
-            "  exit 0\n"
-            "fi\n"
-            "exit 1\n"
-        )
+    reward_path = "/logs/verifier/reward.json"
+    reward = '{"reward": 0.0, "total": 2, "report": 1}'
+    condition = "-f /app/answer.txt" if answer_type is AnswerType.TEXT else '"$(cat /etc/task-ready)" = "yes"'
+    verifier = (
+        "#!/bin/sh\n" "mkdir -p /logs/verifier\n" f"test {condition} || exit 1\n" f"echo '{reward}' > {reward_path}\n"
+    )
     task = TaskSpec(
         id="agent-machine-fixture",
         context=ConversationInput(events=(TextMessage(role="user", content="Solve the task."),)),
@@ -98,9 +84,7 @@ def _agent_machine_lowered_spec(
             cwd="/app",
             placement=AgentMachine(),
             answer_path="/app/answer.txt" if answer_type is AnswerType.TEXT else None,
-            reward=FileReward(
-                files=(RewardFile(path="/logs/verifier/reward.json", format=RewardFileFormat.JSON_METRICS),)
-            ),
+            reward=FileReward(files=(RewardFile(path=reward_path, format=RewardFileFormat.JSON_METRICS),)),
         ),
         source=Source(dataset="calibforge-test", revision="1", row="0", importer_revision="6"),
         resources=ResourceGroups(

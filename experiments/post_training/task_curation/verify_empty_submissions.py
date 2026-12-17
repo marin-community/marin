@@ -126,7 +126,7 @@ def sample_by_base(specs: dict[str, LoweredSpec], bases: dict[str, str], per_bas
     return chosen
 
 
-def _agent_machine_runtime(shape: MachineShape, network: NetworkPolicy) -> MachineRuntimeSpec:
+def _qualification_runtime(shape: MachineShape, network: NetworkPolicy) -> MachineRuntimeSpec:
     return MachineRuntimeSpec(
         network=network,
         cpus=shape.cpus,
@@ -143,6 +143,7 @@ def _liveness_request(
     shape: MachineShape,
     network: NetworkPolicy,
 ) -> MachineSpec:
+    # Apply the run's requested policy and published shape after resolving the grader requirements.
     base_request = machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR)
     return replace(
         base_request,
@@ -157,14 +158,11 @@ def _liveness_request(
 async def _grade_empty_in_agent_machine(
     task: TaskSpec, shape: MachineShape, machines: ShellboxContext, network: NetworkPolicy
 ) -> GradeResult:
-    """Set up the task machine with rollout's preparation and grade the empty attempt in place.
-
-    Machine setup failures propagate as ``MachineSetupError``.
-    """
+    """Prepare the task machine with the rollout runtime and grade the empty workspace."""
     # Verifier resources join the staged set so their capabilities reach the request;
     # grading stages them again under its own archive.
     resources = (*task.resources.all, *task.resources.worker, *task.resources.verifier)
-    runtime = _agent_machine_runtime(shape, network)
+    runtime = _qualification_runtime(shape, network)
     async with prepare_machine(
         task.environment_requirements, resources, machines, runtime, cleanup_timeout=PREPARATION_TIMEOUT
     ) as machine:
