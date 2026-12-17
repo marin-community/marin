@@ -102,7 +102,9 @@ class McqExtraction(StrEnum):
     ``Final Answer: X``, where X must be a standalone letter. ``FINAL_CHOICE`` reads one option
     letter (including LaTeX, Markdown, parenthesis, and labeled-option-text wrappers) or matching
     option text from the final answer, failing closed on ambiguity, prose discussion, or
-    out-of-range letters.
+    out-of-range letters. A labeled-option answer such as ``\boxed{\textbf{(D)}~182}`` needs
+    ``option_texts`` so the label and its text can be checked against each other; without them
+    that form reads as no answer.
     """
 
     ANSWER_LINE = "answer_line"

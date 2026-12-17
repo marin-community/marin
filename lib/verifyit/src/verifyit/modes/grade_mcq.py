@@ -19,8 +19,10 @@ from verifyit.adapters.completion import final_text
 from verifyit.compat import StrEnum
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
 from verifyit.modes.extract import (
+    BOLD_MARKERS,
     BOXED,
     EMPHASIS,
+    brace_end,
     collapse_whitespace,
     extract_boxed,
     last_line,
@@ -42,35 +44,25 @@ _LATEX_TEXT_WRAPPERS = (r"\textbf", r"\text", r"\mathbf", r"\mathrm", r"\mathit"
 _ENCLOSING_COMMANDS = (*_LATEX_TEXT_WRAPPERS, r"\boxed")
 _CLAIM_BODY = r"(?:the\s+)?(?:final\s+)?(?:correct\s+)?(?:answer|option|choice)(?:\s+is\s*:?|\s*:)"
 _CHOICE_CLAIM = re.compile(
-    rf"(?:^|[.?!,;]\s+)(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
-    rf"(?:(?P<bold>\*\*|__){_CLAIM_BODY}(?P=bold)|{_CLAIM_BODY})\s*(.+)$",
+    rf"(?:^|[.?!,;]\s+)(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?{_CLAIM_BODY}\s*(?P<answer>.+)$",
     re.IGNORECASE,
 )
 _ENCLOSED_LETTER = re.compile(r"^(?:\(\s*([A-Za-z])\s*\)|\[\s*([A-Za-z])\s*\]|([A-Za-z]))[.)]?$")
-_CONJUNCTIONS = r"(?i:or|and|not|but|instead|rather)"
+_CONJUNCTIONS = r"(?i:or|and|but|instead|rather)"
 _CONJUNCTED_LETTER = re.compile(rf"\b{_CONJUNCTIONS}\b(?:\s+(?:option|choice|answer)\b)?[^\w]*([A-Z])(?![A-Za-z0-9])")
-"""An uppercase letter joined to a conjunction, as in `\\boxed{D} or B`: a second stated answer."""
-_LEADING_CONJUNCTED_LETTER = re.compile(rf"([A-Z])(?![A-Za-z0-9])[^\w]*{_CONJUNCTIONS}\b")
-"""An uppercase letter joined to a following conjunction, as in `B or \\boxed{D}`."""
+"""A letter joined to a preceding conjunction, as in `\\boxed{D} or B`: a second stated answer."""
+_LEADING_CONJUNCTED_LETTER = re.compile(rf"(?<![A-Za-z0-9])([A-Za-z])(?![A-Za-z0-9])[^\w]*{_CONJUNCTIONS}\b")
+"""A letter joined to a following conjunction, as in `B or \\boxed{D}`."""
+_TRAILING_LETTER = re.compile(r"(?<![A-Za-z0-9])([A-Za-z])[)\]}*_$.,;:!\s]*$")
+"""A lone letter that ends the line, as in `\\boxed{D}, B` or `\\boxed{D} or b`."""
+_NOT_BEFORE = re.compile(r"(?i)\bnot$")
+"""A letter `not` excludes states no answer, so `\\boxed{D}, not B` reads as D alone."""
 _LABELED_CHOICE_PREFIX = re.compile(
     r"^(?:\(\s*([A-Za-z])\s*\)|\[\s*([A-Za-z])\s*\]|([A-Za-z])[.)])\s*(?:[~:]|\\[\s,;:]|\s)*(.+)$",
     re.DOTALL,
 )
 _LATEX_SPACES = re.compile(r"(?:\\(?:quad|qquad|,|;|:|\s)|~)+")
-
-
-def _closing_brace(text: str, body: int) -> int:
-    """Index of the matching ``}`` for an opening brace right before ``body``, or ``-1``."""
-    depth = 0
-    for index in range(body, len(text)):
-        char = text[index]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            if depth == 0:
-                return index
-            depth -= 1
-    return -1
+_EMPHASIS_MARKS = re.compile("|".join(BOLD_MARKERS))
 
 
 def _boxed_spans(text: str) -> list[tuple[int, int]]:
@@ -78,7 +70,7 @@ def _boxed_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     pos = 0
     while (start := text.find(BOXED, pos)) >= 0:
-        end = _closing_brace(text, start + len(BOXED))
+        end = brace_end(text, start + len(BOXED))
         if end < 0:
             break
         spans.append((start, end + 1))
@@ -103,9 +95,9 @@ def _strip_boxed(text: str) -> str:
 
 
 def _leading_letter(text: str) -> str | None:
-    """The letter ``text`` opens with, ignoring surrounding punctuation, or ``None``."""
-    match = re.match(r"[\s,.;:()\[\]{}$*_\\]*([A-Za-z])(?![A-Za-z0-9])", text)
-    return match.group(1).upper() if match else None
+    """The uppercase option letter ``text`` opens with after its wrappers; lowercase is prose."""
+    match = re.match(r"[\s(\[{*_$\\]*([A-Z])(?![A-Za-z0-9])", _strip_choice_wrappers(text))
+    return match.group(1) if match else None
 
 
 def _unwrap_latex_group(text: str, prefix: str) -> tuple[str, str] | None:
@@ -113,20 +105,38 @@ def _unwrap_latex_group(text: str, prefix: str) -> tuple[str, str] | None:
     if not text.startswith(prefix + "{"):
         return None
     body = len(prefix) + 1
-    end = _closing_brace(text, body)
+    end = brace_end(text, body)
     if end < 0:
         return None
     return text[body:end].strip(), text[end + 1 :].strip()
 
 
+def _choice_prose(text: str) -> str:
+    """``text`` with math spans and LaTeX or Markdown decoration removed."""
+    value = re.sub(r"\$[^$]*\$", " ", text)
+    value = re.sub(r"\\[A-Za-z]+", " ", value)
+    return re.sub(r"[{}$*_]", " ", value)
+
+
 def _unboxed_choices(text: str) -> set[str]:
-    """Option letters ``text`` states outside a box: one it claims, or one joined to a conjunction."""
+    """Option letters ``text`` states outside a box.
+
+    A letter states a choice when an answer claim introduces it, when a conjunction joins
+    it, or when it ends the line. An article, an acronym, or a math variable does not.
+    """
+    cleaned = _choice_prose(text)
     letters: set[str] = set()
-    if claim := _CHOICE_CLAIM.search(text):
-        if (claimed := _leading_letter(claim.group(2))) is not None:
+    if claim := _CHOICE_CLAIM.search(cleaned):
+        if (claimed := _leading_letter(claim.group("answer"))) is not None:
             letters.add(claimed)
-    letters.update(match.group(1) for match in _CONJUNCTED_LETTER.finditer(text))
-    letters.update(match.group(1) for match in _LEADING_CONJUNCTED_LETTER.finditer(text))
+    for match in _CONJUNCTED_LETTER.finditer(cleaned):
+        letters.add(match.group(1).upper())
+    for match in _LEADING_CONJUNCTED_LETTER.finditer(cleaned):
+        letters.add(match.group(1).upper())
+    for match in _TRAILING_LETTER.finditer(cleaned):
+        if _NOT_BEFORE.search(cleaned[: match.start()].rstrip(" ([")):
+            continue
+        letters.add(match.group(1).upper())
     return letters
 
 
@@ -231,8 +241,9 @@ def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tupl
         stated = _unboxed_choices(_strip_boxed(line)) & set(letters)
         return parsed[0] if stated <= {parsed[0]} else None
     # 2. Explicit answer/option claim on the final line (e.g. `The answer is (D).`, `Answer: **D**`).
-    if claim := _CHOICE_CLAIM.search(line):
-        return _parse_choice_expression(claim.group(2), letters, option_texts)
+    #    Markdown emphasis can wrap the whole claim (`**The answer is D.**`), so it is removed first.
+    if claim := _CHOICE_CLAIM.search(_EMPHASIS_MARKS.sub("", line)):
+        return _parse_choice_expression(claim.group("answer"), letters, option_texts)
     # 3. Last boxed expression earlier in the response.
     if (boxed := extract_boxed(stripped)) is not None:
         return _parse_choice_expression(boxed, letters, option_texts)

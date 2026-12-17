@@ -23,21 +23,21 @@ _LATEX_BRACE = re.compile(r"\\.|[{}]")
 CLAIM_QUALIFIERS = r"(?:the\s+)?(?:final\s+)?"
 _CLAIM_VERB = r"\s+(?:is|equals)(?:\b|(?=__))"
 _CLAIM_MARKER = rf"(?:{_CLAIM_VERB}(?:\s*:)?|\s*:)"
-_BOLD_MARKERS = (r"\*\*", "__")
-_BOLD_DELIMITER = "|".join(_BOLD_MARKERS)
+BOLD_MARKERS = (r"\*\*", "__")
+_BOLD_DELIMITER = "|".join(BOLD_MARKERS)
 
 
 def _claim_prefix(subject: str) -> str:
     plain = subject + _CLAIM_MARKER
     bold = "|".join(
         rf"{marker}{subject}(?:{marker}{_CLAIM_MARKER}|{_CLAIM_VERB}{marker}\s*:|{_CLAIM_MARKER}{marker})"
-        for marker in _BOLD_MARKERS
+        for marker in BOLD_MARKERS
     )
     return rf"(?:{plain}|{bold})"
 
 
 def _punctuation_gap(punctuation: str) -> str:
-    boundaries = "|".join(rf"(?<={punctuation}{marker})" for marker in ("", *_BOLD_MARKERS))
+    boundaries = "|".join(rf"(?<={punctuation}{marker})" for marker in ("", *BOLD_MARKERS))
     return rf"(?:{boundaries})\s+"
 
 
@@ -47,7 +47,7 @@ _CLAIM_PREFIX = rf"(?:{_ANSWER_PREFIX}|{_RESULT_PREFIX}|####(?=\s|$))"
 _SENTENCE_GAP = _punctuation_gap(r"\.")
 _CLAIM_GAP = _punctuation_gap(r"[.?!,;]")
 _CORRECTION_LABEL = r"(?:correction|(?:in\s+)?conclusion|(?:wait,\s+)?i\s+(?:was\s+wrong|made\s+an\s+error))"
-_BOLD_CORRECTION = "|".join(rf"{marker}{_CORRECTION_LABEL}(?:\s*:{marker}|{marker}\s*:)" for marker in _BOLD_MARKERS)
+_BOLD_CORRECTION = "|".join(rf"{marker}{_CORRECTION_LABEL}(?:\s*:{marker}|{marker}\s*:)" for marker in BOLD_MARKERS)
 _CORRECTION_INTRO = rf"(?:{_CORRECTION_LABEL}\s*:|{_BOLD_CORRECTION})"
 _FINAL_CLAIM = re.compile(
     rf"(?:(?:^|{_CLAIM_GAP})(?:{_CORRECTION_INTRO}\s*)?|(?P<colon>(?<=:)\s*))"
@@ -83,6 +83,20 @@ def unwrap_enclosing_fence(text: str) -> str:
     return unwrap_fence(stripped)
 
 
+def brace_end(text: str, body: int) -> int:
+    """Index of the ``}`` closing a group whose content starts at ``body``, or ``-1``."""
+    depth = 0
+    for index in range(body, len(text)):
+        char = text[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            if depth == 0:
+                return index
+            depth -= 1
+    return -1
+
+
 def extract_boxed(text: str) -> str | None:
     """The brace-balanced content of the last ``\\boxed{...}``, or ``None`` when there is none.
 
@@ -92,16 +106,8 @@ def extract_boxed(text: str) -> str | None:
     if start < 0:
         return None
     body = start + len(BOXED)
-    depth = 0
-    for index in range(body, len(text)):
-        char = text[index]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            if depth == 0:
-                return text[body:index].strip()
-            depth -= 1
-    return None
+    end = brace_end(text, body)
+    return None if end < 0 else text[body:end].strip()
 
 
 def last_line(text: str) -> str | None:

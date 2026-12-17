@@ -283,6 +283,18 @@ FINAL_CHOICE_SPEC = McqSpec(
         (r"The answer is $D$.", 1.0, "D"),
         (r"The answer is \textbf{(D)}.", 1.0, "D"),
         (r"\boxed{D} A quick check confirms it.", 1.0, "D"),
+        # Prose after the box is not a second answer: a new sentence, an article, an
+        # acronym, a math variable, or a letter `not` excludes.
+        (r"The answer is \boxed{D}. A quick check confirms it.", 1.0, "D"),
+        (r"The answer is \boxed{D}, a prime number.", 1.0, "D"),
+        (r"The answer is \boxed{D} and a prime number.", 1.0, "D"),
+        (r"Answer: \boxed{D}: a total of 182.", 1.0, "D"),
+        (r"From triangle ABC and the formula, the answer is \boxed{D}.", 1.0, "D"),
+        (r"Since $P$ is on $AB$ and $Q$ is on $CD$, the answer is \boxed{D}.", 1.0, "D"),
+        (r"The answer is \boxed{D}, not B.", 1.0, "D"),
+        # Bold may wrap the whole claim rather than only the letter.
+        ("**The answer is D.**", 1.0, "D"),
+        ("**Answer**: D", 1.0, "D"),
         ("Maybe A.</think>\n" + r"The answer is \boxed{\textbf{(D)}}", 1.0, "D"),
         ("First I wrote \\boxed{A}.\nActually, the answer is D.", 1.0, "D"),
         # Wrong option letter or wrong option text.
@@ -298,7 +310,10 @@ FINAL_CHOICE_SPEC = McqSpec(
         # A second option letter outside the box contradicts the boxed answer.
         (r"\boxed{D} or B", 0.0, None),
         (r"\boxed{D} or option B", 0.0, None),
+        (r"\boxed{D} or \textbf{B}", 0.0, None),
         ("B or " + r"\boxed{D}", 0.0, None),
+        (r"\boxed{D}, B", 0.0, None),
+        (r"So the answer is \boxed{D} / B.", 0.0, None),
         ("Answer: B, not " + r"\boxed{D}.", 0.0, None),
         ("Answer: (B), not " + r"\boxed{D}.", 0.0, None),
         (r"\boxed{\textbf{(D)}~93}", 0.0, None),
