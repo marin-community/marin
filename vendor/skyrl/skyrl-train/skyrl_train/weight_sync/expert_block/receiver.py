@@ -10,10 +10,12 @@ backend that was tested.
 """
 
 from dataclasses import asdict
+from importlib.metadata import version
 
 import torch
 
 from skyrl_train.weight_sync.expert_block.groups import Rendezvous, destroy_groups
+from skyrl_train.weight_sync.expert_block.nccl_runtime import nccl_runtime
 from skyrl_train.weight_sync.expert_block.schedule import Schedule, from_wire
 from skyrl_train.weight_sync.expert_block.source_views import LAYER_PREFIX, ROUTED_EXPERTS, dtype_name
 from skyrl_train.weight_sync.expert_block.stream import Stream, bind, storage_identity
@@ -68,6 +70,10 @@ class ExpertBlockReceiver:
         self.expert_maps: dict[str, tuple[int, ...]] = {}
         self.groups = {}
         self.stream: Stream | None = None
+
+    def loaded_nccl(self) -> dict:
+        """Check the runtime in the GPU worker that owns the model."""
+        return {"device": self.gpu_uuid, **nccl_runtime(expected_version=version("nvidia-nccl-cu13"))}
 
     def inventory(self) -> dict:
         """Check that this transport can write into the model, and report what this worker holds."""
