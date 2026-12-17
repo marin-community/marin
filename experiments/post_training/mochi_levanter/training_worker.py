@@ -164,8 +164,8 @@ def _train_step(
     timeout: int,
     continuation: ContinuationCheck | None,
     timing: PhaseBreakdown,
-) -> tuple[GrugTrainState, dict, tuple[np.ndarray, ...], tuple[np.ndarray, ...] | None]:
-    """Return the new state, the update report, and each row's action scores and nonfinite-loss flags (or None)."""
+) -> tuple[GrugTrainState, dict, dict[str, tuple[np.ndarray, ...] | None]]:
+    """Return the new state, the update report, and the per-row outputs the driver receives by name."""
     with timing.span("levanter_stage"):
         staged = jax.block_until_ready(_put_rank(batch, mesh))
     counts = _global_token_counts(batch)
@@ -204,12 +204,14 @@ def _train_step(
         counts=counts,
         memory=memory,
     )
-    actions = _scored(metrics["action_log_probs"], batch)
-    # Copy per-token loss flags to the host only for an update that has a nonfinite loss token.
-    nonfinite = _scored(metrics["nonfinite_loss"], batch) if report["nonfinite_loss_tokens"] else None
+    outputs = {
+        "action_log_probs": _scored(metrics["action_log_probs"], batch),
+        # Copy per-token loss flags to the host only for an update that has a nonfinite loss token.
+        "nonfinite_loss": _scored(metrics["nonfinite_loss"], batch) if report["nonfinite_loss_tokens"] else None,
+    }
     if timing.enabled:
         _record_device_memory(report["step"], memory)
-    return state, report, actions, nonfinite
+    return state, report, outputs
 
 
 class TrainingWorker:
@@ -314,7 +316,7 @@ class TrainingWorker:
             context = mesh.shape["context"]
             with timing.span("levanter_pack"):
                 batch = pack_rank(payload["batch"], model=MOCHI_MODEL, context_rank=rank % context, context_size=context)
-            self.state, metrics, actions, nonfinite = _train_step(
+            self.state, metrics, outputs = _train_step(
                 self.state,
                 batch,
                 update=self.update,
@@ -324,13 +326,7 @@ class TrainingWorker:
                 timing=timing,
             )
             self.continuation = None
-            return {
-                "rank": rank,
-                "step": int(self.state.step),
-                "metrics": metrics,
-                "action_log_probs": actions,
-                "nonfinite_loss": nonfinite,
-            }
+            return {"rank": rank, "step": int(self.state.step), "metrics": metrics, **outputs}
 
     def __call__(self, method: str, payload: dict):
         if method == "initialize":

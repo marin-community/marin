@@ -95,36 +95,39 @@ def _multi_turn_metrics(batch: OnlineBatch, histories: list[list[tuple[int, int]
     }
 
 
-def _scored_rollouts(
-    data: TrainingInputBatch,
-    batch: OnlineBatch,
-    groups: list[str],
-    actions: np.ndarray,
-    nonfinite: np.ndarray | None,
-    decisions: TokenDecisions | None,
-) -> list[ScoredRollout]:
-    """Split the learner's per-action outputs back into each admitted row's response."""
-    spans = data.metadata.get("response_turn_spans")
-    ends = np.cumsum([np.count_nonzero(row.loss_mask > 0) for row in batch.rows])
-    rollouts = []
-    rows = zip(batch.rows, groups, np.r_[0, ends[:-1]], ends, strict=True)
-    for index, (row, uid, start, end) in enumerate(rows):
-        assert row.advantages is not None and row.rollout_logprobs is not None
-        part = slice(start, end)
-        rollouts.append(
-            ScoredRollout(
-                group=uid,
-                token_ids=row.tokens[len(row.tokens) - len(row.loss_mask) :],
-                loss_mask=row.loss_mask,
-                behavior_logprobs=row.rollout_logprobs,
-                advantages=row.advantages,
-                trainer_logprobs=actions[part],
-                nonfinite_loss=None if nonfinite is None else nonfinite[part],
-                decisions=None if decisions is None else TokenDecisions(*(mask[part] for mask in decisions)),
-                turn_spans=() if spans is None else spans[index],
+@dataclass(frozen=True)
+class _StepInputs:
+    """One step's finalized training input, its packed rows and each row's group ID."""
+
+    data: TrainingInputBatch
+    batch: OnlineBatch
+    groups: list[str]
+
+    def rollouts(
+        self, actions: np.ndarray, nonfinite: np.ndarray | None, decisions: TokenDecisions | None
+    ) -> list[ScoredRollout]:
+        """Split the learner's per-action outputs back into each admitted row's response."""
+        spans = self.data.metadata.get("response_turn_spans")
+        ends = np.cumsum([np.count_nonzero(row.loss_mask > 0) for row in self.batch.rows])
+        rollouts = []
+        rows = zip(self.batch.rows, self.groups, np.r_[0, ends[:-1]], ends, strict=True)
+        for index, (row, uid, start, end) in enumerate(rows):
+            assert row.advantages is not None and row.rollout_logprobs is not None
+            part = slice(start, end)
+            rollouts.append(
+                ScoredRollout(
+                    group=uid,
+                    token_ids=row.tokens[len(row.tokens) - len(row.loss_mask) :],
+                    loss_mask=row.loss_mask,
+                    behavior_logprobs=row.rollout_logprobs,
+                    advantages=row.advantages,
+                    trainer_logprobs=actions[part],
+                    nonfinite_loss=None if nonfinite is None else nonfinite[part],
+                    decisions=None if decisions is None else TokenDecisions(*(mask[part] for mask in decisions)),
+                    turn_spans=() if spans is None else spans[index],
+                )
             )
-        )
-    return rollouts
+        return rollouts
 
 
 @dataclass(frozen=True)
@@ -222,9 +225,7 @@ class MochiTrainer(RayPPOTrainer):
 
     def _record_update(
         self,
-        data: TrainingInputBatch,
-        batch: OnlineBatch,
-        groups: list[str],
+        inputs: _StepInputs,
         status: dict[str, float],
         actions: np.ndarray,
         *,
@@ -233,7 +234,7 @@ class MochiTrainer(RayPPOTrainer):
     ) -> None:
         """Hand one update's diagnostics to the background writer."""
         assert self.diagnostics is not None
-        run, consumed, rejected = self.diagnostics.run, data.metadata.get(_ROLLOUT_FATES), self._rejected_fates
+        run, consumed, rejected = self.diagnostics.run, inputs.data.metadata.get(_ROLLOUT_FATES), self._rejected_fates
         bounds = RatioBounds.from_algorithm(self.cfg.trainer.algorithm)
         totals = UpdateTotals(
             step=self.global_step,
@@ -246,20 +247,17 @@ class MochiTrainer(RayPPOTrainer):
         )
 
         def build():
-            rollouts = _scored_rollouts(data, batch, groups, actions, nonfinite, decisions)
+            rollouts = inputs.rollouts(actions, nonfinite, decisions)
             return step_records(consumed, rejected, rollouts, run=run, bounds=bounds, totals=totals)
 
         self.diagnostics.submit(self.global_step, build)
 
-    async def _record_rejected_update(
-        self, data: TrainingInputBatch, batch: OnlineBatch, groups: list[str], update: RejectedUpdate
-    ) -> None:
+    async def _record_rejected_update(self, inputs: _StepInputs, update: RejectedUpdate) -> None:
         """Record a rejected update before its step fails, waiting a bounded time for earlier and own writes."""
         if self.diagnostics is None:
             return
         await asyncio.to_thread(self.diagnostics.wait, _DIAGNOSTICS_WAIT)
-        metrics, actions = update.metrics, update.actions
-        self._record_update(data, batch, groups, metrics, actions, nonfinite=update.nonfinite_loss, decisions=None)
+        self._record_update(inputs, update.metrics, update.actions, nonfinite=update.nonfinite_loss, decisions=None)
         await asyncio.to_thread(self.diagnostics.wait, _DIAGNOSTICS_WAIT)
 
     def pad_batch(self, training_input):
@@ -300,13 +298,14 @@ class MochiTrainer(RayPPOTrainer):
         if self.cfg.generator.sampling_params.logprobs and any(row.score_topk_indices is None for row in batch.rows):
             raise ValueError("Missing behavior candidates for score centering")
         rollout = _rollout_metrics(batch, data.metadata.get("response_turn_spans"))
+        inputs = _StepInputs(data, batch, groups)
         if step_wall is not None:
             step_wall.start("policy_training")
         with Timer("train_critic_and_policy", self.all_timings), critical_phase("train_step", self.global_step):
             try:
                 status, actions = await asyncio.to_thread(self.policy_model.train_batch, batch, self.global_step)
             except RejectedUpdate as update:
-                await self._record_rejected_update(data, batch, groups, update)
+                await self._record_rejected_update(inputs, update)
                 raise
         self._acknowledge_update(status, batch, rollout)
         self.all_metrics.update(rollout.metrics)
@@ -321,7 +320,7 @@ class MochiTrainer(RayPPOTrainer):
             )
         self.all_metrics.update(diagnostics)
         if self.diagnostics is not None:
-            self._record_update(data, batch, groups, status, actions, nonfinite=None, decisions=decisions)
+            self._record_update(inputs, status, actions, nonfinite=None, decisions=decisions)
         status.update(
             raw_grad_norm=status["grad_norm"],
             policy_loss=status["loss"],
