@@ -818,7 +818,7 @@ _SCAN_DEFAULTS = REPO_ROOT / "vendor/skyrl/skyrl-train/skyrl_train/config"
 def _normalize(value: Any) -> Any:
     if isinstance(value, dict):
         if value.get("enabled") is False:
-            return {"enabled": False}
+            return {}
         return {key: item for key, child in value.items() if (item := _normalize(child)) not in (None, {}, [])}
     return [_normalize(item) for item in value] if isinstance(value, list) else value
 
