@@ -504,10 +504,7 @@ class K8sSource:
             namespace = metadata.get("namespace") or "default"
             deployment_name = metadata.get("name") or _FINELOG_FALLBACK_SERVER
             pod_spec = ((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}
-            container = next(
-                (item for item in pod_spec.get("containers") or [] if item.get("name") == _FINELOG_CONTAINER),
-                {},
-            )
+            container = _deployment_container(deployment, _FINELOG_CONTAINER) or {}
             resources = container.get("resources") or {}
             requests = resources.get("requests") or {}
             limits = resources.get("limits") or {}
