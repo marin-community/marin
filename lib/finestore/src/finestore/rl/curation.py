@@ -184,6 +184,7 @@ class SourceOrigin(StrEnum):
     POLARIS_PROJECT = "POLARIS-Project"
     PRIME_RL = "PRIME-RL"
     PRIME_INTELLECT = "PrimeIntellect"
+    PRINCETON_PLI = "PrincetonPLI"
     PROJECT_NUMINA = "project-numina"
     REASONING_GYM = "Reasoning Gym"
     RST = "RST"
