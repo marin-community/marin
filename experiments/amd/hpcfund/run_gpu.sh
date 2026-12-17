@@ -14,6 +14,9 @@ export PYTHONUNBUFFERED=1
 # A later --xla_gpu_enable_command_buffer=... in the caller's XLA_FLAGS overrides this.
 export XLA_FLAGS="--xla_gpu_enable_command_buffer= $XLA_FLAGS"
 
+# Cross-node Tree+LL all-reduces sometimes sum one node's stale inputs (2x loss and gradients on 2x8 MI355X); Simple avoids it.
+export NCCL_PROTO=${NCCL_PROTO:-Simple}
+
 # Across nodes, data parallelism all-reduces each layer's expert gradients over the NICs inside the backward
 # layer scan. These flags let XLA run up to 4 collectives at once, move each all-reduce into the next scan
 # iteration and start collectives early, so most of that traffic overlaps compute. They are opt-in because more
