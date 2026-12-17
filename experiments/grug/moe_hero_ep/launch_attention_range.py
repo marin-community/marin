@@ -107,6 +107,8 @@ def chunk_attention(q, k, queries, lower, from_start, window: int | None):
     if window is not None:
         near = queries[:, None] - position < window
         allowed = allowed & (near | (from_start[:, None, :] < DOCUMENT_START))
+    # Padding may attend to nothing at all, which would make its softmax NaN. It attends to itself instead.
+    allowed = allowed | (position == queries[:, None])
     scores = jnp.einsum("bqhd,bkhd->bhqk", q[:, queries], k) / np.sqrt(q.shape[-1])
     return jax.nn.softmax(jnp.where(allowed[:, None], scores, -jnp.inf), axis=-1)
 
