@@ -274,6 +274,7 @@ def repair_lane(
     text_budget: float | None = None,
     total_limit: int | None = None,
     checkpoint_size: int = CHECKPOINT,
+    extra_pending: int = 0,
 ) -> None:
     """Run a bounded queue with acceptance reservations and restartable compact receipts."""
     prefix = f"{ROOT}/{name}"
@@ -374,7 +375,7 @@ def repair_lane(
                     len(pending) >= workers
                     or accepted[family] + reserved_families[family] >= limits[family]
                     or per_task[task] + reserved_tasks[task] >= TASK_CAP
-                    or (total_limit is not None and accepted.total() + len(pending) >= total_limit)
+                    or (total_limit is not None and accepted.total() + len(pending) >= total_limit + extra_pending)
                 ):
                     deferred.append(row)
                     continue
@@ -394,6 +395,9 @@ def repair_lane(
                 reserved_families[family] -= 1
                 reserved_tasks[task] -= 1
                 receipt, joined = future.result()
+                if joined is not None and total_limit is not None and accepted.total() >= total_limit:
+                    receipt = {**receipt, "stage": "place_filled"}
+                    joined = None
                 receipts.append(receipt)
                 rollout_id = receipt["rollout_id"]
                 done.add(rollout_id)
@@ -811,6 +815,7 @@ def rederive(
         extra_guidance=INDEPENDENT_DERIVATION,
         text_budget=text_budget,
         total_limit=len(bank) + missing,
+        extra_pending=workers - 1 if text_budget is not None else 0,
     )
 
 
@@ -892,7 +897,16 @@ def main() -> None:
         recover_pivots(draw, selected, references, args.workers, args.open_seats)
         return
     if args.phase == "rederive":
-        rederive(draw, selected, references, prior=tuple(args.lanes), wait_lanes=args.wait_lanes, workers=args.workers)
+        rederive(
+            draw,
+            selected,
+            references,
+            prior=tuple(args.lanes),
+            wait_lanes=args.wait_lanes,
+            workers=args.workers,
+            reserved_sandbox_seats=args.reserved_sandbox_seats,
+            text_budget=args.text_candidate_seconds,
+        )
         return
     if args.phase == "inspect":
         preferred = {}

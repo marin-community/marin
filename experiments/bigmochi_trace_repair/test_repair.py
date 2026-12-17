@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from experiments.bigmochi_trace_repair import common, deepseek_continue, run
+from experiments.bigmochi_trace_repair import block1, common, deepseek_continue, run
 
 
 def test_locate_can_see_the_discarded_text_but_rewrite_cannot(monkeypatch):
@@ -160,3 +160,28 @@ def test_length_fallback_preserves_pivot_and_respects_mcqa_cap(monkeypatch, mult
     assert generation_limits == expected
     assert all(prefill == prefix + pivot for prefill, *_ in requests)
     assert len({seed for *_, seed in requests}) == len(requests)
+
+
+def test_text_repair_can_overlap_attempts_for_one_remaining_place(tmp_path, monkeypatch):
+    monkeypatch.setattr(block1, "ROOT", str(tmp_path))
+    monkeypatch.setattr(common, "read_endpoints", lambda: [common.Endpoint("http://replica", "test-model")])
+    rows = [{"family": "polaris", "task_id": str(i), "rollout_id": str(i)} for i in range(4)]
+
+    def accept(row, endpoint, references):
+        return {**row, "stage": "accepted"}, row
+
+    block1.repair_lane(
+        "text",
+        rows,
+        {"polaris": 4},
+        4,
+        {},
+        total_limit=1,
+        extra_pending=3,
+        repair_candidate=accept,
+    )
+    accepted = list(common.jsonl_gz(str(tmp_path / "text" / "accepted" / "0000.jsonl.gz")))
+    receipts = list(common.jsonl_gz(str(tmp_path / "text" / "receipts" / "0000.jsonl.gz")))
+    assert len(accepted) == 1
+    assert [row["rollout_id"] for row in receipts if row["stage"] == "accepted"] == [accepted[0]["rollout_id"]]
+    assert sum(row["stage"] == "place_filled" for row in receipts) == 3
