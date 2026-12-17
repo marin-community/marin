@@ -1,12 +1,15 @@
 import base64
 import io
 from copy import deepcopy
+from inspect import getfile
+from pathlib import Path
 
 import numpy as np
 import pytest
 from omegaconf import OmegaConf
+from ray.exceptions import ActorDiedError
 
-from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
+from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient, InferenceFleetUnavailable
 from skyrl_train.trajectory_runners.routed_experts import normalize_routed_experts
 
 
@@ -92,3 +95,84 @@ async def test_chat_completion_retry_keeps_exact_ids_and_optional_routes(capture
             normalize_routed_experts(choice["routed_experts"], response["prompt_token_ids"], choice["token_ids"]),
             [[[2]], [[3]], [[4]]],
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "body"),
+    [
+        pytest.param("completion", {"json": {"prompt": [1]}}, id="single-completion"),
+        pytest.param("completion", {"json": {"prompt": [[1], [2]]}}, id="batched-completion"),
+        pytest.param("completion", {"json": {"prompt": [[1], [2], [3]]}}, id="batched-completion-all-dead"),
+        pytest.param("generate", {"prompt_token_ids": [[1]], "sampling_params": {}}, id="single-generate"),
+        pytest.param("generate", {"prompt_token_ids": [[1], [2]], "sampling_params": {}}, id="batched-generate"),
+        pytest.param(
+            "generate", {"prompt_token_ids": [[1], [2], [3]], "sampling_params": {}}, id="batched-generate-all-dead"
+        ),
+        pytest.param("chat_completion", {"json": {"messages": []}}, id="chat"),
+        pytest.param("tokenize", {"json": {"messages": []}}, id="tokenize"),
+        pytest.param("chat_completion_stream", {"json": {"messages": []}}, id="stream"),
+    ],
+)
+async def test_inference_request_reports_last_actor_death(method, body):
+    assert Path(getfile(InferenceEngineClient)).resolve().is_relative_to(Path(__file__).resolve().parents[3])
+    prompts = body.get("prompt_token_ids", body.get("json", {}).get("prompt", []))
+    fleet_size = 1 if method == "chat_completion_stream" else max(2, len(prompts))
+
+    class Engine:
+        async def tokenize(self, _request):
+            raise ActorDiedError()
+
+        chat_completion = tokenize
+
+        async def generate(self, request):
+            # In a two-prompt batch, this actor answers its own prompt and dies during failover.
+            if fleet_size == 2 and request["prompt_token_ids"] == [[2]]:
+                return {"response_ids": [[20]], "responses": ["ok"], "stop_reasons": ["stop"]}
+            raise ActorDiedError()
+
+        async def completion(self, request):
+            if fleet_size == 2 and request["json"]["prompt"] == [[2]]:
+                return {"choices": [{"index": 0, "text": "ok", "finish_reason": "stop"}]}
+            raise ActorDiedError()
+
+        async def chat_completion_stream(self, _request):
+            yield "data: partial"
+            raise ActorDiedError()
+
+    client = InferenceEngineClient([Engine() for _ in range(fleet_size)], object(), _make_min_cfg())
+    request = getattr(client, method)(deepcopy(body))
+    with pytest.raises(InferenceFleetUnavailable) as failure:
+        if method == "chat_completion_stream":
+            assert await anext(request) == "data: partial"
+            await anext(request)
+        else:
+            await request
+    assert isinstance(failure.value.__cause__, ActorDiedError)
+
+    with pytest.raises(InferenceFleetUnavailable) as next_failure:
+        await client.tokenize({"json": {"messages": []}})
+    assert next_failure.value.__cause__ is None
+
+
+@pytest.mark.asyncio
+async def test_tokenize_preserves_ray_error_when_retry_dies_with_an_engine_remaining():
+    remaining_deaths = 2
+
+    class Engine:
+        dead = False
+
+        async def tokenize(self, _request):
+            nonlocal remaining_deaths
+            if remaining_deaths and not self.dead:
+                remaining_deaths -= 1
+                self.dead = True
+            if self.dead:
+                raise ActorDiedError()
+            return {"tokens": [42]}
+
+    client = InferenceEngineClient([Engine(), Engine(), Engine()], object(), _make_min_cfg())
+    request = {"json": {"messages": []}}
+    with pytest.raises(ActorDiedError):
+        await client.tokenize(request)
+    assert await client.tokenize(request) == {"tokens": [42]}

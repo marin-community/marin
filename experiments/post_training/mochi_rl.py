@@ -13,7 +13,7 @@ from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrlrecipe import ContextBudget, RecipePatch, sections
-from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.declared import EvaluationProfile, MaskedRowBudget
 from skyrlrecipe.locality import RoleTopologyMode
 from skyrlrecipe.sampling import EvalSamplingParams
 
@@ -370,7 +370,10 @@ def _big_mochi_preset() -> Preset:
         RecipePatch(
             environment=environment,
             trainer=sections.Trainer(
-                policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024))
+                policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024)),
+                rollout_buffer=sections.RolloutBuffer(
+                    masked_row_budget=MaskedRowBudget(max_fraction=0.5, window_steps=3)
+                ),
             ),
             generator=sections.Generator(
                 gpu_memory_utilization=0.80,

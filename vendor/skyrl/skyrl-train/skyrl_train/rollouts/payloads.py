@@ -35,7 +35,6 @@ from skyrl_train.rollouts.buffer import (
 )
 
 from skyrl_train.group_admission import GroupAdmissionStalledError
-from skyrl_train.telemetry import GeneratedWork
 
 PAYLOAD_IO_THREADS = 16
 ROLLOUT_OBJECT_SUFFIX = ".pkl"
@@ -121,10 +120,8 @@ class RolloutReader:
         for expected, group in zip(selected, groups, strict=True):
             if group.uid != expected.uid or group.policy_step != expected.policy_step:
                 raise ValueError(f"selected rollout payload does not match batch metadata for {expected.uid}")
-            work = GeneratedWork.from_batch(
-                group.trajectory_batch["response_ids"], group.trajectory_batch.get("is_last_step")
-            )
-            if work.sample_count != expected.sample_count or work.generated_token_count != expected.response_tokens:
+            responses = group.trajectory_batch["response_ids"]
+            if len(responses) != expected.sample_count or sum(map(len, responses)) != expected.response_tokens:
                 raise ValueError(f"selected rollout payload size does not match batch metadata for {expected.uid}")
         return groups
 

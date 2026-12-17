@@ -113,6 +113,7 @@ def test_agentic_plan_binds_native_tasks(selection, tmp_path, monkeypatch):
     config = rl_gate.compose_preset(preset, run.inputs)["skyrl"]
     buffer = config["trainer"]["rollout_buffer"]
     assert buffer["groups_per_family"] == {"agentic": 64, "nonagentic": 64}
+    assert "masked_row_budget" not in buffer
     (step,) = run.runs
     assert set(skyrl_execution(step).required_env_vars) == {
         "DAYTONA_RL_API_KEY",
@@ -129,6 +130,11 @@ def test_agentic_plan_binds_native_tasks(selection, tmp_path, monkeypatch):
         ("trainer.placement.policy_num_nodes", 10, "recipe settings are derived by the runner"),
         ("trainer.hf_export_checkpoint", "best", "recipe settings are derived by the runner"),
         ("trainer.rollout_buffer.groups_per_family", {"agentic": 32}, "recipe settings are derived by the runner"),
+        (
+            "trainer.rollout_buffer.masked_row_budget",
+            {"max_fraction": 1.1, "window_steps": 3},
+            r"masked_row_budget\.max_fraction",
+        ),
     ],
 )
 def test_recipe_refuses_invalid_authored_settings(selection, path, value, error):
@@ -432,6 +438,10 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     multi_turn = {family for family, settings in task_spec["by_family"].items() if settings["session"]["max_turns"] > 1}
     assert multi_turn == {"swe_rebench", "taskforge"}
 
+    assert source_launch["skyrl"]["trainer"]["rollout_buffer"]["masked_row_budget"] == {
+        "max_fraction": 0.5,
+        "window_steps": 3,
+    }
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
     earlier.mkdir()
