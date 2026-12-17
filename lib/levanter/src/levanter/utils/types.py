@@ -35,6 +35,14 @@ class WeightedLossAux(NamedTuple, Generic[MetricsT]):
     weight: Scalar
 
 
+_MetricsT = TypeVar("_MetricsT", bound=LossMetrics)
+
+
+def aux_metrics(aux: _MetricsT | WeightedLossAux[_MetricsT]) -> _MetricsT:
+    """Metrics of a loss aux value, with or without an accumulation weight."""
+    return aux.metrics if isinstance(aux, WeightedLossAux) else aux
+
+
 class ComputeLossFunction(Protocol[M_con, X]):
     """
     Function signature for "compute_loss" functions in Levanter: these

@@ -94,7 +94,7 @@ from levanter.utils.hardware_topology import hardware_topology_summary
 from levanter.utils.jax_utils import zeros_like_tree
 from levanter.utils.mesh import MeshConfig, create_mesh_from_axis_specs
 from levanter.utils.tree_utils import inference_mode
-from levanter.utils.types import ComputeLossFunction, FilterSpec, WeightedLossAux
+from levanter.utils.types import ComputeLossFunction, FilterSpec, WeightedLossAux, aux_metrics
 
 logger = pylogging.getLogger(__name__)
 
@@ -246,7 +246,7 @@ class WrappedLossFunction:
     def __call__(self, model, *batch, **batch_kwargs) -> Tuple[Scalar, Dict[str, Metric]]:
         """Return the scalar loss and wrapped metrics."""
         loss, aux = self.with_aux(model, *batch, **batch_kwargs)
-        return loss, aux.metrics if isinstance(aux, WeightedLossAux) else aux
+        return loss, aux_metrics(aux)
 
     def with_aux(
         self, model, *batch, **batch_kwargs
@@ -262,7 +262,7 @@ class WrappedLossFunction:
             loss = result
             aux = {}
 
-        metrics = aux.metrics if isinstance(aux, WeightedLossAux) else aux
+        metrics = aux_metrics(aux)
         if not isinstance(metrics, Mapping):
             raise ValueError(f"Expected a metrics mapping, got {type(metrics)}")
 
@@ -822,8 +822,7 @@ class Trainer:
         with hax.axis_mapping(self.compute_axis_mapping):
             (loss, aux), grads = grad_fn(*batch, **batch_kwargs)
 
-        metrics = aux.metrics if isinstance(aux, WeightedLossAux) else aux
-        return loss, grads, metrics
+        return loss, grads, aux_metrics(aux)
 
     def write_artifact(self, name: str, artifact: Any, type: Optional[str] = None):
         """Saves an artifact to disk (in the run dir) and logs it to the tracker."""

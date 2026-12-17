@@ -21,7 +21,7 @@ from levanter.metrics import Metric
 from levanter.metrics import fold as fold_metric
 from levanter.pipeline import reshape_array_into_microbatches
 from levanter.utils.jax_utils import zeros_like_tree
-from levanter.utils.types import WeightedLossAux
+from levanter.utils.types import WeightedLossAux, aux_metrics
 
 Args = ParamSpec("Args")
 R = TypeVar("R")
@@ -147,8 +147,8 @@ def microbatched(
 
             with jax.named_scope("accum"):
                 (acc_loss, acc_aux), acc_grads = acc
-                acc_metrics = acc_aux.metrics if isinstance(acc_aux, WeightedLossAux) else acc_aux
-                this_metrics = this_aux.metrics if isinstance(this_aux, WeightedLossAux) else this_aux
+                acc_metrics = aux_metrics(acc_aux)
+                this_metrics = aux_metrics(this_aux)
                 metrics = jax.tree_util.tree_map(
                     lambda a, b: fold_metric(a, b),
                     acc_metrics,
