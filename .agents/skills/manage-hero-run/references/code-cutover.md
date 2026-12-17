@@ -65,7 +65,8 @@ Verify:
   checkpoint first. Never create another W&B fork for rollback.
 - Object-storage headroom, checked again right before requesting the handoff.
   Temporary checkpoints, which the hero writes hourly, go to `hero-checkpoints`
-  in US-EAST-08A (100 TiB quota); permanent checkpoints go to
+  in US-EAST-08A. That zone's quota also covers `marin-us-east-08a`, the shared
+  scratch bucket for every CoreWeave cluster. Permanent checkpoints go to
   `marin-us-east-02a` in US-EAST-02A, whose quota all Marin work shares. At
   quota CoreWeave suspends writes for the whole zone, and the hero's next save
   hangs without an error (#8506, 2026-09-23).
@@ -74,10 +75,11 @@ Verify:
   temporary checkpoint plus the next one being written (the older is pruned only
   after the newer commits), and one spare. Require two checkpoints plus a day of
   recent growth in 02A for the handoff and the child's next permanent
-  checkpoint. Read usage and quota from the Finelog `storage.usage` namespace;
-  the collector runs every few hours, so if the newest `collected_at` is more
-  than an hour old, get current values with
-  `python -m scripts.ops.storage.coreweave_usage --dry-run`.
+  checkpoint. Read current usage and quota from the Grafana Storage dashboard,
+  or query `billing:object_storage_used_bytes:total` and `cwobject_quota_info`
+  on the CoreWeave Prometheus API as the
+  [storage runbook](../../../../scripts/ops/storage/README.md#coreweave-storage-telemetry)
+  describes.
 
 Distinguish a successful query with no matching jobs from a failed query. Parse
 Iris CSV headers and CRLF correctly; do not interpret `grep -c` exit status as a

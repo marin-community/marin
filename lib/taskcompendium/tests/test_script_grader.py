@@ -62,6 +62,7 @@ from taskcompendium.models import (
     VerifierArtifact,
     VerifierCommand,
 )
+from taskcompendium.runtime.environment import task_shell
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import inline_resource
 
@@ -581,7 +582,7 @@ async def test_command_failure_classification_by_phase(
     expected,
 ):
     original_run = VerifyitImageMachine.run
-    preparation = ("sh", "-c", "prepare-tests")
+    preparation = task_shell("prepare-tests")
     candidate = ("candidate-tests",)
     collecting = phase.startswith("collect")
 

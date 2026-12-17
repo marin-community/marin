@@ -8,7 +8,7 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine, Iterable, Iterator
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import TracebackType
 from typing import Any
 
@@ -24,13 +24,31 @@ from shellbox.task import MachineFactory, Task, TaskSpec
 
 logger = logging.getLogger(__name__)
 
+# Tools that size their worker and thread pools from the host CPU count read these variables first.
+# Inside container backends that count is the host's, not the machine's CPU limit.
+CPU_LIMIT_ENV_VARS = (
+    "OMP_THREAD_LIMIT",  # OpenMP team size and GNU `nproc`, which still honor a lower CPU affinity
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "NUMBA_NUM_THREADS",
+    "PYTHON_CPU_COUNT",  # `os.cpu_count()` from Python 3.13
+    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    "DJANGO_TEST_PROCESSES",
+    "GOMAXPROCS",  # Go before 1.25
+)
+
 
 class CleanupPending(RuntimeError):
     """An interrupted startup is still being cleaned up by Shellbox."""
 
 
 class ShellboxContext:
-    """The ordered factories and active machine leases of one deployment."""
+    """The ordered factories and active machine leases of one deployment.
+
+    A machine with a CPU limit starts with each of `CPU_LIMIT_ENV_VARS` set to the limit. The
+    machine's own `env` overrides them.
+    """
 
     def __init__(self, factories: Iterable[MachineFactory] = (), *, cleanup_timeout: float | None = None):
         self._factories = tuple(factories)
@@ -227,8 +245,9 @@ class _MachineLease(_Lease[Machine, MachineSpec]):
         return self.spec.startup_timeout
 
     def _candidates(self) -> Iterator[tuple[Backend, Coroutine[Any, Any, Machine]]]:
-        for factory in self._context._matching_factories(self.spec):
-            yield factory.backend, factory.create(self.spec)
+        spec = _with_cpu_limit_env(self.spec)
+        for factory in self._context._matching_factories(spec):
+            yield factory.backend, factory.create(spec)
 
 
 class _TaskLease(_Lease[Task, TaskSpec]):
@@ -238,6 +257,16 @@ class _TaskLease(_Lease[Task, TaskSpec]):
         return self.spec.primary_container.machine.startup_timeout
 
     def _candidates(self) -> Iterator[tuple[Backend, Coroutine[Any, Any, Task]]]:
+        containers = tuple(
+            replace(container, machine=_with_cpu_limit_env(container.machine)) for container in self.spec.containers
+        )
+        spec = replace(self.spec, containers=containers)
         for factory in self._context._factories:
-            if factory.matches_task(self.spec):
-                yield factory.backend, factory.create_task(self.spec)
+            if factory.matches_task(spec):
+                yield factory.backend, factory.create_task(spec)
+
+
+def _with_cpu_limit_env(spec: MachineSpec) -> MachineSpec:
+    if spec.cpus is None:
+        return spec
+    return replace(spec, env={**dict.fromkeys(CPU_LIMIT_ENV_VARS, str(spec.cpus)), **spec.env})

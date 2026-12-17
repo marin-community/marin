@@ -1524,6 +1524,11 @@ secrets:
     members:
     - serviceAccount:service-748532799086@gcp-sa-devconnect.iam.gserviceaccount.com
 buckets:
+- bucket: marin-eu-west4
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
 - bucket: marin-iac-state
   grants:
   - role: roles/storage.legacyBucketOwner
@@ -1559,6 +1564,36 @@ buckets:
   - role: roles/storage.objectUser
     members:
     - serviceAccount:github-iris@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-central1
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-central2
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-east1
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-east5
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-west1
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-west4
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
 artifact_repositories:
 - location: europe
   repository: pypi-mirror
