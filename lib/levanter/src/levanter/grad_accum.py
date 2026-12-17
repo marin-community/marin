@@ -50,10 +50,10 @@ def microbatched(
     other inputs are reused for every microbatch.
 
     ``aux`` can be a metrics dict or ``WeightedLossAux``. With ``WeightedLossAux``, each
-    microbatch reports its mean loss and the denominator used to compute it. The wrapper
-    scales the loss and ordinary gradients by that weight, divides their sums by the total
-    weight, and returns that total in ``aux``. Zero-weight microbatches must report finite
-    loss and ordinary gradients. A zero total weight yields zero loss and ordinary gradients.
+    microbatch reports its mean loss and the denominator used to compute it. When the batch is
+    split, the wrapper scales the loss and ordinary gradients by that weight, divides their sums by
+    the total weight, and returns that total in ``aux``. Zero-weight microbatches must report finite
+    loss and ordinary gradients, and a zero total weight yields zero loss and ordinary gradients.
 
     Args:
         fn: the value-and-grad function to wrap.
@@ -168,6 +168,8 @@ def microbatched(
             (loss, aux), grads = hax.fold(loop, AccumStep)(acc, (batched_inputs, key))
 
             # Average loss and grads over microbatches. Metrics handle their own reduction internally.
+            # Unweighted microbatches divide by the static count: a float32 weight array would promote
+            # bfloat16 gradients to float32 and change the accumulator dtype.
             denominator = num_micro_steps
             if isinstance(aux, WeightedLossAux):
                 denominator = jnp.where(aux.weight > 0, aux.weight, 1.0)
