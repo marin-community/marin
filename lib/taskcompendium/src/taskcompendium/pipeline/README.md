@@ -83,7 +83,11 @@ binds the authored-control repair to a release envelope without converting it
 to a public TaskSpec. The [TaskSpec stages](task_spec_repair_stages.py) bind
 the pytest and dropped-verdict repairs to saved observations and private
 controls keyed by the canonical TaskSpec digest. After a row changes, an
-observation for its old digest cannot drive a later repair.
+observation for its old digest cannot drive a later repair. The
+[Taskforge adapter](../../../../../experiments/post_training/task_curation/taskforge_task_spec_stage.py)
+can run a TaskSpec stage inside a release row before recovering authored
+controls. It keeps the runtime intact and holds edits to rows that already
+have payload-bound controls.
 
 ### Missing pytest submission imports
 
