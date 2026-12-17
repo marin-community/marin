@@ -1,6 +1,6 @@
 {
   "content_sha256": "cfd480ff69644c6dd2bbb6c10ebed4de0cff8fdc8d51a837a9fef0ee061ee6b8",
-  "definition_sha256": "5b583c6600510fd6d022a22ed5636b0c863d4599d885ed9eaa9f78d0e3529319",
+  "definition_sha256": "cd32e572db5bc66879303e0e404d3ccfe66cfa55bb5a5cd6158ee91428d7e654",
   "held_out": {
     "eval-lite": "2026.11.25.1"
   },
