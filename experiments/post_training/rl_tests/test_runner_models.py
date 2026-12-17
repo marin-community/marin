@@ -618,6 +618,13 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
     assert watch_deadlines == [(declared.coordinator_timeout_hours + (20 if model == "snowball" else 0)) * 3600] * 2
 
 
+_CUSTOM_DRAFT_BLOCK = {
+    "method": "dspark",
+    "model": SNOWBALL.by_name["speed-medium"].default_draft.model.model_dump(mode="json"),
+    "num_speculative_tokens": 4,
+}
+
+
 @pytest.mark.parametrize(
     "model, name, options, error, mode",
     [
@@ -710,6 +717,15 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             "speed-medium",
             ("--set", "trainer.hf_hub_repo_id=org/model"),
             "use the preset's declared owned keys",
+            None,
+        ),
+        ("snowball", "speed-medium", ("--set", "generator.speculative_decoding=null"), "--draft none", None),
+        ("snowball", "speed-medium", ("--draft", "typo"), "choose from", None),
+        (
+            "snowball",
+            "speed-medium",
+            ("--draft", "none", "--set", f"generator.speculative_decoding={json.dumps(_CUSTOM_DRAFT_BLOCK)}"),
+            "select a registered draft",
             None,
         ),
     ],
