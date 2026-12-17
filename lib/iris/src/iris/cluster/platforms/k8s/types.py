@@ -28,6 +28,7 @@ IRIS_RUNTIME_LABEL = "iris.runtime"
 IRIS_KUBERNETES_RUNTIME = "iris-kubernetes"
 IRIS_TASK_ID_ANNOTATION = "iris.task_id"
 IRIS_ATTEMPT_ID_LABEL = "iris.attempt_id"
+IRIS_ATTEMPT_UID_LABEL = "iris.attempt_uid"
 IRIS_TASK_CONTAINER_NAME = "task"
 
 # Canonical (name, value, preemptionPolicy) for every PriorityClass Iris owns.
