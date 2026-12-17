@@ -172,6 +172,9 @@ def test_json_answer_rejects_numeric_answer_on_text_task(specification):
         (Boxed(), "parallelogram", r"\boxed{\text{rectangle}}", 0.0),
         (Boxed(), "parallelogram", r"\boxed{\text{parallelogram}\text{ or rectangle}}", 0.0),
         (Boxed(), r"\text{parallelogram}", r"\boxed{\text{parallelogram}}", 1.0),
+        (Boxed(), "grilled cheese", r"$$\boxed{grilled\ cheese}$$", 1.0),
+        (Boxed(), "grilled cheese", r"\boxed{grilled\ sandwich}", 0.0),
+        (Boxed(), "grilled cheese", r"\boxed{grilled\ cheese\ or\ toast}", 0.0),
         (PlainText(), "parallelogram", r"\text{parallelogram}", 0.0),
     ],
 )

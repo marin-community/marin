@@ -95,6 +95,27 @@ def parse_grade_result(verifier: Spec | None, data: bytes) -> GradeResult:
         return GradeResult(Outcome.INFRA_ERROR, None, "Invalid verifier verdict", failure=GradingFailure.INVALID_REWARD)
 
 
+# A math box renders a plain word or phrase as one complete LaTeX text group or as words joined by LaTeX spaces.
+BOXED_PHRASE = re.compile(r"\\text\{([A-Za-z]+(?:[ -][A-Za-z]+)*)\}|([A-Za-z]+(?:\\ [A-Za-z]+)+)")
+
+
+def boxed_phrase(task: TaskSpec, submission: TextSubmission) -> TextSubmission:
+    """The plain phrase that a boxed LaTeX phrase renders, for an exact task with one plain reference."""
+    if not (
+        isinstance(visible_format(task.answer_format), Boxed)
+        and isinstance(task.grader, VerifyitGrader)
+        and task.grader.mode == "exact"
+    ):
+        return submission
+    phrase = BOXED_PHRASE.fullmatch(submission.value)
+    if phrase is None:
+        return submission
+    match verifyit_spec(task.grader):
+        case ExactSpec(expected=[reference], substring=False) if "\\" not in reference:
+            return TextSubmission(phrase[1] or phrase[2].replace("\\ ", " "))
+    return submission
+
+
 def answer_submission(task: TaskSpec, attempt: GradingAttempt) -> Submission:
     """The submission the task's answer type and format select from an attempt.
 
@@ -106,18 +127,8 @@ def answer_submission(task: TaskSpec, attempt: GradingAttempt) -> Submission:
         )
         if is_ejection(submission) and not any(tool.name == EJECT_CALL_NAME for tool in task.final_tools):
             raise SubmissionFailure("Ejection was not advertised for this task")
-        if (
-            isinstance(visible_format(task.answer_format), Boxed)
-            and isinstance(submission, TextSubmission)
-            and isinstance(task.grader, VerifyitGrader)
-            and task.grader.mode == "exact"
-        ):
-            # One complete LaTeX text group in a math box renders a plain word or phrase.
-            group = re.fullmatch(r"\\text\{([A-Za-z]+(?:[ -][A-Za-z]+)*)\}", submission.value)
-            if group:
-                match verifyit_spec(task.grader):
-                    case ExactSpec(expected=[reference], substring=False) if "\\" not in reference:
-                        return TextSubmission(group[1])
+        if isinstance(submission, TextSubmission):
+            return boxed_phrase(task, submission)
         return submission
     if task.answer_type == AnswerType.STATE:
         if attempt.state is None:
