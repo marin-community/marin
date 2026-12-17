@@ -114,7 +114,13 @@ to replace that client.
 ## Job Management
 
 ```bash
+iris --cluster=marin secret login
+iris --cluster=marin secret put hf HF_TOKEN
+iris --cluster=marin secret list --keys
 iris job run -- python train.py
+iris job run --secret-behavior isolate \
+  --secret-ref secret/tasks/users/me/hf \
+  --secret-ref secret/tasks/teams/research/wandb -- python train.py
 iris job list --state running
 iris job describe /user/job
 iris job logs /user/job -f
@@ -123,9 +129,19 @@ iris job cancel --prefix /user/prefix
 iris job complete /user/job            # records unfinished descendants as successful
 ```
 
+On Kubernetes/CoreWeave clusters, store personal credentials with
+`iris --cluster=<cluster> secret put` and pass `--secret-behavior isolate --secret-ref ...`
+to fetch credentials from OpenBao at task startup without forwarding local
+plaintext secrets or needing `bao` on the submitting machine; non-sandbox child
+jobs inherit `secret_refs` server-side unless isolated. Legacy plaintext `--secret`, root `EnvironmentSpec.secrets`, and ambient
+`RIGGING_SECRETS_DIR` / `HF_TOKEN` / `WANDB_API_KEY` forwarding require
+`IRIS_ENABLE_INSECURE_SECRET=1` on root submissions (child tasks warn). See
+[OpenBao secret references](docs/secrets.md#openbao-secret-references).
+
 | Resource | Inspection | Actions |
 | --- | --- | --- |
 | Job | `list`, `describe`, `logs`, `wait` | `run`, `cancel`, `complete` |
+| Secret | `list` | `login`, `put`, `delete` |
 | Task | `list`, `describe`, `events`, `logs`, `wait` | `exec`, `profile`, `preempt`, `fail` |
 | Attempt | `describe`, `events`, `logs`, `wait` | `profile`, `preempt`, `fail` |
 
@@ -224,8 +240,13 @@ exit 137 and the word `ephemeral-storage` alone do not establish a task limit.
   `--reserve` constrains placement to obtained capacity; it does not attach devices.
 - A `uv sync` failure in BUILDING is setup failure. Use `--sync-package` to scope
   setup or `--no-sync` for a prepared image; see [Task Setup](AGENTS.md#task-setup).
-- Supply credentials through [secret delivery](docs/secrets.md). The Marin hub issues
-  temporary CoreWeave S3 keys to normal jobs.
+- On Kubernetes/CoreWeave, store personal secrets with `iris --cluster=<cluster> secret put`
+  and pass `--secret-behavior isolate --secret-ref ...`
+  ([OpenBao secret references](docs/secrets.md#openbao-secret-references)); use
+  local `RIGGING_SECRETS_DIR` or legacy `--secret` (both gated behind
+  `IRIS_ENABLE_INSECURE_SECRET=1`) only for local runs, sandboxes, or
+  non-Kubernetes backends. The Marin hub issues temporary CoreWeave S3 keys to
+  normal jobs.
 - `executor_main` coordinators must remain CPU-only so they do not hold the
   accelerator capacity their children need. Memory at or above 4 GB needs
   `--enable-extra-resources`.

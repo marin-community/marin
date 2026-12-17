@@ -8,6 +8,7 @@ This supplies a single shell tool on the task machine as well as specified host 
 
 import json
 import math
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from taskcompendium.models import (
     AnswerCall,
     AnswerType,
     AssistantToolCalls,
+    ConversationToolCall,
     FinalAction,
     FunctionCall,
     FunctionDefinition,
@@ -43,12 +45,12 @@ from rolloutengine.models import (
     LENGTH_STOP_REASON,
     ContextRecovery,
     EventSink,
-    ModelTurn,
     Prompt,
     RolloutLimits,
     ToolCallCompleted,
     Transition,
 )
+from rolloutengine.tool_stall import ToolAction
 
 UNKNOWN_TOOL_ERROR = "Unknown tool"
 DEFAULT_SHELL_TOOL = ShellToolConfig()
@@ -56,6 +58,10 @@ WORKSPACE_INSTRUCTION = (
     "Use the {tool_name} tool to inspect and change the workspace. Send a final response when the task is completed."
 )
 SHELL_COMPLETION_INSTRUCTION = "When you are finished, emit a reply with no tool calls."
+_WAIT_COMMANDS = frozenset({"ps", "sleep", "wait"})
+_JOBS_LIST_ARGUMENT = re.compile(r"--|-[lnprs]+|%\S*")
+_SHELL_SYNTAX = re.compile(r"[;&|<>`$()\\\n\r]")
+_QUOTED_SHELL_VARIABLE = re.compile(r'(?<!\S)"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"(?=\s|$)', re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -234,11 +240,28 @@ class ShellHarness(Harness):
         definitions = tuple(tool.definition for tool in provider_tools.values())
         turn = await session.start(task_prompt(task, shell_tool, definitions))
         while True:
-            transition = await _call_tools(task, machine, tools, context.events, turn)
+            try:
+                message = assistant_message(turn.message)
+            except (TypeError, ValueError):
+                session.record(metrics={"invalid_assistant_message": 1.0})
+                return
+            if (
+                not isinstance(message, AssistantToolCalls)
+                or (machine is None and not tools)
+                or turn.stop_reason == LENGTH_STOP_REASON
+            ):
+                session.record()
+                return
+            transition = await _call_tools(task, tools, context.events, message.calls)
             if transition.done:
                 session.record(observations=transition.observations, metrics=transition.metrics)
                 return
-            turn = await session.reply(transition.observations)
+            actions = (
+                tuple(_tool_action(call, shell_tool) for call in message.calls)
+                if context.limits.repeat_stall_copies is not None
+                else ()
+            )
+            turn = await session.reply(transition.observations, tool_actions=actions)
 
 
 class _ShellToolSession:
@@ -263,25 +286,14 @@ class _ShellToolSession:
 
 async def _call_tools(
     task: TaskSpec,
-    machine: Machine | None,
     tools: Mapping[str, ToolProviderSession],
     events: EventSink,
-    turn: ModelTurn,
+    calls: tuple[ConversationToolCall, ...],
 ) -> Transition:
-    """Dispatch each tool call of ``turn`` to the shell or a provider session by name."""
-    try:
-        message = assistant_message(turn.message)
-    except (TypeError, ValueError):
-        return Transition(done=True, metrics={"invalid_assistant_message": 1.0})
-    if (
-        (machine is None and not tools)
-        or not isinstance(message, AssistantToolCalls)
-        or turn.stop_reason == LENGTH_STOP_REASON
-    ):
-        return Transition(done=True)
+    """Dispatch one turn's calls in order, stopping at a final tool or answer."""
     observations = []
     final_tools = {function.name for function in task.final_tools}
-    for call in message.calls:
+    for call in calls:
         answer_call = isinstance(task.answer_format, AnswerCall) and call.name == ANSWER_CALL_NAME
         if call.name in final_tools or answer_call:
             return Transition(done=True, observations=tuple(observations))
@@ -307,3 +319,29 @@ async def _call_tools(
         if result.done:
             return Transition(done=True, observations=tuple(observations))
     return Transition(done=False, observations=tuple(observations))
+
+
+def _tool_action(call: ConversationToolCall, shell: BoundShellTool | None) -> ToolAction:
+    command = (
+        call.arguments.get(shell.command_parameter)
+        if shell is not None and call.name == shell.definition.name and isinstance(call.arguments, dict)
+        else None
+    )
+    return ToolAction(
+        call.name,
+        json.dumps(call.arguments, sort_keys=True),
+        is_wait=isinstance(command, str) and _is_wait_command(command),
+    )
+
+
+def _is_wait_command(command: str) -> bool:
+    """Recognize an empty command, a simple wait, or a process poll."""
+    command = command.strip()
+    if not command:
+        return True
+    executable, *arguments = command.split()
+    if executable == "jobs":
+        is_poll = all(_JOBS_LIST_ARGUMENT.fullmatch(argument) for argument in arguments)
+    else:
+        is_poll = executable in _WAIT_COMMANDS
+    return is_poll and _SHELL_SYNTAX.search(_QUOTED_SHELL_VARIABLE.sub("", command)) is None

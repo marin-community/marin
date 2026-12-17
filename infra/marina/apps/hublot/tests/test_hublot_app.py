@@ -333,17 +333,99 @@ def test_live_window_tracks_inference_until_training_ends(api: TestClient, telem
     assert window_end_after(70_000, "generation_tokens_total", "{}") == end
 
 
+def test_live_poll_finds_late_trials_without_advancing_the_clock(api: TestClient, telemetry: Table) -> None:
+    uid = "iris:incremental"
+    run = f"fixture@{uid}@{JOB}"
+    failure = Telemetry(
+        END,
+        "training_metric_value",
+        '{"metric":"generate/outcome/submission_failure","step":"3"}',
+        value=2,
+        execution_uid=uid,
+    )
+    telemetry.write(
+        [
+            Telemetry(START, "lifecycle", '{"role":"controller"}', '{"state":"started"}', execution_uid=uid),
+            replace(failure, timestamp_ms=START + 5000),
+            failure,
+        ]
+    )
+    telemetry.flush(timeout=10)
+    # A live record can follow an archive whose highest Finelog sequence is negative.
+    migrated = {"run": run, "overview": True, "after_seq": "-4000000000000000000"}
+    opened = api.get("/run", params=migrated).json()
+    assert opened["appended"] == opened["observations"] == 3
+    assert opened["activity"] is None
+    poll = {"run": run, "after_seq": opened["cursor"], "overview": True}
+    assert api.get("/run", params=poll).json()["appended"] == 0
+
+    late = replace(
+        failure, timestamp_ms=END - 1000, value=8, attributes_json='{"metric":"generate/num_trials","step":"3"}'
+    )
+    telemetry.write([late, replace(late, job_id="/different-job", timestamp_ms=START)])
+    telemetry.flush(timeout=10)
+    update = api.get("/run", params=poll).json()
+    assert update["latest_ms"] == opened["latest_ms"] == END
+    assert update["appended"] == 1 and update["changed_ms"] == late.timestamp_ms
+    params = {"run": run, **opened["window"]}
+    tail = api.get("/window", params={**params, "since": update["changed_ms"]}).json()["rows"]
+    assert [row["value"] for row in tail] == [8, 2]
+    assert api.get("/window", params=params).json()["rows"][1:] == tail
+
+
+def test_latest_worker_snapshot_separates_idle_incomplete_and_unknown(
+    api: TestClient, telemetry: Table, finelog_url: str
+) -> None:
+    uid = "iris:collecting"
+    run = {"run": f"fixture@{uid}@{JOB}", "overview": True}
+    stamp = int(time() * 1000) - 20_000
+    telemetry.write([Telemetry(stamp, "lifecycle", '{"role":"controller"}', '{"state":"started"}', execution_uid=uid)])
+
+    def sample(offset: int, reporting: int, families: str) -> dict | None:
+        body = json.dumps({"workers": 2, "reporting": reporting, "families": families, "unrelated": "private"})
+        telemetry.write([Telemetry(stamp + offset, "rollout_response_activity", "{}", body, execution_uid=uid)])
+        telemetry.flush(timeout=10)
+        result = api.get("/run", params=run).json()
+        assert result["latest_ms"] == stamp
+        return result["activity"]
+
+    active = sample(1, 2, '{"shell":[12,39000]}')
+    assert active == {
+        "workers": 2,
+        "reporting": 2,
+        "timestamp_ms": stamp + 1,
+        "families": [{"family": "shell", "count": 12, "oldest_ms": 39000}],
+    }
+    owned = app.RunArchive(queries.Execution("fixture", uid, JOB), StoragePath(ARCHIVE), stamp)
+    sidecar = app.hublot_api(lambda _: LogClient.connect(finelog_url), finelog_key=finelog_url, run_archive=owned)
+    with TestClient(sidecar) as client:
+        opened = client.get("/run", params=run).json()
+        assert opened["activity"] == active and opened["appended"] == 1
+        poll = client.get("/run", params={**run, "after_seq": opened["cursor"]}).json()
+        assert poll["appended"] == 0
+
+    idle = sample(3, 2, "{}")
+    assert idle is not None and idle["families"] == []
+    assert sample(2, 2, '{"shell":[1,40000]}') == idle
+    assert sample(4, 1, "{}") == {"workers": 2, "reporting": 1, "timestamp_ms": stamp + 4}
+    assert sample(5, 2, '{"broken":[-1,0]}') is None
+
+
 def test_live_rollouts_reconcile_corrections_after_compaction(
     api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = rollout_page(api, sort="generated_tokens", limit=50)
-    before = saved_archive.log.snapshot()
     assert rollout_page(api, sort="generated_tokens", limit=50) == first
+    before = saved_archive.log.snapshot()
+    assert rollout_page(api, sort="generated_tokens", limit=50, known_commit=first["commit_id"]) == {
+        "state": "unchanged"
+    }
+    assert rollout_page(api, "/rollout-tasks", known_commit=first["commit_id"]) == {"state": "unchanged"}
     assert saved_archive.log.delta(before).bytes_read < 1024
 
     with closing(RolloutLog(ARCHIVE)) as archive:
         archive.write([rollout_fixture("train", "late", size=0, task="Failed late")], {})
-    assert rollout_page(api)["total"] == first["total"] + 1
+    assert rollout_page(api, known_commit=first["commit_id"])["total"] == first["total"] + 1
     with closing(RolloutLog(ARCHIVE)) as archive:
         archive.write([rollout_fixture("eval", "shared", size=400, task="Regraded", eval_step=50)], {})
     monkeypatch.setattr(app.archive, "_LARGE_SHARD_BYTES", 0)
@@ -478,6 +560,26 @@ def test_rollouts_without_catalog_or_startup_record_are_unavailable(api: TestCli
     assert rollout_page(api)["state"] == "absent"
 
 
+def test_run_archive_serves_only_its_own_execution_without_finelog(archive_storage: SimulatedS3) -> None:
+    other = "iris:other-execution"
+    execution = queries.Execution("fixture", "iris:fixture", JOB)
+    owned = app.RunArchive(execution, StoragePath(ARCHIVE), RUN_END, attempt_id="train")
+    sidecar = app.hublot_api(lambda _: LogClient.connect("http://127.0.0.1:1"), finelog_key="sidecar", run_archive=owned)
+
+    with TestClient(sidecar) as client:
+        assert client.get("/run", params={"run": JOB}).json()["run"]["id"] == execution.link_id
+        assert rollout_page(client)["total"] == 27
+        assert client.get("/rollout", params={"run": JOB, "attempt": "eval", "rollout": "shared"}).status_code == 404
+        assert client.get("/rollouts", params={"run": other}).status_code == 404
+        assert client.get("/rollouts", params={"run": f"fixture@{other}@{JOB}"}).status_code == 404
+        assert client.get("/rollouts", params={"run": "other-run"}).status_code == 404
+        detail = client.get("/rollout", params={"run": other, "attempt": "train", "rollout": "rollout-1"})
+        assert detail.status_code == 404
+        foreign = {"run": f"fixture@{other}@{JOB}", "from": str(RUN_END - 10000), "to": str(RUN_END)}
+        for route in ("/window", "/samples"):
+            assert client.get(route, params=foreign).status_code == 404
+
+
 def test_rollout_detail_uses_the_snapshot_shown_in_the_table(
     api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -506,10 +608,10 @@ def test_rollout_search_starts_on_demand_and_leaves_the_table_ready(
     release = Event()
     find_matches = rollouts._find_rollout_matches
 
-    def delayed_search(view: ReadView, term: str) -> tuple[rollouts.SearchHit, ...]:
+    def delayed_search(view: ReadView, term: str, attempt_id: str | None) -> tuple[rollouts.SearchHit, ...]:
         started.set()
         assert release.wait(timeout=10)
-        return find_matches(view, term)
+        return find_matches(view, term, attempt_id)
 
     monkeypatch.setattr(rollouts, "_find_rollout_matches", delayed_search)
     assert rollout_page(api)["total"] == 28
@@ -875,6 +977,8 @@ def test_dense_timeline_keeps_all_phases_across_cursors(
     params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": RUN_END + 1}
     assert api.get("/window", params=params).status_code == 422
     page_params = {**params, "view": "phases"}
+    # Migrated phase pages use the same signed cursor as live polls.
+    page_params["phase_cursor"] = f"{params['from']}:-4000000000000000000"
     seen_cursors: set[str] = set()
     seen_phases: set[int] = set()
     while True:

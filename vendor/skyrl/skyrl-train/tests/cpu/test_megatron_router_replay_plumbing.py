@@ -30,6 +30,39 @@ def test_local_replay_targets_do_not_retain_other_layers(megatron_wrapper, packi
     assert actual.untyped_storage().nbytes() == actual.numel() * actual.element_size()
 
 
+@pytest.mark.parametrize("packing", [False, True], ids=["unpacked", "packed"])
+def test_replay_metrics_and_probes_exclude_predictions_of_response_padding(megatron_wrapper, packing):
+    wrapper = _wrapper(megatron_wrapper, packing=packing)
+    sequences = torch.tensor([[0, 0, 1, 2, 3, 4, 0, 0], [1, 2, 3, 4, 5, 6, 7, 8]])
+    routes = torch.tensor([0, 3]).expand(2, 4, 3, 2).clone()
+    routes[0, 2:] = SENTINEL_EXPERT_ID  # Right padding after two generated tokens.
+    routes[1, 1] = SENTINEL_EXPERT_ID  # An observation within a four-token response.
+    targets = wrapper._build_router_replay_targets(
+        sequences, sequences.bool(), routes, 4, (1,), probe_row_indices=torch.tensor([10, 11])
+    )
+    replay = wrapper.router_replay
+    replay.begin_forward(
+        targets.per_layer,
+        targets.mask,
+        targets.prediction_mask,
+        record_recompute=False,
+        probe_positions=targets.probe_positions,
+    )
+    scores = torch.arange(8, dtype=torch.float32).expand(targets.mask.numel(), 8)
+    replay.get_replay_topk(1, scores, 2, default_compute_topk=lambda x, k, **kwargs: torch.topk(x, k))
+    replay.end_forward()
+    assert replay.pop_metrics() == {"hit_fraction": 1.0, "sentinel_fraction": pytest.approx(1 / 6)}
+    observations = replay.take_probe_observations()
+    assert sorted((row["sample"], row["position"], row["effective"]) for row in observations) == [
+        (10, 0, [0, 3]),
+        (10, 1, [0, 3]),
+        (11, 0, [0, 3]),
+        (11, 1, [7, 6]),
+        (11, 2, [0, 3]),
+        (11, 3, [0, 3]),
+    ]
+
+
 @pytest.mark.parametrize("layer_indices", [(1,), (0, 1, 2)], ids=["local_layer", "all_layers"])
 def test_single_router_row_does_not_retain_other_tp_rows(megatron_wrapper, monkeypatch, layer_indices):
     wrapper = _wrapper(megatron_wrapper, packing=True)

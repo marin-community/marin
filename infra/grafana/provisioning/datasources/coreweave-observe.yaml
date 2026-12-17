@@ -1,0 +1,28 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The CoreWeave Prometheus API. The storage rules and the Storage dashboard
+# read object-storage usage and zone quotas from it.
+#
+# The token has the Observability Viewer role. The Deployment sets
+# COREWEAVE_OBSERVE_TOKEN from OpenBao, and Grafana puts it into the secure
+# header value when it loads this file. The token is not in Git.
+#
+# Cloudflare in front of this API blocks the Python-urllib User-Agent
+# (error 1010). It lets the Grafana and Go User-Agents through to the API,
+# thus this file sets no User-Agent. Requests use GET on /api/v1/query.
+apiVersion: 1
+
+datasources:
+  - name: coreweave-observe
+    uid: coreweave-observe
+    type: prometheus
+    access: proxy
+    editable: false
+    url: https://observe.coreweave.com
+    jsonData:
+      httpMethod: GET
+      httpHeaderName1: Authorization
+      timeout: 60
+    secureJsonData:
+      httpHeaderValue1: Bearer $COREWEAVE_OBSERVE_TOKEN

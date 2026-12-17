@@ -9,6 +9,7 @@ import pytest
 import reasoning_gym
 from verifyit.grade import InvalidTask, Status, main, run, write_reward
 from verifyit.modes import grade_reasoning_gym
+from verifyit.modes.extract import strip_math_delimiters
 from verifyit.spec import ReasoningGymSpec, render_spec
 
 NEEDLE_ENTRY = {
@@ -225,6 +226,37 @@ def test_extracted_candidate_preserves_dataset_partial_credit(dataset, entry, ca
     entry.setdefault("metadata", {})["source_dataset"] = dataset
     result = grade_reasoning_gym.grade_reasoning_gym_candidate(ReasoningGymSpec(dataset=dataset), entry, candidate)
     assert (result.reward, result.status) == (expected, Status.SCORED)
+
+
+@pytest.mark.parametrize(
+    "reply", [r"\(\dfrac{358}{371}\)", r"\[\dfrac{358}{371}\]", r"\(\dfrac{358}{371}\).", r"$\dfrac{358}{371}$"]
+)
+def test_math_delimiters_around_the_whole_answer_are_unwrapped(reply):
+    metadata = {
+        "source_dataset": "fraction_simplification",
+        "numerator": 23628,
+        "denominator": 24486,
+        "simplified_numerator": 358,
+        "simplified_denominator": 371,
+        "style": "latex_dfrac",
+    }
+    entry = {"answer": r"$\dfrac{358}{371}$", "metadata": metadata}
+    spec = ReasoningGymSpec(dataset="fraction_simplification")
+    result = grade_reasoning_gym.grade_reasoning_gym_candidate(spec, entry, reply)
+    assert (result.reward, result.status) == (1.0, Status.SCORED)
+
+
+@pytest.mark.parametrize(("reply", "reward"), [("**3**", 1.0), ("__3__", 1.0), ("**3**.", 1.0), ("**3** or **4**", 0.0)])
+def test_bold_around_the_whole_answer_is_unwrapped(reply, reward):
+    entry = {"answer": "3", "metadata": {"source_dataset": "rectangle_count"}}
+    spec = ReasoningGymSpec(dataset="rectangle_count")
+    result = grade_reasoning_gym.grade_reasoning_gym_candidate(spec, entry, reply)
+    assert (result.reward, result.status) == (reward, Status.SCORED)
+
+
+@pytest.mark.parametrize("text", [r"\(a\) and \(b\)", r"\[a\] \cup \[b\]", "$a$ + $b$"])
+def test_two_math_spans_keep_their_delimiters(text):
+    assert strip_math_delimiters(text) == text
 
 
 @pytest.mark.parametrize("dataset", ["arc_agi", "rearc"])
