@@ -218,6 +218,9 @@ _SNOWBALL_1005_MODEL = HFModel(
     tokenizer_path=SFT_MIX_TOKENIZER,
     eos_token_ids=LLAMA3_CHAT_EOS_TOKEN_IDS,
 )
+# Built by experiments/sft_new_mix/build_packed_snowball_manifest.py, which stays on the
+# sftscale134 research branch (marin-community/marin-logbooks) because it reads that run's
+# phase-3 decontamination ledger and its 1005 store manifests.
 _PACKED_SNOWBALL_DATA = ArtifactStep.adopt(
     "documents/snowball/packed-snowball-v1",
     "2026.12.16.2",
