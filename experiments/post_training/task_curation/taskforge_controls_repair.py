@@ -3,6 +3,7 @@
 
 """Detect, repair, and verify missing authored controls on pinned Taskforge release rows."""
 
+import asyncio
 import gzip
 import hashlib
 import json
@@ -19,6 +20,7 @@ from taskcompendium.pipeline.controls import replay_control_reply, run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, Converter, ImportRejection, RawRow, Reply
+from taskcompendium.pipeline.repair_campaign import DetectedRepair, RepairIdentity, RepairStage, RepairStepResult
 from taskcompendium.pipeline.repair_records import RepairFinding, RepairReceipt, RepairStatus
 from taskforge.model.controls import Control
 
@@ -41,6 +43,42 @@ from experiments.post_training.task_curation.taskforge_release_controls import C
 
 REPAIR_ID = "taskforge.missing-authored-controls"
 REPAIR_VERSION = "1"
+ROW_KIND = "taskforge-release-row"
+
+
+def taskforge_release_identity(row: RawRow) -> RepairIdentity:
+    return RepairIdentity(row.source, _row_digest(row))
+
+
+def taskforge_controls_stage(
+    *,
+    read_archive: Callable[[str], bytes],
+    open_machines: Callable[[], ShellboxContext] | None,
+    records_root: str | None = None,
+    inventory: Sequence[Mapping[str, Any]] = (),
+) -> RepairStage[RawRow]:
+    """Bind the Taskforge repair to one release's archive and grader resources."""
+
+    async def detect(row: RawRow) -> DetectedRepair[RawRow] | None:
+        finding = detect_missing_authored_controls(row)
+        if finding is None:
+            return None
+
+        async def verify() -> RepairStepResult[RawRow]:
+            result = await asyncio.to_thread(
+                repair_missing_authored_controls,
+                row,
+                finding,
+                read_archive=read_archive,
+                open_machines=open_machines,
+                records_root=records_root,
+                inventory=inventory,
+            )
+            return RepairStepResult(result.receipt, result.row)
+
+        return DetectedRepair(finding, verify)
+
+    return RepairStage(ROW_KIND, REPAIR_VERSION, detect)
 
 
 @dataclass(frozen=True)

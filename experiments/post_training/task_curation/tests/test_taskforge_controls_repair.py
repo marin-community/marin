@@ -17,6 +17,7 @@ from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, ImportRejection, RawRow
+from taskcompendium.pipeline.repair_campaign import SourceRepairPlan, run_repair_source
 from taskcompendium.pipeline.repair_records import RepairStatus
 
 from experiments.post_training.task_curation import taskforge_controls_repair as repair
@@ -112,6 +113,29 @@ def test_repair_reproduces_detection_and_verifies_parquet_round_trip(missing_con
         "golden": CheckStatus.PASS,
         "negative": CheckStatus.PASS,
     }
+
+
+@pytest.mark.asyncio
+async def test_configured_taskforge_repair_preserves_the_release_envelope(missing_controls):
+    row = missing_controls.row
+    pin = "1" * 64
+    plan = SourceRepairPlan(input_sha256=pin, row_kind=repair.ROW_KIND, repairs=(repair.REPAIR_ID,), mode="repair")
+    stage = repair.taskforge_controls_stage(open_machines=machines, **missing_controls.archive)
+    (result,) = [
+        item
+        async for item in run_repair_source(
+            plan,
+            input_sha256=pin,
+            rows=(row,),
+            identify=repair.taskforge_release_identity,
+            stages={repair.REPAIR_ID: stage},
+        )
+    ]
+    (receipt,) = result.receipts
+    assert receipt.status == RepairStatus.VERIFIED
+    assert result.row.data[CONTROLS_COLUMN]
+    assert {k: v for k, v in result.row.data.items() if k != CONTROLS_COLUMN} == row.data
+    assert receipt.output_sha256 == repair.taskforge_release_identity(result.row).sha256
 
 
 def test_null_controls_can_be_detected_and_repaired(missing_controls):
