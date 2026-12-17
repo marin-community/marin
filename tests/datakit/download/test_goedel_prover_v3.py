@@ -13,6 +13,7 @@ from marin.datakit.chat_render import render_chat_record
 from marin.datakit.download.goedel_prover_v3 import (
     AUDIT_DIRECTORY,
     EVAL_OVERLAP_KEYS,
+    TRAIN_SPLIT_FILE,
     AuditLists,
     AuditRow,
     _convert_row_group,
@@ -20,6 +21,7 @@ from marin.datakit.download.goedel_prover_v3 import (
     load_audit_lists,
     row_group_tasks,
     row_to_chat_doc,
+    transform_chat,
 )
 from openai_harmony import Message
 
@@ -157,10 +159,61 @@ def test_eval_overlap_key_drops_the_whole_row():
 
 
 def test_rejections_above_the_chat_health_limit_fail_the_conversion():
-    _guard_rejections("iter1", quarantined=1, total_rows=100)
+    _guard_rejections("iter1", rejected=1, total_rows=100)
 
     with pytest.raises(ValueError, match="health limit"):
-        _guard_rejections("iter1", quarantined=1, total_rows=3)
+        _guard_rejections("iter1", rejected=1, total_rows=3)
+
+
+def _write_split(tmp_path: Path, rows: list[dict]) -> Path:
+    path = tmp_path / "input" / "iter1" / TRAIN_SPLIT_FILE
+    path.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist(rows), path, row_group_size=2)
+    audit_dir = _audit_directory(tmp_path / "audit")
+    (audit_dir / "eval_overlap.jsonl").write_text("")
+    (audit_dir / "summary_turns.jsonl").write_text("")
+    (audit_dir / "answer_seeking_turns.jsonl").write_text(
+        json.dumps(
+            {
+                "iter": "iter1",
+                "row": 0,
+                "key": rows[0]["key"],
+                "task_id": rows[0]["task_id"],
+                "run": rows[0]["run"],
+                "copy": rows[0]["copy"],
+                "segment": rows[0]["segment"],
+                "turn": 4,
+                "kinds": ["net"],
+            }
+        )
+        + "\n"
+    )
+    return tmp_path / "input"
+
+
+def test_empty_conversation_fails_the_health_limit(tmp_path):
+    input_path = _write_split(tmp_path, [_row(_tool_trajectory(), key="kept"), _row([], key="empty")])
+
+    with pytest.raises(ValueError, match="health limit"):
+        transform_chat(str(input_path), str(tmp_path / "audit"), str(tmp_path / "out"), iteration="iter1")
+
+
+def test_retry_of_a_rejected_conversion_fails_again(tmp_path):
+    markup = _row(
+        [
+            _message("system", "You are a Lean 4 theorem-proving assistant."),
+            _message("user", "Prove `T` in Lean 4."),
+            _message("assistant", "Retry.", "The last answer was cut off.", [_call("c1", "cat <<'PY'\n</think>\nPY")]),
+            _message("tool", OBSERVATION, call_id="c1"),
+            _message("assistant", "The proof is trivial.", "Use `trivial`."),
+        ],
+        key="markup",
+    )
+    input_path = _write_split(tmp_path, [_row(_tool_trajectory(), key="kept"), markup])
+
+    for _ in range(2):
+        with pytest.raises(ValueError, match="health limit"):
+            transform_chat(str(input_path), str(tmp_path / "audit"), str(tmp_path / "out"), iteration="iter1")
 
 
 def test_command_with_reasoning_markup_is_quarantined():

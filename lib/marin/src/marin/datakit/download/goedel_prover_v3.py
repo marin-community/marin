@@ -304,15 +304,15 @@ def _convert_row_group(task: RowGroupTask, *, iteration: str, audit_path: str) -
         raise ValueError(f"{task.path} row group {task.row_group} ended at row {row_index}, expected {expected}")
 
 
-def _guard_rejections(iteration: str, quarantined: int, total_rows: int) -> None:
-    """Fail when the shared chat guards reject more rows than the chat health limit allows.
+def _guard_rejections(iteration: str, rejected: int, total_rows: int) -> None:
+    """Fail when the conversion rejects more rows than the chat health limit allows.
 
-    Quarantined rows never reach chat normalization, so its own rejection check cannot
-    see them.
+    Rejected rows never reach chat normalization, so its own rejection check cannot
+    see them. Intentional evaluation-overlap drops are counted separately.
     """
-    if total_rows and quarantined / total_rows > MAX_REJECTED_RECORD_FRACTION:
+    if total_rows and rejected / total_rows > MAX_REJECTED_RECORD_FRACTION:
         raise ValueError(
-            f"{iteration} conversion quarantined {quarantined}/{total_rows} rows, above the "
+            f"{iteration} conversion rejected {rejected}/{total_rows} rows, above the "
             f"{MAX_REJECTED_RECORD_FRACTION:.0%} health limit"
         )
 
@@ -332,17 +332,18 @@ def transform_chat(input_path: str, audit_path: str, output_path: str, *, iterat
         .write_parquet(
             prefix_join(output_path, "data-{shard:05d}-of-{total:05d}.parquet"),
             schema=SOURCE_CHAT_SCHEMA,
-            skip_existing=True,
         )
     )
     outcome = ZephyrContext(
         name=f"{SOURCE_PREFIX}-chat-{iteration}", resources=ResourceConfig(cpu=1, ram="32g")
     ).execute(pipeline)
     counter_prefix = f"{SOURCE_PREFIX}/{iteration}/chat"
-    quarantined = sum(
-        count for name, count in dict(outcome.counters).items() if name.startswith(f"{counter_prefix}/quarantined/")
+    rejected = sum(
+        count
+        for name, count in dict(outcome.counters).items()
+        if name.startswith(f"{counter_prefix}/quarantined/") or name == f"{counter_prefix}/empty_messages_filtered"
     )
-    _guard_rejections(iteration, quarantined, total_rows)
+    _guard_rejections(iteration, rejected, total_rows)
 
 
 @cache
