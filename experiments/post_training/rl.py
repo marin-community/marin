@@ -32,7 +32,8 @@ from typing import Literal, Protocol
 import click
 import yaml
 from finestore.rl.rl_progress import Verdict
-from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, read_attempt_metrics
+from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, read_attempt_metrics, run_records_root
+from finestore.rl.task_scan import scan_rollout_counts
 from fray.types import JobTags
 from iris.cli.connect import open_iris_client
 from iris.cli.tracking import tracking_category_option
@@ -83,7 +84,7 @@ from rigging.secrets import get_secret
 from skyrlrecipe.documents import MISSING, get_path
 
 from experiments.post_training import rl_compose as recipe
-from experiments.post_training import rl_gate, rl_publication, task_scan
+from experiments.post_training import rl_gate, rl_publication
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_command import (
     EXIT_CODES,
@@ -496,7 +497,7 @@ def _status(
         evaluation = {}
         if preset.recipe.config.generator.scan_stages:
             store = str(StoragePath(path) / EXPORTS_SUBDIRECTORY)
-            evaluation.update(scan_store=store, scan_stored_rollouts=task_scan.scan_rollout_counts(store).total())
+            evaluation["scan_stored_rollouts"] = scan_rollout_counts(run_records_root(store)).total()
         if receipt is not None and launch is not None:
             if preset.recipe.config.generator.scan_stages:
                 metrics = read_attempt_metrics(launch.export_root, launch.attempt_id).get(0, {})

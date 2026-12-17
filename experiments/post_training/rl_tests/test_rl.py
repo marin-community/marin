@@ -197,7 +197,6 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
         status = printed_status(result.stdout.partition("\nStepSpec(")[0])
         if preset_name == "data-scan":
             [scan_status] = status["runs"]
-            assert scan_status["scan_store"] == f'{scan_status["output"]}/exports'
             assert scan_status["scan_stored_rollouts"] == 0
         if preset.name == "eval-short":
             assert status["inputs"]["model"].partition(":")[0] == initializer
@@ -210,7 +209,7 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     launch_paths[mochi.name] = str(launch_path)
     scan = MOCHI.by_name["data-scan"]
     [scan_step] = snowball.build_experiment(scan, table=MOCHI, tasks=recipe.selection_artifact(SELECTION_IDENTITY)).runs
-    launch_path = tmp_path / f"{scan.name}.yaml"
+    launch_path = tmp_path / "mochi-data-scan.yaml"
     launch_path.write_text(materialized_config(scan_step, str(tmp_path)).launch_config_yaml)
     launch_paths["mochi-data-scan"] = str(launch_path)
     composed = gate.compose_configs(list(launch_paths.values()), validate_driver=True)
@@ -221,7 +220,12 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
         store = launch["artifacts"]["export_root"]
         assert store.startswith(f'{recipe.artifact_prefix(launch["iris"]["cluster"])}/rl-data/task-scans/')
         assert store.endswith("/scan-dev/exports")
-        assert launch["skyrl"]["environment"]["task_sessions"]["task_spec"]["session"]["tool_turn_timeout"] == 90
+        authored = yaml.safe_load(Path(launch_paths[name]).read_text())["skyrl"]
+        hashed = recipe._effective_scan_settings(authored)
+        assert {key for key in hashed if recipe.get_path(launch["skyrl"], key) is recipe.MISSING} == {"context_budget"}
+        assert {key: recipe.get_path(launch["skyrl"], key) for key in hashed if key != "context_budget"} == {
+            key: value for key, value in hashed.items() if key != "context_budget"
+        }
         assert launch["artifacts"]["terminal_manifest_uri"] == f'{store}/{launch["run"]["attempt_id"]}/terminal.json'
     for name in ("speed-short", "eval-short", "data-scan", "mochi-data-scan"):
         assert configs[name]["runtime"]["entrypoint"] == "skyrl_train.entrypoints.main_generate"

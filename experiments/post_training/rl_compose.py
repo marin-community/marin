@@ -787,6 +787,8 @@ SCAN_ROLLOUT_KEYS = (
     "generator.loop_judge",
     "generator.trajectory_reward_shaping",
     "generator.speculative_decoding",
+    "generator.rope_scaling",
+    "generator.rope_theta",
     "trainer.rope_scaling",
     "trainer.rope_theta",
     "trainer.policy.model.lora.adapter_path",
@@ -821,19 +823,20 @@ def _effective_scan_settings(config: dict) -> dict:
     sampling = effective["generator"]["eval_sampling_params"]
     if sampling.get("max_generate_length") == "${generator.sampling_params.max_generate_length}":
         sampling["max_generate_length"] = effective["generator"]["sampling_params"]["max_generate_length"]
+    for key in ("rope_scaling", "rope_theta"):
+        if effective["generator"].get(key) == f"${{trainer.{key}}}":
+            effective["generator"][key] = effective["trainer"][key]
     return {key: value for key in SCAN_ROLLOUT_KEYS if (value := get_path(effective, key)) is not MISSING}
 
 
-def _scan_name(preset: Preset, spec: SkyRLSpec, settings: dict) -> str:
+def _scan_name(spec: SkyRLSpec, settings: dict) -> str:
     model = spec.model
     if not isinstance(model, ResolvedModelLocator):
         model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
     digest = canonical_sha256(
         {
             "model": (model.identity, model.uri, model.tokenizer_uri, model.tokenizer_revision),
-            "fixed_reply_tokens": preset.recipe.fixed_reply_tokens,
             "config": settings,
-            "generation": SCAN_GENERATION,
         }
     )
     model_name = "-".join(PurePosixPath(model.identity.partition("@")[0]).parts[-2:])
@@ -849,15 +852,7 @@ def run_step(
     scan_prefix = None
     if config.get("generator", {}).get("scan_stages"):
         scan_prefix = prefix_join(artifact_prefix(layout.cluster), "rl-data/task-scans")
-        settings = _effective_scan_settings(config)
-        name = _scan_name(preset, spec, settings)
-        for key, value in settings.items():
-            set_path(config, key, value)
-        generator = config["generator"]
-        for key in ("l_max", "l_cache"):
-            generator["trajectory_reward_shaping"]["overlong"].pop(key)
-        generator["loop_judge"].pop("trace_root", None)
-        spec = replace(spec, name=name, config_yaml=yaml.safe_dump(config, sort_keys=False))
+        spec = replace(spec, name=_scan_name(spec, _effective_scan_settings(config)))
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)

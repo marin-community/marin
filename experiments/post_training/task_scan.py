@@ -8,16 +8,20 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import click
-from finestore.reader import ReadView
-from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, GradeStatus
+from finestore.rl.rollouts import GradeStatus
 from finestore.rl.run_records import read_attempts, run_records_root
 from finestore.rl.strata import MembershipState, SelectionManifest, read_selection_manifest
-from finestore.rl.task_scan import SCAN_EVALUATION, read_scan_rollouts, scan_progress
+from finestore.rl.task_scan import read_scan_rollouts, scan_progress, scan_rollout_counts
 from skyrlrecipe.documents import MISSING, get_path
+from skyrlrecipe.ownership import DERIVED_PATHS
 
+from experiments.post_training.rl_compose import (
+    SCAN_ROLLOUT_KEYS,
+    native_swesmith_selection,
+    selection_artifact,
+    selection_summary,
+)
 from experiments.post_training.task_sets import task_set_ref
-
-from .rl_compose import SCAN_ROLLOUT_KEYS, native_swesmith_selection, selection_artifact, selection_summary
 
 
 def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) -> tuple[dict, list[dict]]:
@@ -58,13 +62,6 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
     return dict(summaries), per_task
 
 
-def scan_rollout_counts(store: str) -> Counter[str]:
-    rows = ReadView(run_records_root(store)).iter_rows(
-        ROLLOUT_ATTEMPTS_TABLE, columns=("attempt_id",), where=[("evaluation", "==", SCAN_EVALUATION)]
-    )
-    return Counter(row["attempt_id"] for row in rows)
-
-
 @click.command()
 @click.argument("store")
 @click.option("--tasks", required=True)
@@ -82,15 +79,9 @@ def main(store: str, tasks: str, output: Path | None) -> None:
         raise click.ClickException("The store has no recorded scan attempts")
     config = latest.config
     families, per_task = summarize(store, manifest, tuple(config["skyrl"]["generator"]["scan_stages"]))
-    keys = (
-        *SCAN_ROLLOUT_KEYS,
-        "generator.max_turns",
-        "generator.max_input_length",
-        "generator.engine_init_kwargs.max_model_len",
-        "generator.sampling_params.max_generate_length",
-    )
+    keys = (*SCAN_ROLLOUT_KEYS, *sorted(DERIVED_PATHS))
     settings = {key: value for key in keys if (value := get_path(config["skyrl"], key)) is not MISSING}
-    counts = scan_rollout_counts(store)
+    counts = scan_rollout_counts(run_records_root(store))
     launches = [
         row.model_dump(include={"attempt_id", "started_at", "vllm_version"})
         | (row.index.model_dump(include={"source_revision", "branch", "tree_hash"}) if row.index is not None else {})

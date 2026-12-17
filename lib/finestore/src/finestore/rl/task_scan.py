@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -75,3 +75,11 @@ def read_scan_rollouts(root: str) -> dict[tuple[str, str], list[ScanRollout]]:
                 ScanRollout(RolloutOutcome.model_validate(row["outcome"]), row["stop_reason"], row.get("loop_hit"))
             )
     return dict(result)
+
+
+def scan_rollout_counts(root: str) -> Counter[str]:
+    """Count archived scan rollouts by attempt."""
+    rows = ReadView(root).iter_rows(
+        ROLLOUT_ATTEMPTS_TABLE, columns=("attempt_id",), where=[("evaluation", "==", SCAN_EVALUATION)]
+    )
+    return Counter(row["attempt_id"] for row in rows)

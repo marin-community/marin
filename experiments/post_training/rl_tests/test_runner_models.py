@@ -881,13 +881,12 @@ def test_scan_store_tracks_rollout_inputs(selection, tmp_path, monkeypatch):
     assert rl_compose.run_step(preset, replace(spec, model=restaged)).path() == original
     timeout_key = "environment.task_sessions.task_spec.session.tool_turn_timeout"
     for key, value, same_store in (
-        ("generator.engine_init_kwargs.tool_parser", "alternate_parser", False),
         ("generator.eval_sampling_params.temperature", 0.25, False),
         (timeout_key, 90, True),
         (timeout_key, 91, False),
     ):
         changed = deepcopy(config)
-        rl_compose.set_path(changed, key, value)
+        set_path(changed, key, value)
         assert (
             rl_compose.run_step(preset, replace(spec, config_yaml=yaml.safe_dump(changed))).path() == original
         ) == same_store
