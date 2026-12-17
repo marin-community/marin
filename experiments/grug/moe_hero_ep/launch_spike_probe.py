@@ -51,7 +51,7 @@ from experiments.grug.moe_hero_ep.launch_neuron_ablation import (
     load_checkpoint_params,
 )
 from experiments.grug.moe_hero_ep.launch_residual_log import BOS_ID, block_outputs, scan_layers_open
-from experiments.grug.moe_hero_ep.model import Block
+from experiments.grug.moe_hero_ep.model import Block, Transformer
 from experiments.grug.moe_hero_ep.train import _apply_hero_ep_runtime_defaults, _to_dropless_local
 
 logger = logging.getLogger(__name__)
@@ -155,6 +155,49 @@ def heads_only(block: Block, keep: np.ndarray) -> Block:
     return eqx.tree_at(lambda b: b.attn.w_o, block, block.attn.w_o * scale)
 
 
+def document_mask(sliding_window: int, segment_ids: jax.Array, is_global: bool) -> AttentionMask:
+    """The mask one hero layer uses when it runs outside the layer scan."""
+    window = None if is_global else sliding_window
+    mask = AttentionMask(is_causal=True, sliding_window=window, segment_ids=(segment_ids, segment_ids))
+    batch, seq_len = segment_ids.shape
+    bounds, valid = fa4_cute_segment_bounds(mask, batch_size=batch, seq_len=seq_len, sliding_window=window)
+    whole = AttentionMask(is_causal=True, sliding_window=None, segment_ids=(segment_ids, segment_ids))
+    return whole.with_fa4_bounds(*(jax.sharding.reshard(x, _BATCH_SPEC) for x in (bounds, valid)))
+
+
+def stream_around_mlp(model: Transformer, at: int, ids, segment_ids) -> tuple[jax.Array, jax.Array]:
+    """The stream that layer ``at``'s MLP reads, and what that MLP writes."""
+
+    def layer(carry, block, mask, is_global):
+        attn_out, mlp_out = block_outputs(block, carry, mask, is_global)
+        after_attn = carry + attn_out
+        return after_attn + mlp_out, None
+
+    # The scan runs the layers below; layer ``at`` follows, opened up.
+    below = eqx.tree_at(
+        lambda m: m.stacked_blocks.stacked, model, jax.tree.map(lambda x: x[:at], model.stacked_blocks.stacked)
+    )
+    x = scan_layers_open(below, ids, segment_ids, layer)[1]
+    block = jax.tree.map(lambda leaf: leaf[at], model.stacked_blocks.stacked)
+    is_global = (at + 1) % model.config.global_every == 0
+    mask = document_mask(model.config.sliding_window, segment_ids, is_global)
+    attn_out, mlp_out = block_outputs(block, x, mask, is_global)
+    return x + attn_out, mlp_out
+
+
+def finish_last_block(model: Transformer, block: Block, x, ids, segment_ids) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """From the stream after the last attention: the final stream, the hidden state, and log probabilities."""
+    mlp_in = block.mlp_gated_norm(block.rms_mlp(x))
+    valid = jnp.ones(ids.shape, dtype=bool, out_sharding=_BATCH_SPEC)
+    out = block.mlp(mlp_in, valid)[0]
+    for shared in block.shared or ():
+        out = out + shared(mlp_in)
+    x = x + (block.sconv_mlp(out, segment_ids) if block.sconv_mlp is not None else out)
+    hidden = model.final_gated_norm(model.final_norm(x))
+    logits = jnp.einsum("bsd,dv->bsv", hidden, model.output_proj, out_sharding=_STREAM_SPEC).astype(jnp.float32)
+    return x, hidden, jax.nn.log_softmax(logits)
+
+
 def run_probe(config: SpikeProbeConfig) -> dict[str, np.ndarray]:
     base, spike = config.base, config.spike_layer
     if spike + 2 != base.model.num_layers:
@@ -173,35 +216,11 @@ def run_probe(config: SpikeProbeConfig) -> dict[str, np.ndarray]:
             x.shape, jax.sharding.NamedSharding(mesh, _BATCH_SPEC), functools.partial(operator.getitem, x)
         )
 
-    def last_layers_mask(segment_ids, is_global: bool) -> AttentionMask:
-        window = None if is_global else base.model.sliding_window
-        mask = AttentionMask(is_causal=True, sliding_window=window, segment_ids=(segment_ids, segment_ids))
-        batch, seq_len = segment_ids.shape
-        bounds, valid = fa4_cute_segment_bounds(mask, batch_size=batch, seq_len=seq_len, sliding_window=window)
-        whole = AttentionMask(is_causal=True, sliding_window=None, segment_ids=(segment_ids, segment_ids))
-        return whole.with_fa4_bounds(*(jax.sharding.reshard(x, _BATCH_SPEC) for x in (bounds, valid)))
+    last_layers_mask = functools.partial(document_mask, base.model.sliding_window)
 
     @jax.jit
     def stream_before_cancelling(params, ids, segment_ids):
-        """The stream before the spike is written, and layer 46's MLP output."""
-
-        def layer(carry, block, mask, is_global):
-            attn_out, mlp_out = block_outputs(block, carry, mask, is_global)
-            after_attn = carry + attn_out
-            return after_attn + mlp_out, None
-
-        model = to_dropless(cast(params))
-        # The scan runs the layers below the spike's; its own layer follows, opened up.
-        below = eqx.tree_at(
-            lambda m: m.stacked_blocks.stacked,
-            model,
-            jax.tree.map(lambda x: x[:spike], model.stacked_blocks.stacked),
-        )
-        x = scan_layers_open(below, ids, segment_ids, layer)[1]
-        block = jax.tree.map(lambda leaf: leaf[spike], model.stacked_blocks.stacked)
-        is_global = (spike + 1) % base.model.global_every == 0
-        attn_out, mlp_out = block_outputs(block, x, last_layers_mask(segment_ids, is_global), is_global)
-        return x + attn_out, mlp_out
+        return stream_around_mlp(to_dropless(cast(params)), spike, ids, segment_ids)
 
     @functools.partial(jax.jit, static_argnames="variant")
     def finish(params, before, mlp_out, ids, segment_ids, fixed, reference, variant: Variant):
@@ -248,17 +267,8 @@ def run_probe(config: SpikeProbeConfig) -> dict[str, np.ndarray]:
             # Leave the small amount along the spike that the stream held before it.
             x = x - ordinary * (_along(x, u) - _along(before, u)) * u
         x = x.astype(before.dtype)
-        mlp_in = block.mlp_gated_norm(block.rms_mlp(x))
-        valid = jnp.ones(ids.shape, dtype=bool, out_sharding=_BATCH_SPEC)
-        out = block.mlp(mlp_in, valid)[0]
-        for shared in block.shared or ():
-            out = out + shared(mlp_in)
-        x = x + (block.sconv_mlp(out, segment_ids) if block.sconv_mlp is not None else out)
-        hidden = model.final_gated_norm(model.final_norm(x))
-
-        logits = jnp.einsum("bsd,dv->bsv", hidden, model.output_proj, out_sharding=_STREAM_SPEC).astype(jnp.float32)
-        logp = jax.nn.log_softmax(logits)
-        labels = jax.nn.one_hot(jnp.pad(ids[:, 1:], ((0, 0), (0, 1))), logits.shape[-1], dtype=jnp.float32)
+        x, hidden, logp = finish_last_block(model, block, x, ids, segment_ids)
+        labels = jax.nn.one_hot(jnp.pad(ids[:, 1:], ((0, 0), (0, 1))), logp.shape[-1], dtype=jnp.float32)
         reads = {
             "loss": -jnp.sum(logp * labels, axis=-1),
             "entropy": -jnp.sum(jnp.exp(logp) * logp, axis=-1),
