@@ -3,8 +3,7 @@
 Marin's execution model is built around **lazy artifacts**: typed, identity-keyed handles
 that describe what to build without doing any work at definition time. An experiment script
 constructs `ArtifactStep[T]` handles, lowers them to a runnable step graph, and hands the
-graph to `StepRunner`. Tokenization, training, and every other step execute exactly once and
-are cached for future runs.
+graph to `StepRunner`.
 
 ## Artifacts: `name@version` handles
 
@@ -28,8 +27,9 @@ from marin.processing.tokenize.tokenize import TokenizedCache
 from marin.training.training import LevanterCheckpoint     # materialized result types
 ```
 
-A handle's storage address is its explicit `{prefix}/{name}/{version}` path. There is no
-content hash in the path. The `version` is a calendar version, `YYYY.MM.DD` (with an
+A produced artifact defaults to the storage address `{prefix}/{name}/{version}`. Set
+`output_path_prefix` on a step to give its output a different storage root. The step's
+dependencies retain their own roots. The `version` is a calendar version, `YYYY.MM.DD` (with an
 optional `.N` suffix), or a `dev` string during development. Changing the name or version
 creates a distinct artifact; changing how an existing `name@version` is built produces an
 advisory drift warning and serves the cached output (see [Advisory drift](#advisory-drift)).
@@ -132,8 +132,8 @@ guarantees is materialized first. `run`/`resolve` are the driver-level entry poi
 
 `StepRunner.run` applies two guards before executing each step:
 
-1. **Cache check** — if the output path already contains a completed artifact record, skip.
-2. **Lock** — prevents concurrent processes from building the same step twice.
+1. **Cache check** — reuse a fixed-version step when its output path has `SUCCESS` status.
+2. **Lock** — allow one process at a time to write to the output path.
 
 The standard `main` block in a Marin experiment:
 
@@ -159,8 +159,9 @@ build, bump the `version`:
 return train_lm(name="checkpoints/dclm_7b_1x", version="2026.07.01", ...)
 ```
 
-During development, use a `dev` version string (e.g. `"dev"` or `"mylabel-dev"`) to opt out
-of the cache entirely and always rebuild.
+Set `expected_fingerprint` on a handle to make a fingerprint mismatch an error.
+A mutable version such as `"dev"` or `"mylabel-dev"` rebuilds when selected for execution.
+A fixed-version handle must depend only on fixed-version handles.
 
 When adding an opt-in dataclass field, set `fingerprint_omit_value` to the literal
 value that preserves the pre-field behavior. For example,
@@ -209,7 +210,8 @@ handles:
   HuggingFace dataset or a raw path glob into a Levanter cache. Provide exactly one of
   `source`, `paths`, or `raw+glob`.
 - `hf_download(name, *, hf_id, revision, version, urls_glob=…)` — download a HuggingFace
-  repo to GCS as a raw-data `ArtifactStep[Artifact]` for `tokenized` to consume.
+  repo into the configured artifact storage as a raw-data `ArtifactStep[Artifact]` for
+  `tokenized` to consume.
 - `raw_download(name, *, fn, build_config, version)` — a raw-data download driven by a custom
   `fn`/`build_config`, for sources `hf_download` does not cover.
 - `pretokenized(name, *, repo_id, tokenizer, version)` — a pre-built Levanter cache hosted on
