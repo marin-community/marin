@@ -141,7 +141,7 @@ than local tasks.
 
 Scans use the training harness, grader, limits, and sampling settings in the evaluation
 phase. Each task gets up to eight replacements for infrastructure failures per launch.
-One failed request ends the job. Prompts dropped by the length filter are unscanned.
+A request exception ends the job. Prompts dropped by the length filter are unscanned.
 Scans omit task-health receipts, evaluation task rows, router replay, and training's
 engine-side behavior logprobs. On Mochi, the loop detector skips failed timeout rows.
 
