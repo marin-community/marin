@@ -63,9 +63,7 @@ class Windows:
     def from_steps(cls, steps: Sequence[dict], boundaries: Sequence[int]) -> "Windows":
         first = steps[0]["step"] if steps else 0
         last = steps[-1]["step"] if steps else 0
-        covered = {
-            row["step"]: row["evidenced"][0] for row in steps if not row["low_coverage"] and row["evidenced"][0]
-        }
+        covered = {row["step"]: row["evidenced"][0] for row in steps if not row["low_coverage"] and row["evidenced"][0]}
         return cls(covered, max((step for step in boundaries if first < step <= last), default=None), last - _WINDOW + 1)
 
     def rate(self, counts: Mapping[int, int], start: int, end: int | None = None) -> float | None:

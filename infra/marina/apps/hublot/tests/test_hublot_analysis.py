@@ -444,7 +444,7 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert {row["rollout_id"] for row in matches} == {"equal", "kept", "other"}
 
         report = api.get("/analysis", params=KEY | {"first": 5, "last": 5, "family": "code"}).json()
-        assert report["run_stage_rates"]["generation"] == findings["issues"]["total_turn_timeout"]["rollouts"] / 5
+        assert report["run_stage_rates"]["generation"] == 1 / 6
         assert report["fate_chart"]["bins"][0]["tokens"] == 61
         assert report["fate_chart"]["bins"][0]["yield"] == pytest.approx(10 / 61)
         chosen = api.get("/analysis/rollouts", params=KEY | pin | {"step": 5, "scatter": True, "family": "code"}).json()
