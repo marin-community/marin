@@ -25,6 +25,7 @@ from shellbox.machine import (
     MachineSpec,
     NetworkPolicy,
     UnsupportedMachineSpec,
+    finish_setup,
 )
 from shellbox.requirements import machine_spec, resource_capabilities
 from verifyit.grade import positive_candidate
@@ -82,8 +83,11 @@ FILE_SUBMISSION_MESSAGE = TextMessage(role="assistant", content="The submission 
 
 
 def control_machine_spec(environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
-    """Apply curation's offline resource budget to the declared environment."""
-    if environment.network is NetworkPolicy.ALLOW:
+    """Apply curation's offline resource budget to the declared environment.
+
+    A task whose network is only for setup runs its setup online and its oracle and grader offline.
+    """
+    if environment.network is NetworkPolicy.ALLOW and not environment.offline_after_setup:
         raise UnsupportedMachineSpec("Curation controls run with network access denied")
     spec = machine_spec(environment, package_workspace=DEFAULT_WORKSPACE)
     simulated = MachineCapability.SHELL_SIMULATOR in spec.capabilities
@@ -425,6 +429,7 @@ async def _open_task_machine(
             if result.reason is ExitReason.TIMED_OUT:
                 raise RuntimeError(f"Task machine setup timed out: {detail}")
             raise RuntimeError(f"Task machine setup exited {result.exit_code}: {detail}")
+        await finish_setup(machine, request)
         yield _TaskMachine(machine=machine, environment=environment, request=request)
 
 

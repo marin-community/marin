@@ -17,6 +17,7 @@ Use these as the current sources of truth:
 - Development workflow: `docs/dev-guide/contributing.md`.
 - Internal onboarding: `docs/dev-guide/guidelines-internal.md`.
 - Iris authentication and access checks: `lib/iris/OPS.md`, `docs/ops/coreweave-user-migration.md`, and the `use-iris` skill.
+- Job secrets (OpenBao `--secret-ref` and Rigging): `lib/iris/docs/secrets.md#openbao-secret-references`.
 - CoreWeave credentials and routing: `docs/tutorials/cloud-gpu.md`.
 - CoreWeave Pulumi operator setup: `docs/ops/coreweave-operations.md` and `infra/pulumi/README.md`.
 
@@ -43,11 +44,26 @@ local setup, or not checked.
    when the user needs to inspect GPU job outputs. Do not print the returned
    credentials, and do not treat storage credentials as proof of GPU scheduling
    access; Iris controls compute access separately via `auth.allowed_submitters`.
-6. Check the credentials an ordinary Iris job inherits from the current shell.
-   Run plain `uv run` so the check uses the developer's existing environment.
-   For Hugging Face, check `HF_TOKEN`. For W&B, substitute `WANDB_API_KEY`.
-   Rigging reads the named file first and uses the exported variable if the
-   file is absent.
+6. Set up or verify job credentials for Hugging Face (`HF_TOKEN`) and W&B (`WANDB_API_KEY`).
+   For CoreWeave Iris jobs, prefer personal OpenBao secrets under
+   `secret/tasks/users/<your-email>/*` referenced at submission time via
+   `--secret-ref` (see `lib/iris/docs/secrets.md#openbao-secret-references`).
+   One-time login requires `bao` (`brew install openbao`) in an interactive human
+   session; `put` and `list` talk directly to OpenBao over HTTPS, and subsequent
+   job submissions do not need `bao` or `BAO_TOKEN`:
+
+   ```bash
+   uv run iris --cluster=marin secret login
+   uv run iris --cluster=marin secret put hf HF_TOKEN         # prompts (hidden) for the HF_TOKEN value
+   uv run iris --cluster=marin secret put wandb WANDB_API_KEY # prompts (hidden) for the WANDB_API_KEY value
+   # Or non-interactively (inline KEY=VALUE is rejected): --from-file KEY=/path or --stdin KEY
+   uv run iris --cluster=marin secret list --keys
+   ```
+
+   For local runs, non-Kubernetes backends, or standalone workstation launchers
+   that read local Rigging secrets, check what the current shell exposes via
+   plain `uv run` (substitute `WANDB_API_KEY` for W&B; Rigging reads the named
+   file first and falls back to the environment variable):
 
    ```bash
    uv run python -c 'from rigging.secrets import require_secret; require_secret("HF_TOKEN")'

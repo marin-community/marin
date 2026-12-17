@@ -15,6 +15,7 @@ from connectrpc.errors import ConnectError
 from connectrpc.interceptor import InterceptorSync
 from finelog.client import LogClient
 from finelog.rpc import logging_pb2
+from pyarrow import Table
 from rigging.connect import proxy_path
 from rigging.timing import Deadline, Duration, ExponentialBackoff
 
@@ -479,6 +480,9 @@ class RemoteClusterClient:
         if not endpoints:
             raise ConnectError(Code.NOT_FOUND, f"No {endpoint_name!r} endpoint registered on controller")
         return endpoints[0].address
+
+    def query_finelog(self, sql: str, *, max_rows: int) -> Table:
+        return self._log_client.query(sql, max_rows=max_rows)
 
     def list_workers(
         self,

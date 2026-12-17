@@ -10,11 +10,12 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import wait
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Annotated, Any, Literal, Protocol, TypedDict, cast
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -119,6 +120,32 @@ class TelemetryRead:
 
 
 @dataclass(frozen=True)
+class RunArchive:
+    """The archive owned by a sidecar's Iris task."""
+
+    execution: Execution
+    root: StoragePath
+    available_at_ms: int
+    run_id: str | None = None
+    attempt_id: str | None = None
+
+    def match(self, run: str) -> "RunMatch":
+        execution = self.execution
+        if run not in (execution.uid, execution.job, execution.link_id, self.run_id):
+            raise RunError(404, f"This Hublot serves rollouts only for {execution.uid} of {execution.job}.")
+        return RunMatch(
+            execution.cluster,
+            execution.uid,
+            execution.job,
+            self.run_id,
+            self.available_at_ms,
+            int(time.time() * 1000),
+            None,
+            None,
+        )
+
+
+@dataclass(frozen=True)
 class RunMatch:
     cluster: str
     execution_uid: str
@@ -199,11 +226,15 @@ def _rollout_lookup(
     return rollouts.RunLookup(_validated_run_lookup(run), date, commit_id)
 
 
-def _metrics_scope(run: str, start: str | None, end: str | None, card: str | None) -> tuple[Execution, Window]:
+def _metrics_scope(
+    run: str, start: str | None, end: str | None, card: str | None, run_archive: RunArchive | None
+) -> tuple[Execution, Window]:
     execution = Execution.from_link_id(_validated_run_lookup(run))
     visible = _requested_window(start, end)
     if execution is None or visible is None:
         raise RunError(400, "Open a run before loading its metrics.")
+    if run_archive is not None and execution != run_archive.execution:
+        raise RunError(404, "This Hublot serves metrics only for its own Iris execution.")
     if card is not None and card not in DETAIL_NAMES:
         raise RunError(400, "Unknown metrics card.")
     return execution, visible
@@ -410,8 +441,7 @@ def _read_driver(
     return driver_facts(rows)
 
 
-def _run_metadata(read: ReadRows, run: str, search: Window, date_hint: str | None) -> dict[str, Any]:
-    resolved = _resolve_execution(read, run, search, date_hint)
+def _run_metadata(resolved: RunMatch) -> dict[str, Any]:
     execution = resolved.execution
     start, end = resolved.start_ms, resolved.end_ms
     first = start if start is not None else resolved.first_ms
@@ -591,14 +621,33 @@ def _read_metrics(
 
 
 def create_api(_services: Services) -> FastAPI:
+    url = os.environ.get("HUBLOT_FINELOG_URL")
+    return hublot_api(partial(_connect, url), finelog_key=url)
+
+
+def hublot_api(
+    connect: Callable[[int], LogClient], *, finelog_key: str | None, run_archive: RunArchive | None = None
+) -> FastAPI:
+    """Build the Hublot API.
+
+    Args:
+        connect: Opens a Finelog client with the given RPC timeout in milliseconds.
+        finelog_key: Names the Finelog deployment that ``connect`` opens; process caches share
+            clients and read pacing per deployment.
+        run_archive: Serves rollouts only for this archive's execution, from its archive, instead
+            of finding each run's archive through Finelog. A sidecar that serves one run sets it.
+    """
     configure_coreweave_s3()
     api = FastAPI(openapi_url=None)
-    url = os.environ.get("HUBLOT_FINELOG_URL")
-    client = process_cache.get_or_create("hublot.finelog.v1", (url, RPC_TIMEOUT), lambda: _connect(url))
+    client = process_cache.get_or_create(
+        "hublot.finelog.v1", (finelog_key, RPC_TIMEOUT), lambda: connect(RPC_TIMEOUT * 1000)
+    )
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
-    pace = process_cache.get_or_create("hublot.sample_pace", (url,), lambda: ReadPace(next_start=0.0))
-    indexes = process_cache.get_or_create("hublot.rollout_indexes.v5", (url,), rollouts.RolloutIndexes)
+    pace = process_cache.get_or_create("hublot.sample_pace", (finelog_key,), lambda: ReadPace(next_start=0.0))
+    indexes = process_cache.get_or_create(
+        "hublot.rollout_indexes.v5", (finelog_key, run_archive), rollouts.RolloutIndexes
+    )
 
     @contextmanager
     def finelog_reader(*, background: bool = False) -> Iterator[ReadRows]:
@@ -613,7 +662,7 @@ def create_api(_services: Services) -> FastAPI:
             if timeout <= 0 or timeout > remaining:
                 raise _read_timeout()
             try:
-                connection = closing(_connect(url, timeout * 1000)) if timeout < RPC_TIMEOUT else nullcontext(client)
+                connection = closing(connect(timeout * 1000)) if timeout < RPC_TIMEOUT else nullcontext(client)
                 with connection as query_client:
                     return query_client.query(sql, max_rows=max_rows).to_pylist()
             except TimeoutError as error:
@@ -651,12 +700,18 @@ def create_api(_services: Services) -> FastAPI:
     @api.get("/run")
     def get_run(run: str = "", date: str | None = None) -> JSONResponse:
         run = _validated_run_lookup(run)
+        if run_archive is not None:
+            return JSONResponse(_run_metadata(run_archive.match(run)), headers=NO_STORE)
         search = _search_window(date)
         with finelog_reader() as read:
-            return JSONResponse(_run_metadata(read, run, search, date), headers=NO_STORE)
+            match = _resolve_execution(read, run, search, date)
+        return JSONResponse(_run_metadata(match), headers=NO_STORE)
 
     def resolve_archive_view(lookup: rollouts.RunLookup) -> ReadView | None:
         run, date, commit_id = lookup
+        if run_archive is not None:
+            run_archive.match(run)
+            return archive.open_archive(run_archive.root, commit_id=commit_id)
         with finelog_reader() as read:
             match = _resolve_execution(read, run, _search_window(date), date)
         with finelog_reader() as read:
@@ -674,7 +729,8 @@ def create_api(_services: Services) -> FastAPI:
                     )
                     if view is previous.view:
                         return previous
-                return rollouts.RolloutSummary(view, previous) if view is not None else None
+                attempt_id = run_archive.attempt_id if run_archive is not None else None
+                return rollouts.RolloutSummary(view, previous, attempt_id=attempt_id) if view is not None else None
 
         pending, selected = indexes.start(lookup, build)
         # Keep CPU available to the index builder on request-billed Marina instances.
@@ -752,6 +808,8 @@ def create_api(_services: Services) -> FastAPI:
         attempt: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
         rollout: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
     ) -> JSONResponse:
+        if run_archive is not None and run_archive.attempt_id not in (None, attempt):
+            raise RunError(404, "This rollout was not found in the selected archive.")
         with _archive_errors():
             view = indexes.prepared_view(lookup)
             if view is None:
@@ -788,7 +846,7 @@ def create_api(_services: Services) -> FastAPI:
         view: Literal["overview", "phases"] = "overview",
         phase_cursor: str | None = None,
     ) -> JSONResponse:
-        execution, visible = _metrics_scope(run, start, end, card)
+        execution, visible = _metrics_scope(run, start, end, card, run_archive)
         with finelog_reader(background=background) as read:
             if card is not None:
                 return _read_metrics(read, execution, visible, card, after, background=background)
@@ -811,7 +869,7 @@ def create_api(_services: Services) -> FastAPI:
         card: str = "",
         until: str = "",
     ) -> JSONResponse:
-        execution, visible = _metrics_scope(run, start, end, card)
+        execution, visible = _metrics_scope(run, start, end, card, run_archive)
         if card in (ROLLOUT_CARD, DISPATCH_DETAIL_CARD):
             raise RunError(400, "Load rollout metrics through the window endpoint.")
         times = until.split(",")
