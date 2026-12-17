@@ -30,7 +30,7 @@ from taskcompendium.pipeline.dropped_verifier_verdict import (
 from taskcompendium.pipeline.repair_records import RepairReceipt, RepairStatus
 from taskcompendium.runtime.grading import Verifier, grade_in_sandbox
 
-_DEFAULT_MEMORY_MB = 2048
+DEFAULT_MEMORY_MB = 2048
 
 
 @dataclass(frozen=True)
@@ -74,7 +74,7 @@ async def run_dropped_verifier_verdict_repair(
     correct: GradingAttempt,
     incorrect: GradingAttempt,
     machines: ShellboxContext,
-    memory_mb: int = _DEFAULT_MEMORY_MB,
+    memory_mb: int = DEFAULT_MEMORY_MB,
 ) -> VerdictRepairResult | None:
     """Return a task only when both controls retain their scores and recover verdict detail.
 
@@ -192,7 +192,7 @@ def main() -> None:
     parser.add_argument("--controls", type=Path, required=True, help="Private JSON with base64 file controls.")
     parser.add_argument("--deployment", type=Path, required=True, help="Shellbox deployment JSON.")
     parser.add_argument("--output", type=Path, required=True, help="New local staging directory.")
-    parser.add_argument("--memory-mb", type=int, default=_DEFAULT_MEMORY_MB)
+    parser.add_argument("--memory-mb", type=int, default=DEFAULT_MEMORY_MB)
     parser.add_argument("--timeout", type=int, default=600, help="Total replay budget in seconds.")
     args = parser.parse_args()
     if args.memory_mb < 1 or args.timeout < 1:

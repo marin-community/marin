@@ -52,7 +52,7 @@ from verifyit.spec import (
 
 from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.code import convert_python
 from taskcompendium.importers.nemo_predicted_action import import_row
@@ -82,6 +82,9 @@ from taskcompendium.models import (
     verifyit_spec,
 )
 from taskcompendium.pipeline.dropped_verifier_verdict import (
+    REPAIR_ID as VERDICT_REPAIR_ID,
+)
+from taskcompendium.pipeline.dropped_verifier_verdict import (
     RewardFileObservation,
     detect_dropped_verifier_verdict,
     with_structured_reward,
@@ -89,8 +92,16 @@ from taskcompendium.pipeline.dropped_verifier_verdict import (
 from taskcompendium.pipeline.dropped_verifier_verdict_job import run_dropped_verifier_verdict_repair
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
+from taskcompendium.pipeline.pytest_missing_submission_import import REPAIR_ID as PYTEST_REPAIR_ID
 from taskcompendium.pipeline.pytest_missing_submission_import_job import ReviewedRepair, run_pytest_missing_import_repair
+from taskcompendium.pipeline.repair_campaign import CampaignRow, RepairStage, SourceRepairPlan, run_repair_source
 from taskcompendium.pipeline.repair_records import RepairReceipt, RepairStatus
+from taskcompendium.pipeline.task_spec_repair_stages import (
+    ROW_KIND,
+    dropped_verifier_verdict_stage,
+    pytest_missing_import_stage,
+    task_spec_repair_identity,
+)
 from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime import grading as grading_runtime
 from taskcompendium.runtime.grading import (
@@ -495,6 +506,19 @@ async def test_sandbox_pytest_empty_submission_uses_declared_outputs(
         assert (complete.status, complete.reward) == (Outcome.GRADED, 1.0), complete.error
 
 
+async def _compose_task_repair(task: TaskSpec, repair_id: str, stage: RepairStage[TaskSpec]) -> CampaignRow[TaskSpec]:
+    plan = SourceRepairPlan(input_sha256="1" * 64, row_kind=ROW_KIND, repairs=(repair_id,), mode="repair")
+    return await anext(
+        run_repair_source(
+            plan,
+            input_sha256=plan.input_sha256,
+            rows=(task,),
+            identify=task_spec_repair_identity,
+            stages={repair_id: stage},
+        )
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("positive_control", ["missing", "passing", "failing"])
 async def test_pytest_repair_requires_both_controls(shell_task, tmp_path, positive_control):
@@ -577,6 +601,17 @@ async def test_pytest_repair_requires_both_controls(shell_task, tmp_path, positi
         assert encoded.decode() not in row["task_spec"]
         assert "private-control-fixture" not in row["task_spec"]
 
+        digest = task_spec_repair_identity(task).sha256
+        original_empty = GradeResult(Outcome.INVALID_TASK, None, json.loads(cases.read_text())["error"])
+        stage = pytest_missing_import_stage(
+            {digest: original_empty},
+            {digest: review[task.id]},
+            machines=ShellboxContext((LocalGradingMachines(tmp_path / "composed"),)),
+        )
+        composed = await _compose_task_repair(task, PYTEST_REPAIR_ID, stage)
+        assert composed.row == repaired
+        assert composed.receipts[0].output_sha256 == receipt.output_sha256
+
 
 @pytest.fixture
 def verdict_writing_task(shell_task):
@@ -634,6 +669,17 @@ async def test_detects_verdict_evidence_lost_by_numeric_reward(verdict_writing_t
     assert detect_dropped_verifier_verdict(task, replace(snapshot, structured_verdict=b"")) is None
     assert detect_dropped_verifier_verdict(task, replace(snapshot, input_sha256="0" * 64)) is None
     assert detect_dropped_verifier_verdict(structured_task, snapshot) is None
+
+    if passed:
+        wrong = GradingAttempt(finished(task), {OUTPUT_PATH: b"wrong"})
+        stage = dropped_verifier_verdict_stage(
+            {snapshot.input_sha256: snapshot},
+            {snapshot.input_sha256: (attempt, wrong)},
+            machines=ShellboxContext((LocalGradingMachines(tmp_path / "composed"),)),
+        )
+        composed = await _compose_task_repair(task, VERDICT_REPAIR_ID, stage)
+        assert composed.row == structured_task
+        assert composed.receipts[0].status == RepairStatus.VERIFIED
 
 
 @pytest.mark.parametrize("incorrect", [b"wrong", b"legacy-only", b"correct"])

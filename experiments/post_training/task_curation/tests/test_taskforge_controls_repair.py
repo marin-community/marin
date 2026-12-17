@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 from dataclasses import dataclass, replace
+from functools import partial
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -17,10 +18,21 @@ from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, ImportRejection, RawRow
-from taskcompendium.pipeline.repair_records import RepairStatus
+from taskcompendium.pipeline.repair_campaign import (
+    BoundRepair,
+    DetectedRepair,
+    RepairStage,
+    RepairStepResult,
+    SourceRepairPlan,
+    run_repair_source,
+)
+from taskcompendium.pipeline.repair_records import RepairFinding, RepairReceipt, RepairStatus
+from taskcompendium.pipeline.task_spec_repair_stages import ROW_KIND as TASK_SPEC_KIND
+from taskcompendium.pipeline.task_spec_repair_stages import task_spec_repair_identity
 
 from experiments.post_training.task_curation import taskforge_controls_repair as repair
 from experiments.post_training.task_curation.taskforge_release_controls import CONTROLS_COLUMN
+from experiments.post_training.task_curation.taskforge_task_spec_stage import lift_task_spec_stage
 from experiments.post_training.task_curation.tests.taskforge_test_support import (
     CANONICAL_RELEASE,
     LOWERED_RELEASE,
@@ -112,6 +124,85 @@ def test_repair_reproduces_detection_and_verifies_parquet_round_trip(missing_con
         "golden": CheckStatus.PASS,
         "negative": CheckStatus.PASS,
     }
+
+
+@pytest.mark.asyncio
+async def test_configured_taskforge_repair_preserves_the_release_envelope(missing_controls):
+    row = missing_controls.row
+    pin = "1" * 64
+    plan = SourceRepairPlan(input_sha256=pin, row_kind=repair.ROW_KIND, repairs=(repair.REPAIR_ID,), mode="repair")
+    stage = repair.taskforge_controls_stage(
+        partial(repair.repair_missing_authored_controls, open_machines=machines, **missing_controls.archive)
+    )
+    (result,) = [
+        item
+        async for item in run_repair_source(
+            plan,
+            input_sha256=pin,
+            rows=(row,),
+            identify=repair.taskforge_release_identity,
+            stages={repair.REPAIR_ID: stage},
+        )
+    ]
+    (receipt,) = result.receipts
+    assert receipt.status == RepairStatus.VERIFIED
+    assert result.row.data[CONTROLS_COLUMN]
+    assert {k: v for k, v in result.row.data.items() if k != CONTROLS_COLUMN} == row.data
+    assert receipt.output_sha256 == repair.taskforge_release_identity(result.row).sha256
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_controls", [False, True])
+async def test_embedded_task_repair_keeps_runtime_and_refuses_to_carry_stale_controls(missing_controls, has_controls):
+    async def detect(task):
+        identity = task_spec_repair_identity(task)
+        finding = RepairFinding(
+            repair_id="fixture",
+            repair_version="1",
+            defect="fixture",
+            source=identity.source,
+            input_sha256=identity.sha256,
+        )
+        replacement = task.model_copy(update={"tags": (*task.tags, "changed")})
+
+        async def verify():
+            assert not has_controls
+            receipt = RepairReceipt(
+                finding=finding,
+                status=RepairStatus.VERIFIED,
+                reason="checked",
+                output_sha256=task_spec_repair_identity(replacement).sha256,
+            )
+            return RepairStepResult(receipt, replacement)
+
+        return DetectedRepair(finding, verify)
+
+    row = missing_controls.row
+    if missing_controls.release == CANONICAL_RELEASE:
+        row = replace(row, data={**row.data, "runtime": '{"task_machine":{"image":"fixture"}}'})
+    if has_controls:
+        row = replace(row, data={**row.data, CONTROLS_COLUMN: "private-control-payload"})
+    stage = lift_task_spec_stage(RepairStage("fixture", TASK_SPEC_KIND, "1", detect))
+    result = await BoundRepair(stage, repair.taskforge_release_identity)(row, mode="repair")
+    (receipt,) = result.receipts
+    if has_controls:
+        assert receipt.status == RepairStatus.UNSUPPORTED
+        assert result.row == row
+        return
+
+    assert receipt.status == RepairStatus.VERIFIED
+    assert receipt.output_sha256 == repair.taskforge_release_identity(result.row).sha256
+    if missing_controls.release == CANONICAL_RELEASE:
+        payload = result.row.data["task_spec"]
+        assert result.row.data["task_sha256"] == hashlib.sha256(payload.encode()).hexdigest()
+        assert result.row.data.get("runtime") == row.data.get("runtime")
+        assert "changed" in json.loads(payload)["tags"]
+    else:
+        before = json.loads(row.data["lowered_task_spec"])
+        after = json.loads(result.row.data["lowered_task_spec"])
+        assert "changed" in after.pop("task")["tags"]
+        before.pop("task")
+        assert after == before
 
 
 def test_null_controls_can_be_detected_and_repaired(missing_controls):

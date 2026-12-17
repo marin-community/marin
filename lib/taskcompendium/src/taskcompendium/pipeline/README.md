@@ -47,6 +47,48 @@ For a second repair, run its detector on the first repair's verified output;
 never reuse a finding for a row whose input digest changed. Add new repairs to
 this table by defect and link to the detector and repair callable.
 
+### Select repairs for a source
+
+[`RepairCampaign`](repair_campaign.py) maps source names to a pinned input
+artifact digest, a row kind, and an ordered list of repair IDs. For example:
+
+```json
+{
+  "sources": {
+    "taskforge-release": {
+      "input_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "row_kind": "taskforge-release-row",
+      "repairs": ["taskforge.missing-authored-controls"],
+      "mode": "detect"
+    }
+  }
+}
+```
+
+Replace the example digest with the source artifact's SHA-256. The source
+caller verifies the artifact, decodes its rows, and binds the permitted repair
+IDs to callables with their controls and deployment. The configuration never
+names imports or stores controls. Unknown IDs and incompatible row kinds fail
+before any rows are processed.
+
+A `BoundRepair` and a `RepairChain` implement the same `RowRepair` callable
+interface. Construct a chain from compatible repair objects, or use
+`build_repair_chain` to resolve the configured IDs once. Chains can be nested.
+`run_repair_source` applies the bound chain to decoded rows and yields their
+findings and receipts. In `detect` mode it runs detectors without applying
+repairs. In `repair` mode a verified replacement becomes the input to the next
+detector. Failed repairs leave the row unchanged for that step. The caller owns
+audit staging, retries, and release publication. The [Taskforge stage](../../../../../experiments/post_training/task_curation/taskforge_controls_repair.py)
+binds the authored-control repair to a release envelope without converting it
+to a public TaskSpec. The [TaskSpec stages](task_spec_repair_stages.py) bind
+the pytest and dropped-verdict repairs to saved observations and private
+controls keyed by the canonical TaskSpec digest. After a row changes, an
+observation for its old digest cannot drive a later repair. The
+[Taskforge adapter](../../../../../experiments/post_training/task_curation/taskforge_task_spec_stage.py)
+can run a TaskSpec stage inside a release row before recovering authored
+controls. It keeps the runtime intact and holds edits to rows that already
+have payload-bound controls.
+
 ### Missing pytest submission imports
 
 [`run_pytest_missing_import_repair`](pytest_missing_submission_import_job.py) takes a pinned canonical TaskSpec

@@ -3,6 +3,7 @@
 
 """Detect, repair, and verify missing authored controls on pinned Taskforge release rows."""
 
+import asyncio
 import gzip
 import hashlib
 import json
@@ -19,6 +20,7 @@ from taskcompendium.pipeline.controls import replay_control_reply, run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, Converter, ImportRejection, RawRow, Reply
+from taskcompendium.pipeline.repair_campaign import DetectedRepair, RepairIdentity, RepairStage, RepairStepResult
 from taskcompendium.pipeline.repair_records import RepairFinding, RepairReceipt, RepairStatus
 from taskforge.model.controls import Control
 
@@ -41,12 +43,36 @@ from experiments.post_training.task_curation.taskforge_release_controls import C
 
 REPAIR_ID = "taskforge.missing-authored-controls"
 REPAIR_VERSION = "1"
+ROW_KIND = "taskforge-release-row"
 
 
 @dataclass(frozen=True)
 class TaskforgeRepairResult:
     receipt: RepairReceipt
     row: RawRow | None = None
+
+
+def taskforge_release_identity(row: RawRow) -> RepairIdentity:
+    return RepairIdentity(row.source, _row_digest(row))
+
+
+def taskforge_controls_stage(
+    repair: Callable[[RawRow, RepairFinding], TaskforgeRepairResult],
+) -> RepairStage[RawRow]:
+    """Adapt a Taskforge repair already bound to its archive and grader resources."""
+
+    async def detect(row: RawRow) -> DetectedRepair[RawRow] | None:
+        finding = detect_missing_authored_controls(row)
+        if finding is None:
+            return None
+
+        async def verify() -> RepairStepResult[RawRow]:
+            result = await asyncio.to_thread(repair, row, finding)
+            return RepairStepResult(result.receipt, result.row)
+
+        return DetectedRepair(finding, verify)
+
+    return RepairStage(REPAIR_ID, ROW_KIND, REPAIR_VERSION, detect)
 
 
 def _converter(row: RawRow) -> Converter:
