@@ -3,6 +3,7 @@
 
 """Attribute each archived rollout to one stage using its recorded outcome and evidence."""
 
+from asyncio import CancelledError
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -51,7 +52,6 @@ _TIMEOUT_SITES = {
     Timeout.GRADER: Stage.REWARD,
 }
 _TIMEOUT_OUTCOMES = {kind: StageOutcome(stage, f"{kind}_timeout") for kind, stage in _TIMEOUT_SITES.items()}
-_STOP_TIMEOUTS = {outcome.reason: outcome for outcome in _TIMEOUT_OUTCOMES.values()}
 _GENERATION_TIMEOUTS = {outcome.reason for outcome in _TIMEOUT_OUTCOMES.values() if outcome.stage is Stage.GENERATION}
 _GENERATION_STOPS = ("length", "max_turns", "repetition", "repeat_stall")
 _FATE_STAGES = {
@@ -70,6 +70,16 @@ _FATE_STAGES = {
     Reason.ALL_EQUAL: Stage.SIGNAL,
     Reason.NONFINITE: Stage.TRAINER,
 }
+_STOP_OUTCOMES = {outcome.reason: outcome for outcome in _TIMEOUT_OUTCOMES.values()} | {
+    reason: StageOutcome(_FATE_STAGES[reason], reason)
+    for reason in (
+        Reason.SANDBOX_ERROR,
+        Reason.TOOL_ERROR,
+        Reason.PROMPT_TOO_LONG,
+        Reason.CANCELLED,
+        Reason.GRADER_ERROR,
+    )
+}
 _SANDBOX_FAILURE = StageOutcome(Stage.SANDBOX, "sandbox_error")
 _GRADER_FAILURE = StageOutcome(Stage.REWARD, "grader_error")
 _ARCHIVE_ERRORS = {
@@ -82,6 +92,7 @@ _ARCHIVE_ERRORS = {
     REWARD_FILE_NOT_FOUND_ERROR: _GRADER_FAILURE,
     REWARD_FILE_EMPTY_ERROR: _GRADER_FAILURE,
     CONTEXT_LENGTH_EXCEEDED_ERROR: StageOutcome(Stage.GENERATION, "prompt_too_long"),
+    CancelledError.__name__: StageOutcome(Stage.GENERATION, "cancelled"),
 }
 _ARCHIVE_OPERATIONS = {
     "start": _SANDBOX_FAILURE,
@@ -106,7 +117,7 @@ def stage_outcome(row: RolloutFate, live_edge: tuple[str, int] | None = None) ->
     evidence = []
     for item in (
         _TIMEOUT_OUTCOMES.get(row.timeout_kind),
-        _STOP_TIMEOUTS.get(row.stop_reason),
+        _STOP_OUTCOMES.get(row.stop_reason),
         _ARCHIVE_ERRORS.get(row.failure_exception_type),
     ):
         if item is not None:
