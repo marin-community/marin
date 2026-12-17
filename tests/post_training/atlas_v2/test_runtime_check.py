@@ -64,11 +64,13 @@ def test_dedup_computes_real_grading_environment_census_and_mixed_grader() -> No
             prompt="Pass pytest in container",
             grader_type=GraderType.UNIT_TEST,
             dockerfile="FROM python:3.12-slim\nRUN echo ok",
+            has_golden_control=True,
         ),
     ]
     dedup_out = dedup_fingerprint_and_tag(tasks)
     assert dedup_out.metadata.grader_type == "mixed"
     assert dedup_out.metadata.shared_vs_separate_grader == "separate"
+    assert dedup_out.metadata.has_oracle
 
     evidence = compute_grading_environment_evidence(dedup_out.unique_tasks, evidence_url="s3://bucket/tasks.parquet")
     assert evidence.assessed_tasks == 2

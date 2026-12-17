@@ -19,7 +19,7 @@ from finestore.rl.status_taxonomy import SourceStatus
 
 _T = TypeVar("_T")
 TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
-ATLAS_TASK_ROW_VERSION = "task-json-v1"
+ATLAS_TASK_ROW_VERSION = "task-json-v2"
 OVERLAP_GROUP_PREFIX = "overlap:"
 
 
@@ -374,6 +374,7 @@ class TaskSpec:
     declared_startup_timeout: float | None = None
     intended_use: str = "rl"
     metadata: dict[str, Any] = field(default_factory=dict)
+    has_golden_control: bool = False
 
     @property
     def env_digest(self) -> str | None:
@@ -396,6 +397,7 @@ class TaskSpec:
             "declared_startup_timeout": self.declared_startup_timeout,
             "intended_use": self.intended_use,
             "metadata_json": json.dumps(self.metadata, sort_keys=True),
+            "has_golden_control": self.has_golden_control,
         }
 
     @classmethod
@@ -415,6 +417,7 @@ class TaskSpec:
             ),
             intended_use=str(row.get("intended_use") or "rl"),
             metadata=json.loads(row.get("metadata_json") or "{}"),
+            has_golden_control=bool(row.get("has_golden_control", False)),
         )
 
 

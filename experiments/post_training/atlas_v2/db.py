@@ -1188,10 +1188,7 @@ class _SqlAtlasTx:
         if qc is None:
             return None, None, None, None
         raw_result = qc.output_ref.get("qc_result") or qc.output_ref.get("verdict")
-        try:
-            qc_result = normalize_qc_result(str(raw_result)) if raw_result is not None else None
-        except ValueError:
-            qc_result = None
+        qc_result = normalize_qc_result(str(raw_result)) if raw_result is not None else None
         raw_rate = qc.output_ref.get("issue_rate")
         qc_issue_rate = float(raw_rate) if isinstance(raw_rate, int | float) and not isinstance(raw_rate, bool) else None
         raw_uri = qc.output_ref.get("panel_uri")

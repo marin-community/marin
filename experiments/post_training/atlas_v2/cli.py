@@ -46,7 +46,11 @@ from experiments.post_training.atlas_v2.db import (
     open_atlas_db,
     revoke_source,
 )
-from experiments.post_training.atlas_v2.enrichment.cross_source_overlap import compute_cross_source_overlap
+from experiments.post_training.atlas_v2.enrichment.cross_source_overlap import (
+    DEFAULT_EXACT_THRESHOLD,
+    DEFAULT_JACCARD_THRESHOLD,
+    compute_cross_source_overlap,
+)
 from experiments.post_training.atlas_v2.enrichment.qc_drop import (
     DEFAULT_DROP_VERDICTS,
     QcDropApproach,
@@ -281,8 +285,8 @@ def deprecate_cmd(dsn: str, source_id: str, replacement_source_id: str | None, r
     required=True,
     help="Object storage root (s3://... or local directory) holding Stage 4 fingerprints.",
 )
-@click.option("--exact-threshold", type=float, default=0.5, show_default=True)
-@click.option("--jaccard-threshold", type=float, default=0.5, show_default=True)
+@click.option("--exact-threshold", type=float, default=DEFAULT_EXACT_THRESHOLD, show_default=True)
+@click.option("--jaccard-threshold", type=float, default=DEFAULT_JACCARD_THRESHOLD, show_default=True)
 def enrich_overlap_cmd(dsn: str, storage_root: str, exact_threshold: float, jaccard_threshold: float) -> None:
     """Compute cross-source overlap across Available sources and persist duplicate_groups."""
     db = _open_db(dsn)

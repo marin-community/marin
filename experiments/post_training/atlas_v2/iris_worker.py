@@ -84,6 +84,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
 
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
+DRY_RUN_JUDGE_MODEL = "atlas-v2-noop"
 
 
 @dataclass(frozen=True)
@@ -198,7 +199,7 @@ class NoopBackendStartProber:
 class NoopTriageJudge:
     """Dry-run Stage 6 FailureTriageJudge for clean-room and local worker runs."""
 
-    model_pin = "atlas-v2-noop"
+    model_pin = DRY_RUN_JUDGE_MODEL
 
     def judge(self, *, failures: list[ControlFailure], backend: str) -> TriageSummary:
         return TriageSummary()
@@ -207,7 +208,7 @@ class NoopTriageJudge:
 class NoopQcJudge:
     """Dry-run Stage 7 QcJudgeClient for clean-room and local worker runs."""
 
-    model_id = "atlas-v2-noop"
+    model_id = DRY_RUN_JUDGE_MODEL
 
     def review_panel(self, tasks: list[TaskSpec]) -> QcPanelJudgment:
         return QcPanelJudgment(verdict="Good", rows=[{"task_id": t.task_id, "defective": False} for t in tasks])

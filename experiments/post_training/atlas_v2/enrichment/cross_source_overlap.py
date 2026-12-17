@@ -19,6 +19,9 @@ from experiments.post_training.atlas_v2.models import (
 from experiments.post_training.atlas_v2.stages.dedup import normalize_prompt
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
+DEFAULT_EXACT_THRESHOLD = 0.5
+DEFAULT_JACCARD_THRESHOLD = 0.5
+
 
 @dataclass(frozen=True)
 class PairwiseOverlap:
@@ -63,8 +66,8 @@ def compute_cross_source_overlap(
     *,
     db: AtlasDb,
     store: ObjectStore,
-    exact_threshold: float = 0.5,
-    jaccard_threshold: float = 0.5,
+    exact_threshold: float = DEFAULT_EXACT_THRESHOLD,
+    jaccard_threshold: float = DEFAULT_JACCARD_THRESHOLD,
 ) -> tuple[list[PairwiseOverlap], list[DuplicateGroupMember]]:
     """Compute pairwise overlap across Available sources' Stage 4 fingerprints and persist groups."""
     available_rows = [r for r in db.list_registry_rows() if r.status == SourceStatus.AVAILABLE]

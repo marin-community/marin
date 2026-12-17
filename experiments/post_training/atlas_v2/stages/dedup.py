@@ -103,7 +103,7 @@ def compute_minhash_signature(normalized_prompt: str, num_hashes: int = _MINHASH
 def derive_static_metadata(unique_tasks: list[TaskSpec]) -> StaticAtlasMetadata:
     """Compute static Atlas metadata (grader type, oracle presence, assigned backend) without containers."""
     requires_image = any(t.dockerfile is not None for t in unique_tasks)
-    has_oracle = any(bool(t.reference_solution) for t in unique_tasks)
+    has_oracle = any(task.has_golden_control or bool(task.reference_solution) for task in unique_tasks)
 
     grader_types = sorted({t.grader_type.value for t in unique_tasks})
     grader_type = grader_types[0] if len(grader_types) == 1 else "mixed"
@@ -161,6 +161,7 @@ def qc_drop_task_digest(task: TaskSpec) -> str:
     """Bind an explicit QC drop to the task content, independent of import provenance."""
     row = task.to_row()
     del row["task_json"]
+    del row["has_golden_control"]
     if TASKCOMPENDIUM_SPEC_KEY in task.grader_config:
         grader_config = dict(task.grader_config)
         grader_config[TASKCOMPENDIUM_SPEC_KEY] = _to_taskcompendium_spec(task).model_dump(

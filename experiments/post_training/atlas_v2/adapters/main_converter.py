@@ -56,14 +56,6 @@ def _extract_prompt_text(tc_spec: TaskCompendiumSpec) -> str:
     return "\n\n".join(parts).strip() or tc_spec.id
 
 
-def _extract_reference_solution(tc_spec: TaskCompendiumSpec, recipe: CurationRecipe) -> str | None:
-    if recipe.controls is not None and recipe.controls.golden is not None:
-        submission = recipe.controls.golden(tc_spec)
-        if isinstance(submission, Reply):
-            return submission.event.content
-    return None
-
-
 def _classify_grader_type(tc_spec: TaskCompendiumSpec) -> GraderType:
     if isinstance(tc_spec.grader, NoGrader):
         return GraderType.NO_GRADER
@@ -98,6 +90,7 @@ def convert_raw_rows_with_main_recipe(
 
     tasks: list[TaskSpec] = []
     rejections: Counter[str] = Counter()
+    golden_control = recipe.controls.golden if recipe.controls is not None else None
 
     for idx, raw_data in enumerate(rows):
         row = RawRow(
@@ -116,12 +109,12 @@ def convert_raw_rows_with_main_recipe(
             continue
 
         grader_type = _classify_grader_type(converted)
-        reference_solution = _extract_reference_solution(converted, recipe)
+        golden = golden_control(converted) if golden_control is not None else None
         tasks.append(
             TaskSpec(
                 task_id=converted.id,
                 prompt=_extract_prompt_text(converted),
-                reference_solution=reference_solution,
+                reference_solution=golden.event.content if isinstance(golden, Reply) else None,
                 grader_type=grader_type,
                 grader_config={
                     TASKCOMPENDIUM_SPEC_KEY: converted.model_dump(mode="json"),
@@ -129,6 +122,7 @@ def convert_raw_rows_with_main_recipe(
                     "recipe_version": recipe.version,
                 },
                 intended_use=recipe.intended_use.value,
+                has_golden_control=golden is not None,
                 metadata={
                     "source_id": source.info.id,
                     "dataset": dataset_name,

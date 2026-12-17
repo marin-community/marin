@@ -141,11 +141,27 @@ def _evaluate_source_license(source: RLSource, evidence: LicenseEvidence) -> Lic
             ban=None,
         )
     except ValueError as error:
-        scoped_ban = any(
-            source.intended_use in decision.scope and (not decision.approved or decision.kind == LicenseDecisionKind.BAN)
-            for decision in receipt.decisions
+        scoped_ban = next(
+            (
+                decision
+                for decision in receipt.decisions
+                if (decision.source_id, decision.dataset_id, decision.revision)
+                == (source.source_id, source.upstream.repo, source.upstream.revision)
+                and source.intended_use in decision.scope
+                and (not decision.approved or decision.kind == LicenseDecisionKind.BAN)
+            ),
+            None,
         )
-        rejected = scoped_ban or check.rule_id in {LicenseCheckRule.BANNED, LicenseCheckRule.RESTRICTED}
+        if scoped_ban is not None:
+            return LicensePolicyResult(
+                LicenseDisposition.BAN,
+                list(receipt.license_ids),
+                scoped_ban.rationale,
+                receipt.resolver_version,
+                LicenseCheckRule.BANNED,
+                scoped_ban.evidence_urls[0],
+            )
+        rejected = check.rule_id in {LicenseCheckRule.BANNED, LicenseCheckRule.RESTRICTED}
         disposition = LicenseDisposition.BAN if rejected else LicenseDisposition.UNRESOLVED
         return LicensePolicyResult(
             disposition,

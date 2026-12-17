@@ -9,6 +9,7 @@ into an isolated local SQLite DB (never Postgres).
 """
 
 import json
+import re
 import time
 from collections import Counter
 from collections.abc import Sequence
@@ -630,8 +631,10 @@ def recreate_catalog_clean_room(
             isinstance(rate, bool)
             or not isinstance(rate, int | float)
             or not 0 <= rate <= 1
+            or not isinstance(snapshot.qc_panel_uri, str)
             or not snapshot.qc_panel_uri
-            or not snapshot.qc_panel_sha256
+            or not isinstance(snapshot.qc_panel_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", snapshot.qc_panel_sha256)
         ):
             raise PrerequisiteMissingError(f"{snapshot.source_id}: replay requires a QC issue rate and pinned panel")
 
