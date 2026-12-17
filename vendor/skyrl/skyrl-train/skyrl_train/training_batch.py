@@ -477,7 +477,7 @@ class TrainingBatchIterator(Iterator[Experience]):
         return self._chunks[start:stop]
 
     def accumulation_steps(self, per_rank_mini_batch_size: int) -> int:
-        """Validate the whole shard before yielding the first optimizer update."""
+        """Validate the shard and return the number of microbatches per optimizer update."""
         steps, remainder = divmod(per_rank_mini_batch_size, self._micro_batch_size)
         if steps < 1 or remainder:
             raise ValueError(
