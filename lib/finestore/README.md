@@ -452,6 +452,13 @@ and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 attempts from the same store. See the [SkyRL guide](../../docs/dev-guide/skyrl.md)
 for the reader entry points.
 
+`finestore.rl.run_diagnostics` adds three tables to the same store. `rollout_fates`
+records each rollout's outcome (trained, dropped or no signal, and why) with its policy
+lag, rewards and trainer-versus-sampler log-ratio summary, keyed by `(attempt_id, rollout_id)`.
+`token_traces` keeps per-token scores for a bounded set of flagged rollouts under the same key.
+`update_health` records each optimizer step's loss, gradient-norm z-score and nonfinite
+counts, keyed by `(attempt_id, step)`.
+
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,
 terminal result, startup information and checkpoint ancestry have separate fields.

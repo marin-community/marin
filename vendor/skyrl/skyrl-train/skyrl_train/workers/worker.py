@@ -906,7 +906,7 @@ class PolicyWorkerBase(Worker):
                 batch,
                 reduction=reduction,
                 step_wise=False,
-                group_scores=(plan.uids, scores),
+                group_scores=(plan.uids, scores, plan.exclude_from_baseline),
             )
         )
         drop_advantage_inputs(apply_loop_advantages(batch))

@@ -3,6 +3,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from finestore.rl.run_diagnostics import Fate, FateReason, TimeoutKind
+from rigging.task_errors import ENVIRONMENT_START_TIMEOUT_ERROR
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
@@ -18,8 +20,10 @@ from skyrl_train.rollouts.buffer import (
 )
 from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.rollouts.payloads import MemoryPayloads, ObjectStorePayloads
+from skyrl_train.run_diagnostics import rejected_fates
 from skyrl_train.telemetry import GeneratedWork
 from skyrl_train.trajectory_runners.types import TrajectoryBatch
+from skyrl_train.utils.tracking import RecordsTarget
 from taskcompendium.grading_result import Outcome
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -76,7 +80,8 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
         exclude_from_baseline=[True, fully_masked],
         is_last_step=[True, True],
         task_ids=["contrastive-task", "contrastive-task"],
-        exception_types=["VerifierRuntimeError", "EnvironmentStartTimeout" if fully_masked else None],
+        rollout_ids=["r0", "r1"],
+        exception_types=["VerifierRuntimeError", ENVIRONMENT_START_TIMEOUT_ERROR if fully_masked else None],
         verification_results=[
             VerificationResult.error(grade_reason),
             (
@@ -123,7 +128,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert event["body"]["primary_rejection"] == rejection
     assert event["body"]["trajectory_count"] == 2
     assert json.loads(event["body"]["masked_reasons"]) == (
-        {"VerifierRuntimeError": 1, "EnvironmentStartTimeout": 1} if fully_masked else {"VerifierRuntimeError": 1}
+        {"VerifierRuntimeError": 1, ENVIRONMENT_START_TIMEOUT_ERROR: 1} if fully_masked else {"VerifierRuntimeError": 1}
     )
     summaries = sorted(
         delivered_telemetry.select("rollout_rejected_trajectory"), key=lambda row: row["body"]["row_index"]
@@ -147,6 +152,18 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert bodies[1]["baseline_eligible"] is (not fully_masked)
     assert bodies[1]["stop_reason"] == ("error" if fully_masked else "total_turn_timeout")
     assert all(body["batch_id"] == assigned_batch and body["primary_rejection"] == rejection for body in bodies)
+
+    fates = rejected_fates(metadata.dispositions, run=RecordsTarget(str(tmp_path), "run", "attempt", None))
+    assert [(row.rollout_id, row.fate, row.lease_policy_step, row.consume_step) for row in fates] == [
+        ("r0", Fate.DROPPED, 1, None),
+        ("r1", Fate.DROPPED, 1, None),
+    ]
+    # A masked rollout keeps its own failure; a trainable one carries its group's rejection.
+    assert fates[0].fate_reason == FateReason.GRADER_ERROR
+    if fully_masked:
+        assert (fates[1].fate_reason, fates[1].timeout_kind) == (FateReason.TIMEOUT, TimeoutKind.SANDBOX_START)
+    else:
+        assert (fates[1].fate_reason, fates[1].timeout_kind) == (FateReason.BELOW_MIN_GROUP, TimeoutKind.TOTAL_TURN)
 
 
 @pytest.mark.asyncio

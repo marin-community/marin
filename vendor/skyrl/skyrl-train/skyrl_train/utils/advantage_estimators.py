@@ -23,7 +23,13 @@ from skyrl_train.utils.policy_math import masked_whiten, right_pad_to_match
 from skyrl_train.group_admission import BUILTIN_GROUP_ADVANTAGE_CONTRACTS, GroupAdvantageInvariant, GroupAdvantageKind
 from skyrl_train.training_batch import TrainingInputBatch
 
-GRPO_FLAT_REWARD_STD_TOLERANCE = 1e-6
+
+def has_no_reward_variance(rewards: torch.Tensor | np.ndarray) -> bool:
+    """Whether a group's baseline-eligible rewards number at least two and are exactly equal.
+
+    The tolerance is zero: any nonzero spread gives some sample a nonzero leave-one-out advantage.
+    """
+    return len(rewards) > 1 and float(rewards.max() - rewards.min()) == 0.0
 
 
 def apply_loop_advantages(data: TrainingInputBatch) -> TrainingInputBatch:
@@ -261,15 +267,13 @@ def compute_rloo_n_outcome_advantage(
         n_no_variance_samples = 0
         for group_id in set(index):
             included = id2included_scores[group_id]
-            if filter_zero_reward_groups and len(included) > 1:
-                stacked = torch.stack(included)
-                has_no_variance = (stacked.max() - stacked.min()).item() == 0.0
-                id2no_variance[group_id] = has_no_variance
-                if has_no_variance:
-                    n_no_variance_groups += 1
-                    n_no_variance_samples += len(included) + len(id2excluded_indices[group_id])
-            else:
-                id2no_variance[group_id] = False
+            has_no_variance = (
+                filter_zero_reward_groups and bool(included) and has_no_reward_variance(torch.stack(included))
+            )
+            id2no_variance[group_id] = has_no_variance
+            if has_no_variance:
+                n_no_variance_groups += 1
+                n_no_variance_samples += len(included) + len(id2excluded_indices[group_id])
 
         # Second pass: compute baselines using only included samples
         id2mean = {}

@@ -128,6 +128,8 @@ def _update_report(
         "replayed_tokens": int(metrics["replayed_tokens"]),
         "dropped": int(np.asarray(metrics["dropped"]).sum(dtype=np.int64)),
         "loss_tokens": int(metrics["loss_tokens"]),
+        "nonfinite_loss_tokens": int(metrics["nonfinite_loss_tokens"]),
+        "nonfinite_grad": int(metrics["nonfinite_grad"]),
         "nonpadding": counts.tokens,
         "trained_tokens": counts.trained_tokens,
         "longest_document": counts.longest_document,
@@ -142,10 +144,15 @@ def _update_report(
         report.update(continuation_verified=1, recovery_seconds=recovery_seconds)
     if report["loss_tokens"] != counts.trained_tokens:
         raise RuntimeError(f"Native PPO action count differs from the host count: {report}")
-    # Constant rewards can give every RLOO action zero advantage.
-    if report["dropped"] or not np.isfinite(list(report.values())).all() or report["grad_norm"] < 0:
+    # Constant rewards can give every RLOO action zero advantage. The driver records
+    # nonfinite losses and gradients before it rejects the update.
+    if report["dropped"] or report["grad_norm"] < 0:
         raise RuntimeError(f"Invalid PPO update at step {report['step']}: {report}")
     return report
+
+
+def _scored(values: jax.Array, batch: PackedBatch) -> tuple[np.ndarray, ...]:
+    return tuple(row[mask > 0] for row, mask in zip(np.asarray(values), batch.loss_mask, strict=True))
 
 
 def _train_step(
@@ -171,6 +178,7 @@ def _train_step(
         # This process owns a single context shard. Compare that same shard on
         # continuation and never materialize the global score tensor on host.
         metrics["action_log_probs"] = metrics["action_log_probs"].addressable_data(0)
+        metrics["nonfinite_loss"] = metrics["nonfinite_loss"].addressable_data(0)
         return updated, metrics
 
     barrier_sync(timeout=timeout)
@@ -195,11 +203,12 @@ def _train_step(
         counts=counts,
         memory=memory,
     )
-    scores = np.asarray(metrics["action_log_probs"])
-    actions = tuple(row[mask > 0] for row, mask in zip(scores, batch.loss_mask, strict=True))
+    actions = _scored(metrics["action_log_probs"], batch)
+    # Copy per-token loss flags to the host only for an update that has a nonfinite loss token.
+    nonfinite = _scored(metrics["nonfinite_loss"], batch) if report["nonfinite_loss_tokens"] else None
     if timing.enabled:
         _record_device_memory(report["step"], memory)
-    return state, report, actions
+    return state, report, actions, nonfinite
 
 
 class TrainingWorker:
@@ -304,7 +313,7 @@ class TrainingWorker:
             context = mesh.shape["context"]
             with timing.span("levanter_pack"):
                 batch = pack_rank(payload["batch"], model=MOCHI_MODEL, context_rank=rank % context, context_size=context)
-            self.state, metrics, actions = _train_step(
+            self.state, metrics, actions, nonfinite = _train_step(
                 self.state,
                 batch,
                 update=self.update,
@@ -314,7 +323,13 @@ class TrainingWorker:
                 timing=timing,
             )
             self.continuation = None
-            return {"rank": rank, "step": int(self.state.step), "metrics": metrics, "action_log_probs": actions}
+            return {
+                "rank": rank,
+                "step": int(self.state.step),
+                "metrics": metrics,
+                "action_log_probs": actions,
+                "nonfinite_loss": nonfinite,
+            }
 
     def __call__(self, method: str, payload: dict):
         if method == "initialize":

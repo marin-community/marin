@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 import io as stdlib_io
@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from jaxtyping import Float
 import ray
 from ray import ObjectRef
+from finestore.rl.run_diagnostics import write_run_diagnostics
 from finestore.rl.run_records import CheckpointReference
 import torch
 from loguru import logger
@@ -145,7 +146,9 @@ from skyrl_train.telemetry import (
     record_policy_step,
     record_training_metrics,
 )
+from skyrl_train.rollout_diagnostics import GroupDisposition
 from skyrl_train.rollout_observability import async_phase_window, monitor_event_loop_lag
+from skyrl_train.run_diagnostics import best_effort, rejected_fates
 from skyrl_train.timing_observability import StepWallTime, publish_startup_timings, publish_step_timings
 from skyrl_train.hf_export import (
     protected_hf_export_steps,
@@ -340,6 +343,7 @@ class RayPPOTrainer:
         )
         self.colocate_all = cfg.trainer.placement.colocate_all
         self.tracker = tracker
+        self.records = None if tracker is None else tracker.records_target()
         self.tokenizer = tokenizer
         self.train_dataset = train_dataset
         self.eval_dataset = eval_dataset
@@ -1538,6 +1542,7 @@ class RayPPOTrainer:
                 on_admitted=self._submit_admitted_groups_for_teacher_scoring,
             )
             self.all_metrics.update(metadata.metrics)
+        await self._record_rejected_fates(metadata.dispositions)
         if self.colocate_all:
             # Colocation runs at staleness 0, where no rollout is in flight once the batch is complete.
             if self._expert_block_sync is not None:
@@ -1571,6 +1576,14 @@ class RayPPOTrainer:
         )
         return await self._finish_train_step(epoch, step_wall, status, summary)
 
+    async def _record_rejected_fates(self, dispositions: Sequence[GroupDisposition]) -> None:
+        if self.records is None:
+            return
+        with best_effort("rejected rollout fates", self.global_step):
+            fates = rejected_fates(dispositions, run=self.records)
+            if fates:
+                await asyncio.to_thread(write_run_diagnostics, self.records.export_root, fates=fates)
+
     async def _train_loaded_step(self, epoch: int, step_wall: StepWallTime) -> BatchSummary:
         context, policy = self.context, self.policy_model
         num_experts = self._resolve_num_experts() if moe_router_replay_requested(self.cfg) else None
@@ -1581,6 +1594,7 @@ class RayPPOTrainer:
             metadata = await context.next_batch_metadata(stall_timeout=stall_timeout)
             reader = context.reader(metadata, stall_timeout=stall_timeout)
             self.all_metrics.update(metadata.metrics)
+        await self._record_rejected_fates(metadata.dispositions)
         step_wall.start("batch_assembly")
         plan, metrics = plan_worker_batch(
             self.cfg,

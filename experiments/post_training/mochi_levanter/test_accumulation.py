@@ -90,6 +90,8 @@ def test_host_accumulation_matches_device_ppo_and_optimizer_slots(microbatches):
             for key, expected_value in host_metrics.items():
                 np.testing.assert_array_equal(metrics[key], expected_value)
             assert metrics["action_log_probs"].sharding == placed.loss_mask.sharding
+            assert metrics["nonfinite_loss"].sharding == placed.loss_mask.sharding
+            assert int(metrics["nonfinite_loss_tokens"]) == int(metrics["nonfinite_grad"]) == 0
             assert int(metrics["replayed_tokens"]) == sum(len(row.loss_mask) for row in rows)
             assert 0 < float(metrics["policy_entropy"]) <= np.log(config.vocab_size)
 
@@ -99,6 +101,17 @@ def test_host_accumulation_matches_device_ppo_and_optimizer_slots(microbatches):
                 update = make_update(recipe, monitor=True)
                 model = Transformer.init(config, key=jax.random.key(42))
                 _, accumulated = update(initialize_learner(model, recipe), placed)
+                # A NaN behavior score corrupts one token's loss term, and through it every gradient.
+                position = tuple(np.argwhere(batch.loss_mask > 0)[3])
+                behavior = np.array(batch.rollout_logprobs)
+                behavior[position] = np.nan
+                poisoned = put_batch(batch._replace(rollout_logprobs=behavior), mesh, microbatch_rows=2)
+                model = Transformer.init(config, key=jax.random.key(42))
+                _, faulty = update(initialize_learner(model, recipe), poisoned)
+                flags = np.asarray(faulty["nonfinite_loss"]).reshape(batch.loss_mask.shape)
+                assert [tuple(index) for index in np.argwhere(flags)] == [position]
+                assert int(faulty["nonfinite_loss_tokens"]) == 1 and int(faulty["nonfinite_grad"]) > 0
+                assert np.isnan(float(faulty["loss"]))
                 model = Transformer.init(config, key=jax.random.key(42))
                 _, direct = update(initialize_learner(model, recipe), single)
                 assert int(direct["step"]) == 1

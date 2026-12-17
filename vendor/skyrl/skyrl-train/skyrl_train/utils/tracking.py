@@ -48,9 +48,21 @@ from finestore.rl.run_records import (
 )
 from finestore.store import DataStore
 
+from skyrl_train.telemetry import TelemetryConfig
+
 _WANDB_STEP_METRIC = "trainer/global_step"
 # Bound SDK uploads too: timing out a Ray get alone leaves the primary finish unbounded.
 _WANDB_LOGGER_SHUTDOWN_TIMEOUT = 30
+
+
+@dataclasses.dataclass(frozen=True)
+class RecordsTarget:
+    """The run-records store and identity under which one execution writes."""
+
+    export_root: str
+    run_id: str
+    attempt_id: str
+    execution_uid: str | None
 
 
 @ray.remote
@@ -265,6 +277,14 @@ class Tracking:
         """Record the checkpoint boundary for this execution's metric history."""
         if records := self.logger.get("records"):
             records.start(resumed_step=resumed_step, checkpoint=checkpoint)
+
+    def records_target(self) -> RecordsTarget | None:
+        """Return where this execution writes run records, or None without the records backend."""
+        records = self.logger.get("records")
+        if records is None:
+            return None
+        execution_uid = TelemetryConfig.from_environment().execution_uid
+        return RecordsTarget(records.export_root, records.run_id, records.attempt_id, execution_uid)
 
     def log(self, data, step, commit=True):
         for logger_name, logger_instance in self.logger.items():

@@ -24,6 +24,16 @@ from experiments.post_training.mochi_levanter.replay_online import (
 
 if importlib.util.find_spec("skyrl_train") is not None:
     import torch
+    from finestore.rl.run_diagnostics import (
+        Fate,
+        FateReason,
+        NonfiniteCounts,
+        NonfiniteField,
+        TraceFlag,
+        iter_token_traces,
+        read_rollout_fates,
+        read_update_health,
+    )
     from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, score_export_lease_path
     from omegaconf import open_dict
     from rigging.filesystem.distributed_lock import create_lock
@@ -36,7 +46,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
     from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
     from skyrl_train.inference_engines.vllm.route_capture import response_routes
-    from skyrl_train.rollouts.buffer import RolloutBuffer
+    from skyrl_train.rollouts.buffer import RolloutBuffer, RolloutGroup, RowFacts
     from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
     from skyrl_train.rollouts.loader import PromptLoaderState
     from skyrl_train.rollouts.task_projections import WholeTaskProjection
@@ -45,6 +55,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from skyrl_train.training_batch import TrainingInputBatch
     from skyrl_train.trajectory_runners.trajectory_processing import concatenate_trajectory_batches, token_reward_rows
     from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch
+    from skyrl_train.utils.tracking import RecordsTarget
     from taskcompendium.grading_result import GradeResult, Outcome
     from tests.cpu.task_specs import lowered_task, task_input, text_task
     from tests.cpu.test_prompt_quarantine import Prompts
@@ -269,15 +280,19 @@ def test_levanter_driver_preserves_behavior_heads_through_rloo_and_replay(driver
 
     def train_batch(batch, step):
         admitted.extend(batch.rows)
-        return {
-            "step": step,
-            "nonpadding": 8,
-            "replayed_tokens": 3,
-            "trained_tokens": 3,
-            "grad_norm": 0.7,
-            "loss": -0.125,
-            "policy_entropy": 2.3,
-        }, np.array([-1, -1, -4], np.float32)
+        return (
+            {
+                "step": step,
+                "nonpadding": 8,
+                "replayed_tokens": 3,
+                "trained_tokens": 3,
+                "grad_norm": 0.7,
+                "loss": -0.125,
+                "policy_entropy": 2.3,
+            },
+            np.array([-1, -1, -4], np.float32),
+            None,
+        )
 
     trainer.policy_model = SimpleNamespace(train_batch=train_batch)
     trajectory = dict(
@@ -338,6 +353,64 @@ def test_levanter_driver_preserves_behavior_heads_through_rloo_and_replay(driver
     assert "score_topk_indices" not in uncentered
 
 
+def test_levanter_driver_records_nonfinite_token_before_rejecting_update(driver, tmp_path):
+    driver.cfg.generator.sampling_params.logprobs = 0
+    driver.context = SimpleNamespace(config=SimpleNamespace(batch_size=1, max_staleness_steps=2))
+    driver.records = RecordsTarget(str(tmp_path), "run", "attempt", None)
+    driver.tokenizer = SimpleNamespace(pad_token_id=0, decode=str)
+    # Equal rewards give every action zero advantage, which leaves a NaN score as the only fault.
+    trajectory = dict(
+        prompt_token_ids=[[2, 3], [2, 3]],
+        response_ids=[[4, 5, 6], [7]],
+        loss_masks=[[1, 0, 1], [1]],
+        rewards=[[0.0, 0.0, 1.0], [1.0]],
+        rollout_logprobs=[np.array([-1.0, 0.0, -2.0]), np.array([-4.0])],
+        rollout_routed_experts=[np.tile(np.array([[1, 2]], dtype=np.uint16), (n, 1, 1)) for n in [3, 1]],
+        rollout_policy_steps=[np.array([2, UNSTAMPED_POLICY_STEP, 2]), np.array([2])],
+        rollout_ids=["r0", "r1"],
+        task_ids=["task", "task"],
+    )
+    group = RolloutGroup(trajectory, "a", 2, {"family": "math"})
+    data = driver.convert_rollout_groups_to_training_input([group], facts=(RowFacts.from_batch(trajectory),))
+
+    def train_batch(batch, step):
+        return (
+            {
+                "step": step,
+                "nonpadding": 6,
+                "replayed_tokens": 3,
+                "trained_tokens": 3,
+                "grad_norm": float("nan"),
+                "loss": float("nan"),
+                "policy_entropy": 2.3,
+                "nonfinite_loss_tokens": 1,
+                "nonfinite_grad": 5,
+            },
+            np.array([-1.0, np.nan, -4.0], np.float32),
+            np.array([False, True, False]),
+        )
+
+    driver.policy_model = SimpleNamespace(train_batch=train_batch)
+    driver._policy_version_step = driver.global_step - 1
+    with pytest.raises(RuntimeError, match="Invalid PPO update at step 3"):
+        asyncio.run(driver._run_training(data))
+    assert driver.policy_version_step == driver.global_step - 1
+
+    export = str(tmp_path)
+    fates = {row.rollout_id: row for row in read_rollout_fates(export, attempt_id="attempt", consume_step=3)}
+    assert (fates["r0"].fate, fates["r0"].fate_reason) == (Fate.DROPPED, FateReason.NONFINITE)
+    assert (fates["r0"].first_nonfinite_token, fates["r0"].first_nonfinite_field) == (2, NonfiniteField.TRAINER_LOGPROB)
+    assert (fates["r0"].lease_policy_step, fates["r0"].lag, fates["r0"].family) == (2, 1, "math")
+    assert (fates["r1"].fate, fates["r1"].fate_reason) == (Fate.NO_SIGNAL, FateReason.ALL_PASS)
+    assert fates["r1"].nonfinite_tokens == 0 and fates["r1"].log_ratio_mean == 0
+    traces = {trace.rollout_id: trace for trace in iter_token_traces(export, attempt_id="attempt")}
+    assert TraceFlag.NONFINITE in traces["r0"].flags
+    assert traces["r0"].nonfinite_field == [None, None, NonfiniteField.TRAINER_LOGPROB]
+    (health,) = read_update_health(export, attempt_id="attempt")
+    assert health.nonfinite == NonfiniteCounts(trainer_logprob=1, log_ratio=1, loss=1, grad=5)
+    assert health.trained_rollouts == 0
+
+
 @pytest.mark.parametrize("replayed_tokens", [16, 15])
 def test_turn_metrics_distinguish_masked_actions_from_observations_and_zero_credit(driver, replayed_tokens):
     driver.cfg.generator.sampling_params.logprobs = 0
@@ -355,14 +428,18 @@ def test_turn_metrics_distinguish_masked_actions_from_observations_and_zero_cred
 
     def train_batch(batch, step):
         np.testing.assert_allclose(batch.rows[2].advantages, [-0.1, 0.0, 0.0, 0.0])
-        return {
-            "step": step,
-            "nonpadding": 24,
-            "replayed_tokens": replayed_tokens,
-            "trained_tokens": 11,
-            "grad_norm": 0.7,
-            "loss": 0.0,
-        }, np.full(11, -1.0, np.float32)
+        return (
+            {
+                "step": step,
+                "nonpadding": 24,
+                "replayed_tokens": replayed_tokens,
+                "trained_tokens": 11,
+                "grad_norm": 0.7,
+                "loss": 0.0,
+            },
+            np.full(11, -1.0, np.float32),
+            None,
+        )
 
     driver.policy_model = SimpleNamespace(train_batch=train_batch)
     uids = ["a", "a", "b", "b"]
@@ -445,14 +522,18 @@ def test_full_context_multi_turn_projection_and_training(driver):
 
     def train_batch(batch, step):
         admitted.extend(batch.rows)
-        return {
-            "step": step,
-            "nonpadding": 2 * 262_144,
-            "replayed_tokens": 2 * 32_768,
-            "trained_tokens": 2 * 32_768,
-            "grad_norm": 0.7,
-            "loss": 0.0,
-        }, np.full(2 * 32_768, -1, np.float32)
+        return (
+            {
+                "step": step,
+                "nonpadding": 2 * 262_144,
+                "replayed_tokens": 2 * 32_768,
+                "trained_tokens": 2 * 32_768,
+                "grad_norm": 0.7,
+                "loss": 0.0,
+            },
+            np.full(2 * 32_768, -1, np.float32),
+            None,
+        )
 
     driver.policy_model = SimpleNamespace(train_batch=train_batch)
     asyncio.run(driver._run_training(data))
