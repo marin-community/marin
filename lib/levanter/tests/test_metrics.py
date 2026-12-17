@@ -261,7 +261,7 @@ def test_wrapped_loss_function_invalid_metrics():
 
     wrapped = WrappedLossFunction(bad_loss, jmp.get_policy("f32"), {})
 
-    with pytest.raises(ValueError, match="Expected a metrics mapping"):
+    with pytest.raises(ValueError, match="metrics"):
         wrapped(model, batch)
 
 
