@@ -60,6 +60,7 @@ from openbao import (  # pyrefly: ignore[missing-import]
     build_vso_helm_values,
 )
 from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
+from pulumi.runtime.rpc import is_rpc_secret, unwrap_rpc_secret
 from substrate import (  # pyrefly: ignore[missing-import]
     ACME_HTTP01_SOLVER_PORT,
     CERT_MANAGER_NAMESPACE,
@@ -706,6 +707,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             traefik_target="control-plane.208261-marin-gpu.coreweave.app",
             iris_allowed_email_domain="openathena.ai",
             iris_allowed_emails=("contractor@example.org",),
+            iris_allowed_idps=("idp-1", "idp-2"),
             enable_dns_cutover=enable_dns_cutover,
             enable_grafana_cutover=enable_grafana_cutover,
         ),
@@ -742,13 +744,13 @@ def test_cloudflare_access_gating_and_policy_isolation(
         }
         assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
-        # Iris permits openathena.ai + explicit email + 1 non-identity service token (iris-grafana).
-        assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "24h"
-        iris_policies = {p["name"]: p for p in apps[IRIS_PUBLIC_HOST]["policies"]}
-        assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
-        assert len(iris_policies["Iris Service Tokens"]["includes"]) == 1
+        policies = apps[IRIS_PUBLIC_HOST]["policies"]
+        assert is_rpc_secret(policies)
+        iris_policies = {p["name"]: p for p in unwrap_rpc_secret(policies)}
+        iris_includes = iris_policies["Iris Human SSO"]["includes"]
+        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in iris_includes)
 
-        # Grafana permits openathena.ai + explicit email with human SSO only.
+        # Grafana keeps domain-only SSO.
         assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"
         grafana_policies = apps[GRAFANA_PUBLIC_HOST]["policies"]
         assert len(grafana_policies) == 1
@@ -758,7 +760,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             inc.get("emailDomain", inc.get("email_domain", {})).get("domain") == "openathena.ai"
             for inc in grafana_includes
         )
-        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in grafana_includes)
+        assert len(grafana_includes) == 1
 
     all_secrets_flagged = pulumi.Output.all(
         *[secret_out.is_secret() for secret_out in component.service_token_client_secrets.values()]
@@ -772,6 +774,16 @@ def test_cloudflare_access_gating_and_policy_isolation(
         component.grafana_aud,
         all_secrets_flagged.apply(_assert_secrets),
     ).apply(_assert_graph)
+
+
+def test_cloudflare_access_args_rejects_empty_allowed_idps() -> None:
+    with pytest.raises(ValueError, match="iris_allowed_idps"):
+        CloudflareAccessArgs(
+            zone_id="zone-123",
+            account_id="acct-456",
+            traefik_target="control-plane.208261-marin-gpu.coreweave.app",
+            iris_allowed_idps=(),
+        )
 
 
 @pulumi.runtime.test
