@@ -1213,9 +1213,10 @@ async def run_evaluation(
 
     Every physical attempt has an append-only start and finish. Its sample, terminal state and raw
     evidence commit together. Infrastructure failures remain retryable on a later invocation with the
-    same run identity and seed. A final pass can seal with infrastructure failures only when all
-    remaining failures are classified as transient and stay within ``max_infra_failure_fraction``.
-    Summaries belong to the consumer of these raw results.
+    same run identity and seed. A final pass can seal with infrastructure failures only when none of
+    them raised an unexpected exception and they stay within ``max_infra_failure_fraction``. Whether
+    a failure is transient does not affect this check. Summaries belong to the consumer of these raw
+    results.
 
     ``harnesses`` builds agent harnesses, keyed by the kind of ``AgentEpisode.harness``; their task machines use
     ``config.task_machine`` and the deployment's Shellbox context.
