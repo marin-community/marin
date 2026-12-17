@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 from dataclasses import dataclass, replace
+from functools import partial
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -120,7 +121,9 @@ async def test_configured_taskforge_repair_preserves_the_release_envelope(missin
     row = missing_controls.row
     pin = "1" * 64
     plan = SourceRepairPlan(input_sha256=pin, row_kind=repair.ROW_KIND, repairs=(repair.REPAIR_ID,), mode="repair")
-    stage = repair.taskforge_controls_stage(open_machines=machines, **missing_controls.archive)
+    stage = repair.taskforge_controls_stage(
+        partial(repair.repair_missing_authored_controls, open_machines=machines, **missing_controls.archive)
+    )
     (result,) = [
         item
         async for item in run_repair_source(

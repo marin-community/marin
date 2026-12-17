@@ -46,18 +46,20 @@ REPAIR_VERSION = "1"
 ROW_KIND = "taskforge-release-row"
 
 
+@dataclass(frozen=True)
+class TaskforgeRepairResult:
+    receipt: RepairReceipt
+    row: RawRow | None = None
+
+
 def taskforge_release_identity(row: RawRow) -> RepairIdentity:
     return RepairIdentity(row.source, _row_digest(row))
 
 
 def taskforge_controls_stage(
-    *,
-    read_archive: Callable[[str], bytes],
-    open_machines: Callable[[], ShellboxContext] | None,
-    records_root: str | None = None,
-    inventory: Sequence[Mapping[str, Any]] = (),
+    repair: Callable[[RawRow, RepairFinding], TaskforgeRepairResult],
 ) -> RepairStage[RawRow]:
-    """Bind the Taskforge repair to one release's archive and grader resources."""
+    """Adapt a Taskforge repair already bound to its archive and grader resources."""
 
     async def detect(row: RawRow) -> DetectedRepair[RawRow] | None:
         finding = detect_missing_authored_controls(row)
@@ -65,26 +67,12 @@ def taskforge_controls_stage(
             return None
 
         async def verify() -> RepairStepResult[RawRow]:
-            result = await asyncio.to_thread(
-                repair_missing_authored_controls,
-                row,
-                finding,
-                read_archive=read_archive,
-                open_machines=open_machines,
-                records_root=records_root,
-                inventory=inventory,
-            )
+            result = await asyncio.to_thread(repair, row, finding)
             return RepairStepResult(result.receipt, result.row)
 
         return DetectedRepair(finding, verify)
 
     return RepairStage(ROW_KIND, REPAIR_VERSION, detect)
-
-
-@dataclass(frozen=True)
-class TaskforgeRepairResult:
-    receipt: RepairReceipt
-    row: RawRow | None = None
 
 
 def _converter(row: RawRow) -> Converter:

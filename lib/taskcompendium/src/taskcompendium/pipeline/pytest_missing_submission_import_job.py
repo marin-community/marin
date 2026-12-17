@@ -12,6 +12,7 @@ import shutil
 from collections import Counter
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryFile
 from typing import TypedDict
@@ -23,11 +24,12 @@ from rigging.filesystem.buckets import filesystem_for
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import INFRASTRUCTURE_OUTCOMES, GradeResult, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ConversationTrace, GradingAttempt, TaskSpec
 from taskcompendium.pipeline.controls import FILE_SUBMISSION_MESSAGE
 from taskcompendium.pipeline.pytest_missing_submission_import import (
+    ImportFinding,
     ImportFindingKind,
     apply_repair,
     detect_pytest_missing_submission_import,
@@ -35,6 +37,10 @@ from taskcompendium.pipeline.pytest_missing_submission_import import (
     verify_repair,
 )
 from taskcompendium.pipeline.repair_records import RepairReceipt, RepairStatus
+
+DEFAULT_MAX_CASES = 64
+DEFAULT_MEMORY_MB = 2048
+DEFAULT_ROW_TIMEOUT = 180
 
 _VERIFIED_SCHEMA = pa.schema([("path", pa.string()), ("task_spec", pa.string()), ("task_sha256", pa.string())])
 
@@ -104,6 +110,76 @@ def _grade_summary(grade: GradeResult | None) -> dict | None:
     return {"status": grade.status, "reward": grade.reward, "reason": detail.get("reason"), "tests": detail.get("total")}
 
 
+@dataclass(frozen=True)
+class PytestRepairResult:
+    disposition: str
+    candidate_sha256: str | None = None
+    controls: dict[str, dict | None] | None = None
+    receipt: RepairReceipt | None = None
+    task: TaskSpec | None = None
+
+
+async def repair_missing_import(
+    task: TaskSpec,
+    finding: ImportFinding,
+    options: ReviewedRepair,
+    *,
+    machines: ShellboxContext | None,
+    memory_mb: int,
+    row_timeout: float,
+) -> PytestRepairResult:
+    """Plan or qualify a single detected row; serialization belongs to its caller."""
+    pinned = finding.record
+    if pinned is None:
+        raise ValueError("Repair requires an attributed finding")
+    if finding.kind == ImportFindingKind.TEST_IMPORT_MISMATCH and options.replacement_module is None:
+        return PytestRepairResult("needs_reviewed_import")
+    try:
+        repair = propose_repair(task, finding, options.replacement_module)
+        candidate = apply_repair(task, repair)
+    except (ValueError, SyntaxError) as error:
+        receipt = RepairReceipt(finding=pinned, status=RepairStatus.UNSUPPORTED, reason=type(error).__name__)
+        return PytestRepairResult("unsupported_repair", receipt=receipt)
+    candidate_sha256 = canonical_sha256(candidate.model_dump(mode="json"))
+    if machines is None:
+        return PytestRepairResult("planned", candidate_sha256)
+    submission = options.submission(task)
+    try:
+        async with asyncio.timeout(row_timeout):
+            result = await verify_repair(task, candidate, submission, machines, memory_mb)
+    except (TimeoutError, RuntimeError, OSError) as error:
+        receipt = RepairReceipt(finding=pinned, status=RepairStatus.INFRASTRUCTURE_ERROR, reason=type(error).__name__)
+        return PytestRepairResult("execution_error", candidate_sha256, receipt=receipt)
+
+    grades = {
+        "original_empty": result.original_empty,
+        "original_correct": result.original_correct,
+        "repaired_empty": result.repaired_empty,
+        "repaired_correct": result.repaired_correct,
+    }
+    controls = {name: _grade_summary(grade) for name, grade in grades.items()}
+    verified = None
+    if any(grade and grade.status in INFRASTRUCTURE_OUTCOMES for grade in grades.values()):
+        disposition, status = "execution_error", RepairStatus.INFRASTRUCTURE_ERROR
+    elif detect_pytest_missing_submission_import(task, result.original_empty) != finding:
+        disposition, status = "baseline_changed", RepairStatus.CONTROLS_FAILED
+    elif result.verified_task is not None:
+        disposition, status = "verified", RepairStatus.VERIFIED
+        verified = result.verified_task
+    elif submission is None and (result.repaired_empty.status, result.repaired_empty.reward) == (Outcome.GRADED, 0.0):
+        return PytestRepairResult("needs_correct_control", candidate_sha256, controls)
+    else:
+        disposition, status = "controls_failed", RepairStatus.CONTROLS_FAILED
+    receipt = RepairReceipt(
+        finding=pinned,
+        status=status,
+        reason=disposition,
+        output_sha256=candidate_sha256 if verified is not None else None,
+        evidence_sha256=canonical_sha256(controls),
+    )
+    return PytestRepairResult(disposition, candidate_sha256, controls, receipt, verified)
+
+
 async def repair_missing_import_rows(
     tasks: Mapping[str, TaskSpec],
     cases: Mapping[str, GradeResult],
@@ -116,7 +192,6 @@ async def repair_missing_import_rows(
     """Yield one audit record and at most one verified TaskSpec per requested case."""
     for task_id, empty in cases.items():
         task = tasks[task_id]
-        options = review.get(task_id, ReviewedRepair())
         finding = detect_pytest_missing_submission_import(task, empty)
         pinned = finding.record if finding is not None else None
         audit: dict[str, object] = {
@@ -127,67 +202,27 @@ async def repair_missing_import_rows(
         if finding is None or pinned is None:
             yield {**audit, "status": "unattributed"}, None
             continue
-        audit["finding"] = pinned.model_dump(mode="json")
-        audit["missing_modules"] = finding.missing_modules
-        audit["prompt_modules"] = finding.prompt_modules
-        if finding.kind == ImportFindingKind.TEST_IMPORT_MISMATCH and options.replacement_module is None:
-            yield {**audit, "status": "needs_reviewed_import"}, None
-            continue
-        try:
-            repair = propose_repair(task, finding, options.replacement_module)
-            candidate = apply_repair(task, repair)
-        except (ValueError, SyntaxError) as error:
-            receipt = RepairReceipt(finding=pinned, status=RepairStatus.UNSUPPORTED, reason=type(error).__name__)
-            yield {**audit, "status": "unsupported_repair", "receipt": receipt.model_dump(mode="json")}, None
-            continue
-        candidate_sha256 = canonical_sha256(candidate.model_dump(mode="json"))
-        audit["candidate_sha256"] = candidate_sha256
-        if machines is None:
-            yield {**audit, "status": "planned"}, None
-            continue
-        submission = options.submission(task)
-        try:
-            async with asyncio.timeout(row_timeout):
-                result = await verify_repair(task, candidate, submission, machines, memory_mb)
-        except (TimeoutError, RuntimeError, OSError) as error:
-            receipt = RepairReceipt(
-                finding=pinned, status=RepairStatus.INFRASTRUCTURE_ERROR, reason=type(error).__name__
-            )
-            yield {**audit, "status": "execution_error", "receipt": receipt.model_dump(mode="json")}, None
-            continue
-
-        grades = {
-            "original_empty": result.original_empty,
-            "original_correct": result.original_correct,
-            "repaired_empty": result.repaired_empty,
-            "repaired_correct": result.repaired_correct,
-        }
-        controls = {name: _grade_summary(grade) for name, grade in grades.items()}
-        audit["controls"] = controls
-        verified = None
-        if any(grade and grade.status in {Outcome.INFRA_ERROR, Outcome.UNAVAILABLE} for grade in grades.values()):
-            disposition, status = "execution_error", RepairStatus.INFRASTRUCTURE_ERROR
-        elif detect_pytest_missing_submission_import(task, result.original_empty) != finding:
-            disposition, status = "baseline_changed", RepairStatus.CONTROLS_FAILED
-        elif result.verified_task is not None:
-            disposition, status = "verified", RepairStatus.VERIFIED
-            verified = result.verified_task
-        elif submission is None and (result.repaired_empty.status, result.repaired_empty.reward) == (
-            Outcome.GRADED,
-            0.0,
-        ):
-            yield {**audit, "status": "needs_correct_control"}, None
-            continue
-        else:
-            disposition, status = "controls_failed", RepairStatus.CONTROLS_FAILED
-        receipt = RepairReceipt(
-            finding=pinned,
-            status=status,
-            reason=disposition,
-            output_sha256=candidate_sha256 if verified is not None else None,
-            evidence_sha256=canonical_sha256(controls),
+        result = await repair_missing_import(
+            task,
+            finding,
+            review.get(task_id, ReviewedRepair()),
+            machines=machines,
+            memory_mb=memory_mb,
+            row_timeout=row_timeout,
         )
-        yield {**audit, "status": disposition, "receipt": receipt.model_dump(mode="json")}, verified
+        audit.update(
+            finding=pinned.model_dump(mode="json"),
+            missing_modules=finding.missing_modules,
+            prompt_modules=finding.prompt_modules,
+            status=result.disposition,
+        )
+        if result.candidate_sha256 is not None:
+            audit["candidate_sha256"] = result.candidate_sha256
+        if result.controls is not None:
+            audit["controls"] = result.controls
+        if result.receipt is not None:
+            audit["receipt"] = result.receipt.model_dump(mode="json")
+        yield audit, result.task
 
 
 class PytestRepairSummary(TypedDict):
@@ -205,9 +240,9 @@ async def run_pytest_missing_import_repair(
     output: Path,
     review: Mapping[str, ReviewedRepair] | None = None,
     machines: ShellboxContext | None = None,
-    max_cases: int = 64,
-    memory_mb: int = 2048,
-    row_timeout: float = 180,
+    max_cases: int = DEFAULT_MAX_CASES,
+    memory_mb: int = DEFAULT_MEMORY_MB,
+    row_timeout: float = DEFAULT_ROW_TIMEOUT,
 ) -> PytestRepairSummary:
     """Stage repair artifacts from pinned inputs; callers own any entered Shellbox context."""
     if max_cases < 1 or memory_mb < 1 or not math.isfinite(row_timeout) or row_timeout <= 0:
@@ -276,9 +311,9 @@ def main() -> None:
     parser.add_argument(
         "--output", type=Path, required=True, help="New local staging directory; no release is published."
     )
-    parser.add_argument("--max-cases", type=int, default=64)
-    parser.add_argument("--memory-mb", type=int, default=2048)
-    parser.add_argument("--row-timeout", type=float, default=180)
+    parser.add_argument("--max-cases", type=int, default=DEFAULT_MAX_CASES)
+    parser.add_argument("--memory-mb", type=int, default=DEFAULT_MEMORY_MB)
+    parser.add_argument("--row-timeout", type=float, default=DEFAULT_ROW_TIMEOUT)
     asyncio.run(_run_cli(parser.parse_args()))
 
 
