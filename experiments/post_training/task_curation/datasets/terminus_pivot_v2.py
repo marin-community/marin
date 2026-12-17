@@ -98,7 +98,7 @@ def regraded_task(
         grader=package.grader,
         reasoning_markup=ReasoningMarkupPolicy.GRADE,
         resources=ResourceGroups(verifier=package.resources, oracle=task.resources.oracle),
-        tags=("judge", "terminal-action", GRADER_VERSION),
+        tags=("judge", FAMILY, GRADER_VERSION),
         labels={**task.labels, "grader_version": GRADER_VERSION, "pivot_variant": VARIANT},
     )
 

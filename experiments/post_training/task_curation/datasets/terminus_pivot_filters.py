@@ -7,7 +7,7 @@ import json
 import re
 from typing import TypedDict
 
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import ConversationEvent, TaskSpec, TextMessage
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.terminus_pivot import REFERENCE_PATH
@@ -54,7 +54,7 @@ def is_wait_reference(reference: ReferenceAction) -> bool:
     return not (reference.get("task_complete") or reference.get("is_task_complete"))
 
 
-def prefix_declares_completion(events: tuple) -> bool:
+def prefix_declares_completion(events: tuple[ConversationEvent, ...]) -> bool:
     """Check for a completion declaration in an assistant turn."""
     for event in events:
         if not isinstance(event, TextMessage) or event.role != "assistant":
@@ -67,7 +67,7 @@ def prefix_declares_completion(events: tuple) -> bool:
     return False
 
 
-def degenerate_final_state(events: tuple) -> bool:
+def degenerate_final_state(events: tuple[ConversationEvent, ...]) -> bool:
     """Detect an unterminated final terminal state.
 
     Keep plain command echoes because interrupting a hung command can make progress.

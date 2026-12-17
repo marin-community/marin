@@ -5,7 +5,7 @@
 
 import json
 
-from taskcompendium.models import ConversationInput, TextMessage
+from taskcompendium.models import ConversationEvent, ConversationInput, TextMessage
 from verifyit.spec import (
     RUBRIC_LABELS,
     ExtractGroup,
@@ -81,17 +81,16 @@ ACTION_OBJECT_FALLBACK = r'(\{\s*"analysis"[\s\S]*\})'
 """Allow braces inside keystroke strings when the trailing-object match fails."""
 
 
-def instruction_index(events: tuple) -> int:
+def instruction_index(events: tuple[ConversationEvent, ...]) -> int:
     """The index of the task instruction: the conversation's first user message."""
     return next(index for index, event in enumerate(events) if isinstance(event, TextMessage) and event.role == "user")
 
 
-def task_instruction(events: tuple) -> str:
-    """The task instruction the judge is asked to rule against."""
+def task_instruction(events: tuple[ConversationEvent, ...]) -> str:
     return events[instruction_index(events)].content
 
 
-def terminal_history(events: tuple) -> str:
+def terminal_history(events: tuple[ConversationEvent, ...]) -> str:
     """The rendered turns after the task instruction, truncated from the start to the judge's budget.
 
     The judge rules on the latest terminal state, so an over-budget history keeps its tail.
