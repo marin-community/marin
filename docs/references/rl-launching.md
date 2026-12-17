@@ -129,6 +129,7 @@ The report prints rollout settings and each launch's code revision, vLLM build, 
 Engine layout and cluster are recorded per launch.
 The store name under `rl-data/task-scans` includes the model family, checkpoint, scan generation,
 and a hash of the checkpoint identity and effective rollout settings.
+An unset option or a setting inside a disabled block counts as absent for the store key.
 Launch each scan campaign from one commit. Raise the scan generation to rescan after a change
 to prompts, limits or grading that the settings hash does not capture.
 Each rollout's attempt records its launch. Relaunching with the same model and rollout

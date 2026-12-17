@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from dataclasses import asdict, fields, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import click
 import pyarrow as pa
@@ -814,6 +815,14 @@ SCAN_ROLLOUT_KEYS = (
 _SCAN_DEFAULTS = REPO_ROOT / "vendor/skyrl/skyrl-train/skyrl_train/config"
 
 
+def _normalize(value: Any) -> Any:
+    if isinstance(value, dict):
+        if value.get("enabled") is False:
+            return {"enabled": False}
+        return {key: item for key, child in value.items() if (item := _normalize(child)) not in (None, {}, [])}
+    return [_normalize(item) for item in value] if isinstance(value, list) else value
+
+
 def _effective_scan_settings(config: dict) -> dict:
     defaults = yaml.safe_load((_SCAN_DEFAULTS / "ppo_base_config.yaml").read_text())
     sessions = yaml.safe_load((_SCAN_DEFAULTS / "task_session_config/default.yaml").read_text())
@@ -826,7 +835,7 @@ def _effective_scan_settings(config: dict) -> dict:
     for key in ("rope_scaling", "rope_theta"):
         if effective["generator"].get(key) == f"${{trainer.{key}}}":
             effective["generator"][key] = effective["trainer"][key]
-    return {key: value for key in SCAN_ROLLOUT_KEYS if (value := get_path(effective, key)) is not MISSING}
+    return _normalize({key: val for key in SCAN_ROLLOUT_KEYS if (val := get_path(effective, key)) is not MISSING})
 
 
 def _scan_name(spec: SkyRLSpec, settings: dict) -> str:

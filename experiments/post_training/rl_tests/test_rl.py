@@ -223,9 +223,9 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
         authored = yaml.safe_load(Path(launch_paths[name]).read_text())["skyrl"]
         hashed = recipe._effective_scan_settings(authored)
         assert {key for key in hashed if recipe.get_path(launch["skyrl"], key) is recipe.MISSING} == {"context_budget"}
-        assert {key: recipe.get_path(launch["skyrl"], key) for key in hashed if key != "context_budget"} == {
-            key: value for key, value in hashed.items() if key != "context_budget"
-        }
+        assert recipe._normalize(
+            {key: recipe.get_path(launch["skyrl"], key) for key in hashed if key != "context_budget"}
+        ) == {key: value for key, value in hashed.items() if key != "context_budget"}
         assert launch["artifacts"]["terminal_manifest_uri"] == f'{store}/{launch["run"]["attempt_id"]}/terminal.json'
     for name in ("speed-short", "eval-short", "data-scan", "mochi-data-scan"):
         assert configs[name]["runtime"]["entrypoint"] == "skyrl_train.entrypoints.main_generate"

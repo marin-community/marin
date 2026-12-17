@@ -884,6 +884,7 @@ def test_scan_store_tracks_rollout_inputs(selection, tmp_path, monkeypatch):
         ("generator.eval_sampling_params.temperature", 0.25, False),
         (timeout_key, 90, True),
         (timeout_key, 91, False),
+        ("environment.task_sessions.task_spec.session.unset_option", None, True),
     ):
         changed = deepcopy(config)
         set_path(changed, key, value)
