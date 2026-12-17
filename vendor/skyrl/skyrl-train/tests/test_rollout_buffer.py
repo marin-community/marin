@@ -212,13 +212,15 @@ async def test_rolling_fills_each_family_in_commit_order():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("age", [1, 8])
-async def test_rolling_expires_slow_group_when_its_family_fills_the_window(age):
+@pytest.mark.parametrize(
+    "age, last_step, reason", [(1, None, "at_next_slot"), (1, 3, "at_next_slot"), (1, 2, "beyond_run"), (8, 2, None)]
+)
+async def test_rolling_expires_slow_group_when_its_family_fills_the_window(age, last_step, reason):
     buffer = RolloutBuffer(
         RolloutBufferConfig(3, 3, age, BatchPolicy.ROLLING, None, None, {"a": 1, "b": 2}, dispatch_batches=2)
     )
     async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
-        await buffer.publish(1)
+        await buffer.publish(1, last_step=last_step)
         slow_a, b1, b2 = [await buffer.acquire_lease() for _ in range(3)]
         await commit(buffer, b1)
         await commit(buffer, b2)
@@ -228,7 +230,7 @@ async def test_rolling_expires_slow_group_when_its_family_fills_the_window(age):
         b4 = await buffer.acquire_lease()
         assert b4.family == "b"
 
-        await buffer.publish(2)
+        await buffer.publish(2, last_step=last_step)
         await commit(buffer, b3)
         a3 = await buffer.acquire_lease()
         await commit(buffer, a3)
@@ -245,7 +247,52 @@ async def test_rolling_expires_slow_group_when_its_family_fills_the_window(age):
         batch = await buffer.admit(1)
         assert batch.selection is not None
         assert batch.selection.metrics["async/rejected_count/stale"] == int(age == 1)
+        stale = {k: v for k, v in batch.selection.metrics.items() if k.startswith("async/stale_count/")}
+        assert stale == ({f"async/stale_count/a/{reason}": 1} if reason else {})
         assert buffer.payload_refs(2, range(3)) == [b3.lease_id, a3.lease_id, b4.lease_id]
+
+
+@pytest.mark.asyncio
+async def test_rolling_expiry_uses_the_published_step_even_after_a_batch_is_taken():
+    buffer = RolloutBuffer(RolloutBufferConfig(2, None, 1, BatchPolicy.ROLLING, None, None, {"a": 1, "b": 1}))
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
+        for step in (1, 2):
+            await buffer.publish(step, last_step=3)
+            if step == 1:
+                slow_a, slow_b = [await buffer.acquire_lease() for _ in range(2)]
+            for _ in range(2):
+                await commit(buffer, await buffer.acquire_lease())
+            assert (await buffer.admit(1)).selection is not None
+
+        # Both groups need batch 3. Only B arrives after the buffer publishes step 3.
+        await commit(buffer, slow_a)
+        await buffer.publish(3, last_step=3)
+        await commit(buffer, slow_b)
+        for _ in range(2):
+            await commit(buffer, await buffer.acquire_lease())
+        batch = await buffer.admit(1)
+        assert batch.retries == [{"uid": slow_a.lease_id, "family": "a"}, {"uid": slow_b.lease_id, "family": "b"}]
+        assert batch.selection.metrics["async/rejected_count/stale"] == 2
+        assert batch.selection.metrics["async/stale_count/a/at_next_slot"] == 1
+        assert batch.selection.metrics["async/stale_count/b/on_arrival"] == 1
+        assert not buffer.take_expiry_metrics()
+
+
+@pytest.mark.asyncio
+async def test_rolling_reports_expiry_after_the_last_batch_once():
+    buffer = RolloutBuffer(RolloutBufferConfig(1, None, 1, BatchPolicy.ROLLING, None, None, {"math": 1}))
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
+        for step in (1, 2, 3):
+            await buffer.publish(step, last_step=3)
+            if step == 1:
+                slow = await buffer.acquire_lease()
+            await commit(buffer, await buffer.acquire_lease())
+            assert (await buffer.admit(1)).selection is not None
+
+        # The group also arrived late, but its first opening is past the end of training.
+        await commit(buffer, slow)
+        assert buffer.take_expiry_metrics() == {"async/stale_count/math/beyond_run": 1}
+        assert not buffer.take_expiry_metrics()
 
 
 @pytest.mark.asyncio
