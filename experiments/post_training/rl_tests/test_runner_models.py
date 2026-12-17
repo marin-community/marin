@@ -872,8 +872,8 @@ def test_scan_store_tracks_rollout_inputs(selection, tmp_path, monkeypatch):
     config = yaml.safe_load(spec.config_yaml)
     data = (replace(spec.validation_data[0], step=replace(selection, version="2026.12.17")),)
     config["trainer"]["policy"]["optimizer_config"] = {"lr": 0.125}
-    candidate = replace(spec, config_yaml=yaml.safe_dump(config), validation_data=data)
-    assert rl_compose.run_step(preset, candidate).path() == original
+    assert rl_compose.run_step(preset, replace(spec, validation_data=data)).path() == original
+    assert rl_compose.run_step(preset, replace(spec, config_yaml=yaml.safe_dump(config))).path() == original
     model = replace(spec.model, step=replace(spec.model.step, version="2026.12.17"))
     assert rl_compose.run_step(preset, replace(spec, model=model)).path() != original
     config["generator"]["eval_sampling_params"]["temperature"] = 0.25
