@@ -67,7 +67,7 @@ def test_pipeline_embedding_recompute_preserves_values_and_gradients(dtype):
         stage = jax.tree.map(lambda x: x.astype(dtype) if eqx.is_inexact_array(x) else x, stage)
 
         def reference(params):
-            hidden = params.token_embed[tokens]
+            hidden = jax.sharding.reshard(params.token_embed, P(None, None))[tokens]
             return params.embed_gated_norm(params.embed_norm(hidden))
 
         expected, reference_pullback = jax.vjp(reference, stage)
