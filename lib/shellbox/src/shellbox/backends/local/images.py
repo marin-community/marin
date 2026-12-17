@@ -175,8 +175,9 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
             except (FileNotFoundError, ValueError, KeyError, json.JSONDecodeError):
                 # A killed owner can leave a partial tree it never verified: the
                 # lock holder that finds it wipes it and unpacks again, so one
-                # hard death never poisons the digest for every later start.
-                shutil.rmtree(tree, ignore_errors=True)
+                # hard death never poisons the digest for every later start. A
+                # failed removal propagates here, where the tree is the subject.
+                shutil.rmtree(tree)
             else:
                 return replace(defaults, root=root, root_marker=_root_marker(root))
         try:

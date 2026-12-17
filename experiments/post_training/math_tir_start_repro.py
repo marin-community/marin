@@ -38,9 +38,14 @@ from pathlib import Path
 
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
-from shellbox.backends.local.images import IMAGE_CACHE_HOME_SUBDIR, UNPACK_CACHE_SUBDIR, unpack_cached_rootfs
+from shellbox.backends.local.images import (
+    IMAGE_CACHE_HOME_SUBDIR,
+    UNPACK_CACHE_SUBDIR,
+    PreparedLocalImage,
+    unpack_cached_rootfs,
+)
 from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory, admission_limit
-from shellbox.image import ImageCache, RegistryImage
+from shellbox.image import ImageCache, PreparedImage, RegistryImage
 from shellbox.machine import Command, MachineSpec, NetworkPolicy
 
 IMAGE_DEFAULT = (
@@ -91,7 +96,7 @@ def percentiles(samples: list[float]) -> dict[str, float]:
     }
 
 
-async def main() -> int:
+def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default=IMAGE_DEFAULT, help="Digest-pinned task image")
     parser.add_argument("--concurrency", type=int, default=200, help="Concurrent machine starts")
@@ -112,134 +117,77 @@ async def main() -> int:
         default=None,
         help="Optional s3:// URL prefix; the report is also written to <prefix>/start-latency.json",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    # The report must survive a mid-run kill: the container's stdout is
-    # block-buffered on a pipe, so an unflushed buffer is lost with the pod.
-    for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(line_buffering=True)
 
-    output = (
-        Path(args.output) if args.output else Path(os.environ.get("IRIS_OUTPUT_DIR", ".") or ".") / "start-latency.json"
-    )
-    output.parent.mkdir(parents=True, exist_ok=True)
+def _pull_authfile(token_env: str) -> Path | None:
+    """Write a private skopeo authfile for the ghcr.io pull credential, or None without one.
 
-    report: dict[str, object] = {
-        "image": args.image,
-        "concurrency": args.concurrency,
-        "node": os.uname().nodename,
-        "bwrap_overlay_supported": None,
-        "preflight": {},
-        "starts": {},
-    }
+    The credential arrives through the standard secret forwarding: a read-only
+    file when the task carries ``--secret``, the environment otherwise.
+    """
+    token = get_secret(token_env) or ""
+    if not token:
+        return None
+    pair = token if ":" in token else f"pull:{token}"
+    descriptor, name = tempfile.mkstemp(prefix="skyrl-registry-", suffix=".json")
+    authfile = Path(name)
+    with os.fdopen(descriptor, "w") as handle:
+        json.dump(
+            {"auths": {"ghcr.io": {"auth": base64.b64encode(pair.encode()).decode()}}, "credsStore": ""},
+            handle,
+        )
+    return authfile
 
-    # The pull credential arrives through the standard secret forwarding: a
-    # read-only file when the task carries --secret, the environment otherwise.
-    token = get_secret(args.pull_token_env) or ""
-    authfile = None
-    if token:
-        # The same skopeo authfile shape the task factory writes for a private pull.
-        pair = token if ":" in token else f"pull:{token}"
-        descriptor, name = tempfile.mkstemp(prefix="skyrl-registry-", suffix=".json")
-        authfile = Path(name)
-        with os.fdopen(descriptor, "w") as handle:
-            json.dump(
-                {"auths": {"ghcr.io": {"auth": base64.b64encode(pair.encode()).decode()}}, "credsStore": ""},
-                handle,
-            )
-        report["authfile"] = str(authfile)
 
-    # The same cache root production uses (marinskyrl's local_image_cache_root):
-    # the OS temp filesystem, where digest trees and clone bundles share one
-    # filesystem and clones reflink instead of full-copying across mounts.
-    cache_directory = Path(tempfile.gettempdir()) / IMAGE_CACHE_HOME_SUBDIR
-    cache = ImageCache(cache_directory, authfile=authfile)
-
-    # Preflight, untimed: pull/verify, then the node's once-per-digest unpack.
+async def _preflight(cache: ImageCache, cache_directory: Path, image: str) -> tuple[PreparedImage, PreparedLocalImage]:
+    """Pull and verify the pinned image, then unpack it once for the node."""
     pull_started = time.monotonic()
-    prepared = await asyncio.to_thread(cache.prepare, RegistryImage(reference=args.image))
+    prepared = await asyncio.to_thread(cache.prepare, RegistryImage(reference=image))
     pull_seconds = time.monotonic() - pull_started
 
     umoci = shutil.which("umoci")
     if umoci is None:
         raise RuntimeError("umoci is required on the repro node")
-
     unpack_started = time.monotonic()
     cached = await asyncio.to_thread(unpack_cached_rootfs, prepared, cache_directory / UNPACK_CACHE_SUBDIR, Path(umoci))
     unpack_seconds = time.monotonic() - unpack_started
-    report["preflight"] = {
-        "pull_or_verify_s": round(pull_seconds, 3),
-        "unpack_s": round(unpack_seconds, 3),
-        "cached_rootfs": str(cached.root),
-    }
+    print(f"preflight: pull/verify {pull_seconds:.1f}s, unpack {unpack_seconds:.1f}s")
+    return prepared, cached
 
-    # The admission cap comes from the same function the local deployment uses,
-    # so the queue boundary the repro measures is the one production applies.
-    node_memory_mb = _cgroup_memory_mb()
-    admission_cap = (
-        args.max_concurrent
-        if args.max_concurrent is not None
-        else admission_limit(node_memory_mb, MACHINE_RESERVATION_MB) or args.concurrency
-    )
 
-    factory = LocalMachineFactory(
-        max_concurrent_machines=admission_cap,
-        image_cache=cache_directory,
-        authfile=authfile,
-        reflink_required=True,
-    )
-    report["bwrap_overlay_supported"] = factory.overlay_supported
-    report["admission"] = {
-        "cap": admission_cap,
-        "node_memory_mb": node_memory_mb,
-        "machine_reservation_mb": MACHINE_RESERVATION_MB,
-    }
+def _pod_disk_limit() -> int | None:
+    """The pod's ephemeral-storage limit from IRIS_TASK_RESOURCES, or None outside Iris."""
+    raw = os.environ.get("IRIS_TASK_RESOURCES")
+    if not raw:
+        return None
+    try:
+        resources = json.loads(raw)
+        limit = int(resources.get("disk_bytes") or 0)
+        return limit or None
+    except (ValueError, TypeError):
+        return None
 
-    # Disk guard: the cache and the clone bundles share the pod's temp
-    # filesystem and clones reflink there (the factory failed closed otherwise),
-    # so a live machine's disk cost is its written bytes, not its whole rootfs.
-    # Kubelet still charges reflinked files whole under du-style accounting,
-    # so the bound is the pod's own limit, not the node's free space: a task
-    # that crosses its limit is killed by kubelet mid-run, not by this guard.
-    def task_disk_limit() -> int | None:
-        """The pod's ephemeral-storage limit from IRIS_TASK_RESOURCES, or None outside Iris."""
-        raw = os.environ.get("IRIS_TASK_RESOURCES")
-        if not raw:
-            return None
-        try:
-            resources = json.loads(raw)
-            limit = int(resources.get("disk_bytes") or 0)
-            return limit or None
-        except (ValueError, TypeError):
-            return None
 
+def _disk_report(factory: LocalMachineFactory, cached: PreparedLocalImage, admission_cap: int) -> dict[str, object]:
+    """Check the layout against the pod's disk budget and report how each start spends disk.
+
+    Kubelet sums each file's blocks and dedups only hardlinks, so it charges a
+    reflinked clone its whole rootfs: only an overlay's upper directory is new
+    disk. A clone layout therefore needs a disk request of one rootfs per
+    admitted machine, and the guard fails the run rather than let kubelet kill it.
+    """
     temp_root = Path(tempfile.gettempdir())
-    # The same probe the factory ran at construction, in the real direction.
-    fast_clones = factory.reflink_supported
     cached_bytes = sum(
         entry.stat().st_size for entry in cached.root.rglob("*") if entry.is_file() and not entry.is_symlink()
     )
-    # Kubelet sums each file's blocks and dedups only hardlinks, so it charges a
-    # reflinked clone its whole rootfs: only an overlay's upper directory is new
-    # disk. The guard therefore sizes an overlay layout, and a clone layout needs
-    # the pod's disk request to cover one rootfs per admitted machine.
     per_start = 0 if factory.overlay_supported else cached_bytes
     needed_bytes = cached_bytes + admission_cap * per_start
-    limit_bytes = task_disk_limit()
+    limit_bytes = _pod_disk_limit()
     free_bytes = shutil.disk_usage(temp_root).free
-    report["disk"] = {
-        "cached_rootfs_gib": round(cached_bytes / 2**30, 2),
-        "pod_limit_gib": round(limit_bytes / 2**30, 2) if limit_bytes else None,
-        "free_gib": round(free_bytes / 2**30, 2),
-        "needed_gib": round(needed_bytes / 2**30, 2),
-        "clone_mode": "overlay" if factory.overlay_supported else ("reflink" if fast_clones else "full-copy"),
-        "reflink_supported": None if factory.overlay_supported else fast_clones,
-        "cache_st_dev": os.stat(cache_directory).st_dev,
-        "temp_st_dev": os.stat(temp_root).st_dev,
-    }
     budget_bytes = (
-        min((limit for limit in (limit_bytes, free_bytes) if limit is not None), default=None)
-        if (limit_bytes or free_bytes)
+        min(limit for limit in (limit_bytes, free_bytes) if limit is not None)
+        if (limit_bytes is not None or free_bytes)
         else None
     )
     if budget_bytes is not None and needed_bytes > budget_bytes:
@@ -248,14 +196,19 @@ async def main() -> int:
             f" have {budget_bytes / 2**30:.1f} GiB; a host without bwrap overlay support needs a disk"
             " request of one cached rootfs per admitted machine"
         )
+    return {
+        "cached_rootfs_gib": round(cached_bytes / 2**30, 2),
+        "pod_limit_gib": round(limit_bytes / 2**30, 2) if limit_bytes else None,
+        "free_gib": round(free_bytes / 2**30, 2),
+        "needed_gib": round(needed_bytes / 2**30, 2),
+        "clone_mode": "overlay" if factory.overlay_supported else "reflink",
+        "cache_st_dev": os.stat(factory.image_cache.directory).st_dev,
+        "temp_st_dev": os.stat(temp_root).st_dev,
+    }
 
-    spec = MachineSpec(
-        # A PreparedImage skips re-resolution: the preflight's verified layout is the source.
-        prepared,
-        workdir="",
-        network=NetworkPolicy.DENY,
-    )
 
+async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concurrency: int) -> dict[str, object]:
+    """Start ``concurrency`` machines at once and record each one's queue wait and start latency."""
     latencies: list[float] = []
     queue_waits: list[float] = []
     failures: list[str] = []
@@ -279,8 +232,7 @@ async def main() -> int:
         waiting = asyncio.create_task(admitted.wait())
         try:
             await asyncio.wait((creation, waiting), return_when=asyncio.FIRST_COMPLETED)
-            queued_at = time.monotonic()
-            queue_seconds = queued_at - started
+            queue_seconds = time.monotonic() - started
             if creation.done():
                 machine = creation.result()
             else:
@@ -310,28 +262,91 @@ async def main() -> int:
             if machine is not None:
                 await close_quietly(machine)
 
-    await asyncio.gather(*(start_one(index) for index in range(args.concurrency)))
-    total_seconds = time.monotonic() - started_all
-
-    report["starts"] = {
-        "total_wall_s": round(total_seconds, 3),
-        "succeeded": args.concurrency - len(failures),
+    await asyncio.gather(*(start_one(index) for index in range(concurrency)))
+    return {
+        "total_wall": round(time.monotonic() - started_all, 3),
+        "succeeded": concurrency - len(failures),
         "failed": len(failures),
-        "latency_s": percentiles(latencies),
-        "queue_wait_s": percentiles(queue_waits),
+        "latency": percentiles(latencies),
+        "queue_wait": percentiles(queue_waits),
         "failures": failures[:20],
     }
 
+
+def _publish(report: dict[str, object], output: Path, s3_output: str | None) -> None:
+    """Write the report, and its object-storage copy when a prefix is given.
+
+    The copy exists because the pod's own output capture is what a killed run
+    loses: a one-shot read of the prefix still finds the report.
+    """
     output.write_text(json.dumps(report, indent=2))
-    if args.s3_output:
-        destination = StoragePath(args.s3_output) / "start-latency.json"
+    if s3_output:
+        destination = StoragePath(s3_output) / "start-latency.json"
         destination.write_text(json.dumps(report, indent=2))
         print(f"report written to {destination}")
+
+
+async def main() -> int:
+    args = _parse_args()
+    # The report must survive a mid-run kill: the container's stdout is
+    # block-buffered on a pipe, so an unflushed buffer is lost with the pod.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(line_buffering=True)
+
+    output = (
+        Path(args.output) if args.output else Path(os.environ.get("IRIS_OUTPUT_DIR", ".") or ".") / "start-latency.json"
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    report: dict[str, object] = {
+        "image": args.image,
+        "concurrency": args.concurrency,
+        "node": os.uname().nodename,
+        "bwrap_overlay_supported": None,
+        "preflight": {},
+        "starts": {},
+    }
+
+    authfile = _pull_authfile(args.pull_token_env)
+    if authfile is not None:
+        report["authfile"] = str(authfile)
+    # The cache root is the OS temp filesystem, so digest trees and clone roots
+    # share one filesystem and clones reflink instead of full-copying across mounts.
+    cache_directory = Path(tempfile.gettempdir()) / IMAGE_CACHE_HOME_SUBDIR
+    prepared, cached = await _preflight(ImageCache(cache_directory, authfile=authfile), cache_directory, args.image)
+    report["preflight"] = {"cached_rootfs": str(cached.root)}
+
+    # The cap comes from the same function the local deployment uses, so the
+    # queue boundary measured here is the one production applies.
+    node_memory_mb = _cgroup_memory_mb()
+    admission_cap = (
+        args.max_concurrent
+        if args.max_concurrent is not None
+        else admission_limit(node_memory_mb, MACHINE_RESERVATION_MB) or args.concurrency
+    )
+    factory = LocalMachineFactory(
+        max_concurrent_machines=admission_cap,
+        image_cache=cache_directory,
+        authfile=authfile,
+        reflink_required=True,
+    )
+    report["bwrap_overlay_supported"] = factory.overlay_supported
+    report["admission"] = {
+        "cap": admission_cap,
+        "node_memory_mb": node_memory_mb,
+        "machine_reservation_mb": MACHINE_RESERVATION_MB,
+    }
+    report["disk"] = _disk_report(factory, cached, admission_cap)
+
+    # A PreparedImage skips re-resolution: the preflight's verified layout is the source.
+    spec = MachineSpec(prepared, workdir="", network=NetworkPolicy.DENY)
+    report["starts"] = await _measure_starts(factory, spec, args.concurrency)
+    _publish(report, output, args.s3_output)
+
     if authfile is not None:
         authfile.unlink(missing_ok=True)
     print(json.dumps(report, indent=2))
     print(f"\nreport written to {output}")
-    return 0 if not failures else 1
+    return 0 if not report["starts"]["failures"] else 1
 
 
 if __name__ == "__main__":

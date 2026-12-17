@@ -1353,22 +1353,14 @@ def admission_limit(
 class MachineAdmission:
     """Bound concurrent local machines so starts queue instead of overcommitting node memory.
 
-    The rollout workers that share a local backend run as separate Ray processes, so the cap
-    must hold across processes. Slots are therefore kernel-held file locks: one exclusive
-    ``flock`` per slot file, released automatically when its holder dies — an OOM-killed
-    worker frees its slots without any cleanup path running.
+    The rollout workers that share a local backend run as separate processes, so a slot is
+    an exclusive kernel file lock: a worker that dies — an OOM kill included — frees its
+    slots without any cleanup path running. Waiting is asynchronous and takes no lock, so a
+    cancelled waiter leaves every slot as it found it, and freeing a slot is two immediate
+    syscalls that never queue behind a busy executor.
 
-    Acquisition is asynchronous and threadless: each sweep takes every slot with
-    ``LOCK_EX | LOCK_NB`` and a short backoff separates sweeps, so any freed slot goes to
-    some waiter — not only the one file a blocking wait would have queued the world on — and
-    a cancelled acquire holds nothing, because the wait is an ``asyncio.sleep`` that takes
-    no lock. ``release`` is two immediate syscalls, safe on the event loop, so teardown
-    never queues behind a busy executor. When a slot is granted, ``_create_admitted``
-    resolves the running task's ``queue_released`` future, so callers that bound startup
-    work (rolloutengine's startup budget) exclude the queue wait from it.
-
-    The cap is advisory headroom, not a reservation: the local backend cannot reserve memory,
-    so admission only prevents the startup-storm pattern where many in-flight sandboxes
+    The cap is advisory headroom, not a reservation: the local backend cannot reserve
+    memory, so admission only prevents the startup-storm pattern where in-flight sandboxes
     accumulate faster than timeouts and cleanup reclaim them. A ``None`` limit disables
     admission entirely.
     """

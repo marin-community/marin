@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 import pytest
+from shellbox.backends.local.images import PreparedLocalImage
 from shellbox.backends.local.launch import COMMAND_NICENESS
 from shellbox.backends.local.machine import (
     NPROC_HEADROOM,
@@ -44,7 +45,6 @@ from shellbox.backends.local.python_environment import (
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, HttpResponse, serve_http
-from shellbox.backends.local.images import PreparedLocalImage
 from shellbox.image import PreparedImage, RegistryImage
 from shellbox.machine import (
     Command,
@@ -1800,7 +1800,9 @@ def test_overlay_keeper_identity_accepts_a_directory_root_marker(tmp_path):
     # A pivoted overlay root sits on its own anonymous device, not the host's.
     pivoted = os.stat_result((0o40755, 1, machine._host_root_device + 1, 1, 0, 0, 0, 0, 0, 0))
     assert machine._overlay_identity(guest_root, pivoted)
-    assert not machine._overlay_identity(guest_root, os.stat_result((0o40755, 1, machine._host_root_device, 1, 0, 0, 0, 0, 0, 0)))
+    assert not machine._overlay_identity(
+        guest_root, os.stat_result((0o40755, 1, machine._host_root_device, 1, 0, 0, 0, 0, 0, 0))
+    )
     assert not machine._overlay_identity(tmp_path / "elsewhere", pivoted)
 
 
