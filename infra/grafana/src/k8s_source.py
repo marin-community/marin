@@ -69,6 +69,7 @@ _IRIS_TASK_ID_ANNOTATION = "iris.task_id"
 _IRIS_TASK_CONTAINER = "task"
 _TERMINAL_POD_PHASES = frozenset(("Succeeded", "Failed"))
 _FINELOG_CONTAINER = "finelog"
+_FINELOG_FORWARDING_ENV = "FINELOG_FORWARDING"
 _FINELOG_FALLBACK_SERVER = "finelog-mirror"
 
 # CoreWeave node inventory and physical-topology labels exposed to Grafana.
@@ -147,8 +148,20 @@ SCOPE_WORKLOAD = "workload"
 
 
 def _deployment_has_container(deployment: dict, container_name: str) -> bool:
+    return _deployment_container(deployment, container_name) is not None
+
+
+def _deployment_container(deployment: dict, container_name: str) -> dict | None:
     pod_spec = ((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}
-    return any(container.get("name") == container_name for container in pod_spec.get("containers") or [])
+    return next(
+        (container for container in pod_spec.get("containers") or [] if container.get("name") == container_name),
+        None,
+    )
+
+
+def _finelog_forwards(deployment: dict) -> bool:
+    container = _deployment_container(deployment, _FINELOG_CONTAINER) or {}
+    return any(env.get("name") == _FINELOG_FORWARDING_ENV for env in container.get("env") or [])
 
 
 class K8sErrorClass(StrEnum):
@@ -444,7 +457,9 @@ class K8sSource:
         """Report the mirror's HTTP-probe readiness from its Deployment status."""
         # Name and namespace belong to finelog's deploy config, which is not in this
         # image; discover by the stable container name instead of mirroring config.
-        deployments = self._finelog_deployments()
+        # The mirror is the finelog Deployment that forwards to the hub. The hub on
+        # cw-us-east-02a has the same container name but no forwarding config.
+        deployments = [deployment for deployment in self._finelog_deployments() if _finelog_forwards(deployment)]
         if len(deployments) != 1:
             return FinelogHealth(
                 cluster=self._target.name,
@@ -455,7 +470,7 @@ class K8sSource:
                 desired=1,
                 latency_ms=None,
                 error_class="discovery",
-                error=f"expected one finelog Deployment, found {len(deployments)}",
+                error=f"expected one forwarding finelog Deployment, found {len(deployments)}",
             )
         deployment = deployments[0]
         server = (deployment.get("metadata") or {}).get("name") or _FINELOG_FALLBACK_SERVER
@@ -489,10 +504,7 @@ class K8sSource:
             namespace = metadata.get("namespace") or "default"
             deployment_name = metadata.get("name") or _FINELOG_FALLBACK_SERVER
             pod_spec = ((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}
-            container = next(
-                (item for item in pod_spec.get("containers") or [] if item.get("name") == _FINELOG_CONTAINER),
-                {},
-            )
+            container = _deployment_container(deployment, _FINELOG_CONTAINER) or {}
             resources = container.get("resources") or {}
             requests = resources.get("requests") or {}
             limits = resources.get("limits") or {}

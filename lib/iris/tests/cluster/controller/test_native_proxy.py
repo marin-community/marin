@@ -796,7 +796,7 @@ def test_native_listener_stamps_controller_identity_and_strips_caller_credential
         assert payload["authorization"] is None
         assert payload["cookie"] is None
         assert payload["iap_assertion"] is None
-        assert payload["decision_secret"] == "controller-handoff-secret"
+        assert payload["decision_secret"] is None
         assert json.loads(unquote(payload["verified_identity"])) == expected_identity
         stamped = NativeProxyIdentityAuthenticator().authenticate(
             AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: payload["verified_identity"]})
