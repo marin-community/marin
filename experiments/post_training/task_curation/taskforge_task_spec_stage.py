@@ -20,7 +20,7 @@ from experiments.post_training.task_curation.taskforge_controls_repair import RO
 from experiments.post_training.task_curation.taskforge_release_controls import CONTROLS_COLUMN, released_task_payload
 
 
-def lift_task_spec_stage(repair_id: str, stage: RepairStage[TaskSpec]) -> RepairStage[RawRow]:
+def lift_task_spec_stage(stage: RepairStage[TaskSpec]) -> RepairStage[RawRow]:
     """Bind findings and receipts to the full release row; never carry stale authored controls."""
     if stage.row_kind != TASK_SPEC_KIND:
         raise ValueError(f"Expected a {TASK_SPEC_KIND} repair stage")
@@ -51,7 +51,7 @@ def lift_task_spec_stage(repair_id: str, stage: RepairStage[TaskSpec]) -> Repair
             async def saved_detection(_: TaskSpec) -> DetectedRepair[TaskSpec]:
                 return action
 
-            bound = BoundRepair(repair_id, replace(stage, detect=saved_detection), task_spec_repair_identity)
+            bound = BoundRepair(replace(stage, detect=saved_detection), task_spec_repair_identity)
             result = await bound(task, mode="repair")
             (receipt,) = result.receipts
             replacement = None
@@ -80,4 +80,4 @@ def lift_task_spec_stage(repair_id: str, stage: RepairStage[TaskSpec]) -> Repair
 
         return DetectedRepair(finding, verify)
 
-    return RepairStage(ROW_KIND, stage.version, detect)
+    return RepairStage(stage.repair_id, ROW_KIND, stage.version, detect)

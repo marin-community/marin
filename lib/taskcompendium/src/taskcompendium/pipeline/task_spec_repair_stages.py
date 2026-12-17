@@ -65,7 +65,7 @@ def pytest_missing_import_stage(
 
         return DetectedRepair(finding, verify)
 
-    return RepairStage(ROW_KIND, pytest_import.REPAIR_VERSION, detect)
+    return RepairStage(pytest_import.REPAIR_ID, ROW_KIND, pytest_import.REPAIR_VERSION, detect)
 
 
 def dropped_verifier_verdict_stage(
@@ -100,4 +100,4 @@ def dropped_verifier_verdict_stage(
 
         return DetectedRepair(finding, verify)
 
-    return RepairStage(ROW_KIND, verdict.REPAIR_VERSION, detect)
+    return RepairStage(verdict.REPAIR_ID, ROW_KIND, verdict.REPAIR_VERSION, detect)

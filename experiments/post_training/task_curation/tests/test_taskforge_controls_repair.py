@@ -178,10 +178,12 @@ async def test_embedded_task_repair_keeps_runtime_and_refuses_to_carry_stale_con
         return DetectedRepair(finding, verify)
 
     row = missing_controls.row
+    if missing_controls.release == CANONICAL_RELEASE:
+        row = replace(row, data={**row.data, "runtime": '{"task_machine":{"image":"fixture"}}'})
     if has_controls:
         row = replace(row, data={**row.data, CONTROLS_COLUMN: "private-control-payload"})
-    stage = lift_task_spec_stage("fixture", RepairStage(TASK_SPEC_KIND, "1", detect))
-    result = await BoundRepair("fixture", stage, repair.taskforge_release_identity)(row, mode="repair")
+    stage = lift_task_spec_stage(RepairStage("fixture", TASK_SPEC_KIND, "1", detect))
+    result = await BoundRepair(stage, repair.taskforge_release_identity)(row, mode="repair")
     (receipt,) = result.receipts
     if has_controls:
         assert receipt.status == RepairStatus.UNSUPPORTED

@@ -61,6 +61,7 @@ class DetectedRepair[Row]:
 
 @dataclass(frozen=True)
 class RepairStage[Row]:
+    repair_id: str
     row_kind: str
     version: str
     detect: Callable[[Row], Awaitable[DetectedRepair[Row] | None]]
@@ -86,9 +87,12 @@ class RowRepair[Row](Protocol):
 class BoundRepair[Row]:
     """A detector bound to its repair ID and the adapter's row identity function."""
 
-    repair_id: str
     stage: RepairStage[Row]
     identify: Callable[[Row], RepairIdentity]
+
+    @property
+    def repair_id(self) -> str:
+        return self.stage.repair_id
 
     @property
     def row_kind(self) -> str:
@@ -164,9 +168,11 @@ def build_repair_chain(
         stage = stages.get(repair_id)
         if stage is None:
             raise ValueError(f"Unknown repair ID: {repair_id}")
+        if stage.repair_id != repair_id:
+            raise ValueError(f"Configured ID {repair_id} does not match repair {stage.repair_id}")
         if stage.row_kind != plan.row_kind:
             raise ValueError(f"Repair {repair_id} does not support row kind {plan.row_kind}")
-        selected.append(BoundRepair(repair_id, stage, identify))
+        selected.append(BoundRepair(stage, identify))
     return RepairChain(plan.row_kind, selected)
 
 

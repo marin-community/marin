@@ -72,7 +72,7 @@ def taskforge_controls_stage(
 
         return DetectedRepair(finding, verify)
 
-    return RepairStage(ROW_KIND, REPAIR_VERSION, detect)
+    return RepairStage(REPAIR_ID, ROW_KIND, REPAIR_VERSION, detect)
 
 
 def _converter(row: RawRow) -> Converter:

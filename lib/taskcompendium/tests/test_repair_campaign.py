@@ -52,7 +52,7 @@ def stage(name, before, after, *, reject=False, stale=False, output_sha256=None)
 
         return DetectedRepair(finding, verify)
 
-    return RepairStage("fixture", "1", detect)
+    return RepairStage(name, "fixture", "1", detect)
 
 
 @pytest.mark.asyncio
@@ -98,8 +98,8 @@ async def test_source_plan_selects_an_order_and_only_chains_verified_outputs(mod
 @pytest.mark.asyncio
 async def test_nested_chain_works_where_a_single_repair_does():
     before, middle, after = ({"value": index} for index in range(3))
-    first = BoundRepair("first", stage("first", before, middle), identify)
-    second = BoundRepair("second", stage("second", middle, after), identify)
+    first = BoundRepair(stage("first", before, middle), identify)
+    second = BoundRepair(stage("second", middle, after), identify)
     nested = RepairChain("fixture", repairs=(RepairChain("fixture", repairs=(first,)), second))
     result = await nested(before, mode="repair")
     assert result.row == after

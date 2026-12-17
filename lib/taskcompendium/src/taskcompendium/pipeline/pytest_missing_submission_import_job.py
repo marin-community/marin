@@ -46,7 +46,7 @@ _VERIFIED_SCHEMA = pa.schema([("path", pa.string()), ("task_spec", pa.string()),
 
 
 class ReviewedRepair(BaseModel):
-    """Optional reviewed import target and conforming workspace files, keyed by task ID."""
+    """Optional reviewed import target and conforming workspace files for one task."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
