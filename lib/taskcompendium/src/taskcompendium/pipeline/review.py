@@ -42,6 +42,7 @@ DEFAULT_REVIEW_MAX_TOKENS = 4096
 DEFAULT_REVIEW_MAX_ATTEMPTS = 3
 DEFAULT_RETRY_BACKOFF_SECONDS = 8.0
 MAX_RETRY_BACKOFF_SECONDS = 120.0
+CONTEXT_BUDGET_REFUSAL = "Review context exceeds configured character budget"
 
 
 def sleep_retry_backoff(retry_backoff_seconds: float, attempt: int) -> None:
@@ -705,7 +706,7 @@ def _review_with_retries(
         if not remaining:
             break
         # Backoff is for rate-limited transports: an UNAVAILABLE record means the request
-        # itself failed, while INVALID judgments retry for truncation, not throttling.
+        # itself failed, while INVALID judgments retry for a larger or repaired response.
         if attempt > 0 and any(records[task.id].status == ReviewStatus.UNAVAILABLE for task in remaining):
             sleep_retry_backoff(reviewer.retry_backoff_seconds, attempt)
         groups: dict[tuple[int, int], list[TaskSpec]] = {}
@@ -734,7 +735,13 @@ def _review_with_retries(
                         max(max_tokens, reviewer.retry_max_tokens),
                         max(max_prompt_characters, reviewer.retry_max_prompt_characters),
                     )
-        remaining = [task for task in tasks if records[task.id].status != ReviewStatus.REVIEWED]
+        # A prompt over the character budget is refused before any request is made, so every
+        # retry repeats the same refusal; drop those tasks from the retry set rather than wait.
+        remaining = [
+            task
+            for task in tasks
+            if records[task.id].status != ReviewStatus.REVIEWED and records[task.id].detail != CONTEXT_BUDGET_REFUSAL
+        ]
     return ReviewBatchResult([records[task.id] for task in tasks], attempts)
 
 
@@ -780,7 +787,7 @@ def review_attempt(
                     task_id=supplied_task.id,
                     status=ReviewStatus.UNAVAILABLE,
                     verdict=None,
-                    detail="Review context exceeds configured character budget",
+                    detail=CONTEXT_BUDGET_REFUSAL,
                 )
             )
             continue

@@ -227,13 +227,13 @@ def _grade_shard(
     pending = dict(packets)
     budgets = {task_id: model.max_tokens for task_id in packets}
     grades = {}
-    transport_failures: set[str] = set()
+    last_status: dict[str, ReviewStatus] = {}
     for attempt in range(1, model.max_attempts + 1):
         if not pending:
             break
-        # Backoff is for rate-limited transports: a row still pending after its provider
-        # request itself failed waits, while truncated judgments retry for budget, not throttling.
-        if attempt > 1 and any(task_id in transport_failures for task_id in pending):
+        # Backoff is for rate-limited transports: a shard holding any row whose last provider
+        # request failed waits before the next attempt, while truncated judgments get a larger budget.
+        if attempt > 1 and any(last_status.get(task_id) == ReviewStatus.UNAVAILABLE for task_id in pending):
             sleep_retry_backoff(model.retry_backoff_seconds, attempt - 1)
         # Scoped per attempt: a repaired-but-rejected response never outlives the record that
         # produced it, so a later clean answer cannot inherit the coercion mark.
@@ -278,11 +278,10 @@ def _grade_shard(
             }
             if value is not None:
                 pending.pop(record.task_id)
-                transport_failures.discard(record.task_id)
+                last_status.pop(record.task_id, None)
             else:
-                if record.status == ReviewStatus.UNAVAILABLE:
-                    transport_failures.add(record.task_id)
-                elif record.status == ReviewStatus.INVALID:
+                last_status[record.task_id] = record.status
+                if record.status == ReviewStatus.INVALID:
                     budgets[record.task_id] = max(budgets[record.task_id], model.retry_max_tokens)
     yield from (grades[task_id] for task_id in packets)
 
