@@ -17,7 +17,6 @@ from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from marinskyrl.environment_contract import TrainingType
-from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 from marinskyrl.runtime_options import PolicyLossType
 from marinskyrl.distillation import DistillationObjectiveKind, compile_distillation_plan_from_config
 from skyrl_train.config.rollout_validation import (
@@ -180,8 +179,6 @@ class TrainingContext:
         max_sample_batches = int(dynamic_sampling.max_sample_batches)
         groups_per_family = validate_groups_per_family(config)
         refill = Refill(config.trainer.rollout_buffer.refill)
-        if refill is Refill.COMPLETION and config.environment.env_class == PREFERENCE_PAIR_ENV_CLASS:
-            raise ValueError("Completion refill requires generated task responses")
         buffer_config = RolloutBufferConfig(
             refill=refill,
             samples_per_prompt=config.generator.n_samples_per_prompt,

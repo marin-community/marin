@@ -82,7 +82,7 @@ def test_sft_recipe_identities(monkeypatch):
             "2026.09.25.2",
             "c939e384",
         ),
-        ("grug/mochi-sft", "2026.12.08", "450f3ffa"),
+        ("grug/mochi-sft", "2026.12.08", "90e40641"),
         ("grug/mochi-sft-hf", "2026.12.08", "afbb7097"),
     ]
 
