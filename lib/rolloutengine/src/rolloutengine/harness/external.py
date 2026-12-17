@@ -180,12 +180,12 @@ async def complete_agent_prompt(
 ) -> ModelTurn:
     """Serve an external agent's prompt as a repeat, reply, or new conversation.
 
-    A prompt that repeats the last turn's messages exactly, with the same options, is a reply. Under
-    ``ReplyMatch.NORMALIZED``, so is one whose messages match after normalization and that pins no tokens,
-    unless that turn was cut by its output limit. ``length_stop`` decides whether a prompt that extends a cut
-    turn exactly is a reply, which ends the attempt, or a new conversation. A request that answers the last
-    turn reports that turn's calls for the stall limit and the messages the agent added. On the
-    new-conversation path the prompt already holds those messages.
+    An exact repeat of the last prompt returns the same turn. A prompt that repeats the last turn's messages,
+    with the same options, is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose messages match after
+    normalization and that pins no tokens, unless that turn was cut by its output limit. ``length_stop``
+    decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
+    conversation. A request that answers the last turn reports that turn's calls for the stall limit and the
+    messages the agent added. On the new-conversation path the prompt already holds those messages.
     """
     if last is None:
         return await session.start(prompt)

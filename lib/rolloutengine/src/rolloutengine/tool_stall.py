@@ -60,7 +60,7 @@ def completed_batch(
     contents = [_content(observation) for observation in observations]
     if len(contents) == len(actions):
         return tuple(zip(actions, contents, strict=True))
-    joined = json.dumps(contents)
+    joined = json.dumps({"observations": contents})
     return tuple((action, joined) for action in actions)
 
 

@@ -35,6 +35,14 @@ def terminus_xml(keystrokes: str) -> str:
     )
 
 
+def terminus_message(command: str) -> dict:
+    return {"role": "assistant", "content": terminus(command)}
+
+
+def bash_message(command: str) -> dict:
+    return tool_call("bash", {"command": command}, call_id="0")
+
+
 def replay_agent(turns: int, replies: list[dict], *, annotated: bool = False):
     """An agent that sends one prompt per turn, rebuilding each assistant message from ``replies``."""
 
@@ -98,26 +106,20 @@ async def test_changed_observation_prevents_a_stall():
 
 
 @pytest.mark.parametrize(
-    "actions, message",
+    "command, stop",
+    [("", "stop"), ("sleep 5", "stop"), ("ps aux", "stop"), ("jobs -p", "stop"), ("cat notes.txt", "repeat_stall")],
+)
+@pytest.mark.parametrize(
+    "actions, message_of",
     [
-        (TERMINUS_JSON, {"role": "assistant", "content": terminus(command)})
-        for command in ["", "sleep 5", "ps aux", "jobs -p"]
-    ]
-    + [
-        (default_stall_actions, tool_call("bash", {"command": command}, call_id="0"))
-        for command in ["sleep 5", "ps aux"]
+        (TERMINUS_JSON, terminus_message),
+        (default_stall_actions, bash_message),
     ],
 )
-async def test_wait_only_actions_never_stall(actions, message):
-    model = ReplayModel([message] * TURNS)
+async def test_only_waiting_actions_escape_the_stall(actions, message_of, command, stop):
+    model = ReplayModel([message_of(command)] * TURNS)
     result = await run_agent(replay_agent(TURNS, model.messages), model, stall_limits(), actions=actions)
-    assert result.rollout.stop_reason == "stop"
-
-
-async def test_repeated_tool_actions_stall():
-    model = ReplayModel([tool_call("bash", {"command": "cat notes.txt"}, call_id="0")] * TURNS)
-    result = await run_agent(replay_agent(TURNS, model.messages), model, stall_limits())
-    assert result.rollout.stop_reason == "repeat_stall"
+    assert result.rollout.stop_reason == stop
 
 
 async def test_stall_is_off_by_default():

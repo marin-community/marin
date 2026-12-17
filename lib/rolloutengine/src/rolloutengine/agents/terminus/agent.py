@@ -153,12 +153,12 @@ def terminus_stall_actions(kind: TerminusParser) -> StallActions:
     parser = terminus_parser(kind)
 
     def actions(turn: ModelTurn) -> tuple[ToolAction, ...]:
-        if turn.stop_reason == LENGTH_STOP_REASON:
-            # A reply cut by its output limit asks for a reissued batch, so no command ran.
-            return ()
         content = turn.message.get("content")
         if not isinstance(content, str) or not content.strip():
             return ()
+        if turn.stop_reason == LENGTH_STOP_REASON:
+            # A cut reply runs only what the parser can salvage from it, as the run itself does.
+            content = parser.salvage_truncated_response(content) or ""
         result = parser.parse_response(content)
         if result.error or not result.commands:
             return ()
