@@ -478,6 +478,12 @@ message ResourceSpecProto {
 // ENVIRONMENT CONFIGURATION
 // ============================================================================
 
+// Whether a child job inherits its parent's secrets / OpenBao secret_refs.
+enum SecretBehavior {
+  SECRET_BEHAVIOR_INHERIT = 0;
+  SECRET_BEHAVIOR_ISOLATE = 1;
+}
+
 // Job environment configuration.
 message EnvironmentConfig {
   map<string, string> env_vars = 2;  // Environment variables to set
@@ -488,6 +494,11 @@ message EnvironmentConfig {
   // client builds this list (default project sync, or caller-provided); empty
   // means no setup. Child jobs inherit it to reproduce the parent's environment.
   repeated string setup_scripts = 6;
+  // Non-secret OpenBao KV v2 secret refs fetched by the task at startup
+  // (e.g. "secret/tasks/users/<email>/..." or "secret/tasks/teams/research/...").
+  repeated string secret_refs = 8;
+  // Controls whether child jobs inherit parent OpenBao secret_refs server-side.
+  SecretBehavior secret_behavior = 9;
 
   // pip_packages(1), extras(3), python_version(4) are resolved into setup_scripts
   // client-side; dockerfile(5) is replaced by RunTaskRequest.task_image.

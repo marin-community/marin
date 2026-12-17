@@ -13,7 +13,7 @@ An eval policy declares which baseline models run which curated benchmarks, with
 | [`docs.py`](docs.py) | code-backed renderer and verifier for public docs under `docs/evaluations/` |
 | [`doc_anchors.py`](doc_anchors.py) | Python symbol/file anchor resolution, hashing, and GitHub permalink formatting |
 | [`doc_lint.py`](doc_lint.py) | evidence citation, private-link, and frozen-ref linting for `docs/evaluations/` |
-| [`cli.py`](cli.py) | the `policy` command (`show`, `launch`, `status`, `verify`, `release`, `docs`) |
+| [`commands.py`](commands.py) | the `policy` subcommand group mounted under `experiments.evaluation.cli` (`show`, `launch`, `status`, `verify`, `release`, `docs`) |
 
 ## Declaring a policy
 
@@ -29,22 +29,22 @@ POLICY = Policy(
 
 - **Baselines** are [model catalog](../serve/models/README.md) keys whose Hugging Face weight and tokenizer commits are pinned. Any other model can run the policy as a supplied model.
 - **Evaluations** are [benchmark catalog](../catalog.py) selections. Benchmarks own their context windows, prompts, thinking mode, trials, output caps, and metrics; models own their `serve.max_model_len`.
-- **Compatibility**: a baseline whose served window is below a benchmark's declared `protocol.context_window` (or whose output limit exceeds the context) fails unless excluded in `exclusions`. Supplied models auto-exclude incompatible benchmarks.
-- **Thresholds**: `ComplianceThresholds` sets `max_length_stop_fraction` (default `0.10`) and `min_scored_fraction` (default `0.95`) per policy version.
+- **Compatibility**: a baseline whose served window is below a benchmark's declared `protocol.context_window` (or whose required fixed output limit does not fit in the context) fails unless excluded in `exclusions`. Supplied models auto-exclude incompatible benchmarks.
+- **Thresholds**: `ComplianceThresholds` sets warning thresholds (`max_length_stop_fraction` default `0.10`, `max_timeout_stop_fraction` default `0.10`, `min_scored_fraction` default `0.95`) and hard infra-error caps (`max_chat_infra_failure_fraction` default `0.0`, `max_agent_infra_failure_fraction` default `0.0`) per policy version.
 
 ## Running
 
 ```bash
-uv run python -m experiments.evaluation.policy.cli show --policy marin-2026-11-20-trial [--model NAME]
-uv run python -m experiments.evaluation.policy.cli launch --policy marin-2026-11-20-trial \
-  --baselines --priority batch [--evaluations a,b] [--limit 20] [--dry-run]
-uv run python -m experiments.evaluation.policy.cli status --policy marin-2026-11-20-trial
-uv run python -m experiments.evaluation.policy.cli verify --policy marin-2026-11-20-trial RUN_ID...
-uv run python -m experiments.evaluation.policy.cli release --policy marin-2026-11-20-trial [--dry-run]
-uv run python -m experiments.evaluation.policy.cli docs [--policy marin-2026-11-20-trial] [--write] [--update-anchors]
+uv run python -m experiments.evaluation.cli policy show --policy marin-2026-11-20-trial [--model NAME]
+uv run python -m experiments.evaluation.cli policy launch --policy marin-2026-11-20-trial \
+  --baselines --priority batch [--evaluations a,b] [--limit 20] [--secret-ref PATH] [--dry-run]
+uv run python -m experiments.evaluation.cli policy status --policy marin-2026-11-20-trial
+uv run python -m experiments.evaluation.cli policy verify --policy marin-2026-11-20-trial RUN_ID...
+uv run python -m experiments.evaluation.cli policy release --policy marin-2026-11-20-trial [--dry-run]
+uv run python -m experiments.evaluation.cli policy docs [--policy marin-2026-11-20-trial] [--write] [--update-anchors]
 ```
 
-`show`, `launch`, and `status` accept `--model KEY` (repeatable), `--baselines`, or `--model-config FILE`. `show` and `status` default to `--baselines`.
+`show`, `launch`, and `status` accept `--model KEY` (repeatable), `--baselines`, or `--model-config FILE`. `show` and `status` default to `--baselines`. Pass `--secret-ref` (repeatable) to `launch` with OpenBao KV entries whose keys match the secret names declared by the policy's evaluations.
 
 ## Runs and compliance
 
