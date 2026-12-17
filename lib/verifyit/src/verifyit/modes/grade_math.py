@@ -72,6 +72,8 @@ GRADE_PROCESS_TIMEOUT = 30.0
 process whose math-verify timeouts bound each parse and comparison; this deadline also
 covers SymPy work those timeouts cannot interrupt, such as one huge integer power. A kill
 at this deadline does not say which step ran long, so it is an infrastructure error."""
+GRADE_PROCESS_DEADLINE_ERROR = "math grading process missed its deadline"
+"""The infrastructure error of a math grade whose process is killed at ``GRADE_PROCESS_TIMEOUT``."""
 
 
 def _timeout() -> int:
@@ -746,7 +748,7 @@ def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[s
             preload=(__name__, "math_verify"),
         )
     except DeadlineExceeded as error:
-        raise GradingInfraError("math grading process missed its deadline", code=MATH_VERIFIER_DEADLINE) from error
+        raise GradingInfraError(GRADE_PROCESS_DEADLINE_ERROR, code=MATH_VERIFIER_DEADLINE) from error
     except ForkFailure as error:
         raise GradingInfraError("math grading process ended without a result") from error
 

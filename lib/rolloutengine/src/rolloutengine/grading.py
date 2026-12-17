@@ -34,6 +34,7 @@ from taskcompendium.runtime.grading import Verifier, grade_in_agent_machine, gra
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection, env_extra_body
 
 from rolloutengine.cleanup import _Cleanup
+from rolloutengine.grader_processes import GraderPool
 from rolloutengine.machines import _attempt_machine
 from rolloutengine.models import TaskRolloutSpec
 
@@ -113,11 +114,13 @@ async def _grade_rollout(
     cleanup: _Cleanup,
     resources: AsyncExitStack,
     *,
+    graders: GraderPool | None,
     verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
 
-    The caller can supply a verifier machine or let the attempt provision one.
+    A local verifyit grade runs in ``graders`` if given, and otherwise on a thread of the default executor. The
+    caller can supply a verifier machine or let the attempt provision one.
     """
     task = spec.task
     grader = task.grader
@@ -126,6 +129,8 @@ async def _grade_rollout(
         return await asyncio.to_thread(grade_remote_judge_answer, task, attempt, judge_connection(spec))
     placement = grader.placement
     if placement is None:
+        if graders is not None:
+            return await graders.grade(task, attempt)
         return await asyncio.to_thread(grade_answer, task, attempt)
     judge = judge_connection(spec) if grades_with_judge(grader) else None
     if isinstance(placement, AgentMachine):
