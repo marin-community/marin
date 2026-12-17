@@ -7,6 +7,7 @@ from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
     acecode_89k,
     big_math,
+    bixbench_instruction_following_fixes,
     campaign_releases,
     facet_terminal,
     fweindel,
@@ -104,6 +105,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *structure_closure.sources(),
         *thoughtcrime.sources(),
         *taskforge.sources(),
+        *bixbench_instruction_following_fixes.sources(),
         *nemo_tool_calls.sources(),
         *campaign_releases.sources(),
         *unconverted.sources(),

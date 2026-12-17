@@ -239,6 +239,7 @@ def _levanter_train_config(
         hf_save_chat_template=spec.chat_template,
         hf_generation_eos_token_ids=list(eos_token_ids),
         z_loss_weight=spec.z_loss_weight,
+        token_weighted_accumulation=spec.token_weighted_accumulation,
     )
 
 
@@ -640,6 +641,12 @@ class SFTSpec:
     timeout: Duration | None = None
     """Time limit for the training task when the backend supports it."""
     z_loss_weight: float = 0.0
+    token_weighted_accumulation: bool = field(default=False, metadata={"fingerprint_omit_value": False})
+    """Weight each accumulated microbatch by its supervised-token count instead of counting equally.
+
+    Use this for prompt-masked next-token training, where microbatches hold different amounts of
+    supervision. Auxiliary losses are weighted the same way. Off by default.
+    """
 
     def __post_init__(self) -> None:
         if self.per_device_parallelism != -1 and self.per_device_parallelism <= 0:
