@@ -3,14 +3,12 @@
 
 """Stage 1: license_check backed directly by canonical finestore.rl.licenses policy."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
-from finestore.rl.licenses import (
-    LICENSE_RESOLVER_VERSION,
-)
+from finestore.rl.licenses import LicenseCheckRule, LicenseDecisionKind, LicenseReceipt, check_license, require_license
 from finestore.rl.licenses import (
     LicenseVerdict as CanonicalLicenseVerdict,
 )
@@ -42,9 +40,11 @@ class LicenseDisposition(StrEnum):
 @dataclass(frozen=True)
 class LicenseEvidence:
     spdx_ids: tuple[str, ...]
-    evidence_uri: str
+    evidence_uri: str | None
     raw_metadata: dict[str, str] = field(default_factory=dict)
     upstream_origin: "LicenseEvidence | None" = None
+    pinned_receipt: LicenseReceipt | None = None
+    requires_receipt: bool = False
 
     @property
     def sha256(self) -> str:
@@ -54,6 +54,7 @@ class LicenseEvidence:
                 "evidence_uri": self.evidence_uri,
                 "raw_metadata": self.raw_metadata,
                 "upstream_origin": self.upstream_origin.sha256 if self.upstream_origin else None,
+                "pinned_receipt": self.pinned_receipt.model_dump(mode="json") if self.pinned_receipt else None,
             }
         )
 
@@ -63,13 +64,15 @@ class LicensePolicyResult:
     disposition: LicenseDisposition
     spdx_ids: list[str]
     reason: str
-    policy_version: str = LICENSE_RESOLVER_VERSION
+    policy_version: str | None = None
+    rule_id: str | None = None
+    evidence_uri: str | None = None
 
 
 class LicenseFetcher(Protocol):
     """Fetches immutable license metadata at an exact upstream pin."""
 
-    def fetch(self, upstream: UpstreamPin) -> LicenseEvidence: ...
+    def fetch(self, upstream: UpstreamPin, *, source_id: str) -> LicenseEvidence: ...
 
 
 class StaticLicenseFetcher:
@@ -78,7 +81,7 @@ class StaticLicenseFetcher:
     def __init__(self, licenses: dict[str, tuple[str, ...]]) -> None:
         self._licenses = licenses
 
-    def fetch(self, upstream: UpstreamPin) -> LicenseEvidence:
+    def fetch(self, upstream: UpstreamPin, *, source_id: str) -> LicenseEvidence:
         key = f"{upstream.repo}@{upstream.revision}"
         spdx = self._licenses.get(key, self._licenses.get(upstream.repo, ()))
         return LicenseEvidence(
@@ -89,7 +92,7 @@ class StaticLicenseFetcher:
 
 
 def evaluate_license_policy(evidence: LicenseEvidence) -> LicensePolicyResult:
-    """Evaluate license evidence using canonical finestore.rl.licenses.license_verdict."""
+    """Evaluate SPDX evidence for a fixture or recorded replay."""
     normalized = tuple(s.strip().lower() for s in evidence.spdx_ids if s.strip())
     if evidence.upstream_origin is not None:
         origin_res = evaluate_license_policy(evidence.upstream_origin)
@@ -117,6 +120,47 @@ def evaluate_license_policy(evidence: LicenseEvidence) -> LicensePolicyResult:
         disposition=LicenseDisposition.UNRESOLVED,
         spdx_ids=sorted(set(normalized)),
         reason="needs review or missing license metadata",
+    )
+
+
+def _evaluate_source_license(source: RLSource, evidence: LicenseEvidence) -> LicensePolicyResult:
+    if not evidence.requires_receipt:
+        return evaluate_license_policy(evidence)
+    receipt = evidence.pinned_receipt
+    if receipt is None or not receipt.evidence:
+        return LicensePolicyResult(LicenseDisposition.UNRESOLVED, [], "Pinned license evidence is missing")
+    check = check_license(receipt)
+    try:
+        require_license(
+            receipt,
+            source.source_id,
+            source.upstream.repo,
+            source.upstream.revision,
+            source.intended_use,
+            ban=None,
+        )
+    except ValueError as error:
+        scoped_ban = any(
+            source.intended_use in decision.scope and (not decision.approved or decision.kind == LicenseDecisionKind.BAN)
+            for decision in receipt.decisions
+        )
+        rejected = scoped_ban or check.rule_id in {LicenseCheckRule.BANNED, LicenseCheckRule.RESTRICTED}
+        disposition = LicenseDisposition.BAN if rejected else LicenseDisposition.UNRESOLVED
+        return LicensePolicyResult(
+            disposition,
+            list(receipt.license_ids),
+            str(error),
+            receipt.resolver_version,
+            check.rule_id,
+            check.evidence_url,
+        )
+    return LicensePolicyResult(
+        LicenseDisposition.PERMIT,
+        list(receipt.license_ids),
+        check.quote,
+        receipt.resolver_version,
+        check.rule_id,
+        check.evidence_url,
     )
 
 
@@ -152,17 +196,20 @@ def run_license_check(
         row = db.get_registry_row(source.source_id)
         _assert_valid_entry_state(row, verb)
 
-        evidence = fetcher.fetch(source.upstream)
+        evidence = fetcher.fetch(source.upstream, source_id=source.source_id)
         origin = db.lookup_repackager_origin(source.source_id, source.upstream.repo)
-        if origin is not None:
-            evidence = LicenseEvidence(
-                spdx_ids=evidence.spdx_ids,
-                evidence_uri=evidence.evidence_uri,
-                raw_metadata=evidence.raw_metadata,
-                upstream_origin=fetcher.fetch(origin),
+        if origin is not None and evidence.requires_receipt:
+            receipt = evidence.pinned_receipt
+            resolved = receipt.resolved_source if receipt is not None else None
+            if resolved is None or (resolved.dataset_id, resolved.revision) != (origin.repo, origin.revision):
+                evidence = replace(evidence, pinned_receipt=None, evidence_uri=None)
+        elif origin is not None:
+            evidence = replace(
+                evidence,
+                upstream_origin=fetcher.fetch(origin, source_id=source.source_id),
             )
 
-        verdict = evaluate_license_policy(evidence)
+        verdict = _evaluate_source_license(source, evidence)
         digests = source.component_digests()
 
         with db.transaction() as tx:
@@ -176,8 +223,9 @@ def run_license_check(
                     "spdx_ids": verdict.spdx_ids,
                     "reason": verdict.reason,
                     "evidence_sha256": evidence.sha256,
-                    "evidence_uri": evidence.evidence_uri,
+                    "evidence_uri": verdict.evidence_uri or evidence.evidence_uri,
                     "policy_version": verdict.policy_version,
+                    "rule_id": verdict.rule_id,
                 },
             )
             if verdict.disposition != LicenseDisposition.PERMIT:

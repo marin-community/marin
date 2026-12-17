@@ -1,11 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bridge converting real origin/main RlDataSource declarations into Atlas v2 RLSource specs."""
+"""Convert task-curation declarations from the current checkout into Atlas v2 specs."""
 
+import inspect
 import subprocess
-from collections.abc import Sequence
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
+
+from taskcompendium.pipeline.fingerprints import callable_identity, callable_module
 
 from experiments.post_training.atlas_v2.models import (
     ConverterSpec,
@@ -16,7 +21,12 @@ from experiments.post_training.atlas_v2.models import (
     SourceFormat,
     UpstreamHost,
     UpstreamPin,
+    sha256_bytes,
+    sha256_json,
 )
+from experiments.post_training.atlas_v2.stages.license_check import LicenseEvidence
+from experiments.post_training.task_curation.images.build import identity_digest
+from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -70,7 +80,7 @@ def _infer_grader_type(decl: dict[str, Any]) -> GraderType:
 
 
 def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -> RLSource:
-    """Convert one origin/main RlDataSource into a canonical Atlas v2 RLSource."""
+    """Bind one declaration to the code and grader configuration in this checkout."""
     decl = source.declaration.model_dump(mode="json")
     info = source.info
     source_id = str(decl["id"])
@@ -96,6 +106,27 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
         "task_format": task_format,
         "config_type": type(source.config).__name__ if source.config is not None else None,
     }
+    grader_config: dict[str, Any] = {"family": decl.get("family"), "turns": decl.get("turns")}
+    if isinstance(source.config, CurationRecipe):
+        recipe = source.config
+        converter_config["callable"] = callable_identity(recipe.convert)
+        converter_module = sys.modules[callable_module(recipe.convert)]
+        converter_config["module_sha256"] = sha256_bytes(Path(inspect.getfile(converter_module)).read_bytes())
+        if recipe.grader is not None:
+            grader_config["environment"] = recipe.grader.image or identity_digest(recipe.grader)
+        if recipe.controls is not None:
+            grader_config["controls"] = {
+                "memory_mb": recipe.controls.memory_mb,
+                **{
+                    name: callable_identity(control)
+                    for name, control in (
+                        ("golden", recipe.controls.golden),
+                        ("negative", recipe.controls.negative),
+                        ("negative_reward", recipe.controls.negative_reward),
+                    )
+                    if control is not None
+                },
+            }
     converter = ConverterSpec(
         name=converter_name,
         source_format=_infer_source_format(decl, task_format),
@@ -116,11 +147,14 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     grader = GraderSpec(
         name=str(decl.get("family") or "default"),
         grader_type=_infer_grader_type(decl),
-        version=converter_version,
-        config={"family": decl.get("family"), "turns": decl.get("turns")},
+        version=sha256_json(grader_config),
+        config=grader_config,
     )
 
-    intended_use = "eval" if decl.get("is_benchmark") else "rl"
+    intended_use = "eval" if decl.get("is_benchmark") else "train"
+    if source.config is not None or info.intended_use is not None:
+        intended_use = source.intended_use.value
+    license_receipt = info.license_receipt
     return RLSource(
         source_id=source_id,
         upstream=upstream,
@@ -129,7 +163,26 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
         spec_commit_sha=spec_commit_sha,
         intended_use=intended_use,
         env_spec=env_spec,
+        license_sha256=sha256_json(license_receipt.model_dump(mode="json")) if license_receipt is not None else None,
     )
+
+
+class DeclarationLicenseFetcher:
+    """Read each source's pinned curation receipt without inferring grants from tags."""
+
+    def __init__(self, sources: Mapping[str, RlDataSource[Any]]) -> None:
+        self._sources = sources
+
+    def fetch(self, upstream: UpstreamPin, *, source_id: str) -> LicenseEvidence:
+        receipt = self._sources[source_id].info.license_receipt
+        if receipt is None or (receipt.dataset_id, receipt.revision) != (upstream.repo, upstream.revision):
+            return LicenseEvidence((), None, requires_receipt=True)
+        return LicenseEvidence(
+            receipt.license_ids,
+            receipt.evidence[0].url if receipt.evidence else None,
+            pinned_receipt=receipt,
+            requires_receipt=True,
+        )
 
 
 def license_ids_from_tags(tags: Sequence[object]) -> tuple[str, ...]:
@@ -148,7 +201,7 @@ def declaration_license_ids(source: RlDataSource[Any]) -> tuple[str, ...]:
     return license_ids_from_tags(source.info.tags)
 
 
-def load_origin_main_sources(
+def load_checkout_sources(
     *,
     spec_commit_sha: str,
     source_ids: Sequence[str] | None = None,

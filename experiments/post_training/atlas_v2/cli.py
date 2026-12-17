@@ -4,6 +4,7 @@
 """Atlas v2 CLI commands for status, revocation, spec sync, planning, projection, and clean-room parity."""
 
 import json
+import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -28,7 +29,7 @@ from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
     current_git_sha,
     declaration_license_ids,
-    load_origin_main_sources,
+    load_checkout_sources,
 )
 from experiments.post_training.atlas_v2.clean_room import (
     LIVE_ATLAS_APPLET_ID,
@@ -80,6 +81,7 @@ from experiments.post_training.atlas_v2.runner import (
 )
 from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
+from experiments.post_training.atlas_v2.stages.commit_db import git_is_ancestor
 from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlRunResult
@@ -444,14 +446,26 @@ def verify_parity_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> 
         sys.exit(1)
 
 
+def _spec_checkout_sha(*, on_main: bool) -> str:
+    git_sha = current_git_sha()
+    if on_main:
+        try:
+            main_sha = current_git_sha(ref="refs/remotes/origin/main")
+        except subprocess.CalledProcessError as error:
+            raise click.UsageError("--on-main requires origin/main to be available") from error
+        if not git_is_ancestor(git_sha, main_sha):
+            raise click.UsageError(f"HEAD ({git_sha[:10]}) is not on origin/main")
+    return git_sha
+
+
 @cli.command(name="spec-sync")
 @click.option("--dsn", default=":memory:", show_default=True, help="Target Atlas DB (SQLite path or Postgres DSN).")
 @click.option("--source", "source_ids", multiple=True, help="Optional source IDs to sync (defaults to all).")
-@click.option("--on-main/--branch", default=False, show_default=True, help="Whether specs are synced from origin/main.")
+@click.option("--on-main/--branch", default=False, show_default=True, help="Require HEAD to be on origin/main.")
 def spec_sync_cmd(dsn: str, source_ids: tuple[str, ...], on_main: bool) -> None:
-    """Run Stage 0 spec_sync over real origin/main RLSource declarations."""
-    git_sha = current_git_sha()
-    specs = load_origin_main_sources(spec_commit_sha=git_sha, source_ids=source_ids or None)
+    """Run Stage 0 spec_sync over the checkout's RLSource declarations."""
+    git_sha = _spec_checkout_sha(on_main=on_main)
+    specs = load_checkout_sources(spec_commit_sha=git_sha, source_ids=source_ids or None)
     db = _open_db(dsn)
     events = run_spec_sync(db=db, specs=specs, git_commit_sha=git_sha, on_main=on_main)
     click.echo(
@@ -477,14 +491,14 @@ def spec_sync_cmd(dsn: str, source_ids: tuple[str, ...], on_main: bool) -> None:
 @cli.command(name="plan")
 @click.option("--dsn", default=":memory:", show_default=True, help="Target Atlas DB (SQLite path or Postgres DSN).")
 @click.option("--source", "source_ids", multiple=True, help="Source ID(s) to reconcile and plan.")
-@click.option("--all", "run_all", is_flag=True, default=False, help="Select all origin/main sources.")
-@click.option("--on-main/--branch", default=False, show_default=True, help="Whether specs are on origin/main.")
+@click.option("--all", "run_all", is_flag=True, default=False, help="Select all sources in the checkout.")
+@click.option("--on-main/--branch", default=False, show_default=True, help="Require HEAD to be on origin/main.")
 def plan_cmd(dsn: str, source_ids: tuple[str, ...], run_all: bool, on_main: bool) -> None:
     """Reconcile specs via Stage 0, compute the next due stage per source, and print open Infra Action List."""
     if not run_all and not source_ids:
         raise click.UsageError("Specify --source <id> or --all")
-    git_sha = current_git_sha()
-    specs = load_origin_main_sources(spec_commit_sha=git_sha, source_ids=None if run_all else source_ids)
+    git_sha = _spec_checkout_sha(on_main=on_main)
+    specs = load_checkout_sources(spec_commit_sha=git_sha, source_ids=None if run_all else source_ids)
     db = _open_db(dsn)
     revocations = run_spec_sync(db=db, specs=specs, git_commit_sha=git_sha, on_main=on_main)
 

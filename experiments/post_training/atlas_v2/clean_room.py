@@ -317,7 +317,7 @@ class _CleanRoomLicenseFetcher:
     def __init__(self, snapshot: LiveSourceSnapshot) -> None:
         self._snapshot = snapshot
 
-    def fetch(self, upstream: UpstreamPin) -> LicenseEvidence:
+    def fetch(self, upstream: UpstreamPin, *, source_id: str) -> LicenseEvidence:
         reason = self._snapshot.primary_exclusion_reason
         if self._snapshot.status == SourceStatus.EXCLUDED and reason == "license-ban":
             spdx: tuple[str, ...] = ("CC-BY-NC-4.0",)

@@ -35,6 +35,8 @@ from sqlalchemy import (
     text,
     update,
 )
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection, Engine, RowMapping
 from sqlalchemy.exc import IntegrityError as SqlAlchemyIntegrityError
 from sqlalchemy.pool import StaticPool
@@ -61,6 +63,7 @@ from experiments.post_training.atlas_v2.models import (
     ReleaseReceipt,
     ReleaseStageName,
     RevocationEvent,
+    RLSource,
     SnapshotInputs,
     SnapshotSourceInput,
     SourceLock,
@@ -438,6 +441,8 @@ class AtlasTx(Protocol):
         stages: Sequence[StageName] | None = None,
     ) -> dict[StageName, StageReceipt]: ...
 
+    def register_pending_source(self, source: RLSource, digests: RegistryDigests, on_main: bool) -> None: ...
+
     def upsert_registry_status(
         self,
         *,
@@ -482,6 +487,7 @@ class AtlasTx(Protocol):
         self,
         *,
         source_id: str,
+        upstream: UpstreamPin,
         digests: RegistryDigests,
         spec_commit_sha: str,
         on_main: bool,
@@ -728,6 +734,26 @@ class _SqlAtlasTx:
         rows = self._conn.execute(select(t).where(cond)).mappings().all()
         return {StageName(r["stage"]): _decode_stage_receipt(r) for r in rows}
 
+    def register_pending_source(self, source: RLSource, digests: RegistryDigests, on_main: bool) -> None:
+        table = TABLES["registry"]
+        dialect_insert = postgres_insert if self._conn.dialect.name == "postgresql" else sqlite_insert
+        statement = dialect_insert(table).values(
+            source_id=source.source_id,
+            status=SourceStatus.PENDING.value,
+            spec_digest=digests.spec_digest,
+            upstream_digest=digests.upstream_digest,
+            converter_digest=digests.converter_digest,
+            env_digest=digests.env_digest,
+            grader_digest=digests.grader_digest,
+            modes_digest=digests.modes_digest,
+            modes_json=_to_json(digests.modes),
+            spec_commit_sha=source.spec_commit_sha,
+            on_main=on_main,
+            upstream_json=_to_json(source.upstream.to_dict()),
+            updated_at=_to_iso(self._now()),
+        )
+        self._conn.execute(statement.on_conflict_do_nothing(index_elements=[table.c.source_id]))
+
     def upsert_registry_status(
         self,
         *,
@@ -902,6 +928,7 @@ class _SqlAtlasTx:
         self,
         *,
         source_id: str,
+        upstream: UpstreamPin,
         digests: RegistryDigests,
         spec_commit_sha: str,
         on_main: bool,
@@ -913,6 +940,7 @@ class _SqlAtlasTx:
             .values(
                 spec_digest=digests.spec_digest,
                 upstream_digest=digests.upstream_digest,
+                upstream_json=_to_json(upstream.to_dict()),
                 converter_digest=digests.converter_digest,
                 env_digest=digests.env_digest,
                 grader_digest=digests.grader_digest,

@@ -374,9 +374,13 @@ class RLSource:
     intended_use: str = "rl"
     env_spec: EnvSpec | None = None
     modes: StageModes = field(default_factory=StageModes)
+    license_sha256: str | None = None
 
     def component_digests(self) -> "RegistryDigests":
-        upstream_digest = sha256_json(self.upstream.to_dict())
+        upstream = self.upstream.to_dict()
+        if self.license_sha256 is not None:
+            upstream["license_sha256"] = self.license_sha256
+        upstream_digest = sha256_json(upstream)
         converter_digest = self.converter.digest()
         env_digest = self.env_spec.digest() if self.env_spec is not None else None
         grader_digest = self.grader.digest()

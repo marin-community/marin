@@ -14,6 +14,8 @@ from uuid import uuid4
 
 import pytest
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseReceipt
+from finestore.rl.licenses import LicenseEvidence as PinnedLicenseEvidence
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.models import Source
 from taskcompendium.pipeline.models import RawRow
@@ -44,6 +46,7 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
 )
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
+    DeclarationLicenseFetcher,
     convert_rl_data_source,
     declaration_license_ids,
     license_ids_from_tags,
@@ -54,6 +57,7 @@ from experiments.post_training.atlas_v2.models import (
     ControlMode,
     GraderType,
     IntegrityError,
+    RunVerb,
     SourceStatus,
     StageName,
     TaskSpec,
@@ -73,6 +77,7 @@ from experiments.post_training.atlas_v2.stages.license_check import (
     LicenseDisposition,
     LicenseEvidence,
     evaluate_license_policy,
+    run_license_check,
 )
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
@@ -130,19 +135,13 @@ def test_real_origin_main_source_conversion_and_spec_sync_idempotency(
     specs_again = [convert_rl_data_source(s, spec_commit_sha=sha) for s in raw_sources[:5]]
     assert [s.component_digests() for s in specs] == [s.component_digests() for s in specs_again]
 
-    # Seed registry rows with their current digests and verify spec_sync is a zero-revocation no-op.
-    for spec in specs:
-        with atlas_db.transaction() as tx:
-            tx.upsert_registry_status(
-                source_id=spec.source_id,
-                status=SourceStatus.PENDING,
-                upstream=spec.upstream,
-                digests=spec.component_digests(),
-                spec_commit_sha=sha,
-                on_main=True,
-            )
-
     assert run_spec_sync(atlas_db, specs, git_commit_sha=sha, on_main=True) == []
+    rows = atlas_db.list_registry_rows()
+    assert {row.source_id for row in rows} == {spec.source_id for spec in specs}
+    assert all(row.status == SourceStatus.PENDING for row in rows)
+    assert atlas_db.get_registry_digests([spec.source_id for spec in specs]) == {
+        spec.source_id: spec.component_digests() for spec in specs
+    }
     assert run_spec_sync(atlas_db, specs, git_commit_sha=sha, on_main=True) == []
 
 
@@ -808,3 +807,44 @@ def test_internal_mirror_without_license_evidence_requires_review() -> None:
     licenses = declaration_license_ids(all_sources()["Marin:thoughtcrime"])
     verdict = evaluate_license_policy(LicenseEvidence(licenses, "https://example.invalid/license"))
     assert verdict.disposition == LicenseDisposition.UNRESOLVED
+
+
+def test_pinned_restrictive_terms_override_permissive_spdx_in_production(atlas_db: LocalAtlasDb) -> None:
+    raw = all_sources()["AI-MO:numina_math"]
+    commit = "a" * 40
+    initial = convert_rl_data_source(raw, spec_commit_sha=commit)
+    pinned = LicenseReceipt(
+        source_id=initial.source_id,
+        dataset_id=initial.upstream.repo,
+        revision=initial.upstream.revision,
+        resolved_at="2026-12-15T00:00:00+00:00",
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            PinnedLicenseEvidence(
+                url="https://example.invalid/pinned-license",
+                kind="license",
+                sha256="a" * 64,
+                license_ids=["apache-2.0"],
+                quoted_lines=["Use is restricted to research."],
+                restrictive_terms=True,
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+    declared = replace(raw, info=replace(raw.info, license_receipt=pinned))
+    spec = convert_rl_data_source(declared, spec_commit_sha=commit)
+    assert initial.component_digests().upstream_digest != spec.component_digests().upstream_digest
+
+    receipt = run_license_check(
+        db=atlas_db,
+        fetcher=DeclarationLicenseFetcher({spec.source_id: declared}),
+        source=spec,
+        verb=RunVerb.INGEST,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha=commit,
+    )
+    assert receipt.output_ref["disposition"] == LicenseDisposition.BAN
+    assert receipt.output_ref["rule_id"] == "F1"
+    assert receipt.output_ref["evidence_uri"] == pinned.evidence[0].url

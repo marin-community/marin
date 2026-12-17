@@ -38,6 +38,7 @@ from experiments.post_training.atlas_v2.adapters.main_converter import (
 )
 from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
 from experiments.post_training.atlas_v2.adapters.source_specs import (
+    DeclarationLicenseFetcher,
     convert_rl_data_source,
     current_git_sha,
     declaration_license_ids,
@@ -341,7 +342,7 @@ def main(
     }
     deps = PerSourceDeps(
         store=store,
-        license_fetcher=StaticLicenseFetcher(licenses_by_repo),
+        license_fetcher=StaticLicenseFetcher(licenses_by_repo) if dry_run else DeclarationLicenseFetcher(selected_raw),
         upstream_fetcher=upstream_fetcher,
         env_builder=env_builder,
         start_prober=start_prober,
