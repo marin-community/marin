@@ -20,13 +20,14 @@ from cloud.iris.export_hf_checkpoint import (
     ExportJobSpec,
     _run_export,
     checkpoint_export_launch_config,
+    write_checkpoint_export_config,
 )
 from cloud.iris.iris_backend import IrisBackend
 from marinskyrl.model_manifest import write_local_model_manifest
 from cloud.iris.launch_config import derive_launch_topology, load_launch_config, validate_launch_config
-from cloud.iris.tests.launch_config_fixtures import raw_launch_config
+from cloud.iris.tests.launch_config_fixtures import raw_launch_config, raw_levanter_launch_config
 from cloud.iris.role_plan import derive_num_nodes, derive_policy_export_role_plan, derive_role_plan
-from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, RuntimeProfile
+from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, LEVANTER_EXPORT_MEMORY_BYTES, RuntimeProfile
 from skyrl_train.callbacks.base import CallbackHandler, TrainerControl, TrainerState
 from skyrl_train.callbacks.builtin import HFModelSaveCallback
 from skyrl_train.config.utils import get_default_config
@@ -95,7 +96,6 @@ def _spec(request: HFExportRequest) -> ExportJobSpec:
         job_name="run-export",
         timeout=7200,
         no_wait=False,
-        launch_config_path="/tmp/export.yaml",
     )
 
 
@@ -133,7 +133,9 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
         args.append("--hf-hub-private")
     spec = export_hf_checkpoint.manual_spec(parser.parse_args(args), parser)
     request = spec.request
-    config = load_launch_config(spec.launch_config_path)
+    training = load_launch_config(path)
+    config_path = write_checkpoint_export_config(training, request, spec)
+    config = load_launch_config(config_path)
     topology = validate_launch_config(config)
     assert (topology.num_nodes, topology.gpus_per_node) == (request.num_nodes, request.gpus_per_node)
 
@@ -154,9 +156,10 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
     alternate = export_hf_checkpoint.manual_spec(
         parser.parse_args([*args, "--export_path", "s3://run/alternate-exports"]), parser
     )
-    assert alternate.launch_config_path != spec.launch_config_path
-    assert load_launch_config(spec.launch_config_path).artifacts.export_root == request.export_path
-    assert load_launch_config(alternate.launch_config_path).artifacts.export_root == "s3://run/alternate-exports"
+    alternate_path = write_checkpoint_export_config(training, alternate.request, alternate)
+    assert alternate_path != config_path
+    assert load_launch_config(config_path).artifacts.export_root == request.export_path
+    assert load_launch_config(alternate_path).artifacts.export_root == "s3://run/alternate-exports"
 
 
 def test_checkpoint_export_config_preserves_saved_policy_geometry_on_whole_nodes() -> None:
@@ -371,26 +374,13 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         (checkpoint / "data.pt").touch()
     (checkpoints / CHECKPOINT_MARKER_FILENAME).write_text("16" if outcome == "uncommitted" else "17" if terminal else "20")
     checkpoint = str(checkpoints / "global_step_17")
-    document = raw_launch_config()
+    document = raw_levanter_launch_config() if levanter else raw_launch_config()
     run_output = tmp_path / "training-run"
     document["artifacts"].update(
         checkpoint_root=str(checkpoints), export_root=str(stock), resolved_config_uri=str(run_output / "resolved.yaml")
     )
     if levanter:
-        document["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.training_driver")
-        document["skyrl"]["entrypoint"] = "levanter_train"
-        document["skyrl"]["trainer"]["strategy"] = "levanter"
         document["iris"]["priority"] = "production"
-        document["iris"]["allocation"].update(num_nodes=2, gpus_per_node=4)
-        document["skyrl"]["trainer"]["placement"].update(colocate_all=False, policy_num_gpus_per_node=4)
-        document["skyrl"]["generator"].update(
-            weight_sync_transport="expert_block",
-            expert_block_sync={"verify": True},
-            num_inference_engines=1,
-            inference_engine_data_parallel_size=4,
-            inference_engine_expert_parallel_size=4,
-            engine_init_kwargs={"moe_backend": "triton"},
-        )
         document["run"]["index"] = {"source_revision": "ab1234" if outcome == "levanter-short-revision" else "a" * 40}
         document["inputs"]["model"]["tokenizer_revision"] = "b" * 40
     training = tmp_path / "training.json"
@@ -402,11 +392,6 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         _write_verified_policy(Path(policy_export_path(str(stock), 17)))
     config = load_launch_config(training)
     stock_request = export_hf_checkpoint._training_export_request(config, 17)
-    if outcome == "levanter-short-revision":
-        with pytest.raises(ValueError, match="source_revision must be a 40-character"):
-            export_hf_checkpoint.export_checkpoint_step(training, 17, output)
-        assert not Path(score_export_lease_path(checkpoint)).exists()
-        return
     if outcome == "success":
         lease = Path(score_export_lease_path(checkpoint))
         lease.parent.mkdir()
@@ -414,18 +399,16 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     if levanter:
         import torch
 
-        if terminal:
-            write_hf_export_request(stock_request)
-            export_hf_checkpoint.export_terminal_policy(training, dry_run=True)
-            assert f"--checkpoint {checkpoint} " in capsys.readouterr().out
         saved = OmegaConf.create({"trainer": {"strategy": "levanter"}, "runtime": {"attempt_id": "saved-writer"}})
         torch.save({"global_step": 17, "config": saved}, Path(checkpoint) / "trainer_state.pt")
+        learner_checkpoint = f"{checkpoint}/policy/attempt-saved-writer/step-17"
 
-        def submit(*, entrypoint, priority_band, **_):
+        def submit(*, entrypoint, priority_band, resources, **_):
             assert priority_band == job_pb2.PRIORITY_BAND_PRODUCTION
             argv = entrypoint.command
             options = dict(zip(argv[3::2], argv[4::2], strict=True))
-            assert options["--checkpoint"] == f"{checkpoint}/policy/attempt-saved-writer/step-17"
+            assert resources.to_proto().memory_bytes == LEVANTER_EXPORT_MEMORY_BYTES
+            assert options["--checkpoint"] == learner_checkpoint
             assert (options["--destination"], options["--step"], options["--source-revision"]) == (
                 str(policy), "17", "a" * 40,
             )
@@ -446,6 +429,12 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
             yield SimpleNamespace(submit=submit), None
 
         monkeypatch.setattr(export_hf_checkpoint, "submission_client", submission_client)
+        if terminal:
+            write_hf_export_request(stock_request)
+            export_hf_checkpoint.export_terminal_policy(training, dry_run=True)
+            assert f"--checkpoint {learner_checkpoint} " in capsys.readouterr().out
+            assert read_hf_export_request(checkpoint).status is HFExportStatus.PENDING
+            assert not policy.exists()
 
     if terminal:
         if outcome == "levanter-terminal-failure":
@@ -456,6 +445,10 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
             export_hf_checkpoint.export_terminal_policy(training)
             assert read_hf_export_request(checkpoint).status is HFExportStatus.COMPLETE
             assert policy.exists()
+            write_hf_export_request(stock_request)
+            (Path(checkpoint) / "trainer_state.pt").unlink()
+            export_hf_checkpoint.export_terminal_policy(training)
+            assert read_hf_export_request(checkpoint).status is HFExportStatus.COMPLETE
         return
 
     def child_export(command, *, stdout):
@@ -488,6 +481,9 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
             export_hf_checkpoint.main()
     elif outcome == "uncommitted":
         with pytest.raises(ValueError, match="No committed checkpoint"):
+            export_hf_checkpoint.main()
+    elif outcome == "levanter-short-revision":
+        with pytest.raises(ValueError, match="source_revision must be a 40-character"):
             export_hf_checkpoint.main()
     else:
         export_hf_checkpoint.main()

@@ -3,6 +3,7 @@
 
 import json
 from dataclasses import replace
+from unittest.mock import Mock
 
 import equinox as eqx
 import jax
@@ -16,9 +17,11 @@ from safetensors import safe_open
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, Transformer
 from experiments.grug.moe_hero_ep.ops import upload_hf
+from experiments.grug.moe_hero_ep.ops.export_cpu import full_expert_bank_read_bytes
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 from experiments.post_training.mochi_levanter import checkpoint_export
 from experiments.post_training.mochi_levanter.debug_node import copy_learner
+from experiments.post_training.mochi_levanter.initialization import MOCHI_MODEL
 from experiments.post_training.mochi_levanter.learner import (
     LearnerConfig,
     Objective,
@@ -34,6 +37,7 @@ from experiments.post_training.mochi_levanter.recovery import (
     state_digest,
 )
 from experiments.post_training.mochi_levanter.replay import ReplayRow, pack_replay
+from vendor.skyrl.cloud.iris.runtime_environment import LEVANTER_EXPORT_MEMORY_BYTES
 
 pytestmark = [pytest.mark.multidevice, pytest.mark.timeout(180)]
 
@@ -95,15 +99,31 @@ def checkpoint(tmp_path):
                 jax.device_put(distinct_bias, router_bias.sharding),
             )
             state = replace(state, params=params)
-            path = save_learner(str(tmp_path / "step-1"), state, provenance=provenance)
+            path = str(tmp_path / "step-1")
+            save_learner(path, state, step=1, provenance=provenance)
             # Use a different policy signal for the batch admitted after the save.
             next_batch = placed._replace(advantages=-placed.advantages)
             yield ContinuationCheck(path, learner, provenance), state, next_batch, update
 
 
+def test_mochi_export_budget_fits_full_expert_bank_and_iris_reservation(monkeypatch):
+    metadata = {"step": 1, "learner": checkpoint_export.learner_model_identity(MOCHI_MODEL)}
+    monkeypatch.setattr(checkpoint_export, "load_checkpoint_metadata", lambda _: metadata)
+    convert = Mock(side_effect=InterruptedError)
+    monkeypatch.setattr(checkpoint_export, "export_portable_hf", convert)
+    options = dict(step=1, source_revision="a" * 40, tokenizer_uri="tokenizer", tokenizer_revision="b" * 40)
+    with pytest.raises(InterruptedError):
+        checkpoint_export.export_checkpoint("checkpoint", "export", **options)
+    config = convert.call_args.args[0]
+    assert full_expert_bank_read_bytes(MOCHI_MODEL) <= config.read_host_budget_bytes < LEVANTER_EXPORT_MEMORY_BYTES
+
+
 def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
     check, state, _, _ = checkpoint
     destination = tmp_path / "hf"
+    with pytest.raises(RuntimeError, match="Learner steps do not match requested checkpoint step 2"):
+        save_learner(str(tmp_path / "step-2"), state, step=2, provenance=check.provenance)
+    assert not (tmp_path / "step-2").exists()
 
     def tokenizer_metadata(directory, **_):
         (directory / "tokenizer.json").write_text("{}")

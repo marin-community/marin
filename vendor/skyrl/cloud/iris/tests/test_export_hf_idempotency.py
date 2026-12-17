@@ -160,11 +160,15 @@ def export_run(tmp_path, monkeypatch):
     )
 
 
+def _submit(spec):
+    export_hf_checkpoint.submit_requested_export(spec, lambda: export_hf_checkpoint._run_export(spec, ["convert"]))
+
+
 @pytest.mark.parametrize("mode", [HFUploadMode.LATEST, HFUploadMode.ALL])
 def test_gpu_conversion_finishes_before_cpu_publication(export_run, mode):
     run = export_run
     spec = replace(run.spec, request=replace(run.spec.request, hf_upload_mode=mode))
-    export_hf_checkpoint.submit_requested_export(spec, ["convert"])
+    _submit(spec)
     assert run.events == ["gpu", "gpu-finished", "cpu"]
     assert run.uploads == ([""] if mode is HFUploadMode.LATEST else ["", "checkpoints/step_10"])
     assert read_hf_export_request(spec.request.checkpoint_path).status is HFExportStatus.COMPLETE
@@ -175,10 +179,10 @@ def test_failed_hub_upload_retries_on_cpu_without_reconversion(export_run):
     run = export_run
     run.failures.append(True)
     with pytest.raises(export_hf_checkpoint.ExportFailed):
-        export_hf_checkpoint.submit_requested_export(run.spec, ["convert"])
+        _submit(run.spec)
     pending = read_hf_export_request(run.spec.request.checkpoint_path)
     assert pending.status is HFExportStatus.PENDING
-    export_hf_checkpoint.submit_requested_export(replace(run.spec, request=pending), ["convert"])
+    _submit(replace(run.spec, request=pending))
     assert run.events == ["gpu", "gpu-finished", "cpu", "cpu"]
     assert run.uploads == [""]
     complete = read_hf_export_request(run.spec.request.checkpoint_path)
@@ -191,7 +195,7 @@ def test_cpu_upload_targets_coreweave_without_a_region_selector(export_run, monk
     run = export_run
     if inside_job:
         monkeypatch.setenv("IRIS_CONTROLLER_URL", "http://controller")
-    export_hf_checkpoint.submit_requested_export(run.spec, ["convert"])
+    _submit(run.spec)
     constraints = run.submissions[0]["constraints"]
     cluster_pin = Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value="cw-rno2a")
     assert constraints == ([] if inside_job else [cluster_pin])
@@ -201,7 +205,7 @@ def test_cpu_upload_targets_coreweave_without_a_region_selector(export_run, monk
 def test_federated_cpu_upload_without_explicit_parent_uses_marin(export_run):
     run = export_run
     spec = replace(run.spec, parent_cluster_config=None)
-    export_hf_checkpoint.submit_requested_export(spec, ["convert"])
+    _submit(spec)
     assert run.connections[0]["config_file"].name == "marin.yaml"
     assert Constraint.create(
         key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value="cw-rno2a"
@@ -215,7 +219,7 @@ def test_remote_upload_uses_disk_cache_when_default_temp_is_memory_backed(export
     memory_tmp.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(memory_tmp))
     # The Hub boundary also checks that its uploaded files came from disk-cache staging.
-    export_hf_checkpoint.submit_requested_export(run.spec, ["convert"])
+    _submit(run.spec)
     assert run.uploads == [""]
 
 
@@ -228,7 +232,7 @@ def test_cpu_submission_transport_failure_leaves_a_retryable_request(export_run,
 
     monkeypatch.setattr(submission, "open_iris_client", unavailable)
     with pytest.raises(export_hf_checkpoint.ExportFailed):
-        export_hf_checkpoint.submit_requested_export(run.spec, ["convert"])
+        _submit(run.spec)
     assert read_hf_export_request(run.spec.request.checkpoint_path).status is HFExportStatus.PENDING
     assert run.events == []
     assert run.submissions == []
@@ -241,7 +245,7 @@ def test_cpu_upload_pins_the_gcs_bucket_region(export_run, monkeypatch):
         request=replace(run.spec.request, export_path="gs://fixture/exports"),
     )
     monkeypatch.setattr(export_hf_checkpoint, "get_bucket_location", lambda _path: "us-central2")
-    export_hf_checkpoint.submit_requested_export(spec, ["convert"])
+    _submit(spec)
     assert run.submissions[0]["constraints"] == [region_constraint(["us-central2"])]
     assert run.uploads == [""]
 
@@ -250,7 +254,7 @@ def test_gpu_job_without_a_complete_export_never_submits_upload(export_run, monk
     run = export_run
     monkeypatch.setattr(subprocess, "call", lambda *_args, **_kwargs: 0)
     with pytest.raises(RuntimeError, match="without a completed HF model"):
-        export_hf_checkpoint.submit_requested_export(run.spec, ["convert"])
+        _submit(run.spec)
     assert run.submissions == []
     assert read_hf_export_request(run.spec.request.checkpoint_path).status is HFExportStatus.PENDING
 
@@ -265,7 +269,7 @@ def test_object_store_export_without_hub_repo_never_submits_publication(export_r
     if completed:
         run.save()
     spec = replace(run.spec, request=replace(run.spec.request, hf_hub_repo_id=None))
-    export_hf_checkpoint.submit_requested_export(spec, ["convert"])
+    _submit(spec)
     assert run.events == expected_events
     assert run.submissions == []
     assert read_hf_export_request(spec.request.checkpoint_path).status is HFExportStatus.COMPLETE
@@ -277,7 +281,7 @@ def test_corrupt_export_is_reconverted_before_cpu_upload(export_run):
     shard = join_resource_path(policy_export_path(run.spec.request.export_path, run.spec.request.step), "model.safetensors")
     with run.store.open(shard, "ab") as destination:
         destination.write(b"truncated-or-replaced")
-    export_hf_checkpoint.submit_requested_export(run.spec, ["convert"])
+    _submit(run.spec)
     assert run.events == ["gpu", "gpu-finished", "cpu"]
     assert run.uploads == [""]
 

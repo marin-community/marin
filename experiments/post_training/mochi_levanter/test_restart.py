@@ -68,15 +68,14 @@ class _Policy:
     def step(self):
         return len(self.steps)
 
-    def save(self, path):
+    def save(self, path, step):
         directory = Path(path)
         directory.mkdir(parents=True)
         data = json.dumps(self.steps).encode()
         (directory / "state").write_bytes(data)
         (directory / "metadata.json").write_text(
-            json.dumps({"step": self.step, "state_sha256": hashlib.sha256(data).hexdigest()})
+            json.dumps({"step": step, "state_sha256": hashlib.sha256(data).hexdigest()})
         )
-        return str(directory)
 
     def restore(self, path):
         self.steps = json.loads((Path(path) / "state").read_bytes())

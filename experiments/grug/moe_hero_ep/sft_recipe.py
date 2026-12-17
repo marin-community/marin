@@ -32,8 +32,8 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
     sft_resources,
 )
 from experiments.grug.moe_hero_ep.ops.export_cpu import (
-    DEFAULT_EXPORT_HOST_BUDGET_BYTES,
     DEFAULT_READ_HOST_BUDGET_BYTES,
+    EXPORT_HOST_OVERHEAD_BYTES,
     CpuExportConfig,
     full_expert_bank_read_bytes,
 )
@@ -167,7 +167,7 @@ class MochiSFT:
             reservation_increment = 64 * gib
             cache_bytes = full_expert_bank_read_bytes(sft_model_config(self.capacity_factor, self.shadow_experts))
             read_budget = (cache_bytes + reservation_increment - 1) // reservation_increment * reservation_increment
-            host_bytes = read_budget + DEFAULT_EXPORT_HOST_BUDGET_BYTES + 32 * gib
+            host_bytes = read_budget + EXPORT_HOST_OVERHEAD_BYTES
             export_resources = replace(export_resources, cpu=32, ram=f"{host_bytes // gib}GiB")
             export_fn = partial(_export_final_sft, read_host_budget_bytes=read_budget)
         export_step = apply(

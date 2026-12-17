@@ -8,6 +8,8 @@ from enum import StrEnum
 
 MARINSKYRL_TASK_ROOT = "/app/vendor/skyrl"
 CHECKPOINT_EXPORT_ENTRYPOINT = "skyrl_train.entrypoints.checkpoint_export"
+LEVANTER_EXPORT_MODULE = "experiments.post_training.mochi_levanter.checkpoint_export"
+LEVANTER_EXPORT_MEMORY_BYTES = 448 * 1024**3
 # Ray requires the exact Python patch version on every node. Use one multi-arch
 # task image digest so a gang cannot mix cached versions of the mutable tag.
 IRIS_TASK_IMAGE = (

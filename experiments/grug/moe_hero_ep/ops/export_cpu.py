@@ -46,10 +46,11 @@ from experiments.grug.moe_hero_ep.weights import (
     checkpoint_weight_path,
     validate_checkpoint_metadata,
 )
-from vendor.skyrl.marinskyrl.hf_export_budget import DEFAULT_EXPORT_HOST_BUDGET_BYTES, DEFAULT_READ_HOST_BUDGET_BYTES
 
 logger = logging.getLogger(__name__)
-BF16_BYTES = 2
+DEFAULT_READ_HOST_BUDGET_BYTES = 96 * 1024**3
+DEFAULT_EXPORT_HOST_BUDGET_BYTES = 32 * 1024**3
+EXPORT_HOST_OVERHEAD_BYTES = DEFAULT_EXPORT_HOST_BUDGET_BYTES + 32 * 1024**3
 EXPERT_PATH = "/expert_mlp/"
 ROUTER_BIAS_PATH = "stacked_blocks/stacked/mlp/router_bias"
 
@@ -81,11 +82,15 @@ def _native_shapes(config: GrugModelConfig) -> dict[str, tuple[int, ...]]:
     return {path.replace(".", "/"): value.shape for path, value in zip(paths, jax.tree.leaves(template), strict=True)}
 
 
+def _dtype(path: str, stored_router_bias: bool) -> ts.dtype:
+    return ts.float32 if path == ROUTER_BIAS_PATH and stored_router_bias else ts.bfloat16
+
+
 def _source_cache_bytes(shapes: dict[str, tuple[int, ...]]) -> tuple[int, int]:
     ordinary_bytes = 0
     largest_block = 0
     for path, shape in shapes.items():
-        size = math.prod(shape) * BF16_BYTES
+        size = math.prod(shape) * np.dtype(_dtype(path, True).numpy_dtype).itemsize
         if EXPERT_PATH in path:
             largest_block = max(largest_block, size)
         else:
@@ -94,7 +99,7 @@ def _source_cache_bytes(shapes: dict[str, tuple[int, ...]]) -> tuple[int, int]:
 
 
 def full_expert_bank_read_bytes(model: GrugModelConfig) -> int:
-    """BF16 cache size for ordinary weights and a whole native expert bank."""
+    """Cache size for ordinary weights and a whole native expert bank."""
     shapes = _native_shapes(model)
     paths = {spec.path for spec in grugmoe_inference_weight_specs(model)}
     return sum(_source_cache_bytes({path: shapes[path] for path in paths}))
@@ -151,8 +156,6 @@ class CpuCheckpointWeights:
                 for path, store in self.stores.items()
             }
         )
-        if config.stored_router_bias:
-            self.ordinary_bytes += math.prod(self.stores[ROUTER_BIAS_PATH].shape) * BF16_BYTES
         if self.ordinary_bytes + largest_block > config.read_host_budget_bytes:
             raise ValueError(
                 f"Chunk-aligned reads need {self.ordinary_bytes + largest_block} bytes; "
@@ -181,9 +184,6 @@ class CpuCheckpointWeights:
         assert shape is not None
         return int(shape[0])
 
-    def _dtype(self, path: str) -> ts.dtype:
-        return ts.float32 if path == ROUTER_BIAS_PATH and self.config.stored_router_bias else ts.bfloat16
-
     def _read_weights(self, store: ts.TensorStore, dtype: ts.dtype) -> np.ndarray:
         size = math.prod(store.shape) * np.dtype(store.dtype.numpy_dtype).itemsize
         record_transfer(size, self.config.checkpoint)
@@ -194,7 +194,7 @@ class CpuCheckpointWeights:
         if self._ordinary is None:
             pending = self.pending
             self._ordinary = {
-                path: self._read_weights(store, self._dtype(path))
+                path: self._read_weights(store, _dtype(path, self.config.stored_router_bias))
                 for path, store in self.stores.items()
                 if EXPERT_PATH not in path
             }
@@ -242,7 +242,7 @@ class CpuCheckpointWeights:
         return {
             name: jax.ShapeDtypeStruct(
                 spec.output_shape(tuple(self.stores[spec.path].shape)),
-                self._dtype(spec.path).numpy_dtype,
+                _dtype(spec.path, self.config.stored_router_bias).numpy_dtype,
             )
             for name, spec in self.specs.items()
         }

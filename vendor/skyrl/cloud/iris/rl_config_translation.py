@@ -54,15 +54,12 @@ RL_ENTRYPOINTS = MappingProxyType(
         RLEntrypoint.LEVANTER_SYNC: "experiments.post_training.mochi_levanter.sync_driver",
         RLEntrypoint.LEVANTER_CAPTURE: "experiments.post_training.mochi_levanter.capture_driver",
         RLEntrypoint.LEVANTER_TRAIN: "experiments.post_training.mochi_levanter.training_driver",
-        RLEntrypoint.LEVANTER_EXPORT: "experiments.post_training.mochi_levanter.checkpoint_export",
     }
 )
 CHECKPOINT_EXPORT_ENTRYPOINT = CHECKPOINT_EXPORT_MODULE
 
 
-RL_ENTRYPOINTS_BY_MODULE = MappingProxyType(
-    {module: name for name, module in RL_ENTRYPOINTS.items() if name != RLEntrypoint.LEVANTER_EXPORT}
-)
+RL_ENTRYPOINTS_BY_MODULE = MappingProxyType({module: name for name, module in RL_ENTRYPOINTS.items()})
 
 
 def training_type_for_entrypoint(module: str, *, max_staleness_steps: int) -> TrainingType | None:

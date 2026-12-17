@@ -14,13 +14,13 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
 
-from experiments.grug.moe_hero_ep.ops.export_cpu import CpuExportConfig
+from experiments.grug.moe_hero_ep.ops.export_cpu import EXPORT_HOST_OVERHEAD_BYTES, CpuExportConfig
 from experiments.grug.moe_hero_ep.ops.export_metadata import INDEX_FILENAME, MANIFEST_FILENAME
 from experiments.grug.moe_hero_ep.ops.upload_hf import export_portable_hf
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 from experiments.post_training.mochi_levanter.initialization import MOCHI_MODEL
 from experiments.post_training.mochi_levanter.recovery import learner_model_identity
-from vendor.skyrl.marinskyrl.hf_export_budget import MOCHI_LEARNER_READ_HOST_BUDGET_BYTES
+from vendor.skyrl.cloud.iris.runtime_environment import LEVANTER_EXPORT_MEMORY_BYTES
 from vendor.skyrl.marinskyrl.hf_model import (
     TOKENIZER_CONFIG_NAME,
     TOKENIZER_JSON_NAME,
@@ -44,7 +44,7 @@ def export_checkpoint(
             MOCHI_MODEL,
             destination,
             source_revision,
-            read_host_budget_bytes=MOCHI_LEARNER_READ_HOST_BUDGET_BYTES,
+            read_host_budget_bytes=LEVANTER_EXPORT_MEMORY_BYTES - EXPORT_HOST_OVERHEAD_BYTES,
             stored_router_bias=True,
         ),
         tokenizer_uri=tokenizer_uri,

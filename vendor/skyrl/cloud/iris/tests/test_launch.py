@@ -29,7 +29,7 @@ from marinskyrl.speculative_decoding import SpeculatorModelConfig
 from cloud.iris.hf_model_cache import HuggingFaceSnapshot, load_model_manifest
 from cloud.iris.launch import LaunchOutcome, LaunchState, execute_launch
 from cloud.iris.launch_config import load_launch_config
-from cloud.iris.tests.launch_config_fixtures import raw_launch_config
+from cloud.iris.tests.launch_config_fixtures import raw_launch_config, raw_levanter_launch_config
 from cloud.iris.tests.model_snapshot_fixtures import memory_model_snapshot
 from cloud.iris.iris_backend import supervise_iris_job
 from iris.resources.state import JobState
@@ -61,8 +61,8 @@ class RecordingBackend:
         self.exported = True
 
 
-def _config_path(tmp_path: Path, *, submission: str = "wait") -> Path:
-    config = raw_launch_config()
+def _config_path(tmp_path: Path, *, submission: str = "wait", levanter: bool = False) -> Path:
+    config = raw_levanter_launch_config() if levanter else raw_launch_config()
     config["run"]["submission"] = submission
     config["artifacts"].update(
         checkpoint_root=str(tmp_path / "checkpoints"),
@@ -126,6 +126,15 @@ def test_detach_submits_without_exporting(tmp_path: Path) -> None:
     assert result.state is LaunchState.SUBMITTED
     assert backend.launched
     assert not backend.exported
+
+
+def test_detach_rejects_levanter_export_without_source_revision(tmp_path):
+    backend = RecordingBackend()
+    path = _config_path(tmp_path, submission="detach", levanter=True)
+    with pytest.raises(ValueError, match="source_revision must be a 40-character"):
+        execute_launch(path, backend=backend)
+    assert not backend.launched
+    assert read_attempt(str(tmp_path / "exports"), "attempt-1") is None
 
 
 def test_wait_does_not_commit_nonterminal_zero_exit_outcome(tmp_path: Path) -> None:
