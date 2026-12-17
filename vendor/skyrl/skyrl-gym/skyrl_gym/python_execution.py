@@ -47,7 +47,7 @@ class PythonKernel:
     async def execute(
         self, code: str, *, timeout: float, output_limit_bytes: int = KERNEL_OUTPUT_LIMIT_BYTES
     ) -> Result:
-        """Execute Python in the current namespace, restarting after a stored failure."""
+        """Execute Python in the same namespace; restart the interpreter after a call that ends it."""
         restarted = self.failure is not None
         if restarted:
             await self.start()
@@ -89,7 +89,11 @@ class PythonKernel:
         else:
             result = KERNEL_RESULT.validate_json(result.stdout, strict=True)
         if restarted:
-            result = replace(result, stdout=KERNEL_RESTART_NOTICE + result.stdout)
+            # The notice and the result share the caller's output budget.
+            notice = KERNEL_RESTART_NOTICE[:output_limit_bytes]
+            kept = output_limit_bytes - len(notice)
+            truncated = result.stdout_truncated or len(notice) < len(KERNEL_RESTART_NOTICE) or len(result.stdout) > kept
+            result = replace(result, stdout=notice + result.stdout[:kept], stdout_truncated=truncated)
         return result
 
     async def _close_interrupted_kernel(self) -> None:

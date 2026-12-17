@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from shellbox.machine import ExitReason, Machine, Result
-from skyrl_gym.python_execution import PythonKernel
+from skyrl_gym.python_execution import KERNEL_RESTART_NOTICE, PythonKernel
 
 
 @pytest.mark.asyncio
@@ -41,10 +41,12 @@ async def test_python_executes_the_next_call_after_a_kernel_timeout():
         failed = await kernel.execute("while True: pass", timeout=1)
         assert failed.reason is ExitReason.TIMED_OUT
 
+        limited = await kernel.execute("print('hello')", timeout=1, output_limit_bytes=len(KERNEL_RESTART_NOTICE) + 2)
+        assert limited.stdout == KERNEL_RESTART_NOTICE + b"he"
+        assert limited.stdout_truncated
+
         recovered = await kernel.execute("print('hello')", timeout=1)
         assert recovered.exit_code == 0
-        assert b"state was lost" in recovered.stdout.lower()
-        assert recovered.stdout.endswith(b"hello\n")
-        assert (await kernel.execute("print('hello')", timeout=1)).stdout == b"hello\n"
+        assert recovered.stdout == b"hello\n"
     finally:
         await kernel.close()
