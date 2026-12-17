@@ -22,10 +22,9 @@ from iris.cluster.constraints import (
     strip_cluster_constraints,
 )
 from iris.cluster.controller import ops, reads, writes
-from iris.cluster.controller.budget import compute_effective_band
+from iris.cluster.controller.budget import BudgetContext
 from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.db import ControllerDB, Tx
-from iris.cluster.controller.federation_budget import BudgetContext
 from iris.cluster.controller.projections.attempt_counts import AttemptCountsProjection
 from iris.cluster.controller.projections.endpoints import EndpointRow, EndpointsProjection
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
@@ -57,8 +56,6 @@ def build_queued_candidates(tx: Tx, *, budget_context: BudgetContext | None = No
     request. Ordered by priority band, then oldest submission first — the order the
     assignment pass consumes them in.
     """
-    spend = budget_context.spend if budget_context is not None else {}
-    limits = budget_context.limits if budget_context is not None else {}
     candidates: list[QueuedCandidate] = []
     for handle in reads.queued_handoff_handles(tx):
         job = reads.get_job_detail(tx, handle.job_id)
@@ -76,7 +73,7 @@ def build_queued_candidates(tx: Tx, *, budget_context: BudgetContext | None = No
                 job_id=handle.job_id,
                 pinned_peer_id=handle.peer_id,
                 priority_band=(
-                    compute_effective_band(job.priority_band, job.job_id.user, spend, limits, budget_context.defaults)
+                    budget_context.effective_band(job.priority_band, job.job_id.user)
                     if budget_context is not None
                     else job.priority_band
                 ),

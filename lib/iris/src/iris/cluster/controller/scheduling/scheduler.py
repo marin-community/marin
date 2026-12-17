@@ -32,7 +32,8 @@ from iris.cluster.constraints import (
     soft_constraint_score,
     split_hard_soft,
 )
-from iris.cluster.types import JobName, PendingTask, UserBudgetDefaults, WorkerId
+from iris.cluster.controller.budget import BudgetContext
+from iris.cluster.types import JobName, PendingTask, WorkerId
 
 logger = logging.getLogger(__name__)
 
@@ -341,7 +342,7 @@ class SchedulingContext:
     """Single-tick scheduling state: raw reads + derived indexes.
 
     Built once per scheduling cycle inside a single DB snapshot. Carries raw
-    per-tick reads (``pending_task_rows``, ``user_spend``, etc.) for the
+    per-tick reads (``pending_task_rows``, ``budgets``, etc.) for the
     gates/order pipeline and derived structures (``index``, ``capacities``) for
     the per-(task, worker) matching hot loop.
 
@@ -363,10 +364,8 @@ class SchedulingContext:
     pending_tasks: list[JobName]
     jobs: dict[JobName, JobRequirements]
     pending_task_rows: list[PendingTask]
-    user_spend: dict[str, int]
-    user_budget_limits: dict[str, int]
+    budgets: BudgetContext
     requested_bands: dict[JobName, int]
-    user_budget_defaults: UserBudgetDefaults
     running_for_preemption: list[RunningTaskInfo] = field(default_factory=list)
 
     # Derived from ``workers`` in __post_init__.
@@ -410,7 +409,7 @@ class SchedulingContext:
     ) -> "SchedulingContext":
         """Rebuild capacities/index for an updated worker list.
 
-        Reuses all raw-read fields (``pending_task_rows``, ``user_spend``, etc.)
+        Reuses all raw-read fields (``pending_task_rows``, ``budgets``, etc.)
         verbatim. The caller supplies updated ``workers``/``jobs`` and fresh
         ``building_counts``. The returned context starts a fresh placement pass
         with empty ``assignment_counts`` and an empty soft-score cache.
@@ -423,10 +422,8 @@ class SchedulingContext:
             pending_tasks=self.pending_tasks,
             jobs=jobs,
             pending_task_rows=self.pending_task_rows,
-            user_spend=self.user_spend,
-            user_budget_limits=self.user_budget_limits,
+            budgets=self.budgets,
             requested_bands=self.requested_bands,
-            user_budget_defaults=self.user_budget_defaults,
             running_for_preemption=self.running_for_preemption,
         )
 

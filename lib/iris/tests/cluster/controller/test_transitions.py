@@ -17,6 +17,7 @@ import pytest
 from finelog.rpc import logging_pb2
 from iris.cluster.constraints import DeviceType, WellKnownAttribute
 from iris.cluster.controller import ops, reads, writes
+from iris.cluster.controller.budget import BudgetContext
 from iris.cluster.controller.codec import constraints_from_json, device_counts_from_json, device_variant_from_json
 from iris.cluster.controller.ops.task import Assignment, finalize
 from iris.cluster.controller.projections.endpoints import AddEndpointOutcome, EndpointQuery, EndpointRow
@@ -167,10 +168,8 @@ def _build_scheduling_context(scheduler: Scheduler, state: ControllerTestState):
         pending_tasks=task_ids,
         jobs=jobs,
         pending_task_rows=[],
-        user_spend={},
-        user_budget_limits={},
+        budgets=BudgetContext({}, UserBudgetDefaults()),
         requested_bands={},
-        user_budget_defaults=UserBudgetDefaults(),
     )
 
 

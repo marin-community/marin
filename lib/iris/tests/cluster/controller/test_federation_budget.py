@@ -29,6 +29,7 @@ from rigging.timing import Timestamp
 
 INTERACTIVE = job_pb2.PRIORITY_BAND_INTERACTIVE
 BATCH = job_pb2.PRIORITY_BAND_BATCH
+SCAVENGER = job_pb2.PRIORITY_BAND_SCAVENGER
 
 
 @dataclass
@@ -126,6 +127,37 @@ def test_child_counts_new_local_work_before_the_next_sync(federation):
     assert [request.priority for request in later] == [BATCH]
 
 
+@pytest.mark.parametrize(
+    "max_band,limit,spent,overflow",
+    [(BATCH, 10, 12, SCAVENGER), (BATCH, 0, 0, BATCH), (INTERACTIVE, 10, 0, BATCH)],
+)
+def test_batch_spend_and_overflow_use_shared_policy(federation, max_band, limit, spent, overflow):
+    home, local, remote = federation.states
+    with home._db.transaction() as tx:
+        writes.set_user_budget(tx, "alice", limit, max_band, Timestamp.now())
+    federation.sync()
+    activate(remote, "/alice/active", band=BATCH, replicas=2)
+    activate(remote, "/alice/scavenger", band=SCAVENGER, replicas=10)
+    federation.sync()
+
+    service = federation.services[1]
+    with identity_scope(VerifiedIdentity(user_id="alice", role="user")):
+        budget = service.get_user_budget(controller_pb2.Controller.GetUserBudgetRequest(user_id="alice"), None)
+        assert budget.budget_spent == spent
+        service.launch_job(make_job_request(name="/alice/pending", priority_band=BATCH), None)
+        state = service.get_scheduler_state(controller_pb2.Controller.GetSchedulerStateRequest(), None)
+    assert [(bucket.band, bucket.count) for bucket in state.pending_buckets] == [(overflow, 1)]
+    (displayed_budget,) = state.user_budgets
+    assert displayed_budget.budget_spent == spent
+    assert displayed_budget.effective_band == (overflow if max_band == BATCH else INTERACTIVE)
+
+    with local._db.transaction() as tx:
+        batch = drain_for_dispatch(tx, budget_context=federation.children[0].context(tx))
+    assert [task.priority for task in batch.tasks_to_run] == [overflow]
+    federation.sync()
+    assert context(federation.parent).user("alice").budget_spent == (18 if spent else 0)
+
+
 def test_sync_outage_keeps_policy_and_counts_new_local_work(federation):
     with federation.states[0]._db.transaction() as tx:
         writes.set_user_budget(tx, "alice", 10, BATCH, Timestamp.now())
@@ -189,9 +221,13 @@ def test_foreign_parent_cannot_replace_policy_or_contribute_usage(federation):
     assert context(federation.children[0]).user("alice").budget_limit == 10
 
 
-def test_worker_scheduler_uses_usage_from_other_peers(federation):
-    activate(federation.states[2], "/alice/remote", replicas=2)
-    submit_job(federation.states[1], "/alice/local", make_job_request(name="/alice/local", priority_band=INTERACTIVE))
+@pytest.mark.parametrize("band,overflow", [(INTERACTIVE, BATCH), (BATCH, SCAVENGER)])
+def test_worker_scheduler_uses_usage_from_other_peers(federation, band, overflow):
+    with federation.states[0]._db.transaction() as tx:
+        writes.set_user_budget(tx, "alice", 10, band, Timestamp.now())
+    federation.sync()
+    activate(federation.states[2], "/alice/remote", replicas=2, band=band)
+    submit_job(federation.states[1], "/alice/local", make_job_request(name="/alice/local", priority_band=band))
     federation.sync()
     state = federation.states[1]
     with state._db.read_snapshot() as tx:
@@ -203,9 +239,8 @@ def test_worker_scheduler_uses_usage_from_other_peers(federation):
             budget_context=federation.children[0].context(tx),
         )
     gated = apply_scheduling_gates(scheduling, max_tasks_per_job_per_cycle=100)
-    assert (
-        compute_scheduling_order(scheduling, gated).task_band_map[JobName.from_string("/alice/local").task(0)] == BATCH
-    )
+    order = compute_scheduling_order(scheduling, gated)
+    assert order.task_band_map[JobName.from_string("/alice/local").task(0)] == overflow
 
 
 def test_direct_submission_reads_parent_ceiling_and_rejects_local_overrides(federation):

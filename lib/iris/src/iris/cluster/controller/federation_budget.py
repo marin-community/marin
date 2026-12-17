@@ -4,55 +4,14 @@
 """Shared budget enforcement through federation sync."""
 
 import threading
-from dataclasses import dataclass
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 
-from iris.cluster.controller import reads
-from iris.cluster.controller.budget import compute_user_spend
+from iris.cluster.controller.budget import BudgetContext, compute_user_spend, read_budget_context
 from iris.cluster.controller.db import ControllerDB, Tx
 from iris.cluster.types import UserBudgetDefaults
 from iris.rpc import controller_pb2
-
-
-@dataclass(frozen=True)
-class BudgetContext:
-    """Policy and usage from one scheduling snapshot."""
-
-    users: dict[str, controller_pb2.Controller.GetUserBudgetResponse]
-    defaults: UserBudgetDefaults
-
-    @property
-    def spend(self) -> dict[str, int]:
-        return {user: row.budget_spent for user, row in self.users.items()}
-
-    @property
-    def limits(self) -> dict[str, int]:
-        return {user: row.budget_limit for user, row in self.users.items()}
-
-    def user(self, user_id: str) -> controller_pb2.Controller.GetUserBudgetResponse:
-        return self.users.get(user_id) or controller_pb2.Controller.GetUserBudgetResponse(
-            user_id=user_id, budget_limit=self.defaults.budget_limit, max_band=self.defaults.max_band
-        )
-
-
-def read_budget_context(tx: Tx, defaults: UserBudgetDefaults) -> BudgetContext:
-    """Read locally owned policy and local usage from one database snapshot."""
-    budgets = {row.user_id: row for row in reads.list_user_budgets(tx)}
-    spend = compute_user_spend(tx)
-    return BudgetContext(
-        {
-            user_id: controller_pb2.Controller.GetUserBudgetResponse(
-                user_id=user_id,
-                budget_limit=budgets[user_id].budget_limit if user_id in budgets else defaults.budget_limit,
-                max_band=budgets[user_id].max_band if user_id in budgets else defaults.max_band,
-                budget_spent=spend.get(user_id, 0),
-            )
-            for user_id in budgets.keys() | spend.keys()
-        },
-        defaults,
-    )
 
 
 class FederationBudgets:
@@ -76,42 +35,32 @@ class FederationBudgets:
         self._usage: dict[str, dict[str, int]] = {}
         self._policy: controller_pb2.Controller.FederationBudgetPolicy | None = None
 
+    def _received_context(self, policy: controller_pb2.Controller.FederationBudgetPolicy | None) -> BudgetContext:
+        if policy is None:
+            return BudgetContext({}, self.defaults)
+        return BudgetContext(
+            {budget.user_id: budget for budget in policy.users},
+            UserBudgetDefaults(policy.default_budget_limit, policy.default_max_band),
+        )
+
     def _context(self, tx: Tx, exclude_peer: str = "") -> BudgetContext:
         with self._lock:
             policy = self._policy
             reports = dict(self._usage)
         if self.parent_id:
-            context = (
-                BudgetContext(
-                    {budget.user_id: budget for budget in policy.users},
-                    UserBudgetDefaults(policy.default_budget_limit, policy.default_max_band),
-                )
-                if policy is not None
-                else BudgetContext({}, self.defaults)
-            )
+            context = self._received_context(policy)
             spend = context.spend
-            for user, value in compute_user_spend(tx).items():
+            for user, value in compute_user_spend(tx, context).items():
                 spend[user] = spend.get(user, 0) + value
-            reports = {}
-        else:
-            context = read_budget_context(tx, self.defaults)
-            spend = context.spend
+            return context.with_spend(spend)
+
+        context = read_budget_context(tx, self.defaults)
+        spend = context.spend
         for peer, report in reports.items():
             if peer != exclude_peer:
                 for user, value in report.items():
                     spend[user] = spend.get(user, 0) + value
-        return BudgetContext(
-            {
-                user: controller_pb2.Controller.GetUserBudgetResponse(
-                    user_id=user,
-                    budget_limit=context.user(user).budget_limit,
-                    max_band=context.user(user).max_band,
-                    budget_spent=spend.get(user, 0),
-                )
-                for user in context.users.keys() | spend.keys()
-            },
-            context.defaults,
-        )
+        return context.with_spend(spend)
 
     def context(self, tx: Tx) -> BudgetContext:
         return self._context(tx)
@@ -143,9 +92,13 @@ class FederationBudgets:
             self._policy = snapshot
 
     def local_usage(self, tx: Tx) -> controller_pb2.Controller.FederationBudgetUsage:
-        return controller_pb2.Controller.FederationBudgetUsage(
-            budget_parent=self.parent_id, spend=compute_user_spend(tx)
-        )
+        if self.parent_id:
+            with self._lock:
+                policy = self._policy
+            spend = compute_user_spend(tx, self._received_context(policy))
+        else:
+            spend = read_budget_context(tx, self.defaults).spend
+        return controller_pb2.Controller.FederationBudgetUsage(budget_parent=self.parent_id, spend=spend)
 
     def snapshot(self) -> BudgetContext:
         with self.db.read_snapshot() as tx:
