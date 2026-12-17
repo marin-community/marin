@@ -21,7 +21,7 @@ from typing import Annotated, Any, Literal, Protocol, TypedDict, cast
 from botocore.exceptions import BotoCoreError, ClientError
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Body, Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from finelog.client import LogClient, StatsError
 from finelog.client.log_client import LOG_NAMESPACE
@@ -30,12 +30,13 @@ from finestore.reader import ReadView
 from marina.apps import Services
 from marina.discovery import resolve_internal_ip
 from marina.process_cache import process_cache
+from pydantic import StrictInt
 from rigging.connect import IapAuth, parse_transport
 from rigging.credentials import iap_provider_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
-from . import archive, performance, queries, rollouts
+from . import archive, output, performance, queries, rollouts
 from .project import driver_facts, response_activity, run_facts, telemetry_rows
 from .queries import Execution, Window
 from .query_contract import (
@@ -895,20 +896,39 @@ def hublot_api(
             )
             return rollout_response(index, page)
 
+    def rollout_view(lookup: rollouts.RunLookup, attempt: str) -> ReadView:
+        if run_archive is not None and run_archive.attempt_id not in (None, attempt):
+            raise RunError(404, "This rollout was not found in the selected archive.")
+        view = indexes.prepared_view(lookup) or resolve_archive_view(lookup)
+        if view is None:
+            raise RunError(404, "No FineStore rollout archive was found for this run.")
+        return view
+
+    @api.post("/decode")
+    def decode_output(
+        lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
+        ids: Annotated[list[StrictInt], Body(min_length=1, max_length=262_144)],
+        attempt: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
+    ) -> JSONResponse:
+        if lookup.commit_id is None:
+            raise RunError(400, "Decode output from a saved snapshot.")
+        # Reuse the IDs already in the browser instead of rereading a whole conversation.
+        with _archive_errors():
+            view = rollout_view(lookup, attempt)
+            try:
+                text = output.decode(view, attempt, ids)
+            except output.DecodeError as error:
+                raise RunError(422, str(error)) from error
+            return JSONResponse({"text": text}, headers=NO_STORE)
+
     @api.get("/rollout")
     def get_rollout(
         lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
         attempt: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
         rollout: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
     ) -> JSONResponse:
-        if run_archive is not None and run_archive.attempt_id not in (None, attempt):
-            raise RunError(404, "This rollout was not found in the selected archive.")
         with _archive_errors():
-            view = indexes.prepared_view(lookup)
-            if view is None:
-                view = resolve_archive_view(lookup)
-                if view is None:
-                    raise RunError(404, "No FineStore rollout archive was found for this run.")
+            view = rollout_view(lookup, attempt)
             record = archive.read_rollout(view, attempt_id=attempt, rollout_id=rollout)
             if record is None:
                 raise RunError(404, "This rollout was not found in the selected archive.")
