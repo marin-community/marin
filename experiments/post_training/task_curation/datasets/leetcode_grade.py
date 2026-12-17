@@ -103,6 +103,17 @@ def _read(descriptor: int, deadline: float | None, buffer: list[bytes]) -> Any:
         raise CandidateFailure("the candidate process sent a malformed message") from None
 
 
+def _close_other_descriptors(*keep: int) -> None:
+    """Close inherited descriptors 3 and up, except ``keep``, so candidate code holds no grader pipe."""
+    bound = min(os.sysconf("SC_OPEN_MAX"), 1 << 16)
+    low = 3
+    for descriptor in sorted(keep):
+        if descriptor > low:
+            os.closerange(low, descriptor)
+        low = descriptor + 1
+    os.closerange(low, bound)
+
+
 def run_candidate(
     config: HarnessConfig, code: str, request_read: int, request_write: int, reply_read: int, reply_write: int
 ) -> None:
@@ -114,6 +125,7 @@ def run_candidate(
     os.close(request_write)
     os.close(reply_read)
     os.dup2(2, 1)  # Only the parent writes the reward to stdout.
+    _close_other_descriptors(request_read, reply_write)
     try:
         namespace: dict[str, Any] = {}
         exec(config.preamble, namespace)
@@ -132,6 +144,7 @@ def run_candidate(
         try:
             request = _read(request_read, None, buffer)
         except (OSError, CandidateFailure):
+            # A malformed or oversized request ends the child; the parent decides the reward.
             return
         if not isinstance(request, dict) or request.get("op") != "call":
             return
@@ -189,7 +202,7 @@ class ChildHarness:
         _write(self._request_write, message)
 
     def reply(self, deadline: float) -> Reply:
-        """Read one child reply and require the fields this protocol defines."""
+        """Read one child reply, requiring its status and each present field's type."""
         message = _read(self._reply_read, deadline, self._buffer)
         if not isinstance(message, dict) or not isinstance(message.get("ok"), bool):
             raise CandidateFailure("the candidate process sent no result")

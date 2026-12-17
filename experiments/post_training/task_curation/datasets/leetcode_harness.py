@@ -13,7 +13,7 @@ the grader's identity equality rather than any comparison the candidate defines.
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any
 
 CODE_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
@@ -41,10 +41,10 @@ class HarnessConfig:
     @classmethod
     def from_json(cls, text: str) -> "HarnessConfig":
         data = json.loads(text)
-        required = ("preamble", "entry_point", "test_source", "starter_code", "task_id")
-        if not isinstance(data, dict) or not all(isinstance(data.get(field), str) and data[field] for field in required):
-            raise HarnessDefect(f"The harness configuration requires nonempty {', '.join(required)}")
-        return cls(*(data[field] for field in required))
+        values = {field.name: data.get(field.name) if isinstance(data, dict) else None for field in fields(cls)}
+        if not all(isinstance(value, str) and value for value in values.values()):
+            raise HarnessDefect(f"The harness configuration requires nonempty {', '.join(values)}")
+        return cls(**values)
 
 
 class ResultObject:
