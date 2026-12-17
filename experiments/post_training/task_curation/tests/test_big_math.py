@@ -105,12 +105,13 @@ def test_answers_written_through_a_wrong_escape_grade_correct_replies():
     assert reward(task, r"\boxed{-2 \text{ or } 1}") == 1.0
 
 
-def test_line_and_row_breaks_before_a_letter_are_kept_as_written():
+def test_breaks_and_indentation_before_a_letter_are_kept_as_written():
     matrix = r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}"
     assert verifyit_spec(task_of({**NATIVE, "answer": matrix}).grader).expected == matrix
     for answer in (
         "\\begin{cases}\nx=1 \\\\\ny=-1\n\\end{cases}",
         r"\left\{\begin{array}{l}x = 4 \\y = -3\end{array}\right.",
+        "\\cos 2\\alpha = 1 - 2k^2\n\tsin 2\\alpha = 2k^2 - 1",
     ):
         assert big_math.repaired_answer(answer) == answer
     # An answer escaped twice has every backslash doubled, its row breaks included.

@@ -34,7 +34,15 @@ CONTROLS = Controls(golden=reference_reply)
 # feed + ``rac``. Escaped once more, every backslash was doubled (``\\text{ or }``). The newline is not repaired: before
 # a letter it is also a line break in a multi-line answer.
 ESCAPED_LETTERS = {"\t": "t", "\r": "r", "\f": "f", "\b": "b"}
-DAMAGED_COMMAND = re.compile("[" + "".join(ESCAPED_LETTERS) + "](?=[A-Za-z])")
+# No escape letter followed by an operator name spells a command, so a control character before one is whitespace: an
+# answer that indents a line before ``sin`` (``\n\tsin x``) keeps its tab.
+OPERATOR_NAMES = (
+    "arccos arcsin arctan arg cos cosh cot coth csc deg det dim exp gcd hom inf ker lg lim liminf limsup ln log max min "
+    "prod sec sin sinh sum sup tan tanh"
+).split()
+DAMAGED_COMMAND = re.compile(
+    "[" + "".join(ESCAPED_LETTERS) + "](?=[A-Za-z])(?!(?:" + "|".join(OPERATOR_NAMES) + ")(?![A-Za-z]))"
+)
 DOUBLED_COMMAND = re.compile(r"\\\\(?=[A-Za-z])")
 BACKSLASH_RUN = re.compile(r"\\+")
 
