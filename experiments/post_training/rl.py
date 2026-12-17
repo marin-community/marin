@@ -25,6 +25,7 @@ from contextlib import nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import partial, wraps
+from itertools import islice
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -36,7 +37,7 @@ from fray.types import JobTags
 from iris.cli.connect import open_iris_client
 from iris.cli.tracking import tracking_category_option
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.types import JobName, gh_issue_url
+from iris.cluster.types import JobName
 from iris.resources.state import JobState, is_job_finished
 from marin.execution.artifact import is_mutable_version, read_artifact
 from marin.execution.fingerprint import fingerprint_hash
@@ -86,11 +87,15 @@ from experiments.post_training import rl_gate, rl_publication
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_command import (
     EXIT_CODES,
+    ISSUE_REPOSITORY,
+    ISSUE_URL_PREFIX,
     REFUSAL_EXIT_CODE,
     RLCommand,
     attempt_grafana_url,
     grafana_url,
+    issue_number,
 )
+from experiments.post_training.rl_hublot import running_hublot
 from experiments.post_training.rl_measurements import (
     RUN_INPUTS_FILENAME,
     InvalidComparison,
@@ -109,9 +114,6 @@ _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
 _KEY_PANEL_FORMATS = frozenset(PanelFormat) - {PanelFormat.TASK_DIGEST}
 _IRIS_DASHBOARD_URL = "https://iris.oa.dev"
-# The repository whose issues --issue names. A run's records hold only the issue number.
-_ISSUE_REPOSITORY = "marin-community/marin"
-_ISSUE_URL_PREFIX = f"https://github.com/{_ISSUE_REPOSITORY}/issues/"
 _FAILED_RUN_STATES = {JobState.FAILED, JobState.KILLED, JobState.WORKER_FAILED, JobState.UNSCHEDULABLE}
 logger = logging.getLogger(__name__)
 _SUBMITTED_INDEX = TypeAdapter(dict[str, RunIndexIdentity])
@@ -157,7 +159,12 @@ def _provenance(*, control: bool) -> Provenance:
 
 
 def _run_rl(
-    config: SkyRLRunConfig, *, inputs: RunInputs, issue: int | None, forward_env: tuple[str, ...] = ()
+    config: SkyRLRunConfig,
+    *,
+    inputs: RunInputs,
+    issue: int | None,
+    forward_env: tuple[str, ...] = (),
+    multiple: bool = False,
 ) -> SkyRLRun:
     path = StoragePath(config.output.resolved_config_uri).parent / RUN_INPUTS_FILENAME
     if not path.exists():
@@ -173,7 +180,12 @@ def _run_rl(
         launch["run"]["index"] = index.model_dump(mode="json")
         # JSON quotes version digests that OmegaConf's YAML loader reads as numbers.
         config = replace(config, launch_config_yaml=json.dumps(launch, indent=2))
-    return run_skyrl(config, forward_env=forward_env)
+    with running_hublot(config.output.export_root, config.run_id, config.attempt_id, multiple=multiple):
+        return run_skyrl(config, forward_env=forward_env)
+
+
+def control_name_prefix(preset: presets.Preset, table: presets.ModelPresets) -> str:
+    return f"checkpoints/{table.namespace}/controls/{preset.name}"
 
 
 def _run_name(
@@ -189,7 +201,7 @@ def _run_name(
     if control:
         if replicate is None:
             raise ValueError("a control output requires a replicate")
-        return f"checkpoints/{table.namespace}/controls/{preset.name}-{provenance.tree_hash}-{control}-r{replicate}"
+        return f"{control_name_prefix(preset, table)}-{provenance.tree_hash}-{control}-r{replicate}"
     name = f"checkpoints/{table.namespace}/{preset.name}-{provenance.tree_hash}-in-{inputs_hash}"
     if resume_step is not None:
         name += f"-resume-step-{resume_step}"
@@ -262,6 +274,7 @@ def build_experiment(
     sft_preset: str | None = None,
     resume: presets.StoredResume | None = None,
     settings: tuple[str, ...] = (),
+    draft: str | None = None,
     replicates: int = 1,
     control: str | None = None,
     requirements: tuple[str, ...] = (),
@@ -285,7 +298,7 @@ def build_experiment(
         raise click.BadParameter("this preset does not accept --init")
     if (not preset.gated and replicates != 1) or (control and not preset.gated):
         raise click.BadParameter(f"{preset.name} does not accept this replicate or control selection")
-    if control and (settings or tasks is not None or init is not None or resume is not None or requirements):
+    if control and (settings or requirements or any(value is not None for value in (tasks, init, resume, draft))):
         raise click.BadParameter("controls use the preset's default inputs")
     if requirements and not preset.gated:
         raise click.BadParameter("--require needs a gated candidate preset")
@@ -314,7 +327,14 @@ def build_experiment(
             )
     initializer = recipe.stored_initializer(init, preset=preset) if init is not None else None
     spec = recipe.run_spec(
-        preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_family=table.model
+        preset,
+        name="rl-config",
+        tasks=tasks,
+        init=init,
+        resume=resume,
+        settings=settings,
+        draft=draft,
+        model_family=table.model,
     )
     # A training holdout is the evaluated selection; the spec carries the derived step.
     evaluated = selection if preset.training_holdout is None else spec.validation_data[0].deps()[0]
@@ -334,6 +354,10 @@ def build_experiment(
         changes["resume"] = resume.model_dump(mode="json", exclude_none=True)
     if sft_preset is not None:
         changes["sft_preset"] = sft_preset
+    if (recorded := recipe.recorded_draft(preset, spec.model, draft)) is not None:
+        if not preset.accepts_settings:
+            raise click.BadParameter("this preset accepts no --draft")
+        changes["draft"] = recorded
     options = RunOptions.from_preset(preset)
     if options != RunOptions.from_preset(table.by_name[preset.name]):
         changes["run_options"] = options.model_dump(mode="json")
@@ -349,6 +373,7 @@ def build_experiment(
         options=options,
         sft_preset=sft_preset,
         preset=preset,
+        draft=recorded,
     )
     runs = []
     for replicate in range(replicates):
@@ -362,7 +387,8 @@ def build_experiment(
             resume_step=resume.step if resume is not None else None,
         )
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
-        runs.append(replace(run, run=partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env)))
+        runner = partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env, multiple=replicates > 1)
+        runs.append(replace(run, run=runner))
     nominal_config = (
         rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)
         if validate_plan
@@ -463,6 +489,11 @@ def _status(
                 best["best_checkpoint_step"] = (
                     json.loads(best_path.read_text())["step"] if best_path.exists() else "none eligible"
                 )
+        evaluation = {}
+        if receipt is not None and launch is not None:
+            status_rows = []
+            measured = evaluation_status(path, preset, receipt, launch, status_rows=status_rows)
+            evaluation = measured.cli_fields(status_rows)
         rows.append(
             {
                 "name": step.name,
@@ -483,13 +514,7 @@ def _status(
                     if tracking.get(key) is not None
                 },
                 **({"grafana_links": {"run": grafana}} if grafana else {}),
-                **(
-                    evaluation_status(path, preset, receipt, launch).model_dump(
-                        mode="json", exclude_unset=True, exclude_none=True
-                    )
-                    if receipt is not None and launch is not None
-                    else {}
-                ),
+                **evaluation,
                 **best,
                 "latest_completed_update": _completed_update(preset.recipe.layout.workload, launch),
                 "cluster": execution.cluster,
@@ -716,14 +741,16 @@ def _watch_publication(
     watch: _PublicationWatch, table: presets.ModelPresets
 ) -> tuple[JobState, rl_publication.PublicationOutcome, str | None]:
     preset = table.by_name[watch.preset]
-    published = set()
+    published, eval_cache = {}, {}
     deadline = time.monotonic() + watch.timeout_seconds
     with open_iris_client(config_file=Path(IRIS_HUB_CLUSTER_CONFIG), workspace=recipe.REPO_ROOT) as client:
         parent = client.job(JobName.from_wire(watch.job))
         while True:
             state = parent.state_only()
             for output in watch.outputs:
-                rl_publication.publish_running(output, preset, table, watch.job, watch.service_url, published)
+                rl_publication.publish_running(
+                    output, preset, table, watch.job, watch.service_url, published, eval_cache
+                )
             if is_job_finished(state):
                 break
             if time.monotonic() >= deadline:
@@ -733,24 +760,25 @@ def _watch_publication(
                 )
                 raise click.exceptions.Exit(EXIT_CODES[None])
             time.sleep(_PUBLICATION_POLL_SECONDS)
-    try:
-        publication = rl_publication.publish_runs(
-            watch.outputs,
-            preset,
-            table=table,
-            service_url=watch.service_url,
-            coordinator=watch.job,
-            cached_attempts=watch.cached_attempts,
-            interrupted=state != JobState.SUCCEEDED,
-            submitted_gate=watch.gate,
-            issue=watch.issue,
-        )
-    except Exception as error:
-        publication = rl_publication.PublicationOutcome(
-            unserved_records=list(watch.outputs),
-            errors=[str(error)],
-            retry="Repeat the original command with --wait.",
-        )
+        try:
+            publication = rl_publication.publish_runs(
+                watch.outputs,
+                preset,
+                table=table,
+                service_url=watch.service_url,
+                coordinator=watch.job,
+                cached_attempts=watch.cached_attempts,
+                interrupted=state != JobState.SUCCEEDED,
+                submitted_gate=watch.gate,
+                issue=watch.issue,
+                iris_client=client,
+            )
+        except Exception as error:
+            publication = rl_publication.PublicationOutcome(
+                unserved_records=list(watch.outputs),
+                errors=[str(error)],
+                retry="Repeat the original command with --wait.",
+            )
     return state, publication, publication.gate_path
 
 
@@ -875,6 +903,22 @@ def _submit_from_launcher(
         environment["GIT_COMMIT"] = revision
     if preset.output_ttl_days is not None:
         environment["MARIN_PREFIX"] = recipe.run_prefix(preset)
+    submission_path = context.params["control_handoff"]
+    if submission_path:
+        value_counts = {
+            flag: option.nargs
+            for option in context.command.get_params(context)
+            if isinstance(option, click.Option) and not option.is_flag
+            for flag in option.opts
+        }
+        remaining = iter(argv)
+        forwarded = []
+        for arg in remaining:
+            flag, assigned, _ = arg.partition("=")
+            values = list(islice(remaining, 0 if assigned else value_counts.get(flag, 0)))
+            if flag != "--control-handoff":
+                forwarded.extend([arg, *values])
+        argv = tuple(forwarded)
     job = submit_or_run(
         module,
         handles,
@@ -886,6 +930,9 @@ def _submit_from_launcher(
         secret_refs=tuple(context.params.get("secret_refs") or ()),
         required_secrets=context.meta.get("mini_secrets", ()),
     )
+    if submission_path:
+        submission = rl_publication.ControlSubmission(job=str(job), outputs=tuple(native_ids))
+        StoragePath(submission_path).write_text(submission.model_dump_json())
     submitted = [
         {
             "name": step.name,
@@ -904,7 +951,7 @@ def _submit_from_launcher(
         "runs": submitted,
     }
     _print_status(result)
-    if not context.params["wait"]:
+    if not context.params["wait"] and not submission_path:
         try:
             watch = _publication_watch(
                 job, rl_handles, preset, context.params["url"], context.params["issue"], cached_attempts
@@ -913,24 +960,6 @@ def _submit_from_launcher(
         except OSError as error:
             logger.warning("Iris accepted %s. The publication watcher could not start (%s)", job, type(error).__name__)
     return job, cached_attempts
-
-
-def _issue_number(context: click.Context, param: click.Parameter, value: str | None) -> int | None:
-    """``--issue`` as its number, from ``73``, ``marin-community/marin#73`` or that issue's URL."""
-    if value is None:
-        return None
-    try:
-        url = gh_issue_url(f"{_ISSUE_REPOSITORY}#{int(value)}" if value.isdecimal() else value)
-    except ValueError:
-        raise click.BadParameter(
-            f"{value!r} is not an issue: use its number, {_ISSUE_REPOSITORY}#<n> or {_ISSUE_URL_PREFIX}<n>"
-        ) from None
-    if not url.startswith(_ISSUE_URL_PREFIX):
-        raise click.BadParameter(
-            f"{value!r} is not in {_ISSUE_REPOSITORY}; a run's records hold only the issue number, so the "
-            "issue must be in that repository"
-        )
-    return int(url.removeprefix(_ISSUE_URL_PREFIX))
 
 
 def _launch_issue(run: RLExperiment, preset: presets.Preset, issue: int | None) -> int | None:
@@ -946,7 +975,7 @@ def _launch_issue(run: RLExperiment, preset: presets.Preset, issue: int | None) 
         try:
             stored.add(rl_publication.lineage_issue(export, issue))
         except rl_publication.IssueConflict as error:
-            raise click.BadParameter(str(error), param_hint="--issue") from None
+            raise click.BadParameter(str(error), param_hint="--tracking-gh-issue") from None
     stored.discard(None)
     return stored.pop() if len(stored) == 1 else None
 
@@ -1011,7 +1040,7 @@ def _run_command(
             max_concurrent,
             context,
             preset,
-            replace(tags, gh_issue=f"{_ISSUE_URL_PREFIX}{launch_issue}" if launch_issue is not None else None),
+            replace(tags, gh_issue=f"{ISSUE_URL_PREFIX}{launch_issue}" if launch_issue is not None else None),
             description,
         )
         if options["wait"]:
@@ -1042,11 +1071,10 @@ def command(
 ) -> click.Command:
     @partial(_run_command, table, argv, entry_module)
     @click.option(
-        "--issue",
         "--tracking-gh-issue",
         "issue",
-        callback=_issue_number,
-        help=f"GitHub experiment issue for this launch, as its number, {_ISSUE_REPOSITORY}#<n> or its URL. "
+        callback=issue_number,
+        help=f"GitHub experiment issue for this launch, as its number, {ISSUE_REPOSITORY}#<n> or its URL. "
         "The run's results are published to it and its Iris jobs are tagged with it; a retry or resume "
         "without it keeps the run's stored issue. This is copied to Finelog; do not include sensitive content.",
     )
@@ -1119,6 +1147,7 @@ def command(
         "snowball_rl.MODEL_URI. Only presets that accept initial weights. The initial weights are evaluated too, so "
         "the report shows the gain.",
     )
+    @click.option("--draft", "draft_name", metavar="NAME", help=f"Preset draft to serve, or {presets.NO_DRAFT!r}.")
     @click.option(
         "--replicates",
         type=click.IntRange(1, 5),
@@ -1139,6 +1168,7 @@ def command(
         metavar="BATCH",
         help="Run a gated preset's defaults as named controls from a clean checkout.",
     )
+    @click.option("--control-handoff", metavar="PATH", help="Write the accepted control batch for later publication.")
     @click.option(
         "--secret-ref",
         "secret_refs",
@@ -1151,9 +1181,11 @@ def command(
         settings: tuple[str, ...],
         tasks_name: str | None,
         init_name: str | None,
+        draft_name: str | None,
         resume_name: str | None,
         replicates: int,
         control: str | None,
+        control_handoff: str | None,
         requirements: tuple[str, ...],
         issue: int | None,
         plan: bool,
@@ -1171,11 +1203,14 @@ def command(
         do_run = context.params["do_run"]
         if plan and do_run:
             raise click.UsageError("Choose either --plan or --run")
+        if control_handoff == "":
+            raise click.BadParameter("provide a nonempty path", param_hint="--control-handoff")
+        if control_handoff is not None and not (control and do_run):
+            raise click.UsageError("--control-handoff requires --control --run")
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
         if control and (
-            mini_during_run
-            or any(value is not None for value in (checkpoints, checkpoint_every, export, priority, mini, racks))
+            mini_during_run or any(value is not None for value in (checkpoints, checkpoint_every, export, mini, racks))
         ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
@@ -1273,6 +1308,7 @@ def command(
             tasks=recipe.selection_artifact(tasks_name) if tasks_name else None,
             init=recipe.published_model(init_name, preset=preset) if init_name else initializer,
             sft_preset=sft_name,
+            draft=draft_name,
             resume=recipe.recovery_checkpoint(resume_name, preset=preset) if resume_name is not None else None,
             replicates=replicates,
             control=control,

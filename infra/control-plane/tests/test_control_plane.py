@@ -26,6 +26,7 @@ from cloudflare_access import (  # pyrefly: ignore[missing-import]
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
 )
+from iac.config import load_iris_config
 from iris_hub import (  # pyrefly: ignore[missing-import]
     IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME,
     IRIS_HUB_CONFIGMAP_NAME,
@@ -59,6 +60,7 @@ from openbao import (  # pyrefly: ignore[missing-import]
     build_vso_helm_values,
 )
 from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
+from pulumi.runtime.rpc import is_rpc_secret, unwrap_rpc_secret
 from substrate import (  # pyrefly: ignore[missing-import]
     ACME_HTTP01_SOLVER_PORT,
     CERT_MANAGER_NAMESPACE,
@@ -109,6 +111,16 @@ def _allowed_ingress_sources_by_port(policies: list[dict[str, Any]]) -> dict[int
             for port_entry in rule.get("ports", []):
                 by_port.setdefault(port_entry["port"], set()).update(namespaces)
     return by_port
+
+
+def _ingress_peers_from_namespace(policies: list[dict[str, Any]], namespace: str) -> list[dict[str, Any]]:
+    return [
+        peer
+        for policy in policies
+        for rule in policy["spec"].get("ingress", [])
+        for peer in rule.get("from", [])
+        if peer.get("namespaceSelector", {}).get("matchLabels", {}).get(K8S_NAMESPACE_NAME_LABEL) == namespace
+    ]
 
 
 def _allowed_egress_ports_by_namespace(egress_rules: list[dict[str, Any]]) -> dict[str, set[tuple[str, int]]]:
@@ -210,11 +222,18 @@ def test_control_plane_namespaces_labeled_and_default_denied() -> None:
         assert deny_spec["ingress"] == []
 
 
-def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
+def test_openbao_network_policy_only_admits_the_iris_controller_from_the_spoke() -> None:
+    auth = load_iris_config("cw-us-east-02a").auth
+    assert auth is not None
+    broker = auth.storage_credentials_broker
+    assert broker is not None
+    assert broker.openbao_addr == OPENBAO_ACTIVE_SERVICE_URL
+
     policies = build_control_plane_network_policies()[OPENBAO_NAMESPACE]
     by_port = _allowed_ingress_sources_by_port(policies)
 
     assert by_port[OPENBAO_API_PORT] == {
+        "iris",
         "iris-hub",
         "finelog-hub",
         "loom",
@@ -227,8 +246,12 @@ def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
     }
     assert by_port[OPENBAO_RAFT_PORT] == {"openbao"}
     assert by_port[ACME_HTTP01_SOLVER_PORT] == {"traefik"}
-    assert "iris" not in by_port[OPENBAO_API_PORT]
-    assert "iris" not in by_port[OPENBAO_RAFT_PORT]
+    assert _ingress_peers_from_namespace(policies, "iris") == [
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: "iris"}},
+            "podSelector": {"matchLabels": {"app": "iris-controller"}},
+        }
+    ]
 
 
 def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
@@ -341,27 +364,13 @@ def test_postgres_and_marina_network_policies_enforce_isolation() -> None:
     _assert_public_https_egress_blocks_rfc1918(public_applets_egress)
 
     # Hub ingress rules also restrict marina peers by pod label (defense-in-depth).
-    iris_marina_peers = [
-        peer
-        for policy in policies[IRIS_HUB_NAMESPACE]
-        for rule in policy["spec"].get("ingress", [])
-        for peer in rule.get("from", [])
-        if peer.get("namespaceSelector", {}).get("matchLabels", {}).get(K8S_NAMESPACE_NAME_LABEL) == MARINA_NAMESPACE
-    ]
-    assert iris_marina_peers == [
+    assert _ingress_peers_from_namespace(policies[IRIS_HUB_NAMESPACE], MARINA_NAMESPACE) == [
         {
             "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
             "podSelector": {"matchLabels": {"app": MARINA_WEB_APP}},
         }
     ]
-    finelog_marina_peers = [
-        peer
-        for policy in policies[FINELOG_HUB_NAMESPACE]
-        for rule in policy["spec"].get("ingress", [])
-        for peer in rule.get("from", [])
-        if peer.get("namespaceSelector", {}).get("matchLabels", {}).get(K8S_NAMESPACE_NAME_LABEL) == MARINA_NAMESPACE
-    ]
-    assert finelog_marina_peers == [
+    assert _ingress_peers_from_namespace(policies[FINELOG_HUB_NAMESPACE], MARINA_NAMESPACE) == [
         {
             "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
             "podSelector": {"matchLabels": {"app": MARINA_WEB_APP}},
@@ -698,6 +707,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             traefik_target="control-plane.208261-marin-gpu.coreweave.app",
             iris_allowed_email_domain="openathena.ai",
             iris_allowed_emails=("contractor@example.org",),
+            iris_allowed_idps=("idp-1", "idp-2"),
             enable_dns_cutover=enable_dns_cutover,
             enable_grafana_cutover=enable_grafana_cutover,
         ),
@@ -734,13 +744,13 @@ def test_cloudflare_access_gating_and_policy_isolation(
         }
         assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
-        # Iris permits openathena.ai + explicit email + 1 non-identity service token (iris-grafana).
-        assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "24h"
-        iris_policies = {p["name"]: p for p in apps[IRIS_PUBLIC_HOST]["policies"]}
-        assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
-        assert len(iris_policies["Iris Service Tokens"]["includes"]) == 1
+        policies = apps[IRIS_PUBLIC_HOST]["policies"]
+        assert is_rpc_secret(policies)
+        iris_policies = {p["name"]: p for p in unwrap_rpc_secret(policies)}
+        iris_includes = iris_policies["Iris Human SSO"]["includes"]
+        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in iris_includes)
 
-        # Grafana permits openathena.ai + explicit email with human SSO only.
+        # Grafana keeps domain-only SSO.
         assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"
         grafana_policies = apps[GRAFANA_PUBLIC_HOST]["policies"]
         assert len(grafana_policies) == 1
@@ -750,7 +760,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             inc.get("emailDomain", inc.get("email_domain", {})).get("domain") == "openathena.ai"
             for inc in grafana_includes
         )
-        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in grafana_includes)
+        assert len(grafana_includes) == 1
 
     all_secrets_flagged = pulumi.Output.all(
         *[secret_out.is_secret() for secret_out in component.service_token_client_secrets.values()]
@@ -764,6 +774,16 @@ def test_cloudflare_access_gating_and_policy_isolation(
         component.grafana_aud,
         all_secrets_flagged.apply(_assert_secrets),
     ).apply(_assert_graph)
+
+
+def test_cloudflare_access_args_rejects_empty_allowed_idps() -> None:
+    with pytest.raises(ValueError, match="iris_allowed_idps"):
+        CloudflareAccessArgs(
+            zone_id="zone-123",
+            account_id="acct-456",
+            traefik_target="control-plane.208261-marin-gpu.coreweave.app",
+            iris_allowed_idps=(),
+        )
 
 
 @pulumi.runtime.test
