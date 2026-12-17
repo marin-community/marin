@@ -268,16 +268,22 @@ def test_train_lm_token_weighted_accumulation_matches_full_batch(tmp_path):
     # A last-position weight cannot supervise a next token, leaving the first microbatch fully masked.
     last_position_only = jnp.zeros_like(tokens, dtype=jnp.float32).at[-1].set(1.0)
     masked = GrugLmExample(tokens, last_position_only)
+    # Two supervised microbatches with different total weight and different mean loss, so the batch
+    # total cannot cancel against a single nonzero microbatch weight.
+    lightly_supervised = GrugLmExample(tokens, jnp.where(tokens < 8, 0.25, 0.0))
     supervised = GrugLmExample(tokens, jnp.where(tokens < 8, 0.25, 1.0))
-    dataset = ListAsyncDataset([masked] * device_count + [supervised] * device_count)
+    examples = [masked, lightly_supervised, supervised]
+    dataset = ListAsyncDataset([example for example in examples for _ in range(device_count)])
     component = DirectDatasetComponent(datasets={"train": dataset})
     data = LmDataConfig(components={"direct": component}, vocab_size=128, tokenizer="passthrough", shuffle=False)
 
     full_batch = str(tmp_path / "full_batch")
     microbatched = str(tmp_path / "microbatched")
-    for output, parallelism, weighted in [(full_batch, 2, False), (microbatched, 1, True)]:
+    for output, parallelism, weighted in [(full_batch, len(examples), False), (microbatched, 1, True)]:
         config = _frozen_lm_config(str(tmp_path), data, out=output, seed=0)
-        trainer = replace(config.trainer, train_batch_size=2 * device_count, per_device_parallelism=parallelism)
+        trainer = replace(
+            config.trainer, train_batch_size=len(examples) * device_count, per_device_parallelism=parallelism
+        )
         train_lm.main(replace(config, trainer=trainer, token_weighted_accumulation=weighted))
 
     assert _logged_loss(microbatched) == pytest.approx(_logged_loss(full_batch), abs=1e-4)
