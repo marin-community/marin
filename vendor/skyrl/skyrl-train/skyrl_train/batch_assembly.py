@@ -243,11 +243,6 @@ def assemble_slice(
         routed_expert_rows=route_rows,
     )
     training_input.update(_validated_distillation_tensors(batch, response))
-    pair_roles = batch.get("pair_roles")
-    if pair_roles is not None:
-        if len(pair_roles) != len(batch["response_ids"]):
-            raise ValueError("pair_roles must carry one role per response row")
-        training_input["pair_roles"] = torch.tensor(pair_roles, dtype=torch.float32)
     if shaping is not None:
         training_input["token_level_shaping"] = shaping
     if tags is not None:

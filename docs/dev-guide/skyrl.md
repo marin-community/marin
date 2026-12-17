@@ -126,6 +126,41 @@ recorded rollout steps and confirmed cleanup, and it keeps passthrough results t
 do not discard usable verifier output; failures after sampled work retain their original retry
 disposition but do not restart the task.
 
+## Unfinished responses
+
+With telemetry and `trainer.rollout_spans` enabled, the trainer samples its
+task workers every 15 seconds. The `rollout_response_activity` event in
+`telemetry_v1.marinskyrl` gives the count and oldest age in milliseconds
+for each active source dataset across training and evaluation.
+A response starts when the worker begins collecting it. It includes local
+queueing, retries and individual grading.
+It ends before group grading, buffer writes and archiving.
+
+A complete snapshot with no families means idle. If any worker fails to
+report within five seconds, the trainer withholds the totals. It continues
+checking the other workers while a slow read is outstanding. Late replies
+are discarded. Treat missing or old snapshots as unknown. Up to 24 dataset
+names fit in a snapshot. Longer names and overflow
+share the Other row. Workers send no task IDs or response content.
+
+When every worker has a training machine limit, the same event reports
+`machine_in_use`, `machine_free` and `machine_waiting` across the pool.
+`machine_queued_workers` counts workers with a queue and `machine_max_waiting`
+gives the largest local queue. Sustained waiting alongside free permits
+suggests uneven placement. Workers answer at different times within a sample.
+Check several complete samples during training.
+
+Each attempt takes its training machine permit, if required, before its
+task permit. `task_waiting` counts responses waiting for the second limit
+across all tasks. A held machine permit can cover that wait, sandbox
+startup, execution, grading and cleanup. Check provider throttling and
+startup failures separately.
+
+The attempt archive records seconds spent acquiring each configured permit
+in `timing/training_machine_slot_wait` and `timing/task_slot_wait`. Each retry
+has its own measurements. These waits precede `timing/attempt`. A missing
+measurement gives no evidence of zero wait.
+
 ## Run records
 
 Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
@@ -159,7 +194,7 @@ grader configuration and the resolved launch config for run-wide settings.
 Pass the catalog's FineStore URI, attempt ID, and group ID to
 `finestore.rl.rollouts.read_rollout_group` to assemble the group's records,
 including masked and rejected rollouts. SkyRL keeps optimizer rows in its
-runtime buffer. Static preference pairs use the sampled trajectory sink.
+runtime buffer.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.
@@ -223,7 +258,7 @@ Explicit `worker` rejects these configurations:
 
 | Worker startup refusal | Configurations |
 | --- | --- |
-| Objectives and credit | Reference objectives, DPO/FTPO, distillation, unsupported estimators, trajectory selection, step-wise training, or advantage normalization |
+| Objectives and credit | Reference objectives, FTPO, distillation, top-K rollout scores, unsupported estimators, trajectory selection, step-wise training, or advantage normalization |
 | Placement and output | Colocation, MoE ETP (or its TP fallback) greater than one, router replay without a readable model expert count, rows requiring DP padding, dense batch dumps |
 
 Outcome estimators and SFT/uniform support scalar and per-turn token rewards. Unsupported rollout rows stop training with the refusal reason and group uid. The choice stays fixed for the run. Auto selects the driver when it cannot read model metadata needed for expert parallelism or router replay. Two-phase payload sharing precedes rank reads and assembly (`timing/load_worker_batch`). Resume rebuilds per-row summaries with bounded parallel reads for either builder. Checkpoints work in either mode.
@@ -287,6 +322,23 @@ uv lock --project vendor/skyrl --check
 learning and checkpoint/resume gates at 06:00 UTC using the nested lock.
 
 ## Grug training communication
+
+On GB200, a BF16 Hero policy with CP4 and TP1 can keep sliding-window queries
+local and exchange only the preceding keys and values between neighboring ranks.
+Enable the experiment with
+
+```text
++trainer.policy.megatron_config.transformer_config_kwargs.grug_bounded_sliding_attention=true
+```
+
+This requires FlashAttention 4, a 2,048-token window, plain softmax and
+zero attention dropout. The optimization applies to one document per packed
+microbatch when each of the eight mirrored chunks spans a whole number of
+windows. Global layers and other input layouts still use Transformer Engine.
+Backward sends the next chunk's first 2,047 queries, outputs, output gradients
+and log normalizers to the key owner. This lets FA4 accumulate each key and
+value gradient in one pass before rounding to BF16. Leave the option off for
+the baseline.
 
 Batch-invariant workers inherit vLLM's one-channel NCCL limit. Megatron policies
 with TP1 and expert TP1 can set a separate training limit:
@@ -416,8 +468,9 @@ execution = replace(execution, role_topology=RoleTopologyMode.NVLINK_DOMAIN)
 ```
 
 The 128-group admission limit is separate from the trainer batch. The native
-buffer also bounds untrained groups by `(staleness + 1) * batch_size`: at
-staleness three, a six-group batch admits at most 24 groups. The 128-sequence
+buffer allows up to `(staleness + 1) * batch_size` untrained groups by default.
+At staleness three, a six-group batch admits at most 24 groups.
+Set `trainer.rollout_buffer.dispatch_batches` to limit the number of outstanding batches further. The 128-sequence
 limit applies to each vLLM DP worker, which uses one GPU in this layout. To keep a smoke
 run's admission cap at two groups, use
 `inference = inference.with_settings(("trainer.rollout_buffer.max_in_flight=2",))`
@@ -600,10 +653,24 @@ set the job's `environment.task_sessions.remote_judge` session (`base_url` and
 translation. The launch also derives the trace root as
 `<ctx.output_path>/trace_jobs/loop_judge_traces`; the recipe never sets it.
 
-**Which rows are judged:** each verified failure with a nonpositive raw outcome
-and an eligible loss mask, individually — including failures inside mixed
-pass/fail groups. Passes, baseline-excluded rows, and eval rows are never
-judged (eval rows record verdicts without changing rewards).
+**Which rows are judged:** the judge checks verified failures with nonpositive
+raw outcomes and trainable tokens that count toward the group baseline. This
+includes failures in mixed pass/fail groups. During evaluation, the judge
+records verdicts and preserves the existing rewards.
+
+**Masked wall-clock timeouts:** Set `judge_masked_timeouts` explicitly when
+enabling the judge. Setting it to `true` adds failed, masked `total_turn_timeout`
+rows with trainable transcripts and any required behavior logprobs. This requires
+`AgentTimeoutError`'s effective training treatment to be mask — the same
+classification the projection applies, so listing the exception in
+`error_handling.passthrough_exceptions` as well as `mask_exceptions` is rejected
+— plus whole-trajectory projection. A run with `apply_overlong_filtering` keeps
+a timeout whose response does not end in EOS unjudged, because the overlong
+filter would strip its tokens. A flagged training verdict restores the loss
+mask, returns the row to the group baseline, refreshes
+`generate/tis/aligned_tokens` by the restored tokens, and applies the loop
+penalty to its zero task reward. Clean verdicts, failed calls, and evaluation
+preserve the mask.
 
 **Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
 terminal reward (down to `reward_floor`, default −2.0, `0` disables); the
@@ -617,6 +684,8 @@ Every attempted call writes a JSON trace (input, verdict, reply, usage,
 latency, error) to the trace root before any penalty applies.
 
 **Metrics:** per-step `generate/loop_judge/` counters sum calls, flags,
-failures, token counts, latency, and penalties; `latency_total / calls` is the
-mean call latency. `max_concurrent` (default 4) bounds concurrent calls per
-worker; a group's admission waits for its verdicts.
+failures, token counts, latency, and penalties; `timeouts_judged`,
+`timeouts_flagged`, and `timeouts_unmasked` count the masked-timeout policy's
+effect. `latency_total / calls` is the mean call latency. `max_concurrent`
+(default 4) bounds concurrent calls per worker; a group's admission waits for
+its verdicts.
