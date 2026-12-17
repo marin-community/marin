@@ -15,6 +15,7 @@ from uuid import uuid4
 from jinja2 import TemplateError
 from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
+from finestore.rl.task_scan import SCAN_EVALUATION
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
 from rigging.secrets import require_secret
@@ -717,9 +718,9 @@ class TaskRolloutWorker:
         if self.dataset_overrides and request.rows:
             limits_by_row = [dict(self.dataset_overrides.get(row.spec.task.source.dataset, {})) for row in request.rows]
             caps = {limits.pop("max_tokens", sampling["max_tokens"]) for limits in limits_by_row}
-            if metadata.training_phase == "train":
+            if metadata.training_phase == "train" or metadata.evaluation == SCAN_EVALUATION:
                 if len(caps) > 1:
-                    raise ValueError("A training request must use one reply token limit")
+                    raise ValueError("A training or scan request must use one reply token limit")
                 sampling["max_tokens"] = caps.pop()
             rows = tuple(
                 replace(row, spec=row.spec.model_copy(update={"limits": row.spec.limits.model_copy(update=limits)}))

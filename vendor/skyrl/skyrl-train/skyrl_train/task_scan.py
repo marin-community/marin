@@ -29,7 +29,6 @@ async def scan(eval_dataloader, trajectory_runner, cfg, **_):
     order = SeededPasses(len(rows), seed=cfg.trainer.seed, shuffle=cfg.data.shuffle)
     sampling = get_sampling_params_for_backend(generator.backend, generator.eval_sampling_params)
     capacity = generator.num_inference_engines * generator.max_num_seqs
-    cfg.trajectory_runner.max_concurrent_tasks = max(1, capacity // size)
     machine_limit = max(1, (cfg.trajectory_runner.max_concurrent_training_machine_tasks or capacity) // size)
     counts = Counter()
     tokens = 0
@@ -42,8 +41,9 @@ async def scan(eval_dataloader, trajectory_runner, cfg, **_):
             raise ValueError(f"Scan input {task.spec.task.id} has no task digest")
         rollouts = history.get((task.spec.task.id, identity.task_digest), [])
         invalid = 0
-        while scan_progress(rollouts, stages)[1] and invalid < stages[0]:
-            request, _ = prepare_trajectory_request([row], size, sampling, "eval", None)
+        while invalid < stages[0] and (remaining := scan_progress(rollouts, stages)[1]):
+            count = min(size, remaining, stages[0] - invalid)
+            request, _ = prepare_trajectory_request([row], count, sampling, "eval", None)
             group = uuid4().hex
             request = replace(
                 request,
@@ -61,15 +61,17 @@ async def scan(eval_dataloader, trajectory_runner, cfg, **_):
             )
             counts["groups"] += 1
             tokens += sum(map(len, batch["response_ids"]))
-            for outcome, reward, stop in zip(
-                batch["task_outcomes"], get_outcome_rewards(batch), batch["stop_reasons"], strict=True
+            rewards = get_outcome_rewards(batch)
+            available = batch.get("unshaped_reward_available") or [True] * len(rewards)
+            for outcome, reward, stop, has_reward in zip(
+                batch["task_outcomes"], rewards, batch["stop_reasons"], available, strict=True
             ):
-                rollout = ScanRollout(RolloutOutcome(status=GradeStatus(outcome.value), reward=reward), stop)
+                rollout = ScanRollout(RolloutOutcome(status=GradeStatus(outcome.value), reward=reward if has_reward else None), stop)
                 rollouts.append(rollout)
                 invalid += not rollout.valid
         counts[scan_progress(rollouts, stages)[0].value] += 1
 
-    async with evaluation_session(trajectory_runner, cfg, None) as pool, asyncio.TaskGroup() as tasks:
+    async with evaluation_session(trajectory_runner, cfg, None, concurrency=max(1, capacity // size)) as pool, asyncio.TaskGroup() as tasks:
         for _ in rows:
             tasks.create_task(collect(rows[order.next_index()], pool))
     return {"eval/all/response_tokens": tokens, **{f"scan/{key}": value for key, value in counts.items()}}

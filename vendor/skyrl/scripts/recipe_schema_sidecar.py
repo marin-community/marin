@@ -142,6 +142,7 @@ TYPES = MappingProxyType(
         "trainer.mismatch_probe.filtered_replay.keep_fraction": "Annotated[int | float, Field(ge=0, le=1)] | None",
         "generator.vllm_attention_backend": "str | None",
         "generator.chat_template.name_or_path": "str | None",
+        "generator.scan_stages": "tuple[PositiveInt, ...]",
         "generator.sampling_params.logprobs": "NonNegativeInt | None",
         "generator.eval_sampling_params.seed": "NonNegativeInt | None",
         "generator.eval_sampling_params.logprobs": "NonNegativeInt | None",

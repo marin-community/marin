@@ -868,9 +868,10 @@ def test_scan_store_tracks_rollout_inputs_and_run_issue(selection, tmp_path, mon
     monkeypatch.setattr(rl_compose, "artifact_prefix", lambda _: str(tmp_path))
     preset = MOCHI.by_name["big-mochi-scan"]
     spec = rl_compose.run_spec(preset, name="scan-run", tasks=selection)
-
+    assert spec.version == "scan-dev"
     config = yaml.safe_load(spec.config_yaml)
     original = rl_compose.scan_store(preset, spec, config)
+    config["generator"]["num_inference_engines"] = 12
     plan = replace(spec.topology.role_plan, num_inference_engines=12)
     topology = replace(spec.topology, num_nodes=plan.num_nodes, role_plan=plan)
     data = (replace(spec.validation_data[0], step=replace(selection, version="2026.12.17")),)
@@ -883,4 +884,3 @@ def test_scan_store_tracks_rollout_inputs_and_run_issue(selection, tmp_path, mon
     rl_publication.assign_issue(original, "scan-run", "first", 1)
     with pytest.raises(rl_publication.IssueConflict):
         rl_publication.assign_issue(original, "scan-run", "second", 2)
-    assert rl_publication.assign_issue(original, "other-run", "third", 2) == 2

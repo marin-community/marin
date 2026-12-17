@@ -68,7 +68,6 @@ from marin.rl.skyrl import (
     skyrl_execution,
 )
 from marin.rl.skyrl_records import (
-    EXPORTS_SUBDIRECTORY,
     RecordedLaunch,
     attempt_owned_by,
     attempt_tracking,
@@ -898,8 +897,9 @@ def _submit_from_launcher(
         for step in runs
     }
     cached_attempts = {}
-    for path in native_ids:
-        if not check_cache(path):
+    for step in runs:
+        path = step.path(prefix)
+        if is_mutable_version(step.version) or not check_cache(path):
             continue
         try:
             cached = read_artifact(path, SkyRLRun)
@@ -988,14 +988,10 @@ def _launch_issue(run: RLExperiment, preset: presets.Preset, issue: int | None) 
     prefix = recipe.run_prefix(preset)
     stored = set()
     for step in run.runs:
-        config = step.build_config(StepContext.for_fingerprint(step.runtime_args, step.deps))
-        export = (
-            config.output.export_root
-            if preset.recipe.config.generator.scan_stages
-            else str(StoragePath(step.path(prefix)) / EXPORTS_SUBDIRECTORY)
-        )
+        ctx = replace(StepContext.for_fingerprint(step.runtime_args, step.deps), output_path=step.path(prefix))
+        config = step.build_config(ctx)
         try:
-            stored.add(rl_publication.lineage_issue(export, issue, run_id=config.run_id))
+            stored.add(rl_publication.lineage_issue(config.output.export_root, issue, run_id=config.run_id))
         except rl_publication.IssueConflict as error:
             raise click.BadParameter(str(error), param_hint="--tracking-gh-issue") from None
     stored.discard(None)

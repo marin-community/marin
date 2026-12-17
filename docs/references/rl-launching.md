@@ -610,11 +610,12 @@ versions. Concurrent scans can collect extra samples for the same task.
 
 Run `uv run python -m experiments.post_training.task_scan STORE --tasks NAME`
 for a family summary. Add `--output FILE` for JSON Lines with one row per task.
-The launcher shows group and verdict counts in `--status`.
+After a scan finishes, the launcher shows group and verdict counts in `--status`.
+The report reads archived results while a scan is running.
 
-Scans draw groups of eight with the training sampler. They stop a task after
-eight valid limit failures, after 32 valid rollouts with equal rewards, or
-after 64 valid rollouts. Infrastructure failures get a bounded number of
+Scans derive sampling settings from training and draw up to eight rollouts at a time.
+They stop when all of the first eight valid rollouts failed by a limit, a missing submission,
+or an invalid task. They also stop after 32 valid rollouts with equal rewards or after 64 valid rollouts. Infrastructure failures get a bounded number of
 retries per task per launch. Tasks dropped by the prompt-length filter have
 no rollouts.
 

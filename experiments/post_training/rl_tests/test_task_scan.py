@@ -38,6 +38,6 @@ def test_report_joins_by_task_and_digest(tmp_path):
         SelectionDefinition(name="tasks", version="1", sampling="all"),
         {"a": row, "b": row.model_copy(update={"task_id": "b", "task_digest": "new", "family": "two"})},
     )
-    summary, _ = summarize(root, manifest, (1, 2))
-    assert summary["one"]["always_limited"] == 1
+    summary, tasks = summarize(root, manifest, (1, 2))
+    assert summary["one"]["always_limited"] == 1 and tasks[0]["reward"] == 0
     assert summary["two"]["unscanned"] == summary["two"]["no_valid_rollout"] == 1

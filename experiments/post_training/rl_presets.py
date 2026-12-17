@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, replace
@@ -573,16 +572,8 @@ def scan_preset(base: Preset, name: str) -> Preset:
         gpus_per_node=plan.gpus_per_node,
         **{f.name: getattr(plan, f.name) for f in fields(SkyRLGenerationPlan) if f.name != "gpus_per_node"},
     )
-    sampling = EvalSamplingParams.model_validate_json(
-        json.dumps(
-            recipe.config.generator.sampling_params.model_dump(mode="json")
-            | {
-                "min_tokens": 0,
-                "logprobs": None,
-                "ignore_eos": recipe.fixed_reply_tokens is not None,
-            }
-        )
-    )
+    sampling = recipe.config.generator.sampling_params.model_dump()
+    sampling.update(min_tokens=0, logprobs=None, ignore_eos=recipe.fixed_reply_tokens is not None)
     config = recipe.config.merge(
         RecipePatch(
             generator=sections.Generator(scan_stages=stages),
@@ -593,6 +584,7 @@ def scan_preset(base: Preset, name: str) -> Preset:
             ),
         )
     )
+    profile = EvaluationProfile(n_samples_per_prompt=8, sampling_params=EvalSamplingParams(**sampling))
     return Preset(
         name=name,
         model=base.model,
@@ -609,17 +601,7 @@ def scan_preset(base: Preset, name: str) -> Preset:
         checkpoints="none",
         default_draft=base.default_draft,
         optional_drafts=base.optional_drafts,
-        evaluations=(
-            Evaluation(
-                "scan",
-                "train",
-                EvaluationProfile(
-                    n_samples_per_prompt=stages[0],
-                    sampling_params=sampling,
-                ),
-                source="tasks",
-            ),
-        ),
+        evaluations=(Evaluation("scan", "train", profile, source="tasks"),),
         recipe=replace(
             recipe, config=config, layout=replace(recipe.layout, workload=Generation(generation), role_topology=None)
         ),

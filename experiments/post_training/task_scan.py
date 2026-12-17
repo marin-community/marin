@@ -13,7 +13,7 @@ from finestore.rl.run_records import read_attempts, run_records_root
 from finestore.rl.strata import MembershipState, SelectionManifest, read_selection_manifest
 from finestore.rl.task_scan import read_scan_rollouts, scan_progress
 
-from experiments.post_training.rl_compose import selection_artifact
+from experiments.post_training.rl_compose import native_swesmith_selection, selection_artifact, selection_summary
 from experiments.post_training.task_sets import task_set_ref
 
 
@@ -28,13 +28,15 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
         counts = summaries[task.strata.family]
         counts.update(tasks=1, unscanned=int(not rows), rollouts=len(rows))
         counts[verdict.value] += 1
-        counts.update(
-            reward=sum(row.outcome.reward or 0 for row in rows),
+        facts = dict(
+            reward=sum(row.outcome.reward or 0 for row in rows if row.valid),
+            valid=sum(row.valid for row in rows),
             limited=sum(row.hit_limit for row in rows),
             did_not_submit=sum(row.outcome.status == GradeStatus.SUBMISSION_FAILURE for row in rows),
             loop_hit=sum(row.loop_hit for row in rows),
-            invalid=sum(not row.valid for row in rows),
+            infra_or_unavailable=sum(not row.valid for row in rows),
         )
+        counts.update(facts)
         per_task.append(
             dict(
                 task_id=task.task_id,
@@ -42,10 +44,14 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
                 family=task.strata.family,
                 verdict=verdict,
                 rollouts=len(rows),
+                **facts,
+                outcomes=Counter(row.outcome.status for row in rows),
+                stop_reasons=Counter(row.stop_reason for row in rows),
             )
         )
     for counts in summaries.values():
-        for key in ("reward", "limited", "did_not_submit", "loop_hit", "invalid"):
+        counts["reward"] = counts["reward"] / counts["valid"] if counts["valid"] else None
+        for key in ("limited", "did_not_submit", "loop_hit", "infra_or_unavailable"):
             counts[key] = counts[key] / counts["rollouts"] if counts["rollouts"] else None
     return dict(summaries), per_task
 
@@ -55,7 +61,10 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
 @click.option("--tasks", required=True)
 @click.option("--output", type=click.Path(path_type=Path, dir_okay=False))
 def main(store: str, tasks: str, output: Path | None) -> None:
-    manifest = read_selection_manifest(selection_artifact(tasks if "@" in tasks else task_set_ref(tasks)).path())
+    selection = selection_artifact(tasks if "@" in tasks else task_set_ref(tasks))
+    if selection_summary(selection).get("harness_graded_datasets"):
+        selection = native_swesmith_selection(selection)
+    manifest = read_selection_manifest(selection.path())
     if manifest is None:
         raise click.ClickException("The locked selection has no manifest")
     configs = [row.config for row in read_attempts(store).values() if row.config is not None]

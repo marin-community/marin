@@ -52,7 +52,7 @@ def scan_progress(rollouts: Sequence[ScanRollout], stages: tuple[int, ...]) -> t
         return ScanVerdict.UNFINISHED, stages[0] - count
     if all(row.failed_by_limit for row in valid):
         return ScanVerdict.ALWAYS_LIMITED, 0
-    if count >= stages[1] and len({row.outcome.reward or 0 for row in valid}) == 1:
+    if count >= stages[1] and len({row.outcome.reward for row in valid}) == 1:
         return ScanVerdict.SAME_REWARD, 0
     for target in stages:
         if count < target:

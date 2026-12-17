@@ -29,7 +29,7 @@ from marin.execution.artifact import (
     validate_path_segment,
 )
 from marin.execution.fingerprint import fingerprint_hash
-from marin.execution.lazy import OUT, ArtifactStep, apply, artifact_identity
+from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
 from marin.rl.skyrl import (
     IRIS_HUB_CLUSTER_CONFIG,
     ArtifactDataSource,
@@ -661,7 +661,7 @@ def run_spec(
     scanning = bool(config.generator.scan_stages)
     for index, evaluation in enumerate(chosen):
         evaluation_tasks = evaluation_source(
-            evaluation, selection if holdout is None else training_selection, default, preset.held_out_tasks
+            evaluation, training_selection if scanning or holdout else selection, default, preset.held_out_tasks
         )
         # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
         if holdout is None:
@@ -728,7 +728,7 @@ def run_spec(
     plan = workload.plan
     return SkyRLSpec(
         name=name,
-        version=RUN_ARTIFACT_VERSION,
+        version="scan-dev" if scanning else RUN_ARTIFACT_VERSION,
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
         model_family=model_family,
@@ -773,7 +773,7 @@ _SCAN_ROLLOUT_KEYS = (
     "context_budget",
     "data.shuffle",
     "environment",
-    "trajectory_runner.max_concurrent_training_machine_tasks",
+    "trajectory_runner.command_timeout",
     "trainer.max_prompt_length",
     "trainer.policy.model",
     "trainer.policy.megatron_config.moe_router_replay",
@@ -782,22 +782,20 @@ _SCAN_ROLLOUT_KEYS = (
 
 def scan_store(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
     model = spec.model
-    if isinstance(model, ResolvedModelLocator):
-        identity, name = asdict(model), model.local_path
-    else:
-        identity = (
-            artifact_identity(model.step),
-            getattr(model, "relative_path", None),
-            getattr(model, "tokenizer_uri", None),
-            getattr(model, "tokenizer_revision", None),
-        )
-        name = model.step.name
-    rollout = {key: value for key in _SCAN_ROLLOUT_KEYS if (value := get_path(config, key)) is not MISSING}
-    rollout["generator"] = {key: value for key, value in config["generator"].items() if key != "num_inference_engines"}
-    digest = canonical_sha256({"model": identity, "seed": spec.seed, "config": rollout})
+    if not isinstance(model, ResolvedModelLocator):
+        model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
+    config_path = REPO_ROOT / "vendor/skyrl/skyrl-train/skyrl_train/config/ppo_base_config.yaml"
+    effective = merge_mappings(yaml.safe_load(config_path.read_text()), config)
+    rollout = {key: get_path(effective, key) for key in _SCAN_ROLLOUT_KEYS if get_path(effective, key) is not MISSING}
+    rollout["generator"] = {
+        key: value
+        for key, value in effective["generator"].items()
+        if key not in {"num_inference_engines", "gpu_memory_utilization", "max_num_seqs"}
+    }
+    digest = canonical_sha256({"model": asdict(model), "seed": spec.seed, "config": rollout})
     return prefix_join(
         artifact_prefix(preset.recipe.layout.cluster),
-        f"rl-data/task-scans/{preset.name}/{PurePosixPath(name).name}-{digest}",
+        f"rl-data/task-scans/{preset.name}/{PurePosixPath(model.local_path).name}-{digest}",
     )
 
 
