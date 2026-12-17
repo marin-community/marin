@@ -233,13 +233,7 @@ SWE_REBENCH_DROPS = (
 
 def drop_table(source: pa.Table) -> tuple[pa.Table, list[ReviewedDrop]]:
     """The dropped tasks' admitted specs, after checking each one's upstream source row."""
-    specs = dict(
-        zip(
-            (task_id(document) for document in source.column(SEALED_TASK_SPEC_COLUMN).to_pylist()),
-            source.column(SEALED_TASK_SPEC_COLUMN).to_pylist(),
-            strict=True,
-        )
-    )
+    specs = {task_id(document): document for document in source.column(SEALED_TASK_SPEC_COLUMN).to_pylist()}
     missing = [drop.task_id for drop in SWE_REBENCH_DROPS if drop.task_id not in specs]
     if missing:
         raise ValueError(f"sealed source holds no task {missing}")

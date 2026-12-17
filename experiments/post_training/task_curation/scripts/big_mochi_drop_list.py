@@ -38,10 +38,7 @@ def task_id(task_spec: str) -> str:
 
 
 def recorded_commit(explicit: str | None) -> str:
-    """The commit a manifest records: the explicit argument, else this checkout's HEAD.
-
-    Raises when neither is available, so an immutable manifest never claims an unknown build.
-    """
+    """Return the manifest's commit: the explicit argument, else this checkout's HEAD, and never a guess."""
     if explicit:
         return explicit
     top = Path(git_output(["rev-parse", "--show-toplevel"], None))
