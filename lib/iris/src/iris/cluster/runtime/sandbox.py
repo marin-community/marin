@@ -115,6 +115,15 @@ class TaskIsolation:
     def mounts(self) -> tuple[MountSpec, ...]:
         return STANDARD_MOUNTS if self.include_shared_caches else _UNSHARED_MOUNTS
 
+    @property
+    def reaches_controller(self) -> bool:
+        """Whether tasks can call the controller with their task token."""
+        return (
+            self.include_controller_address
+            and self.include_task_token
+            and self.network in (TaskNetwork.CLUSTER, TaskNetwork.ALLOWLIST)
+        )
+
 
 def task_isolation(profile: int, egress_policy: int) -> TaskIsolation:
     """Isolation for a ``job_pb2.ContainerProfile`` and its ``job_pb2.EgressPolicy``.

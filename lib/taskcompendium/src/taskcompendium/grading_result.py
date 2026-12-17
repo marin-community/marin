@@ -37,6 +37,8 @@ class GradingFailure(StrEnum):
     EXECUTION = "execution"
     GRADER_EXIT = "grader_exit"
     GRADER_TIMEOUT = "grader_timeout"
+    VERIFIER_DEADLINE = "verifier_deadline"
+    """Grading, from output capture through the verifier, outlasted the engine's verifier deadline."""
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,16 @@ class GradeResult:
     verifier_setup_seconds: float = 0.0
 
 
+def judge_provider_unavailable(detail: dict | None) -> bool:
+    """Identify a judge request that failed due to a connection loss, HTTP 429, or HTTP 5xx."""
+    attempts = (detail or {}).get("transport_attempts") or ()
+    if not attempts or attempts[-1].get("outcome") != "failed":
+        return False
+    last = attempts[-1]
+    status = last.get("status")
+    return last.get("reason") == "connection" or status == 429 or (status is not None and status >= 500)
+
+
 _GRADING_ERROR_TYPES = MappingProxyType(
     {
         GradingFailure.TIMEOUT: VERIFIER_TIMEOUT_ERROR,
@@ -62,6 +74,7 @@ _GRADING_ERROR_TYPES = MappingProxyType(
         GradingFailure.EXECUTION: VERIFIER_RUNTIME_ERROR,
         GradingFailure.GRADER_EXIT: VERIFIER_RUNTIME_ERROR,
         GradingFailure.GRADER_TIMEOUT: VERIFIER_TIMEOUT_ERROR,
+        GradingFailure.VERIFIER_DEADLINE: VERIFIER_TIMEOUT_ERROR,
     }
 )
 

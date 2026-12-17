@@ -8,10 +8,12 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
+    "@tanstack/react-table": "8.21.3",
     "@xyflow/react": "12.11.1",
     "echarts": "6.1.0",
     "react": "19.2.0",
-    "react-dom": "19.2.0"
+    "react-dom": "19.2.0",
+    "vanilla-jsoneditor": "3.13.1"
   },
   "devDependencies": {
     "vite": "7.3.7"

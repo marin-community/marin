@@ -11,11 +11,12 @@ import dataclasses
 import math
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 from einops import rearrange
 from haliax import Axis
 from haliax.jax_utils import named_call, tree_checkpoint_name
@@ -28,8 +29,8 @@ try:
     from jax.shard_map import shard_map
 except ModuleNotFoundError:
     from jax.experimental.shard_map import shard_map
-from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
-from levanter.compat.hf_checkpoints import HFCheckpointConverter
+from jaxtyping import Array, Bool, Float, Int, Integer, PRNGKeyArray
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.grug._moe.common import (
     _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS,
     _zero_dropped_assignments,
@@ -78,6 +79,7 @@ from transformers import PretrainedConfig as HfConfig
 
 _GATED_NORM_RANK = 128
 _ROUTING_RENORM_SUM = 2.5
+_REPLAY_VALIDATION_ROWS = 65_536
 # Large-vocab CE via the plain-XLA path (no shared-memory tiling, so v_block can be large).
 # v=4096 is the dominant MFU lever for the 128k vocab; the SMEM-tiled batched_xla kernel caps the
 # h*v weight tile at ~99KB and cannot take v=4096.
@@ -474,8 +476,8 @@ class GrugModelConfig:
     def hf_checkpoint_converter(
         self,
         ref_checkpoint: str | None = None,
-    ) -> HFCheckpointConverter["GrugModelConfig"]:  # type: ignore[type-var]
-        return HFCheckpointConverter(
+    ) -> HfLmCheckpointConverter["GrugModelConfig"]:  # type: ignore[type-var]
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=ref_checkpoint,
             HfConfigClass=GrugMoeHfConfig,
@@ -1084,6 +1086,32 @@ def _qb_beta_hist(
     )(s_ma, token_valid)
 
 
+def validate_replay_experts(replay_experts: np.ndarray, config: GrugModelConfig) -> None:
+    """Check host captures in the model's expert order before packing or narrowing their IDs.
+
+    A layer with no capture uses K zeros. An actual route can include expert zero once.
+    """
+    k = config.num_experts_per_token
+    if k < 2 or replay_experts.shape[-2:] != (config.num_layers, k):
+        raise ValueError("Route capture must match the model's layer count and top-k (at least two)")
+    if not np.issubdtype(replay_experts.dtype, np.integer):
+        raise ValueError("Captured expert IDs must be integers")
+    # Bound sorting scratch space independently of the context length.
+    rows = replay_experts.reshape(-1, k)
+    for start in range(0, len(rows), _REPLAY_VALIDATION_ROWS):
+        ordered = np.sort(rows[start : start + _REPLAY_VALIDATION_ROWS], axis=-1)
+        if np.any(ordered[:, 0] < 0) or np.any(ordered[:, -1] >= config.num_experts):
+            raise ValueError("Captured expert ID outside the model's expert bank")
+        repeated = np.any(ordered[:, 1:] == ordered[:, :-1], axis=-1)
+        if np.any(repeated & (ordered[:, -1] != 0)):
+            raise ValueError("Captured route contains duplicate expert IDs")
+
+
+class _LayerReplay(NamedTuple):
+    experts: Integer[Array, "T K"]
+    captured: Bool[Array, "T 1"]
+
+
 class MoEMLP(eqx.Module):
     """QB-routed MoE with sigmoid combine weights."""
 
@@ -1147,6 +1175,7 @@ class MoEMLP(eqx.Module):
         self,
         x: Float[Array, "B S D"],
         token_valid: Bool[Array, "B S"],
+        replay: _LayerReplay | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         x_flat = _flatten_tokens(x)
         token_valid_flat = _flatten_tokens(token_valid)
@@ -1158,6 +1187,10 @@ class MoEMLP(eqx.Module):
         selected_experts = _router_top_k(biased_logits, self.cfg.num_experts_per_token + 1)
         qb_alpha = jnp.take_along_axis(biased_logits, selected_experts[:, -1:], axis=-1)
         selected_experts = selected_experts[:, :-1]
+        if replay is not None:
+            # Replay only the discrete choice. Gradients still flow through the live gate scores.
+            use_recorded = replay.captured & token_valid_flat[:, None]
+            selected_experts = jnp.where(use_recorded, replay.experts.astype(jnp.int32), selected_experts)
         # Sigmoid combine weights on unbiased logits for selected experts.
         unbiased_topk = jnp.take_along_axis(router_logits, selected_experts, axis=-1)
         combine_weights_f = jax.nn.sigmoid(unbiased_topk)
@@ -1327,6 +1360,7 @@ class Block(eqx.Module):
         disable_rope: bool | jax.Array = False,
         is_global: bool | jax.Array = False,
         global_query_scale: Float[Array, "B S"] | None = None,
+        replay: _LayerReplay | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         # A remat policy acts on named intermediates, and a block argument is not one. This
         # reassignment routes every use below through the name, which lets the policy offload it.
@@ -1344,7 +1378,7 @@ class Block(eqx.Module):
         x = x + attn_out
         mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
         token_valid = token_validity_from_attention_mask(mask, batch_size=x.shape[0], sequence_length=x.shape[1])
-        mlp_out, router_stats = self.mlp(mlp_in, token_valid)
+        mlp_out, router_stats = self.mlp(mlp_in, token_valid, replay)
         if self.shared is not None:
             for shared_expert in self.shared:
                 mlp_out = mlp_out + shared_expert(mlp_in, activation=ActivationFunctionEnum.silu)
@@ -1419,11 +1453,32 @@ class Transformer(eqx.Module):
         self,
         token_ids: Int[Array, "B S"],
         mask: AttentionMask | jax.Array | None = None,
+        *,
+        replay_experts: Integer[Array, "B S L K"] | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
+        """Return normalized hidden states and router statistics.
+
+        Check ``replay_experts`` with ``validate_replay_experts`` before dispatch. IDs index the
+        resident expert bank. Put each generated token's routes on the preceding predictor
+        position within its document, starting at the final prompt token of each turn.
+        Leave uncaptured positions zero.
+        """
         if mask is None:
             mask = AttentionMask.causal()
 
         cfg = self.config
+        layer_experts = captured = None
+        if replay_experts is not None:
+            expected = (*token_ids.shape, cfg.num_layers, cfg.num_experts_per_token)
+            if replay_experts.shape != expected or cfg.num_experts_per_token < 2:
+                raise ValueError(f"Expected prediction-aligned expert IDs of shape {expected} with top-k >= 2")
+            if not jnp.issubdtype(replay_experts.dtype, jnp.integer):
+                raise ValueError("Captured expert IDs must be integers")
+            # Follow the same context-shard order as the MLP. SkyRL falls back to native
+            # routing for the entire token when any layer has an all-zero sentinel.
+            flat = _flatten_tokens(replay_experts)
+            captured = jnp.all(jnp.any(flat != 0, axis=-1), axis=-1, keepdims=True)
+            layer_experts = jnp.moveaxis(flat, 1, 0)
         hidden = _embedding_gather(self.token_embed, token_ids)
         hidden = self.embed_gated_norm(self.embed_norm(hidden))
 
@@ -1480,9 +1535,9 @@ class Transformer(eqx.Module):
 
         def _scan_layers(
             carry_hidden: Float[Array, "B S D"],
-            scan_inputs: tuple[Block, jax.Array],
+            scan_inputs: tuple[Block, jax.Array, jax.Array | None],
         ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-            layer, layer_use_long_mask = scan_inputs
+            layer, layer_use_long_mask, experts = scan_inputs
             use_long = jnp.asarray(layer_use_long_mask, dtype=jnp.bool_)
             lower_bounds = jnp.where(use_long, long_lower_bounds, short_lower_bounds)
             layer_mask = long_mask.with_fa4_bounds(lower_bounds, valid)
@@ -1492,10 +1547,11 @@ class Transformer(eqx.Module):
                 use_long,
                 use_long,
                 global_query_scale,
+                _LayerReplay(experts, captured) if experts is not None and captured is not None else None,
             )
 
         hidden, stacked_router_stats = jax.lax.scan(
-            _scan_layers, hidden, xs=(self.stacked_blocks.stacked, mask_schedule)
+            _scan_layers, hidden, xs=(self.stacked_blocks.stacked, mask_schedule, layer_experts)
         )
         # One cross-device reduction for the whole stack of layers, instead of one inside every
         # scan iteration. See `moe_routing_stats_local`.
@@ -1537,17 +1593,19 @@ class Transformer(eqx.Module):
     def next_token_loss(
         self,
         token_ids: Int[Array, "B S"],
-        loss_weight: Float[Array, "B S"],
+        loss_weight: Float[Array, "B S"] | None,
         *,
         mask: AttentionMask | jax.Array | None = None,
+        replay_experts: Integer[Array, "B S L K"] | None = None,
         reduction: str = "mean",
         logsumexp_weight: float | None = None,
         loss_dtype: jnp.dtype = jnp.float32,
         return_router_metrics: bool = False,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
-        hidden, router_metrics = self(token_ids, mask=mask)
+        hidden, router_metrics = self(token_ids, mask=mask, replay_experts=replay_experts)
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
-        loss_weight = loss_weight.astype(loss_dtype)
+        if loss_weight is not None:
+            loss_weight = loss_weight.astype(loss_dtype)
 
         # NOTE (2026-08-17): gradients from this loss differ from hero runs before
         # this date, and the difference is intentional. "xla_fast_bwd" keeps the
@@ -1751,4 +1809,5 @@ __all__ = [
     "Transformer",
     "debug_mesh_and_token_pspec",
     "grugmoe_inference_state_dict",
+    "validate_replay_experts",
 ]

@@ -1,0 +1,28 @@
+# Stack configuration for the CoreWeave US-EAST-02A control-plane deployment.
+#
+# Initialize secrets provider off legacy GCP KMS (passphrase or a dedicated
+# KMS-only account) before running `pulumi up` — see README.md.
+config:
+  marin-control-plane:cluster: cw-us-east-02a
+  marin-control-plane:kubeContext: marin-gpu_US-EAST-02A
+  marin-control-plane:zoneId: 169959d6aafcbfd77764b8efafa3a509
+  marin-control-plane:accountId: 74981a43be0de7712369306c7b19133d
+  marin-control-plane:nodePoolName: cw-use02a-control-plane
+  marin-control-plane:instanceType: cd-gp-a192-genoa
+  marin-control-plane:minNodes: "3"
+  marin-control-plane:maxNodes: "3"
+  marin-control-plane:ingressClass: traefik
+  marin-control-plane:clusterIssuer: letsencrypt-http01-prod
+  marin-control-plane:traefikTarget: control-plane.208261-marin-gpu.coreweave.app
+  marin-control-plane:r2Endpoint: https://cwobject.com
+  marin-control-plane:r2SnapshotBucket: marin-us-east-02a
+  marin-control-plane:r2SnapshotPrefix: openbao-snapshots
+  # Safety gate: keep false until OpenBao, Iris Hub, Finelog Hub, and Loom pass
+  # validation on cw-us-east-02a, then flip explicitly in a reviewed PR.
+  marin-control-plane:enableDnsCutover: "false"
+  # Independent DNS cutover gate for grafana.oa.dev so Grafana stays untouched until explicit cutover.
+  marin-control-plane:enableGrafanaCutover: "false"
+  marin-control-plane:irisHubImage: ghcr.io/marin-community/iris-controller:logship-friendly-tokens-amd64@sha256:c422d88494f1f287e94c9f1cc1464a547242e44d709de106eeaffe3c6c0589e1
+  marin-control-plane:irisAllowedEmailDomain: openathena.ai
+  marin-control-plane:irisAllowedEmails: []
+encryptionsalt: v1:NI0/Q5/kdyY=:v1:DVZKqBIr9sSEMYo0:w3yTCuw0ZE4XDhvV64wN/TfJHRkKLA==

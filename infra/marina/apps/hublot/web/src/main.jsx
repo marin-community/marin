@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { hasRolloutDetail } from './rolloutLinks.js';
+import { LiveStatus, usePoll } from './Live.jsx';
 import { Flow } from './Flow.jsx';
 import { InspectorCard, MetricsProgress } from './Inspector.jsx';
 import { NodeInfo } from './NodeInfo.jsx';
@@ -18,6 +20,7 @@ import './style.css';
 
 const minRange = MIN_WINDOW_MS;
 const appBase = import.meta.env.BASE_URL;
+const Rollouts = lazy(() => import('./Rollouts.jsx'));
 const metricSettleMs = 350;
 const busyRetryLimitMs = 30_000;
 const metricCacheSize = 3;
@@ -36,6 +39,18 @@ const metricNames = {
   [ROLLOUT_CARD]: 'Rollout activity',
   [DISPATCH_DETAIL_CARD]: 'Dispatch waits',
 };
+
+async function readOverview(result, signal) {
+  const execution = result.run;
+  const query = runParams(execution.id, result.window);
+  if (execution.start_ms != null) query.set('run_start', execution.start_ms);
+  if (execution.end_ms != null) query.set('run_end', execution.end_ms);
+  const timeline = await readTimeline(query, signal);
+  if (signal.aborted) return null;
+  return createRunModel({
+    ...result, ...timeline, run: { ...execution, ...timeline.runSettings, phasesOnly: timeline.phasesOnly },
+  });
+}
 
 function runParams(run, window) {
   const params = new URLSearchParams({ run });
@@ -207,11 +222,23 @@ function OpeningRun() {
 }
 
 function runLocation() {
-  const params = new URLSearchParams(window.location.search);
+  const search = window.location.search;
+  const params = new URLSearchParams(search);
   return {
     id: params.get('run') ?? '',
     date: params.get('date') ?? '',
+    commitId: params.get('commit_id'),
+    detail: hasRolloutDetail(params),
+    view: params.get('view') === 'rollouts' ? 'rollouts' : 'overview',
+    search,
   };
+}
+
+function runViewLink(run, date, view, commitId) {
+  const params = lookupParams(run, date);
+  if (view === 'rollouts') params.set('view', view);
+  if (commitId) params.set('commit_id', commitId);
+  return '?' + params;
 }
 
 function rulerWaits(waits, duration) {
@@ -293,7 +320,9 @@ function RunHeading({ model }) {
             <dt>Iris job</dt><dd>{model.run.job_id || 'Unavailable'}</dd>
             <dt>Source</dt><dd>Finelog · {model.deployment} · {model.namespace}</dd>
             {start_ms != null && <><dt>Run started</dt><dd>{utc(start_ms)}</dd></>}
-            {end_ms != null && <><dt>Run ended</dt><dd>{utc(end_ms)} · {elapsed(end_ms, start_ms)} elapsed</dd></>}
+            {end_ms != null && <><dt>Run ended</dt><dd>
+              {utc(end_ms)}{start_ms != null && ' · ' + elapsed(end_ms, start_ms) + ' elapsed'}
+            </dd></>}
             {(inferenceGpus || policyGpus) && <>
               <dt>Configured GPUs</dt>
               <dd>{[inferenceGpus && inferenceGpus + ' inference', policyGpus && policyGpus + ' trainer']
@@ -316,12 +345,44 @@ function RunHeading({ model }) {
   );
 }
 
+function useRunRefresh(resolved, navigation, enabled, detailRequest, onRefresh) {
+  const [status, setStatus] = useState(null);
+  const { view, date, detail } = navigation;
+  const key = resolved && view + resolved.run.id;
+  const follow = enabled && resolved && resolved.run.end_ms == null && !(view === 'rollouts' && detail);
+  useEffect(() => setStatus(null), [key]);
+  const busy = usePoll(follow ? key : null, view === 'rollouts' ? 60000 : 15000, async (signal) => {
+    try {
+      await detailRequest.current?.done;
+      if (signal.aborted) return;
+      const result = await readForeground('run', lookupParams(resolved.run.id, date), { signal });
+      if (signal.aborted) return;
+      const changed = result.run.end_ms != null || result.window.to > resolved.window.to;
+      const next = view === 'overview' && changed ? await readOverview(result, signal) : null;
+      if (signal.aborted) return;
+      onRefresh(result, next);
+      setStatus({ checked: Date.now() });
+    } catch (error) {
+      if (!signal.aborted) setStatus((previous) => ({ ...previous, error: error.message }));
+    }
+  });
+  return { ...status, busy };
+}
+
 function App() {
   const [navigation, setNavigation] = useState(runLocation);
+  const { id, date, view: runView } = navigation;
   const [runInput, setRunInput] = useState(navigation.id);
   const [dateHint, setDateHint] = useState(navigation.date);
   const [inputError, setInputError] = useState('');
+  const [runRequest, setRunRequest] = useState(0);
+  const [rolloutLocation, setRolloutLocation] = useState(null);
+  const [paused, setPaused] = useState(false);
+  const [checked, setChecked] = useState(null);
   const [overview, setOverview] = useState(null);
+  const [resolution, setResolution] = useState(null);
+  const resolved = resolution?.id === id && resolution.date === date && resolution.runView === runView
+    ? resolution.result : null;
   const [load, setLoad] = useState(() => ({ state: navigation.id ? 'finding' : 'idle' }));
   const [metricCache, setMetricCache] = useState({});
   const [metricErrors, setMetricErrors] = useState({});
@@ -331,7 +392,7 @@ function App() {
   const detailInterest = useRef(null);
   const backgroundPace = useRef({ nextStart: 0, retry: null });
   const [expanded, setExpanded] = useState(false);
-  const [range, setRange] = useState(null);
+  const [{ range, autoRefresh }, setChartWindow] = useState({ range: null });
   const [hover, setHover] = useState(null);
   const [point, setPoint] = useState(null);
   const activeCursor = hover ?? point;
@@ -379,15 +440,22 @@ function App() {
   }, [fineViews, metricCache, range]);
   const metricViews = useMemo(() => {
     return Object.fromEntries([...metricCards].flatMap((id) => {
+      // Keep completed curves visible while the next window loads.
+      const prior = (key) => metricCache[key]?.find((entry) =>
+        entry.next == null && entry.window.from === range?.from && entry.window.to < range.to);
+      const cached = prior(id) ?? prior(metricGroupByCard[id]);
       const preview = sampledViews[sampledGroup(id)];
       const view = fineViews[id] ?? (id === ROLLOUT_CARD ? cachedRolloutView : null) ?? (preview && cards[id] ? {
         ...preview,
         series: Object.fromEntries(cards[id].series.filter((name) => name in preview.series)
           .map((name) => [name, preview.series[name]])),
-      } : preview);
+      } : preview) ?? (cached && {
+        window: cached.window, cached: true, bucketMs: cached.bucketMs,
+        series: cached.seriesByCard?.[id] ?? cached.series,
+      });
       return view ? [[id, view]] : [];
     }));
-  }, [cachedRolloutView, fineViews, sampledViews]);
+  }, [cachedRolloutView, fineViews, metricCache, range, sampledViews]);
   const model = useMemo(() => {
     if (!overview) return null;
     const series = Object.assign({ ...overview.series }, ...Object.values(metricViews).map((result) => result.series));
@@ -409,6 +477,7 @@ function App() {
     ...model, series: Object.assign({ ...model.series }, ...Object.values(partialViews).map((view) => view.series)),
   }), [model, partialViews]);
   const run = overview?.run;
+  const ended = resolved?.run.end_ms != null;
   const samplePlan = useMemo(() => overview && range ? sampleEnds(range, overview.phases) : [], [overview, range]);
   const fleetKey = sampledKey(FLEET_CARD);
   const fleetReady = [...deferredCards].every((id) => fineViews[id]);
@@ -458,11 +527,15 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const { id, date } = navigation;
     setRunInput(id);
     setDateHint(date);
     setInputError('');
+    const sameRun = resolution && (id === resolution.result.run.id || id === resolution.id) && date === resolution.date;
+    const heldRange = sameRun && paused ? range : null;
+    if (!sameRun) setPaused(false);
+    setChecked(null);
     setOverview(null);
+    setResolution(null);
     setMetricCache({});
     setMetricErrors({});
     setDetailRequests([]);
@@ -470,19 +543,19 @@ function App() {
     setDetailLoad(null);
     setHover(null);
     setPoint(null);
-    setExpanded(false);
-    setPins([]);
-    setSelected(null);
-    setInferenceUnit('requests');
-    setInfoNode(null);
-    setInspectorOpen(false);
+    if (!sameRun) {
+      setExpanded(false);
+      setPins([]);
+      setSelected(null);
+      setInferenceUnit('requests');
+      setInfoNode(null);
+      setInspectorOpen(false);
+    }
     if (!id) {
       setLoad({ state: 'idle' });
       return;
     }
     const params = lookupParams(id, date);
-    const link = '?' + params;
-    if (window.location.search !== link) history.replaceState(null, '', link);
     setLoad({ state: 'finding' });
     const pending = new AbortController();
     (async () => {
@@ -494,18 +567,19 @@ function App() {
         if (pending.signal.aborted) return;
         locating = false;
         const execution = result.run;
+        setResolution({ id, date, runView, result });
+        if (runView === 'rollouts') {
+          setLoad({ state: 'ready' });
+          return;
+        }
         const linkId = !date && id === execution.execution_uid ? id : execution.id;
-        history.replaceState(null, '', '?' + lookupParams(linkId, date));
+        history.replaceState(null, '', runViewLink(linkId, date, runView, navigation.commitId));
         setLoad({ state: 'overview' });
-        const windowQuery = runParams(execution.id, result.window);
-        if (execution.start_ms != null) windowQuery.set('run_start', execution.start_ms);
-        if (execution.end_ms != null) windowQuery.set('run_end', execution.end_ms);
-        const timeline = await readTimeline(windowQuery, pending.signal);
-        if (pending.signal.aborted) return;
-        setOverview(createRunModel({
-          ...result, ...timeline, run: { ...execution, ...timeline.runSettings, phasesOnly: timeline.phasesOnly },
-        }));
-        setRange(result.window);
+        const next = await readOverview(result, pending.signal);
+        if (!next) return;
+        setChecked(Date.now());
+        setOverview(next);
+        setChartWindow({ range: heldRange && covers(result, heldRange) ? heldRange : result.window });
         setLoad({ state: 'ready' });
       } catch (error) {
         if (!pending.signal.aborted) {
@@ -513,7 +587,7 @@ function App() {
             state: 'error',
             message: error instanceof RunRequestError ? error.message : 'Hublot could not load the run from Marina.',
             choices: error.choices,
-            canSearchDate: locating && [404, 504].includes(error.status),
+            canSearchDate: locating && [404, 502, 504].includes(error.status),
           });
         }
       }
@@ -523,14 +597,26 @@ function App() {
       // Let Finelog finish the current page before resolving a different run.
       if (detailRequest.current) detailRequest.current.cancelled = true;
     };
-  }, [navigation]);
+  }, [id, date, runView, runRequest]);
+
+  const refresh = useRunRefresh(resolved, navigation, load.state === 'ready' && (runView === 'rollouts' || !paused), detailRequest, (result, next) => {
+    if (next) {
+      setOverview(next);
+      // Finish the current set of metric pages while the timeline keeps advancing.
+      if (!nextRead || result.run.end_ms != null) {
+        setChartWindow({ range: result.window, autoRefresh: true });
+        setDetailRequests([]);
+      }
+    }
+    setResolution({ id, date, runView, result });
+  });
 
   useEffect(() => {
     detailInterest.current = { range, cards: inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit, range)) : [] };
   }, [chartOrder, inferenceUnit, inspectorOpen, range]);
 
   useEffect(() => {
-    if (!overview || !range || !nextRead || detailBusy) return;
+    if (runView !== 'overview' || !overview || !range || !nextRead || detailBusy) return;
     const sampled = nextRead.startsWith(sampledPrefix);
     const background = nextRead !== nextDetail;
     const card = sampled ? nextRead.slice(sampledPrefix.length) : nextRead;
@@ -598,7 +684,7 @@ function App() {
     }, delay);
     return () => clearTimeout(timer);
   }, [detailBusy, fleetSampleLimit, inferenceUnit, nextDetail, nextRead, overview, partialDetails, range,
-    sampledViews, samplePlan]);
+    sampledViews, samplePlan, runView]);
 
   useEffect(() => {
     if (!inspectorOpen || !selected) return;
@@ -612,15 +698,26 @@ function App() {
       setInputError('Enter a run ID.');
       return;
     }
-    const link = '?' + lookupParams(id, date);
+    navigate(runViewLink(id, date, runView));
+    setRunRequest((count) => count + 1);
+  }
+
+  function navigate(link) {
     if (window.location.search !== link) history.pushState(null, '', link);
-    setNavigation({ id, date });
+    setNavigation(runLocation());
+  }
+
+  function followLink(event) {
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    navigate(event.currentTarget.search);
   }
 
   function selectRange(next) {
+    if (!ended) setPaused(true);
     setHover(null);
     setPoint((current) => current && current.time >= next.from && current.time < next.to ? current : null);
-    setRange((current) => sameRange(current, next) ? current : next);
+    setChartWindow((current) => sameRange(current.range, next) ? current : { range: next });
   }
 
   function focusSpan(span) {
@@ -704,27 +801,33 @@ function App() {
       if (load.state === 'overview') return { label: 'Loading timeline', percent: Math.floor(100 / dashboardReadSteps) };
       return null;
     }
-    if (!missingMetrics.length) return { label: 'Chart data loaded', percent: 100 };
-    // Each metric group contributes the share of the selected range that has been read.
-    let completed = dashboardReadSteps - missingMetrics.length;
-    for (const id of missingMetrics) {
+    function fractionRead(id) {
       const page = partialDetails[id];
-      if (page) completed += (page.next - range.from) / (range.to - range.from);
+      return page ? (page.next - range.from) / (range.to - range.from) : 0;
     }
-    const percent = Math.min(99, Math.floor(100 * completed / dashboardReadSteps));
     if (nextDetail) {
       const queued = detailLoad && detailLoad.key !== nextDetail;
       const title = metricNames[nextDetail] ?? cards[nextDetail].title;
-      return { label: (queued ? 'Detail queued · ' : 'Loading detail · ') + title, percent };
+      const label = (queued ? 'Detail queued · ' : 'Loading detail · ') + title;
+      return { label, percent: partialDetails[nextDetail] ? Math.floor(100 * fractionRead(nextDetail)) : undefined };
     }
-    const loading = detailLoad?.key ?? nextRead;
-    if (loading) {
-      const title = metricNames[loading] ?? cards[loading]?.title;
+    const loadingMetric = detailLoad?.key ?? nextRead;
+    if (!missingMetrics.length || (autoRefresh && loadingMetric)) return null;
+    // Each metric group contributes the share of the selected range that has been read.
+    let completed = dashboardReadSteps - missingMetrics.length;
+    for (const id of missingMetrics) completed += fractionRead(id);
+    const percent = Math.min(99, Math.floor(100 * completed / dashboardReadSteps));
+    if (loadingMetric) {
+      const title = metricNames[loadingMetric] ?? cards[loadingMetric]?.title;
       return { label: title ? 'Loading · ' + title : 'Loading chart data', percent };
     }
-    return { label: 'Chart data incomplete', percent, onRetry: () => missingMetrics.forEach(retryMetrics) };
+    return { label: 'Chart data incomplete', percent, onRetry: () => {
+      setChartWindow({ range });
+      missingMetrics.forEach(retryMetrics);
+    } };
   }
 
+  const visibleRange = !paused && !ended && model ? model.window : range;
   const metricsProgress = progressForMetrics();
   return (
     <div className="app">
@@ -747,7 +850,17 @@ function App() {
         </div>
       </header>
       {inputError && <div className="form-error" role="alert">{inputError}</div>}
-      {!model && <main className="empty">
+      {resolved && <div className="run-banner">
+        <RunHeading model={model ?? resolved} />
+        <nav className="run-navigation" aria-label="Run views">
+          {[['overview', 'Overview'], ['rollouts', 'Rollouts']].map(([key, label]) =>
+            <a key={key} href={key === runView ? navigation.search
+              : key === 'rollouts' && rolloutLocation?.run === resolved.run.id
+                ? rolloutLocation.search : runViewLink(resolved.run.id, date, key, navigation.commitId)} onClick={followLink}
+              aria-current={runView === key ? 'page' : undefined}>{label}</a>)}
+        </nav>
+      </div>}
+      {load.state !== 'ready' && <main className="empty">
         {load.state === 'idle' && <div className="empty-box">
           <h2>Open a run</h2>
           <p>Paste an exact run ID, Iris job path, or execution UID to inspect activity across the loop.</p>
@@ -773,9 +886,22 @@ function App() {
           </ul>}
         </div>}
       </main>}
-      {model && range && <main className="dashboard">
-        <RunHeading model={model} />
-        <TimeBar loaded={model.window} range={range} setRange={selectRange} cursor={cursor}
+      {runView === 'rollouts' && resolved && <main className="rollouts-page">
+        <Suspense fallback={<p role="status">Opening Rollouts…</p>}>
+          <Rollouts setRolloutLocation={setRolloutLocation} ended={ended} runError={refresh.error} key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
+            read={readForeground} navigate={navigate} followLink={followLink} />
+        </Suspense>
+      </main>}
+      {runView === 'overview' && model && range && <main className="dashboard">
+        <LiveStatus ended={ended} paused={paused} checked={refresh.checked ?? checked} latest={model.window.to - 1}
+          refreshing={refresh.busy} error={refresh.error}
+          waiting={!model.phases.length && model.window.to - model.window.from <= MIN_WINDOW_MS} onPause={() => selectRange(visibleRange)}
+          onResume={ended ? null : () => {
+            setPaused(false);
+            setPoint(null);
+            setChartWindow({ range: model.window, autoRefresh: true });
+          }} />
+        <TimeBar loaded={model.window} range={visibleRange} setRange={selectRange} cursor={cursor}
           waits={waits} origin={origin} hasRunStart={model.run.start_ms != null}
           reset={() => selectRange(model.window)} />
         <div className={'workspace' + (resizing ? ' resizing' : '') + (inspectorOpen ? '' : ' inspector-folded')} ref={workspace}
@@ -786,7 +912,7 @@ function App() {
               <FlowLegend />
             </div>
             <Flow model={model} availableCards={availableCards} loadingCards={loadingCards} expanded={expanded} setExpanded={setExpanded} selected={selected}
-              onInspect={inspect} onInfo={setInfoNode} range={range} cursor={cursor} resizing={resizing} />
+              onInspect={inspect} onInfo={setInfoNode} range={visibleRange} cursor={cursor} resizing={resizing} />
             <div className="flow-foot">
               <span>{cursor === null ? 'Latest point in view' : 'At ' + elapsed(cursor, origin) + ' elapsed'}</span>
               {fleetError ? <div className="fleet-error">
@@ -831,10 +957,10 @@ function App() {
               {chartOrder.map((id) => {
                 const detail = detailForCard(id);
                 return <InspectorCard key={id} id={id} edge={edgeMap.get(id)}
-                  model={inspectorModel} availableCards={availableCards} range={range} origin={origin} hover={hover} setHover={setHover}
+                  model={inspectorModel} availableCards={availableCards} range={visibleRange} origin={origin} hover={hover} setHover={setHover}
                   detail={detail} metricsProgress={metricsProgress} onSelectUnit={setInferenceUnit}
                   onLoadDetail={() => loadDetail(detail.card)} onRetryMetrics={() => retryMetrics(detail.key)}
-                  cursor={activeCursor} point={point?.id === id ? point : null} onPoint={setPoint} onInspect={inspect}
+                  cursor={activeCursor} point={point?.id === id ? point : null} onPoint={(next) => { if (next) selectRange(visibleRange); setPoint(next); }} onInspect={inspect}
                   onPin={(pin) => setPins((current) => current.includes(pin) ? current : [...current, pin])}
                   onClose={closeCard} onMove={moveCard} onFocusSpan={focusSpan}
                   pinned={pins.includes(id)} pinIndex={pins.indexOf(id)} pinCount={pins.length}
@@ -848,7 +974,7 @@ function App() {
         </div>
         {infoNode && <NodeInfo id={infoNode} model={model} onClose={() => setInfoNode(null)} />}
       </main>}
-      {metricsProgress && <MetricsProgress {...metricsProgress} />}
+      {runView === 'overview' && metricsProgress && <MetricsProgress {...metricsProgress} />}
     </div>
   );
 }
