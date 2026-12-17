@@ -209,7 +209,7 @@ class AgentHarness(Harness):
             raise NotImplementedError(f"The agent harness does not give these task tools to the agent: {tools}")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        completions = _Completions(session, self.length_stop, self.reply_match, self.stall_actions)
+        completions = _Completions(session, self)
         agent = asyncio.create_task(self.agent(context, completions.complete))
         context.cleanup.push("agent_stop", lambda: completions.stop(agent))
         try:
@@ -229,17 +229,9 @@ class AgentHarness(Harness):
 class _Completions:
     """Answer the agent's completion calls with the model session, each call in its caller's task."""
 
-    def __init__(
-        self,
-        session: ModelSession,
-        length_stop: LengthStopPolicy,
-        reply_match: ReplyMatch,
-        stall_actions: StallActions,
-    ):
+    def __init__(self, session: ModelSession, harness: AgentHarness):
         self.session = session
-        self.length_stop = length_stop
-        self.reply_match = reply_match
-        self.stall_actions = stall_actions
+        self.harness = harness
         self.last: tuple[Prompt, ModelTurn] | None = None
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.released = asyncio.Event()
@@ -258,9 +250,9 @@ class _Completions:
                     self.session,
                     prompt,
                     self.last,
-                    self.length_stop,
-                    self.reply_match,
-                    self.stall_actions,
+                    self.harness.length_stop,
+                    self.harness.reply_match,
+                    self.harness.stall_actions,
                 )
             except RolloutEnded:
                 self.end()

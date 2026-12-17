@@ -29,11 +29,6 @@ def is_wait_command(command: str) -> bool:
     return is_poll and _SHELL_SYNTAX.search(_QUOTED_SHELL_VARIABLE.sub("", command)) is None
 
 
-# The 16-copy Mochi replay caught cycles of up to five tool turns. Eight leaves
-# room for longer cycles while bounding the history.
-MAX_TOOL_PERIOD = 8
-
-
 @dataclass(frozen=True)
 class ToolAction:
     """A completed tool call identified by its name and canonical JSON arguments."""
