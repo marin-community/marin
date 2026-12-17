@@ -226,7 +226,16 @@ STATIC_PRIMARY_K8S_ROLES: tuple[K8sAuthRoleSpec, ...] = (
 )
 
 CW_OIDC_ROLES: tuple[CwOidcRoleSpec, ...] = (
-    CwOidcRoleSpec("cw-human", "cwobject-human", '{"role":"human","entity":{{identity.entity.name}}}'),
+    CwOidcRoleSpec(
+        "cw-human",
+        "cwobject-human",
+        '{"role":"human","cw_role":"cw-human","entity":{{identity.entity.name}}}',
+    ),
+    CwOidcRoleSpec(
+        "cw-operator",
+        "cwobject-operator",
+        '{"role":"operator","cw_role":"cw-operator","entity":{{identity.entity.name}}}',
+    ),
     CwOidcRoleSpec("cw-finelog-hub", "cwobject-finelog-hub", '{"service":"finelog-hub","cw_role":"cw-finelog-hub"}'),
     CwOidcRoleSpec(
         "cw-finelog-spoke",

@@ -20,23 +20,15 @@ COREWEAVE_ORGANIZATION_ID = "208261"
 COREWEAVE_MULTIPART_ABORT_RULE_ID = "marin-abort-incomplete-mpu"
 COREWEAVE_MULTIPART_EXPIRATION = 7
 
-# Dedicated CoreWeave S3 bucket holding Pulumi stack state. Workload OIDC roles minted by OpenBao
-# (`infra/control-plane/openbao/bootstrap.sh`) and Belay must be explicitly denied because CoreWeave's
-# org-wide `admin-use-bucket-go-fast` policy otherwise grants broad S3 access to every org principal.
+# Dedicated CoreWeave S3 bucket holding Pulumi stack state. Every OpenBao OIDC role except
+# `cw-operator` (and Belay) must be explicitly denied because CoreWeave's org-wide policies
+# (`openbao-oidc-marin-us-east-02a` and `admin-use-bucket-go-fast`) otherwise grant broad S3 access.
 IAC_STATE_BUCKET = "marin-iac-state"
 IAC_STATE_BUCKET_ZONE = "US-EAST-02A"
 OPENBAO_OIDC_ISSUER = "https://openbao.oa.dev/v1/identity/oidc"
 OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:role/{OPENBAO_OIDC_ISSUER}:*"
-IAC_STATE_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
-IAC_STATE_DENIED_OIDC_ROLES = (
-    "cw-task-user",
-    "cw-task-belay",
-    "cw-iris-hub",
-    "cw-iris-spoke",
-    "cw-finelog-hub",
-    "cw-finelog-spoke",
-    "cw-openbao-backup",
-)
+OPENBAO_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
+CW_OPERATOR_OIDC_ROLE = "cw-operator"
 
 # Dedicated CoreWeave S3 bucket holding CloudNativePG Barman base backups and WAL archives.
 # Explicitly denies all workload OIDC roles (Iris tasks/hubs/spokes, Finelog, OpenBao backup,
@@ -45,7 +37,13 @@ IAC_STATE_DENIED_OIDC_ROLES = (
 POSTGRES_BACKUPS_BUCKET = "marin-postgres-backups"
 POSTGRES_BACKUPS_BUCKET_ZONE = "US-EAST-02A"
 POSTGRES_BACKUPS_DENIED_OIDC_ROLES = (
-    *IAC_STATE_DENIED_OIDC_ROLES,
+    "cw-task-user",
+    "cw-task-belay",
+    "cw-iris-hub",
+    "cw-iris-spoke",
+    "cw-finelog-hub",
+    "cw-finelog-spoke",
+    "cw-openbao-backup",
     "cw-marina",
     "cw-marina-public-ro",
 )
@@ -352,11 +350,12 @@ class CoreweaveDataBuckets(pulumi.ComponentResource):
 def _coreweave_restricted_bucket_policy(
     bucket_name: str,
     *,
-    denied_oidc_roles: Sequence[str],
+    oidc_condition_operator: str,
+    oidc_roles: Sequence[str],
     oidc_deny_sid: str,
     belay_deny_sid: str,
 ) -> str:
-    """Return a restricted CoreWeave bucket policy denying workload OIDC roles and Belay."""
+    """Return a restricted CoreWeave bucket policy denying OpenBao OIDC roles and Belay."""
     bucket_arn = f"arn:aws:s3:::{bucket_name}"
     objects_arn = f"{bucket_arn}/*"
     statements = [
@@ -379,8 +378,8 @@ def _coreweave_restricted_bucket_policy(
             "Action": ["s3:*"],
             "Resource": [bucket_arn, objects_arn],
             "Condition": {
-                "StringEquals": {
-                    IAC_STATE_OIDC_ROLE_CLAIM: list(denied_oidc_roles),
+                oidc_condition_operator: {
+                    OPENBAO_OIDC_ROLE_CLAIM: list(oidc_roles),
                 }
             },
         },
@@ -402,11 +401,12 @@ def _coreweave_restricted_bucket_policy(
 
 
 def coreweave_iac_state_bucket_policy(bucket_name: str = IAC_STATE_BUCKET) -> str:
-    """Return the Pulumi state bucket policy, explicitly denying workload OIDC roles and Belay."""
+    """Return the Pulumi state bucket policy, failing closed for all OpenBao OIDC roles except `cw-operator`."""
     return _coreweave_restricted_bucket_policy(
         bucket_name,
-        denied_oidc_roles=IAC_STATE_DENIED_OIDC_ROLES,
-        oidc_deny_sid="DenyWorkloadOidcIacState",
+        oidc_condition_operator="StringNotEquals",
+        oidc_roles=(CW_OPERATOR_OIDC_ROLE,),
+        oidc_deny_sid="DenyNonOperatorOidcIacState",
         belay_deny_sid="DenyBelayIacState",
     )
 
@@ -415,7 +415,8 @@ def coreweave_postgres_backups_bucket_policy(bucket_name: str = POSTGRES_BACKUPS
     """Return the Postgres backups bucket policy, explicitly denying workload OIDC roles and Belay."""
     return _coreweave_restricted_bucket_policy(
         bucket_name,
-        denied_oidc_roles=POSTGRES_BACKUPS_DENIED_OIDC_ROLES,
+        oidc_condition_operator="StringEquals",
+        oidc_roles=POSTGRES_BACKUPS_DENIED_OIDC_ROLES,
         oidc_deny_sid="DenyWorkloadOidcPostgresBackups",
         belay_deny_sid="DenyBelayPostgresBackups",
     )
