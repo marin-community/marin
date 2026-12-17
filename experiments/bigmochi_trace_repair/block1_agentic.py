@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Rewind and repair the frozen Block 1 sandbox cohorts."""
+"""Rewind and repair the Block 1 sandbox cohorts."""
 
 import argparse
 import json
@@ -30,6 +30,7 @@ from experiments.bigmochi_trace_repair.repair import Cut, thinking_prefix
 logger = logging.getLogger(__name__)
 
 LANE = "agentic-rewind-pilot"
+SANDBOX_PLACES = 196
 PIVOT_GUIDANCE = (
     "Reconsider a concrete choice already visible in the retained reasoning. State in first person why another approach "
     "is warranted by the prompt and observations already available. Carry out one specific planning or diagnostic step "
@@ -130,7 +131,13 @@ def rewind_before_mismatch(
 
 
 def try_trace(
-    candidate: dict, endpoint: common.Endpoint, references: dict, *, approved: frozenset[str], early_proof: bool = False
+    candidate: dict,
+    endpoint: common.Endpoint,
+    references: dict,
+    *,
+    approved: frozenset[str],
+    early_proof: bool = False,
+    reviewed_maintenance: bool = False,
 ) -> tuple[dict, dict | None]:
     """Follow the rewind ladder until one sample passes all guards or the last start is exhausted."""
     receipt = {key: candidate[key] for key in ("family", "task_id", "rollout_id", "attempt_id")}
@@ -141,6 +148,8 @@ def try_trace(
     try:
         raw, compact, spec = block1.extract(candidate, references)
         if not block1.scope_ok(compact, machine=True):
+            return {**receipt, "stage": "scope"}, None
+        if reviewed_maintenance and not block1_machine_audit.maintenance_scope_ok(compact):
             return {**receipt, "stage": "scope"}, None
         if isinstance(spec.grader, NoGrader) or (compact.get("reference") or {}).get("reference_ok") is False:
             return {**receipt, "stage": "broken_task"}, None
@@ -353,25 +362,102 @@ def proof_cohort(cohort: list[dict], approved: frozenset[str], per_family: int) 
     return picked
 
 
+def full_block(
+    rows: list[dict],
+    cohort: list[dict],
+    approved: frozenset[str],
+    reviewed_tasks: dict[str, list[str]],
+    references: dict,
+    *,
+    pilot: str,
+    lane: str,
+    workers: int,
+) -> None:
+    """Fill the sandbox allocation from reviewed tasks after a successful frozen rerun."""
+    families = {row["family"] for row in cohort}
+    summary = json.loads(common.StoragePath(f"{block1.ROOT}/{pilot}/rewind-summary.json").read_text())
+    seed = list(block1.accepted_rows([pilot]))
+    pilot_counts = Counter(row["family"] for row in seed)
+    if summary["attempted"] != len(cohort) or pilot_counts != summary["accepted_by_family"]:
+        raise ValueError("the pilot summary does not match its checked checkpoints")
+    if pilot_counts.keys() != families or any(row["rollout_id"] not in approved for row in seed):
+        raise ValueError("the frozen pilot must have an approved acceptance from each sandbox family")
+
+    if reviewed_tasks.keys() != families or any(not tasks for tasks in reviewed_tasks.values()):
+        raise ValueError("reviewed task IDs are required for all sandbox families")
+    reviewed = {(family, task_id) for family, task_ids in reviewed_tasks.items() for task_id in task_ids}
+    pool_tasks = {(row["family"], row["task_id"]) for row in rows}
+    if not reviewed <= pool_tasks:
+        raise ValueError("reviewed task IDs must match their family in the frozen pool")
+    pilot_ids = {row["rollout_id"] for row in cohort}
+    candidates = block1.candidate_order(
+        [
+            row
+            for row in rows
+            if (row["family"], row["task_id"]) in reviewed
+            and row["task_id"] not in block1.INVALID_TASKS
+            and row["rollout_id"] not in pilot_ids
+        ]
+    )
+    limits = block1.slots(rows, families, SANDBOX_PLACES)
+    print(
+        "BLOCK1_AGENTIC_SCALE",
+        json.dumps({"pilot": pilot, "seed": pilot_counts, "limits": limits, "candidates": len(candidates)}),
+        flush=True,
+    )
+    block1.repair_lane(
+        lane,
+        candidates,
+        limits,
+        workers,
+        references,
+        prior=(pilot,),
+        repair_candidate=partial(
+            try_trace,
+            approved=frozenset(row["rollout_id"] for row in candidates),
+            reviewed_maintenance=True,
+        ),
+        total_limit=SANDBOX_PLACES,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, required=True)
     parser.add_argument("--approved", type=Path, required=True)
     parser.add_argument("--lane", default=LANE)
-    parser.add_argument("--proof-per-family", type=int)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--proof-per-family", type=int)
+    mode.add_argument("--scale-from")
+    parser.add_argument("--reviewed-tasks", type=Path)
     args = parser.parse_args()
+    if args.scale_from and (args.reviewed_tasks is None or args.lane in {LANE, args.scale_from}):
+        parser.error("scaling requires --reviewed-tasks and a separate checkpoint lane")
     logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     configure_coreweave_s3()
-    cohort = block1_machine_audit.agentic_cohort(block1.pool_rows())
+    rows = block1.pool_rows()
+    cohort = block1_machine_audit.agentic_cohort(rows)
     approved = frozenset(json.loads(args.approved.read_text()))
     if not approved or not approved <= {row["rollout_id"] for row in cohort}:
         raise ValueError("reviewed rollout IDs must belong to the frozen 90-trace cohort")
+    references = {row["task_id"]: row for row in json.loads((block1.INPUTS / "reference_grades.json").read_text())}
+    if args.scale_from:
+        full_block(
+            rows,
+            cohort,
+            approved,
+            json.loads(args.reviewed_tasks.read_text()),
+            references,
+            pilot=args.scale_from,
+            lane=args.lane,
+            workers=args.workers,
+        )
+        return
     if args.proof_per_family is not None:
         if args.proof_per_family < 1 or args.lane == LANE:
             parser.error("proofs require a positive size and a separate checkpoint lane")
         cohort = proof_cohort(cohort, approved, args.proof_per_family)
-    references = {row["task_id"]: row for row in json.loads((block1.INPUTS / "reference_grades.json").read_text())}
     block1.repair_lane(
         args.lane,
         cohort,

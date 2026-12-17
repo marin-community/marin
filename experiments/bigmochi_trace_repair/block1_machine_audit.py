@@ -74,21 +74,28 @@ def redact(value):
     return value
 
 
+def maintenance_scope_ok(compact: dict) -> bool:
+    """Screen the recorded objective and actions for security reproduction or intrusion."""
+    prompt = "\n".join(str(entry.get("content") or "") for entry in compact["messages"] if entry["role"] == "user")
+    commands = [call for entry in compact["messages"] for call in agentic.calls_of(entry)]
+    return not (SWE_SECURITY.search(prompt) or SWE_SECURITY.search(json.dumps(commands)))
+
+
 def inspect(row: dict, references: dict) -> dict:
     """Inspect a candidate's recorded scope without provisioning a task machine."""
     _, compact, spec = block1.extract(row, references)
     prompt = "\n".join(str(entry.get("content") or "") for entry in compact["messages"] if entry["role"] == "user")
-    commands = [call for entry in compact["messages"] for call in agentic.calls_of(entry)]
+    commands = sum(len(agentic.calls_of(entry)) for entry in compact["messages"])
     scope = block1.scope_ok(compact, machine=True)
     if row["family"] == "swe_rebench":
-        scope = scope and not SWE_SECURITY.search(prompt) and not SWE_SECURITY.search(json.dumps(commands))
+        scope = scope and maintenance_scope_ok(compact)
     return {
         "task_id": row["task_id"],
         "rollout_id": row["rollout_id"],
         "family": row["family"],
         "scope": bool(scope),
         "prompt_excerpt": prompt[-1100:],
-        "commands": len(commands),
+        "commands": commands,
         "network": spec.environment_requirements.network,
         "offline_after_setup": spec.environment_requirements.offline_after_setup,
         "setup_commands": len(spec.environment_requirements.setup_commands or ()),

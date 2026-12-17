@@ -11,7 +11,7 @@ from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, GraderMachine, ScriptGrader
 
-from experiments.bigmochi_trace_repair import agentic, block1_agentic, common, deepseek_continue, quality
+from experiments.bigmochi_trace_repair import agentic, block1, block1_agentic, common, deepseek_continue, quality
 from experiments.bigmochi_trace_repair import repair as pivot_repair
 from experiments.bigmochi_trace_repair.repair import Cut
 
@@ -253,3 +253,34 @@ def test_fresh_grader_receives_the_captured_submission(monkeypatch):
     messages = [{"role": "user", "content": "Write the answer."}, {"role": "assistant", "content": "12"}]
     result = asyncio.run(agentic.grade_repair(task, messages, 1, "stop", machine, agentic.iris_deployment()))
     assert result.reward == 1.0
+
+
+@pytest.mark.parametrize("missing_family", [False, True])
+def test_full_block_requires_acceptances_in_every_pilot_family(tmp_path, monkeypatch, missing_family):
+    families = ("calibforge", "swe_rebench", "taskforge")
+    pilot = [{"family": family, "task_id": family, "rollout_id": f"{family}-pilot"} for family in families]
+    fresh = [dict(row, rollout_id=f"{row['family']}-fresh") for row in pilot]
+    seed = pilot[:-1] if missing_family else pilot
+    pilot_path = tmp_path / "pilot"
+    pilot_path.mkdir()
+    (pilot_path / "rewind-summary.json").write_text(
+        json.dumps({"attempted": 3, "accepted_by_family": {row["family"]: 1 for row in seed}})
+    )
+    monkeypatch.setattr(block1, "ROOT", str(tmp_path))
+    monkeypatch.setattr(block1, "accepted_rows", lambda lanes: iter(seed))
+    scheduled = []
+    monkeypatch.setattr(block1, "repair_lane", lambda *args, **kwargs: scheduled.extend(args[1]))
+    arguments = (
+        pilot + fresh,
+        pilot,
+        frozenset(row["rollout_id"] for row in pilot),
+        {family: [family] for family in families},
+        {},
+    )
+    if missing_family:
+        with pytest.raises(ValueError, match="each sandbox family"):
+            block1_agentic.full_block(*arguments, pilot="pilot", lane="scale", workers=1)
+        assert not scheduled
+    else:
+        block1_agentic.full_block(*arguments, pilot="pilot", lane="scale", workers=1)
+        assert {row["rollout_id"] for row in scheduled} == {row["rollout_id"] for row in fresh}
