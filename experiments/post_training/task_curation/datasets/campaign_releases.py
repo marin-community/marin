@@ -366,6 +366,61 @@ def sources() -> list[RlDataSource]:
                 level=OversightLevel.NONE,
             ),
         ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-mimo-v2-6-rl-oss-music-qc-drop-20261207-v1",
+                revision="7994dbf91202035a8b85fbd3ab7c3905d84bab08",
+                expected_rows=992,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__music",
+                upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__music",
+                subset=None,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="music",
+                tags=(
+                    "agentic",
+                    "multi-turn",
+                    "license:apache-2.0",
+                    "language:zh",
+                    "language:en",
+                    "campaign-release",
+                    "converted",
+                ),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop (8/1,000 defective tasks removed) followed by 100-task "
+                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 91 good, 5 some_issues, "
+                        "4 unknown, 0 bad (issue_rate=0.050)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music/sample/"
+                        "ae971e6b-646d-4277-93f5-43d7cfd39e40.parquet",
+                    ),
+                ),
+                daytona_snapshot_count=1000,
+                daytona_count_basis=(
+                    "Measured on the 1,000-task parent release this cohort is dropped from: production "
+                    "snapshot_identity over its payloads; task.toml environment config"
+                ),
+                notes=(
+                    "Canonical prompts with the complete native ABC-to-MIDI continuous scorer; no shipped "
+                    "solutions. Repaired via Atlas v2 qc-drop: 8 defective tasks dropped from the "
+                    "1,000-task deduped pool, leaving 992 tasks published in canonical TaskSpec layout to "
+                    "a private open-athena repository. Post-drop 100-task Sample QC improved "
+                    "from 0.130 (Some issues) to 0.050 (Good, 0 bad)."
+                ),
+            ),
+        ),
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="competitive-coding-v1-rebuilt",
@@ -485,6 +540,59 @@ def sources() -> list[RlDataSource]:
                 campaign="RL Data Atlas",
                 recipe_revision="datasets/tasktrove/python_tests.py @ e6be97168d",
                 level=OversightLevel.NONE,
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-swe-gym__swe-gym",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-swe-gym-qc-drop-20261207-v1",
+                revision="5ee0ad172c5fd208247ee10dcc887676cfc861d7",
+                expected_rows=2401,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="SWE-Gym__SWE-Gym",
+                upstream_name="SWE-Gym/SWE-Gym",
+                subset=None,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="swe",
+                tags=(
+                    "agentic",
+                    "multi-turn",
+                    "license:mit",
+                    "language:python",
+                    "campaign-release",
+                    "converted",
+                ),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop (9/2,410 defective tasks removed) followed by 100-task "
+                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 87 good, 4 some_issues, "
+                        "9 unknown, 0 bad (issue_rate=0.040)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-swe-gym__swe-gym/sample/54371858-652d-4256-b95b-47df87d33678.parquet",
+                    ),
+                ),
+                daytona_snapshot_count=2163,
+                daytona_count_basis=(
+                    "Measured on the 2,410-task parent release: production snapshot_identity over pinned "
+                    "shard contexts; one Dockerfile but 2,163 distinct per-task setup_repo.sh payloads"
+                ),
+                notes=(
+                    "Canonical SWE-Gym tasks with native test selection and grading; oracle patches "
+                    "remain separate. Repaired via Atlas v2 qc-drop: 9 defective tasks dropped from the "
+                    "2,410-task deduped pool, leaving 2,401 tasks published in canonical TaskSpec layout "
+                    "to a private open-athena repository. Post-drop 100-task Sample QC improved "
+                    "from 0.150 (Some issues) to 0.040 (Good, 0 bad)."
+                ),
             ),
         ),
         _rebuilt_cohort(
@@ -768,6 +876,52 @@ def sources() -> list[RlDataSource]:
                 campaign="RL Data Atlas",
                 recipe_revision="datasets/tasktrove/python_tests.py @ e6be97168d",
                 level=OversightLevel.NONE,
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="primeintellect-swe-lego-real-data-verified",
+                version="2026.12.07.1",
+                repo="open-athena/primeintellect-swe-lego-real-data-verified-qc-drop-20261207-v1",
+                revision="78363b4436893125567e0dab4e25eeeacf6e4cd5",
+                expected_rows=4301,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                upstream_name="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.PRIME_INTELLECT,
+                upstream_url=(
+                    "https://huggingface.co/datasets/PrimeIntellect/SWE-Lego-Real-Data-Verified/"
+                    "tree/0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d"
+                ),
+                family="swe-repo",
+                tags=("language:python", "agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop (7/4,308 defective tasks removed) followed by 100-task "
+                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 87 good, 5 some_issues, "
+                        "2 bad, 6 unknown (issue_rate=0.070)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "primeintellect-primeintellect-swe-lego-real-data-verified/sample/"
+                        "46a95a17-1667-4a20-8289-b265e813b309.parquet",
+                    ),
+                ),
+                notes=(
+                    "4,301 PrimeIntellect/SWE-Lego-Real-Data-Verified SWE tasks repaired by Atlas v2 "
+                    "qc-drop (4,308 -> 4,301 tasks; Sample QC converged to Good at 0.070 issue rate: "
+                    "87 good, 5 some_issues, 2 bad, 6 unknown; decontam NO ISSUES) and published in "
+                    "canonical TaskSpec layout to a private open-athena repository. Apache-2.0 "
+                    "license verified at "
+                    "hf://PrimeIntellect/SWE-Lego-Real-Data-Verified@0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d/LICENSE."
+                ),
             ),
         ),
         _rebuilt_cohort(
