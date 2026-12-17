@@ -31,6 +31,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 )
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
+    JUDGE_TIMEOUT_LOSS_MASKS_KEY,
     BatchFields,
     TaskRequestBatch,
     TrajectoryBatch,
@@ -320,6 +321,63 @@ def test_failed_wall_clock_timeout_masks_through_existing_config():
     assert batch["exclude_from_baseline"] == [True]
     assert batch["loss_masks"] == [[0, 0]]
     assert rollout_counter_metrics([batch["rollout_metrics"]])["generate/task_rollout/masked_timeout_fraction"] == 1.0
+    # Without the judge opt-in, the projection retains no transcript for the row.
+    assert JUDGE_TIMEOUT_LOSS_MASKS_KEY not in batch
+
+
+def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
+    handling = _opted_in_error_handling(masked=True)
+    judgment = {"enabled": True, "judge_masked_timeouts": True}
+    logprobs_required = OmegaConf.create(
+        {
+            "sampling_params": {"logprobs": 0},
+            "apply_overlong_filtering": False,
+            "loop_judge": judgment,
+        }
+    )
+    config = OmegaConf.create(
+        {"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False, "loop_judge": judgment}
+    )
+
+    def project(rollout, *, runner_config=config, error_handling=handling):
+        projection = WholeTaskProjection(runner_config, EvidenceTokenizer(), error_handling=error_handling)
+        request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
+        return _attached_project(projection, [rollout], request)
+
+    def masks(rollout, *, runner_config=config, error_handling=handling):
+        return project(rollout, runner_config=runner_config, error_handling=error_handling)[
+            JUDGE_TIMEOUT_LOSS_MASKS_KEY
+        ]
+
+    batch = project(_timeout_rollout("total_turn_timeout", 0.0))
+    # The transcript stays withheld until a verdict restores it, and the row
+    # still leaves the baseline.
+    assert batch[JUDGE_TIMEOUT_LOSS_MASKS_KEY] == [[1, 1]]
+    assert batch["loss_masks"] == [[0, 0]]
+    assert batch["exclude_from_baseline"] == [True]
+    # A preserved behavior logprob per response token is part of the opt-in.
+    preserved = replace(_timeout_rollout("total_turn_timeout", 0.0), logprobs=(-0.1, -0.2))
+    assert masks(preserved, runner_config=logprobs_required) == [[1, 1]]
+    # A run that overlong-filters still withholds a truncated timeout transcript.
+    overlong = OmegaConf.merge(config, {"apply_overlong_filtering": True})
+    assert masks(preserved, runner_config=overlong) == [None]
+    ended = replace(preserved, response_token_ids=(2, EvidenceTokenizer.eos_token_id))
+    assert masks(ended, runner_config=overlong) == [[1, 1]]
+    # Every condition that leaves the row without a usable masked transcript keeps
+    # it out of the judge's reach.
+    assert masks(_timeout_rollout("total_turn_timeout", 0.0), runner_config=logprobs_required) == [None]
+    assert masks(replace(_timeout_rollout("total_turn_timeout", 0.0), loss_mask=(0, 0))) == [None]
+    assert masks(_timeout_rollout("repeat_stall", 0.0)) == [None]
+    assert masks(_timeout_rollout("total_turn_timeout", 1.0)) == [None]
+    masked_tool_error = ErrorHandlingConfig(
+        enable_error_classification=True,
+        mask_exceptions=frozenset({AGENT_TIMEOUT_ERROR, "ToolError"}),
+    )
+    tool_error = replace(
+        _timeout_rollout("total_turn_timeout", 0.0),
+        failure=ErrorIdentity(exception_type="ToolError", category=ErrorCategory.AGENT),
+    )
+    assert masks(tool_error, error_handling=masked_tool_error) == [None]
 
 
 @pytest.mark.parametrize(

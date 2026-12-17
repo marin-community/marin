@@ -16,7 +16,7 @@ from marin.evaluation.model_config import (
     ServeBackend,
     ServeConfig,
     load_model_config,
-    scan_model_configs,
+    scan_model_config_entries,
     serve_config_vllm_args,
 )
 from marin.evaluation.serving_config import _serve_host_memory, inference_config_for_model
@@ -419,19 +419,20 @@ def test_explicit_memory_hint_wins_without_measuring_the_checkpoint():
     assert lowered.iris.worker_resources.ram == "512g"
 
 
-def test_scan_model_configs_keys_by_name_and_skips_underscored(tmp_path):
+def test_scan_model_config_entries_keys_by_name_and_skips_underscored(tmp_path):
     _write(tmp_path, "Qwen/Qwen3-8B.yaml", "name: qwen3-8b\nlocation: Qwen/Qwen3-8B\n")
     _write(tmp_path, "org/other.yaml", "name: other\nlocation: org/other\n")
     _write(tmp_path, "_patterns.yaml", "name: ignored\nlocation: x\n")
-    configs = scan_model_configs(tmp_path)
-    assert set(configs) == {"qwen3-8b", "other"}
+    entries = scan_model_config_entries(tmp_path)
+    assert set(entries) == {"qwen3-8b", "other"}
+    assert entries["qwen3-8b"][0].name == "Qwen3-8B.yaml"
 
 
-def test_scan_model_configs_rejects_duplicate_names(tmp_path):
+def test_scan_model_config_entries_rejects_duplicate_names(tmp_path):
     _write(tmp_path, "a/dup.yaml", "name: dup\nlocation: a/x\n")
     _write(tmp_path, "b/dup.yaml", "name: dup\nlocation: b/x\n")
     with pytest.raises(ValueError, match="duplicate model name"):
-        scan_model_configs(tmp_path)
+        scan_model_config_entries(tmp_path)
 
 
 def test_model_registry_callers_cannot_mutate_the_cached_catalog():

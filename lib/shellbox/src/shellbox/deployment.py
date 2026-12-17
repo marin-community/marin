@@ -24,7 +24,9 @@ from shellbox.machine import Backend
 from shellbox.task import MachineFactory
 
 DAYTONA_API_KEY = "DAYTONA_API_KEY"
-DAYTONA_EGRESS = ("app.daytona.io", "*.app.daytona.io")
+# The Daytona SDK uploads an image's build files to Daytona's build-context bucket, which it addresses through the
+# regional S3 endpoint, before it asks Daytona to build the image.
+DAYTONA_EGRESS = ("app.daytona.io", "*.app.daytona.io", "s3.us-east-1.amazonaws.com:443")
 
 
 class _DaytonaOptions(BaseModel):

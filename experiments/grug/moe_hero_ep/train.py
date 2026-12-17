@@ -654,7 +654,9 @@ def _to_dropless_local(
     mesh: the local backend raises when the mesh expert axis is larger than one.
     """
     expert_mlp = model.stacked_blocks.stacked.mlp.expert_mlp
-    dropless = dataclasses.replace(expert_mlp, implementation=implementation, expert_chunks=1, shadow_experts=None)
+    dropless = dataclasses.replace(
+        expert_mlp, implementation=implementation, expert_chunks=1, shadow_experts=None, overflow_rounds=None
+    )
     return eqx.tree_at(lambda m: m.stacked_blocks.stacked.mlp.expert_mlp, model, dropless)
 
 
@@ -728,7 +730,7 @@ def build_tagged_evaluator(
             batch = grug_lm_example_from_named(batch)
         per_pos_loss = model.next_token_loss(
             batch.tokens,
-            batch.loss_weight,
+            loss_weight=None,
             mask=batch.attn_mask,
             reduction="none",
             logsumexp_weight=None,

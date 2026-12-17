@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from omegaconf import OmegaConf
+from shellbox.deployment import DAYTONA_EGRESS
 
 import cloud.iris.iris_backend as launcher
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
@@ -53,14 +54,13 @@ def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(
     serialized = OmegaConf.to_yaml(config)
     monkeypatch.setenv("JUDGE_TEST_KEY", "secret-at-submission")
     monkeypatch.setenv("UNRELATED_SECRET", "do-not-forward")
-    expected = {"SETTING": "1"}
-    if not export:
-        expected["JUDGE_TEST_KEY"] = "secret-at-submission"
-    assert launcher.config_task_settings(config).environment == expected
+    settings = launcher.config_task_settings(config)
+    assert settings.environment == {"SETTING": "1"}
+    assert settings.secrets == ({} if export else {"JUDGE_TEST_KEY": "secret-at-submission"})
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("JUDGE_TEST_KEY")
     if export:
-        assert launcher.config_task_settings(config).environment == expected
+        assert launcher.config_task_settings(config) == settings
     else:
         with pytest.raises(ValueError, match="JUDGE_TEST_KEY"):
             launcher.config_task_settings(config)
@@ -85,7 +85,7 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
     monkeypatch.setenv("DAYTONA_RL_API_KEY", "rl-credential")
     monkeypatch.setenv("EVAL_ORG_KEY", "eval-credential")
     monkeypatch.setenv("DAYTONA_API_KEY", "generic-credential")
-    assert launcher.config_task_settings(config).environment == {
+    assert launcher.config_task_settings(config).secrets == {
         "DAYTONA_RL_API_KEY": "rl-credential",
         "EVAL_ORG_KEY": "eval-credential",
     }
@@ -124,4 +124,4 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "submission_client", submission_client)
     monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
     assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
-    assert set(submitted["egress_allow"]) == {"app.daytona.io", "*.app.daytona.io", "api.together.ai"}
+    assert set(submitted["egress_allow"]) == {*DAYTONA_EGRESS, "api.together.ai"}

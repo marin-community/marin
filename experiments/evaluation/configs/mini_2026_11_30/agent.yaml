@@ -6,7 +6,7 @@
 evaluations:
   tb2:
     benchmark: terminal-bench-2.1
-    protocol: package-timeouts
+    protocol: full-context
     run:
       concurrency: 16
       task_machine:
@@ -20,7 +20,7 @@ evaluations:
         - "tasks/ed471dec462952f642b961f66b3176b973e9c00c63acf56f32a087921d02910e.tar.gz:0"
   ds-1000:
     benchmark: ds-1000
-    protocol: package-timeouts
+    protocol: full-context
     run:
       concurrency: 32
       source_rows:
@@ -66,7 +66,7 @@ evaluations:
         - "tasks/990.tar.gz:0"
   ot-tblite:
     benchmark: ot-tblite
-    protocol: package-timeouts
+    protocol: full-context
     run:
       concurrency: 16
       task_machine:
@@ -80,7 +80,7 @@ evaluations:
         - "tasks/sign-vector-game.tar.gz:0"
   swebench-multilingual:
     benchmark: swebench-multilingual-100
-    protocol: terminus-2
+    protocol: full-context
     run:
       concurrency: 32
       task_machine:
@@ -96,7 +96,7 @@ evaluations:
         - "tasks/nushell__nushell-13246.tar.gz:0"
   swebench-pro-hard:
     benchmark: swebench-pro-hard
-    protocol: mini-swe-agent
+    protocol: full-context
     run:
       concurrency: 10
       task_machine:
@@ -110,7 +110,7 @@ evaluations:
         - "tasks/instance_protonmail__webclients-e65cc5f33719e02e1c378146fb981d27bc24bdf4.tar.gz:0"
   swebench-science:
     benchmark: swebench-science
-    protocol: pi-xhigh
+    protocol: full-context
     run:
       concurrency: 16
       task_machine:
