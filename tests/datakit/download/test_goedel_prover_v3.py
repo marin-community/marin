@@ -16,6 +16,7 @@ from marin.datakit.download.goedel_prover_v3 import (
     AuditLists,
     AuditRow,
     _convert_row_group,
+    _guard_rejections,
     load_audit_lists,
     row_group_tasks,
     row_to_chat_doc,
@@ -153,6 +154,13 @@ def test_eval_overlap_key_drops_the_whole_row():
     audit = _audit(row, eval_name="miniF2F:imo_1984_p6")
 
     assert row_to_chat_doc(row, iteration="iter1", row_index=0, audit=audit) == []
+
+
+def test_rejections_above_the_chat_health_limit_fail_the_conversion():
+    _guard_rejections("iter1", quarantined=1, total_rows=100)
+
+    with pytest.raises(ValueError, match="health limit"):
+        _guard_rejections("iter1", quarantined=1, total_rows=3)
 
 
 def test_command_with_reasoning_markup_is_quarantined():

@@ -48,6 +48,7 @@ from zephyr.dataset import Dataset
 
 from marin.datakit.chat_normalize import (
     CHAT_SCHEMA,
+    MAX_REJECTED_RECORD_FRACTION,
     normalize_chat_step,
     validate_chat_messages,
     validate_tool_definitions,
@@ -303,6 +304,19 @@ def _convert_row_group(task: RowGroupTask, *, iteration: str, audit_path: str) -
         raise ValueError(f"{task.path} row group {task.row_group} ended at row {row_index}, expected {expected}")
 
 
+def _guard_rejections(iteration: str, quarantined: int, total_rows: int) -> None:
+    """Fail when the shared chat guards reject more rows than the chat health limit allows.
+
+    Quarantined rows never reach chat normalization, so its own rejection check cannot
+    see them.
+    """
+    if total_rows and quarantined / total_rows > MAX_REJECTED_RECORD_FRACTION:
+        raise ValueError(
+            f"{iteration} conversion quarantined {quarantined}/{total_rows} rows, above the "
+            f"{MAX_REJECTED_RECORD_FRACTION:.0%} health limit"
+        )
+
+
 def transform_chat(input_path: str, audit_path: str, output_path: str, *, iteration: str) -> None:
     """Convert one pinned iteration to chat documents and write parquet under ``output_path``."""
     tasks = row_group_tasks(prefix_join(input_path, f"{iteration}/{TRAIN_SPLIT_FILE}"))
@@ -321,7 +335,14 @@ def transform_chat(input_path: str, audit_path: str, output_path: str, *, iterat
             skip_existing=True,
         )
     )
-    ZephyrContext(name=f"{SOURCE_PREFIX}-chat-{iteration}", resources=ResourceConfig(cpu=1, ram="32g")).execute(pipeline)
+    outcome = ZephyrContext(
+        name=f"{SOURCE_PREFIX}-chat-{iteration}", resources=ResourceConfig(cpu=1, ram="32g")
+    ).execute(pipeline)
+    counter_prefix = f"{SOURCE_PREFIX}/{iteration}/chat"
+    quarantined = sum(
+        count for name, count in dict(outcome.counters).items() if name.startswith(f"{counter_prefix}/quarantined/")
+    )
+    _guard_rejections(iteration, quarantined, total_rows)
 
 
 @cache
