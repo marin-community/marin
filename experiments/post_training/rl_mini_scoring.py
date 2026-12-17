@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+import multiprocessing
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -16,6 +17,7 @@ from statistics import mean
 from threading import Event, Thread
 from time import monotonic
 
+import wandb
 from connectrpc.errors import ConnectError
 from evalrecords.records import CheckpointSamplingDefaults, RLAttemptRef, RunStatus, read_record, record_path
 from evalrecords.rollout_attempts import RUN_OBJECT
@@ -28,6 +30,7 @@ from marin.rl.skyrl import ArtifactHfModel, run_skyrl_cpu, skyrl_cpu_command
 from marin.rl.skyrl_records import attempt_owned_by, read_stored_skyrl_attempt
 from rigging.filesystem.step_status import STATUS_SUCCESS, read_step_status
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import require_secret
 from taskcompendium.evaluation.spec import SummaryKind
 from taskcompendium.grading_result import Outcome, judge_provider_unavailable
 
@@ -36,12 +39,16 @@ from experiments.post_training.rl_mini import (
     CHECKPOINT_MINI_TIMEOUT_SECONDS,
     MINI_LITE_EVALUATIONS,
     MINI_VERSION,
+    mini_evaluations,
     mini_steps,
 )
 from experiments.post_training.skyrl_evaluation import read_checkpoint_sampling_defaults
 from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path, read_latest_checkpoint_step
 
 _POLL_SECONDS = 60
+_WANDB_TIMEOUT = 45
+_MINI_STEP = "mini_lite/step"
+_MINI_PREFIX = "eval/mini_lite/"
 _MIN_TRIAL_COVERAGE = 0.8
 logger = logging.getLogger(__name__)
 
@@ -333,6 +340,57 @@ def _score_checkpoint(
         record_mini_receipt(root, receipt, evaluations, started)
 
 
+def _mini_lite_metrics(receipt: dict) -> dict[str, float | int | str]:
+    scores = receipt["scores"]
+    metrics = {_MINI_STEP: receipt["step"], f"{_MINI_PREFIX}status": receipt["status"]}
+    for name, score in scores.items():
+        if "value" in score:
+            metrics[f"{_MINI_PREFIX}{name}/{score['metric']}"] = score["value"]
+    for field in ("n_scored", "n_attempted", "n_expected", "n_infra_errors", "n_excused_outages"):
+        metrics[f"{_MINI_PREFIX}{field}"] = sum(score.get(field, 0) for score in scores.values())
+    if receipt["pooled_score"] is not None:
+        metrics[f"{_MINI_PREFIX}avg_score"] = receipt["pooled_score"]
+        chat, agent = mini_evaluations("lite")
+        for group, selections in (("chat", chat), ("agent", agent)):
+            metrics[f"{_MINI_PREFIX}{group}_average"] = mean(scores[item.name]["value"] for item in selections)
+    return metrics
+
+
+def _log_mini_lite(entity: str, project: str, attempt_id: str, metrics: dict[str, float | int | str]) -> None:
+    settings = wandb.Settings(
+        api_key=require_secret("WANDB_API_KEY"),
+        mode="shared",
+        x_primary=False,
+        x_update_finish_state=False,
+        x_label=f"mini-lite-{metrics[_MINI_STEP]}",
+        x_disable_stats=True,
+        console="off",
+    )
+    with wandb.init(entity=entity, project=project, id=attempt_id, resume="must", settings=settings) as run:
+        run.define_metric(f"{_MINI_PREFIX}*", step_metric=_MINI_STEP)
+        run.log(metrics)
+
+
+def _publish_mini_metrics(attempt: AttemptRecord, receipt: dict) -> None:
+    config = attempt.native.config
+    trainer = config["skyrl"]["trainer"]
+    if "wandb" not in trainer.get("logger", ()):
+        return
+    project = attempt.index.wandb_project if attempt.index else trainer["project_name"]
+    # Bound W&B startup and shutdown so an outage cannot block the checkpoint watcher.
+    entity = config["iris"]["wandb_entity"]
+    writer = multiprocessing.get_context("spawn").Process(
+        target=_log_mini_lite, args=(entity, project, attempt.attempt_id, _mini_lite_metrics(receipt))
+    )
+    writer.start()
+    writer.join(_WANDB_TIMEOUT)
+    if writer.is_alive():
+        writer.kill()
+        writer.join()
+    if writer.exitcode:
+        logger.warning("W&B upload failed for %s at step %s", attempt.attempt_id, receipt["step"])
+
+
 def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished: Event, cancelled: Event) -> None:
     """Score new committed checkpoints while training runs."""
     root = checkpoint_scores_path(output)
@@ -373,6 +431,8 @@ def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished:
                         score = _read_json(score_dir / f"{step}.json")
                         if score.get("pooled_score") is not None:
                             _write_best(root, _read_scores(root), score["settings_key"])
+                        if score.get("seconds"):
+                            _publish_mini_metrics(attempt, score)
                     continue
         except Exception:
             logger.exception("Checkpoint scoring could not read or write %s", output)
