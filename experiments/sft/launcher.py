@@ -122,6 +122,7 @@ _GPU_HOST_RAM_GB_PER_DEVICE = 96
 _GPU_HOST_DISK_GB_PER_DEVICE = 48
 LLAMA3_CHAT_EOS_TOKEN_IDS = (128001, 128009)  # <|end_of_text|> and <|eot_id|>
 _HF_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+_XLA_FLAGS_ENV = "XLA_FLAGS"
 
 
 @dataclass(frozen=True)
@@ -280,6 +281,9 @@ def _levanter_pod_config(
     gpu_allocator = not ctx.is_fingerprint and isinstance(resources.device, GpuConfig)
     if gpu_allocator:
         _validate_gpu_mesh(spec, resources)
+    env_vars = dict(spec.env_vars)
+    if spec.xla_flags:
+        env_vars[_XLA_FLAGS_ENV] = " ".join(spec.xla_flags)
     return TrainLmOnPodConfig(
         train_config=_levanter_train_config(
             spec,
@@ -294,7 +298,7 @@ def _levanter_pod_config(
         ),
         resources=resources,
         output_path=ctx.output_path,
-        env_vars={"XLA_FLAGS": " ".join(spec.xla_flags)} if spec.xla_flags else None,
+        env_vars=env_vars or None,
         auto_build_caches=data_config.auto_build_caches,
     )
 
@@ -613,11 +617,15 @@ class SFTSpec:
     num_train_steps: int | None = None
     num_train_epochs: int | None = None
     hf_save_dtype: str | None = None
+    mp: str = field(default=_MARIN_PRECISION, metadata={"fingerprint_omit_value": _MARIN_PRECISION})
+    """jmp dtype policy string, e.g. ``p=bfloat16,c=bfloat16,o=bfloat16`` for 16-bit training."""
     field_dtype_overrides: Mapping[str, str] = field(default_factory=dict)
     wandb_project: str = "marin-sft-launcher"
     prepared_data: PreparedData | None = None
     per_device_parallelism: int = -1
     xla_flags: tuple[str, ...] = ()
+    env_vars: tuple[tuple[str, str], ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
+    """Extra environment variables for the training pod; ``XLA_FLAGS`` comes from ``xla_flags``."""
     checkpointer: CheckpointerConfig = field(
         default_factory=lambda: CheckpointerConfig(
             save_interval=timedelta(minutes=30), keep=None, keep_last_temporary_checkpoints=1
@@ -636,6 +644,8 @@ class SFTSpec:
     def __post_init__(self) -> None:
         if self.per_device_parallelism != -1 and self.per_device_parallelism <= 0:
             raise ValueError("per_device_parallelism must be -1 or positive")
+        if any(name == _XLA_FLAGS_ENV for name, _ in self.env_vars):
+            raise ValueError(f"Set {_XLA_FLAGS_ENV} through xla_flags, not env_vars")
         if (self.num_train_steps is None) == (self.num_train_epochs is None):
             raise ValueError("Set exactly one of num_train_steps or num_train_epochs.")
         if self.prepared_data is not None and self.num_train_epochs is not None:
@@ -833,7 +843,7 @@ def _trainer(
         num_train_steps=num_train_steps,
         steps_per_eval=500,
         jax_config=jax_config,
-        mp=jmp.get_policy(_MARIN_PRECISION),
+        mp=jmp.get_policy(spec.mp),
         field_dtype_overrides={name: jnp.dtype(dtype) for name, dtype in spec.field_dtype_overrides.items()},
         per_device_parallelism=spec.per_device_parallelism,
         use_explicit_mesh_axes=use_explicit_mesh_axes,
