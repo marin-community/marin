@@ -130,8 +130,8 @@ LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/l
 ``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
 
 CURRICULUM_EASY_TEST_IMPORTS = (
-    # TaskTrove curriculum-easy tests need these imports. The pins predate EXCLUDE_NEWER and resolve
-    # to the same versions on Linux aarch64 and x86_64, so both use one lock.
+    # TaskTrove curriculum-easy tests need these imports. The pins predate EXCLUDE_NEWER
+    # and resolve to the same versions on Linux aarch64 and x86_64, so both use one lock.
     "boto3==1.43.108",
     "gensim==4.4.0",  # the whatlies language task (5e030af33c00) imports it
     "pscript==0.8.1",  # the bokeh-like FuncTickFormatter task (02ba41a8ce8a) compares py2js output
