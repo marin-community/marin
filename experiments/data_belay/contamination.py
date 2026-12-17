@@ -35,7 +35,7 @@ from experiments.datakit.reference_pipeline import (
     require_prebuilt_inputs,
     select_sources,
 )
-from experiments.datasets.eval_policy_answer_bpb import TASKS, TASKS_BY_NAME, AnswerTask, TaskGroup, sampled_rows
+from experiments.datasets.eval_policy_answer_bpb import TASKS, TASKS_BY_NAME, TaskGroup, sampled_rows
 from experiments.datasets.paloma import _PALOMA_SUBSETS
 from experiments.datasets.uncheatable import UNCHEATABLE_SUBSETS
 
@@ -302,11 +302,10 @@ def scan_cache(cache_path: str, train_cache: str, tokenizer: str, documents: int
         for path in parquet_files(items_dir)
         for row in read_table(path, ["id", "eval", "question", "choices"]).to_pylist()
     )
-    scored_rows = {name: _task_rows(TASKS_BY_NAME[name]) for name in SAMPLED_SETS}
+    scored_rows = {}
+    for name in SAMPLED_SETS:
+        task = TASKS_BY_NAME[name]
+        scored_rows[name] = sampled_rows(task.repo, task.config, task.split, task.revision)
     return report_marks(
         marked_items(attributes, documents), scored_items(items, scored_rows), documents, attributes.main_output_dir
     )
-
-
-def _task_rows(task: AnswerTask) -> list[dict]:
-    return sampled_rows(task.repo, task.config, task.split, task.revision)
