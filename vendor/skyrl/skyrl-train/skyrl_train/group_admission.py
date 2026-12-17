@@ -8,8 +8,11 @@ from types import MappingProxyType
 from typing import Mapping, Protocol, Sequence
 
 import numpy as np
+from loguru import logger
 
 from marinskyrl.runtime_options import AdvantageEstimator
+
+ROLLOUT_LOGPROBS_AVAILABLE_KEY = "rollout_logprobs_available"
 
 
 @dataclass(frozen=True)
@@ -135,6 +138,7 @@ class AdmissionRejection(StrEnum):
     PHYSICAL_GROUP_SIZE = "physical_group_size"
     BELOW_MINIMUM_GROUP_SIZE = "below_minimum_group_size"
     MISSING_ROLLOUT_LOGPROBS = "missing_rollout_logprobs"
+    # This rejection covers missing and malformed rows. AdmissionDecision carries the specific failure.
     MISSING_BEHAVIOR_TOPK = "missing_behavior_topk"
     DUPLICATE_UID = "duplicate_uid"
 
@@ -154,6 +158,7 @@ class AdmissionDecision:
     """Pure admission result; queue routing is owned by the caller."""
 
     rejections: tuple[AdmissionRejection, ...] = ()
+    validation_error: str | None = None
 
     @property
     def accepted(self) -> bool:
@@ -196,6 +201,8 @@ class TrainingGroupInvariantError(ValueError):
         self.expected_physical_count = expected_physical_count
         self.row_indices = tuple(row_indices)
         reasons = ", ".join(rejection.value for rejection in decision.rejections)
+        if decision.validation_error:
+            reasons += f": {decision.validation_error}"
         super().__init__(
             f"training group {uid!r} violates the resolved group invariant: {reasons} "
             f"(physical_count={physical_count}, expected={expected_physical_count}, "
@@ -252,6 +259,18 @@ class _GroupFacts:
     has_rollout_logprobs: bool
 
 
+def _sampled_scores(scores: np.ndarray, active: np.ndarray, row: int) -> np.ndarray:
+    if scores.shape != active.shape:
+        raise ValueError(
+            f"rollout_logprobs row {row} must align with response_ids, got {scores.shape} and {active.shape}"
+        )
+    return scores[active]
+
+
+def _valid_logprobs(scores: np.ndarray) -> bool:
+    return np.isfinite(scores).all() and (scores <= 0).all()
+
+
 def _inspect_group(group: GeneratedGroup) -> _GroupFacts:
     batch = group.trajectory_batch
     response_ids_value = batch.get("response_ids")
@@ -285,20 +304,16 @@ def _inspect_group(group: GeneratedGroup) -> _GroupFacts:
     )
 
     rollout_logprobs = _aligned_sequence(batch, "rollout_logprobs", row_count)
+    available = _aligned_sequence(batch, ROLLOUT_LOGPROBS_AVAILABLE_KEY, row_count)
     has_trainable_rollout_logprobs = rollout_logprobs is not None
     if rollout_logprobs is not None:
-        for row_index, (response, loss_mask, logprobs) in enumerate(
-            zip(response_ids, loss_masks, rollout_logprobs, strict=True)
-        ):
+        for row_index, (loss_mask, logprobs) in enumerate(zip(loss_masks, rollout_logprobs, strict=True)):
             if not isinstance(logprobs, np.ndarray) or logprobs.ndim != 1:
                 raise ValueError(f"rollout_logprobs row {row_index} must be a one-dimensional array")
-            if len(response) != len(logprobs):
-                raise ValueError(
-                    f"rollout_logprobs row {row_index} must align with response_ids, "
-                    f"got {len(logprobs)} and {len(response)}"
-                )
-            trained_logprobs = logprobs[np.asarray(loss_mask, dtype=bool)]
-            if not np.isfinite(trained_logprobs).all() or (trained_logprobs > 0).any():
+            trained_logprobs = _sampled_scores(logprobs, np.asarray(loss_mask, dtype=bool), row_index)
+            if trained_logprobs.size and available is not None and not available[row_index]:
+                has_trainable_rollout_logprobs = False
+            elif not _valid_logprobs(trained_logprobs):
                 has_trainable_rollout_logprobs = False
 
     return _GroupFacts(
@@ -315,25 +330,63 @@ def group_is_fully_excluded_from_training(trajectory_batch: Mapping[str, object]
     return facts.trainable_count == 0 and facts.baseline_contributor_count == 0
 
 
-def _has_behavior_topk(batch: Mapping[str, object], width: int) -> bool:
-    masks = batch["loss_masks"]
-    indices = batch.get("student_topk_indices")
-    logprobs = batch.get("behavior_topk_logprobs")
-    for values in (indices, logprobs):
-        if not isinstance(values, Sequence) or len(values) != len(masks):
-            return False
-    for mask, row_indices, row_logprobs in zip(masks, indices, logprobs, strict=True):
-        if not any(mask):
-            continue
-        for values in (row_indices, row_logprobs):
-            if not isinstance(values, np.ndarray) or values.shape != (len(mask), width):
-                return False
-        if not np.issubdtype(row_indices.dtype, np.integer) or row_logprobs.dtype.kind not in "iuf":
-            return False
-        eligible = np.asarray(mask, dtype=bool)
-        if (row_indices[eligible] < 0).any() or not np.isfinite(row_logprobs[eligible]).all():
-            return False
-    return True
+PROBABILITY_TOLERANCE = 1e-4
+
+
+def validate_response_topk(batch: Mapping[str, object], width: int | None) -> None:
+    """Require one full-width row of sampler evidence per response token.
+
+    Training candidates are the sampler's highest-scoring tokens. Masked
+    tokens keep their offsets but need no valid scores.
+    """
+    if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
+        raise ValueError("candidate scoring requires a positive integer width")
+    responses = batch["response_ids"]
+    count = len(responses)
+    indices = _aligned_sequence(batch, "student_topk_indices", count)
+    scores = _aligned_sequence(batch, "behavior_topk_logprobs", count)
+    masks = _aligned_sequence(batch, "loss_masks", count)
+    sampled = _aligned_sequence(batch, "rollout_logprobs", count)
+    available = _aligned_sequence(batch, ROLLOUT_LOGPROBS_AVAILABLE_KEY, count)
+    if indices is None or scores is None or masks is None:
+        raise ValueError("student-selected scoring requires rollout top-K indices, behavior scores and loss masks")
+    for row, tokens in enumerate(responses):
+        ids, values = indices[row], scores[row]
+        if not isinstance(ids, np.ndarray) or not isinstance(values, np.ndarray):
+            raise ValueError("candidate IDs and scores must be arrays")
+        if ids.shape != (len(tokens), width) or values.shape != ids.shape:
+            raise ValueError("candidate width and response length must match the training request")
+        if ids.dtype.kind not in "iu" or not np.can_cast(ids.dtype, np.int64) or values.dtype.kind not in "iuf":
+            raise ValueError("candidate rows require integer token IDs and numeric scores")
+        mask = np.asarray(masks[row])
+        if mask.shape != (len(tokens),) or not np.isin(mask, (0, 1)).all():
+            raise ValueError("student-selected loss masks must align with response tokens")
+        # Keep temporary arrays, especially the sort, to one response.
+        active = mask.astype(bool)
+        ids = ids[active]
+        values = values[active].astype(np.float32, copy=False)
+        ordered = np.sort(ids, axis=-1)
+        if (ids < 0).any() or (ordered[:, 1:] == ordered[:, :-1]).any():
+            raise ValueError("trainable candidate IDs must be nonnegative and unique")
+        if not _valid_logprobs(values):
+            raise ValueError("trainable candidate scores must be finite and nonpositive")
+        mass = np.exp(values).sum(-1)
+        if sampled is not None and (available is None or available[row]):
+            chosen = _sampled_scores(np.asarray(sampled[row]), active, row)
+            if not _valid_logprobs(chosen):
+                raise ValueError("sampled scores must be finite and nonpositive")
+            matches = ids == np.asarray(tokens)[active, None]
+            rows, cols = np.nonzero(matches)
+            if not np.allclose(values[rows, cols], chosen[rows], rtol=0, atol=PROBABILITY_TOLERANCE):
+                raise ValueError("behavior top-k and sampled scores disagree for the same token IDs")
+
+            # Training rows hold the sampler's actual top K. Count a sampled token outside that set once.
+            omitted = ~matches.any(axis=1)
+            if (omitted & (chosen > values.min(axis=1) + PROBABILITY_TOLERANCE)).any():
+                raise ValueError("sampled token outside the top K outranks a candidate")
+            mass[omitted] += np.exp(chosen[omitted])
+        if (mass > 1 + PROBABILITY_TOLERANCE).any():
+            raise ValueError("candidate and sampled probabilities exceed unit mass")
 
 
 class GroupAdmissionPolicy:
@@ -370,13 +423,15 @@ class GroupAdmissionPolicy:
             rejections.append(AdmissionRejection.BELOW_MINIMUM_GROUP_SIZE)
         if self.rollout_logprobs_required and facts.trainable_count > 0 and not facts.has_rollout_logprobs:
             rejections.append(AdmissionRejection.MISSING_ROLLOUT_LOGPROBS)
-        if (
-            self.student_topk_width is not None
-            and facts.trainable_count > 0
-            and not _has_behavior_topk(group.trajectory_batch, self.student_topk_width)
-        ):
-            rejections.append(AdmissionRejection.MISSING_BEHAVIOR_TOPK)
-        return AdmissionDecision(tuple(rejections))
+        validation_error = None
+        if self.student_topk_width is not None and facts.trainable_count > 0:
+            try:
+                validate_response_topk(group.trajectory_batch, self.student_topk_width)
+            except ValueError as error:
+                validation_error = str(error)
+                logger.warning("Rejected rollout candidates: {}", validation_error)
+                rejections.append(AdmissionRejection.MISSING_BEHAVIOR_TOPK)
+        return AdmissionDecision(tuple(rejections), validation_error=validation_error)
 
     def evaluate_batch(
         self,
@@ -399,6 +454,7 @@ class GroupAdmissionPolicy:
             "loss_masks",
             "exclude_from_baseline",
             "rollout_logprobs",
+            ROLLOUT_LOGPROBS_AVAILABLE_KEY,
             "is_last_step",
             "student_topk_indices",
             "behavior_topk_logprobs",

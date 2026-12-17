@@ -21,7 +21,6 @@ from cert_issuers import (  # pyrefly: ignore[missing-import]
     CertIssuersStackArgs,
 )
 from cloudflare_access import (  # pyrefly: ignore[missing-import]
-    GRAFANA_PUBLIC_HOST,
     IRIS_PUBLIC_HOST,
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
@@ -683,21 +682,32 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
 
 
 @pytest.mark.parametrize(
-    ("enable_dns_cutover", "enable_grafana_cutover"),
+    ("enable_dns_cutover", "enable_grafana_cutover", "enable_marina_cutover"),
     [
-        (False, False),
-        (True, False),
-        (False, True),
-        (True, True),
+        (False, False, False),
+        (True, False, False),
+        (False, True, False),
+        (False, False, True),
+        (True, True, False),
+        (True, True, True),
     ],
 )
 @pulumi.runtime.test
 def test_cloudflare_access_gating_and_policy_isolation(
     enable_dns_cutover: bool,
     enable_grafana_cutover: bool,
+    enable_marina_cutover: bool,
 ) -> pulumi.Output[None]:
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
+
+    protected_resources: dict[str, bool | None] = {}
+
+    def _record_protection(
+        args: pulumi.ResourceTransformationArgs,
+    ) -> pulumi.ResourceTransformationResult | None:
+        protected_resources[args.name] = args.opts.protect
+        return None
 
     component = CloudflareControlPlaneAccess(
         "cf",
@@ -710,7 +720,9 @@ def test_cloudflare_access_gating_and_policy_isolation(
             iris_allowed_idps=("idp-1", "idp-2"),
             enable_dns_cutover=enable_dns_cutover,
             enable_grafana_cutover=enable_grafana_cutover,
+            enable_marina_cutover=enable_marina_cutover,
         ),
+        opts=pulumi.ResourceOptions(transformations=[_record_protection]),
     )
 
     def _assert_graph(_: Any) -> None:
@@ -720,39 +732,122 @@ def test_cloudflare_access_gating_and_policy_isolation(
         if enable_dns_cutover:
             expected_hosts.update({"openbao.oa.dev", "iris.oa.dev", "finelog.oa.dev", "loom.oa.dev"})
         if enable_grafana_cutover:
-            expected_hosts.add(GRAFANA_PUBLIC_HOST)
+            expected_hosts.add("grafana.oa.dev")
+        expected_marina_dns_hosts = {
+            "marina.oa.dev",
+            "echo.oa.dev",
+            "evaldash.oa.dev",
+            "applets.marina.oa.dev",
+            "filer.marina.oa.dev",
+            "public.applets.marina.oa.dev",
+            "atlas.oa.dev",
+        }
+        if enable_marina_cutover:
+            expected_hosts.update(expected_marina_dns_hosts)
         assert set(by_host.keys()) == expected_hosts
+        for dns_res in dns_resources:
+            assert protected_resources[dns_res.name] is True
+            assert dns_res.inputs["type"] == "CNAME"
+            assert dns_res.inputs["content"] == "control-plane.208261-marin-gpu.coreweave.app"
         if enable_dns_cutover:
             assert by_host["openbao.oa.dev"]["proxied"] is False
             assert by_host["iris.oa.dev"]["proxied"] is True
             assert by_host["finelog.oa.dev"]["proxied"] is False
             assert by_host["loom.oa.dev"]["proxied"] is False
         if enable_grafana_cutover:
-            assert by_host[GRAFANA_PUBLIC_HOST]["proxied"] is True
+            assert by_host["grafana.oa.dev"]["proxied"] is True
+        if enable_marina_cutover:
+            for host in expected_marina_dns_hosts:
+                assert by_host[host]["proxied"] is True
+                assert by_host[host]["ttl"] == 1
 
         token_resources = [
             r
             for r in mocks.resources
             if r.typ == "cloudflare:index/zeroTrustAccessServiceToken:ZeroTrustAccessServiceToken"
         ]
-        assert {r.inputs["name"] for r in token_resources} == {"iris-grafana"}
+        assert {r.inputs["name"] for r in token_resources} == {
+            "iris-grafana",
+            "iris-marina",
+            "marina-loom",
+        }
 
         apps = {
             r.inputs["domain"]: r.inputs
             for r in mocks.resources
             if r.typ == "cloudflare:index/zeroTrustAccessApplication:ZeroTrustAccessApplication"
         }
-        assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
+        expected_marina_auth_hosts = (
+            "marina.oa.dev",
+            "applets.marina.oa.dev",
+            "echo.oa.dev",
+            "evaldash.oa.dev",
+            "filer.marina.oa.dev",
+        )
+        expected_marina_public_only_hosts = (
+            "public.applets.marina.oa.dev",
+            "atlas.oa.dev",
+        )
+        assert set(apps.keys()) == {"iris.oa.dev", "grafana.oa.dev", "marina.oa.dev"}
+        for public_host in expected_marina_public_only_hosts:
+            assert public_host not in apps
 
-        policies = apps[IRIS_PUBLIC_HOST]["policies"]
-        assert is_rpc_secret(policies)
-        iris_policies = {p["name"]: p for p in unwrap_rpc_secret(policies)}
+        # Iris permits openathena.ai + explicit email (secret) + only Iris service tokens (never Marina tokens).
+        assert apps["iris.oa.dev"]["sessionDuration"] == "24h"
+        iris_raw_policies = apps["iris.oa.dev"]["policies"]
+        assert is_rpc_secret(iris_raw_policies)
+        iris_policies = {p["name"]: p for p in unwrap_rpc_secret(iris_raw_policies)}
         iris_includes = iris_policies["Iris Human SSO"]["includes"]
         assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in iris_includes)
+        assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
+        iris_token_ids = {
+            inc.get("serviceToken", inc.get("service_token", {})).get("tokenId")
+            or inc.get("serviceToken", inc.get("service_token", {})).get("token_id")
+            for inc in iris_policies["Iris Service Tokens"]["includes"]
+        }
+        assert iris_token_ids == {
+            "service-token-iris-grafana-id",
+            "service-token-iris-marina-id",
+        }
+
+        # Marina covers all 5 authenticated hosts under one shared Access app (one `aud`),
+        # excluding public unauthenticated applet hosts, and admits only Marina service tokens.
+        marina_app = apps["marina.oa.dev"]
+        assert marina_app["sessionDuration"] == "8h"
+        assert marina_app["httpOnlyCookieAttribute"] is True
+        assert marina_app["sameSiteCookieAttribute"] == "lax"
+        assert marina_app["enableBindingCookie"] is True
+        marina_destinations = marina_app["destinations"]
+        assert len(marina_destinations) == len(expected_marina_auth_hosts)
+        assert {(d["type"], d["uri"]) for d in marina_destinations} == {
+            ("public", host) for host in expected_marina_auth_hosts
+        }
+        marina_dest_uris = {d["uri"] for d in marina_destinations}
+        for public_host in expected_marina_public_only_hosts:
+            assert public_host not in marina_dest_uris
+
+        marina_raw_policies = marina_app["policies"]
+        assert is_rpc_secret(marina_raw_policies)
+        marina_policies = {p["name"]: p for p in unwrap_rpc_secret(marina_raw_policies)}
+        assert marina_policies["Marina Human SSO"]["decision"] == "allow"
+        marina_human_includes = marina_policies["Marina Human SSO"]["includes"]
+        assert any(
+            inc.get("emailDomain", inc.get("email_domain", {})).get("domain") == "openathena.ai"
+            for inc in marina_human_includes
+        )
+        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in marina_human_includes)
+        assert marina_policies["Marina Service Tokens"]["decision"] == "non_identity"
+        marina_token_ids = {
+            inc.get("serviceToken", inc.get("service_token", {})).get("tokenId")
+            or inc.get("serviceToken", inc.get("service_token", {})).get("token_id")
+            for inc in marina_policies["Marina Service Tokens"]["includes"]
+        }
+        assert marina_token_ids == {"service-token-marina-loom-id"}
+        assert iris_token_ids.isdisjoint(marina_token_ids)
 
         # Grafana keeps domain-only SSO.
-        assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"
-        grafana_policies = apps[GRAFANA_PUBLIC_HOST]["policies"]
+        assert apps["grafana.oa.dev"]["sessionDuration"] == "8h"
+        grafana_policies = apps["grafana.oa.dev"]["policies"]
         assert len(grafana_policies) == 1
         assert grafana_policies[0]["decision"] == "allow"
         grafana_includes = grafana_policies[0]["includes"]
@@ -772,6 +867,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
     return pulumi.Output.all(
         component.iris_aud,
         component.grafana_aud,
+        component.marina_aud,
         all_secrets_flagged.apply(_assert_secrets),
     ).apply(_assert_graph)
 

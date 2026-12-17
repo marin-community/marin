@@ -79,8 +79,8 @@ def caller_id() -> str:
 
 def checked_url(url: str) -> str:
     parsed = urlsplit(url)
-    if parsed.scheme not in ("s3", "gs") or not parsed.netloc or parsed.query or parsed.fragment:
-        raise HTTPException(400, "Enter an s3://bucket/key or gs://bucket/key URL.")
+    if parsed.scheme != "s3" or not parsed.netloc or parsed.query or parsed.fragment:
+        raise HTTPException(400, "Enter an s3://bucket/key URL.")
     return url
 
 
@@ -318,7 +318,8 @@ def create_api(services: AppletServices) -> FastAPI:
     @api.get("/browse")
     def browse(url: str = "", token: str | None = None) -> dict:
         if not url:
-            return {"entries": json_value([asdict(entry) for entry in list_entries("")]), "next_token": None}
+            entries = [asdict(entry) for entry in list_entries("") if entry.url.startswith("s3://")]
+            return {"entries": json_value(entries), "next_token": None}
         checked_url(url)
         fs, path = filesystem_for(url)
         entries, next_token = fs.listing.page(path, token, "/")

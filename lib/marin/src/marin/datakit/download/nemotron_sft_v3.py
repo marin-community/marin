@@ -27,14 +27,17 @@ from marin.datakit.chat_normalize import (
     validate_chat_messages,
     validate_tool_definitions,
 )
+from marin.datakit.chat_render import TRAIN_MESSAGES_COLUMN
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
+from marin.datakit.download.nemotron_lean_upgrade import LeanUpgrade, upgrade_messages
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
 from marin.datakit.multilingual_math import MULTILINGUAL_V2_LANGUAGES, multilingual_math_defect
 from marin.execution.step_spec import StepSpec
 
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
 MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
+TRAIN_MESSAGES_VERSION = "2026.12.05"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
 _SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
@@ -65,6 +68,7 @@ _SWE_V2_FAMILY = "swe_v2"
 _SWE_V2_AGENTLESS_PARTITION = "agentless"
 _UUID_FIELD = "uuid"
 _EXCLUDED_UUIDS_KEY = "excluded_uuids"
+_LEAN_UPGRADE_KEY = "lean_upgrade"
 # The source response uses separate reasoning_content, so this wire-format request conflicts with Marin's template.
 _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
     "\n\nOutput format requirement: Please put your reasoning tokens in a separate code block, starting with <think> "
@@ -226,6 +230,44 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
 
 
 SOURCE_CHAT_SCHEMA = pa.schema([*CHAT_SCHEMA, pa.field("source_train_turns", pa.list_(pa.bool_()))])
+INSTRUCTION_FOLLOWING_CHAT_SCHEMA = SOURCE_CHAT_SCHEMA.append(pa.field(TRAIN_MESSAGES_COLUMN, pa.list_(pa.bool_())))
+
+
+def _assistant_runs(roles: list[str]) -> list[list[int]]:
+    """Indices of each maximal run of consecutive assistant messages."""
+    runs: list[list[int]] = []
+    for index, role in enumerate(roles):
+        if role != "assistant":
+            continue
+        if runs and runs[-1][-1] == index - 1:
+            runs[-1].append(index)
+        else:
+            runs.append([index])
+    return runs
+
+
+def train_messages_from_source(
+    source_roles: list[str], source_train_turns: list[bool], output_roles: list[str]
+) -> list[bool]:
+    """Map per-source-message training flags onto the normalized output messages.
+
+    Normalization can split one source assistant message (reasoning plus answer) into several output
+    messages, so flags are carried per run of consecutive assistant messages: the n-th source run maps to
+    the n-th output run. A run must be uniformly trained or untrained. Non-assistant messages are never
+    trained, so their flag is False.
+    """
+    source_runs = _assistant_runs(source_roles)
+    output_runs = _assistant_runs(output_roles)
+    if len(source_runs) != len(output_runs):
+        raise ValueError("Source and normalized conversations have different assistant turns")
+    flags = [False] * len(output_roles)
+    for source_run, output_run in zip(source_runs, output_runs, strict=True):
+        trained = source_train_turns[source_run[0]]
+        if any(source_train_turns[index] != trained for index in source_run):
+            raise ValueError("Source train_turns differ within one assistant turn")
+        for index in output_run:
+            flags[index] = trained
+    return flags
 
 
 def _canonical_json(value: object) -> str:
@@ -427,6 +469,12 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         validate_chat_messages(normalized_messages)
         validate_tool_definitions(kwargs.get("tools", []), normalized_messages)
         document["source_train_turns"] = source_train_turns
+        if family == _RESTORED_CHAT_FAMILY and source_train_turns is not None:
+            document[TRAIN_MESSAGES_COLUMN] = train_messages_from_source(
+                [message["role"] for message in messages],
+                source_train_turns,
+                [message["role"] for message in document["messages"]],
+            )
     except (UnicodeError, ValueError) as error:
         counters.pipeline.update_counter(f"{counter}/quarantined/{type(error).__name__}", 1)
         return []
@@ -480,6 +528,32 @@ def _drop_excluded_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
         yield row
 
 
+def _upgrade_lean_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
+    """Keep the Lean rows whose own proof passes on Lean v4.34.1, with the upgrade's renames.
+
+    The upgrade held in Zephyr shared data lists the rows to keep. Rows it leaves out, or whose renames do not carry
+    over into the conversation, are dropped.
+    """
+    upgrade: LeanUpgrade = zephyr_worker_ctx().get_shared(_LEAN_UPGRADE_KEY)
+    counter = "nemotron_sft_v3/lean_upgrade"
+    for row in rows:
+        uuid = row[_UUID_FIELD]
+        if uuid in upgrade.unchanged:
+            counters.pipeline.update_counter(f"{counter}/unchanged", 1)
+            yield row
+            continue
+        proof = upgrade.renamed.get(uuid)
+        if proof is None:
+            counters.pipeline.update_counter(f"{counter}/not_kept", 1)
+            continue
+        messages = upgrade_messages(_parse_messages(row.get("messages")), proof)
+        if messages is None:
+            counters.pipeline.update_counter(f"{counter}/renames_not_carried", 1)
+            continue
+        counters.pipeline.update_counter(f"{counter}/renamed", 1)
+        yield {**row, "messages": messages}
+
+
 def transform_chat(
     input_path: str,
     output_path: str,
@@ -487,8 +561,13 @@ def transform_chat(
     family: str,
     partition_name: str,
     excluded_uuids: frozenset[str] = frozenset(),
+    lean_upgrade: LeanUpgrade | None = None,
 ) -> None:
-    """Convert one pinned partition to chat documents, dropping rows whose `uuid` is in `excluded_uuids`."""
+    """Convert one pinned partition to chat documents.
+
+    Rows whose `uuid` is in `excluded_uuids` are dropped. With `lean_upgrade`, only the rows it keeps remain, with its
+    renames carried into the conversation.
+    """
     _, _, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
     file_glob = partitions[partition_name]
     files = Dataset.from_files(prefix_join(input_path, file_glob))
@@ -505,14 +584,22 @@ def transform_chat(
     if excluded_uuids:
         context.put(_EXCLUDED_UUIDS_KEY, excluded_uuids)
         rows = rows.map_shard(_drop_excluded_rows)
+    if lean_upgrade is not None:
+        # The upgrade holds about 280 MB of renamed proofs, so it goes to shared data rather than into the plan.
+        context.put(_LEAN_UPGRADE_KEY, lean_upgrade)
+        rows = rows.map_shard(_upgrade_lean_rows)
     pipeline = rows.flat_map(
         lambda row: row_to_chat_doc(row, family=family, partition_name=partition_name)
     ).write_parquet(
         prefix_join(output_path, "data-{shard:05d}-of-{total:05d}.parquet"),
-        schema=SOURCE_CHAT_SCHEMA,
+        schema=_source_chat_schema(family),
         skip_existing=True,
     )
     context.execute(pipeline)
+
+
+def _source_chat_schema(family: str) -> pa.Schema:
+    return INSTRUCTION_FOLLOWING_CHAT_SCHEMA if family == _RESTORED_CHAT_FAMILY else SOURCE_CHAT_SCHEMA
 
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:
@@ -521,6 +608,9 @@ def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str
         hash_attrs["repair_version"] = repair_version
     if _is_multilingual_math(family, partition_name):
         hash_attrs["math_reply_filter"] = MULTILINGUAL_MATH_FILTER_VERSION
+    # Re-key only the family whose rows carry train_turns, so its outputs gain train_messages.
+    if family == _RESTORED_CHAT_FAMILY:
+        hash_attrs[TRAIN_MESSAGES_COLUMN] = TRAIN_MESSAGES_VERSION
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
         deps=[download],
@@ -554,7 +644,7 @@ def nemotron_sft_v3_chat_normalize_steps() -> dict[str, tuple[StepSpec, ...]]:
             normalized = normalize_chat_step(
                 name=f"normalized-chat/nemotron_sft_v3/{family}/{partition_name}",
                 download=processed,
-                output_schema=SOURCE_CHAT_SCHEMA,
+                output_schema=_source_chat_schema(family),
             )
             steps[f"nemotron_sft_v3/{family}/{partition_name}"] = *inputs, processed, normalized
     return steps
