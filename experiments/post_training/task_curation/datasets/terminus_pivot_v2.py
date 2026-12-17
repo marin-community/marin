@@ -3,7 +3,6 @@
 
 """Filter the pinned Terminal-Pivot v1 tasks and grade progress with a next-action judge."""
 
-import base64
 import hashlib
 import json
 import re
@@ -22,11 +21,12 @@ from taskcompendium.models import (
     ResourceGroups,
     Source,
     TaskSpec,
+    TextMessage,
 )
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
-from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.spec import (
     RUBRIC_LABELS,
     ExtractGroup,
@@ -36,7 +36,9 @@ from verifyit.spec import (
     StripReasoningBlocks,
 )
 
-from experiments.post_training.task_curation.datasets.environments import TERMINUS_GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.terminus_pivot import DATASET as V1_DATASET
+from experiments.post_training.task_curation.datasets.terminus_pivot import REVISION as V1_REVISION
 from experiments.post_training.task_curation.datasets.terminus_schemas import TERMINUS_2_SCHEMA
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import (
@@ -50,19 +52,19 @@ from experiments.post_training.task_curation.source import (
 DATASET = "open-athena/atlas-terminal-pivot-oracle-20261115-v1"
 REVISION = "749601f48a75f03d4068e5d2106ffed706f5fec7"
 UPSTREAM = SourceReference(
-    "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
-    "eaef26944643644c8a3dbbf361ce6128142f5976",
-    "https://huggingface.co/datasets/nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1/tree/eaef26944643644c8a3dbbf361ce6128142f5976",
+    V1_DATASET,
+    V1_REVISION,
+    f"https://huggingface.co/datasets/{V1_DATASET}/tree/{V1_REVISION}",
 )
 VARIANT = "v2"
 VERSION = "2026.12.02.1"
-IMPORTER_REVISION = "taskcompendium-terminus-pivot-judge-v2"
 GRADER_VERSION = "terminus-action-judge-v2"
 JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 JUDGE_REASONING_EFFORT = "medium"
 JUDGE_RETRY_TOKENS = 16384
 JUDGE_REQUEST_TIMEOUT = 120.0
 HISTORY_CHAR_LIMIT = 120_000
+TRUNCATION_MARKER = "[earlier terminal output truncated]\n\n"
 HISTORY_RESOURCE = "terminal_history.txt"
 REFERENCE_RESOURCE = "solution/reference.json"
 
@@ -133,7 +135,6 @@ ACTION_OBJECT_FALLBACK = r'(\{\s*"analysis"[\s\S]*\})'
 TERMINAL_OUTPUT_PREFIX = "New Terminal Output:"
 PROMPT_SUFFIX = re.compile(r"[#$]\s*$")
 CONTINUATION_TOKENS = frozenset({">", '"', "'", "`", "|", "&&", "||", ")", "(", "\\"})
-DROP_REASONS = ("leak_prefix", "wait_reference", "degenerate_final_state")
 
 TERMINUS_RUBRIC = """Judge whether the candidate is a correct, progress-making next action toward the terminal task,
 judged from the visible history, with the recorded teacher action as evidence. Equivalent alternatives pass; waits
@@ -145,7 +146,7 @@ def reference_action(task: TaskSpec) -> dict[str, Any]:
     """The pinned teacher action stored as the oracle resource ``solution/reference.json``."""
     for resource in task.resources.oracle:
         if resource.path == REFERENCE_RESOURCE:
-            return json.loads(base64.b64decode(resource.source.content_base64).decode("utf-8"))
+            return json.loads(resource_bytes(resource).decode("utf-8"))
     raise ValueError(f"task {task.id} carries no {REFERENCE_RESOURCE} oracle resource")
 
 
@@ -164,9 +165,9 @@ def is_wait_reference(reference: dict[str, Any]) -> bool:
 def leaks_prefix(events: tuple) -> bool:
     """Check for a completion declaration in an assistant turn."""
     for event in events:
-        content = str(getattr(event, "content", "") or "") if event.role == "assistant" else ""
-        if not content:
+        if not isinstance(event, TextMessage) or event.role != "assistant":
             continue
+        content = event.content
         if '"task_complete": true' in content or "'task_complete': true" in content:
             return True
         if '"is_task_complete": true' in content:
@@ -183,7 +184,9 @@ def degenerate_final_state(events: tuple) -> bool:
         (
             event.content
             for event in reversed(events)
-            if event.role == "user" and str(getattr(event, "content", "")).startswith(TERMINAL_OUTPUT_PREFIX)
+            if isinstance(event, TextMessage)
+            and event.role == "user"
+            and event.content.startswith(TERMINAL_OUTPUT_PREFIX)
         ),
         None,
     )
@@ -218,18 +221,27 @@ def drop_reason(task: TaskSpec) -> str | None:
 
 def task_instruction(events: tuple) -> str:
     """The task instruction: the conversation's first user message."""
-    return next(str(event.content) for event in events if event.role == "user")
+    return next(event.content for event in events if isinstance(event, TextMessage) and event.role == "user")
 
 
 def terminal_history(events: tuple) -> str:
-    """The visible terminal history: every event after the task instruction, rendered as turns."""
+    """The rendered turns after the task instruction, truncated from the start to the judge's budget.
+
+    The judge rules on the latest terminal state, so an over-budget history keeps its tail.
+    """
+    instruction = next(
+        index for index, event in enumerate(events) if isinstance(event, TextMessage) and event.role == "user"
+    )
     turns = []
-    for event in events[1:]:
-        content = getattr(event, "content", None)
-        if content is None:
-            content = json.dumps(event.model_dump(mode="json"), ensure_ascii=False)
-        turns.append(f"{event.role}: {content}")
-    return "\n\n".join(turns)
+    for event in events[instruction + 1 :]:
+        if isinstance(event, TextMessage):
+            turns.append(f"{event.role}: {event.content}")
+        else:
+            turns.append(json.dumps(event.model_dump(mode="json"), ensure_ascii=False))
+    history = "\n\n".join(turns)
+    if len(history) <= HISTORY_CHAR_LIMIT:
+        return history
+    return TRUNCATION_MARKER + history[len(history) - HISTORY_CHAR_LIMIT + len(TRUNCATION_MARKER) :]
 
 
 def judge_spec(context: ConversationInput, reference: dict[str, Any]) -> JudgeSpec:
@@ -361,7 +373,7 @@ def sources() -> list[RlDataSource]:
                 source=HfSource(DATASET, REVISION, ("tasks.parquet",), SourceFormat.PARQUET),
                 convert=convert,
                 intended_use=IntendedUse.TRAIN,
-                grader=TERMINUS_GRADER_PACKAGES,
+                grader=GRADER_PACKAGES,
                 controls=CONTROLS,
                 rubric=TERMINUS_RUBRIC,
             ),

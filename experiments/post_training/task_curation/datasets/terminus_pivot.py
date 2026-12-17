@@ -15,7 +15,7 @@ from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, requ
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, OracleCommand, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
-from experiments.post_training.task_curation.datasets.environments import TERMINUS_GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -25,13 +25,17 @@ REVISION = "eaef26944643644c8a3dbbf361ce6128142f5976"
 NEMO_REVISION = "951ee9ec835dde26c32302dcb86bcf0ed445bf4d"
 VERSION = "2026.11.15.2"
 AGENT = "terminus_judge_string_only_simple_agent"
+HARNESSES = ("terminus_1", "terminus_2")
+"""The harness names the shipped scorer's schema table is keyed by."""
+ANSWER_PATH = "/app/answer.txt"
+"""Where the runtime writes the final reply, for the oracle and the grader script."""
 FILES = grade_script(HERE / "terminus_grade.py", *shipped_files(HERE, "terminus_schemas.py"))
 
 
 def original_answer(_task: TaskSpec) -> OracleCommand:
     return OracleCommand(
-        command="mkdir -p /app && cat /solution/reference.json > /app/answer.txt",
-        answer_file="/app/answer.txt",
+        command=f"mkdir -p /app && cat /solution/reference.json > {ANSWER_PATH}",
+        answer_file=ANSWER_PATH,
     )
 
 
@@ -43,7 +47,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
     if isinstance(request, ImportRejection):
         return request
     harness = row.data["metadata"]["harness"]
-    if harness not in ("terminus_1", "terminus_2"):
+    if harness not in HARNESSES:
         return unsupported("unsupported_terminus_harness", harness)
     try:
         expected = json.loads(row.data["expected_answer"])
@@ -56,7 +60,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
         {"expected": expected, "harness": harness, "threshold": row.data.get("threshold", 0.9)},
         environment=required_grader_environment(context),
         timeout=600.0,
-        answer_path="/app/answer.txt",
+        answer_path=ANSWER_PATH,
     )
     result = blend_task(row, request, package)
     task = result.task.model_copy(
@@ -97,7 +101,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 source=HfSource(DATASET, REVISION, ("atcb_terminal_pivot_release_final_v2.jsonl",), SourceFormat.JSONL),
                 convert=convert,
                 intended_use=IntendedUse.TRAIN,
-                grader=TERMINUS_GRADER_PACKAGES,
+                grader=GRADER_PACKAGES,
                 controls=CONTROLS,
                 rubric="""Inspect the visible terminal history and requested next action against the private reference.
 Check whether the context supports the action, preserves the original task, and avoids exposing future turns.

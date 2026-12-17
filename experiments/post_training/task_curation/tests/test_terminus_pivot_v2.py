@@ -5,9 +5,9 @@ import hashlib
 import json
 
 import pytest
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     FinalAction,
@@ -17,11 +17,12 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
     TextMessage,
+    format_conversation,
     judge_spec,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
-from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from taskcompendium.submission import render_instruction
 from verifyit.judge_contract import validated_judge_spec
 
@@ -82,7 +83,7 @@ def test_conversion_advertises_one_final_action_contract(converted_task):
     (tool,) = converted_task.final_tools
     assert tool.name == "next_action"
     assert tool.parameters["properties"]["commands"]["type"] == "array"
-    assert "Give your answer as plain text." not in render_instruction(converted_task)
+    assert render_instruction(converted_task) == format_conversation(converted_task.context.events)
 
 
 def test_conversion_carries_reference_and_version_into_the_judge_task(converted_task):
@@ -142,6 +143,32 @@ def test_unterminated_final_state_is_filtered_and_unexecuted_echo_is_kept():
 
     pending = source_row(TextMessage(role="user", content="New Terminal Output:\n\ngrep -r key /opt/ 2>/dev/null\n\n"))
     assert isinstance(v2.convert(pending, CONTEXT), NormalizedTask)
+
+
+def test_history_begins_after_the_task_instruction():
+    events = (
+        TextMessage(role="system", content="You are a terminal agent."),
+        TextMessage(role="user", content="Read /app/report.log and fix the pipeline."),
+        TextMessage(role="assistant", content='{"analysis": "the checksum failed"}'),
+        TextMessage(role="user", content=HISTORY),
+    )
+    assert v2.terminal_history(events) == ('assistant: {"analysis": "the checksum failed"}\n\nuser: ' + HISTORY)
+
+
+def test_over_budget_history_keeps_the_latest_output():
+    echoed = "".join(f"early-line-{index}\n" for index in range(20_000))
+    result = v2.convert(
+        source_row(TextMessage(role="user", content="New Terminal Output:\n\n" + echoed + "late-marker: done\n$ ")),
+        CONTEXT,
+    )
+    assert isinstance(result, NormalizedTask), result
+    history = next(
+        resource_bytes(resource) for resource in result.task.resources.verifier if resource.path == v2.HISTORY_RESOURCE
+    ).decode()
+    assert len(history) == v2.HISTORY_CHAR_LIMIT
+    assert history.startswith(v2.TRUNCATION_MARKER)
+    assert history.endswith("late-marker: done\n$ ")
+    assert "early-line-0\n" not in history
 
 
 def test_row_hash_is_verified_before_conversion():
