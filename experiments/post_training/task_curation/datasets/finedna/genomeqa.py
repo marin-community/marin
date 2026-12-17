@@ -104,12 +104,10 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
     task = conversation_task(row, events=events, package=package)
-    # FineDNA sometimes specifies the answer format only in the system message.
-    has_format = any("answer:" in event.content.lower() for event in events)
     return task.model_copy(
         update={
             "labels": {**task.labels, SUBSET_LABEL: subtask_id(events[-1].content)},
-            "answer_format": task.answer_format if has_format else ANSWER_FORMAT,
+            "answer_format": ANSWER_FORMAT,
         }
     )
 
@@ -131,7 +129,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="finedna-genomeqa",
                 source=HfSource(FINEDNA_REPO, RELEASE, (SHARD,), SourceFormat.PARQUET, select=is_genomeqa),
                 convert=convert,
-                version="6",
+                version="7",
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=reference_reply),
                 grader=GRADER_PACKAGES,
