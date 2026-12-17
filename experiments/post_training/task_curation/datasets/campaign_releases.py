@@ -186,6 +186,11 @@ def _cohort(
     )
 
 
+# Build provenance for the pinned RiMA cohort below: at a7f20352e7, convert_mcqa in
+# datasets/nemotron_ultra/graders.py rendered the answer slot and stripped the annotation. The
+# release is imported as a prebuilt cohort, so later converter changes do not reach it: its rows
+# carry the answer regexes that converter wrote, without the optional-decoration forms a later
+# converter change added, so only a rebuild gives them those forms.
 RIMA_REPAIRED_REPO = "open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1"
 RIMA_REPAIRED_REVISION = "8f0dd9fff863edca06abc7110a837bab446d0936"
 RIMA_REPAIRED_VERSION = "2026.12.13.1"

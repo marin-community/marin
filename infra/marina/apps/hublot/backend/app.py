@@ -5,12 +5,11 @@
 
 import logging
 import math
-import os
 import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from concurrent.futures import wait
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
@@ -28,11 +27,10 @@ from finelog.client.log_client import LOG_NAMESPACE
 from finelog.errors import NamespaceNotFoundError, SchemaValidationError
 from finestore.reader import ReadView
 from marina.apps import Services
-from marina.discovery import resolve_internal_ip
+from marina.finelog_auth import finelog_auth_cache_key, finelog_jwt_interceptors, finelog_url_from_env
 from marina.process_cache import process_cache
 from pydantic import StrictInt
-from rigging.connect import IapAuth, parse_transport
-from rigging.credentials import iap_provider_for
+from rigging.connect import parse_transport
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
@@ -89,8 +87,8 @@ MAX_RESPONSE_BYTES = 24 * 1024 * 1024
 # Leave time for Marina to encode the response before Cloud Run's 60-second deadline.
 READ_BUDGET = 50
 RPC_TIMEOUT = 22
-DISCOVERY_TIMEOUT = 5
 NO_STORE = {"Cache-Control": "private, no-store"}
+MISSING_FINELOG_URL_ERROR = "Finelog URL is not configured; set HUBLOT_FINELOG_URL or MARINA_FINELOG_URL"
 
 type RunChoice = dict[str, str | int | None]
 
@@ -189,22 +187,18 @@ class RunError(Exception):
         self.retry_after = retry_after
 
 
-def _connect(url: str | None, timeout_ms: int = RPC_TIMEOUT * 1000) -> LogClient:
-    if url:
-        if url.startswith("cf-access+https://"):
-            parsed = parse_transport(url)
-            return LogClient.connect(
-                url.removeprefix("cf-access+"), timeout_ms=timeout_ms, interceptors=parsed.auth.interceptors()
-            )
-        interceptors = IapAuth(iap_provider_for("marin")).interceptors() if url.startswith("iap+") else ()
-        return LogClient.connect(url.removeprefix("iap+"), timeout_ms=timeout_ms, interceptors=interceptors)
-
-    def resolve(_endpoint: str) -> str:
-        # Same hub and internal discovery as Zephyr.
-        ip = resolve_internal_ip("hai-gcp-models", "us-central1-a", "name = finelog-marin", timeout=DISCOVERY_TIMEOUT)
-        return f"http://{ip}:10001"
-
-    return LogClient.connect("finelog-marin", resolver=resolve, timeout_ms=timeout_ms)
+def _connect(
+    url: str,
+    timeout_ms: int = RPC_TIMEOUT * 1000,
+    *,
+    jwt_interceptors: tuple = (),
+) -> LogClient:
+    if url.startswith("cf-access+https://"):
+        parsed = parse_transport(url)
+        return LogClient.connect(
+            url.removeprefix("cf-access+"), timeout_ms=timeout_ms, interceptors=parsed.auth.interceptors()
+        )
+    return LogClient.connect(url, timeout_ms=timeout_ms, interceptors=jwt_interceptors)
 
 
 def _requested_window(start: str | None, end: str | None) -> Window | None:
@@ -269,8 +263,8 @@ def _lifecycle_matches(read: ReadRows, run: str, search: Window) -> list[RunMatc
 
 def _older_attempt_windows(read: ReadRows, run: str, recent: Window) -> tuple[Window, ...]:
     history = Window(ATTEMPT_HISTORY_START_MS, recent.end)
-    # Allow the recent activity read and a fresh endpoint lookup if the archive fails.
-    [bounds] = read(queries.attempt_bounds_sql(run, history), 1, reserve_seconds=RPC_TIMEOUT + DISCOVERY_TIMEOUT + 1)
+    # Allow the recent activity read if the archive fails.
+    [bounds] = read(queries.attempt_bounds_sql(run, history), 1, reserve_seconds=RPC_TIMEOUT + 1)
     started, finished = bounds["start_ms"], bounds["end_ms"]
     if started is None or started - ATTEMPT_MARGIN_MS >= recent.start:
         return ()
@@ -658,12 +652,18 @@ def _read_metrics(
 
 
 def create_api(_services: Services) -> FastAPI:
-    url = os.environ.get("HUBLOT_FINELOG_URL")
-    return hublot_api(partial(_connect, url), finelog_key=url)
+    url = finelog_url_from_env("HUBLOT_FINELOG_URL")
+    jwt_interceptors = finelog_jwt_interceptors()
+    auth_key = finelog_auth_cache_key()
+    connect = partial(_connect, url, jwt_interceptors=jwt_interceptors) if url else None
+    return hublot_api(connect, finelog_key=(url, auth_key) if url else None)
 
 
 def hublot_api(
-    connect: Callable[[int], LogClient], *, finelog_key: str | None, run_archive: RunArchive | None = None
+    connect: Callable[[int], LogClient] | None,
+    *,
+    finelog_key: Hashable = None,
+    run_archive: RunArchive | None = None,
 ) -> FastAPI:
     """Build the Hublot API.
 
@@ -676,8 +676,10 @@ def hublot_api(
     """
     configure_coreweave_s3()
     api = FastAPI(openapi_url=None)
-    client = process_cache.get_or_create(
-        "hublot.finelog.v1", (finelog_key, RPC_TIMEOUT), lambda: connect(RPC_TIMEOUT * 1000)
+    client = (
+        process_cache.get_or_create("hublot.finelog.v1", (finelog_key, RPC_TIMEOUT), lambda: connect(RPC_TIMEOUT * 1000))
+        if connect is not None
+        else None
     )
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
@@ -699,6 +701,8 @@ def hublot_api(
             if timeout <= 0 or timeout > remaining:
                 raise _read_timeout()
             try:
+                if connect is None or client is None:
+                    raise RuntimeError(MISSING_FINELOG_URL_ERROR)
                 connection = closing(connect(timeout * 1000)) if timeout < RPC_TIMEOUT else nullcontext(client)
                 with connection as query_client:
                     return query_client.query(sql, max_rows=max_rows).to_pylist()

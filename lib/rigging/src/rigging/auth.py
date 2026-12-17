@@ -55,9 +55,13 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 
 from rigging.secrets import get_secret
+from rigging.token_authority import JwtSigner
 
 _REFRESH_MARGIN_SECONDS = 300
 _RENEWAL_RETRY_INTERVAL = 30.0
+FINELOG_JWT_AUDIENCE = "finelog"
+FINELOG_JWT_TTL_SECONDS = 300
+FINELOG_JWT_REFRESH_MARGIN_SECONDS = 60
 
 # Impersonation mints the ID token through the IAM Credentials API, which needs
 # the cloud-platform scope on the source (user) credentials.
@@ -245,6 +249,33 @@ class RefreshingTokenProvider:
             except (ConnectError, OSError):
                 logging.getLogger(__name__).exception("Credential renewal failed")
             stop.wait(_RENEWAL_RETRY_INTERVAL)
+
+
+def finelog_token_provider(
+    signer: JwtSigner,
+    subject: str,
+    *,
+    ttl_seconds: int = FINELOG_JWT_TTL_SECONDS,
+    refresh_margin: float = FINELOG_JWT_REFRESH_MARGIN_SECONDS,
+    now: Callable[[], float] = time.time,
+) -> RefreshingTokenProvider:
+    """Mint and refresh short-lived EdDSA JWTs (``aud="finelog"``) for Finelog RPCs."""
+    if not subject:
+        raise ValueError("finelog_token_provider requires a non-empty subject")
+
+    def _mint(_previous: str = "") -> str:
+        return signer.mint(
+            {"sub": subject},
+            audience=FINELOG_JWT_AUDIENCE,
+            ttl_seconds=ttl_seconds,
+        )
+
+    return RefreshingTokenProvider(
+        _mint(),
+        _mint,
+        refresh_margin=refresh_margin,
+        now=now,
+    )
 
 
 class GcpAccessTokenProvider:

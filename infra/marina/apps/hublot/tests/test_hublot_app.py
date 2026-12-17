@@ -626,6 +626,14 @@ def test_decode_uses_only_the_pinned_attempt_tokenizer(
     changed = metadata.model_copy(update={"tokenizer_fingerprint": "other"})
     write_attempt(root, record.model_copy(update={"rollout_metadata": changed}))
 
+    def unavailable(*_args: object, **_kwargs: object) -> str:
+        raise RuntimeError("Cannot send a request, as the client has been closed.")
+
+    monkeypatch.setattr(output, "hf_hub_download", unavailable)
+    failure = api.post("/decode", params=pinned, json=[1])
+    assert failure.status_code == 422
+    assert failure.json()["error"]
+
     tokenizer = Tokenizer(models.WordLevel({"answer": 0}))
     tokenizer.add_special_tokens(["<|start_think|>"])
     monkeypatch.setattr(output, "_tokenizer", lambda: tokenizer)

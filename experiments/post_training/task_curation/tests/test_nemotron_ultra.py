@@ -399,14 +399,22 @@ def test_mcqa_prompt_scan_repairs_templates_and_keeps_answer_decorations(marker,
     assert rendered_question == question
 
 
-@pytest.mark.parametrize("placeholder", ["{answer_letter}", "{reasoning effort: high}"])
-def test_mcqa_prompt_scan_rejects_an_unresolved_placeholder(placeholder):
+def test_mcqa_prompt_scan_rejects_an_unresolved_reasoning_placeholder():
     path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
-    row = ultra_row(path, "mcqa_simple_agent", f"Which expression equals {placeholder}?\nA. 2\nB. 4")
+    row = ultra_row(path, "mcqa_simple_agent", "Which expression equals {reasoning effort: high}?\nA. 2\nB. 4")
     result = convert_row(RECIPES[pipeline_name("rlvr2", path)], row)
     assert isinstance(result, ImportRejection)
     assert result.kind is ImportFailureKind.SOURCE_DEFECT
     assert result.reason == "unresolved_mcqa_prompt_template"
+
+
+def test_mcqa_answer_slot_is_rendered_wherever_the_prompt_names_it():
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(path, "mcqa_simple_agent", "Which expression equals {answer_letter}?\nA. 2\nB. 4")
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    (message,) = task.context.events
+    assert isinstance(message, TextMessage)
+    assert message.content == "Which expression equals {X}?\nA. 2\nB. 4"
 
 
 def letter_choice_task(path: str, output_regex: str) -> TaskSpec:
