@@ -381,6 +381,7 @@ def test_cli_private_model_uses_explicit_secret_through_preparation(monkeypatch,
     token = "hf-explicit-test-token"
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    monkeypatch.setenv("IRIS_ENABLE_INSECURE_SECRET", "1")
     monkeypatch.setenv("MODEL_TOKEN", token)
     monkeypatch.setattr(huggingface_hub.constants, "HF_TOKEN_PATH", str(tmp_path / "absent-token"))
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "cache"))

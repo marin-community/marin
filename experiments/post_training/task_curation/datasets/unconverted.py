@@ -183,34 +183,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="GAIR__OpenSWE__openswe_oss",
-                upstream_name="GAIR/OpenSWE__openswe_oss",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="swe",
-                tags=("agentic", "multi-turn", "license:other", "language:unknown"),
-                notes=(
-                    "Complete canonical openswe_oss population with native build/evaluation commands and "
-                    "private full-harness grading. Shipped OSS gold remains in a separate solution "
-                    "archive; the other configuration ships no oracle. Native failures are retained for "
-                    "quality review. Quality review pending at this release. Independent quality review "
-                    "is incomplete. All 36,884 archives passed the static audit; native runtime controls "
-                    "cover one selected OSS task. A separate OTHER-configuration control reproduced a "
-                    "native grading false positive in the shared harness. That is cross-configuration "
-                    "evidence, not an executed OSS bypass or a prevalence estimate. Check the Atlas for "
-                    "current review status before training use."
-                ),
-                dataset=TASKTROVE_RELEASE,
-                daytona_snapshot_count=36884,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned release payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="GAIR__OpenSWE__openswe_other",
                 upstream_name="GAIR/OpenSWE__openswe_other",
                 subset=None,

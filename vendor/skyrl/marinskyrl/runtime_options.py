@@ -1,18 +1,27 @@
 """Typed choices shared by the launcher and training runtime."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
 from shellbox.deployment import ShellboxConfig
 from skyrlrecipe.declared import shellbox_options
-from skyrlrecipe.rules import static_preference_pairs_requested
+
+
+@dataclass(frozen=True)
+class RemoteJudgeSettings:
+    base_url: str
+    api_key_env: str
 
 
 def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, ShellboxConfig]:
     """Return training and evaluation deployments, applying overrides to evaluation."""
     training, evaluation = shellbox_options(settings)
     return ShellboxConfig.model_validate(training), ShellboxConfig.model_validate(evaluation)
+
+
+POLICY_MODEL_ID = "policy"
 
 
 class BatchBuilder(StrEnum):
@@ -71,13 +80,7 @@ class PolicyLossType(StrEnum):
     SAPO = "sapo"
     SFT = "sft"
     FTPO = "ftpo"
-    DPO = "dpo"
     IMPORTANCE_SAMPLING = "importance_sampling"
-
-
-class EvaluationRunner(StrEnum):
-    TRAINING = "training"
-    TASK = "task"
 
 
 def ftpo_requested(algorithm: Mapping[str, Any]) -> bool:
@@ -94,12 +97,4 @@ def reference_model_required(algorithm: Mapping[str, Any]) -> bool:
         algorithm.get("use_kl_loss")
         or algorithm.get("use_kl_in_reward")
         or ftpo_requested(algorithm)
-        or algorithm.get("policy_loss_type") == PolicyLossType.DPO
     )
-
-
-def inference_engines_required(config: Mapping[str, Any]) -> bool:
-    """Static preference training needs generation engines for task validation."""
-    if not static_preference_pairs_requested(config):
-        return True
-    return EvaluationRunner(config["trainer"]["evaluation_runner"]) is not EvaluationRunner.TRAINING

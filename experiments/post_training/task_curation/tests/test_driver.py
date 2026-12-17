@@ -28,7 +28,7 @@ from zephyr.readers import load_parquet
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV
 from experiments.post_training.task_curation import pipeline as processor
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
-from experiments.post_training.task_curation.driver import main
+from experiments.post_training.task_curation.driver import corpus_sources, main
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.images.build import environment_artifact
 from experiments.post_training.task_curation.pipeline import (
@@ -99,9 +99,9 @@ def test_source_option_selects_catalog_order_without_changing_identity(tmp_path,
     subset = runner.invoke(main, [*arguments(tmp_path), "--source", "third", "--source", "first"])
     assert full.exit_code == 0, full.output
     assert subset.exit_code == 0, subset.output
-    planned = json.loads(full.output)["sources"]
+    planned = json.loads(full.stdout)["sources"]
     assert len(planned) == 4 and planned[-1]["name"] == "data/rl/numbers"
-    assert json.loads(subset.output)["sources"] == [planned[0], planned[2]]
+    assert json.loads(subset.stdout)["sources"] == [planned[0], planned[2]]
 
     unknown = runner.invoke(main, [*arguments(tmp_path), "--source", "unknown", "--run"])
     assert unknown.exit_code == 2
@@ -158,7 +158,7 @@ def test_remote_planning_uses_cw_instead_of_ambient_gcs(tmp_path, catalog, monke
         options += ["--artifact-root", root]
     result = CliRunner().invoke(main, options)
     assert result.exit_code == 0, result.output
-    plan = json.loads(result.output)
+    plan = json.loads(result.stdout)
     assert plan["chunk_storage_prefix"] == f"{root or 's3://marin-us-east-02a/marin'}/.zephyr/rl-data-campaign"
     assert os.environ["MARIN_PREFIX"] == previous
     assert not (tmp_path / "report.json").exists()
@@ -178,7 +178,7 @@ def test_quick_cli_plans_then_converts_once_in_request_order(tmp_path, monkeypat
     runner = CliRunner()
     result = runner.invoke(main, args)
     assert result.exit_code == 0, result.output
-    assert [source["name"] for source in json.loads(result.output)["sources"]] == ["math500", "aime24"]
+    assert [source["name"] for source in json.loads(result.stdout)["sources"]] == ["math500", "aime24"]
     assert not output.exists()
     assert not cache.exists()
 
@@ -249,7 +249,7 @@ def test_dataset_cli_runs_own_ingestion_without_review_controller_or_build_setti
     runner = CliRunner()
     planned = runner.invoke(main, options)
     assert planned.exit_code == 0, planned.output
-    assert len(json.loads(planned.output)["sources"]) == 1
+    assert len(json.loads(planned.stdout)["sources"]) == 1
     assert not report.exists()
     assert not (tmp_path / "downloads").exists()
     assert not (tmp_path / "artifacts").exists()
@@ -258,6 +258,7 @@ def test_dataset_cli_runs_own_ingestion_without_review_controller_or_build_setti
         with set_current_client(client):
             executed = runner.invoke(main, [*options, "--run"])
         assert executed.exit_code == 0, executed.output
+        assert not (report.parent / "corpus.json").exists()
         outcome = json.loads(report.read_text())["sources"][0]
         result = outcome["result"]
         assert json.loads(StoragePath(result["outputs"]["numbers"]).read_text()) == expected
@@ -517,3 +518,8 @@ def test_full_campaign_grades_incomplete_curation_before_reporting_failure(tmp_p
     recovered = json.loads((cache / "campaigns/campaign.json").read_text())
     assert recovered["sources"][0]["status"] == "completed"
     assert recovered["sources"][0]["path"] != outcome["path"]
+
+    corpus = corpus_sources(str(cache / "campaigns/corpus.json"))
+    assert corpus.population == "admitted"
+    assert corpus.roots.keys() == {source.info.id}
+    assert list((Path(corpus.roots[source.info.id]) / "final").glob("*.parquet"))

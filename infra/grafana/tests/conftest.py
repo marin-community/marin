@@ -6,7 +6,7 @@
 import re
 
 import httpx
-from config import BridgeConfig, K8sClusterTarget
+from config import CLUSTERS, BridgeConfig, K8sClusterTarget
 from finelog.errors import StatsError
 from k8s_source import K8sSource
 
@@ -15,6 +15,7 @@ IRIS_DEPLOY = "/apis/apps/v1/namespaces/iris/deployments/iris-controller"
 TRAEFIK_DEPLOY = "/apis/apps/v1/namespaces/traefik/deployments/traefik"
 CERT_DEPLOY = "/apis/apps/v1/namespaces/cert-manager/deployments/cert-manager"
 FINELOG_DEPLOYMENTS_PATH = "/apis/apps/v1/deployments"
+FINELOG_RELAY_ENV = ("FINELOG_FORWARDING",)
 KUEUE_SLICES = "/apis/discovery.k8s.io/v1/namespaces/kueue-system/endpointslices"
 NODE_POOLS = "/apis/compute.coreweave.com/v1alpha1/nodepools"
 
@@ -46,6 +47,9 @@ def bridge_config(cache_ttl: float = 20.0) -> BridgeConfig:
         github_app_credentials=None,
         cw_read_token=None,
         loom_alerts=None,
+        clusters=CLUSTERS,
+        cf_access_credentials=None,
+        finelog_auth=None,
     )
 
 
@@ -56,13 +60,21 @@ def deployment(
     ready: int = 1,
     desired: int = 1,
     containers: tuple[str, ...] = (),
+    env: tuple[str, ...] = (),
 ) -> dict:
     return {
         "metadata": {"namespace": namespace, "name": name},
         "spec": {
             "replicas": desired,
             "selector": {"matchLabels": {"app": name}},
-            "template": {"spec": {"containers": [{"name": container} for container in containers]}},
+            "template": {
+                "spec": {
+                    "containers": [
+                        {"name": container, "env": [{"name": var, "value": "{}"} for var in env]}
+                        for container in containers
+                    ]
+                }
+            },
         },
         "status": {"readyReplicas": ready},
     }
@@ -198,7 +210,7 @@ def healthy_k8s_routes() -> dict:
         IRIS_DEPLOY: deployment("iris", "iris-controller"),
         TRAEFIK_DEPLOY: deployment("traefik", "traefik"),
         CERT_DEPLOY: deployment("cert-manager", "cert-manager"),
-        FINELOG_DEPLOYMENTS_PATH: [deployment("iris", "finelog-cw-a", containers=("finelog",))],
+        FINELOG_DEPLOYMENTS_PATH: [deployment("iris", "finelog-cw-a", containers=("finelog",), env=FINELOG_RELAY_ENV)],
         "/api/v1/namespaces/kueue-system/pods": [pod("kueue-system", "kueue-controller-manager-abc")],
         "/api/v1/namespaces/iris/pods": [pod("iris", "iris-controller-abc")],
         "/api/v1/namespaces/traefik/pods": [pod("traefik", "traefik-abc")],

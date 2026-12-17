@@ -40,3 +40,7 @@ def test_reasoning_span_violation_after_a_prompt_opened_span(text, stop_reason, 
 )
 def test_a_leading_closer_is_stray_when_the_prompt_opens_no_span(text, violation):
     assert reasoning_span_violation(text, "stop", prompt_opens_span=False) == violation
+
+
+def test_repetition_cutoff_excuses_an_open_reasoning_span():
+    assert reasoning_span_violation("<|start_think|>Consider the case.", "repetition", prompt_opens_span=False) is None
