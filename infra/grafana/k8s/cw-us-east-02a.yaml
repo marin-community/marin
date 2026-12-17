@@ -174,7 +174,7 @@ items:
           terminationGracePeriodSeconds: 30
           containers:
             - name: grafana
-              image: ghcr.io/marin-community/grafana:cw-cutover-amd64@sha256:baa288dcfda2dae7c05f85eaaafc9b70005e8eed1e757f9793ea90905124864e
+              image: ghcr.io/marin-community/grafana:2a37051@sha256:4114c309ac0324691c979199e10e8b26303fa6d39b90eaaccedbf4fa681d061e
               imagePullPolicy: IfNotPresent
               ports:
                 - name: http
