@@ -176,6 +176,7 @@ def main() -> None:
     parser.add_argument("--tries-root", default=common.TRIES)
     parser.add_argument("--output", default=common.OUTPUT)
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--totals", action="store_true", help="Print only the campaign totals, on one line.")
     args = parser.parse_args()
     grouped = read_tries(args.tries_root)
     chosen = selected_records(grouped)
@@ -188,6 +189,10 @@ def main() -> None:
         summary["parquet_bytes"] = buffer_bytes(url)
         with StoragePath(f"{args.output.rstrip('/')}/report.json").open("wb") as handle:
             handle.write(json.dumps(summary, indent=2, sort_keys=True).encode())
+    if args.totals:
+        keys = ("tasks", "attempts", "solves", "solve_rate", "completion_tokens", "prompt_tokens", "length_stops")
+        print(json.dumps({key: summary[key] for key in keys}, sort_keys=True), flush=True)
+        return
     print(json.dumps(summary, indent=2, sort_keys=True))
 
 
