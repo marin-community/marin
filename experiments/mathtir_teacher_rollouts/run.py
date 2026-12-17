@@ -14,6 +14,7 @@ import logging
 import os
 import time
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -221,8 +222,22 @@ def empty_record(
     )
 
 
+async def served_model(client: openai.AsyncOpenAI, endpoint: common.Endpoint) -> str:
+    """The model the endpoint serves, checked against the name in the serving record."""
+    served = [model.id for model in (await client.models.list()).data]
+    logger.info("served models %s at %s (%s)", served, endpoint.base_url, endpoint.endpoint_name)
+    if not served:
+        raise RuntimeError(f"{endpoint.base_url} serves no model")
+    if endpoint.model in served:
+        return endpoint.model
+    if len(served) == 1:
+        logger.warning("the record names %s; the endpoint serves %s", endpoint.model, served[0])
+        return served[0]
+    raise RuntimeError(f"{endpoint.base_url} serves {served}, not {endpoint.model}")
+
+
 async def run_shard(arguments: argparse.Namespace) -> None:
-    endpoint = common.read_endpoint(arguments.endpoint_record)
+    endpoint = common.read_endpoint(arguments.endpoint_prefix)
     tasks = common.load_source_tasks()
     mine = common.shard(tasks, arguments.shard_index, arguments.shard_count)
     if arguments.limit is not None:
@@ -263,6 +278,7 @@ async def run_shard(arguments: argparse.Namespace) -> None:
         async with openai.AsyncOpenAI(
             base_url=endpoint.base_url, api_key="EMPTY", timeout=REQUEST_TIMEOUT, max_retries=0
         ) as client:
+            endpoint = replace(endpoint, model=await served_model(client, endpoint))
 
             async def one(task: common.SourceTask, attempt: int, spent: int) -> None:
                 nonlocal done
@@ -288,7 +304,7 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=16)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--tries-root", default=common.TRIES)
-    parser.add_argument("--endpoint-record", default=common.SHARED_ENDPOINT_RECORD)
+    parser.add_argument("--endpoint-prefix", default=common.SHARED_SERVING_PREFIX)
     args = parser.parse_args()
     if not 0 <= args.shard_index < args.shard_count:
         raise SystemExit("The shard index must be inside the shard count")

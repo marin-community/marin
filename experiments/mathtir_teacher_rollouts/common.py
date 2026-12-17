@@ -6,6 +6,7 @@
 import hashlib
 import io
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,9 +37,6 @@ OUTPUT = "s3://marin-rno2a/marin/users/benfeuer/mathtir-teacher-rollouts-2026121
 SOURCE_TASKS = f"{OUTPUT}/source/tasks.parquet"
 """The release's ``tasks.parquet``, copied once from the manifest URI in us-east-02a into this region."""
 TRIES = f"{OUTPUT}/tries"
-ENDPOINT_RECORD = f"{OUTPUT}/serving/endpoint.json"
-# The trace-repair lane wrote the shared server's record here; this lane only reads it.
-SHARED_ENDPOINT_RECORD = "s3://marin-rno2a/marin/experiments/bigmochi-trace-repair/serving/endpoint.json"
 
 HARNESS = "shell"
 
@@ -69,15 +67,55 @@ class Endpoint:
     record_url: str
 
 
-def read_endpoint(record_url: str = SHARED_ENDPOINT_RECORD) -> Endpoint:
-    """Read one serving endpoint record, preferring the in-cluster address of its running job."""
-    record = json.loads(StoragePath(record_url).read_text())
-    base_url = record["base_url"]
-    name = record.get("endpoint_name")
+SHARED_SERVING_PREFIX = "s3://marin-rno2a/marin/experiments/bigmochi-trace-repair/serving"
+"""The trace-repair lane's serving records for the shared server this campaign runs on."""
+SHARED_SERVE_JOB = "/benfeuer/bigmochi-trace-repair-block1-serve"
+
+logger = logging.getLogger(__name__)
+
+
+def _serving_records(prefix: str) -> list[tuple[str, dict[str, Any]]]:
+    urls = sorted((str(path) for path in StoragePath(f"{prefix}/*.json").glob()), reverse=True)
+    if not urls:
+        raise FileNotFoundError(f"no serving endpoint records under {prefix}")
+    return [(url, json.loads(StoragePath(url).read_text())) for url in urls]
+
+
+def read_endpoint(prefix: str = SHARED_SERVING_PREFIX) -> Endpoint:
+    """Pick the shared server's live endpoint.
+
+    A record can outlive the job that wrote it, so each recorded endpoint name is resolved against the
+    controller registry and the first live one wins. When every recorded name is stale, the current
+    registration of the shared serve job answers instead: the traced worker pods' egress cannot
+    authenticate the public proxy, so only an in-cluster address is usable.
+    """
+    records = _serving_records(prefix)
     client = iris_ctx().client
-    if name and client is not None:
-        base_url = client.resolve_endpoint(name).rstrip("/") + "/v1"
-    return Endpoint(base_url=base_url, model=record["model"], endpoint_name=name, record_url=record_url)
+    for url, record in records:
+        name = record.get("endpoint_name")
+        if not name:
+            continue
+        try:
+            base_url = client.resolve_endpoint(name).rstrip("/") + "/v1"
+        except Exception:
+            logger.warning("endpoint record %s names a stale endpoint %s", url, name)
+            continue
+        return Endpoint(base_url=base_url, model=record["model"], endpoint_name=name, record_url=url)
+    registered = [
+        endpoint
+        for endpoint in client.list_endpoints("/serve/")
+        if endpoint.task_id.startswith(SHARED_SERVE_JOB) and not endpoint.name.endswith(("-auxiliary", "-broker"))
+    ]
+    if not registered:
+        raise RuntimeError(f"no live endpoint for {SHARED_SERVE_JOB}")
+    endpoint = registered[0]
+    record_url, record = records[0]
+    return Endpoint(
+        base_url=f"{endpoint.address.rstrip('/')}/v1",
+        model=record["model"],
+        endpoint_name=endpoint.name,
+        record_url=record_url,
+    )
 
 
 def load_source_tasks(url: str = SOURCE_TASKS) -> list[SourceTask]:
