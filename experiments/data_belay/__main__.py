@@ -14,7 +14,9 @@ import sys
 import click
 from finestore.rl.licenses import LicenseVerdict
 from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS
+from iris.cli.tracking import tracking_options
 from iris.cluster.config import load_config
+from iris.cluster.types import JobCategory
 from levanter.tokenizers import load_tokenizer
 from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -75,6 +77,12 @@ def rung_tokens(rung: str) -> int:
     return baseline_steps(rung, dense=True) * h100_ladder_rung(rung).baseline_batch * SEQ_LEN
 
 
+def _tracking_flags(category: str | None, gh_issue: str | None) -> list[str]:
+    """The ``--tracking-*`` flags that pass on the tags that were given."""
+    flags = ["--tracking-category", category] if category else []
+    return [*flags, "--tracking-gh-issue", gh_issue] if gh_issue else flags
+
+
 def train_command(rung: str, run_id: str, flags: list[str], seed: int) -> list[str]:
     """The launch of one run of the dense baseline at ``rung`` plus ``flags``, writing under RUNS_ROOT."""
     return [
@@ -85,29 +93,26 @@ def train_command(rung: str, run_id: str, flags: list[str], seed: int) -> list[s
     ]
 
 
-def _iris_job(job_name: str, resources: tuple[str, ...], module_args: list[str]) -> list[str]:
-    """Iris command that runs ``python -m <module_args>`` on CLUSTER, passing on ``HF_TOKEN``."""
-    env = ["-e", "HF_TOKEN", os.environ["HF_TOKEN"]] if os.environ.get("HF_TOKEN") else []
+def _iris_job(job_name: str, resources: tuple[str, ...], module_args: list[str], tracking_flags: list[str]) -> list[str]:
+    """Iris command that runs ``python -m <module_args>`` on CLUSTER with ``tracking_flags``."""
     return [
         *("uv", "run", "iris", "--cluster", "marin", "job", "run", "--no-wait", "--enable-extra-resources"),
         *("--target-cluster", CLUSTER, "--priority", BAND, *resources),
-        *("--job-name", job_name, *env),
+        *("--job-name", job_name, *tracking_flags),
         *("--", "python", "-m", *module_args),
     ]
 
 
-def _shown(cmd: list[str]) -> str:
-    secret = os.environ.get("HF_TOKEN")
-    return " ".join(shlex.quote("$HF_TOKEN" if c == secret else c) for c in cmd)
-
-
-def _submit_cpu_job(job_name: str, cpu: int, memory: str) -> None:
-    """Re-run this command, without ``--submit``, as an Iris CPU job. Never returns."""
+def _submit_cpu_job(job_name: str, cpu: int, memory: str, tracking_category: str | None, gh_issue: str | None) -> None:
+    """Re-run this command, without ``--submit``, as an Iris CPU job, ``data-processing`` unless told. Never returns."""
     args = [a for a in sys.argv[1:] if a != "--submit"]
     cmd = _iris_job(
-        job_name, ("--cpu", str(cpu), "--memory", memory, "--disk", "32GB"), ["experiments.data_belay", *args]
+        job_name,
+        ("--cpu", str(cpu), "--memory", memory, "--disk", "32GB"),
+        ["experiments.data_belay", *args],
+        _tracking_flags(tracking_category or JobCategory.DATA_PROCESSING.value, gh_issue),
     )
-    click.echo(f"submitting: {_shown(cmd)}", err=True)
+    click.echo(f"submitting: {shlex.join(cmd)}", err=True)
     os.execvp(cmd[0], cmd)
 
 
@@ -213,6 +218,7 @@ def check(
 @cli.command()
 @_dataset_options
 @click.option("--submit", is_flag=True, help=f"Run as an Iris CPU job on {CLUSTER}.")
+@tracking_options
 def prepare(
     repo: str,
     config_name: str | None,
@@ -221,11 +227,13 @@ def prepare(
     share: float,
     license_id: str | None,
     submit: bool,
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
 ) -> None:
     """Tokenize a seeded file sample that covers the largest rung's new-data tokens into a cache."""
     if submit:
         name = "-".join(part for part in (repo.replace("/", "-"), config_name, f"p{round(share * 100)}") if part)
-        _submit_cpu_job(f"data-belay-prepare-{name.lower()}", cpu=4, memory="16GB")
+        _submit_cpu_job(f"data-belay-prepare-{name.lower()}", 4, "16GB", tracking_category, tracking_gh_issue)
     logging.basicConfig(level=logging.INFO)
     report = _intake(repo, config_name, split, text_field, share, license_id)
     if not report.passed:
@@ -257,10 +265,19 @@ def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool) 
     help="Share of each rung's tokens, a whole percent.",
 )
 @click.option("--submit", is_flag=True, help=f"Run as an Iris CPU job on {CLUSTER}.")
-def prepare_datakit(label: str, sources: tuple[str, ...], share: float, submit: bool) -> None:
+@tracking_options
+def prepare_datakit(
+    label: str,
+    sources: tuple[str, ...],
+    share: float,
+    submit: bool,
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
+) -> None:
     """Tokenize a seeded file sample of Datakit sources' normalized output, sized for the largest rung they supply."""
     if submit:
-        _submit_cpu_job(f"data-belay-prepare-{label.lower()}-p{round(share * 100)}", cpu=4, memory="16GB")
+        job_name = f"data-belay-prepare-{label.lower()}-p{round(share * 100)}"
+        _submit_cpu_job(job_name, 4, "16GB", tracking_category, tracking_gh_issue)
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()
     tokenizer = load_tokenizer(V16384_TOKENIZER)
@@ -291,9 +308,19 @@ def prepare_datakit(label: str, sources: tuple[str, ...], share: float, submit: 
 )
 @click.option("--num-steps", type=int, default=None, help="Smoke run of this many steps; the run id gets -smoke<N>.")
 @click.option("--submit", is_flag=True, help=f"Submit to {CLUSTER}; without it, print the command.")
-def train(rung: str, seed: int, mix_cache: str | None, num_steps: int | None, submit: bool) -> None:
+@tracking_options
+def train(
+    rung: str,
+    seed: int,
+    mix_cache: str | None,
+    num_steps: int | None,
+    submit: bool,
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
+) -> None:
     """Train one arm of the dense baseline: the control, or the base cache mixed with a prepared cache."""
-    flags = ["--eval-policy-answer-bpb"]
+    # Without --tracking-category the launcher tags the run pre-training.
+    flags = ["--eval-policy-answer-bpb", *_tracking_flags(tracking_category, tracking_gh_issue)]
     if mix_cache is None:
         run_id = control_run_id(rung, seed)
     else:
@@ -322,18 +349,22 @@ def train(rung: str, seed: int, mix_cache: str | None, num_steps: int | None, su
 @click.option("--rung", type=click.Choice(DATA_BELAY_RUNGS), required=True)
 @click.option("--submit", is_flag=True, help=f"Submit to {CLUSTER} on one H100; without it, print the command.")
 @click.argument("run_ids", nargs=-1, required=True)
-def score(rung: str, submit: bool, run_ids: tuple[str, ...]) -> None:
+@tracking_options
+def score(
+    rung: str, submit: bool, run_ids: tuple[str, ...], tracking_category: str | None, tracking_gh_issue: str | None
+) -> None:
     """Choice loss and accuracy of finished runs at ``rung``, which `report` reads for the knowledge group."""
     runs_root = prefix_join(_training_prefix(), RUNS_ROOT)
     module_args = [
         *("experiments.data_belay.accuracy", "--rung", rung),
         *("--runs-root", runs_root, "--choice-root", _choice_root(), *run_ids),
     ]
-    cmd = _iris_job(f"data-belay-score-{run_ids[0]}", SCORE_RESOURCES, module_args)
+    tracking_flags = _tracking_flags(tracking_category or JobCategory.EVALUATION.value, tracking_gh_issue)
+    cmd = _iris_job(f"data-belay-score-{run_ids[0]}", SCORE_RESOURCES, module_args, tracking_flags)
     if not submit:
-        click.echo(_shown(cmd))
+        click.echo(shlex.join(cmd))
         return
-    click.echo(f"submitting: {_shown(cmd)}", err=True)
+    click.echo(f"submitting: {shlex.join(cmd)}", err=True)
     os.execvp(cmd[0], cmd)
 
 

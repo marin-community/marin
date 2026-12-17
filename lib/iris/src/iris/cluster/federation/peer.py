@@ -127,10 +127,7 @@ def _peer_credentials(peer: PeerConfig, federation_token_provider: TokenProvider
     for a local or same-VPC peer that trusts the connection.
     """
     base = credentials_for(peer.cluster, load_manifest(peer.cluster).auth) if peer.cluster else ClientCredentials()
-    return ClientCredentials(
-        token_provider=federation_token_provider or base.token_provider,
-        iap_provider=base.iap_provider,
-    )
+    return replace(base, token_provider=federation_token_provider or base.token_provider)
 
 
 class _PeerRpcConnection:
@@ -214,6 +211,7 @@ class FederationPeer:
         self._connection = connection
         self._lock = threading.Lock()
         self._heartbeat = PeerHeartbeat()
+        self._last_sync_ms: int = 0
 
     def probe(self) -> None:
         """Refresh the peer's advertised backends via one heartbeat RPC.
@@ -273,6 +271,16 @@ class FederationPeer:
     ) -> controller_pb2.Controller.FederationSyncResponse:
         """Run one delta-sync round against the peer."""
         return self._connection.federation_sync(request)
+
+    def record_sync(self) -> None:
+        """Record a completed delta-sync round for this peer."""
+        with self._lock:
+            self._last_sync_ms = Timestamp.now().epoch_ms()
+
+    def last_sync_ms(self) -> int:
+        """Epoch ms of the latest applied ``FederationSync`` round, or 0 if never synced."""
+        with self._lock:
+            return self._last_sync_ms
 
     def profile_task(self, request: job_pb2.ProfileTaskRequest) -> job_pb2.ProfileTaskResponse:
         """Proxy a profile RPC for a handed-off task to the peer (reuses its ``ProfileTask``)."""

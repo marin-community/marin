@@ -22,13 +22,13 @@ import pyarrow.parquet as pq
 import tomlkit
 from finestore.schema import arrow_schema
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics
+from shellbox.requirements import DOCKER_IMAGE_PATTERN
 from taskcompendium.convert.script_grader import GRADE_ARGV
 from taskcompendium.models import (
-    DOCKER_IMAGE_PATTERN,
     AgentMachine,
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     FileReward,
     GraderMachine,
     MissingArtifactPolicy,
@@ -45,6 +45,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES
 from taskcompendium.runtime.local import RUNTIME_PACKAGES, context_paths
 from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.submission import submission_instruction
 from verifyit.modes.extract import collapse_whitespace
 from verifyit.spec import (
     DEFAULT_WORKSPACE,
@@ -316,14 +317,14 @@ def _verifier_program(
                 f"{shlex.join(grader.argv)} > {GRADER_STDOUT_PATH}\n"
                 "export PYTHONPATH=/tests/runtime\npython3 - <<'PY'\n"
                 "from pathlib import Path\n"
-                "from verifyit.modes.extract import last_line\n"
-                "from verifyit.modes.grade_script import parse_reward_number\n"
+                "from verifyit.modes.grade_script import stdout_reward\n"
                 f"with Path({GRADER_STDOUT_PATH!r}).open('rb') as stdout:\n"
                 "    stdout.seek(0, 2)\n"
-                f"    size = stdout.tell()\n"
+                "    size = stdout.tell()\n"
                 f"    stdout.seek(max(0, size - {DIAGNOSTIC_OUTPUT_BYTES}))\n"
                 f"    output = stdout.read({DIAGNOSTIC_OUTPUT_BYTES}).decode(errors='replace')\n"
-                "reward = parse_reward_number(last_line(output))\n"
+                f"starts_mid_stream = size > {DIAGNOSTIC_OUTPUT_BYTES}\n"
+                "reward = stdout_reward(output, starts_mid_stream=starts_mid_stream)\n"
                 f"Path({HARBOR_REWARD_PATH!r}).write_text(str(reward))\nPY\n"
             ).encode()
         elif grader.argv == HARBOR_SCRIPT_ARGV and isinstance(grader.reward, FileReward):
@@ -427,6 +428,8 @@ def harbor_payload(
             f"\n\nWrite your final answer to `{answer_path}`. "
             "The contents of this file are graded as your final response."
         )
+    if isinstance(task.answer_format, PlainText) and task.answer_format.instruction is not None:
+        prompt += f"\n\n{submission_instruction(task.answer_format)}"
     if leak := _reference_leak(prompt, verifier.spec):
         raise UnsupportedHarborTask(f"gold_leak: {leak}")
     files["instruction.md"] = prompt.encode()

@@ -4,6 +4,7 @@
 """A resource bundle of fakes, installed into a context, for the stage and judge tests."""
 
 from lib.taskforge.tests.stage_fakes import CandidateEngine, Environments, SolverEngine, solver_model
+from shellbox.context import ShellboxContext
 
 from taskforge.effects.context import Context
 from taskforge.resources.bundle import Resources
@@ -24,7 +25,7 @@ def resources(ctx: Context, restart: int | None = None) -> Resources:
         GradingResource(CandidateEngine(), "grader"),
         Clock(),
         Ids(),
-        {},
+        ShellboxContext(),
         FakeWeb({}, {}),
     )
     install(ctx, bundle)
