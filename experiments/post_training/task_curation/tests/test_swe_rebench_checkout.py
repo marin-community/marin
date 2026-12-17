@@ -18,13 +18,18 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from pydantic import ValidationError
+from shellbox.machine import MachineCapability
+from taskcompendium.pipeline.controls import control_machine_spec
+from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.swe_rebench_v2 import (
     checkout,
     grader_warmup,
     repair_release,
     sealed,
+    supplement,
 )
+from experiments.post_training.task_curation.tests.conversion import converted_task
 
 PROJECT_URL = "https://github.com/vaskoz/dailycodingproblem-go"
 # The fixture's native test command, which leaves a marker when the grader warm-up runs it.
@@ -69,10 +74,11 @@ def _source_input(test_command: str, test_env: str = "") -> str:
     return base64.b64encode(zlib.compress(json.dumps(source_input).encode())).decode()
 
 
-def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
+def _archived_task(base: str, *, setup_command: str | None = None, image: str = IMAGE) -> dict:
     setup = _legacy_setup_command(base) if setup_command is None else setup_command
     manifest = (
         'version = "1.0"\n\n'
+        '[metadata]\ninstance_id = "dailycodingproblem-go-10"\n\n'
         '[agent]\ntimeout_sec = 3000.0\nuser = "10001"\n\n'
         "[verifier]\ntimeout_sec = 2400.0\n\n"
         '[environment]\ncpus = 4\nmemory_mb = 8192\nstorage_mb = 10240\nworkdir = "/testbed"\n\n'
@@ -93,7 +99,7 @@ def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
             "path": "environment/Dockerfile",
             "source": {
                 "kind": "inline_file",
-                "content_base64": base64.b64encode(f"FROM {IMAGE}\nWORKDIR /testbed\n".encode()).decode(),
+                "content_base64": base64.b64encode(f"FROM {image}\nWORKDIR /testbed\n".encode()).decode(),
             },
         },
         {
@@ -273,6 +279,30 @@ def test_sealed_task_lowers_legacy_wrapper_to_non_leaking_checkout(tmp_path, ups
     assert _git("rev-list", "--all", "--reflog", f"^{upstream_fixture.base}", cwd=repaired_checkout) == ""
     for obj in (upstream_fixture.future_commit, upstream_fixture.future_tree, upstream_fixture.fixed_blob):
         assert subprocess.run(["git", "cat-file", "-e", obj], cwd=repaired_checkout).returncode != 0
+
+
+def test_supplement_converts_raw_setup_to_the_same_warmed_checkout_for_offline_controls():
+    base = "c75c744ad55327777ab60d4eb2f44abeea91207a"
+    raw_script = shlex.split(_legacy_setup_command(base))[2]
+    digest = "sha256:" + "2" * 64
+    wrapper = _archived_task(
+        base, setup_command=raw_script, image=f"ghcr.io/marin-community/rl-data-swe-rebench-v2@{digest}"
+    )
+    wrapper["source"].update(dataset=supplement.DATASET, revision=supplement.REVISION)
+    (source,) = supplement.sources()
+    task = converted_task(source.config, {"task_id": wrapper["id"], "task_spec": json.dumps(wrapper)})
+
+    expected = sealed.sealed_task(json.dumps(_archived_task(base)))
+    environment = task.environment_requirements
+    assert environment.setup_commands == expected.environment_requirements.setup_commands
+    request = control_machine_spec(environment, memory_mb=4096)
+    assert MachineCapability.NETWORK_CUTOFF in request.capabilities
+    assert environment.docker_build is not None
+    dockerfile = next(file for file in environment.docker_build.files if file.path == "Dockerfile")
+    assert (
+        resource_bytes(dockerfile).decode().splitlines()[0]
+        == f"FROM cr.hf.co/open-athena/rl-data-swe-rebench-v2@{digest}"
+    )
 
 
 def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
