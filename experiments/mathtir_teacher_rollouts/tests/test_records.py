@@ -88,3 +88,24 @@ def test_seeds_differ_between_attempts_and_retries():
 def test_record_round_trip_keeps_every_field():
     record = dataclasses.replace(_record(), conversations=[{"messages": [{"role": "user", "content": "hi"}]}])
     assert records.RolloutRecord(**dataclasses.asdict(record)) == record
+
+
+def test_reasoning_from_turn_metadata_lands_beside_its_message():
+    conversation = {
+        "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c", "function": {}}]},
+            {"role": "tool", "tool_call_id": "c", "content": "4"},
+            {"role": "assistant", "content": "\\boxed{4}"},
+        ],
+        "steps": [
+            {"message_index": 1, "metadata": {"reasoning": "think first"}},
+            {"message_index": 3, "metadata": {}},
+        ],
+    }
+    records.lift_reasoning([conversation])
+    assert conversation["messages"][1]["reasoning_content"] == "think first"
+    assert "reasoning_content" not in conversation["messages"][3]
+
+    records.lift_reasoning([conversation])
+    assert conversation["messages"][1]["reasoning_content"] == "think first"

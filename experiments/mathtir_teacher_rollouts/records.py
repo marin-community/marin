@@ -65,29 +65,48 @@ class RolloutRecord:
         return self.status in (KEPT_GRADED, KEPT_PARTIAL)
 
 
+def lift_reasoning(conversations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Put each turn's thinking beside its message.
+
+    The server returns thinking in the message's ``reasoning`` field, which the chat transport keeps in
+    the turn metadata so the next request does not send it back. The record keeps it on the message.
+    """
+    for conversation in conversations:
+        by_index = {step["message_index"]: step for step in conversation["steps"]}
+        for index, message in enumerate(conversation["messages"]):
+            step = by_index.get(index)
+            if message.get("role") != "assistant" or step is None or message.get("reasoning_content"):
+                continue
+            reasoning = (step.get("metadata") or {}).get("reasoning")
+            if reasoning:
+                message["reasoning_content"] = reasoning
+    return conversations
+
+
+def _conversation_record(conversation: Any) -> dict[str, Any]:
+    return {
+        "messages": [dict(message) for message in conversation.messages],
+        "steps": [
+            {
+                "message_index": step.message_index,
+                "stop_reason": step.turn.stop_reason,
+                "usage": asdict(step.turn.usage) if step.turn.usage is not None else None,
+                "metadata": step.turn.metadata,
+                "request_options": step.request_options,
+                "transition": {
+                    "done": step.transition.done,
+                    "observations": list(step.transition.observations),
+                    "metrics": step.transition.metrics,
+                },
+            }
+            for step in conversation.steps
+        ],
+    }
+
+
 def conversation_records(rollout: Any) -> list[dict[str, Any]]:
-    """The chat of each conversation with its per-turn evidence, as stored."""
-    return [
-        {
-            "messages": list(conversation.messages),
-            "steps": [
-                {
-                    "message_index": step.message_index,
-                    "stop_reason": step.turn.stop_reason,
-                    "usage": asdict(step.turn.usage) if step.turn.usage is not None else None,
-                    "metadata": step.turn.metadata,
-                    "request_options": step.request_options,
-                    "transition": {
-                        "done": step.transition.done,
-                        "observations": list(step.transition.observations),
-                        "metrics": step.transition.metrics,
-                    },
-                }
-                for step in conversation.steps
-            ],
-        }
-        for conversation in rollout.conversations
-    ]
+    """The chat of each conversation with its per-turn evidence, thinking beside its message."""
+    return lift_reasoning([_conversation_record(conversation) for conversation in rollout.conversations])
 
 
 def build_record(

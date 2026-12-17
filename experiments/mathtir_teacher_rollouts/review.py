@@ -66,6 +66,11 @@ def checks(record: records.RolloutRecord) -> dict[str, Any]:
     }
 
 
+def _excerpt(text: str, full: bool, limit: int) -> str:
+    """One log line of a possibly multi-line message."""
+    return (text if full else text[:limit]).replace("\n", "\\n")
+
+
 def digest(record: records.RolloutRecord, *, full: bool) -> str:
     lines = [
         f"=== {record.task_id} attempt {record.attempt} try {record.try_index}",
@@ -83,14 +88,14 @@ def digest(record: records.RolloutRecord, *, full: bool) -> str:
         if role == "assistant":
             calls = message.get("tool_calls") or []
             lines.append(f"-- [{index}] assistant reasoning={len(reasoning)} chars content={len(content)} chars")
-            lines.append(f"   reasoning: {reasoning if full else reasoning[:REASONING_EXCERPT]}")
-            lines.append(f"   content: {content if full else content[:REASONING_EXCERPT]}")
+            lines.append(f"   reasoning: {_excerpt(reasoning, full, REASONING_EXCERPT)}")
+            lines.append(f"   content: {_excerpt(content, full, REASONING_EXCERPT)}")
             for call in calls:
                 function = call.get("function") or {}
                 arguments = str(function.get("arguments") or "")
                 lines.append(f"   call {function.get('name')}: {arguments if full else arguments[:ARGUMENT_EXCERPT]}")
         else:
-            body = content if full else content[:RESULT_EXCERPT]
+            body = _excerpt(content, full, RESULT_EXCERPT)
             lines.append(f"-- [{index}] {role} ({len(content)} chars): {body}")
     return "\n".join(lines)
 

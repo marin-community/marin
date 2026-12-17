@@ -30,6 +30,7 @@ def read_tries(root: str) -> dict[records.AttemptKey, list[records.RolloutRecord
     for url in sorted(str(path) for path in StoragePath(f"{root.rstrip('/')}/task=*/attempt=*/try=*").glob()):
         with StoragePath(url).open("rb") as handle:
             record = records.RolloutRecord(**json.loads(gzip.decompress(handle.read())))
+        records.lift_reasoning(record.conversations)
         grouped[records.AttemptKey(record.task_id, record.attempt)].append(record)
     return grouped
 
