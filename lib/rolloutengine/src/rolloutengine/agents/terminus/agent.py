@@ -15,6 +15,7 @@ The harness records every request, including the summarization subagents', so ea
 
 import asyncio
 import itertools
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -49,6 +50,7 @@ from rolloutengine.agents.terminus.tmux_session import (
 from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import RolloutEnded
+from rolloutengine.tool_stall import ToolAction, is_wait_command
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +134,47 @@ def terminus_harness(options: TerminusOptions) -> AgentHarness:
     async def run(context: HarnessContext, complete: AgentCompletion) -> None:
         await run_terminus(options, context, complete)
 
-    return AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT)
+    return AgentHarness(
+        run,
+        length_stop=LengthStopPolicy.NEW_CONVERSATION,
+        reply_match=ReplyMatch.EXACT,
+        stall_actions=terminus_stall_actions,
+    )
+
+
+def terminus_stall_actions(message: Mapping[str, Any]) -> tuple[ToolAction, ...]:
+    """The commands that one Terminus assistant message asks the machine to run.
+
+    A completion claim, a format error, and an unparsable reply name no command, so they have no action.
+    """
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return ()
+    commands = _reply_keystrokes(content)
+    if not commands:
+        return ()
+    return (ToolAction("terminus", json.dumps(list(commands)), is_wait=all(is_wait_command(x) for x in commands)),)
+
+
+def _reply_keystrokes(content: str) -> tuple[str, ...]:
+    """The keystrokes of a JSON or XML Terminus reply; JSON is read leniently because only the commands matter."""
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, Mapping):
+        commands = parsed.get("commands")
+        if not isinstance(commands, list):
+            return ()
+        keystrokes = []
+        for command in commands:
+            value = command.get("keystrokes", "") if isinstance(command, Mapping) else None
+            if not isinstance(value, str):
+                return ()
+            keystrokes.append(value)
+        return tuple(keystrokes)
+    result = TerminusXMLPlainParser().parse_response(content)
+    return () if result.error else tuple(command.keystrokes for command in result.commands)
 
 
 async def run_terminus(options: TerminusOptions, context: HarnessContext, complete: AgentCompletion) -> None:

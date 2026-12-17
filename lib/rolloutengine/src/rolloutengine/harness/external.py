@@ -12,12 +12,11 @@ from typing import Any, Protocol
 
 from taskcompendium.models import TaskSpec
 
-from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
 from rolloutengine.cleanup import _retain_task
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, reply_options_match
-from rolloutengine.harness.shell import _is_wait_command, task_prompt
+from rolloutengine.harness.shell import task_prompt
 from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, ModelTurn, Prompt, RolloutEnded, RolloutLimits
-from rolloutengine.tool_stall import ToolAction, ToolBatch
+from rolloutengine.tool_stall import ToolAction, ToolBatch, is_wait_command
 
 _SHELL_TOOL_NAMES = frozenset({"bash", "execute_bash", "execute_command", "shell"})
 """Tool names whose ``command`` argument decides whether the action only waits."""
@@ -29,6 +28,9 @@ class AgentCompletion(Protocol):
 
 AgentRun = Callable[[HarnessContext, AgentCompletion], Coroutine[Any, Any, None]]
 """An agent: it gets the attempt's context and a completion function, and sends one prompt at a time."""
+
+StallActions = Callable[[Mapping[str, Any]], tuple[ToolAction, ...]]
+"""The actions of one assistant message, for the optional stall limit."""
 
 
 class LengthStopPolicy(StrEnum):
@@ -81,12 +83,67 @@ def _normalized_tool_call(call: dict[str, Any]) -> dict[str, Any]:
     return {**call, "function": {**function, "arguments": arguments}}
 
 
+def _completed_batch(
+    message: Mapping[str, Any],
+    observations: Sequence[Mapping[str, Any]],
+    stall_actions: StallActions,
+) -> ToolBatch | None:
+    """The calls of one assistant message and the exact contents of the messages that answer them."""
+    actions = stall_actions(message)
+    if not actions:
+        return None
+    observed = json.dumps([[message.get("role", ""), message.get("content")] for message in observations], default=str)
+    return tuple((action, observed) for action in actions)
+
+
+def default_stall_actions(message: Mapping[str, Any]) -> tuple[ToolAction, ...]:
+    """The tool calls of one assistant message, or its normalized text when it has none."""
+    actions = []
+    for call in message.get("tool_calls") or ():
+        if not isinstance(call, Mapping):
+            continue
+        function = call.get("function")
+        function = function if isinstance(function, Mapping) else {}
+        name = call.get("name") or function.get("name") or ""
+        arguments, command = _arguments(call.get("arguments") or function.get("arguments"))
+        actions.append(
+            ToolAction(
+                name,
+                arguments,
+                is_wait=name in _SHELL_TOOL_NAMES and command is not None and is_wait_command(command),
+            )
+        )
+    if actions:
+        return tuple(actions)
+    content = message.get("content")
+    if isinstance(content, str) and content.strip():
+        return (ToolAction("text", json.dumps(" ".join(content.split())), is_wait=False),)
+    return ()
+
+
+def _arguments(arguments: Any) -> tuple[str, str | None]:
+    """A call's canonical arguments and, when they name one, its shell command.
+
+    Arguments that are not JSON keep their exact text, so two different malformed calls stay different.
+    """
+    if isinstance(arguments, str):
+        try:
+            parsed = json.loads(arguments)
+        except ValueError:
+            return json.dumps(arguments), None
+    else:
+        parsed = arguments
+    command = parsed.get("command") if isinstance(parsed, Mapping) else None
+    return json.dumps(parsed, sort_keys=True, default=str), command if isinstance(command, str) else None
+
+
 async def complete_agent_prompt(
     session: ModelSession,
     prompt: Prompt,
     last: tuple[Prompt, ModelTurn] | None,
     length_stop: LengthStopPolicy = LengthStopPolicy.END,
     reply_match: ReplyMatch = ReplyMatch.NORMALIZED,
+    stall_actions: StallActions = default_stall_actions,
 ) -> ModelTurn:
     """Serve an external agent's prompt as a repeat, reply, or new conversation.
 
@@ -106,7 +163,7 @@ async def complete_agent_prompt(
     cut = turn.stop_reason == LENGTH_STOP_REASON
     extends_history = _messages_equal(prefix, history)
     observations = prompt.messages[len(history) :] if extends_history else ()
-    batch = _completed_batch(turn.message, observations) if extends_history else None
+    batch = _completed_batch(turn.message, observations, stall_actions) if extends_history else None
     exact_reply = (
         prefix == history
         and prompt.options == previous.options
@@ -124,91 +181,13 @@ async def complete_agent_prompt(
     return await session.start(prompt, tool_batch=batch)
 
 
-def _completed_batch(message: Mapping[str, Any], observations: Sequence[Mapping[str, Any]]) -> ToolBatch | None:
-    """The calls of one assistant message and the exact contents of the messages that answer them."""
-    actions = _message_actions(message)
-    if not actions:
-        return None
-    observed = json.dumps([[message.get("role", ""), message.get("content")] for message in observations], default=str)
-    return tuple((action, observed) for action in actions)
-
-
-def _message_actions(message: Mapping[str, Any]) -> tuple[ToolAction, ...]:
-    """The actions of one assistant message: Terminus commands, tool calls, or a repeated text reply."""
-    content = message.get("content")
-    commands = _terminus_commands(content)
-    if commands is not None:
-        if not commands:
-            return ()
-        keystrokes = json.dumps(list(commands))
-        return (ToolAction("terminus", keystrokes, is_wait=all(_is_wait_command(command) for command in commands)),)
-    actions = []
-    for call in message.get("tool_calls") or ():
-        if not isinstance(call, Mapping):
-            continue
-        function = call.get("function")
-        function = function if isinstance(function, Mapping) else {}
-        name = call.get("name") or function.get("name") or ""
-        arguments = call.get("arguments") or function.get("arguments")
-        parsed = _arguments_object(arguments)
-        command = parsed.get("command") if name in _SHELL_TOOL_NAMES else None
-        actions.append(
-            ToolAction(
-                name,
-                json.dumps(parsed, sort_keys=True, default=str),
-                is_wait=isinstance(command, str) and _is_wait_command(command),
-            )
-        )
-    if actions:
-        return tuple(actions)
-    if isinstance(content, str) and content.strip():
-        return (ToolAction("text", json.dumps(" ".join(content.split())), is_wait=False),)
-    return ()
-
-
-def _arguments_object(arguments: Any) -> Mapping[str, Any]:
-    """A tool call's arguments as an object, however the agent serialized them."""
-    if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except ValueError:
-            return {}
-    return arguments if isinstance(arguments, Mapping) else {}
-
-
-def _terminus_commands(content: Any) -> tuple[str, ...] | None:
-    """The Terminus command keystrokes in an assistant message, or ``None`` when it is not a Terminus reply.
-
-    JSON replies are read leniently, including replies that the agent's own parser rejected, because the
-    stall detector only needs the commands. The XML form reuses the agent's parser, one per message so that
-    its mutable section list is never shared.
-    """
-    if not isinstance(content, str) or not content.strip():
-        return None
-    try:
-        parsed = json.loads(content)
-    except ValueError:
-        parsed = None
-    if isinstance(parsed, Mapping) and isinstance(parsed.get("commands"), list):
-        keystrokes = []
-        for command in parsed["commands"]:
-            value = command.get("keystrokes", "") if isinstance(command, Mapping) else None
-            if not isinstance(value, str):
-                return None
-            keystrokes.append(value)
-        return tuple(keystrokes)
-    result = TerminusXMLPlainParser().parse_response(content)
-    if result.commands:
-        return tuple(command.keystrokes for command in result.commands)
-    return () if not result.error else None
-
-
 @dataclass(frozen=True)
 class AgentHarness(Harness):
     """A harness for an agent that owns its prompts and tool loop.
 
     ``length_stop`` decides what a prompt that extends a turn cut by its output limit does, and ``reply_match``
-    which prompts continue the conversation. When the attempt
+    which prompts continue the conversation. ``stall_actions`` reads the actions from one assistant message
+    for the optional stall limit; an agent with its own response format supplies its own. When the attempt
     ends, calls wait until the cleanup, which cancels the agent before the engine grades. See the task rollouts
     reference for conversation, cancellation, and shutdown rules.
     """
@@ -218,6 +197,7 @@ class AgentHarness(Harness):
     agent: AgentRun
     length_stop: LengthStopPolicy = LengthStopPolicy.END
     reply_match: ReplyMatch = ReplyMatch.NORMALIZED
+    stall_actions: StallActions = default_stall_actions
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
         # The agent does not get the tools that the task's own prompt advertises. A shell binding is exempt,
@@ -229,7 +209,7 @@ class AgentHarness(Harness):
             raise NotImplementedError(f"The agent harness does not give these task tools to the agent: {tools}")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        completions = _Completions(session, self.length_stop, self.reply_match)
+        completions = _Completions(session, self.length_stop, self.reply_match, self.stall_actions)
         agent = asyncio.create_task(self.agent(context, completions.complete))
         context.cleanup.push("agent_stop", lambda: completions.stop(agent))
         try:
@@ -249,10 +229,17 @@ class AgentHarness(Harness):
 class _Completions:
     """Answer the agent's completion calls with the model session, each call in its caller's task."""
 
-    def __init__(self, session: ModelSession, length_stop: LengthStopPolicy, reply_match: ReplyMatch):
+    def __init__(
+        self,
+        session: ModelSession,
+        length_stop: LengthStopPolicy,
+        reply_match: ReplyMatch,
+        stall_actions: StallActions,
+    ):
         self.session = session
         self.length_stop = length_stop
         self.reply_match = reply_match
+        self.stall_actions = stall_actions
         self.last: tuple[Prompt, ModelTurn] | None = None
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.released = asyncio.Event()
@@ -273,6 +260,7 @@ class _Completions:
                     self.last,
                     self.length_stop,
                     self.reply_match,
+                    self.stall_actions,
                 )
             except RolloutEnded:
                 self.end()

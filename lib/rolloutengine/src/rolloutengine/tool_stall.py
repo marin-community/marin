@@ -3,8 +3,31 @@
 
 """Detect repeated batches of tool actions and observations."""
 
+import re
 from collections import deque
 from dataclasses import dataclass
+
+# The 16-copy Mochi replay caught cycles of up to five tool turns. Eight leaves
+# room for longer cycles while bounding the history.
+MAX_TOOL_PERIOD = 8
+_WAIT_COMMANDS = frozenset({"ps", "sleep", "wait"})
+_JOBS_LIST_ARGUMENT = re.compile(r"--|-[lnprs]+|%\S*")
+_SHELL_SYNTAX = re.compile(r"[;&|<>`$()\\\n\r]")
+_QUOTED_SHELL_VARIABLE = re.compile(r'(?<!\S)"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"(?=\s|$)', re.ASCII)
+
+
+def is_wait_command(command: str) -> bool:
+    """Recognize an empty command, a simple wait, or a process poll."""
+    command = command.strip()
+    if not command:
+        return True
+    executable, *arguments = command.split()
+    if executable == "jobs":
+        is_poll = all(_JOBS_LIST_ARGUMENT.fullmatch(argument) for argument in arguments)
+    else:
+        is_poll = executable in _WAIT_COMMANDS
+    return is_poll and _SHELL_SYNTAX.search(_QUOTED_SHELL_VARIABLE.sub("", command)) is None
+
 
 # The 16-copy Mochi replay caught cycles of up to five tool turns. Eight leaves
 # room for longer cycles while bounding the history.
