@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from rigging.task_errors import RetryDisposition
 from shellbox.deployment import ShellboxConfig
 from shellbox.http_service import HttpRequest, HttpResponse
 from shellbox.machine import (
@@ -66,6 +67,7 @@ from rolloutengine.models import (
     ContextWindowExceeded,
     ModelRequest,
     ModelTurn,
+    OverlappingModelRequest,
     Prompt,
     RolloutEnded,
     RolloutInterrupted,
@@ -688,6 +690,79 @@ async def test_pi_harness_fails_the_attempt_with_the_error_of_a_failed_tokenizer
     assert machine.answers[-1].status_code == 502
 
 
+@pytest.mark.parametrize("recovers", [False, True])
+async def test_pi_harness_fails_the_attempt_when_the_host_rejects_pis_last_request(recovers):
+    """Pi resends a request that it gave up on while the host still runs it, so the host rejects the second one."""
+    running, release = asyncio.Event(), asyncio.Event()
+
+    class ResendingPi(SimulatedPiMachine):
+        async def run(self, command: Command) -> Result:
+            result = await super().run(command)
+            if "pi --print" not in command.argv[4]:
+                return result
+            messages = [
+                {"role": "user", "content": "Say done."},
+                {"role": "assistant", "content": "Done."},
+                {"role": "user", "content": "?"},
+            ]
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{self.port}", timeout=30) as client:
+
+                async def send() -> httpx.Response:
+                    return await client.post("/v1/chat/completions", json={"model": MODEL, "messages": messages})
+
+                # An earlier host failure must not hide the rejection, which is the last one.
+                self.answers.append(await client.post("/tokenize", json={"model": MODEL, "messages": messages}))
+                async with asyncio.TaskGroup() as requests:
+                    requests.create_task(send())
+                    await running.wait()
+                    self.answers.append(await send())
+                    # The first request completes after the rejection, and Pi no longer waits for it.
+                    release.set()
+                if recovers:
+                    self.answers.append(await send())
+            return result
+
+    async def model(request: ModelRequest) -> ModelTurn:
+        if len(request.messages) > 1 and not release.is_set():
+            running.set()
+            await release.wait()
+        return turn({"role": "assistant", "content": "Done."})
+
+    async def tokenize(payload: dict[str, Any]) -> Any:
+        if len(payload["messages"]) > 1:
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://vllm.test/tokenize"))
+        return {"count": 2, "tokens": [1, 2]}
+
+    machine = ResendingPi(available_port(), 1)
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=8192,
+        relay_port=machine.port,
+    )
+    attempt = harness_rollout(
+        pi_harness(options, tokenize),
+        task(),
+        model,
+        limits=rollout_limits(max_turns=None),
+        machine=machine,
+        trace=TraceMode.MESSAGES,
+    )
+
+    if recovers:
+        rollout = await attempt
+        assert rollout.failure is None
+        assert [answer.status_code for answer in machine.answers[2:]] == [502, 502, 200]
+        return
+    with pytest.raises(RolloutInterrupted) as interrupted:
+        await attempt
+    assert interrupted.value.rollout.conversations
+    assert isinstance(interrupted.value.__cause__, OverlappingModelRequest)
+    assert interrupted.value.rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
+    assert machine.answers[-1].status_code == 502
+
+
 @pytest.mark.parametrize(
     ("providers", "error"),
     [
@@ -823,3 +898,67 @@ async def test_worker_pi_reports_provider_diagnostics_on_first_turn_failure():
                     trace=TraceMode.MESSAGES,
                 )
     assert "network_error" in str(interrupted.value.__cause__)
+
+
+async def test_pi_relay_extends_request_timeout_beyond_default_for_slow_model_turns(monkeypatch):
+    monkeypatch.setattr("shellbox.http_service.REQUEST_TIMEOUT", 0.05)
+    monkeypatch.setattr("rolloutengine.agents.pi.agent.RELAY_TIMEOUT_MARGIN", 0.5)
+
+    async def tokenize(_payload):
+        return {"count": 2, "tokens": [1, 2]}
+
+    # Without an explicit turn limit, the relay keeps its 0.05s default and cuts off a blocked turn.
+    release = asyncio.Event()
+
+    async def blocked_model(_request):
+        await release.wait()
+        return turn({"role": "assistant", "content": "Done."})
+
+    short_machine = SimulatedPiMachine(available_port(), 0)
+    short_options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=8192,
+        relay_port=short_machine.port,
+    )
+    try:
+        with pytest.raises(RolloutInterrupted):
+            await harness_rollout(
+                pi_harness(short_options, tokenize),
+                task(),
+                blocked_model,
+                limits=rollout_limits(
+                    max_turns=None, model_turn_timeout=None, total_turn_timeout=None, attempt_timeout=None
+                ),
+                machine=short_machine,
+                trace=TraceMode.MESSAGES,
+            )
+    finally:
+        release.set()
+    assert short_machine.answers[1].status_code in {502, 504}
+
+    # With a 2.0s model_turn_timeout, Pi extends the relay deadline so a 0.2s turn (> 0.05s default) succeeds.
+    async def slow_model(_request):
+        await asyncio.sleep(0.2)
+        return turn({"role": "assistant", "content": "Done."})
+
+    extended_machine = SimulatedPiMachine(available_port(), 0)
+    extended_options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=8192,
+        relay_port=extended_machine.port,
+    )
+    rollout = await harness_rollout(
+        pi_harness(extended_options, tokenize),
+        task(),
+        slow_model,
+        limits=rollout_limits(max_turns=None, model_turn_timeout=2.0),
+        machine=extended_machine,
+        trace=TraceMode.MESSAGES,
+    )
+    assert rollout.stop_reason == "stop"
+    assert extended_machine.answers[1].status_code == 200
+    assert "Done." in extended_machine.answers[1].text
