@@ -21,7 +21,7 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from shellbox.process_session import ClosableResource, await_cleanup, finish_owned, own_cleanup
-from shellbox.task import MachineFactory, Task, TaskSpec
+from shellbox.task import MachineFactory, QueuedStartFactory, QueuedTaskStartFactory, Task, TaskSpec
 
 logger = logging.getLogger(__name__)
 
@@ -273,7 +273,7 @@ class _MachineLease(_Lease[Machine, MachineSpec]):
     def _candidates(self) -> Iterator[tuple[Backend, Callable[[asyncio.Event], Coroutine[Any, Any, Machine]]]]:
         spec = _with_cpu_limit_env(self.spec)
         for factory in self._context._matching_factories(spec):
-            yield factory.backend, partial(factory.create_queued, spec)
+            yield factory.backend, partial(_create_queued, factory, spec)
 
 
 class _TaskLease(_Lease[Task, TaskSpec]):
@@ -289,7 +289,23 @@ class _TaskLease(_Lease[Task, TaskSpec]):
         spec = replace(self.spec, containers=containers)
         for factory in self._context._factories:
             if factory.matches_task(spec):
-                yield factory.backend, partial(factory.create_task_queued, spec)
+                yield factory.backend, partial(_create_task_queued, factory, spec)
+
+
+async def _create_queued(factory: MachineFactory, spec: MachineSpec, admitted: asyncio.Event) -> Machine:
+    """Create a machine, reporting when its start leaves any admission queue."""
+    if isinstance(factory, QueuedStartFactory):
+        return await factory.create_queued(spec, admitted)
+    admitted.set()
+    return await factory.create(spec)
+
+
+async def _create_task_queued(factory: MachineFactory, spec: TaskSpec, admitted: asyncio.Event) -> Task:
+    """Start a grouped task, reporting when its primary leaves any admission queue."""
+    if isinstance(factory, QueuedTaskStartFactory):
+        return await factory.create_task_queued(spec, admitted)
+    admitted.set()
+    return await factory.create_task(spec)
 
 
 def _with_cpu_limit_env(spec: MachineSpec) -> MachineSpec:

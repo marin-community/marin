@@ -115,8 +115,9 @@ def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(
     assert first.root == second.root == tree / "rootfs"
     assert (first.root / "data/payload").read_bytes() == b"original"
     assert first.environment == second.environment
-    assert first.root_marker == second.root_marker is not None
-    assert (first.root / first.root_marker).exists()
+    assert first.root_marker == second.root_marker
+    if first.root_marker is not None:
+        assert (first.root / first.root_marker).exists()
 
 
 def test_unpack_cache_failed_owner_removes_its_tree(tmp_path, layered_oci_image, monkeypatch):

@@ -7,7 +7,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from shellbox.machine import (
     Backend,
@@ -146,6 +146,26 @@ class Task:
         await asyncio.shield(self._closing)
 
 
+@runtime_checkable
+class QueuedStartFactory(Protocol):
+    """A factory whose starts queue at a node boundary before the machine is created.
+
+    ``create_queued`` sets ``admitted`` once its start leaves the queue, so a caller
+    bounds only the startup work that follows and a start that waited behind other
+    machines keeps its whole budget. A factory without it has no observable queue, and
+    its whole creation is startup work.
+    """
+
+    async def create_queued(self, spec: MachineSpec, admitted: asyncio.Event) -> Machine: ...
+
+
+@runtime_checkable
+class QueuedTaskStartFactory(Protocol):
+    """A factory whose grouped-task starts queue at a node boundary."""
+
+    async def create_task_queued(self, spec: TaskSpec, admitted: asyncio.Event) -> Task: ...
+
+
 class MachineFactory(Protocol):
     """Match machine and task requirements and create their resources."""
 
@@ -156,27 +176,11 @@ class MachineFactory(Protocol):
 
     async def create(self, spec: MachineSpec) -> Machine: ...
 
-    async def create_queued(self, spec: MachineSpec, admitted: asyncio.Event) -> Machine:
-        """Create a machine and set ``admitted`` when its start leaves any admission queue.
-
-        A factory that queues starts behind a node-level cap sets the event once its
-        start is admitted, so a caller bounds only the startup work that follows and
-        a start waiting in the queue keeps its whole budget. A factory without a
-        queue sets the event before it starts, because all of its work is startup.
-        """
-        admitted.set()
-        return await self.create(spec)
-
     def matches_task(self, _spec: TaskSpec, /) -> bool:
         return False
 
     async def create_task(self, _spec: TaskSpec, /) -> Task:
         raise UnsupportedMachineSpec("This factory does not start grouped tasks")
-
-    async def create_task_queued(self, spec: TaskSpec, admitted: asyncio.Event) -> Task:
-        """Start a grouped task, setting ``admitted`` when its primary leaves any admission queue."""
-        admitted.set()
-        return await self.create_task(spec)
 
 
 async def wait_service_ready(machine: Machine, probe: ReadinessProbe) -> None:

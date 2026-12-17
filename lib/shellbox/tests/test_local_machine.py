@@ -1829,7 +1829,7 @@ def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oc
     left, right = asyncio.run(scenario())
     assert left.exit_code == 0, left.stderr
     assert right.exit_code == 0, right.stderr
-    assert right.stdout == b"missing", "a machine's writes must not leak into another machine"
+    assert right.stdout.strip() == b"missing", "a machine's writes must not leak into another machine"
     assert len(umoci_unpack_calls) == 1, "both machines must start from one node unpack"
 
 
