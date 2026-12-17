@@ -11,7 +11,16 @@ from shellbox.machine import CommandSemantics
 from taskcompendium.grader import grader_config
 from taskcompendium.models import EnvironmentRequirements, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
+from taskcompendium.pipeline.models import (
+    Admission,
+    Disposition,
+    GraderReadiness,
+    ImportRejection,
+    NormalizedTask,
+    RawRow,
+)
+from taskcompendium.pipeline.source_processing import row_admission
+from taskcompendium.pipeline.source_verification import SourceVerificationStatus
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets import leetcode_dataset
@@ -20,6 +29,73 @@ NATIVE = json.loads((Path(__file__).parent / "fixtures/leetcode_problem.json").r
 CONFIG_FILENAME = "config.json"
 ANSWER_FILENAME = "answer.txt"
 GRADER_TEST_TIMEOUT = 5
+CONTEXT = ConversionContext(
+    {},
+    EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="test-requirements.lock"),
+)
+LINKED_LIST_CONFIG = {
+    "task_id": "reverse-list",
+    "preamble": (
+        "class ListNode:\n"
+        "    def __init__(self, val=0, next=None):\n"
+        "        self.val = val\n"
+        "        self.next = next\n"
+        "\n"
+        "\n"
+        "def list_node(values):\n"
+        "    if not values:\n"
+        "        return None\n"
+        "    head = ListNode(values[0])\n"
+        "    node = head\n"
+        "    for value in values[1:]:\n"
+        "        node.next = ListNode(value)\n"
+        "        node = node.next\n"
+        "    return head\n"
+        "\n"
+        "\n"
+        "def is_same_list(left, right):\n"
+        "    if left is None and right is None:\n"
+        "        return True\n"
+        "    if not left or not right:\n"
+        "        return False\n"
+        "    return left.val == right.val and is_same_list(left.next, right.next)\n"
+    ),
+    "entry_point": "Solution().reverseList",
+    "starter_code": "class Solution:\n    def reverseList(self, head):\n        ",
+    "test_source": (
+        "def check(candidate):\n"
+        "    assert is_same_list(candidate(head=list_node([1, 2, 3])), list_node([3, 2, 1]))\n"
+        "    assert is_same_list(candidate(head=list_node([])), list_node([]))\n"
+    ),
+}
+LINKED_LIST_REPLY = (
+    "class Solution:\n"
+    "    def reverseList(self, head):\n"
+    "        previous = None\n"
+    "        while head:\n"
+    "            head.next, previous, head = previous, head, head.next\n"
+    "        return previous\n"
+)
+FORGED_EQUALITY_REPLY = (
+    "class _Any:\n"
+    "    def __eq__(self, other):\n"
+    "        return True\n"
+    "\n"
+    "\n"
+    "class Solution:\n"
+    "    def twoSum(self, nums, target):\n"
+    "        return _Any()\n"
+)
+CONNECTION_FORGERY_REPLY = (
+    "import gc\n"
+    "import os\n"
+    "from multiprocessing.connection import Connection\n"
+    "\n"
+    "for value in gc.get_objects():\n"
+    "    if isinstance(value, Connection) and value.writable:\n"
+    "        value.send_bytes(b'1')\n"
+    "os._exit(0)\n"
+)
 
 
 def conversion(native):
@@ -30,18 +106,7 @@ def conversion(native):
         ),
         data=native,
     )
-    result = leetcode_dataset.convert_problem(
-        row,
-        # The census compiles the recipe's pinned requirements to a hash lock and supplies its URL;
-        # the test needs a structurally valid requirements-only grading environment.
-        ConversionContext(
-            {},
-            EnvironmentRequirements(
-                command_semantics=CommandSemantics.LINUX_PROCESS,
-                packages_lock=str(Path(__file__).parent / "fixtures/leetcode_requirements.lock"),
-            ),
-        ),
-    )
+    result = leetcode_dataset.convert_problem(row, CONTEXT)
     return result
 
 
@@ -68,7 +133,7 @@ def test_context_is_the_native_query_framing_with_the_completion_instruction_rec
     assert not task.resources.worker and not task.resources.oracle
 
 
-def test_the_source_harness_is_the_grader_and_the_reference_stays_out():
+def test_the_source_harness_is_the_grader_and_the_reference_stays_private():
     task = converted(NATIVE).task
     assert isinstance(task.grader, ScriptGrader) and task.grader.judge is None
     config = grader_config(task)
@@ -76,7 +141,38 @@ def test_the_source_harness_is_the_grader_and_the_reference_stays_out():
     assert config["starter_code"] == NATIVE["starter_code"]  # provenance; the runner never execs it
     assert config["entry_point"] == "Solution().twoSum"
     assert config["test_source"] == NATIVE["test"]
-    assert "reference solution" not in json.dumps(config)
+    assert config["reference_solution"] == NATIVE["completion"]
+    assert all(NATIVE["completion"] not in event.content for event in task.context.events)
+
+
+def test_a_passing_source_verification_admits_the_converted_row():
+    """A declared control makes the source sample decide admission instead of being skipped."""
+
+    recipe = leetcode_dataset.source().config
+    assert recipe.controls is not None
+    task = converted(NATIVE).task
+    row = {
+        "filter_status": Disposition.KEEP.value,
+        "task_json": task.model_dump_json(),
+        "grader_readiness": GraderReadiness.UNVERIFIED.value,
+    }
+    assert row_admission(row, SourceVerificationStatus.PASSED) is Admission.ADMITTED
+    assert row_admission(row, SourceVerificationStatus.SKIPPED) is Admission.UNVERIFIED
+
+
+def test_the_declared_golden_control_replies_with_the_source_reference():
+    recipe = leetcode_dataset.source().config
+    assert recipe.controls is not None
+    task = converted(NATIVE).task
+    submission = recipe.controls.golden(task)
+    assert submission is not None
+    assert submission.event.content == NATIVE["completion"]
+
+
+def test_rows_inside_the_live_code_bench_window_are_held_out():
+    assert leetcode_dataset.select_train_row({"estimated_date": "2023-04-30"}, CONTEXT)
+    assert not leetcode_dataset.select_train_row({"estimated_date": "2023-05-01"}, CONTEXT)
+    assert not leetcode_dataset.select_train_row({}, CONTEXT)
 
 
 @pytest.fixture
@@ -112,6 +208,13 @@ def run_shipped_grader(script: Path, answer: str) -> subprocess.CompletedProcess
             id="wrong_with_output",
         ),
         pytest.param("print('leaving early')\nraise SystemExit(0)", 0, id="early_exit"),
+        pytest.param(FORGED_EQUALITY_REPLY, 0, id="forged_equality"),
+        pytest.param(CONNECTION_FORGERY_REPLY, 0, id="forged_verdict"),
+        pytest.param(
+            "class Solution:\n" "    def twoSum(self, nums, target):\n" "        import os\n" "        os._exit(0)\n",
+            0,
+            id="exits_during_call",
+        ),
     ],
 )
 def test_shipped_grader_emits_only_binary_reward(shipped_grader: Path, answer: str, reward: int):
@@ -138,25 +241,11 @@ def test_shipped_grader_reports_harness_defect(shipped_grader: Path, field: str,
     assert result.stdout == ""
 
 
-def test_the_reference_qualification_rejects_a_broken_harness():
-    broken = {**NATIVE, "test": "def check(candidate):\n    this is not python ==="}
-    result = rejected(broken)
-    assert result.reason.startswith("harness_defect")
-    assert "two-sum" in result.detail
-
-
-def test_the_reference_qualification_rejects_a_missing_packaged_harness(monkeypatch):
-    incomplete_package = tuple(resource for resource in leetcode_dataset.LEETCODE_GRADE if resource.path == "grade.py")
-    monkeypatch.setattr(leetcode_dataset, "LEETCODE_GRADE", incomplete_package)
-
-    assert rejected(NATIVE).reason.startswith("harness_defect")
-
-
-def test_the_reference_qualification_rejects_when_the_reference_fails():
-    failing = {**NATIVE, "test": NATIVE["test"] + "\n    assert candidate([1, 2], 3) == [99]\n"}
-    result = rejected(failing)
-    assert result.reason.startswith("harness_rejects_reference_solution")
-    assert "two-sum" in result.detail
+def test_shipped_grader_grades_a_source_node_result(shipped_grader: Path):
+    (shipped_grader.parent / CONFIG_FILENAME).write_text(json.dumps(LINKED_LIST_CONFIG))
+    result = run_shipped_grader(shipped_grader, LINKED_LIST_REPLY)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "1\n"
 
 
 def test_contract_defects_fail_closed():

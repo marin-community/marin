@@ -57,7 +57,7 @@ def all_sources() -> dict[str, RlDataSource]:
             evaluation_sources.setdefault(source.info.id, source)
     sources = [
         *evaluation_sources.values(),
-        leetcode_dataset.source(("LeetCodeDataset-train.jsonl",)),
+        leetcode_dataset.source(),
         *skyrl_math.sources(),
         *skyrl_code.sources(),
         *skyrl_ifeval.sources(),
