@@ -6,6 +6,7 @@
 import hashlib
 import json
 
+from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.grader import verifyit_package
@@ -27,6 +28,7 @@ from taskcompendium.runtime.resources import inline_resource
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.terminus_action_judge import (
     HISTORY_RESOURCE,
+    NEXT_ACTION_TOOL_NAME,
     judge_spec,
     terminal_history,
 )
@@ -46,17 +48,13 @@ from experiments.post_training.task_curation.source import (
 
 DATASET = "open-athena/atlas-terminal-pivot-oracle-20261115-v1"
 REVISION = "749601f48a75f03d4068e5d2106ffed706f5fec7"
-UPSTREAM = SourceReference(
-    V1_DATASET,
-    V1_REVISION,
-    f"https://huggingface.co/datasets/{V1_DATASET}/tree/{V1_REVISION}",
-)
+UPSTREAM = SourceReference(V1_DATASET, V1_REVISION, huggingface_dataset_url(V1_DATASET, V1_REVISION))
 VARIANT = "v2"
 VERSION = "2026.12.02.1"
 GRADER_VERSION = "terminus-action-judge-v2"
 
 NEXT_ACTION_TOOL = FunctionDefinition(
-    name="next_action",
+    name=NEXT_ACTION_TOOL_NAME,
     description=(
         "Submit the next terminal action batch: your analysis, plan, the commands (keystrokes) to "
         "send, and whether the task is complete afterwards."
