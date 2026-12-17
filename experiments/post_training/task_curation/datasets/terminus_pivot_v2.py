@@ -38,7 +38,7 @@ from verifyit.spec import (
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.terminus_pivot import DATASET as V1_DATASET
-from experiments.post_training.task_curation.datasets.terminus_pivot import REFERENCE_PATH
+from experiments.post_training.task_curation.datasets.terminus_pivot import FAMILY, REFERENCE_PATH
 from experiments.post_training.task_curation.datasets.terminus_pivot import REVISION as V1_REVISION
 from experiments.post_training.task_curation.datasets.terminus_schemas import TERMINUS_2_SCHEMA
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -219,9 +219,14 @@ def drop_reason(task: TaskSpec) -> str | None:
     return None
 
 
+def instruction_index(events: tuple) -> int:
+    """The index of the task instruction: the conversation's first user message."""
+    return next(index for index, event in enumerate(events) if isinstance(event, TextMessage) and event.role == "user")
+
+
 def task_instruction(events: tuple) -> str:
-    """The task instruction: the conversation's first user message."""
-    return next(event.content for event in events if isinstance(event, TextMessage) and event.role == "user")
+    """The task instruction the judge is asked to rule against."""
+    return events[instruction_index(events)].content
 
 
 def terminal_history(events: tuple) -> str:
@@ -229,9 +234,7 @@ def terminal_history(events: tuple) -> str:
 
     The judge rules on the latest terminal state, so an over-budget history keeps its tail.
     """
-    instruction = next(
-        index for index, event in enumerate(events) if isinstance(event, TextMessage) and event.role == "user"
-    )
+    instruction = instruction_index(events)
     turns = []
     for event in events[instruction + 1 :]:
         if isinstance(event, TextMessage):
@@ -354,7 +357,7 @@ def sources() -> list[RlDataSource]:
                 upstream_name="Nemotron-RL-Agentic-Terminal-Pivot-v1 · v2",
                 build_path="NeMo terminal pivot repair",
                 variant=VARIANT,
-                family="terminal-action",
+                family=FAMILY,
                 tags=("license:cc-by-4.0", "judge"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 upstream_url=UPSTREAM.url,

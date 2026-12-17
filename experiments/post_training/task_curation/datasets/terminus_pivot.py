@@ -26,6 +26,8 @@ REVISION = "eaef26944643644c8a3dbbf361ce6128142f5976"
 NEMO_REVISION = "951ee9ec835dde26c32302dcb86bcf0ed445bf4d"
 VERSION = "2026.11.15.2"
 AGENT = "terminus_judge_string_only_simple_agent"
+FAMILY = "terminal-action"
+INVALID_ANSWER = "invalid_expected_action"
 HARNESSES = tuple(SCHEMAS)
 """The harness names the shipped scorer knows how to grade."""
 ANSWER_PATH = "/app/answer.txt"
@@ -55,9 +57,9 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
     try:
         expected = json.loads(row.data["expected_answer"])
     except json.JSONDecodeError as error:
-        return source_defect("invalid_expected_action", str(error))
+        return source_defect(INVALID_ANSWER, str(error))
     if not isinstance(expected, dict):
-        return source_defect("invalid_expected_action", "Expected action is not a JSON object")
+        return source_defect(INVALID_ANSWER, "Expected action is not a JSON object")
     package = script_package(
         FILES,
         {
@@ -92,7 +94,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_dataset=DATASET,
                 upstream_name="Nemotron-RL-Agentic-Terminal-Pivot-v1",
                 build_path="NeMo terminal pivot intake",
-                family="terminal-action",
+                family=FAMILY,
                 tags=("license:cc-by-4.0",),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
