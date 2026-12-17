@@ -12,6 +12,8 @@ from loguru import logger
 
 from marinskyrl.runtime_options import AdvantageEstimator
 
+ROLLOUT_LOGPROBS_AVAILABLE_KEY = "rollout_logprobs_available"
+
 
 @dataclass(frozen=True)
 class ExactPhysicalGroup:
@@ -257,6 +259,18 @@ class _GroupFacts:
     has_rollout_logprobs: bool
 
 
+def _sampled_scores(scores: np.ndarray, active: np.ndarray, row: int) -> np.ndarray:
+    if scores.shape != active.shape:
+        raise ValueError(
+            f"rollout_logprobs row {row} must align with response_ids, got {scores.shape} and {active.shape}"
+        )
+    return scores[active]
+
+
+def _valid_logprobs(scores: np.ndarray) -> bool:
+    return np.isfinite(scores).all() and (scores <= 0).all()
+
+
 def _inspect_group(group: GeneratedGroup) -> _GroupFacts:
     batch = group.trajectory_batch
     response_ids_value = batch.get("response_ids")
@@ -290,23 +304,16 @@ def _inspect_group(group: GeneratedGroup) -> _GroupFacts:
     )
 
     rollout_logprobs = _aligned_sequence(batch, "rollout_logprobs", row_count)
-    available = _aligned_sequence(batch, "rollout_logprobs_available", row_count)
+    available = _aligned_sequence(batch, ROLLOUT_LOGPROBS_AVAILABLE_KEY, row_count)
     has_trainable_rollout_logprobs = rollout_logprobs is not None
     if rollout_logprobs is not None:
-        for row_index, (response, loss_mask, logprobs) in enumerate(
-            zip(response_ids, loss_masks, rollout_logprobs, strict=True)
-        ):
+        for row_index, (loss_mask, logprobs) in enumerate(zip(loss_masks, rollout_logprobs, strict=True)):
             if not isinstance(logprobs, np.ndarray) or logprobs.ndim != 1:
                 raise ValueError(f"rollout_logprobs row {row_index} must be a one-dimensional array")
-            if len(response) != len(logprobs):
-                raise ValueError(
-                    f"rollout_logprobs row {row_index} must align with response_ids, "
-                    f"got {len(logprobs)} and {len(response)}"
-                )
-            trained_logprobs = logprobs[np.asarray(loss_mask, dtype=bool)]
+            trained_logprobs = _sampled_scores(logprobs, np.asarray(loss_mask, dtype=bool), row_index)
             if trained_logprobs.size and available is not None and not available[row_index]:
                 has_trainable_rollout_logprobs = False
-            elif not np.isfinite(trained_logprobs).all() or (trained_logprobs > 0).any():
+            elif not _valid_logprobs(trained_logprobs):
                 has_trainable_rollout_logprobs = False
 
     return _GroupFacts(
@@ -340,7 +347,7 @@ def validate_response_topk(batch: Mapping[str, object], width: int | None) -> No
     scores = _aligned_sequence(batch, "behavior_topk_logprobs", count)
     masks = _aligned_sequence(batch, "loss_masks", count)
     sampled = _aligned_sequence(batch, "rollout_logprobs", count)
-    available = _aligned_sequence(batch, "rollout_logprobs_available", count)
+    available = _aligned_sequence(batch, ROLLOUT_LOGPROBS_AVAILABLE_KEY, count)
     if indices is None or scores is None or masks is None:
         raise ValueError("student-selected scoring requires rollout top-K indices, behavior scores and loss masks")
     for row, tokens in enumerate(responses):
@@ -361,15 +368,12 @@ def validate_response_topk(batch: Mapping[str, object], width: int | None) -> No
         ordered = np.sort(ids, axis=-1)
         if (ids < 0).any() or (ordered[:, 1:] == ordered[:, :-1]).any():
             raise ValueError("trainable candidate IDs must be nonnegative and unique")
-        if not np.isfinite(values).all() or (values > 0).any():
+        if not _valid_logprobs(values):
             raise ValueError("trainable candidate scores must be finite and nonpositive")
         mass = np.exp(values).sum(-1)
         if sampled is not None and (available is None or available[row]):
-            chosen = np.asarray(sampled[row])
-            if chosen.shape != (len(tokens),):
-                raise ValueError("sampled scores must align with response tokens")
-            chosen = chosen[active]
-            if not np.isfinite(chosen).all() or (chosen > 0).any():
+            chosen = _sampled_scores(np.asarray(sampled[row]), active, row)
+            if not _valid_logprobs(chosen):
                 raise ValueError("sampled scores must be finite and nonpositive")
             matches = ids == np.asarray(tokens)[active, None]
             rows, cols = np.nonzero(matches)
@@ -450,7 +454,7 @@ class GroupAdmissionPolicy:
             "loss_masks",
             "exclude_from_baseline",
             "rollout_logprobs",
-            "rollout_logprobs_available",
+            ROLLOUT_LOGPROBS_AVAILABLE_KEY,
             "is_last_step",
             "student_topk_indices",
             "behavior_topk_logprobs",

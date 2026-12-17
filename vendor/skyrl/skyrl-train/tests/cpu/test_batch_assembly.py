@@ -595,6 +595,14 @@ def test_fresh_rollout_reports_candidate_validation_failure(scores, reason):
     assert exc.value.rejections == (AdmissionRejection.MISSING_BEHAVIOR_TOPK,)
 
 
+def test_rebatching_cannot_turn_missing_scores_into_required_scores():
+    row = {"prompt_token_ids": [[1]], "response_ids": [[2]], "loss_masks": [[1]], "rewards": [1.0]}
+    scored = dict(row, rollout_logprobs=[np.array([-0.7])])
+    batch = concatenate_trajectory_batches([scored, row])
+    with pytest.raises(ValueError, match="rollout_logprobs are required"):
+        concatenate_trajectory_batches([batch], require_rollout_logprobs=True)
+
+
 @pytest.mark.parametrize("missing", [0, 1])
 def test_optional_sampled_scores_survive_mixed_batching(missing):
     group = {
@@ -620,9 +628,6 @@ def test_optional_sampled_scores_survive_mixed_batching(missing):
     required = rollout_policy(2).admission.evaluate_batch(batch, ["a", "b"])
     assert required[missing].decision.rejections == (AdmissionRejection.MISSING_ROLLOUT_LOGPROBS,)
     assert required[1 - missing].decision.accepted
-    with pytest.raises(ValueError, match="rollout_logprobs are required"):
-        concatenate_trajectory_batches([batch], require_rollout_logprobs=True)
-
     # A reported zero has the same numeric value as padding.
     batch["rollout_logprobs"][1 - missing][0] = 0.0
     with pytest.raises(ValueError, match="sampled scores disagree"):

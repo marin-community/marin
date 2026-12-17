@@ -3,7 +3,7 @@ from collections import defaultdict
 from math import fsum
 from enum import StrEnum
 import numpy as np
-from skyrl_train.group_admission import group_is_fully_excluded_from_training
+from skyrl_train.group_admission import ROLLOUT_LOGPROBS_AVAILABLE_KEY, group_is_fully_excluded_from_training
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
     TrajectoryBatch,
@@ -179,7 +179,7 @@ def _require_rollout_logprobs(trajectory_batches: Sequence[TrajectoryBatch]) -> 
             if group_is_fully_excluded_from_training(output):
                 continue
         else:
-            available = output.get("rollout_logprobs_available")
+            available = output.get(ROLLOUT_LOGPROBS_AVAILABLE_KEY)
             if available is None or all(
                 present or not any(mask) for present, mask in zip(available, output["loss_masks"], strict=True)
             ):
@@ -388,12 +388,13 @@ def normalize_trajectory_batches(
                 or [np.full(len(ids), UNSTAMPED_POLICY_STEP, dtype=np.int32) for ids in output["response_ids"]]
             )
         ]
-    if "rollout_logprobs_available" in fields.present:
-        result["rollout_logprobs_available"] = [
+    if ROLLOUT_LOGPROBS_AVAILABLE_KEY in fields.present:
+        result[ROLLOUT_LOGPROBS_AVAILABLE_KEY] = [
             available
             for output in trajectory_batches
             for available in output.get(
-                "rollout_logprobs_available", [output.get("rollout_logprobs") is not None] * len(output["response_ids"])
+                ROLLOUT_LOGPROBS_AVAILABLE_KEY,
+                [output.get("rollout_logprobs") is not None] * len(output["response_ids"]),
             )
         ]
     if selected_topk_concat is not None:
