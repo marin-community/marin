@@ -27,6 +27,12 @@ from taskcompendium.submission import render_instruction
 from verifyit.judge_contract import validated_judge_spec
 
 from experiments.post_training.task_curation.datasets import terminus_pivot_v2 as v2
+from experiments.post_training.task_curation.datasets.terminus_action_judge import (
+    HISTORY_CHAR_LIMIT,
+    HISTORY_RESOURCE,
+    TRUNCATION_MARKER,
+    terminal_history,
+)
 
 CONTEXT = ConversionContext(
     inputs={},
@@ -152,7 +158,7 @@ def test_history_begins_after_the_task_instruction():
         TextMessage(role="assistant", content='{"analysis": "the checksum failed"}'),
         TextMessage(role="user", content=HISTORY),
     )
-    assert v2.terminal_history(events) == ('assistant: {"analysis": "the checksum failed"}\n\nuser: ' + HISTORY)
+    assert terminal_history(events) == ('assistant: {"analysis": "the checksum failed"}\n\nuser: ' + HISTORY)
 
 
 def test_over_budget_history_keeps_the_latest_output():
@@ -163,10 +169,10 @@ def test_over_budget_history_keeps_the_latest_output():
     )
     assert isinstance(result, NormalizedTask), result
     history = next(
-        resource_bytes(resource) for resource in result.task.resources.verifier if resource.path == v2.HISTORY_RESOURCE
+        resource_bytes(resource) for resource in result.task.resources.verifier if resource.path == HISTORY_RESOURCE
     ).decode()
-    assert len(history) == v2.HISTORY_CHAR_LIMIT
-    assert history.startswith(v2.TRUNCATION_MARKER)
+    assert len(history) == HISTORY_CHAR_LIMIT
+    assert history.startswith(TRUNCATION_MARKER)
     assert history.endswith("late-marker: done\n$ ")
     assert "early-line-0\n" not in history
 
