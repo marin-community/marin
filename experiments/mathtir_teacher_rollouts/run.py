@@ -251,7 +251,7 @@ async def run_shard(arguments: argparse.Namespace) -> None:
         if state.get(records.AttemptKey(task.task.id, attempt), records.AttemptState(False, 0)).kept
     }
     attempts = [
-        (task, attempt, state[records.AttemptKey(task.task.id, attempt)].tries)
+        (task, attempt, state.get(records.AttemptKey(task.task.id, attempt), records.AttemptState(False, 0)).tries)
         for task in mine
         for attempt in range(common.ATTEMPTS_PER_TASK)
         if records.AttemptKey(task.task.id, attempt) not in kept
