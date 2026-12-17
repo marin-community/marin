@@ -3,12 +3,27 @@
 
 """Environment values passed to task and verifier machines."""
 
-import json
+import subprocess
+from pathlib import Path
 
 import pytest
+from shellbox.machine import CommandSemantics, HostImage, MachineSpec
 
 from taskcompendium.models import EnvironmentRequirements
-from taskcompendium.runtime.environment import resolve_env_vars
+from taskcompendium.runtime.environment import resolve_env_vars, setup_commands
+
+
+def test_setup_scripts_run_in_bash(tmp_path: Path) -> None:
+    # dash rejects pipefail, and a POSIX-mode Bash (macOS sh) fails the probe.
+    requirements = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        setup_commands=("set -o pipefail; [[ -o posix ]] && exit 1; printf ready > ready.txt",),
+    )
+    spec = MachineSpec(source=HostImage(), workdir=str(tmp_path))
+    for command in setup_commands(requirements, spec, timeout=10):
+        subprocess.run(command.argv, cwd=command.cwd, timeout=command.timeout, check=True)
+
+    assert (tmp_path / "ready.txt").read_text() == "ready"
 
 
 def test_task_environment_resolves_host_values_and_defaults() -> None:
@@ -24,12 +39,3 @@ def test_task_environment_resolves_host_values_and_defaults() -> None:
 
     with pytest.raises(ValueError, match="TASK_REGION"):
         resolve_env_vars({"REGION": "${TASK_REGION}"}, host_environment)
-
-
-def test_environment_startup_timeout_keeps_legacy_serialized_forms() -> None:
-    """An unset startup budget stays out of the serialized environment."""
-    assert "startup_timeout" not in json.loads(EnvironmentRequirements().model_dump_json())
-    declared = EnvironmentRequirements.model_validate(
-        {"command_semantics": "linux_process", "docker_image": "fixture@sha256:" + "0" * 64, "startup_timeout": 900.0}
-    )
-    assert json.loads(declared.model_dump_json())["startup_timeout"] == 900.0

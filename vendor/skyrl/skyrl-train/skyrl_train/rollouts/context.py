@@ -24,6 +24,7 @@ from skyrl_train.config.rollout_validation import (
     GROUPS_PER_FAMILY_KEY,
     SPARE_PROMPTS_PER_POOL,
     BatchPolicy,
+    Refill,
     minimum_family_pool_sizes,
     validate_family_pools,
     validate_groups_per_family,
@@ -58,32 +59,10 @@ from skyrl_train.rollout_observability import dispatch_wait, observe_rollout_cal
 from skyrl_train.rollouts.workers import RolloutWorkers
 from skyrl_train.telemetry import record_generated_work, record_rollout_buffer
 from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
-from skyrl_train.trajectory_runners.types import TrajectoryRequestBatch
 from skyrl_train.config.objective_spec import rollout_logprobs_required
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 
 _T = TypeVar("_T")
-
-
-@dataclass(frozen=True)
-class RolloutRequestSpec:
-    """How the coordinator turns one prompt into a trajectory request."""
-
-    samples_per_prompt: int
-    sampling_params: dict
-
-    @classmethod
-    def from_config(cls, config: DictConfig) -> RolloutRequestSpec:
-        return cls(
-            samples_per_prompt=config.generator.n_samples_per_prompt,
-            sampling_params=get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params),
-        )
-
-    def request(self, prompt: dict, policy_step: int) -> TrajectoryRequestBatch:
-        request, _ = prepare_trajectory_request(
-            [prompt], self.samples_per_prompt, self.sampling_params, "train", policy_step
-        )
-        return request
 
 
 @dataclass(frozen=True)
@@ -157,16 +136,16 @@ class TrainingContext:
         config: RolloutBufferConfig,
         buffer: ActorHandle,
         content_policy: RolloutContentPolicy,
-        request_spec: RolloutRequestSpec,
         workers: RolloutWorkers,
         payloads: PayloadStore,
         *,
+        sampling_params: dict,
         rollout_spans: bool,
         grader_report: _GraderReportTarget | None = None,
     ):
         self.loader = loader
         self.config = config
-        self._request_spec = request_spec
+        self._sampling_params = sampling_params
         self._workers = workers
         self._rollout_spans = rollout_spans
         self._grader_report = grader_report
@@ -199,10 +178,14 @@ class TrainingContext:
         batch_size = config.trainer.train_batch_size
         max_sample_batches = int(dynamic_sampling.max_sample_batches)
         groups_per_family = validate_groups_per_family(config)
+        refill = Refill(config.trainer.rollout_buffer.refill)
         buffer_config = RolloutBufferConfig(
+            refill=refill,
+            samples_per_prompt=config.generator.n_samples_per_prompt,
             batch_size=batch_size,
             max_in_flight=config.trainer.rollout_buffer.max_in_flight,
             max_staleness_steps=config.trainer.rollout_buffer.max_staleness_steps,
+            dispatch_batches=config.trainer.rollout_buffer.get("dispatch_batches"),
             batch_policy=BatchPolicy(config.trainer.rollout_buffer.batch_policy),
             dynamic_sampling=selection.sampling_type,
             max_candidate_groups=max_sample_batches * batch_size if max_sample_batches > 0 else None,
@@ -214,9 +197,7 @@ class TrainingContext:
                 raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a {FAMILY_COLUMN} column in the training rows")
             column = dataset.dataframe.with_format(None)[FAMILY_COLUMN]
             families = {dataset.uid(index): family for index, family in enumerate(column)}
-            validate_family_pools(
-                groups_per_family, collections.Counter(families.values()), buffer_config.max_staleness_steps
-            )
+            validate_family_pools(groups_per_family, collections.Counter(families.values()), buffer_config.window)
         plan = compile_distillation_plan_from_config(config)
         admission = GroupAdmissionPolicy(
             GroupAdvantageInvariant.from_config(algorithm.resolved_group_advantage),
@@ -242,14 +223,19 @@ class TrainingContext:
                 max_stale_retries=config.trainer.rollout_buffer.max_stale_retries,
                 max_unusable_groups=config.trainer.rollout_buffer.max_unusable_groups,
                 families=families,
-                family_minimums=minimum_family_pool_sizes(groups_per_family, buffer_config.max_staleness_steps),
+                family_minimums=minimum_family_pool_sizes(groups_per_family, buffer_config.window),
             ),
             buffer_config,
             start_rollout_buffer(buffer_config),
-            RolloutContentPolicy(admission, selection, report_graders=report_graders),
-            RolloutRequestSpec.from_config(config),
+            RolloutContentPolicy(
+                admission,
+                selection,
+                report_graders=report_graders,
+                record_diagnostics=bool(config.trainer.rollout_spans),
+            ),
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),
+            sampling_params=get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params),
             rollout_spans=config.trainer.rollout_spans,
             grader_report=(
                 _GraderReportTarget(str(config.trainer.grader_report_dir), str(config.runtime.attempt_id))
@@ -263,13 +249,17 @@ class TrainingContext:
         self._failure = asyncio.get_running_loop().create_future()
         self._dispatcher = asyncio.create_task(self._dispatch())
 
-    async def close(self) -> None:
+    async def close(self) -> dict[str, float]:
+        """Stop dispatch and return any expiry counts since the last batch."""
         tasks = [task for task in (self._dispatcher, *self._running) if task is not None]
         for task in tasks:
             task.cancel()
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
             await self._write_grader_report()
+            if self.config.groups_per_family and self.config.batch_policy is BatchPolicy.ROLLING:
+                return await self._buffer.take_expiry_metrics.remote()
+            return {}
         finally:
             ray.kill(self._buffer)
 
@@ -298,9 +288,9 @@ class TrainingContext:
     def resume(self) -> None:
         self._submission_allowed.set()
 
-    async def publish(self, policy_step: int) -> None:
+    async def publish(self, policy_step: int, *, last_step: int | None = None) -> None:
         """Acknowledge the previous batch and lease rollouts at ``policy_step``, whose weights are now live."""
-        await self.wait(self._buffer.publish.remote(policy_step))
+        await self.wait(self._buffer.publish.remote(policy_step, last_step=last_step))
         self._policy_step = policy_step
 
     async def next_batch(
@@ -351,12 +341,7 @@ class TrainingContext:
                 record_generated_work(work, policy_step)
             if self._rollout_spans:
                 for outcome in admission.dispositions:
-                    record_group_disposition(
-                        disposition=outcome.disposition,
-                        tokens=outcome.tokens,
-                        step=self._policy_step,
-                        dwell_seconds=outcome.dwell_seconds,
-                    )
+                    record_group_disposition(outcome, step=self._policy_step)
             record_rollout_buffer(admission.ready_count, self.config.max_untrained_groups)
             if admission.admitted:
                 admitted = tuple(admission.admitted)
@@ -402,7 +387,7 @@ class TrainingContext:
             dataclasses.replace(loader, retries=retries), ready, self._payloads.object_store_root
         )
 
-    async def load_state_dict(self, state: TrainingContextState) -> None:
+    async def load_state_dict(self, state: TrainingContextState, *, next_step: int) -> None:
         """Restore a checkpoint's rollout state before ``start``."""
         if self._dispatcher is not None:
             raise RuntimeError("rollout state must be restored before dispatching starts")
@@ -430,7 +415,9 @@ class TrainingContext:
                     ready[index].verdict, row_facts=RowFacts.from_batch(group.trajectory_batch)
                 )
                 ready[index] = dataclasses.replace(ready[index], verdict=verdict)
-        await self._buffer.restore.remote(BufferSnapshot(ready=ready, retries=[], leases=frozenset()))
+        await self._buffer.restore.remote(
+            BufferSnapshot(ready=ready, retries=[], leases=frozenset()), next_step=next_step
+        )
         self._live_uids.update(rollout.verdict.uid for rollout in ready)
         logger.info(
             "Restored rollout state: {} committed groups and {} prompts to regenerate",
@@ -453,7 +440,10 @@ class TrainingContext:
                 # A lease or prompt wait may span an evaluation boundary. Keep the
                 # single acquired lease, but do not submit its generation yet.
                 await self._submission_allowed.wait()
-                task = RolloutTask(lease, prompt, self._request_spec.request(prompt, lease.policy_step))
+                request, _ = prepare_trajectory_request(
+                    [prompt], self.config.samples_per_prompt, self._sampling_params, "train", lease.policy_step
+                )
+                task = RolloutTask(lease, prompt, request)
                 self._in_flight[lease.lease_id] = task
                 running = asyncio.create_task(self._run(task))
                 self._running.add(running)

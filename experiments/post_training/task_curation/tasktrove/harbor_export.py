@@ -22,13 +22,13 @@ import pyarrow.parquet as pq
 import tomlkit
 from finestore.schema import arrow_schema
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics
+from shellbox.requirements import DOCKER_IMAGE_PATTERN
 from taskcompendium.convert.script_grader import GRADE_ARGV
 from taskcompendium.models import (
-    DOCKER_IMAGE_PATTERN,
     AgentMachine,
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     FileReward,
     GraderMachine,
     MissingArtifactPolicy,
@@ -45,6 +45,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES
 from taskcompendium.runtime.local import RUNTIME_PACKAGES, context_paths
 from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.submission import submission_instruction
 from verifyit.modes.extract import collapse_whitespace
 from verifyit.spec import (
     DEFAULT_WORKSPACE,
@@ -424,6 +425,8 @@ def harbor_payload(
             f"\n\nWrite your final answer to `{answer_path}`. "
             "The contents of this file are graded as your final response."
         )
+    if isinstance(task.answer_format, PlainText) and task.answer_format.instruction is not None:
+        prompt += f"\n\n{submission_instruction(task.answer_format)}"
     if leak := _reference_leak(prompt, verifier.spec):
         raise UnsupportedHarborTask(f"gold_leak: {leak}")
     files["instruction.md"] = prompt.encode()

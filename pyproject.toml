@@ -429,10 +429,13 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # The decon report renderer embeds CSS/JS/HTML as long string literals; wrapping
 # those lines hurts readability far more than the length limit helps.
 "experiments/datakit/decontam/viewer/report.py" = ["E501"]
+# The NeMo source scorers match multilingual answer labels and punctuation by design;
+# their "ambiguous" Unicode characters are the very thing they recognize.
+"lib/verifyit/src/verifyit/modes/cascade_scorers/*.py" = ["RUF001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["experiments"]
-# "config" is the local module in infra/tpu-ci/{setup,vm_manager}.py. The repo-root
+# "config" is the local module in infra/grafana and infra/xprof. The repo-root
 # config/ directory (cluster YAMLs) would otherwise make isort treat ``import config``
 # as first-party and reorder it, so pin it to the third-party group it already sits in.
 known-third-party = ["wandb", "config", "marin"]
@@ -649,8 +652,8 @@ filterwarnings = ["ignore::DeprecationWarning"]
 log_format = "%(asctime)s %(levelname)s %(message)s"
 log_date_format = "%Y-%m-%d %H:%M:%S"
 markers = [
-    "tpu: include in TPU CI; also run on CPU when supported",
-    "multidevice: exercise multi-device code in TPU CI and CPU CI",
+    "tpu: exercises TPU code paths; also runs on CPU when supported",
+    "multidevice: exercises multi-device code; runs in CPU CI",
     "slow: mark tests as slow for CI - use -m 'not slow'",
     "integration: mark tests as integration tests that require cluster infrastructure",
     "data_integration: mark tests that require external data fixtures (e.g. HuggingFace datasets)",
@@ -663,12 +666,6 @@ testpaths = ["tests", "experiments"]
 pythonpath = ["."]
 
 # Don't run slow, integration, data_integration, cluster-bound, Docker, or manual tests by default.
-# Integration tests require external infrastructure (Iris cluster, GCS,
-# gated HF repos, etc.); data_integration tests fetch fixtures from HF;
-# cluster and requires_cluster tests submit jobs or start cluster infrastructure;
-# Docker tests require a local daemon;
-# manual tests are run by hand (e.g. live TPU smokes in a custom container).
-# All but manual are run from dedicated CI workflows. Tests that need a TPU carry
-# @skip_if_no_tpu (tests/vllm/tpu_availability.py) and skip themselves when none is present;
-# the Iris markers also apply when lib/iris test paths are passed from the root.
+# Dedicated jobs start local services and Docker when needed. Optional data
+# integration cases may load public fixtures from Hugging Face or GitHub.
 addopts = "-p infra.ci.pytest_timeout_guard --session-timeout=600 -n auto --dist=worksteal -m 'not slow and not integration and not data_integration and not cluster and not requires_cluster and not docker and not manual' --import-mode=importlib"
