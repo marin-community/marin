@@ -727,7 +727,9 @@ def sources() -> list[RlDataSource]:
                 tags=("agentic", "multi-turn", EXCLUDED_TAG),
                 notes=(
                     "Persona is NVIDIA's; judge-only. Rewrite with our identity and deterministic name/"
-                    "language checks, or skip."
+                    "language checks, or skip. The repaired release in "
+                    "datasets/tasktrove/identity_following.py (variant repaired-20261123, 21,660 tasks) "
+                    "replaces this population's NVIDIA persona and is the source to use instead."
                 ),
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=1,
