@@ -89,3 +89,31 @@ def test_difficulty_metadata_stays_in_verifier_evidence_and_out_of_the_prompt():
     assert source_evidence(task)["llama8b_solve_rate"] == 0.37
     assert task.labels["native_source"] == "number_theory"
     assert task.labels["domain"] == "Mathematics,Number Theory"
+
+
+def test_answers_written_through_a_wrong_escape_grade_correct_replies():
+    # "\text" read as a string escape: a tab followed by "ext", also at the start where the strip would eat the tab.
+    task = task_of({**NATIVE, "answer": "8 \text{ feet}"})
+    assert verifyit_spec(task.grader).expected == r"8 \text{ feet}"
+    assert reward(task, r"\boxed{8}") == 1.0
+    assert verifyit_spec(task_of({**NATIVE, "answer": "\text{(B)}"}).grader).expected == r"\text{(B)}"
+    # "\frac" read as a string escape: a form feed followed by "rac", which the comparator cannot parse.
+    assert verifyit_spec(task_of({**NATIVE, "answer": "-\frac{1}{2}"}).grader).expected == r"-\frac{1}{2}"
+    # A command written with its backslash escaped.
+    task = task_of({**NATIVE, "answer": r"-2 \\text{ or } 1"})
+    assert verifyit_spec(task.grader).expected == r"-2 \text{ or } 1"
+    assert reward(task, r"\boxed{-2 \text{ or } 1}") == 1.0
+
+
+def test_line_and_row_breaks_before_a_letter_are_kept_as_written():
+    matrix = r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}"
+    assert verifyit_spec(task_of({**NATIVE, "answer": matrix}).grader).expected == matrix
+    for answer in (
+        "\\begin{cases}\nx=1 \\\\\ny=-1\n\\end{cases}",
+        r"\left\{\begin{array}{l}x = 4 \\y = -3\end{array}\right.",
+    ):
+        assert big_math.repaired_answer(answer) == answer
+    # An answer escaped twice has every backslash doubled, its row breaks included.
+    assert big_math.repaired_answer(r"\\begin{cases} x=1 \\\\ y=2 \\end{cases}") == (
+        r"\begin{cases} x=1 \\ y=2 \end{cases}"
+    )
