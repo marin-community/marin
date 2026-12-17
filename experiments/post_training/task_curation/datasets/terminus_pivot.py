@@ -22,6 +22,8 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 HERE = Path(__file__).parent
 DATASET = "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1"
+UPSTREAM_NAME = "Nemotron-RL-Agentic-Terminal-Pivot-v1"
+"""The catalog display name, which the catalog re-titles with its subset and variant."""
 REVISION = "eaef26944643644c8a3dbbf361ce6128142f5976"
 NEMO_REVISION = "951ee9ec835dde26c32302dcb86bcf0ed445bf4d"
 VERSION = "2026.11.15.2"
@@ -94,7 +96,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.NEMOTRON,
                 upstream_dataset=DATASET,
-                upstream_name="Nemotron-RL-Agentic-Terminal-Pivot-v1",
+                upstream_name=UPSTREAM_NAME,
                 build_path="NeMo terminal pivot intake",
                 family=FAMILY,
                 tags=("license:cc-by-4.0",),

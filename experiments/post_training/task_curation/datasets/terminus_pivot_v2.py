@@ -31,7 +31,7 @@ from experiments.post_training.task_curation.datasets.terminus_action_judge impo
     terminal_history,
 )
 from experiments.post_training.task_curation.datasets.terminus_pivot import DATASET as V1_DATASET
-from experiments.post_training.task_curation.datasets.terminus_pivot import FAMILY
+from experiments.post_training.task_curation.datasets.terminus_pivot import FAMILY, UPSTREAM_NAME
 from experiments.post_training.task_curation.datasets.terminus_pivot import REVISION as V1_REVISION
 from experiments.post_training.task_curation.datasets.terminus_pivot_filters import drop_reason, reference_action
 from experiments.post_training.task_curation.datasets.terminus_schemas import TERMINUS_2_SCHEMA
@@ -142,7 +142,7 @@ def sources() -> list[RlDataSource]:
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.NEMOTRON,
                 upstream_dataset=UPSTREAM.name,
-                upstream_name="Nemotron-RL-Agentic-Terminal-Pivot-v1",
+                upstream_name=UPSTREAM_NAME,
                 build_path="NeMo terminal pivot repair",
                 variant=VARIANT,
                 family=FAMILY,
