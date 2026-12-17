@@ -10,7 +10,7 @@ graded part of the reply is its last ``lean4`` or ``lean`` code block, else its 
 whole reply. It is either a proof term or, if it declares the target itself, by its full name or a dotted
 suffix of it, a whole file. Such a file is compiled as written after the prefix's imports, with only its own
 header (a ``module`` line and its imports) left out, so it compiles as a plain file, whose object file keeps the
-proofs that step 4 replays.
+proofs that step 5 replays.
 
 Each grade runs in a fresh sandbox, in five steps:
 
@@ -391,23 +391,27 @@ EXPRESSION_FIELDS = frozenset({"type", "value"})
 MATCHER = re.compile(r"match_[0-9]+")
 """A declaration the elaborator made for a ``match`` or a pattern binder, named after the position that made it
 first; two submissions may number them differently, so they are compared through their definitions."""
+SHOWN = 200
+"""Characters of a malformed row a diagnostic quotes; proof data is untrusted input that may be arbitrarily
+long."""
 
 
 def declaration_name(entry: dict) -> tuple:
     """An exported declaration's name, as its components."""
     name = entry.get("name")
     if not isinstance(name, list) or not name:
-        raise ValueError(f"malformed declaration name: {name!r}"[:200])
+        raise ValueError(f"malformed declaration name: {name!r}"[:SHOWN])
     if not all(isinstance(part, (str, int)) and not isinstance(part, bool) for part in name):
-        raise ValueError(f"malformed declaration name: {name!r}"[:200])
+        raise ValueError(f"malformed declaration name: {name!r}"[:SHOWN])
     return tuple(name)
 
 
 def is_auxiliary(name: tuple) -> bool:
-    """Whether Lean made ``name`` for another declaration or command: the ``_proof_1`` a shared proof term
-    becomes, the ``match_1`` a ``match`` becomes, or the ``_example`` an ``example`` leaves. A reply never writes
-    one itself, so the submission need not repeat them, and they are compared through the declarations that use
-    them."""
+    """Whether ``name`` is one Lean writes for another declaration or command: the ``_proof_1`` a shared proof
+    term becomes, the ``match_1`` a ``match`` becomes, or the ``_example`` an ``example`` leaves. A reply does not
+    write those itself, so the submission need not repeat them, and they are compared through the declarations
+    that use them. A reply that names a declaration ``_proof_1`` itself is indistinguishable from Lean's, which
+    costs it nothing unless a declaration that uses it changed."""
     last = name[-1]
     return isinstance(last, str) and (last.startswith("_") or MATCHER.fullmatch(last) is not None)
 
@@ -416,6 +420,23 @@ def is_auxiliary_proof(entry: dict) -> bool:
     """Whether ``entry`` is a proof term Lean shared between declarations, which proof irrelevance makes
     interchangeable with any other proof of the same statement."""
     return entry.get("kind") == "theorem" and is_auxiliary(declaration_name(entry))
+
+
+@dataclass(frozen=True)
+class Change:
+    """A declaration of the frozen prefix that the submission changed, and how."""
+
+    name: str
+    """The declaration, as its dotted name."""
+    field: str
+    """What differs: ``omitted``, ``kind``, ``params``, or one of the exported fields such as ``type`` or
+    ``value``."""
+
+    def reason(self) -> str:
+        """The change in one sentence."""
+        if self.field == "omitted":
+            return f"the submission omits the prefix declaration {self.name}"
+        return f"the submission redefines {self.name} with a different {self.field}"
 
 
 @dataclass(frozen=True)
@@ -434,8 +455,10 @@ class ExportedModule:
             raise ValueError("proof data is not a JSON object")
         constants: dict[tuple, dict] = {}
         for entry in table(data, "constants"):
-            if not isinstance(entry, dict):
-                raise ValueError("proof data holds a declaration that is not an object")
+            if not isinstance(entry, dict) or entry.get("kind") not in DECLARATION_FIELDS:
+                raise ValueError(f"proof data holds a declaration of no known kind: {entry!r}"[:SHOWN])
+            if not isinstance(entry.get("params"), list) or not isinstance(entry.get("type"), int):
+                raise ValueError(f"proof data holds a malformed declaration: {entry!r}"[:SHOWN])
             name = declaration_name(entry)
             if name in constants:
                 raise ValueError(f"proof data declares {'.'.join(map(str, name))} twice")
@@ -478,30 +501,31 @@ class PrefixComparison:
         self.expressions: dict[tuple[int, int], bool] = {}
         self.levels: dict[tuple[int, int], bool] = {}
 
-    def mismatch(self, target: str) -> str | None:
-        """Why the submission does not keep a declaration of the frozen prefix, or ``None`` when it keeps every
-        one of them; ``target`` is the theorem the reply proves, whose own proof may differ."""
+    def mismatch(self, target: str) -> Change | None:
+        """The first declaration of the frozen prefix the submission does not keep, or ``None`` when it keeps
+        every one of them; ``target`` is the theorem the reply proves, whose own proof may differ."""
         target_name = tuple(target.split("."))
         for name in sorted(self.frozen.constants, key=str):
             if name == target_name or is_auxiliary(name):
                 continue
             submission = self.submitted.constants.get(name)
             if submission is None:
-                return f"the submission omits the prefix declaration {'.'.join(map(str, name))}"
-            reason = self.declaration(name, self.frozen.constants[name], submission)
-            if reason is not None:
-                return reason
+                return Change(".".join(map(str, name)), "omitted")
+            change = self.declaration(name, self.frozen.constants[name], submission)
+            if change is not None:
+                return change
         return None
 
-    def declaration(self, name: tuple, frozen: dict, submitted: dict) -> str | None:
-        """Why ``submitted`` does not redeclare ``frozen``, the same declaration of the reference, or ``None``."""
-        shown = ".".join(map(str, name))
+    def declaration(self, name: tuple, frozen: dict, submitted: dict) -> Change | None:
+        """The way ``submitted`` does not redeclare ``frozen``, the same declaration of the reference, or
+        ``None``."""
+        change = Change(".".join(map(str, name)), "kind")
         kind = frozen.get("kind")
         if submitted.get("kind") != kind:
-            return f"the submission declares {shown} as a different kind of declaration"
+            return change
         if frozen.get("params") != submitted.get("params"):
-            return f"the submission gives {shown} different universe parameters"
-        for field in DECLARATION_FIELDS.get(str(kind), ("type",)):
+            return Change(change.name, "params")
+        for field in DECLARATION_FIELDS[str(kind)]:
             expected, actual = frozen.get(field), submitted.get(field)
             if field in EXPRESSION_FIELDS:
                 same = self.same_expression(expected, actual)
@@ -510,7 +534,7 @@ class PrefixComparison:
             else:
                 same = expected == actual
             if not same:
-                return f"the submission redefines {shown} with a different {field}"
+                return Change(change.name, field)
         return None
 
     def same_rules(self, expected: object, actual: object) -> bool:
@@ -626,10 +650,16 @@ LEVEL_ARITY = {"zero": 1, "succ": 2, "max": 3, "imax": 3, "param": 2}
 """The universe-level tags ``lean-export`` writes, and how many items each tag's row holds."""
 
 
-def changed_declaration(reference: object, submission: object, target: str) -> str | None:
-    """Why the submission changes or drops a declaration of the frozen prefix that ``reference`` exported, or
-    ``None`` when it keeps every one of them; ``ValueError`` when ``submission`` is not proof data."""
-    return PrefixComparison(ExportedModule.from_data(reference), ExportedModule.from_data(submission)).mismatch(target)
+def prefix_mismatch(reference: ExportedModule, submission: object, target: str) -> Change | None:
+    """The declaration of the frozen prefix that ``submission`` changes or drops, or ``None`` when it keeps every
+    one of them; ``ValueError`` when ``submission`` is not proof data."""
+    return PrefixComparison(reference, ExportedModule.from_data(submission)).mismatch(target)
+
+
+def changed_declaration(reference: object, submission: object, target: str) -> Change | None:
+    """``prefix_mismatch`` for proof data still in the form ``lean-export`` wrote it; ``ValueError`` when either
+    is not proof data."""
+    return prefix_mismatch(ExportedModule.from_data(reference), submission, target)
 
 
 def make_step_dir(name: str, uid: int = 0) -> Path:
@@ -868,7 +898,8 @@ def compile_reference(contract: Contract, steps: GraderSteps) -> tuple[Path, Pat
 
 
 def read_export(path: Path, limit: int) -> object:
-    """The proof data ``path`` holds, at most ``limit`` bytes; ``ValueError`` if it is not proof data."""
+    """The JSON document ``path`` holds, at most ``limit`` bytes; ``ValueError`` when it holds none, or one that
+    is too large to compare."""
     if path.stat().st_size > limit:
         raise ValueError("proof data is too large to compare with the reference")
     return json.loads(path.read_text(errors="replace"))
@@ -967,18 +998,22 @@ def grade(contract: Contract, reply: bytes, steps: GraderSteps) -> tuple[float, 
     whichever step would have noticed it."""
     reference, reference_export = compile_reference(contract, steps)
     try:
-        reference_data = read_export(reference_export, MAX_PROOF_DATA)
+        frozen = ExportedModule.from_data(read_export(reference_export, MAX_PROOF_DATA))
     except (OSError, ValueError) as error:
         raise GraderFailure(f"cannot read the reference's proof data: {error}") from error
     try:
         proof_data = build_candidate(contract, graded_block(reply), steps)
-        changed = changed_declaration(reference_data, read_export(proof_data, MAX_PROOF_DATA), contract.target)
+        submitted = read_export(proof_data, MAX_PROOF_DATA)
     except Rejected as rejection:
         return 0.0, rejection.details
-    except (OSError, ValueError) as error:
+    except OSError as error:
+        raise GraderFailure(f"cannot read the reply's proof data: {error}") from error
+    try:
+        changed = prefix_mismatch(frozen, submitted, contract.target)
+    except ValueError as error:
         return 0.0, {"status": "proof_data_unreadable", "error": str(error)[:500]}
     if changed is not None:
-        return 0.0, {"status": "changed_declaration", "error": changed}
+        return 0.0, {"status": "changed_declaration", "declaration": changed.name, "error": changed.reason()}
     return verify_candidate(contract, reference, proof_data, steps)
 
 

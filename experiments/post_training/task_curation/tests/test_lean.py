@@ -31,6 +31,7 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     RM,
     STEP_MARGIN_SECONDS,
     STEP_SECONDS,
+    Change,
     Contract,
     GraderFailure,
     GraderSteps,
@@ -970,18 +971,18 @@ def mutation(module: dict, declaration: int, **fields: object) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("changed", "reason"),
+    ("changed", "field"),
     [
-        (lambda module: mutation(module, 0, value=module["constants"][0]["value"] + 1), "a different value"),
-        (lambda module: mutation(module, 0, type=module["constants"][0]["value"]), "a different type"),
-        (lambda module: mutation(module, 0, kind="theorem"), "a different kind of declaration"),
-        (lambda module: mutation(module, 0, params=[["u"]]), "different universe parameters"),
-        (lambda module: {**module, "constants": module["constants"][1:]}, "omits the prefix declaration helper"),
+        (lambda module: mutation(module, 0, value=module["constants"][0]["value"] + 1), "value"),
+        (lambda module: mutation(module, 0, type=module["constants"][0]["value"]), "type"),
+        (lambda module: mutation(module, 0, kind="theorem"), "kind"),
+        (lambda module: mutation(module, 0, params=[["u"]]), "params"),
+        (lambda module: {**module, "constants": module["constants"][1:]}, "omitted"),
     ],
     ids=["changed_value", "changed_type", "changed_kind", "changed_universes", "omitted"],
 )
-def test_a_prefix_declaration_the_reply_changes_or_drops_is_a_mismatch(changed, reason):
-    assert reason in (changed_declaration(helper_module(), changed(helper_module()), "t") or "")
+def test_a_prefix_declaration_the_reply_changes_or_drops_is_a_mismatch(changed, field):
+    assert changed_declaration(helper_module(), changed(helper_module()), "t") == Change("helper", field)
 
 
 @pytest.mark.parametrize("first", ["helper", "t"], ids=["in_order", "reordered"])
@@ -1001,9 +1002,7 @@ def test_a_prefix_lemma_may_be_proved_differently_but_not_restated():
         return data.data()
 
     assert changed_declaration(module("True", "trivial"), module("True", "absurd"), "t") is None
-    assert changed_declaration(module("True", "trivial"), module("False", "trivial"), "t") == (
-        "the submission redefines lem with a different type"
-    )
+    assert changed_declaration(module("True", "trivial"), module("False", "trivial"), "t") == Change("lem", "type")
 
 
 def test_a_reply_that_adds_a_declaration_keeps_the_point():
@@ -1046,7 +1045,8 @@ def test_a_reply_that_changes_an_auxiliary_declaration_it_uses_is_a_mismatch():
         return data.data()
 
     assert changed_declaration(module("match_1", True), module("match_4", True), "t") is None
-    assert "redefines helper" in (changed_declaration(module("match_1", True), module("match_4", False), "t") or "")
+    change = changed_declaration(module("match_1", True), module("match_4", False), "t")
+    assert change is not None and (change.name, change.field) == ("helper", "value")
 
 
 @pytest.mark.parametrize(
