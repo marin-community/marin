@@ -367,10 +367,10 @@ class RayWrappedInferenceEngine(InferenceEngineInterface):
         return await self.inference_engine_actor.sleep.remote(*args, **kwargs)
 
     async def init_weight_update_communicator(
-        self, master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing: bool = False
+        self, master_addr, master_port, rank_offset, world_size, group_name, backend
     ):
         return await self.inference_engine_actor.init_weight_update_communicator.remote(
-            master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing
+            master_addr, master_port, rank_offset, world_size, group_name, backend
         )
 
     async def update_named_weights(self, request: NamedWeightsUpdateRequest):

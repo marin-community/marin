@@ -19,7 +19,7 @@ from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec
 from skyrl_train.trajectory_runners.types import (
     JUDGE_TIMEOUT_LOSS_MASKS_KEY,
     BatchMetadata,
-    PreferenceRequestBatch,
+    TaskRequestBatch,
     TrajectoryID,
 )
 from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
@@ -40,10 +40,8 @@ def verdict(*, looping=False, off_policy=False):
 
 def batch(scores, *, phase="train", token_rewards=False):
     ids = [TrajectoryID(f"task-{i}", 0) for i in range(len(scores))]
-    request = PreferenceRequestBatch(
-        prompts=tuple([] for _ in scores),
-        preferences=tuple({} for _ in scores),
-        metadata=(),
+    request = TaskRequestBatch(
+        rows=(),
         trajectory_ids=tuple(ids),
         batch_metadata=BatchMetadata(global_step=7, training_phase=phase),
     )

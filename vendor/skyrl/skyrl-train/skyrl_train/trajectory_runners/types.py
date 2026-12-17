@@ -70,23 +70,6 @@ class TaskRequestBatch:
         return tuple(task_messages(row.spec) for row in self.rows)
 
 
-@dataclass(frozen=True)
-class PreferenceRequestBatch:
-    prompts: tuple[ConversationType | list[int], ...]
-    preferences: tuple[dict[str, Any], ...]
-    metadata: tuple[TrajectoryMetadata, ...]
-    sampling_params: dict[str, Any] | None = None
-    trajectory_ids: tuple[TrajectoryID, ...] | None = None
-    batch_metadata: BatchMetadata | None = None
-
-    @property
-    def public_prompts(self) -> tuple[ConversationType | list[int], ...]:
-        return self.prompts
-
-
-TrajectoryRequestBatch = TaskRequestBatch | PreferenceRequestBatch
-
-
 class RewardShapingComponents(TypedDict):
     loop_judge: NotRequired[float]
     passthrough: float
@@ -174,8 +157,6 @@ class TrajectoryBatch(TypedDict):
     teacher_route_keys: Optional[List[str]]
     is_last_step: Optional[List[bool]]
     exclude_from_baseline: Optional[List[bool]]
-    # DPO pairing evidence: +1 chosen / -1 rejected per row, emitted as adjacent pairs.
-    pair_roles: NotRequired[List[int]]
     task_ids: NotRequired[List[str]]
     task_outcomes: NotRequired[List[Outcome]]
     rollout_ids: NotRequired[list[str | None]]

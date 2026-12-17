@@ -21,7 +21,7 @@
         "label": "Cluster",
         "type": "custom",
         "description": "The clusters the bridge serves (infra/grafana/src/config.py). A custom list rather than a query so a cluster that has gone silent -- exactly when you want to select it -- is still in the dropdown.",
-        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin,marin-dev",
+        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin",
         "options": [
           {
             "selected": false,
@@ -42,11 +42,6 @@
             "selected": false,
             "text": "marin",
             "value": "marin"
-          },
-          {
-            "selected": false,
-            "text": "marin-dev",
-            "value": "marin-dev"
           }
         ],
         "current": {

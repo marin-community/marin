@@ -4,6 +4,7 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
+from levanter.grug.grug_moe import OverflowRounds
 from levanter.models.snowball import SnowballConfig
 from levanter.utils.mesh import MeshConfig
 from marin.execution.lazy import StepContext
@@ -39,13 +40,26 @@ def test_sft_recipe_identities(monkeypatch):
     curriculum = math_trial.build_math_trial("2026.11.19.1", 1e-5, 10, "glm")["train"]
     [conversion] = [dep for dep in curriculum.deps if dep.name.startswith("checkpoints/hf-to-levanter/")]
     _stub_mochi_initializer(monkeypatch)
+    # The export records the submitting commit, which is in its hash; pin it so the hash does not follow HEAD.
+    monkeypatch.setenv("GIT_COMMIT", "0" * 40)
     production = MIXTURE_262K_176NODE
     mochi_export = production.model().step
     relocated = production.recipe.train_artifact(production.resources, prefix="/tmp/mochi-production")
     config = relocated.build_config(StepContext.for_fingerprint(relocated.runtime_args.keys(), relocated.deps))
-    assert config.stop_step == 400407
+    # The base checkpoint step plus the 6188-update epoch.
+    assert config.stop_step == 393491 + 6188
     assert config.trainer.save_checkpoints
     assert config.trainer.trainer.checkpointer.keep == [{"every": 500}]
+
+    shadowed = replace(production.recipe, shadow_experts=launch_hero_sft.SFT_SHADOW_EXPERTS)
+    shadowed_artifact = shadowed.train_artifact(production.resources, prefix="/tmp/mochi-production")
+    overflow = replace(shadowed, overflow_rounds=OverflowRounds()).train_artifact(
+        production.resources, prefix="/tmp/mochi-production"
+    )
+    larger = replace(shadowed, overflow_rounds=OverflowRounds(rows_per_token=4)).train_artifact(
+        production.resources, prefix="/tmp/mochi-production"
+    )
+    assert len({shadowed_artifact.fingerprint(), overflow.fingerprint(), larger.fingerprint()}) == 3
 
     old_mesh = MeshConfig(
         axes={"data": 1, "replica": 1, "model": 1, "context": 4, "expert": -1},
@@ -79,8 +93,8 @@ def test_sft_recipe_identities(monkeypatch):
             "2026.09.25.2",
             "c939e384",
         ),
-        ("grug/hero-sft-fullab-step393k-v2", "2026.11.10", "1bcc36b0"),
-        ("grug/hero-sft-fullab-step393k-v2-hf", "2026.11.10", "df950f55"),
+        ("grug/mochi-sft", "2026.12.08", "90e40641"),
+        ("grug/mochi-sft-hf", "2026.12.08", "afbb7097"),
     ]
 
 

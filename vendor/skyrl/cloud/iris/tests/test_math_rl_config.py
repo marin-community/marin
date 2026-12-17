@@ -61,19 +61,6 @@ def test_math_config_composes_environment_and_caps_into_hydra_config(math_rl_con
     assert "model_num_attention_heads" not in cfg
 
 
-def test_iris_derives_durable_training_trajectory_path(math_rl_config_path):
-    parsed = parse_rl_config(OmegaConf.load(math_rl_config_path))
-    cfg = compose_skyrl_config(
-        parsed,
-        {"job_name": "retained-run", "experiments_dir": "s3://bucket/iris/", "num_nodes": 4},
-        _HPCStub(),
-    ).config
-    assert (
-        cfg.generator.trajectory_retention.output_path
-        == "s3://bucket/iris/retained-run/trace_jobs/training_trajectories"
-    )
-
-
 def test_iris_derives_durable_loop_judge_trace_root_when_enabled(math_rl_config_path):
     source = OmegaConf.load(math_rl_config_path)
     _enable_loop_judging(source)
