@@ -227,6 +227,23 @@ def test_pytest_workspace_imports_declared_namespace_module(tmp_path, namespace)
     assert (passing.status, passing.reward) == (Status.SCORED, 1.0)
 
 
+def test_pytest_workspace_module_imports_after_the_test_changes_directory(tmp_path):
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "calc.py").write_text(FIXED)
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    test = tests_dir / "test_calc.py"
+    test.write_text(
+        "import importlib\n"
+        "def test_add(tmp_path, monkeypatch):\n"
+        "    monkeypatch.chdir(tmp_path)\n"
+        "    assert importlib.import_module('calc').add(2, 3) == 5\n"
+    )
+    reward = grade_pytest.grade(_spec(paths=(str(test),)), tests_dir, workspace)
+    assert (reward.status, reward.reward) == (Status.SCORED, 1.0)
+
+
 def test_pytest_missing_candidate_submodule_scores_zero_then_repaired_package_passes(tmp_path):
     workspace = _project(tmp_path, FIXED, "from returns.io import IO\ndef test_io():\n    assert IO(3).value == 3\n")
     package = workspace / "returns"
