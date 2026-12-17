@@ -3,7 +3,7 @@
 
 """Build the Big Mochi CalibForge drop list from evidence.
 
-Big Mochi runs CalibForge solvers offline after setup (#13479). A row leaves the
+Big Mochi runs CalibForge solvers offline after setup. A row leaves the
 training set when its solve or its grader needs something the offline machine cannot
 provide, and the release itself does not already exclude the row. Three classes: two
 checked per row against the release's own bytes, and one from the audit's contract
@@ -16,8 +16,8 @@ findings:
   installs the test *code* runs itself.
 - **prompt needs a tool or download that setup does not provide** (the original
   44-row class): the instruction tells the agent to install or build a tool from the
-  verified-missing set, or to ``pip install`` a package, where the recipe's own setup
-  does not provide it.
+  verified-missing set and setup lacks a matching install. Explicit named
+  ``pip install`` instructions also indicate a dependency on an index.
 - **prompt contract mismatch**: the hidden test enforces a name, path or estimator
   the prompt never states, so a correct reading of the prompt fails. These rows come
   from the never-solved-task audit, each with the specific missing statement.
@@ -43,12 +43,13 @@ from huggingface_hub import hf_hub_download
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version, publish_once
-from experiments.post_training.task_curation.selection import TRAIN_FILENAME
+from experiments.post_training.task_curation.selection import TRAIN_FILENAME, SelectionShortfall
 from experiments.post_training.task_sets import TASK_SETS_DIRECTORY
 from experiments.post_training.task_sets.lock import lock_task_set
 
 CALIBFORGE_DROP_PREFIX = "big-mochi-drops-calibforge"
-BIG_MOCHI_RECIPES = ("big-mochi", "big-mochi-pilot")
+FULL_RECIPE = "big-mochi"
+BIG_MOCHI_RECIPES = (FULL_RECIPE, "big-mochi-pilot")
 
 CONTRACT_DROPS = MappingProxyType(
     {
@@ -118,15 +119,14 @@ trip the bare-name alternative.
 _PROMPT_PIP_INSTALL = re.compile(r"`pip3? install\s+[A-Za-z_][A-Za-z0-9._-]*`")
 """Instruction text that requires installing a named package from an index, quoted as code."""
 
-_PROVIDES_EQUIVALENTS = {
-    "gcc": ("gcc", "build-essential"),
-    "make": ("make", "build-essential"),
-    "g++": ("g++", "build-essential"),
-}
+_PROVIDES_EQUIVALENTS = MappingProxyType(
+    {
+        "gcc": ("gcc", "build-essential"),
+        "make": ("make", "build-essential"),
+        "g++": ("g++", "build-essential"),
+    }
+)
 """Setup packages that provide a tool without naming it."""
-
-TEST_SOURCE_NAME = "test.source.sh"
-"""The staged grader script whose needs the image build serves."""
 
 
 @dataclass(frozen=True)
@@ -155,7 +155,7 @@ def _instruction(document: dict) -> str:
 
 
 def _setup_provides(row: dict, tools: tuple[str, ...]) -> bool:
-    """Whether the recipe's own setup apt-installs any of ``tools`` for this row."""
+    """Whether a setup install command names any of the requested tools."""
     wanted: list[str] = []
     for tool in tools:
         wanted.extend(_PROVIDES_EQUIVALENTS.get(tool, (tool,)))
@@ -181,18 +181,8 @@ def _verifier_files(document: dict) -> list[tuple[str, str]]:
 
 
 def _verifier_test_code(document: dict) -> list[tuple[str, str]]:
-    """The grader's Python test-code files: everything the ``test.sh`` parser does not own.
-
-    ``test.sh``-level downloads are baked by construction — the producer serves every
-    install it parses there and defers the rows it cannot. Installs the test *code*
-    runs itself (``subprocess.run([sys.executable, "-m", "pip", ...])``) are invisible
-    to that parser and survive into the release.
-    """
-    return [
-        (path, content)
-        for path, content in _verifier_files(document)
-        if path.endswith(".py") and not path.endswith(TEST_SOURCE_NAME)
-    ]
+    """Return Python grader files, which can install packages beyond the shell recipe's bake."""
+    return [(path, content) for path, content in _verifier_files(document) if path.endswith(".py")]
 
 
 _INSTALLER_WINDOW = re.compile(r"\binstall\b")
@@ -200,12 +190,7 @@ _COMMAND_STRING = re.compile(r"^\s*(?:pip3?|uv pip|apt(?:-get)?|apt)\s+install\b
 
 
 def _grade_time_invocations(content: str) -> list[str]:
-    """Install and download fragments in the test code's own subprocess invocations.
-
-    String constants carry both argv lists (``["pip", "install", name]``) and shell
-    strings (``"pip install -e /app/x"``). Comments, error-message strings and
-    multi-line docstrings do not invoke anything and stay out.
-    """
+    """Find install and download fragments in command lists and strings in Python tests."""
     hits: list[str] = []
     try:
         tree = ast.parse(content)
@@ -314,7 +299,7 @@ def apply(drops_uri: str, drops_version: str, dropped: int, definition_directory
         kept = [item for item in document["exclusions"] if CALIBFORGE_DROP_PREFIX not in item["uri"]]
         kept.append({"format": "task_spec", "rows": dropped, "uri": drops_uri, "version": drops_version})
         document["exclusions"] = kept
-        if name == "big-mochi":
+        if name == FULL_RECIPE:
             released_rows = next(item["rows"] for item in document["released"] if item["family"] == "calibforge")
             # The full recipe takes every eligible task, as the pinned release's audit did.
             document["family_limits"]["calibforge"] = released_rows - dropped
@@ -322,7 +307,7 @@ def apply(drops_uri: str, drops_version: str, dropped: int, definition_directory
         print(f"{name}: calibforge limit {document['family_limits']['calibforge']}, drops {drops_version}")
 
 
-def verify(previous_version: str, root: str, new_version: str, *, name: str = "big-mochi") -> None:
+def verify(previous_version: str, root: str, new_version: str, *, name: str = FULL_RECIPE) -> None:
     """Assert the new selection keeps main's non-CalibForge rows exactly."""
 
     def retained_rows(version: str) -> dict[str, tuple[str, str]]:
@@ -412,23 +397,22 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
                 )
                 print(f"{name}@{lock.version} rows={lock.rows}")
             break
-        except ValueError as error:
+        except SelectionShortfall as error:
             # Earlier drop lists and the holdout also remove released rows, so the
             # family quota cannot be derived from the release alone: set it to the
             # measured eligible count and rebuild once.
-            shortfall = re.search(r"Selection shortfall for (\w+): requested \d+, eligible (\d+)", str(error))
-            if name != "big-mochi" or shortfall is None or shortfall.group(1) != "calibforge":
+            if name != FULL_RECIPE or error.group != "calibforge":
                 raise
-            family, eligible = shortfall.group(1), int(shortfall.group(2))
+            family, eligible = error.group, error.eligible
             print(f"shortfall: {family} eligible {eligible}; setting the full recipe's quota and rebuilding once")
             # Only the full recipe takes every eligible task; the pilot keeps its
             # designed family quotas.
-            path = definitions / "big-mochi.json"
+            path = definitions / f"{FULL_RECIPE}.json"
             document = json.loads(path.read_text())
             document["family_limits"][family] = eligible
             path.write_text(json.dumps(document, indent=2) + "\n")
 
-    new_version = built["big-mochi"]["version"]
+    new_version = built[FULL_RECIPE]["version"]
     verify(previous_version, CANONICAL_ARTIFACT_ROOT, new_version)
     receipt = {
         "release": f"hf://datasets/{repo}@{revision}",

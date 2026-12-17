@@ -118,6 +118,15 @@ TASK_MANIFEST_SCHEMA = arrow_schema(SelectionTaskRow)
 TRAINING_HOLDOUT_VERSION = "2026.11.25.1"
 
 
+class SelectionShortfall(ValueError):
+    """A selection group has fewer eligible rows than its requested limit."""
+
+    def __init__(self, group: str, requested: int, eligible: int):
+        super().__init__(f"Selection shortfall for {group}: requested {requested}, eligible {eligible}")
+        self.group = group
+        self.eligible = eligible
+
+
 @dataclass(frozen=True)
 class TrainingHoldout:
     """A seeded uniform sample removed from a curriculum's training population."""
@@ -669,7 +678,7 @@ def write_training(
                 candidates(sources), size=limit, key=lambda row: seeded_order(row.task_id, config.recipe.seed)
             )
             if count < limit:
-                raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
+                raise SelectionShortfall(group, limit, count)
             for row in sample:
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)

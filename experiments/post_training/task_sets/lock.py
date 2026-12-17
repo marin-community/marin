@@ -31,6 +31,7 @@ from experiments.post_training.task_curation.selection import (
     HeldoutSource,
     PanelFormat,
     SelectionRecipe,
+    SelectionShortfall,
     canonical_recipe,
     canonical_source_id,
     eval_lite_step,
@@ -137,6 +138,11 @@ def _build(step: ArtifactStep, recipe: SelectionRecipe | EvalLiteRecipe, root: S
         try:
             run(replace(step, expected_fingerprint=step.fingerprint()), max_concurrent=1)
         except RuntimeError as error:
+            cause = error.__cause__
+            while cause is not None:
+                if isinstance(cause, SelectionShortfall):
+                    raise cause from None
+                cause = cause.__cause__
             raise ValueError(error_chain(error)) from error
     files = _FILES if isinstance(recipe, EvalLiteRecipe) else (*_FILES, TRAIN_FILENAME)
     return _stored(root, recipe, recipe.version, files)[0]
