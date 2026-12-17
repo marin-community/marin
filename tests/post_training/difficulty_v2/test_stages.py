@@ -34,7 +34,7 @@ from experiments.post_training.difficulty_v2.db import (
     DifficultyDb,
     postgres_schema,
 )
-from experiments.post_training.difficulty_v2.models import SolverConfig, SourcePin, Trial, TrialStatus
+from experiments.post_training.difficulty_v2.models import CellSelection, SolverConfig, SourcePin, Trial, TrialStatus
 from experiments.post_training.difficulty_v2.run_trials import (
     RuntimeExecutor,
     TrialExecution,
@@ -219,14 +219,15 @@ def test_trial_writes_reject_unmapped_gaps_and_stale_owners(db, store, source, s
 
 def test_seal_publishes_cells_and_keeps_old_snapshots(db, store, source, solver):
     execute(db, store, source, solver, Solver(["B", "C", "B", ConnectionError("capacity")]))
-    (partial,) = status(db, solvers=[solver], sample_size=2)["cells"]
+    selection = CellSelection((solver,), sample_size=2)
+    (partial,) = status(db, selection=selection)["cells"]
     assert partial["pass_rate"] == pytest.approx(2 / 3)
     # Three scored attempts across clusters of sizes two and one give an effective size of 9/5.
     assert partial["wilson_95"]["low"] == pytest.approx(0.1479638235)
     assert partial["wilson_95"]["high"] == pytest.approx(0.9583916457)
     assert execute(db, store, source, solver, Solver(["B"])) == 1
-    receipt = seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2)
-    assert seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2) == receipt
+    receipt = seal(db, store, selection=selection, manifest_root="s3://regional/seals")
+    assert seal(db, store, selection=selection, manifest_root="s3://regional/seals") == receipt
     atlas = SqlAtlasDb(str(db.engine.url))
     try:
         with LocalAtlasServerFactory(atlas).start(pinned_load_id="load-1") as url:
@@ -236,7 +237,9 @@ def test_seal_publishes_cells_and_keeps_old_snapshots(db, store, source, solver)
             assert published["snapshot_id"] == receipt["snapshot_id"]
             (cell,) = published["cells"]
             assert httpx.get(f"{url}/api/difficulty", params={"load_id": "other"}).json()["seals"] == []
-            next_receipt = seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=3)
+            next_receipt = seal(
+                db, store, selection=replace(selection, sample_size=3), manifest_root="s3://regional/seals"
+            )
             (current,) = httpx.get(f"{url}/api/difficulty").raise_for_status().json()["seals"]
             assert current["snapshot_id"] == next_receipt["snapshot_id"] != published["snapshot_id"]
     finally:
@@ -269,7 +272,7 @@ def test_status_cli_since_reports_recent_delta_and_missing_panel_gaps(db, store,
     assert execute(db, store, source, solver, Solver(["B", "B", "B", "B"])) == 4
     with db.engine.begin() as conn:
         conn.execute(update(TRIALS).where(TRIALS.c.attempt_idx == 0).values(created_at=db.now() - timedelta(hours=25)))
-    report = status(db, solvers=[solver], sample_size=2, since="24h")
+    report = status(db, selection=CellSelection((solver,), sample_size=2), since="24h")
     assert report["solvers"]["small"]["scored_attempts_since"] == 2
     assert report["solvers"]["small"]["scored_attempts"] == 4
     config_file = tmp_path / "solvers.json"
@@ -283,6 +286,7 @@ def test_status_cli_since_reports_recent_delta_and_missing_panel_gaps(db, store,
 
 def test_partial_and_blocked_cells_exclude_unscored_rewards(db, store, source, solver):
     panel = sample_panel(db, store, sample_size=2)[0]
+    selection = CellSelection((solver,), sample_size=2)
     with db.cell_lease(panel.panel_id, solver, "worker", "iris", 60) as lease:
         for key in panel.task_keys:
             for attempt_idx in range(solver.attempts):
@@ -307,21 +311,22 @@ def test_partial_and_blocked_cells_exclude_unscored_rewards(db, store, source, s
                     60,
                 )
             if key == panel.task_keys[0]:
-                partial = status(db, solvers=[solver], sample_size=2)["cells"][0]
+                partial = status(db, selection=selection)["cells"][0]
                 assert (partial["state"], partial["scored_attempts"], partial["missing_attempts"]) == ("PARTIAL", 2, 2)
-    report = status(db, solvers=[solver], sample_size=2)
+    report = status(db, selection=selection)
     cell = report["cells"][0]
     assert (cell["state"], cell["measurement_status"], cell["measured"]) == ("BLOCKED", "blocked", False)
     assert (cell["scored_tasks"], cell["scored_attempts"], cell["pass_rate"], cell["mean_reward"]) == (1, 2, 0.0, 0.5)
     assert cell["gaps"] == [{"reason": DifficultyGap.INVALID_REFERENCE.name, "count": 2}]
     # An unattempted solver has coverage gaps, without being labelled a bad source.
-    empty = status(db, solvers=[replace(solver, solver_id="large")], sample_size=2)["cells"][0]
+    empty = status(db, selection=replace(selection, solvers=(replace(solver, solver_id="large"),)))["cells"][0]
     assert (empty["state"], empty["pass_rate"], empty["mean_reward"]) == ("NEEDS_ATTEMPTS", None, None)
     assert empty["missing_attempts"] == 4
 
 
 def test_failed_manifest_upload_preserves_published_seal(db, store, source, solver, monkeypatch):
-    old = seal(db, store, solvers=[solver], sample_size=2, manifest_root="s3://regional/seals")
+    selection = CellSelection((solver,), sample_size=2)
+    old = seal(db, store, selection=selection, manifest_root="s3://regional/seals")
     execute(db, store, source, solver, Solver(["B", "B", "B", "B"]))
 
     def unavailable(uri, payload):
@@ -329,7 +334,7 @@ def test_failed_manifest_upload_preserves_published_seal(db, store, source, solv
 
     monkeypatch.setattr(store, "write_json_immutable", unavailable)
     with pytest.raises(OSError, match="object storage unavailable"):
-        seal(db, store, solvers=[solver], sample_size=2, manifest_root="s3://regional/seals")
+        seal(db, store, selection=selection, manifest_root="s3://regional/seals")
     with db.engine.connect() as conn:
         assert conn.execute(select(SEAL_LOADS.c.snapshot_id)).scalar_one() == old["snapshot_id"]
         assert conn.execute(select(func.count()).select_from(SEALS)).scalar_one() == 1
@@ -380,7 +385,7 @@ def test_equal_task_ids_from_different_sources_remain_distinct(db, store, source
     assert panels[0].task_keys[0].source_id != panels[1].task_keys[0].source_id
     first_source = replace(source, source_id=panels[0].source_id)
     execute(db, store, first_source, solver, Solver(["B", "B"]), size=1)
-    cells = status(db, solvers=[solver], sample_size=1)["cells"]
+    cells = status(db, selection=CellSelection((solver,), sample_size=1))["cells"]
     assert [(cell["source_id"], cell["scored_attempts"]) for cell in cells] == [
         ("another/source", 2),
         ("fixture/source", 0),
@@ -428,7 +433,7 @@ def test_runtime_uses_openai_transport_and_canonical_verifier(db, store, source,
         == 2
     )
     assert len(requests) == 2 and all(body["model"] == solver.model and prio == "bulk" for body, prio in requests)
-    report = status(db, solvers=[solver], sample_size=1)
+    report = status(db, selection=CellSelection((solver,), sample_size=1))
     assert report["cells"][0]["pass_rate"] == 1.0
     with db.engine.connect() as conn:
         assert conn.execute(select(func.sum(TRIALS.c.prompt_tokens))).scalar_one() == 14
@@ -448,15 +453,15 @@ def test_sampling_rejects_non_roundtripping_task_identity_before_persistence(db,
 
 
 def test_partial_solver_publication_keeps_the_full_existing_seal(db, store, source, solver):
+    selection = CellSelection((solver,), sample_size=2)
     first = seal(
         db,
         store,
-        solvers=[solver, replace(solver, solver_id="large")],
+        selection=replace(selection, solvers=(solver, replace(solver, solver_id="large"))),
         manifest_root="s3://regional/seals",
-        sample_size=2,
     )
     with pytest.raises(ValueError, match="full solver set"):
-        seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2)
+        seal(db, store, selection=selection, manifest_root="s3://regional/seals")
     with db.engine.connect() as conn:
         assert conn.execute(select(SEAL_LOADS.c.snapshot_id)).scalar_one() == first["snapshot_id"]
 

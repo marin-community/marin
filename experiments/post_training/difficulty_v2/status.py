@@ -5,7 +5,6 @@
 
 import re
 from collections import Counter
-from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -14,13 +13,7 @@ from sqlalchemy import and_, case, distinct, func, select
 
 from experiments.post_training.atlas_v2.db import TABLES as ATLAS_TABLES
 from experiments.post_training.difficulty_v2.db import PANELS, TRIALS, DifficultyConnection, DifficultyDb
-from experiments.post_training.difficulty_v2.models import (
-    DEFAULT_PANEL_SAMPLE_SIZE,
-    DEFAULT_PANEL_SEED,
-    Cell,
-    GapCount,
-    SolverConfig,
-)
+from experiments.post_training.difficulty_v2.models import Cell, CellSelection, GapCount
 
 DEFAULT_STATUS_WINDOW = "24h"
 
@@ -36,13 +29,12 @@ def aggregate_cells(
     conn: DifficultyConnection,
     *,
     load_id: str,
-    solvers: Sequence[SolverConfig],
-    sample_size: int,
-    seed: int,
+    selection: CellSelection,
     since: datetime | None = None,
 ) -> list[Cell]:
     """Aggregate each pinned panel/solver in SQL, including cells with no trials or panel."""
-    if sample_size < 1 or not solvers or len({solver.solver_id for solver in solvers}) != len(solvers):
+    solvers = selection.solvers
+    if selection.sample_size < 1 or not solvers or len({solver.solver_id for solver in solvers}) != len(solvers):
         raise ValueError("Positive sample size and distinct solver configurations are required")
     sources = ATLAS_TABLES["load_sources"]
     population = sources.outerjoin(
@@ -50,8 +42,8 @@ def aggregate_cells(
         and_(
             PANELS.c.source_id == sources.c.source_id,
             PANELS.c.tasks_sha256 == sources.c.final_tasks_sha256,
-            PANELS.c.sample_size == sample_size,
-            PANELS.c.seed == seed,
+            PANELS.c.sample_size == selection.sample_size,
+            PANELS.c.seed == selection.seed,
         ),
     )
     cells = []
@@ -118,7 +110,7 @@ def aggregate_cells(
         for row in grouped:
             if row["config_mismatches"]:
                 raise ValueError(f"Solver configuration differs from stored receipts: {solver.solver_id}")
-            selected = min(sample_size, row["final_task_count"])
+            selected = min(selection.sample_size, row["final_task_count"])
             missing = selected * solver.attempts - row["scored_attempts"]
             recorded_gaps = [
                 GapCount(gap, int(row[f"gap__{gap.name}"])) for gap in DifficultyGap if row[f"gap__{gap.name}"]
@@ -151,9 +143,7 @@ def aggregate_cells(
 def status(
     db: DifficultyDb,
     *,
-    solvers: Sequence[SolverConfig],
-    sample_size: int = DEFAULT_PANEL_SAMPLE_SIZE,
-    seed: int = DEFAULT_PANEL_SEED,
+    selection: CellSelection,
     since: str = DEFAULT_STATUS_WINDOW,
 ) -> dict[str, Any]:
     """Return active-load cell states and counts scored during the requested window."""
@@ -161,9 +151,9 @@ def status(
     with db.snapshot_connection() as conn:
         load_id = db.active_load(conn)
         db.sources(conn, load_id)
-        cells = aggregate_cells(conn, load_id=load_id, solvers=solvers, sample_size=sample_size, seed=seed, since=cutoff)
+        cells = aggregate_cells(conn, load_id=load_id, selection=selection, since=cutoff)
     summaries: dict[str, Any] = {}
-    for solver in solvers:
+    for solver in selection.solvers:
         selected = [cell for cell in cells if cell.solver == solver.solver_id]
         gaps: Counter[str] = Counter()
         for cell in selected:

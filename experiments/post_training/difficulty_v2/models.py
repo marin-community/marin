@@ -110,6 +110,15 @@ class SolverConfig:
 
 
 @dataclass(frozen=True)
+class CellSelection:
+    """Solver configurations and panel sampling parameters for active-load aggregation."""
+
+    solvers: tuple[SolverConfig, ...]
+    sample_size: int = DEFAULT_PANEL_SAMPLE_SIZE
+    seed: int = DEFAULT_PANEL_SEED
+
+
+@dataclass(frozen=True)
 class Trial:
     panel_id: str
     task_key: TaskKey

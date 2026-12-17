@@ -30,7 +30,7 @@ from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.difficulty_v2.db import DifficultyDb
 from experiments.post_training.difficulty_v2.import_seal import import_seal, read_frozen_seal
 from experiments.post_training.difficulty_v2.marina_db import MarinaDifficultyDb, parse_marina_dsn
-from experiments.post_training.difficulty_v2.models import Trial, TrialStatus
+from experiments.post_training.difficulty_v2.models import CellSelection, Trial, TrialStatus
 from experiments.post_training.difficulty_v2.run_trials import TrialExecution, run_trials
 from experiments.post_training.difficulty_v2.sample_panel import read_tasks, sample_panel
 from experiments.post_training.difficulty_v2.seal import seal
@@ -241,12 +241,13 @@ def test_marina_difficulty_db_end_to_end_single_statement_contract(tmp_path: Pat
             pass
 
         now_box[0] = now_box[0] + timedelta(minutes=5)
-        report = status(db, solvers=[solver], sample_size=2, seed=0, since="24h")
+        selection = CellSelection((solver,), sample_size=2)
+        report = status(db, selection=selection, since="24h")
         assert report["load_id"] == load_id
         assert report["cells"][0]["state"] == "MEASURED"
         assert report["cells"][0]["pass_rate"] == 1.0
 
-        sealed = seal(db, store, solvers=[solver], manifest_root="s3://regional/manifests", sample_size=2, seed=0)
+        sealed = seal(db, store, selection=selection, manifest_root="s3://regional/manifests")
         assert sealed["load_id"] == load_id
 
         # Frozen import and historical sealing must also run cleanly without RETURNING or string timestamps.
@@ -309,22 +310,23 @@ def test_marina_stale_seal_cannot_replace_concurrent_binding(tmp_path: Path, sto
         db = MarinaDifficultyDb(sim)
         db.ensure_schema()
         manifest_root = "s3://regional/seals"
-        seal(db, store, solvers=[solver], manifest_root=manifest_root)
+        selection = CellSelection((solver,))
+        seal(db, store, selection=selection, manifest_root=manifest_root)
         original_write = store.write_json_immutable
-        expanded_solvers = [solver, replace(solver, solver_id="other")]
+        expanded_selection = CellSelection((solver, replace(solver, solver_id="other")))
 
         def write_after_concurrent_publication(uri, payload):
             monkeypatch.setattr(store, "write_json_immutable", original_write)
-            seal(db, store, solvers=expanded_solvers, manifest_root=manifest_root)
+            seal(db, store, selection=expanded_selection, manifest_root=manifest_root)
             return original_write(uri, payload)
 
         monkeypatch.setattr(store, "write_json_immutable", write_after_concurrent_publication)
         with pytest.raises(ValueError, match="Seal binding changed during publication"):
-            seal(db, store, solvers=[solver], manifest_root=manifest_root)
+            seal(db, store, selection=selection, manifest_root=manifest_root)
 
         with db.engine.connect() as conn:
             bound = conn.execute(select(SEAL_LOADS.c.snapshot_id).where(SEAL_LOADS.c.load_id == load_id)).scalar_one()
-        expanded = seal(db, store, solvers=expanded_solvers, manifest_root=manifest_root)
+        expanded = seal(db, store, selection=expanded_selection, manifest_root=manifest_root)
         assert bound == expanded["snapshot_id"]
     finally:
         sim.close()
@@ -465,7 +467,7 @@ def test_marina_aggregation_is_single_statement_and_rejects_isolation_level(tmp_
 
         before_count = len(sim.recorded_sql)
         with db.snapshot_connection() as conn:
-            cells = aggregate_cells(conn, load_id=load_id, solvers=[solver], sample_size=2, seed=0)
+            cells = aggregate_cells(conn, load_id=load_id, selection=CellSelection((solver,), sample_size=2))
         agg_queries = sim.recorded_sql[before_count:]
         assert len(agg_queries) == 1
         assert len(cells) == 1

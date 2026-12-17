@@ -19,7 +19,12 @@ from verifyit.modes.grade_judge import JudgeConnection
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.difficulty_v2.db import DifficultyDb
 from experiments.post_training.difficulty_v2.import_seal import import_seal, read_frozen_seal
-from experiments.post_training.difficulty_v2.models import DEFAULT_PANEL_SAMPLE_SIZE, DEFAULT_PANEL_SEED, SolverConfig
+from experiments.post_training.difficulty_v2.models import (
+    DEFAULT_PANEL_SAMPLE_SIZE,
+    DEFAULT_PANEL_SEED,
+    CellSelection,
+    SolverConfig,
+)
 from experiments.post_training.difficulty_v2.run_trials import run_with_runtime
 from experiments.post_training.difficulty_v2.sample_panel import read_tasks, sample_panel
 from experiments.post_training.difficulty_v2.seal import seal
@@ -152,16 +157,15 @@ def dispatch(db: DifficultyDb, args: argparse.Namespace, solvers: list[SolverCon
         frozen = read_frozen_seal(args.manifest_uri, expected_sha256=args.manifest_sha256)
         db.ensure_schema()
         return import_seal(db, frozen)
-    if args.command == "status":
-        return status(db, solvers=solvers, sample_size=args.sample_size, seed=args.seed, since=args.since)
-    if args.command == "seal":
+    if args.command in {"status", "seal"}:
+        selection = CellSelection(tuple(solvers), sample_size=args.sample_size, seed=args.seed)
+        if args.command == "status":
+            return status(db, selection=selection, since=args.since)
         return seal(
             db,
             S3ObjectStore.for_coreweave(),
-            solvers=solvers,
+            selection=selection,
             manifest_root=args.manifest_root,
-            sample_size=args.sample_size,
-            seed=args.seed,
             import_snapshot_id=args.import_snapshot_id,
         )
     worker = regional_worker(args.region)

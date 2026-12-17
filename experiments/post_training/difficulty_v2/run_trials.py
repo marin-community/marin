@@ -180,7 +180,7 @@ async def run_trials(
     lease_ttl: int = DEFAULT_LEASE_TTL,
     concurrency: int = 1,
 ) -> int:
-    """Publish missing trials; persist evidence only while this worker owns the cell lease."""
+    """Upload evidence for missing trials and fence receipt writes by cell lease."""
     if concurrency < 1:
         raise ValueError("concurrency must be positive")
     runtime = config.runtime.limits
