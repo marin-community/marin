@@ -129,15 +129,23 @@ export function sampleAt(data, t, tolerance) {
   return nearest;
 }
 
+export function submissionText(point) {
+  const count = number.format(point.failures ?? point.value);
+  if (point.rate == null) return count + ' · rate unavailable';
+  return count + ' / ' + number.format(point.trials) + ' (' + number.format(point.rate) + '%)';
+}
+
 export function summary(id, series, range, cursor) {
   for (const signal of cardSeries(id, series, false).filter((s) => !s.group)) {
     const inWindow = signal.data.filter((point) => inRange(point, range));
     const current = cursor === null ? inWindow.findLast((point) => point.value !== null)
       : sampleAt(inWindow, cursor, (range.to - range.from) / 115);
     if (current?.value !== null && current?.value !== undefined) {
+      const running = signal.id === 'running' && series.runningPerGpu?.[0]?.data.find((p) => p.t === current.t);
+      const label = running?.value != null ? 'Running · ' + number.format(running.value) + '/GPU' : signal.label;
       return {
         value: compact(current.value, signal.unit), count: shortValue(current.value),
-        label: signal.label.replaceAll('_', ' '), unit: signal.unit,
+        label: label.replaceAll('_', ' '), unit: signal.unit,
       };
     }
   }

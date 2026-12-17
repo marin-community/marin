@@ -627,12 +627,12 @@ class ChatTemplate(Section):
     name_or_path: str | None = field(None)
 
 
-class SpeculatorModel(Section):
+class DraftModel(Section):
     source_uri: str = unset_field()
     source_identity: str = unset_field()
 
 
-class SpeculatorTraining(Section):
+class DraftTraining(Section):
     interval_steps: PositiveInt = unset_field()
     max_tokens_per_update: PositiveInt = unset_field()
     max_window_tokens: PositiveInt = unset_field()
@@ -650,9 +650,9 @@ class SpeculatorTraining(Section):
 
 class SpeculativeDecoding(Section):
     method: Literal["eagle3", "dspark"] = unset_field()
-    model: SpeculatorModel = unset_field()
+    model: DraftModel = unset_field()
     num_speculative_tokens: PositiveInt = unset_field()
-    training: SpeculatorTraining | None = field(None)
+    training: DraftTraining | None = field(None)
 
 
 class SamplingParams(Section):
@@ -675,6 +675,9 @@ class LoopJudge(Section):
     reward_floor: float = field(-2.0)
     "Terminal-reward floor for judged failed rows; 0 disables the floor."
     max_concurrent: PositiveInt = field(4)
+    judge_masked_timeouts: bool = field(False)
+    """Judge a masked wall-clock timeout and un-mask it when the verdict flags a loop; requires whole-trajectory
+    projection."""
 
 
 class Family(Section):

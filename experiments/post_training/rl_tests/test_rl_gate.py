@@ -69,6 +69,17 @@ from experiments.post_training.task_curation.selection import (
 pytestmark = RL_TEST_MARKS
 
 
+def test_compare_rebuilds_a_draft_opt_out_against_drafted_controls(recorded_runs):
+    preset = "speed-short"
+    controls(recorded_runs, preset)
+    recorded_runs(
+        preset, "users/test/plain-decoding", speed=102, inputs=measurements.RunInputs(preset_name=preset, draft="none")
+    )
+    report = compare(preset, "--candidate", "users/test/plain-decoding")
+    assert report["verdict"] == "pass", report
+    assert any(key.startswith("skyrl.generator.speculative_decoding") for key in report["run"]["config_changes"])
+
+
 def test_extra_requirements_cannot_widen_existing_guards(recorded_runs):
     preset = snowball_model.SNOWBALL.by_name["speed-medium"]
     key = "policy/raw_grad_norm"

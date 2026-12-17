@@ -4,6 +4,7 @@
 """Nemotron Ultra blend components become tasks with their NeMo Gym agent's grader, or none."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -374,6 +375,48 @@ def braced_letter_task(path: str, instruction: str, output_regex: str) -> TaskSp
     return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
 
 
+@pytest.mark.parametrize(
+    ("marker", "expected_marker"),
+    [("{answer_letter}", "{X}"), ("{X}", "{X}"), ("{{X}}", "{{X}}")],
+)
+def test_mcqa_prompt_scan_repairs_templates_and_keeps_answer_decorations(marker, expected_marker):
+    instruction = f"Place your final answer as '{marker}' at the end of your response."
+    question = "Which expression is equal to $2^{2}$?\nA. 2\nB. 4"
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        f"{instruction}\n\n{question}\n\n{{reasoning effort: efficient}}",
+        options=[{"A": "2"}, {"B": "4"}],
+        expected_answer="B",
+        template_metadata={"output_regex": r"\{\{([A-Za-z])\}\}"},
+    )
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    (message,) = task.context.events
+    assert isinstance(message, TextMessage)
+    answer_instruction, rendered_question = message.content.split("\n\n", maxsplit=1)
+    assert re.findall(r"\{+\w+\}+", answer_instruction) == [expected_marker]
+    assert rendered_question == question
+
+
+def test_mcqa_prompt_scan_rejects_an_unresolved_reasoning_placeholder():
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(path, "mcqa_simple_agent", "Which expression equals {reasoning effort: high}?\nA. 2\nB. 4")
+    result = convert_row(RECIPES[pipeline_name("rlvr2", path)], row)
+    assert isinstance(result, ImportRejection)
+    assert result.kind is ImportFailureKind.SOURCE_DEFECT
+    assert result.reason == "unresolved_mcqa_prompt_template"
+
+
+def test_mcqa_answer_slot_is_rendered_wherever_the_prompt_names_it():
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(path, "mcqa_simple_agent", "Which expression equals {answer_letter}?\nA. 2\nB. 4")
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    (message,) = task.context.events
+    assert isinstance(message, TextMessage)
+    assert message.content == "Which expression equals {X}?\nA. 2\nB. 4"
+
+
 def letter_choice_task(path: str, output_regex: str) -> TaskSpec:
     """A row whose options carry the shuffled letters of the augmented source questions."""
     row = ultra_row(
@@ -609,6 +652,26 @@ def test_abstention_idk_gets_source_partial_credit_after_reasoning_is_removed(st
     assert isinstance(spec, JudgeSpec)
     result = grade_judge_candidate(spec, r"<think>I cannot verify this.</think>\boxed{[IDK]}", runtime=None)
     assert (result.status, result.reward) == ("scored", 0.5)
+
+
+def test_abstention_rejects_questions_citing_an_absent_passage(staged):
+    row = {
+        **COMPONENT_ROWS["ultra_sft_step3200_abstention"],
+        "question": "During which years was Bleak House originally published, as cited in the passage?",
+        "answer": "1852-1853",
+    }
+    result = convert_row(RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_abstention")], row, inputs=staged)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "missing_referenced_context")
+
+
+def test_abstention_keeps_software_documentation_questions_without_a_passage(staged):
+    row = {
+        **COMPONENT_ROWS["ultra_sft_step3200_abstention"],
+        "question": "What does the new slice function in the text/template package return?",
+    }
+    converted = convert_row(RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_abstention")], row, inputs=staged)
+    assert not isinstance(converted, ImportRejection), converted
 
 
 def test_instruction_following_accepts_source_null_constraint_parameters(staged):
