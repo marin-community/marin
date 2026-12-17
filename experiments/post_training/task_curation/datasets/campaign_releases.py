@@ -1361,13 +1361,14 @@ def sources() -> list[RlDataSource]:
         # content converted by harbor-cohort-taskspec-v1 with built executable graders, per-task
         # byte and grader identity verified against the prior conversion output. The prior
         # release's qualification evidence stays at its revisions and in the atlas branch's
-        # declaration history.
+        # declaration history. The pinned 2026-12-15 rebuild changes only each row's bootstrap
+        # checkout, so its task IDs, checksums and graders are the same as the taskspec release's.
         _canonical_cohort(
             config=PrebuiltCohort(
                 name="swesmith-verifier-repaired-v5",
-                version="harbor-cohort-taskspec-v1",
-                repo="open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g",
-                revision="aab66e36193afed777ceea90bf04e2001f2cf11e",
+                version="harbor-cohort-taskspec-base-only-v1",
+                repo="open-athena/swesmith-verifier-repaired-v5-base-only-20261215-v1",
+                revision="ca34178e05a9b2df477d51acdde2f8fdcf1c074d",
                 expected_rows=7016,
             ),
             info=SourceInfo(
@@ -1398,7 +1399,10 @@ def sources() -> list[RlDataSource]:
                     "graders; per-task byte and grader identity verified against the prior conversion "
                     "output. The prior release's qualification evidence (5,628 admitted v4 packages, "
                     "the control receipts, the independent review) stays at its revisions and in this "
-                    "file's history. The repair-campaign repositories are private."
+                    "file's history. The repair-campaign repositories are private. The 2026-12-15 "
+                    "rebuild that this pin names replaces each row's bootstrap clone of the task "
+                    "branch with a depth-one fetch of the bug commit into an empty /testbed, so the "
+                    "parent commit that holds the deleted tests and the mirror remote are gone."
                 ),
             ),
         ),
