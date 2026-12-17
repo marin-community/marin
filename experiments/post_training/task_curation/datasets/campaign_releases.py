@@ -65,6 +65,8 @@ MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
 ATLAS_QC_EVIDENCE_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas/qc"
+SWE_LEGO_UPSTREAM = "PrimeIntellect/SWE-Lego-Real-Data-Verified"
+SWE_LEGO_UPSTREAM_REVISION = "0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d"
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -1313,15 +1315,12 @@ def sources() -> list[RlDataSource]:
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="PrimeIntellect/SWE-Lego-Real-Data-Verified",
-                upstream_name="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                upstream_dataset=SWE_LEGO_UPSTREAM,
+                upstream_name=SWE_LEGO_UPSTREAM,
                 subset=None,
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.PRIME_INTELLECT,
-                upstream_url=(
-                    "https://huggingface.co/datasets/PrimeIntellect/SWE-Lego-Real-Data-Verified/"
-                    "tree/0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d"
-                ),
+                upstream_url=huggingface_dataset_url(SWE_LEGO_UPSTREAM, SWE_LEGO_UPSTREAM_REVISION),
                 family="swe-repo",
                 tags=("language:python", "agentic", "multi-turn", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -1340,12 +1339,11 @@ def sources() -> list[RlDataSource]:
                     ),
                 ),
                 notes=(
-                    "4,301 PrimeIntellect/SWE-Lego-Real-Data-Verified SWE tasks repaired by Atlas v2 "
-                    "qc-drop (4,308 -> 4,301 tasks; Sample QC converged to Good at 0.070 issue rate: "
+                    f"4,301 {SWE_LEGO_UPSTREAM} SWE tasks repaired by Atlas v2 qc-drop "
+                    "(4,308 -> 4,301 tasks; Sample QC converged to Good at 0.070 issue rate: "
                     "87 good, 5 some_issues, 2 bad, 6 unknown; decontam NO ISSUES) and published in "
                     "canonical TaskSpec layout to a private open-athena repository. Apache-2.0 "
-                    "license verified at hf://PrimeIntellect/SWE-Lego-Real-Data-Verified@"
-                    "0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d/LICENSE."
+                    f"license verified at hf://{SWE_LEGO_UPSTREAM}@{SWE_LEGO_UPSTREAM_REVISION}/LICENSE."
                 ),
             ),
         ),
