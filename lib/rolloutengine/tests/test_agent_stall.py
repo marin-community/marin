@@ -46,7 +46,7 @@ def text_agent(turns: int, replies: list[dict], *, annotated: bool = False):
     async def agent(_context, completion):
         messages = [{"role": "user", "content": "What is six plus six?"}]
         for index in range(turns):
-            turn = await completion(Prompt(tuple(messages), {}))
+            await completion(Prompt(tuple(messages), {}))
             assistant = dict(replies[index])
             if annotated:
                 assistant["annotations"] = []
