@@ -156,6 +156,8 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         for record in archive_rows:
             record.attempt.group_id = "lease" if record.attempt.rollout_id in {"kept", "equal"} else "other-lease"
             record.attempt.policy_step = 6 if record.attempt.rollout_id == "old" else 5
+            if record.attempt.rollout_id == "old":
+                record.attempt.stop_reason = ""
             if record.attempt.rollout_id == "timed-out":
                 record.attempt.metrics = [
                     RolloutMetric(name="timing/conversation", value=44.0),
@@ -191,9 +193,24 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert [(row["label"], row["count"]) for row in task_slice["rows"]] == [("task", 5)]
         assert api.get("/analysis", params=KEY | {"first": 7, "last": 5}).status_code == 422
 
+        binned = api.get("/analysis", params=KEY | {"first": 0, "last": 20, "bar_count": 6}).json()
+        [stack] = binned["fate_chart"]["bins"]
+        assert (stack["first"], stack["last"], stack["rollouts"]) == (4, 7, 5)
+        assert stack["segments"]["trained"]["rollouts"] == [0, 0.4, 2]
+        assert stack["segments"]["unclassified"]["rollouts"] == [0.8, 1, 1]
+        matrix = binned["stops"]["matrix"]
+        assert matrix["heat_max"] == {"total_turn_timeout": 0.25}
+        assert matrix["steps"] == [
+            {"first": 4, "last": 7, "count": 4, "counts": {"finished": 3, "total_turn_timeout": 1}}
+        ]
+        matches = api.get(
+            "/analysis/rollouts", params=KEY | pin | {"drill_first": 4, "drill_last": 7, "stop_category": "finished"}
+        ).json()["rows"]
+        assert {row["rollout_id"] for row in matches} == {"equal", "kept", "other"}
+
         report = api.get("/analysis", params=KEY | {"first": 5, "last": 5, "family": "code"}).json()
-        assert report["fate_steps"][0]["generated_tokens"] == 61
-        assert report["fate_steps"][0]["yield"] == pytest.approx(10 / 61)
+        assert report["fate_chart"]["bins"][0]["tokens"] == 61
+        assert report["fate_chart"]["bins"][0]["yield"] == pytest.approx(10 / 61)
         chosen = api.get("/analysis/rollouts", params=KEY | pin | {"step": 5, "scatter": True, "family": "code"}).json()
         assert [row["rollout_id"] for row in chosen["rows"]] == ["kept"]
         consumed = api.get("/analysis/rollouts", params=KEY | pin | {"step": 7, "consumed": True}).json()
@@ -279,7 +296,7 @@ def test_analysis_joins_legacy_rollouts_by_prompt_and_lease():
             "below_minimum_group_size": 1,
         }
         assert report["trace_available"] is False
-        assert report["fate_steps"][0]["fates"]["all_pass"]["count"] == 1
+        assert report["fate_chart"]["bins"][0]["segments"]["all_pass"]["rollouts"] == [0, 1, 1]
         chosen = api.get("/analysis/rollouts", params=KEY | {"fate": "timeout"}).json()["rows"]
         assert [(row["step"], row["rollout_id"], row["response_tokens"]) for row in chosen] == [(4, "new-lease", 11)]
         assert api.get("/analysis/rollouts", params=KEY | {"fate": "unclassified"}).json()["total"] == 1
@@ -297,6 +314,13 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
                 "cached_only": True,
                 "verified_continuation": True,
                 "boundaries": [6],
+                "live_attempt": "resume",
+                "lag_events": [{"attempt_id": "resume", "step": 6, "lag": 3, "groups": 1}],
+                "rollouts": [
+                    {"attempt_id": "parent", "rollout_id": "old", "lease_policy_step": 5},
+                    {"attempt_id": "resume", "rollout_id": "seen", "lease_policy_step": 6},
+                    {"attempt_id": "resume", "rollout_id": "edge", "lease_policy_step": 7},
+                ],
                 "attempts": [
                     {
                         "id": "parent",
@@ -305,7 +329,17 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
                             for step, norm in enumerate([0.9, 1.0, 1.1, 1.2, 1.0, 1.1])
                         ],
                     },
-                    {"id": "resume", "rows": [{"policy/step": 6, "policy/raw_grad_norm": 3.0}]},
+                    {
+                        "id": "resume",
+                        "rows": [
+                            {
+                                "policy/step": 6,
+                                "policy/raw_grad_norm": 3.0,
+                                "async/staleness_tokens_mean": 1.5,
+                                "async/staleness_tokens_max": 3,
+                            }
+                        ],
+                    },
                 ],
             }
         )
@@ -318,3 +352,7 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
     assert data["boundaries"] == [6]
     assert [row["attempt_id"] for row in data["updates"]] == ["resume"]
     assert data["updates"][0]["grad_norm_z"] == pytest.approx(26.3050993)
+    assert data["token_age"] == {"mean": [[6, 1.5]], "max": [[6, 3]]}
+    full = api.get("/analysis", params=KEY).json()
+    assert full["fate_totals"]["gaps"] == {"no_disposition": 2, "in_flight": 1}
+    assert full["fate_chart"]["bins"][-1]["gaps"] == {"in_flight": 1}

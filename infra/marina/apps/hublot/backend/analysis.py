@@ -38,11 +38,18 @@ from .analysis_records import (
     token_page,
 )
 from .analysis_stats import (
+    LeaseCounts,
     Selection,
-    by_step,
+    StopGroup,
+    bins_by_step,
+    counts_by_step,
+    fate_chart,
     fate_counts,
+    fate_key,
     group_value,
     slice_rows,
+    stop_chart,
+    stop_group,
     stop_matrix,
     stops_by_step,
     with_robust_grad,
@@ -54,6 +61,7 @@ from .rollouts import RunLookup, _conversation_counts, _summary_rows
 _ROW_LIMIT = 50_000
 _REFRESH_SECONDS = 60
 _MISMATCH = "policy/mismatch/"
+_TOKEN_AGE = "async/staleness_tokens_"
 _MISMATCH_FIELDS = {
     "log_ratio_abs_p50",
     "log_ratio_abs_p99",
@@ -129,6 +137,16 @@ class Dataset:
     window: tuple[int, int] | None = None
     boundaries: tuple[int, ...] = ()
     waits: tuple[dict, ...] = ()
+    live_attempt: str | None = None
+    recipe_tis_cap: float | None = None
+
+    @cached_property
+    def live_edge(self) -> tuple[str, int] | None:
+        if self.live_attempt is not None:
+            steps = [event["step"] for event in self.lag_events if event.get("attempt_id") == self.live_attempt]
+            if steps:
+                return self.live_attempt, max(steps)
+        return None
 
     @cached_property
     def timestamps(self) -> dict[tuple[str | None, int | None], int]:
@@ -167,6 +185,10 @@ class Dataset:
         return lru_cache(maxsize=16)(self._summary)
 
     @cached_property
+    def summary_inputs(self):
+        return lru_cache(maxsize=12)(self._summary_inputs)
+
+    @cached_property
     def slices_for(self):
         @lru_cache(maxsize=16)
         def select(selection: Selection, offset: int, limit: int):
@@ -177,7 +199,32 @@ class Dataset:
 
         return select
 
-    def _summary(self, selection: Selection, offset: int, limit: int, stop_offset: int) -> str:
+    def _summary(self, selection: Selection, offset: int, limit: int, stop_offset: int, bar_count: int) -> str:
+        summary, step_counts = self.summary_inputs(selection, offset, limit, stop_offset)
+        domain = (
+            summary["selection_steps"]
+            if selection.start_ms is not None or selection.end_ms is not None
+            else self.dimensions["available_steps"]
+        ) or (0, 0)
+        first = domain[0] if selection.first is None else selection.first
+        last = domain[1] if selection.last is None else selection.last
+        size, bins = bins_by_step(step_counts, (first, last), bar_count)
+        stops = summary["stops"]
+        return json.dumps(
+            literal_numbers(
+                {
+                    **summary,
+                    "fate_chart": {"size": size, **fate_chart(bins, tuple(summary["fate_totals"]["drops"]))},
+                    "stops": {**stops, "matrix": {**stops["matrix"], "steps": stop_chart(bins)}},
+                }
+            ),
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+
+    def _summary_inputs(
+        self, selection: Selection, offset: int, limit: int, stop_offset: int
+    ) -> tuple[dict, dict[int, LeaseCounts]]:
         rows = self.rollouts_for(
             selection.first, selection.last, selection.start_ms, selection.end_ms, selection.source, selection.family
         )
@@ -198,12 +245,19 @@ class Dataset:
                     step, self.timestamps.get((attempt, step))
                 ):
                     lag[step, lag_bucket(event["lag"])] += event["groups"]
-        stops = stops_by_step(rows)
-        timeout_rows = [row for row in stops if row["timeout"] is not None]
-        fate_steps = by_step(rows)
-        steps = [row["step"] for row in fate_steps] + [row["step"] for row in metric_steps]
+        lag_unit = "groups" if lag else "rollouts"
+        if not lag:
+            for row in rows:
+                if row.consume_step is not None and row.lag_bucket is not None:
+                    lag[row.consume_step, row.lag_bucket] += 1
+        timeout_rows = stops_by_step(rows)
+        step_counts = counts_by_step(rows, self.live_edge)
+        steps = [*step_counts, *(row["step"] for row in metric_steps)]
+        selected_steps = (min(steps), max(steps)) if steps else None
+        totals = fate_counts(rows, self.live_edge)
         limits = {(row["source"], row["timeout"], row["limit"]) for row in timeout_rows if row["limit"] is not None}
         mismatch = defaultdict(list)
+        token_age = defaultdict(list)
         caps = {row.tis_cap for row in rows if row.tis_cap is not None}
         unit_ratios = []
         for point in metric_steps:
@@ -211,6 +265,8 @@ class Dataset:
             for key, value in values.items():
                 if key.startswith(_MISMATCH):
                     mismatch[key.removeprefix(_MISMATCH)].append((point["step"], value))
+                elif key.startswith(_TOKEN_AGE):
+                    token_age[key.removeprefix(_TOKEN_AGE)].append((point["step"], value))
             if values.get("policy/correction/tis_cap") is not None:
                 caps.add(values["policy/correction/tis_cap"])
             if (
@@ -218,51 +274,50 @@ class Dataset:
                 and values.get("policy/ppo_ratio_exact_unit_fraction") is not None
             ):
                 unit_ratios.append(_unit_ppo_ratio(values))
-        return json.dumps(
-            literal_numbers(
-                {
-                    "commit_id": self.commit_id,
-                    "revision": self.revision,
-                    "window": self.window,
-                    "boundaries": self.boundaries,
-                    "waits": self.waits,
-                    "fate_totals": fate_counts(rows),
-                    "worst_sources": worst_sources(rows),
-                    "missing_times": (
-                        sum(row.finished_at_ms is None for row in self.rows) if selection.start_ms is not None else 0
-                    ),
-                    "tis_caps": sorted(caps),
-                    "captured_at": self.captured_at,
-                    "selection_steps": [min(steps), max(steps)] if steps else None,
-                    "provenance": self.provenance,
-                    "producer": PRODUCER,
-                    "notes": self.notes,
-                    "trace_available": self.trace_available,
-                    **self.dimensions,
-                    "coverage": {"rollouts": len(rows), "classified": sum(row.fate is not None for row in rows)},
-                    "scatter_available": any(row.lag is not None and row.log_ratio_abs_max is not None for row in rows),
-                    "fate_steps": fate_steps,
-                    "slices": self.slices_for(selection, offset, limit),
-                    "stops": {
-                        "total": len(timeout_rows),
-                        "rows": timeout_rows[stop_offset : stop_offset + 15],
-                        "matrix": stop_matrix(rows),
-                        "limits": sorted(limits, key=lambda limit: (limit[0] or "", limit[1], limit[2])),
-                        "has_elapsed": any(row["elapsed"]["count"] for row in stops),
-                        "has_loops": any(row["loops"] is not None for row in stops),
-                    },
-                    "lag_events": [
-                        {"step": step, "lag": bucket, "groups": count} for (step, bucket), count in lag.items()
-                    ],
-                    "mismatch": mismatch,
-                    "unit_ppo_ratio": bool(unit_ratios) and all(unit_ratios),
-                    "updates": [
-                        row.model_dump() for row in self.updates if selection.includes_step(row.step, row.timestamp_ms)
-                    ],
-                }
-            ),
-            separators=(",", ":"),
-            allow_nan=False,
+        return (
+            {
+                "commit_id": self.commit_id,
+                "revision": self.revision,
+                "window": self.window,
+                "boundaries": self.boundaries,
+                "waits": self.waits,
+                "fate_totals": totals,
+                "worst_sources": worst_sources(rows),
+                "missing_times": (
+                    sum(row.finished_at_ms is None for row in self.rows) if selection.start_ms is not None else 0
+                ),
+                "tis_caps": sorted(caps),
+                "recipe_tis_cap": self.recipe_tis_cap,
+                "captured_at": self.captured_at,
+                "selection_steps": selected_steps,
+                "provenance": self.provenance,
+                "producer": PRODUCER,
+                "notes": self.notes,
+                "trace_available": self.trace_available,
+                **self.dimensions,
+                "coverage": {"rollouts": len(rows), "classified": sum(row.fate is not None for row in rows)},
+                "scatter_available": any(row.lag is not None and row.log_ratio_abs_max is not None for row in rows),
+                "slices": self.slices_for(selection, offset, limit),
+                "stops": {
+                    "total": len(timeout_rows),
+                    "rows": timeout_rows[stop_offset : stop_offset + 15],
+                    "matrix": stop_matrix(rows),
+                    "limits": sorted(limits, key=lambda limit: (limit[0] or "", limit[1], limit[2])),
+                    "has_elapsed": any(row["elapsed"]["count"] for row in timeout_rows),
+                    "has_loops": any(row.loop_hits is not None for row in rows),
+                },
+                "lag_events": [
+                    {"step": step, "lag": bucket, "count": count} for (step, bucket), count in sorted(lag.items())
+                ],
+                "lag_unit": lag_unit,
+                "token_age": token_age,
+                "mismatch": mismatch,
+                "unit_ppo_ratio": bool(unit_ratios) and all(unit_ratios),
+                "updates": [
+                    row.model_dump() for row in self.updates if selection.includes_step(row.step, row.timestamp_ms)
+                ],
+            },
+            step_counts,
         )
 
 
@@ -300,6 +355,7 @@ def _metric_allowed(name: str) -> bool:
             "policy/ppo_ratio_exact_unit_fraction",
             "policy/policy_update_steps",
         }
+        or name in {_TOKEN_AGE + "mean", _TOKEN_AGE + "max", _TOKEN_AGE + "stamped"}
         or (name.startswith(_MISMATCH) and name.rsplit("/", 1)[-1] in _MISMATCH_FIELDS)
     )
 
@@ -572,6 +628,8 @@ def _load_dataset(view: ReadView | None, events: list[dict], snapshot: dict, att
         window=tuple(snapshot["window"]) if snapshot.get("window") else None,
         boundaries=tuple(snapshot.get("boundaries", ())),
         waits=tuple(snapshot.get("waits", ())),
+        live_attempt=snapshot.get("live_attempt"),
+        recipe_tis_cap=snapshot.get("recipe_tis_cap"),
     )
 
 
@@ -603,6 +661,7 @@ class SummaryQuery(Selection):
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=15, ge=1, le=100)
     stop_offset: int = Field(default=0, ge=0)
+    bar_count: int = Field(default=40, ge=6, le=80)
 
 
 class SliceQuery(SummaryQuery):
@@ -616,6 +675,7 @@ class DrillQuery(Selection):
     fate: Fate | Reason | Literal["unclassified"] | None = None
     fate_keys: str | None = None
     stop: str | None = None
+    stop_category: StopGroup | None = None
     timeout: Timeout | None = None
     timeout_limit: float | None = None
     missing_source: bool = False
@@ -643,6 +703,7 @@ class DrillQuery(Selection):
             and (self.drill_first is None or (step is not None and step >= self.drill_first))
             and (self.drill_last is None or (step is not None and step <= self.drill_last))
             and (self.stop is None or self.stop == row.stop_reason)
+            and (self.stop_category is None or self.stop_category == stop_group(row.stop_reason))
             and (self.timeout is None or self.timeout == row.timeout_kind)
             and (self.timeout_limit is None or self.timeout_limit == row.timeout_limit_seconds)
             and (not self.missing_stop or row.stop_reason is None)
@@ -663,7 +724,7 @@ class DrillQuery(Selection):
                 self.fate is None
                 or self.fate in {row.fate, row.fate_reason, "unclassified" if row.fate is None else None}
             )
-            and (self.fate_keys is None or (row.fate_reason or row.fate or "unclassified") in self.fate_keys.split(","))
+            and (self.fate_keys is None or fate_key(row) in self.fate_keys.split(","))
         )
 
 
@@ -681,6 +742,8 @@ class Snapshot(BaseModel):
     metrics: list[dict] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     rollouts: tuple[RolloutFate, ...] = ()
+    live_attempt: str | None = None
+    recipe_tis_cap: float | None = Field(default=None, gt=0)
 
 
 def _run_attempt(view: ReadView, execution: Execution | None) -> str | None:
@@ -778,7 +841,7 @@ def analysis_router(
         data = get_data(key)
         selection = Selection.model_validate(query.model_dump())
         return Response(
-            data.summaries(selection, query.offset, query.limit, query.stop_offset),
+            data.summaries(selection, query.offset, query.limit, query.stop_offset, query.bar_count),
             media_type="application/json",
             headers={"Cache-Control": "private, no-store"},
         )

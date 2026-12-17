@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { LiveStatus, usePoll } from '../Live.jsx';
 import { utc } from '../display.js';
 import { attemptLink } from '../rolloutLinks.js';
@@ -13,6 +13,7 @@ const TOKEN_FIELDS = [['token_index', 'Token'], ['turn_index', 'Turn'], ['token_
   ['ratio', 'Ratio (derived)'], ['tis_weight', 'Capped trainer ratio'], ['clipped', 'Clipped'], ['band_masked', 'Band masked'],
   ['advantage', 'Advantage'], ['loss_mask', 'Loss mask'], ['token_loss', 'Loss']];
 const READ_PATH = 'analysis';
+const NO_WAITS = [];
 
 function initialFilters(search) {
   const params = new URLSearchParams(search);
@@ -20,20 +21,22 @@ function initialFilters(search) {
     .filter((name) => params.has('a_' + name)).map((name) => [name, params.get('a_' + name)])) };
 }
 
-function useRead(read, path, query, revision = 0) {
+function useRead(read, path, query, revision = 0, keepPrevious = false) {
   const [state, setState] = useState({});
   const key = path + '?' + query;
   useEffect(() => {
     if (!query) return;
     const controller = new AbortController();
     read(path, query, { signal: controller.signal }).then((data) => {
-      if (!controller.signal.aborted) setState({ data, key, revision });
+      if (!controller.signal.aborted) startTransition(() => setState({ data, key, revision }));
     }).catch((error) => {
-      if (!controller.signal.aborted) setState({ error: error.message, key, revision });
+      if (!controller.signal.aborted) setState((last) => ({
+        data: keepPrevious ? last.data : null, error: error.message, key, revision,
+      }));
     });
     return () => controller.abort();
-  }, [read, key, revision]);
-  return { data: state.key === key ? state.data : null, error: state.key === key ? state.error : null,
+  }, [read, key, revision, keepPrevious]);
+  return { data: state.key === key || keepPrevious ? state.data : null, error: state.key === key ? state.error : null,
     pending: !!query && (state.key !== key || state.revision !== revision) };
 }
 
@@ -44,6 +47,71 @@ function paramsFrom(base, patch) {
     else query.set(key, value);
   }
   return query;
+}
+
+function barCount() {
+  const width = window.innerWidth;
+  const plot = width <= 820 ? width - 48 : (width - 130) / 2;
+  return Math.max(6, Math.min(80, Math.floor((plot - 70) / 16)));
+}
+
+function sliceParams(base, { group_by, sort, descending, offset }) {
+  return paramsFrom(base, { group_by, sort, descending, offset }).toString();
+}
+
+function useSliceReader(read, base, prefetchReady) {
+  const requests = useMemo(() => new Map(), [base]);
+  const cachedRead = useCallback((path, query) => {
+    if (!requests.has(query)) {
+      if (requests.size === 12) requests.delete(requests.keys().next().value);
+      const entry = { promise: read(path, query).then((data) => {
+        entry.data = data;
+        return data;
+      }).catch((error) => {
+        requests.delete(query);
+        throw error;
+      }) };
+      requests.set(query, entry);
+    }
+    return requests.get(query).promise;
+  }, [read, requests]);
+  useEffect(() => {
+    if (!base || !prefetchReady) return;
+    let timer;
+    let cancelled = false;
+    async function prefetch() {
+      for (const group_by of ['task', 'source', 'reason']) {
+        if (cancelled) return;
+        try {
+          await cachedRead(READ_PATH + '/slices', sliceParams(base, { ...FILTER, group_by }));
+        } catch {
+          // The interactive request can retry and display its own read error.
+        }
+      }
+    }
+    const frame = requestAnimationFrame(() => { timer = setTimeout(prefetch, 0); });
+    return () => { cancelled = true; cancelAnimationFrame(frame); clearTimeout(timer); };
+  }, [base, cachedRead, prefetchReady]);
+  return [cachedRead, requests];
+}
+
+function DeferredPanel({ panel, children, placeholder = 360 }) {
+  const element = useRef(null);
+  const [mounted, mount] = useState(false);
+  useEffect(() => {
+    let frame;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      frame = requestAnimationFrame(() => startTransition(() => mount(true)));
+    }, { rootMargin: '110px' });
+    observer.observe(element.current);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, []);
+  return <div ref={element} className="analysis-deferred" data-analysis-panel={panel}
+    id={mounted ? undefined : panel} style={mounted ? undefined : { minHeight: placeholder }}>
+    {mounted && children}
+  </div>;
 }
 
 function rolloutLink(run, date, commit, row) {
@@ -189,21 +257,28 @@ export default function Analysis({ run, window, date, search, navigate, followLi
   const [paused, setPaused] = useState(false);
   const [revision, refresh] = useState(0);
   const [selected, select] = useState(null);
+  const [bars, setBars] = useState(barCount);
+  useEffect(() => {
+    const resize = () => setBars(barCount());
+    globalThis.addEventListener('resize', resize);
+    return () => globalThis.removeEventListener('resize', resize);
+  }, []);
   const archivePin = new URLSearchParams(search).get('commit_id');
   const lookup = useMemo(() => paramsFrom('', { run: run.id, date, commit_id: archivePin }), [run.id, date, archivePin]);
   const query = paramsFrom(lookup, {
-    source: filter.source, family: filter.family, first: filter.first, last: filter.last, stop_offset: filter.stop_offset,
+    source: filter.source, family: filter.family, first: filter.first, last: filter.last, stop_offset: filter.stop_offset, bar_count: bars,
     ...(range ? { start_ms: range.from, end_ms: range.to } : {}),
   });
-  const result = useRead(read, READ_PATH, query.toString(), revision);
-  const [lastData, remember] = useState(null);
-  useEffect(() => { if (result.data) remember(result.data); }, [result.data]);
-  const data = result.data ?? lastData;
+  const result = useRead(read, READ_PATH, query.toString(), revision, true);
+  const data = result.data;
   const commit = data?.commit_id;
   const defaultSlices = ['group_by', 'sort', 'descending', 'offset'].every((key) => filter[key] === FILTER[key]);
-  const sliceQuery = paramsFrom(query, { group_by: filter.group_by, sort: filter.sort, descending: filter.descending,
-    offset: filter.offset, revision: data?.revision, stop_offset: null });
-  const slices = useRead(read, READ_PATH + '/slices', !defaultSlices && data ? sliceQuery.toString() : '');
+  const sliceBase = data ? paramsFrom(query, { revision: data.revision, stop_offset: null, bar_count: null }).toString() : '';
+  const [readSlices, sliceCache] = useSliceReader(read, sliceBase, !result.pending && !result.error);
+  const sliceQuery = !defaultSlices && data ? sliceParams(sliceBase, filter) : '';
+  const cachedSlice = sliceCache.get(sliceQuery)?.data;
+  const slices = useRead(readSlices, READ_PATH + '/slices', cachedSlice ? '' : sliceQuery);
+  const waits = useDeferredValue(data?.waits ?? NO_WAITS);
   const loaded = data?.window ? { from: data.window[0], to: data.window[1] } : window;
   const selection = range && range.from >= loaded.from && range.to <= loaded.to ? range : held ?? loaded;
   const steps = (range && data?.selection_steps) || data?.available_steps;
@@ -211,7 +286,7 @@ export default function Analysis({ run, window, date, search, navigate, followLi
   const stepDomain = useMemo(() => [filter.first === '' ? domain[0] : Number(filter.first) - .5,
     filter.last === '' ? domain[1] : Number(filter.last) + .5], [filter.first, filter.last, domain]);
   usePoll(!paused && run.end_ms == null ? run.id : null, 60_000, async () => refresh((value) => value + 1));
-  const inspectorBase = paramsFrom(query, { stop_offset: null, commit_id: commit, revision: data?.revision }).toString();
+  const inspectorBase = paramsFrom(query, { stop_offset: null, bar_count: null, commit_id: commit, revision: data?.revision }).toString();
   useEffect(() => {
     function restore() {
       setFilter(initialFilters(globalThis.location.search));
@@ -227,14 +302,14 @@ export default function Analysis({ run, window, date, search, navigate, followLi
     setFilter(next);
     const params = paramsFrom(search, Object.fromEntries(['source', 'family', 'first', 'last', 'group_by'].map((key) =>
       ['a_' + key, next[key] === FILTER[key] ? null : next[key]])));
-    if ('?' + params !== search) navigate('?' + params);
+    if ('?' + params !== search) startTransition(() => navigate('?' + params));
   }
 
   const inspect = useCallback((opts) => {
-    if (result.pending && !result.data) return;
+    if (result.pending || result.error) return;
     select({ opts, base: inspectorBase, commit });
     requestAnimationFrame(() => document.getElementById('analysis-inspector-title')?.scrollIntoView({ block: 'nearest' }));
-  }, [commit, inspectorBase, result.data, result.pending]);
+  }, [commit, inspectorBase, result.error, result.pending]);
   const scatter = useMemo(() => data?.scatter_available ? <Scatter read={read} base={inspectorBase}
     inspect={inspect} /> : null, [data?.scatter_available, read, inspectorBase, inspect]);
 
@@ -244,7 +319,7 @@ export default function Analysis({ run, window, date, search, navigate, followLi
       onPause={() => { hold(selection); setPaused(true); }}
       onResume={run.end_ms == null ? () => { setPaused(false); hold(null); setRange(null); refresh((value) => value + 1); } : null} />
     <TimeBar loaded={loaded} range={selection} setRange={(next) => { setRange(next); setPaused(true); }}
-      cursor={null} waits={data?.waits ?? []} origin={loaded.from} hasRunStart={run.start_ms === loaded.from}
+      cursor={null} waits={waits} origin={loaded.from} hasRunStart={run.start_ms === loaded.from}
       reset={() => { hold(null); setRange(null); }} />
     <div className="analysis-overview">
       <div className="pane-heading"><h1>Analysis</h1>
@@ -278,10 +353,16 @@ export default function Analysis({ run, window, date, search, navigate, followLi
       {data && <div className="analysis-grid">
         <Waterfall data={data} inspect={inspect} domain={stepDomain} />
         <Health data={data} inspect={inspect} domain={stepDomain} />
-        <Slices slices={defaultSlices ? data.slices : slices.data} pending={!defaultSlices && slices.pending}
-          error={!defaultSlices && slices.error} filter={filter} change={change} inspect={inspect} />
-        <Mismatch data={data} inspect={inspect} domain={stepDomain} scatter={scatter} />
-        <Stops data={data} inspect={inspect} domain={stepDomain} offset={filter.stop_offset} page={(stop_offset) => change({ stop_offset })} />
+        <DeferredPanel panel="analysis-slices">
+          <Slices slices={defaultSlices ? data.slices : cachedSlice ?? slices.data} pending={!cachedSlice && !defaultSlices && slices.pending}
+            error={!defaultSlices && slices.error} filter={filter} change={change} inspect={inspect} />
+        </DeferredPanel>
+        <DeferredPanel panel="analysis-mismatch" placeholder={700}>
+          <Mismatch data={data} inspect={inspect} domain={stepDomain} scatter={scatter} />
+        </DeferredPanel>
+        <DeferredPanel panel="analysis-stops" placeholder={850}>
+          <Stops data={data} inspect={inspect} domain={stepDomain} offset={filter.stop_offset} page={(stop_offset) => change({ stop_offset })} />
+        </DeferredPanel>
       </div>}
     </div>
   </main>;

@@ -5,13 +5,14 @@
 
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from math import floor, isfinite, sqrt
 from statistics import fmean, median
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from .analysis_records import Fate, RolloutFate, UpdateHealth
+from .analysis_records import Fate, Reason, RolloutFate, UpdateHealth
 
 _GROUP_FIELDS = {
     "source": "source",
@@ -25,6 +26,29 @@ _GROUP_FIELDS = {
 }
 type Grouping = Literal["source", "family", "task", "group", "stop", "reason", "timeout", "lag"]
 type Sort = Literal["label", "count", "trained", "no_signal", "dropped", "reward", "length", "p90", "timeouts", "lag"]
+type StopGroup = Literal[
+    "finished", "length", "total_turn_timeout", "error", "max_turns", "repetition", "other", "unrecorded"
+]
+_STOP_GROUPS: tuple[StopGroup, ...] = (
+    "finished",
+    "length",
+    "total_turn_timeout",
+    "error",
+    "max_turns",
+    "repetition",
+    "other",
+    "unrecorded",
+)
+
+
+def stop_group(reason: str | None) -> StopGroup:
+    if reason in ("stop", "done", "finished"):
+        return "finished"
+    if reason in ("repetition", "repeat_stall", "loop"):
+        return "repetition"
+    if not reason or reason == "unrecorded":
+        return "unrecorded"
+    return reason if reason in ("length", "total_turn_timeout", "error", "max_turns") else "other"
 
 
 class Selection(BaseModel):
@@ -122,11 +146,30 @@ def group_value(row: RolloutFate, field: Grouping) -> str | None:
     return getattr(row, _GROUP_FIELDS[field])
 
 
-def fate_counts(rows: Sequence[RolloutFate]) -> dict:
+def fate_key(row: RolloutFate) -> str:
+    if row.fate is Fate.DROPPED:
+        return row.fate_reason or Reason.OTHER
+    return row.fate_reason or row.fate or "unclassified"
+
+
+def _fate_gap(row: RolloutFate, live_edge: tuple[str, int] | None) -> str:
+    gap = row.classification_gap or "no_disposition"
+    if (
+        live_edge
+        and gap == "no_disposition"
+        and row.attempt_id == live_edge[0]
+        and row.step is not None
+        and row.step > live_edge[1]
+    ):
+        return "in_flight"
+    return gap
+
+
+def fate_counts(rows: Sequence[RolloutFate], live_edge: tuple[str, int] | None = None) -> dict:
     counts = Counter(row.fate or "unclassified" for row in rows)
     no_signal = Counter(row.fate_reason for row in rows if row.fate == Fate.NO_SIGNAL)
     drops = Counter(row.fate_reason or "other" for row in rows if row.fate == Fate.DROPPED)
-    gaps = Counter(row.classification_gap or "no_disposition" for row in rows if row.fate is None)
+    gaps = Counter(_fate_gap(row, live_edge) for row in rows if row.fate is None)
     return {
         "count": len(rows),
         "fates": dict(counts),
@@ -207,69 +250,162 @@ def slice_rows(rows: Sequence[RolloutFate], selection: Selection, *, offset: int
     return {"total": len(groups), "rows": slices}
 
 
-def by_step(rows: Sequence[RolloutFate]) -> list[dict]:
-    steps = defaultdict(list)
+@dataclass
+class LeaseCounts:
+    fates: Counter[str] = field(default_factory=Counter)
+    tokens: Counter[str] = field(default_factory=Counter)
+    gaps: Counter[str] = field(default_factory=Counter)
+    stops: Counter[StopGroup] = field(default_factory=Counter)
+    response_coverage: int = 0
+    trained_tokens: int | None = 0
+
+    def add(self, other: "LeaseCounts") -> None:
+        self.fates.update(other.fates)
+        self.tokens.update(other.tokens)
+        self.gaps.update(other.gaps)
+        self.stops.update(other.stops)
+        self.response_coverage += other.response_coverage
+        self.trained_tokens = (
+            None
+            if self.trained_tokens is None or other.trained_tokens is None
+            else self.trained_tokens + other.trained_tokens
+        )
+
+
+def counts_by_step(rows: Sequence[RolloutFate], live_edge: tuple[str, int] | None) -> dict[int, LeaseCounts]:
+    steps = defaultdict(LeaseCounts)
     for row in rows:
-        if row.step is not None:
-            steps[row.step].append(row)
+        if row.step is None:
+            continue
+        bucket = steps[row.step]
+        reason = fate_key(row)
+        bucket.fates[reason] += 1
+        bucket.stops[stop_group(row.stop_reason)] += 1
+        if row.response_tokens is not None:
+            bucket.tokens[reason] += row.response_tokens
+            bucket.response_coverage += 1
+        if row.fate is None:
+            bucket.gaps[_fate_gap(row, live_edge)] += 1
+        if row.fate is Fate.TRAINED and bucket.trained_tokens is not None:
+            bucket.trained_tokens = None if row.loss_tokens is None else bucket.trained_tokens + row.loss_tokens
+    return dict(sorted(steps.items()))
+
+
+def bins_by_step(
+    steps: dict[int, LeaseCounts], bounds: tuple[int, int], bars: int
+) -> tuple[int, dict[tuple[int, int], LeaseCounts]]:
+    start, end = bounds
+    size = max(1, (end - start + bars) // bars)
+    bins = defaultdict(LeaseCounts)
+    for step, bucket in steps.items():
+        first = start + (step - start) // size * size
+        bins[first, min(first + size - 1, end)].add(bucket)
+    return size, dict(bins)
+
+
+def fate_chart(bins: dict[tuple[int, int], LeaseCounts], drops: Sequence[str]) -> dict:
+    categories = {
+        "trained": [Fate.TRAINED],
+        "all_pass": [Reason.ALL_PASS],
+        "all_fail": [Reason.ALL_FAIL, Reason.ALL_EQUAL, Fate.NO_SIGNAL],
+        **{key: [key] for key in drops[:2]},
+        "other_dropped": drops[2:],
+        "unclassified": ["unclassified"],
+    }
     output = []
-    for step, rollouts in sorted(steps.items()):
-        groups = defaultdict(list)
-        for row in rollouts:
-            groups[row.fate_reason or row.fate or "unclassified"].append(row)
+    present = set()
+    for (first, last), bucket in bins.items():
+        counts, tokens = bucket.fates, bucket.tokens
+        totals = counts.total(), tokens.total()
+        starts = [0, 0]
+        segments = {}
+        for name, keys in categories.items():
+            if not any(counts[key] for key in keys):
+                continue
+            segment: dict[str, list[float | int] | dict[str, int]] = {}
+            for i, (unit, counter) in enumerate((("rollouts", counts), ("tokens", tokens))):
+                n = sum(counter[key] for key in keys)
+                extent = (starts[i], starts[i] + n)
+                starts[i] = extent[1]
+                segment[unit] = [*(value / totals[i] if totals[i] else 0 for value in extent), n]
+                if len(keys) > 1:
+                    segment[unit + "_split"] = {key: counter[key] for key in keys if counter[key]}
+            segments[name] = segment
+            present.add(name)
         output.append(
             {
-                "step": step,
-                "generated": len(rollouts),
-                "generated_tokens": total(row.response_tokens for row in rollouts),
-                "recorded_tokens": observed_tokens(rollouts),
-                "response_coverage": sum(row.response_tokens is not None for row in rollouts),
-                "length_stops": sum(row.stop_reason == "length" for row in rollouts),
-                "gaps": dict(
-                    Counter(row.classification_gap or "no_disposition" for row in rollouts if row.fate is None)
+                "first": first,
+                "last": last,
+                "rollouts": totals[0],
+                "tokens": totals[1],
+                "segments": segments,
+                "yield": (
+                    bucket.trained_tokens / totals[1]
+                    if bucket.trained_tokens is not None
+                    and totals[1]
+                    and bucket.response_coverage == totals[0]
+                    and not bucket.gaps
+                    else None
                 ),
-                "fates": {
-                    name: {
-                        "count": len(group),
-                        "response_tokens": observed_tokens(group),
-                        "loss_tokens": total(row.loss_tokens for row in group),
-                        "interval": wilson(len(group), len(rollouts)),
-                    }
-                    for name, group in groups.items()
-                },
-                "yield": yield_for(rollouts),
-                "lags": dict(Counter(row.lag_bucket for row in rollouts if row.lag_bucket is not None)),
+                "gaps": dict(bucket.gaps),
+                "response_coverage": bucket.response_coverage,
             }
         )
-    return output
+    return {
+        "categories": {key: keys for key, keys in categories.items() if key in present},
+        "bins": output,
+    }
 
 
 def stop_matrix(rows: Sequence[RolloutFate]) -> dict:
     matrix = defaultdict(Counter)
     totals = Counter()
-    steps = defaultdict(Counter)
     for row in rows:
         if row.step is not None:
-            stop = row.stop_reason or "unrecorded"
+            stop = stop_group(row.stop_reason)
             matrix[row.source][stop] += 1
             totals[stop] += 1
-            steps[row.step][stop] += 1
+
+    def unfinished(counts):
+        return (counts.total() - counts["finished"] - counts["unrecorded"]) / counts.total()
+
+    columns = [group for group in _STOP_GROUPS if totals[group]]
     return {
-        "columns": [key for key, count in totals.most_common()],
+        "columns": columns,
+        "heat_max": {
+            group: max(counts[group] / counts.total() for counts in matrix.values())
+            for group in columns
+            if group not in ("finished", "unrecorded")
+        },
         "rows": [
             {"source": source, "count": counts.total(), "counts": dict(counts)}
-            for source, counts in sorted(matrix.items(), key=lambda item: -item[1].total())
-        ],
-        "steps": [
-            {"step": step, "count": counts.total(), "counts": dict(counts)} for step, counts in sorted(steps.items())
+            for source, counts in sorted(
+                matrix.items(), key=lambda item: (unfinished(item[1]), item[1].total()), reverse=True
+            )
         ],
     }
+
+
+def stop_chart(bins: dict[tuple[int, int], LeaseCounts]) -> list[dict]:
+    steps = []
+    for (first, last), bucket in bins.items():
+        recorded = bucket.stops.total() - bucket.stops["unrecorded"]
+        if recorded:
+            steps.append(
+                {
+                    "first": first,
+                    "last": last,
+                    "count": recorded,
+                    "counts": {key: value for key, value in bucket.stops.items() if key != "unrecorded"},
+                }
+            )
+    return steps
 
 
 def stops_by_step(rows: Sequence[RolloutFate]) -> list[dict]:
     groups = defaultdict(list)
     for row in rows:
-        if row.step is not None and (row.stop_reason is not None or row.timeout_kind is not None):
+        if row.step is not None and row.timeout_kind is not None:
             groups[row.step, row.source, row.stop_reason, row.timeout_kind, row.timeout_limit_seconds].append(row)
     return [
         {
