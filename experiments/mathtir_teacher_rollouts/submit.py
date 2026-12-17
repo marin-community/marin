@@ -11,6 +11,8 @@ import argparse
 import subprocess
 from pathlib import Path
 
+from shellbox.deployment import DAYTONA_EGRESS
+
 CLUSTER = "marin"
 TARGET = "cw-rno2a"
 COMMIT = "MATHTIR_ROLLOUT_COMMIT"
@@ -56,6 +58,8 @@ def submit(
         "daytona",
         "--secret-behavior",
         "isolate",
+        "--egress-policy",
+        "allowlist",
         "--tracking-category",
         "evaluation",
         f"--job-name={name}",
@@ -64,6 +68,8 @@ def submit(
         COMMIT,
         head_commit(),
     ]
+    for destination in DAYTONA_EGRESS:
+        command.extend(["--egress-allow", destination])
     for reference in SECRET_REFS:
         command.extend(["--secret-ref", reference])
     command.extend(
