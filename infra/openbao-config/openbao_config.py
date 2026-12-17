@@ -12,7 +12,7 @@ Manages OpenBao configuration that Pulumi can safely preview, reconcile, and pru
 - Human OIDC login roles (`auth/oidc/role/{operator,human-s3}`; `auth/oidc/config`
   remains out-of-band so `oidc_client_secret` never enters Pulumi state).
 - OpenBao Identity OIDC provider, signing key, and CoreWeave WIF roles.
-- Short-lived PKI signing roles (`pki_pg_client/roles/*`).
+- Short-lived PKI signing roles (`pki_int/roles/*` and `pki_pg_client/roles/*`).
 
 Immutable Day-0 foundation state (base secret mounts, Root and Intermediate CA private
 keys, and `auth/oidc/config`) stays out of Pulumi in
@@ -26,6 +26,7 @@ from typing import Any
 import pulumi
 import pulumi_vault as vault
 from rigging.openbao import (
+    DEFAULT_OPENBAO_HUMAN_ROLE,
     IRIS_JWT_GROUPS_CLAIM,
     IRIS_TASK_OPENBAO_ROLE,
     OPENBAO_AUDIENCE,
@@ -41,6 +42,7 @@ OPENBAO_PUBLIC_URL = "https://openbao.oa.dev"
 
 K8S_AUTH_BACKEND = "kubernetes"
 OIDC_AUTH_BACKEND = "oidc"
+PKI_INT_BACKEND = "pki_int"
 PKI_PG_CLIENT_BACKEND = "pki_pg_client"
 
 OPERATOR_ADMIN_POLICY = "operator-admin"
@@ -144,6 +146,22 @@ class CwOidcRoleSpec:
 
 
 @dataclass(frozen=True)
+class ServerPkiRoleSpec:
+    """One internal TLS server PKI role on `pki_int/` (ServerAuth only, no IP/localhost SANs)."""
+
+    name: str
+    allowed_domains: tuple[str, ...]
+    ttl: str = PKI_LEAF_TTL
+    max_ttl: str = PKI_LEAF_MAX_TTL
+
+    def __post_init__(self) -> None:
+        if not self.allowed_domains or any(not domain or "*" in domain for domain in self.allowed_domains):
+            raise ValueError(
+                f"ServerPkiRoleSpec.allowed_domains must list concrete domains, got {self.allowed_domains!r}"
+            )
+
+
+@dataclass(frozen=True)
 class PgClientPkiRoleSpec:
     """One per-namespace PostgreSQL mTLS client PKI role on `pki_pg_client/`."""
 
@@ -178,8 +196,14 @@ STATIC_POLICY_NAMES: tuple[str, ...] = (
     "iris-hub",
     "finelog-hub",
     "grafana",
+    "postgres",
+    "marina",
+    "marina-hourly",
+    "marina-public-applets",
     "cert-manager-dns01",
     "cert-manager-pg-grafana",
+    "cert-manager-pg-marina",
+    "cert-manager-pg-postgres",
     "snapshot-backup",
     CW_HUMAN_S3_POLICY,
     TASK_TEAM_RESEARCH_POLICY,
@@ -191,8 +215,14 @@ STATIC_PRIMARY_K8S_ROLES: tuple[K8sAuthRoleSpec, ...] = (
     K8sAuthRoleSpec("iris-hub", "iris-hub", "iris-hub-controller", "iris-hub"),
     K8sAuthRoleSpec("finelog-hub", "finelog-hub", "finelog-hub", "finelog-hub"),
     K8sAuthRoleSpec("grafana", "grafana", "grafana", "grafana"),
+    K8sAuthRoleSpec("postgres", "postgres", "postgres", "postgres"),
+    K8sAuthRoleSpec("marina", "marina", "marina", "marina"),
+    K8sAuthRoleSpec("marina-hourly", "marina", "marina-hourly", "marina-hourly"),
+    K8sAuthRoleSpec("marina-public-applets", "marina", "marina-public-applets", "marina-public-applets"),
     K8sAuthRoleSpec("cert-manager-dns01", "cert-manager", "cert-manager-dns01", "cert-manager-dns01"),
     K8sAuthRoleSpec("cert-manager-pg-grafana", "grafana", "cert-manager-pg-client", "cert-manager-pg-grafana"),
+    K8sAuthRoleSpec("cert-manager-pg-marina", "marina", "cert-manager-pg-client", "cert-manager-pg-marina"),
+    K8sAuthRoleSpec("cert-manager-pg-postgres", "postgres", "cert-manager-pg-client", "cert-manager-pg-postgres"),
 )
 
 CW_OIDC_ROLES: tuple[CwOidcRoleSpec, ...] = (
@@ -210,10 +240,24 @@ CW_OIDC_ROLES: tuple[CwOidcRoleSpec, ...] = (
         "cwobject-openbao-backup",
         '{"service":"openbao-backup","cw_role":"cw-openbao-backup"}',
     ),
+    CwOidcRoleSpec("cw-marina", "cwobject-marina", '{"service":"marina","cw_role":"cw-marina"}'),
+    CwOidcRoleSpec(
+        "cw-marina-public-ro",
+        "cwobject-marina-public-ro",
+        '{"service":"marina-public-applets","cw_role":"cw-marina-public-ro"}',
+    ),
     CwOidcRoleSpec("cw-task-user", "cwobject-task-user", '{"service":"task-user","cw_role":"cw-task-user"}'),
 )
 
-PG_CLIENT_PKI_ROLES: tuple[PgClientPkiRoleSpec, ...] = (PgClientPkiRoleSpec("grafana", ("grafana",)),)
+SERVER_PKI_ROLES: tuple[ServerPkiRoleSpec, ...] = (
+    ServerPkiRoleSpec("postgres-server", ("postgres.svc", "postgres.svc.cluster.local")),
+)
+
+PG_CLIENT_PKI_ROLES: tuple[PgClientPkiRoleSpec, ...] = (
+    PgClientPkiRoleSpec("grafana", ("grafana",)),
+    PgClientPkiRoleSpec("marina", ("marina", "marina_public_ro")),
+    PgClientPkiRoleSpec("postgres-replication", ("streaming_replica",)),
+)
 
 
 @dataclass(frozen=True)
@@ -313,6 +357,30 @@ def build_primary_k8s_roles(primary_cluster: str) -> tuple[K8sAuthRoleSpec, ...]
             "finelog",
             f"finelog-spoke-{primary_cluster}",
         ),
+    )
+
+
+def build_server_pki_role_args(spec: ServerPkiRoleSpec) -> vault.pkisecret.SecretBackendRoleArgs:
+    """Build typed `vault.pkisecret.SecretBackendRoleArgs` for an internal ServerAuth-only PKI role."""
+    return vault.pkisecret.SecretBackendRoleArgs(
+        backend=PKI_INT_BACKEND,
+        name=spec.name,
+        allowed_domains=list(spec.allowed_domains),
+        allow_bare_domains=False,
+        allow_subdomains=True,
+        allow_glob_domains=False,
+        allow_wildcard_certificates=False,
+        allow_ip_sans=False,
+        allow_localhost=False,
+        enforce_hostnames=True,
+        server_flag=True,
+        client_flag=False,
+        ext_key_usages=["ServerAuth"],
+        key_type="any",
+        key_bits=0,
+        no_store=True,
+        ttl=spec.ttl,
+        max_ttl=spec.max_ttl,
     )
 
 
@@ -619,9 +687,9 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             TASK_TEAM_SMOKE_POLICY,
         ]
         human_s3_role = vault.jwt.AuthBackendRole(
-            "oidc-role-human-s3",
+            f"oidc-role-{DEFAULT_OPENBAO_HUMAN_ROLE}",
             backend=OIDC_AUTH_BACKEND,
-            role_name="human-s3",
+            role_name=DEFAULT_OPENBAO_HUMAN_ROLE,
             role_type="oidc",
             user_claim="email",
             allowed_redirect_uris=[OIDC_LOCAL_CALLBACK_URI],
@@ -633,7 +701,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,
             opts=self._child_opts(depends_on=[self.policies[p] for p in human_s3_policies]),
         )
-        return {"operator": operator_role, "human-s3": human_s3_role}
+        return {"operator": operator_role, DEFAULT_OPENBAO_HUMAN_ROLE: human_s3_role}
 
     def _create_cw_wif_oidc(self, args: OpenBaoConfigStackArgs) -> _CwWifOidcResources:
         identity_oidc = vault.identity.Oidc(
@@ -665,6 +733,13 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
 
     def _create_pki_roles(self) -> dict[str, vault.pkisecret.SecretBackendRole]:
         created: dict[str, vault.pkisecret.SecretBackendRole] = {}
+        for server_spec in SERVER_PKI_ROLES:
+            role_key = f"{PKI_INT_BACKEND}/{server_spec.name}"
+            created[role_key] = vault.pkisecret.SecretBackendRole(
+                f"pki-int-role-{server_spec.name}",
+                args=build_server_pki_role_args(server_spec),
+                opts=self._child_opts(),
+            )
         for pg_spec in PG_CLIENT_PKI_ROLES:
             role_key = f"{PKI_PG_CLIENT_BACKEND}/{pg_spec.name}"
             created[role_key] = vault.pkisecret.SecretBackendRole(

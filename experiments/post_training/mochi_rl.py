@@ -9,6 +9,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
+from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrlrecipe import ContextBudget, RecipePatch, sections
@@ -28,6 +29,7 @@ from experiments.post_training.rl_presets import (
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
     BatchMix,
+    Draft,
     Evaluation,
     Layout,
     Metric,
@@ -53,10 +55,11 @@ _MODEL = ArtifactHfModel(
     relative_path="",
 )
 
-_DSPARK = sections.SpeculatorModel(
+_DSPARK = sections.DraftModel(
     source_uri="s3://marin-us-east-08a/marin/checkpoints/dspark/mochi/ablation-interleaved-two-layer/2026.11.25-skyrl",
     source_identity="sha256:e163ef4fb50cbdfd578f1d26a27adf35b7c22e5a597a8da63b4591a2190aa468",
 )
+_DSPARK_DRAFT = Draft("dspark-two-layer", target=_MODEL.step, model=_DSPARK)
 
 _ONE_RACK_PLAN = SkyRLRolePlan(
     colocate_all=False,
@@ -217,8 +220,12 @@ _EVALUATION = Evaluation(
     file=Path(VALIDATION_FILENAME).stem,
     source="held_out",
     profile=EvaluationProfile(
+        # The model's exported generation config, which the evaluation team's mini uses.
         sampling_params=EvalSamplingParams(
-            temperature=0.7, top_p=1.0, stop_token_ids=STOP_TOKEN_IDS, skip_special_tokens=False
+            temperature=MARIN_GENERATION_CONFIG_DEFAULTS["temperature"],
+            top_p=MARIN_GENERATION_CONFIG_DEFAULTS["top_p"],
+            stop_token_ids=STOP_TOKEN_IDS,
+            skip_special_tokens=False,
         ),
         n_samples_per_prompt=1,
     ),
@@ -275,12 +282,14 @@ _TRAIN_LONG_3RACK = replace(
     retention=replace(_BIG_MOCHI_CORE.retention, temporary_storage_ttl_days=3, checkpoints_in_run_output=False),
     temporary_output=True,
     export="none",
+    optional_drafts=(_DSPARK_DRAFT,),
 )
 _TRAIN_LONG = replace(
     _TRAIN_LONG_3RACK,
     name="train-long",
     recipe=replace(_TRAIN_LONG_3RACK.recipe, layout=ONE_RACK, config=_ONE_TURN),
-    speculative_decoding_model=_DSPARK,
+    default_draft=_DSPARK_DRAFT,
+    optional_drafts=(),
 )
 _TRAIN_MEDIUM = replace(
     _TRAIN_LONG.with_updates(2),
@@ -315,16 +324,19 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
 )
 
 _CALIBFORGE_FAMILY = "calibforge"
+_SWE_REBENCH_FAMILY = "swe_rebench"
 # Families whose rows may download dependencies during setup before the actor goes offline.
-_ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY,)
+_ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY, _SWE_REBENCH_FAMILY)
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
-    _CALIBFORGE_FAMILY: 6,
-    "if_calendar": 5,
-    "ifeval": 5,
+    _CALIBFORGE_FAMILY: 4,
+    "if_calendar": 4,
+    "ifeval": 4,
     "polaris": 8,
-    "reasoning_gym": 5,
+    "reasoning_gym": 3,
     "stem_mcqa_rima": 3,
+    _SWE_REBENCH_FAMILY: 4,
+    "taskforge": 2,
 }
 _BIG_MOCHI_BATCH_MIX = BatchMix(
     {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
@@ -346,6 +358,10 @@ def _big_mochi_preset() -> Preset:
                 },
                 "task_machine": {"network": "deny"},
                 "online_setup_families": list(_ONLINE_SETUP_FAMILIES),
+                "by_family": {
+                    _SWE_REBENCH_FAMILY: {"session": {"max_turns": turn_limit}},
+                    "taskforge": {"session": {"max_turns": turn_limit}},
+                },
             }
         }
     )

@@ -16,13 +16,31 @@ filename as the secret name and forwards every named file there to ordinary jobs
 You can replace one key at a time and use it without exporting its value in
 your shell.
 
-To give a job a single application credential, keep its file outside the shared
-directory and pass its path at submission. The job receives it as
+To give a job a single application credential without OpenBao (for example on local runs,
+non-Kubernetes backends, or sandboxes), keep its file outside the shared directory and pass
+its path at submission with `IRIS_ENABLE_INSECURE_SECRET=1`. The job receives it as
 `/run/rigging/secrets/SERVICE_KEY`.
 
 ```bash
-iris job run --secret-behavior isolate --secret SERVICE_KEY file:/path/to/service-key -- python app.py
+IRIS_ENABLE_INSECURE_SECRET=1 iris job run \
+  --secret-behavior isolate \
+  --secret SERVICE_KEY file:/path/to/service-key -- python app.py
 ```
+
+Legacy plaintext `--secret`, root `EnvironmentSpec.secrets`, and ambient
+`RIGGING_SECRETS_DIR` / `HF_TOKEN` / `WANDB_API_KEY` forwarding are blocked by
+default on direct workstation (root) submissions unless
+`IRIS_ENABLE_INSECURE_SECRET=1` is set in the submitting environment, because
+they persist secret material in Iris job state. Child jobs spawned indirectly
+from inside an Iris task log a deprecation warning on non-CoreWeave plaintext
+secrets (brokered `CW_KEY_ID`/`CW_KEY_SECRET` stay silently allowed) so
+in-flight pipelines do not fail after accelerator startup. When
+`IRIS_ENABLE_INSECURE_SECRET=1` is set on the submitting client, it propagates
+into non-sandbox, non-isolated job environments so child jobs inherit the opt-in.
+On Kubernetes clusters with OpenBao configured, use `--secret-behavior isolate`
+with OpenBao secret references below instead (supported on `iris job run`,
+`marin-serve iris`, `experiments.evaluation.cli launch` / `policy launch`, RL launchers, and
+`experiments/taskforge/run_taskforge.py`).
 
 In Python, pass explicit credentials through `EnvironmentSpec.secrets`.
 
@@ -93,14 +111,26 @@ On Kubernetes clusters configured with OpenBao workload identity, tasks can fetc
 secrets directly from OpenBao at startup without storing plaintext secret values
 in Iris job state.
 
-Store personal credentials under `secret/tasks/users/<email>/<name>` using the
-OpenBao CLI:
+Store personal credentials under `secret/tasks/users/<email>/<name>` using
+`iris secret` (or the `bao` CLI directly). Inline `KEY=VALUE` arguments are
+intentionally rejected so secret values stay out of shell history; pass a bare
+uppercase `KEY` name to be prompted with hidden input, or use `--from-file` /
+`--stdin`:
 
 ```bash
-export BAO_ADDR=https://openbao.oa.dev
-bao login -method=oidc -role=human-s3
-bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
+iris --cluster=marin secret login
+iris --cluster=marin secret put hf HF_TOKEN                            # prompts (hidden) for the HF_TOKEN value
+iris --cluster=marin secret put wandb --from-file WANDB_API_KEY=/path/to/wandb-key
+pbpaste | iris --cluster=marin secret put hf --stdin HF_TOKEN          # read value from stdin
+iris --cluster=marin secret list --keys
 ```
+
+`iris secret login` runs `bao login -no-print -method=oidc role=human-s3`
+(`brew install openbao`) against the cluster's `auth.openbao_api_addr`. Once
+logged in, `put`, `list`, and `delete` talk directly to OpenBao over HTTPS using
+`BAO_TOKEN`, `~/.vault-token`, or `~/.bao-token`. Add `--merge` to update
+individual keys without replacing other keys at the same path. Shared team
+secrets under `secret/tasks/teams/<group>/*` are managed by operators via `bao`.
 
 Reference personal or shared team secrets when submitting a job:
 
@@ -110,6 +140,49 @@ iris job run \
   --secret-ref secret/tasks/users/me/hf \
   --secret-ref secret/tasks/teams/research/wandb \
   -- python app.py
+```
+
+### How `--secret-ref` resolves to keys in your task
+
+Each `--secret-ref` path points to an OpenBao **KV entry** (a dictionary of one
+or more `KEY -> value` pairs), not an individual file:
+
+1. **Store keys under an entry name**: `iris secret put hf HF_TOKEN` creates the
+   entry `secret/tasks/users/<email>/hf` with key `HF_TOKEN`. One entry can hold
+   multiple keys (for example `iris secret put evals OPENAI_API_KEY ANTHROPIC_API_KEY`).
+   Run `iris --cluster=marin secret list --keys` to see each entry name alongside
+   the exact key names stored inside it.
+2. **Reference the entry at submit time**: pass `--secret-ref secret/tasks/users/me/hf`
+   (or a shared team path like `secret/tasks/teams/research/wandb`). The controller
+   expands `users/me/...` to your authenticated email and validates ownership or
+   team membership.
+3. **Unpack keys into `/run/rigging/secrets/<KEY>` at startup**: before your task
+   container runs, Iris's `fetch-secrets` init container fetches every key/value
+   pair from each `--secret-ref` in order, writes each **key** as a read-only
+   file `/run/rigging/secrets/<KEY>` (mode `0400`), and revokes its short-lived
+   OpenBao token. If two refs define the same key name, the later `--secret-ref`
+   wins; OpenBao keys also override any inline/base secrets of the same name.
+4. **Read by key name in task code**: the OpenBao entry path disappears once
+   materialized—only the flat key names exist under `/run/rigging/secrets/`.
+   - **CoreWeave S3 credentials** are minted and wired automatically via
+     `AWS_SHARED_CREDENTIALS_FILE` / `AWS_CONFIG_FILE` (do not store them in OpenBao).
+   - **`HF_TOKEN`** is automatically wired to `HF_TOKEN_PATH=/run/rigging/secrets/HF_TOKEN`
+     so `huggingface_hub`, `datasets`, and `hf://` pick it up with no extra code.
+   - **Other keys** (such as `WANDB_API_KEY` stored inside `secret/tasks/users/me/wandb`
+     or `secret/tasks/teams/research/wandb`) are read by key name via
+     `rigging.secrets.require_secret("WANDB_API_KEY")` (or `get_secret`). Because
+     task code names the key rather than the vault path, the same code runs
+     unchanged against a personal ref, a team ref, or a local `$RIGGING_SECRETS_DIR` file.
+
+```python
+import wandb
+from huggingface_hub import HfApi
+from rigging.secrets import require_secret
+
+# Resolved from /run/rigging/secrets/HF_TOKEN via HF_TOKEN_PATH (from secret/tasks/users/me/hf).
+api = HfApi()
+# Resolved from /run/rigging/secrets/WANDB_API_KEY (from secret/tasks/teams/research/wandb).
+wandb.init(settings=wandb.Settings(api_key=require_secret("WANDB_API_KEY")))
 ```
 
 Pass `--secret-behavior isolate` on root jobs if you do not want local

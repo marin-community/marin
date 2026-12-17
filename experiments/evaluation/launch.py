@@ -77,7 +77,7 @@ from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.provenance import Provenance, git_output
-from rigging.secrets import SecretSpec, get_secret, resolve_secret_spec
+from rigging.secrets import SecretBehavior, SecretSpec, get_secret, resolve_secret_spec
 from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
 
@@ -173,6 +173,8 @@ class LaunchSpec:
     rl_attempt: RLAttemptRef | None = None
     task_machine_backend: Backend | None = None
     """Replaces the task-machine backend of every curated selection that runs on task machines."""
+    secret_refs: tuple[str, ...] = ()
+    """OpenBao KV v2 secret refs fetched at orchestrator startup with SecretBehavior.ISOLATE."""
     max_infra_failure_fractions: Mapping[str, float] = field(default_factory=dict)
     """Per-evaluation cap on attempted trials allowed to remain in infra_error after final retry."""
 
@@ -595,6 +597,7 @@ def build_evaluation_batch(
         judge=judge,
         prepared_judges=(policy_judge,) if policy_judge is not None else (),
         secret_env=secret_env,
+        secret_refs=spec.secret_refs,
         egress_allow=tuple(dict.fromkeys(rule for _, definition in definitions for rule in definition.egress_allow)),
         source_model_config=source_model_config,
     )
@@ -782,13 +785,23 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         constraints = [region_constraint([batch.accelerator.region])]
     launch_env = env_vars_from_keys(EVAL_ENV_KEYS)
     launch_env.pop("MARIN_PREFIX", None)
-    secrets = {name: value for name in EVAL_SECRET_KEYS if (value := get_secret(name))}
-    secrets.update({name: resolve_secret_spec(spec).value for name, spec in batch.secret_env.items()})
+    if batch.secret_refs:
+        secrets: dict[str, str] = {}
+        secret_behavior = SecretBehavior.ISOLATE
+    else:
+        secrets = {name: value for name in EVAL_SECRET_KEYS if (value := get_secret(name))}
+        secrets.update({name: resolve_secret_spec(spec).value for name, spec in batch.secret_env.items()})
+        secret_behavior = SecretBehavior.INHERIT
     job = client.submit(
         entrypoint=Entrypoint.from_callable(run_evaluation_group, batch),
         name=f"eval-{batch.group_id}-{uuid.uuid4().hex[:8]}",
         resources=ResourceSpec(cpu=_ORCHESTRATOR_CPU, memory=_ORCHESTRATOR_MEMORY, disk=_ORCHESTRATOR_DISK),
-        environment=EnvironmentSpec(env_vars=launch_env, secrets=secrets),
+        environment=EnvironmentSpec(
+            env_vars=launch_env,
+            secrets=secrets,
+            secret_behavior=secret_behavior,
+            secret_refs=batch.secret_refs,
+        ),
         constraints=constraints,
         egress_allow=batch.egress_allow,
         max_retries_failure=0,
