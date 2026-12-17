@@ -181,10 +181,13 @@ function RolloutTable({ data, request, navigate, followLink, columnVisibility, s
   </>;
 }
 
-function RolloutDetail({ data: { record, counts, conversation_seconds: seconds }, request, followLink }) {
+function RolloutDetail({ data: { record, counts, commit_id: commit, conversation_seconds: seconds }, request, followLink }) {
   const [copyStatus, setCopyStatus] = useState('');
   const { attempt, conversations } = record;
   const { field, location, task } = request;
+  const decodeQuery = new URLSearchParams(request.query);
+  decodeQuery.set('commit_id', commit);
+  decodeQuery.delete('rollout');
   const raw = field || location.has('raw');
   const toggle = new URLSearchParams(location);
   toggle.delete('field');
@@ -225,7 +228,7 @@ function RolloutDetail({ data: { record, counts, conversation_seconds: seconds }
     </div>
     {raw ? <Suspense fallback={<p role="status">Opening rollout JSON…</p>}>
       <RolloutTree record={record} field={field} />
-    </Suspense> : <Conversation record={record} location={location} followLink={followLink} />}
+    </Suspense> : <Conversation decodeQuery={decodeQuery.toString()} record={record} location={location} followLink={followLink} />}
   </>;
 }
 

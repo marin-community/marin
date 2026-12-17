@@ -45,6 +45,7 @@ from rigging.filesystem.storage_path import prefix_join
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
+from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS, ULTRA_REPO, ULTRA_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
@@ -185,6 +186,17 @@ def _cohort(
     )
 
 
+# Build provenance for the pinned RiMA cohort below: at a7f20352e7, convert_mcqa in
+# datasets/nemotron_ultra/graders.py rendered the answer slot and stripped the annotation. The
+# release is imported as a prebuilt cohort, so later converter changes do not reach it: its rows
+# carry the answer regexes that converter wrote, without the optional-decoration forms a later
+# converter change added, so only a rebuild gives them those forms.
+RIMA_REPAIRED_REPO = "open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1"
+RIMA_REPAIRED_REVISION = "8f0dd9fff863edca06abc7110a837bab446d0936"
+RIMA_REPAIRED_VERSION = "2026.12.13.1"
+RIMA_REPAIRED_ROWS = 2061
+
+
 def sources() -> list[RlDataSource]:
     calibforge = _public_release("smartie-continuation-20261016/calibforge", "6a6429ccba098e11ea9f6297a70cb43a34670c0f")
     shared_v2 = _public_release("calibforge-shared-20261017-v2", "3b6c5b5533f1b702163f365b7ce869b834cb2994")
@@ -197,6 +209,27 @@ def sources() -> list[RlDataSource]:
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
     return [
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="nemotron-ultra-rlvr2-stem-mcqa-rima-repaired",
+                version=RIMA_REPAIRED_VERSION,
+                repo=RIMA_REPAIRED_REPO,
+                revision=RIMA_REPAIRED_REVISION,
+                expected_rows=RIMA_REPAIRED_ROWS,
+            ),
+            info=replace(
+                BLENDS["rlvr2"]["ultra_sft_step3200_stem_mcqa_cot_rima_new"],
+                variant="repaired-20261213",
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                upstream_url=huggingface_dataset_url(ULTRA_REPO, ULTRA_REVISION),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release", "converted"),
+                notes=(
+                    "RiMA multiple-choice tasks with the answer instruction rendered and the reasoning "
+                    "annotation removed."
+                ),
+            ),
+        ),
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
