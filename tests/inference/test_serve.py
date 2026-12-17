@@ -23,12 +23,14 @@ import pytest
 import requests
 from click.testing import CliRunner
 from fray.types import ANY_REGION, ResourceConfig, create_environment
+from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.constraints import WellKnownAttribute
 from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
-from iris.cluster.types import JobName
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpec
 from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import timestamp_to_proto
+from jinja2 import Template
 from marin.external_dependencies import CUDA_TOOLCHAIN_VERSION_BY_BACKEND, VLLM_GPU_RELEASE
 from marin.inference import iris_vllm, vllm_server
 from marin.inference.backend import ModelSpec
@@ -56,7 +58,14 @@ from marin.inference.dashboard_server import (
     build_dashboard_app,
     serve_app_background,
 )
-from marin.inference.iris import IrisServiceConfig, _resolved_engine, _resolved_model, _staged_model, run_iris_service
+from marin.inference.iris import (
+    IrisServiceConfig,
+    _child_worker_environment,
+    _resolved_engine,
+    _resolved_model,
+    _staged_model,
+    run_iris_service,
+)
 from marin.inference.iris_cli import (
     _checkout_free_setup_script,
     _mint_and_print_capability_url,
@@ -89,10 +98,15 @@ from marin.inference.vllm_server import (
 from marin.inference.worker import InferenceWorker, run_inference_worker
 from marin.testing.inference.fake_vllm_server import FakeVllmLauncher
 from rigging.filesystem.storage_path import StoragePath
+from rigging.openbao_secrets import materialize_secrets_to_dir
+from rigging.secrets import SecretBehavior
 from rigging.timing import Timestamp
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.routing import Route
+from tokenizers import Tokenizer
+from tokenizers.models import WordPiece
+from transformers import PreTrainedTokenizerFast
 
 
 @pytest.mark.parametrize(
@@ -298,6 +312,66 @@ def test_vllm_backend_direct_start_uses_tokenizer_chat_template(monkeypatch):
         pass
 
     assert observed_templates == ["{{ messages }}"]
+
+
+def _write_tool_tokenizer(path: Path) -> Path:
+    """Write a tokenizer directory whose tool-use template is distinguishable from its default."""
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordPiece(vocab={"[UNK]": 0, "a": 1})))
+    tokenizer.chat_template = {
+        "default": "DEFAULT TEMPLATE",
+        "tool_use": "TOOLS: {% for message in messages %}{{ message.content }}{% endfor %}",
+    }
+    tokenizer.save_pretrained(path)
+    return path
+
+
+def test_tokenizer_free_export_serves_with_the_tokenizer_named_on_the_command_line(monkeypatch, tmp_path):
+    weights = tmp_path / "export"
+    weights.mkdir()
+    (weights / "config.json").write_text('{"model_type": "marin-fixture"}')
+    tokenizer_dir = _write_tool_tokenizer(tmp_path / "tokenizer")
+
+    result, _client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--no-wait",
+        "--tokenizer",
+        f"{tokenizer_dir}@tokenizer-pin",
+        model=str(weights),
+    )
+
+    assert result.exit_code == 0, result.output
+    model = services[0].model
+    assert model.tokenizer == str(tokenizer_dir)
+    assert model.tokenizer_revision == "tokenizer-pin"
+
+    launched: dict[str, object] = {}
+
+    @contextmanager
+    def environment(**kwargs):
+        extra_args = kwargs["extra_args"]
+        template_path = extra_args[extra_args.index("--chat-template") + 1]
+        launched["chat_template"] = Path(template_path).read_text()
+        launched["extra_args"] = extra_args
+        yield SimpleNamespace(
+            model_id=str(weights),
+            server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
+            wait_until_ready=lambda: None,
+        )
+
+    monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", environment)
+    monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _config: object())
+
+    with local_inference(model, VllmEngineConfig(), num_chips=1) as session:
+        assert session.chat_template_content == launched["chat_template"]
+
+    extra_args = launched["extra_args"]
+    assert isinstance(extra_args, list)
+    assert extra_args[extra_args.index("--tokenizer") + 1] == str(tokenizer_dir)
+    assert extra_args[extra_args.index("--tokenizer-revision") + 1] == "tokenizer-pin"
+    chat_template = launched["chat_template"]
+    assert isinstance(chat_template, str)
+    assert Template(chat_template).render(messages=[{"role": "user", "content": "hello"}]) == "TOOLS: hello"
 
 
 _NON_DISTRIBUTED_LOADER_CONFIG = '{"distributed":false}'
@@ -554,6 +628,10 @@ def test_isolated_cuda_vllm_marin_fork_uses_verified_wheel(monkeypatch, machine)
         CUDA_TOOLCHAIN_VERSION_BY_BACKEND[VLLM_GPU_RELEASE.torch_backend]
     }
     bootstrap_index = cmd.index("-c")
+    # The fork runs the same bootstrap as upstream, which the next test executes: CUDA toolchain
+    # setup plus the FlashInfer kernel wheel that keeps DP workers off FlashInfer's download lock.
+    upstream_cmd = IsolatedCudaVllm(source=VllmType.UPSTREAM, version=DEFAULT_CUDA_VLLM_VERSION).command()
+    assert cmd[bootstrap_index + 1] == upstream_cmd[upstream_cmd.index("-c") + 1]
     wrapped_command = cmd[bootstrap_index + 2 :]
     assert wrapped_command[0] == "python"
     assert wrapped_command[1] == "-c"
@@ -738,6 +816,49 @@ def test_local_cli_rejects_backend_specific_flags() -> None:
     assert "--launcher" in levanter.output
     assert vllm.exit_code != 0
     assert "--max-seqs" in vllm.output
+
+
+def test_local_cli_serves_with_the_tokenizer_pin_named_on_the_command_line(monkeypatch, tmp_path):
+    weights = tmp_path / "export"
+    weights.mkdir()
+    (weights / "config.json").write_text('{"model_type": "marin-fixture"}')
+    tokenizer_dir = _write_tool_tokenizer(tmp_path / "tokenizer")
+
+    launched: dict[str, object] = {}
+
+    @contextmanager
+    def environment(**kwargs):
+        extra_args = kwargs["extra_args"]
+        template_path = extra_args[extra_args.index("--chat-template") + 1]
+        launched["chat_template"] = Path(template_path).read_text()
+        launched["extra_args"] = extra_args
+        yield SimpleNamespace(
+            model_id=str(weights),
+            server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
+            wait_until_ready=lambda: None,
+            check_alive=lambda: None,
+        )
+
+    monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", environment)
+    monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _config: object())
+    monkeypatch.setattr(
+        "marin.inference.serve_cli.time", SimpleNamespace(sleep=MagicMock(side_effect=KeyboardInterrupt))
+    )
+
+    result = CliRunner().invoke(
+        serve_main,
+        ["local", str(weights), "--tokenizer", f"{tokenizer_dir}@tokenizer-pin"],
+    )
+
+    assert result.exit_code == 0, result.output
+    extra_args = launched["extra_args"]
+    assert isinstance(extra_args, list)
+    assert extra_args[extra_args.index("--tokenizer") + 1] == str(tokenizer_dir)
+    assert extra_args[extra_args.index("--tokenizer-revision") + 1] == "tokenizer-pin"
+    chat_template = launched["chat_template"]
+    assert isinstance(chat_template, str)
+    assert Template(chat_template).render(messages=[{"role": "user", "content": "hello"}]) == "TOOLS: hello"
 
 
 def _plan(**overrides):
@@ -1037,7 +1158,7 @@ def test_mint_and_print_capability_url_prints_off_cluster_url(capsys):
     assert "https://iris.oa.dev/proxy/t/ep-token-xyz/serve.foo/v1" in out
 
 
-def _invoke_iris_serve(monkeypatch, *args: str):
+def _invoke_iris_serve(monkeypatch, *args: str, model: str = "Qwen/Qwen3-0.6B"):
     client = MagicMock()
     client.submit.return_value = "/power/serve-test"
     client.resolve_endpoint.return_value = "https://controller/proxy/serve.test"
@@ -1068,7 +1189,7 @@ def _invoke_iris_serve(monkeypatch, *args: str):
     monkeypatch.setattr("marin.inference.iris_cli._mint_and_print_capability_url", mint)
     monkeypatch.setattr("marin.inference.iris_cli.time.sleep", MagicMock(side_effect=KeyboardInterrupt))
 
-    result = CliRunner().invoke(main, ["Qwen/Qwen3-0.6B", "--name", "serve-test", *args])
+    result = CliRunner().invoke(main, [model, "--name", "serve-test", *args])
     return result, client, services, mint
 
 
@@ -1138,7 +1259,21 @@ def test_iris_serve_proxy_timeout_covers_broker_worker_and_lease(monkeypatch):
 
 def test_iris_serve_delivers_secret_without_putting_it_in_the_service_config(monkeypatch):
     monkeypatch.setenv("TEST_PARALLEL_KEY", "parallel-key")
+    monkeypatch.delenv("IRIS_ENABLE_INSECURE_SECRET", raising=False)
 
+    blocked, blocked_client, _, _ = _invoke_iris_serve(
+        monkeypatch,
+        "--secret",
+        "PARALLEL_API_KEY",
+        "env:TEST_PARALLEL_KEY",
+        "--no-wait",
+    )
+    assert blocked.exit_code == 1
+    assert "IRIS_ENABLE_INSECURE_SECRET" in blocked.output
+    assert "parallel-key" not in blocked.output
+    blocked_client.submit.assert_not_called()
+
+    monkeypatch.setenv("IRIS_ENABLE_INSECURE_SECRET", "1")
     result, client, services, _mint = _invoke_iris_serve(
         monkeypatch,
         "--secret",
@@ -1150,6 +1285,67 @@ def test_iris_serve_delivers_secret_without_putting_it_in_the_service_config(mon
     assert result.exit_code == 0, result.output
     assert client.submit.call_args.kwargs["environment"].secrets == {"PARALLEL_API_KEY": "parallel-key"}
     assert "parallel-key" not in repr(services[0])
+
+
+def test_iris_serve_forwards_explicit_secret_refs_to_service_and_isolated_workers(monkeypatch, tmp_path):
+    result, client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--secret-ref",
+        "secret/tasks/users/me/hf",
+        "--no-wait",
+    )
+
+    assert result.exit_code == 0, result.output
+    submitted_env = client.submit.call_args.kwargs["environment"]
+    assert submitted_env.secret_behavior is SecretBehavior.ISOLATE
+    assert list(submitted_env.secret_refs) == ["secret/tasks/users/me/hf"]
+    assert list(services[0].iris.worker_environment.secret_refs) == ["secret/tasks/users/me/hf"]
+
+    secrets_dir = tmp_path / "secrets"
+    materialize_secrets_to_dir(
+        {"HF_TOKEN": "hf_from_openbao"},
+        output_dir=secrets_dir,
+        base_secrets={"CW_KEY_ID": "cw-id", "PARALLEL_API_KEY": "parallel-drop"},
+        file_mode=0o440,
+    )
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+
+    worker_env = _child_worker_environment(services[0].iris.worker_environment)
+    assert worker_env.secret_behavior is SecretBehavior.ISOLATE
+    assert list(worker_env.secret_refs) == ["secret/tasks/users/me/hf"]
+    assert worker_env.secrets == {"CW_KEY_ID": "cw-id"}
+
+    # Submitting that isolated worker environment from a parent OpenBao pod succeeds without
+    # IRIS_ENABLE_INSECURE_SECRET even though brokered CW_KEY_ID is present in worker_env.secrets.
+    monkeypatch.delenv("IRIS_ENABLE_INSECURE_SECRET", raising=False)
+    submitted_envs: list[job_pb2.EnvironmentConfig] = []
+
+    class _StubCluster:
+        def submit_job(self, *, job_id: JobName, environment: job_pb2.EnvironmentConfig, **_kwargs):
+            submitted_envs.append(environment)
+            return job_id
+
+        def shutdown(self, wait: bool = True) -> None:
+            del wait
+
+    iris_client = IrisClient(_StubCluster())  # type: ignore[arg-type]
+    parent_job = JobName.root("alice@openathena.ai", "inference-broker")
+    with iris_ctx_scope(IrisContext(job_id=parent_job, client=iris_client)):
+        iris_client.submit(
+            entrypoint=Entrypoint.from_command("true"),
+            name="worker-0",
+            resources=ResourceSpec(cpu=1, memory="1g"),
+            environment=EnvironmentSpec(
+                secrets=dict(worker_env.secrets),
+                secret_behavior=worker_env.secret_behavior,
+                secret_refs=tuple(worker_env.secret_refs),
+            ),
+        )
+    assert len(submitted_envs) == 1
+    assert dict(submitted_envs[0].secrets) == {"CW_KEY_ID": "cw-id"}
+    assert list(submitted_envs[0].secret_refs) == ["secret/tasks/users/me/hf"]
 
 
 def test_iris_serve_resolves_additive_metric_families_before_submission(monkeypatch, tmp_path):
@@ -1253,12 +1449,20 @@ def test_iris_serve_served_model_name_names_the_api_model(monkeypatch):
     assert services[0].model.weights == "Qwen/Qwen3-0.6B"
 
 
-@pytest.mark.parametrize("vllm_arg", ["--vllm-arg=--served-model-name=other", "--vllm-arg=--served_model_name=other"])
-def test_iris_serve_rejects_served_model_name_in_vllm_args(monkeypatch, vllm_arg):
+@pytest.mark.parametrize(
+    ("vllm_arg", "message"),
+    [
+        ("--vllm-arg=--served-model-name=other", "Use --served-model-name, not --vllm-arg=--served-model-name."),
+        ("--vllm-arg=--served_model_name=other", "Use --served-model-name, not --vllm-arg=--served-model-name."),
+        ("--vllm-arg=--tokenizer=org/tokenizer", "Use --tokenizer, not --vllm-arg=--tokenizer."),
+        ("--vllm-arg=--tokenizer-revision=main", "Use --tokenizer, not --vllm-arg=--tokenizer-revision."),
+    ],
+)
+def test_iris_serve_rejects_vllm_args_owned_by_top_level_options(monkeypatch, vllm_arg, message):
     result, client, _services, _mint = _invoke_iris_serve(monkeypatch, vllm_arg)
 
     assert result.exit_code != 0
-    assert "Use --served-model-name, not --vllm-arg=--served-model-name." in result.output
+    assert message in result.output
     client.submit.assert_not_called()
 
 

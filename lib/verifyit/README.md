@@ -80,6 +80,9 @@ An answer label inside the explanation makes the earlier claim ambiguous and yie
 it begins a separate claim at a supported boundary.
 An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
 
+To compare two equations, the grader subtracts the right side from the left side of each equation.
+It accepts matching differences up to sign and a nonzero rational factor for symbolic equations.
+
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.
 A single uppercase letter from A through E is read as a label.
@@ -235,7 +238,7 @@ The request options are:
 - `sampling` sets the judge request's temperature. It defaults to `{ temperature = 0.0 }`.
   An empty table uses the endpoint defaults, as the `answers` rubric always does.
 - `api = "responses"` sends the `labels` rubric through the Responses API.
-- `reasoning_effort`, when set, is sent with each request.
+- `reasoning_effort`, when set, is sent with each request. A connection's `extra_body.reasoning_effort` applies to every judge request on that connection and takes precedence over `JudgeSpec.reasoning_effort`.
 
 `max_completion_tokens` sets the initial request budget of every rubric (default `8192`).
 A positive `incomplete_retry_tokens` must exceed it and permits one larger
