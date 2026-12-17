@@ -1023,8 +1023,25 @@ def test_preemption_picks_cheapest_victim():
     assert preemptions[0][1] == cheap_victim.task_id
 
 
-def test_over_budget_user_tasks_preemptible():
-    """Over-budget user's INTERACTIVE running tasks become BATCH victims for preemption."""
+@pytest.mark.parametrize(
+    "requested_band,max_band,preemptor_band,evicts",
+    [
+        (
+            job_pb2.PRIORITY_BAND_INTERACTIVE,
+            job_pb2.PRIORITY_BAND_PRODUCTION,
+            job_pb2.PRIORITY_BAND_INTERACTIVE,
+            True,
+        ),
+        (job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_BATCH, True),
+        (
+            job_pb2.PRIORITY_BAND_PRODUCTION,
+            job_pb2.PRIORITY_BAND_PRODUCTION,
+            job_pb2.PRIORITY_BAND_INTERACTIVE,
+            False,
+        ),
+    ],
+)
+def test_budget_overflow_changes_preemption_eligibility(requested_band, max_band, preemptor_band, evicts):
     w1 = WorkerId("w1")
     cap = WorkerCapacity(
         worker_id=w1,
@@ -1035,16 +1052,10 @@ def test_over_budget_user_tasks_preemptible():
     )
     ctx = _make_simple_context([cap])
 
-    # Alice is over budget — her INTERACTIVE task should have effective band BATCH
-    effective = compute_effective_band(
-        job_pb2.PRIORITY_BAND_INTERACTIVE, spend=10000, limit=5000, max_band=job_pb2.PRIORITY_BAND_PRODUCTION
-    )
-    assert effective == job_pb2.PRIORITY_BAND_BATCH
-
     victim = RunningTaskInfo(
-        task_id=JobName.from_wire("/alice/interactive-job:0"),
+        task_id=JobName.from_wire("/alice/running:0"),
         worker_id=w1,
-        priority_band=effective,  # BATCH due to budget
+        priority_band=compute_effective_band(requested_band, spend=10_000, limit=5_000, max_band=max_band),
         resource_value=1000,
         is_coscheduled=False,
         cpu_millicores=1000,
@@ -1053,23 +1064,10 @@ def test_over_budget_user_tasks_preemptible():
         tpu_count=0,
     )
 
-    # Bob's INTERACTIVE task should be able to preempt alice's downgraded task
-    preemptor_id = JobName.from_wire("/bob/interactive-job:0")
-    unscheduled = [
-        PreemptionCandidate(preemptor_id, _cpu_requirements(1), job_pb2.PRIORITY_BAND_INTERACTIVE),
-    ]
-
+    preemptor_id = JobName.from_wire("/bob/pending:0")
+    unscheduled = [PreemptionCandidate(preemptor_id, _cpu_requirements(1), preemptor_band)]
     preemptions = run_preemption_pass(unscheduled, [victim], ctx).evictions
-    assert len(preemptions) == 1
-    assert preemptions[0] == (preemptor_id, victim.task_id)
-
-
-def test_over_budget_production_not_preemptible():
-    """Over-budget user's PRODUCTION tasks are NOT downgraded and stay non-preemptible by INTERACTIVE."""
-    effective = compute_effective_band(
-        job_pb2.PRIORITY_BAND_PRODUCTION, spend=10000, limit=5000, max_band=job_pb2.PRIORITY_BAND_PRODUCTION
-    )
-    assert effective == job_pb2.PRIORITY_BAND_PRODUCTION
+    assert preemptions == ([(preemptor_id, victim.task_id)] if evicts else [])
 
 
 def test_running_tasks_report_stamped_band():

@@ -57,6 +57,7 @@ class BudgetContext:
         )
 
     def with_spend(self, spend: dict[str, int]) -> "BudgetContext":
+        """Replace spend, using zero for omitted users and default budgets for new users."""
         users = {}
         for user_id in self.users.keys() | spend.keys():
             row = controller_pb2.Controller.GetUserBudgetResponse()
