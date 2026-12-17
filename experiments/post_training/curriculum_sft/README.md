@@ -42,11 +42,12 @@ through the hub and federate it to `cw-us-east-08a`, which also injects CoreWeav
 credentials. Write it under the trial's `ttl=30d` source prefix:
 
 ```bash
+# Store GLM_BULK_TOKEN in OpenBao once: `iris --cluster=marin secret put glm --from-file GLM_BULK_TOKEN=/path/to/glm-key`
 uv run iris --cluster=marin job run --no-wait --target-cluster cw-us-east-08a \
   --enable-extra-resources --cpu 2 --memory 16GB --disk 32GB \
   --job-name curriculum-math-generate-<date> \
   -e MARIN_PREFIX s3://marin-us-east-02a/tmp/ttl=30d/curriculum-math-20260924 \
-  -e GLM_BULK_TOKEN "$GLM_BULK_TOKEN" \
+  --secret-behavior isolate --secret-ref secret/tasks/users/me/glm \
   -- uv run python experiments/post_training/curriculum_sft/math_trial.py \
   --stage generate --version <SOLUTIONS_VERSION> --run
 ```

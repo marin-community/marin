@@ -62,7 +62,6 @@ def config():
                 "trainer.train_batch_size=4",
                 "trainer.policy_mini_batch_size=4",
                 "generator.n_samples_per_prompt=1",
-                "generator.trajectory_retention.enabled=false",
             ],
         )
 
@@ -360,7 +359,7 @@ def test_dp_slices_with_fields_and_longest_rows_on_other_ranks_match_driver(dp_s
             },
             "g0.*route dtype without the model expert count",
         ),
-        ({"trainer.algorithm.use_kl_loss": True}, "DPO and reference-model objectives"),
+        ({"trainer.algorithm.use_kl_loss": True}, "reference-model objectives"),
         ({"trainer.algorithm.advantage_estimator": "reward"}, "configured loss and estimator"),
         ({"trainer.algorithm.policy_loss_type": "clip_cov"}, "configured loss and estimator"),
         ({"trainer.placement.colocate_all": True}, "colocated placement"),

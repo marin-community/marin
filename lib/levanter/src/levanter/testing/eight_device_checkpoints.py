@@ -364,6 +364,8 @@ def replicated_arrays_survive_a_roundtrip():
                 jax.random.normal(jax.random.PRNGKey(1), (64, 16)), NamedSharding(mesh, P("expert", None))
             ),
             "scalar": jnp.array(7),
+            # Optimizer states hold boolean masks, such as the skip-step history's valid entries.
+            "mask": jax.device_put(jnp.arange(16) % 3 == 0, NamedSharding(mesh, P(None))),
         }
 
         with TemporaryDirectory() as tmpdir:

@@ -26,7 +26,7 @@ from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
 from skyrl_gym.source_task import session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
-from shellbox.machine import CommandSemantics
+from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.models import (
     EnvironmentRequirements,
     NoGrader,
@@ -265,28 +265,78 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         if continues_assistant
         else config["harness_by_dataset"].get(task.source.dataset, config["default_harness"])
     )
-    session = {**config["session"], "task_session": harness}
-    if task.source.dataset in config["max_turns_by_dataset"]:
-        session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
-    task_machine = None
-    if task_machine_reason(task) is not None:
+    family = row.get(FAMILY_COLUMN)
+    family_settings = config["by_family"].get(family, {}) if family else {}
+    session = {**config["session"], **family_settings.get("session", {}), "task_session": harness}
+    actor = _task_machine_settings(config, task, family_settings.get("task_machine", {}))
+    environment = task.environment_requirements
+    if (
+        actor is not None
+        and family in config.get("online_setup_families", ())
+        and environment.setup_commands
+        and environment.network is not NetworkPolicy.DENY
+        and environment.required_backend is None
+    ):
+        # Setup runs online. The request asks for the network-cutoff capability, so only a
+        # backend that can cut a running machine before the first solver turn accepts it.
+        setup = EnvironmentRequirements.model_validate(
+            {**dict(environment), "network": NetworkPolicy.ALLOW, "offline_after_setup": True}
+        )
+        task = task.model_copy(update={"environment_requirements": setup})
+        actor = actor.model_copy(update={"network": NetworkPolicy.ALLOW})
+    lowered = rollout_spec(
+        task,
+        session,
+        task_machine=actor,
+        verifier_machine=_verifier_machine_settings(config, task),
+    )
+    return {**_stored_prompt(lowered), FAMILY_COLUMN: family}
+
+
+def _task_machine_settings(
+    config: Mapping[str, Any], task: TaskSpec, family_machine: Mapping[str, Any]
+) -> MachineRuntimeSpec | None:
+    """The actor's machine settings: a declared backend's template or the default, then the family's settings."""
+    if task_machine_reason(task) is None:
+        return None
+    required = task.environment_requirements.required_backend
+    if required is not None:
+        settings = _declared_backend_settings(config, required)
+    else:
         settings = dict(config["task_machine"])
         if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
-            for field, size in config.get("linux_task_resources", {}).items():
-                if settings[field] is None:
-                    settings[field] = size
-        task_machine = MachineRuntimeSpec.model_validate(settings)
-    verifier = None
+            settings = _filled_resource_defaults(settings, config.get("linux_task_resources", {}))
+    return MachineRuntimeSpec.model_validate({**settings, **family_machine})
+
+
+def _verifier_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
+    """The verifier's machine settings, overridden when the grader declares a backend."""
     grader_build = grader_environment(task.grader)
-    if grader_build is not None and not grades_with_judge(task.grader):
-        settings = dict(config["verifier_machine"])
-        if grader_build.docker_image is not None or grader_build.docker_build is not None:
-            for field, size in config["image_verifier_resources"].items():
-                if settings[field] is None:
-                    settings[field] = size
-        verifier = MachineRuntimeSpec.model_validate(settings)
-    lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
-    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+    if grader_build is None or grades_with_judge(task.grader):
+        return None
+    # The verifier's backend comes from the grader's own declaration, not the actor's.
+    if grader_build.required_backend is not None:
+        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, grader_build.required_backend))
+    settings = dict(config["verifier_machine"])
+    if grader_build.docker_image is not None or grader_build.docker_build is not None:
+        settings = _filled_resource_defaults(settings, config["image_verifier_resources"])
+    return MachineRuntimeSpec.model_validate(settings)
+
+
+def _filled_resource_defaults(settings: dict[str, Any], defaults: Mapping[str, Any]) -> dict[str, Any]:
+    """Fill each unset resource size from a template's default."""
+    for field, size in defaults.items():
+        if settings[field] is None:
+            settings[field] = size
+    return settings
+
+
+def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:
+    """The machine settings a declared backend pins, refusing an unknown template."""
+    machine = config.get("task_machine_by_backend", {}).get(backend)
+    if machine is None:
+        raise ValueError(f"No task_machine_by_backend template serves the required {backend} backend")
+    return dict(machine)
 
 
 def write_tasks(path: Path, records: Iterable[TaskRolloutSpec]) -> None:

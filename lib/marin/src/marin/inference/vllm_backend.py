@@ -19,9 +19,13 @@ from marin.inference.config import (
     VllmEngineConfig,
     VllmLauncherType,
     VllmSource,
+    normalize_vllm_option,
 )
 from marin.inference.model_preparation import read_tool_chat_template
 from marin.inference.vllm_server import (
+    _DISTRIBUTED_LOADER_CONFIG,
+    _VLLM_LOAD_FORMAT_OPTION,
+    _VLLM_LOADER_EXTRA_CONFIG_OPTION,
     CompilationCacheReadyHook,
     IsolatedCudaVllm,
     IsolatedTpuVllm,
@@ -177,9 +181,13 @@ class VllmBackend:
         if (
             self.config.launcher is not VllmLauncherType.TPU
             and _is_object_store_path(spec.weights)
-            and not any(arg.partition("=")[0] in {"--load-format", "--model-loader-extra-config"} for arg in loader_args)
+            and not any(
+                normalize_vllm_option(arg.partition("=")[0])
+                in {_VLLM_LOAD_FORMAT_OPTION, _VLLM_LOADER_EXTRA_CONFIG_OPTION}
+                for arg in loader_args
+            )
         ):
-            loader_args = ("--model-loader-extra-config", '{"distributed":true}', *loader_args)
+            loader_args = (_VLLM_LOADER_EXTRA_CONFIG_OPTION, _DISTRIBUTED_LOADER_CONFIG, *loader_args)
         return [
             *(
                 ("--tensor-parallel-size", str(spec.tensor_parallel_size))
