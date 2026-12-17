@@ -92,6 +92,7 @@ auth:
       -----END PUBLIC KEY-----
   allowed_submitters:
     - principal:human-080
+    - principal:human-088
     - "*@openathena.ai"
     - morrisy@stanford.edu
     - wg0420@princeton.edu

@@ -29,6 +29,10 @@ config:
   marin-control-plane:irisAllowedPrincipals:
     - human-079
     - human-080
+    - human-088
+  marin-control-plane:marinaAllowedPrincipals:
+    - human-079
+    - human-080
   marin-control-plane:irisAllowedIdps:
     - 454de564-31e2-4a9a-bee0-3733815f0ad1
     - aca1a0f9-a4e3-447e-8700-0729c1531e8c

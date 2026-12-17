@@ -716,7 +716,8 @@ def test_cloudflare_access_gating_and_policy_isolation(
             account_id="acct-456",
             traefik_target="control-plane.208261-marin-gpu.coreweave.app",
             iris_allowed_email_domain="openathena.ai",
-            iris_allowed_emails=("contractor@example.org",),
+            iris_allowed_emails=("contractor@example.org", "iris-only@example.org"),
+            marina_allowed_emails=("contractor@example.org",),
             iris_allowed_idps=("idp-1", "idp-2"),
             enable_dns_cutover=enable_dns_cutover,
             enable_grafana_cutover=enable_grafana_cutover,
@@ -798,7 +799,10 @@ def test_cloudflare_access_gating_and_policy_isolation(
         assert is_rpc_secret(iris_raw_policies)
         iris_policies = {p["name"]: p for p in unwrap_rpc_secret(iris_raw_policies)}
         iris_includes = iris_policies["Iris Human SSO"]["includes"]
-        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in iris_includes)
+        assert {inc["email"]["email"] for inc in iris_includes if "email" in inc} == {
+            "contractor@example.org",
+            "iris-only@example.org",
+        }
         assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
         iris_token_ids = {
             inc.get("serviceToken", inc.get("service_token", {})).get("tokenId")
@@ -835,7 +839,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             inc.get("emailDomain", inc.get("email_domain", {})).get("domain") == "openathena.ai"
             for inc in marina_human_includes
         )
-        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in marina_human_includes)
+        assert {inc["email"]["email"] for inc in marina_human_includes if "email" in inc} == {"contractor@example.org"}
         assert marina_policies["Marina Service Tokens"]["decision"] == "non_identity"
         marina_token_ids = {
             inc.get("serviceToken", inc.get("service_token", {})).get("tokenId")
