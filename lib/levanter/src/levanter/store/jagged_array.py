@@ -190,6 +190,18 @@ def _prepare_batch(arrays, item_rank):
     return data, offsets, shapes
 
 
+def read_row_offsets(store: "JaggedArrayStore") -> np.ndarray:
+    """Cumulative data offsets of every row of a jagged store, starting with 0.
+
+    Row i spans ``[offsets[i], offsets[i + 1])``. A sharded cache's per-field stores have the same
+    ``offsets`` and ``num_rows`` interface and work too.
+    """
+    offsets = np.asarray(store.offsets[0 : store.num_rows + 1].read().result(), dtype=np.int64)
+    # Slot 0 of the stored offsets holds the row count.
+    offsets[0] = 0
+    return offsets
+
+
 @contextlib.contextmanager
 def _index_error_on_out_of_range(item):
     """Translate tensorstore's out-of-bounds ValueError into an ``IndexError`` for ``item``."""

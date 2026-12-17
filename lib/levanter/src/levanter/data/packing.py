@@ -26,6 +26,7 @@ from jaxtyping import PyTree
 from levanter.data.dataset import AsyncDataset
 from levanter.layers.attention import AttentionMask
 from levanter.models.lm_model import LmExample
+from levanter.store.jagged_array import read_row_offsets
 from levanter.store.jagged_array import JaggedArrayStore
 from levanter.utils.jax_utils import leaf_key_paths, tree_broadcast_to
 
@@ -451,6 +452,7 @@ class GreedyPrepackedDataset(AsyncDataset[tuple[T, T]]):
         pad_with_zeros: bool = True,
         slice_strategy: Literal["left", "right", "raise", "drop"] = "raise",
         lookahead_window: int | None = None,
+        documents: np.ndarray | None = None,
     ):
         """
         Args:
@@ -462,6 +464,7 @@ class GreedyPrepackedDataset(AsyncDataset[tuple[T, T]]):
             lookahead_window: Optional bounded first-fit lookahead window, passed through to
                 [pack_documents][]. None (default) keeps the sequential packer; with a
                 lookahead, packs may be non-contiguous lists of document indices.
+            documents: Optional increasing indices of the only documents to pack. None packs every document.
         """
         super().__init__()
 
@@ -477,26 +480,28 @@ class GreedyPrepackedDataset(AsyncDataset[tuple[T, T]]):
         self.slice_strategy = slice_strategy
         self.lookahead_window = lookahead_window
 
-        _offsets = jax.tree.map(lambda store: store.offsets[0 : store.num_rows + 1].read(), self.dataset)
-        self._offsets = jax.tree.map(lambda fut: fut.result(), _offsets)
+        self._offsets = jax.tree.map(read_row_offsets, self.dataset)
+        self._lengths = jax.tree.map(np.diff, self._offsets)
 
-        def diff_offsets(offsets: np.ndarray):
-            # fine to mutate since we have a copy
-            # the array store has the number of rows in the 0th offset
-            offsets[0] = 0
-            return offsets[1:] - offsets[:-1]
-
-        # Convert offsets to lengths
-        self._lengths = jax.tree.map(diff_offsets, self._offsets)
+        lengths = self._lengths
+        if documents is not None:
+            documents = np.asarray(documents, dtype=np.int64)
+            if documents.ndim != 1 or np.any(np.diff(documents) <= 0):
+                raise ValueError("documents must be strictly increasing document indices")
+            lengths = jax.tree.map(lambda leaf_lengths: leaf_lengths[documents], lengths)
 
         # Build pack indices
-        self._pack_indices = pack_documents(
-            self._lengths,
+        pack_indices = pack_documents(
+            lengths,
             max_length,
             max_segments_per_example,
             slice_strategy=slice_strategy,
             lookahead_window=lookahead_window,
         )
+        if documents is not None:
+            # Packs index the subset; map them back to cache document indices.
+            pack_indices = [documents[np.fromiter(pack, dtype=np.int64)].tolist() for pack in pack_indices]
+        self._pack_indices = pack_indices
 
     def is_finite(self) -> bool:
         return True
