@@ -1017,9 +1017,14 @@ def grade(contract: Contract, reply: bytes, steps: GraderSteps) -> tuple[float, 
         raise GraderFailure(f"cannot read the reference's proof data: {error}") from error
     try:
         proof_data = build_candidate(contract, graded_block(reply), steps)
-        submitted = read_export(proof_data, MAX_PROOF_DATA)
     except Rejected as rejection:
         return 0.0, rejection.details
+    except OSError as error:
+        raise GraderFailure(f"cannot build the reply's proof data: {error}") from error
+    try:
+        submitted = read_export(proof_data, MAX_PROOF_DATA)
+    except ValueError as error:
+        return 0.0, {"status": "proof_data_unreadable", "error": str(error)[:SHOWN]}
     except OSError as error:
         raise GraderFailure(f"cannot read the reply's proof data: {error}") from error
     try:
