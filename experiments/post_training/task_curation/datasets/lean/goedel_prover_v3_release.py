@@ -16,38 +16,44 @@ grader runs in; every reference in the cohort compiled in that image before publ
 """
 
 import hashlib
-import json
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import CommandSemantics
-from taskcompendium.models import EnvironmentRequirements, Source, TaskResource, TaskSpec
+from taskcompendium.evaluation.corpus import file_sha256
+from taskcompendium.grader import grader_config
+from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
-from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 import (
+    ITERATIONS,
+    RECIPE_VERSION,
     REPO,
     REVISION,
     convert_goedel_prover_v3,
 )
+from experiments.post_training.task_curation.datasets.lean.lean_grade import Contract
 
 COHORT_REPO = "open-athena/goedel-prover-v3-train-iter12-wholefile-20261217-v1"
 COHORT_REVISION = "34f5a366b19f84ccd2f0b25374b5a35bdb5e5197"
 COHORT_ROWS = 1229
 COHORT_SHA256 = "ffa14536ddf33a9bb0e21936e81bc9051975ed210b20efe669c94cba596342eb"
 
-SOURCE_SHA256 = {
-    "iter1/train.parquet": "2b9a3280c5fdc95a6c6fe5a8a0bf475f149f479c82fd157f7ce14bafe7e4a16d",
-    "iter2/train.parquet": "94428e3cfd49a97f81c8dd8d6c565d038ae3cb1aa5d6742bf7ed7ef2adab4e2c",
-}
-"""The pinned upstream files, as ``goedel_prover_v3_overlap.json`` records them."""
-ITERATIONS = ("iter1", "iter2")
-IMPORTER_REVISION = "3"
-"""The converter version that reads only whole-file ``Main.lean`` views."""
-LEAN_GRADER_IMAGE = "ghcr.io/marin-community/rollout-images@sha256:f6a9282ebf0b853e36a2509cc338126a6a8f843e8101eab28c4169033ff9badb"
+SOURCE_SHA256 = (
+    ("iter1/train.parquet", "2b9a3280c5fdc95a6c6fe5a8a0bf475f149f479c82fd157f7ce14bafe7e4a16d"),
+    ("iter2/train.parquet", "94428e3cfd49a97f81c8dd8d6c565d038ae3cb1aa5d6742bf7ed7ef2adab4e2c"),
+)
+"""The pinned upstream files and their sha256, as ``goedel_prover_v3_overlap.json`` records them."""
+IMPORTER_REVISION = RECIPE_VERSION
+"""The converter recipe version this cohort records as its importer revision."""
+LEAN_GRADER_IMAGE = (
+    "ghcr.io/marin-community/rollout-images@sha256:f6a9282ebf0b853e36a2509cc338126a6a8f843e8101eab28c4169033ff9badb"
+)
 """The rollout image the cohort's grader runs in: Lean 4.34.1 + Mathlib v4.34.1."""
 COHORT_SCHEMA = pa.schema(
     [
@@ -70,24 +76,35 @@ def conversion_context() -> ConversionContext:
     )
 
 
-def contract_of(task: TaskSpec) -> dict:
-    """The frozen ``prefix``/``statement``/``target`` the task's grader replays."""
-    for resource in task.resources.verifier:
-        parsed = TaskResource.model_validate(resource)
-        if parsed.path == "config.json":
-            return json.loads(resource_bytes(parsed).decode())
-    raise ValueError(f"{task.id} ships no frozen contract")
+def contract_of(task: TaskSpec) -> Contract:
+    """The frozen contract the task's grader replays."""
+    return Contract.from_config(grader_config(task))
 
 
-def task_id(iteration: str, index: int) -> str:
-    """The task ID of an upstream row: its split and its position in the split's file."""
-    return f"goedel-{iteration}-{index}"
+def source_file(iteration: str) -> str:
+    """The upstream file of one split, relative to the dataset root."""
+    return f"{iteration}/train.parquet"
 
 
 def raw_row(iteration: str, index: int, data: dict) -> RawRow:
-    locator = f"{iteration}/train.parquet:{index}"
-    source = Source(dataset=REPO, revision=REVISION, row=locator, importer_revision=IMPORTER_REVISION)
-    return RawRow(task_id(iteration, index), source, data)
+    source = Source(
+        dataset=REPO,
+        revision=REVISION,
+        row=f"{source_file(iteration)}:{index}",
+        importer_revision=IMPORTER_REVISION,
+    )
+    return RawRow(f"goedel-{iteration}-{index}", source, data)
+
+
+@dataclass(frozen=True)
+class CohortRow:
+    """One row of the published cohort."""
+
+    id: str
+    path: str
+    task_spec: str
+    task_sha256: str
+    runtime: str = "{}"
 
 
 def cohort_rows(
@@ -95,14 +112,14 @@ def cohort_rows(
     records: Iterable[tuple[int, dict]],
     context: ConversionContext,
     convert: Callable[[RawRow, ConversionContext], TaskSpec | ImportRejection] = convert_goedel_prover_v3,
-) -> list[dict]:
+) -> list[CohortRow]:
     """One release row per distinct frozen contract of ``iteration``, in upstream order.
 
     A row whose initial segment another row already froze under the same contract adds nothing:
     both would ask for the same proof under the same grader. Rows the converter rejects stay out.
     """
-    seen: set[str] = set()
-    rows: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    rows: list[CohortRow] = []
     for index, data in records:
         if data.get("segment") != 0:
             continue
@@ -110,20 +127,12 @@ def cohort_rows(
         if isinstance(converted, ImportRejection):
             continue
         contract = contract_of(converted)
-        key = json.dumps([contract["prefix"], contract["statement"], contract["target"]])
+        key = (contract.prefix, contract.statement, contract.target)
         if key in seen:
             continue
         seen.add(key)
         spec = converted.model_dump_json()
-        rows.append(
-            {
-                "id": converted.id,
-                "path": converted.id,
-                "task_spec": spec,
-                "task_sha256": hashlib.sha256(spec.encode()).hexdigest(),
-                "runtime": "{}",
-            }
-        )
+        rows.append(CohortRow(converted.id, converted.id, spec, hashlib.sha256(spec.encode()).hexdigest()))
     return rows
 
 
@@ -136,14 +145,6 @@ def records(path: Path) -> Iterable[tuple[int, dict]]:
             index += 1
 
 
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def build(
     sources: Mapping[str, Path],
     destination: Path,
@@ -154,25 +155,28 @@ def build(
     ``sources`` maps each split's relative path to a local copy of it. A file that is not the
     pinned byte sequence fails here: the cohort is only reproducible from those exact rows.
     """
+    pins = dict(SOURCE_SHA256)
+    if set(sources) != set(pins):
+        raise ValueError(f"Expected the pinned upstream files, got {sorted(sources)}")
     for name, path in sources.items():
-        if file_sha256(path) != SOURCE_SHA256[name]:
+        if file_sha256(StoragePath(str(path))) != pins[name]:
             raise ValueError(f"{name} differs from the pinned upstream file")
     context = conversion_context()
     rows = [
         row
         for iteration in ITERATIONS
-        for row in cohort_rows(iteration, records(sources[f"{iteration}/train.parquet"]), context, convert)
+        for row in cohort_rows(iteration, records(sources[source_file(iteration)]), context, convert)
     ]
-    if len({row["id"] for row in rows}) != len(rows):
+    if len({row.id for row in rows}) != len(rows):
         raise ValueError("The cohort repeats a task ID")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.Table.from_pylist(rows, schema=COHORT_SCHEMA), destination)
+    pq.write_table(pa.Table.from_pylist([asdict(row) for row in rows], schema=COHORT_SCHEMA), destination)
     return len(rows)
 
 
 def verify_pin(destination: Path) -> None:
     """Fail unless ``destination`` is the published cohort."""
-    if file_sha256(destination) != COHORT_SHA256:
+    if file_sha256(StoragePath(str(destination))) != COHORT_SHA256:
         raise ValueError(f"The rebuilt cohort does not reproduce the published release: {COHORT_SHA256}")
     rows = pq.read_table(destination).num_rows
     if rows != COHORT_ROWS:

@@ -10,7 +10,8 @@ protected declaration with ``statement_contract``, and grades proofs via Lean 4.
 kernel replay (``proof_task``).
 
 A read shows the whole file when the sandbox did not cut its output and the text it gives has the
-byte size that an ``ls -l`` of ``Main.lean`` printed before it: the lines ``nl -ba`` or ``cat -n``
+byte size that an ``ls -l`` of ``Main.lean`` has printed so far, its own output included: the lines
+``nl -ba`` or ``cat -n``
 numbered from 1, or the end of the output when ``cat Main.lean`` ends the command. Without a listed
 size, only a command that prints the file and nothing else, through no pipe or partial reader such
 as ``head``, ``tail``, ``sed`` or ``awk``, counts. The protected declaration is named by its full
@@ -47,6 +48,8 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 REPO = "PrincetonPLI/Goedel-Prover-V3-train"
 REVISION = "2205e193110016515f81a5a799e2526910159add"
 ITERATIONS = ("iter1", "iter2")
+RECIPE_VERSION = "3"
+"""The recipe version: whole-file ``Main.lean`` reads and namespace-aware target matching."""
 
 EVAL_OVERLAP_FILE = Path(__file__).resolve().parent / "goedel_prover_v3_overlap.json"
 EVAL_OVERLAP = frozenset(json.loads(EVAL_OVERLAP_FILE.read_text())["overlapping"])
@@ -145,8 +148,8 @@ def _whole_file(command: str, output: str, sizes: list[int]) -> str | None:
 
 
 def _slice_statement(text: str, target: str) -> tuple[str, str] | None:
-    """Slice ``(prefix, formal_statement)`` through the ``sorry`` of the last declaration of ``target``, named
-    by its full name or by its last components inside the file's namespaces."""
+    """Slice ``(prefix, formal_statement)`` through the ``sorry`` of the last declaration that names ``target``,
+    by its full name or a trailing part of it."""
     parts = target.split(".")
     names = "|".join(re.escape(".".join(parts[start:])) for start in range(len(parts)))
     target_decl = re.compile(
@@ -264,7 +267,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=_is_initial_segment,
                 ),
                 convert=convert_goedel_prover_v3,
-                version="3",
+                version=RECIPE_VERSION,
                 intended_use=IntendedUse.TRAIN,
                 controls=LEAN_PROOF_CONTROLS,
                 grader=LEAN_KERNEL_GRADER_PACKAGES,

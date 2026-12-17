@@ -174,8 +174,10 @@ def test_a_plain_read_at_the_end_of_a_listing_is_the_whole_file():
     assert isinstance(convert_goedel_prover_v3(_row(_read(command, output)), _context()), TaskSpec)
 
 
-LONG_FILE = "import Mathlib\n\n" + "".join(f"theorem helper_{i} : True := trivial\n" for i in range(300))
-LONG_FILE += "\ntheorem problem_42 (n : Nat) : n + 0 = n := by\n  sorry\n"
+LONG_FILE = "import Mathlib\n\ntheorem problem_42 (n : Nat) : n + 0 = n := by\n  sorry\n" + "".join(
+    f"\ntheorem helper_{i} : True := trivial\n" for i in range(300)
+)
+"""A file whose target sits first, so every partial view below still shows the declaration."""
 
 
 @pytest.mark.parametrize(
@@ -183,7 +185,7 @@ LONG_FILE += "\ntheorem problem_42 (n : Nat) : n + 0 = n := by\n  sorry\n"
     [
         (
             "cd /work && ls -la && nl -ba Main.lean | sed -n '1,120p'",
-            {"output": _listing(LONG_FILE) + _numbered(LONG_FILE[:3000])},
+            {"output": _listing(LONG_FILE) + _numbered("\n".join(LONG_FILE.splitlines()[:120]) + "\n")},
         ),
         ("cd /work && cat Main.lean | head -200", {"output": "\n".join(LONG_FILE.splitlines()[:200]) + "\n"}),
         (
@@ -199,6 +201,7 @@ LONG_FILE += "\ntheorem problem_42 (n : Nat) : n + 0 = n := by\n  sorry\n"
     ids=["numbered_first_lines", "head_pipe", "truncated_output", "head_and_tail", "sed_view"],
 )
 def test_a_read_that_may_show_only_part_of_the_file_is_not_used(command, output):
+    assert "theorem problem_42" in json.dumps(output)
     result = convert_goedel_prover_v3(_row(_read(command, output, target="problem_42")), _context())
     assert isinstance(result, ImportRejection)
     assert result.reason == "missing_main_lean"
