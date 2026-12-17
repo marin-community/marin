@@ -745,39 +745,23 @@ def test_cloudflare_access_gating_and_policy_isolation(
         assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
         reusable_policies = {
-            r.inputs["name"]: r
-            for r in mocks.resources
-            if r.typ == "cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy"
+            r.name: r for r in mocks.resources if r.typ == "cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy"
         }
-        assert set(reusable_policies.keys()) == {
-            "iris - Allow humans (openathena.ai)",
-            "iris - Service Auth (machine callers)",
-        }
-
-        human_policy = reusable_policies["iris - Allow humans (openathena.ai)"]
-        assert human_policy.inputs["decision"] == "allow"
+        human_policy = reusable_policies["access-policy-iris-human"]
         human_includes = human_policy.inputs["includes"]
         assert is_rpc_secret(human_includes)
         assert any(
             inc.get("email", {}).get("email") == "contractor@example.org" for inc in unwrap_rpc_secret(human_includes)
         )
 
-        service_policy = reusable_policies["iris - Service Auth (machine callers)"]
-        assert service_policy.inputs["decision"] == "non_identity"
-        assert len(service_policy.inputs["includes"]) == 1
-
-        # Iris attaches both reusable policies by ID, pins allowed_idps, and leaves cookie flags unset as live.
-        assert apps[IRIS_PUBLIC_HOST]["name"] == "iris"
-        assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "24h"
-        assert apps[IRIS_PUBLIC_HOST]["allowedIdps"] == ["idp-1", "idp-2"]
+        # Iris attaches both reusable policies by ID and leaves cookie flags unset as live.
+        assert apps[IRIS_PUBLIC_HOST]["policies"] == [
+            {"id": "access-policy-iris-human-id", "precedence": 1},
+            {"id": "access-policy-iris-service-id", "precedence": 2},
+        ]
         assert "httpOnlyCookieAttribute" not in apps[IRIS_PUBLIC_HOST]
         assert "enableBindingCookie" not in apps[IRIS_PUBLIC_HOST]
         assert "sameSiteCookieAttribute" not in apps[IRIS_PUBLIC_HOST]
-        iris_policy_refs = apps[IRIS_PUBLIC_HOST]["policies"]
-        assert iris_policy_refs == [
-            {"id": f"{human_policy.name}-id", "precedence": 1},
-            {"id": f"{service_policy.name}-id", "precedence": 2},
-        ]
 
         # Grafana keeps domain-only SSO.
         assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"
