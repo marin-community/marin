@@ -6,13 +6,13 @@
 from pathlib import Path
 
 import pytest
-from shellbox.machine import DockerImage, MachineSpec
+from shellbox.context import ShellboxContext
+from shellbox.machine import CommandSemantics, DockerImage, MachineSpec
 
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
-    CommandSemantics,
     ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
@@ -71,7 +71,7 @@ def test_shipped_scorer_reward_is_the_grade(tmp_path: Path, task: TaskSpec, answ
     result = grade_task(
         task,
         GradingAttempt(trace),
-        machine_factory=LocalGradingMachines(tmp_path / "machine"),
-        machine_spec=MachineSpec(DockerImage(IMAGE)),
+        machines=ShellboxContext((LocalGradingMachines(tmp_path / "machine"),)),
+        request=MachineSpec(DockerImage(IMAGE)),
     )
     assert (result.status, result.reward) == (Outcome.GRADED, expected), result.error

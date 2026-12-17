@@ -12,8 +12,9 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from shellbox.requirements import DOCKER_IMAGE_PATTERN
+
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
-from taskcompendium.models import DOCKER_IMAGE_PATTERN
 
 PINNED_IMAGE = re.compile(DOCKER_IMAGE_PATTERN)
 _VARIABLE = re.compile(r"\$(?:\{(\w+)(?::-([^}]*))?\}|(\w+))")

@@ -20,11 +20,11 @@ from enum import StrEnum
 from pathlib import Path
 
 from taskcompendium.models import TaskSpec
+from taskcompendium.runtime.environment import task_shell
 
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT, setup_script_name
 from experiments.post_training.task_curation.environment_fidelity import DEFAULT_WORKDIR
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
-from experiments.post_training.task_curation.no_oracle_liveness import DETAIL_LIMIT
 from experiments.post_training.task_curation.no_oracle_preservation import (
     FileExpectation,
     _compare_workspace,
@@ -34,6 +34,7 @@ from experiments.post_training.task_curation.no_oracle_preservation import (
     workspace_expectations,
 )
 from experiments.post_training.task_curation.task_tars import open_task_tar
+from experiments.post_training.task_curation.verify_empty_submissions import DETAIL_LIMIT
 
 
 def _docker(*arguments: str, **kwargs) -> subprocess.CompletedProcess:
@@ -97,7 +98,7 @@ def _execute_container_setup(
 ) -> SetupExecution:
     resolvers = tuple(part for server in dns for part in ("--dns", server))
     environment = tuple(part for key, value in environment_variables.items() for part in ("--env", f"{key}={value}"))
-    created = _docker("create", *resolvers, "--workdir", workdir, *environment, image, "sh", "-c", command)
+    created = _docker("create", *resolvers, "--workdir", workdir, *environment, image, *task_shell(command))
     if created.returncode:
         return SetupExecution(task_id=task_id, outcome=SetupOutcome.DOCKER_ERROR, detail=created.stderr[-DETAIL_LIMIT:])
     container = created.stdout.strip()

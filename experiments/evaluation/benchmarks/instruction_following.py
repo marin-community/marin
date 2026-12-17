@@ -4,7 +4,7 @@
 """Full-population IFEval and IFBench instruction evaluations.
 
 IFEval protocol 2026.11.22.1 grades through verifyit with corrected repeat and language checks.
-IFBench keeps its source checkers and protocol.
+IFBench uses its source checkers.
 """
 
 from functools import partial
@@ -81,7 +81,7 @@ def instruction_following_evaluation(
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
-                version="2026.11.22.1" if profile is InstructionProfile.HARNESS else "2026.11.24",
+                version="2026.11.22.1" if profile is InstructionProfile.HARNESS else "2026.11.29",
                 operation=(
                     OperationKind.TEXT_GENERATION
                     if profile is InstructionProfile.HARNESS
@@ -93,7 +93,8 @@ def instruction_following_evaluation(
                     top_k=None,
                     max_tokens=max_tokens,
                     stop=(),
-                    chat_template_kwargs={} if profile is InstructionProfile.HARNESS else {"enable_thinking": False},
+                    # Models differ in how much reasoning they do with thinking disabled.
+                    chat_template_kwargs={} if profile is InstructionProfile.HARNESS else {"enable_thinking": True},
                 ),
                 trials=TrialPolicy(count=1, seed=None),
                 metrics=tuple(

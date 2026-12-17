@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 IRIS_SLICE_COUNT = "IRIS_SLICE_COUNT"
 IRIS_TASKS_PER_SLICE = "IRIS_TASKS_PER_SLICE"
 IRIS_ATTEMPT_UID_ENV = "IRIS_ATTEMPT_UID"
+IRIS_CONTROLLER_ADDRESS_ENV = "IRIS_CONTROLLER_ADDRESS"
 # Bearer token the task's Iris client presents to the controller as the job's owner.
 IRIS_TASK_TOKEN_ENV = "IRIS_TASK_TOKEN"
 IRIS_NODE_NAME_ENV = "IRIS_NODE_NAME"
@@ -54,10 +55,12 @@ UV_CACHE_RECOVERY_SIGNAL_PREFIX = ".iris-recovery-"
 HF_HUB_CACHE_PATH = "/hf/cache"
 CARGO_HOME_PATH = "/cargo"
 # Unclaimed node-local scratch, for anything that needs a real directory on the
-# node rather than a bucket. Tasks pick their own subdirectory; nothing prunes
-# it. `iris.jax.init` puts XLA's per-fusion autotune cache under
-# `/cache/xla` because XLA opens that directory from C++ through `tsl::Env`,
-# which has no object-store filesystem.
+# node rather than a bucket. Tasks pick their own subdirectory; the Kubernetes
+# node-agent reclaims inactive top-level entries. Launched GPU tasks use a
+# daily per-fusion autotune entry, with a 15-minute UTC rollover grace. Tasks
+# without launch provenance use `/cache/xla/per-fusion-autotune`. XLA opens
+# these directories from C++ through `tsl::Env`, which has no object-store
+# filesystem.
 SCRATCH_CACHE_PATH = "/cache"
 
 # The task container filesystem, as mounted by every runtime. Each runtime binds
@@ -282,7 +285,7 @@ def build_common_iris_env(
 
     # Controller connectivity
     if controller_address:
-        env["IRIS_CONTROLLER_ADDRESS"] = controller_address
+        env[IRIS_CONTROLLER_ADDRESS_ENV] = controller_address
         env["IRIS_CONTROLLER_URL"] = controller_address
     if task_token:
         env[IRIS_TASK_TOKEN_ENV] = task_token

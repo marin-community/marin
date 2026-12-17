@@ -324,12 +324,16 @@ class EvaluationCorpus:
         self._rows = tuple(rows)
         return self._rows
 
+    def select(self, source_rows: Collection[str]) -> tuple[TaskRow, ...]:
+        """Return this corpus's rows among ``source_rows``, in source order; rows it does not hold are skipped."""
+        listed = frozenset(source_rows)
+        return tuple(row for row in self.rows() if row.source_row in listed)
+
     def cases(self, *, source_rows: Collection[str] | None = None) -> Iterator[EvaluationCase]:
         """Decode bounded selected payloads after verifying their complete projected identity join."""
-        selected = frozenset(source_rows) if source_rows is not None else None
-        rows = self.rows()
+        rows = self.rows() if source_rows is None else self.select(source_rows)
         for index, shard in enumerate(self.shards):
-            requested = [row for row in rows if row.shard == index and (selected is None or row.source_row in selected)]
+            requested = [row for row in rows if row.shard == index]
             if not requested:
                 continue
             positions = [row.position for row in requested]

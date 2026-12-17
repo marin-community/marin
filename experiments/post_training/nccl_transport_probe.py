@@ -13,11 +13,9 @@ stdout and stderr for the transport NCCL selected (``via NET/IB/...`` versus
 object on stdout. A failing variant records the worker log tail instead of
 aborting the run.
 
-Example submission (the vendored SkyRL runtime image and its megatron profile
-provide torch with the production NCCL build; the pinned image digest is the
-`IRIS_TASK_IMAGE` from `vendor/skyrl/cloud/iris/runtime_environment.py`):
-
-    IMAGE=ghcr.io/marin-community/iris-task@sha256:13519c59442bd70ed5ec2902869f15094992d6849d7e34e353f1338dec7ff5f8
+Set ``IMAGE`` to ``IRIS_TASK_IMAGE`` from
+``vendor/skyrl/cloud/iris/runtime_environment.py`` before submitting. The image's
+``megatron`` profile provides torch with the production NCCL build.
 
     iris --config lib/iris/config/marin.yaml job run \
         --target-cluster cw-rno2a --gpu H100x1 --enable-extra-resources \
