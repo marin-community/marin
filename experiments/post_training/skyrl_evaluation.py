@@ -3,15 +3,29 @@
 
 """Bind model artifacts to the evaluation pipeline."""
 
+import json
 from dataclasses import replace
 
-from evalrecords.records import RLAttemptRef
+from evalrecords.records import CheckpointSamplingDefaults, RLAttemptRef
 from marin.evaluation.model_config import ModelConfig
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.rl.skyrl import SkyRLModelSource, SkyRLPolicyModel
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.evals import EvaluationDefinition
+from experiments.evaluation.launch import DEFAULT_EVAL_CONCURRENCY
 from experiments.evaluation.pipeline import EvaluationResult, eval_step
+from vendor.skyrl.marinskyrl.hf_model import GENERATION_CONFIG_NAME
+
+
+def read_checkpoint_sampling_defaults(export_path: str) -> CheckpointSamplingDefaults | None:
+    """Read the exported policy's sampling defaults when it declares them."""
+    try:
+        config = json.loads((StoragePath(export_path) / GENERATION_CONFIG_NAME).read_text())
+    except FileNotFoundError:
+        return None
+    defaults = CheckpointSamplingDefaults.model_validate(config)
+    return defaults if defaults.temperature is not None or defaults.top_p is not None else None
 
 
 def evaluate_model(
@@ -23,6 +37,8 @@ def evaluate_model(
     accelerator: str | None,
     submission_cluster: str,
     federated_cluster: str | None,
+    max_concurrent: int = DEFAULT_EVAL_CONCURRENCY,
+    rl_attempt: RLAttemptRef | None = None,
 ) -> ArtifactStep[EvaluationResult]:
     """Evaluate an artifact using a serving config with an empty location."""
     if serving.location or any(
@@ -42,12 +58,16 @@ def evaluate_model(
         )
 
     def resolve_rl_attempt(ctx: StepContext) -> RLAttemptRef | None:
-        if not isinstance(model, SkyRLPolicyModel):
+        reference = rl_attempt
+        if isinstance(model, SkyRLPolicyModel):
+            run = ctx.resolved(model.step)
+            if run.run_id is None or run.attempt_id is None:
+                return None
+            reference = RLAttemptRef(run_id=run.run_id, attempt_id=run.attempt_id, step=run.global_step)
+        if reference is None:
             return None
-        run = ctx.resolved(model.step)
-        if run.run_id is None or run.attempt_id is None:
-            return None
-        return RLAttemptRef(run_id=run.run_id, attempt_id=run.attempt_id)
+        defaults = read_checkpoint_sampling_defaults(model.resolve(ctx).uri)
+        return reference.model_copy(update={"sampling_defaults": defaults})
 
     return eval_step(
         serving,
@@ -59,4 +79,5 @@ def evaluate_model(
         accelerator=accelerator,
         submission_cluster=submission_cluster,
         federated_cluster=federated_cluster,
+        max_concurrent=max_concurrent,
     )

@@ -11,31 +11,45 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      labeled `marin.oa.dev/control-plane=true` and `cks.coreweave.cloud/system-critical=true`,
      tainted `marin.oa.dev/control-plane=true:NoSchedule`, and intentionally omitting
      `iris.kueue=true` so Kueue/Iris GPU and CPU task pods never land on control-plane nodes.
-   - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`) labeled
+   - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`, `postgres`, `marina`) labeled
      `marin.oa.dev/plane=control-plane`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
-     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`, `traefik`, and
-       `openbao`; TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
-     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
-     - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
-     - `grafana`: TCP 8080 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
-       `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, and public HTTPS (443 excluding
-       RFC1918 and link-local ranges).
+     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`,
+       `postgres`, `marina`, `traefik`, `openbao`, and pods with `app: iris-controller` in `iris`.
+       Iris tasks use HTTPS through Traefik. Only pods in `openbao` can use TCP 8201.
+     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `marina` pods labeled
+       `app: marina`. Grafana reaches the hub through Cloudflare and `traefik`.
+     - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, `grafana`, and
+       `marina` pods labeled `app: marina` or `app: marina-hourly`.
+     - `grafana`: TCP 8080 ingress only from `traefik`; default-deny egress. The
+       `CiliumNetworkPolicy` `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
+       is the only egress allow policy.
      - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
        public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
        `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
-       blocking Loom sessions from reaching the K8s API server or `iris` task pods.
+       blocking Loom sessions from reaching the K8s API server, `postgres`, or `iris` task pods.
+     - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
+       TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG admission
+       webhooks; egress allows self, CoreDNS, K8s API (6443), `openbao:8200`, and public HTTPS
+       (443 excluding RFC1918 and link-local) for Barman S3 backups.
+     - `marina`: TCP 8080 ingress from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01 solver;
+       baseline egress allows CoreDNS, `postgres:5432`, `openbao:8200`, and public HTTPS (443
+       excluding RFC1918 and link-local); `iris-hub:10000` and `finelog-hub:10001` egress is
+       restricted to `app: marina` (with `finelog-hub:10001` also permitted for
+       `app: marina-hourly`), never `app: marina-public-applets`.
 2. **OpenBao HA + VSO + S3 Raft Backups (`openbao.py`)**
    - `openbao` Helm release (`0.30.8`, 3-node HA integrated Raft) pinned to control-plane nodes
-     with hostname anti-affinity, JSON logging, UI enabled, `disable_mlock = true`, and
-     Traefik + cert-manager TLS (`letsencrypt-http01-prod`) for `openbao.oa.dev`.
+     with hostname anti-affinity, JSON logging, UI enabled (cluster-internal only, accessed over
+     `kubectl -n openbao port-forward svc/openbao-active 8200:8200`), `disable_mlock = true`,
+     and an HTTPS-only Traefik `IngressRoute` (`openbao-api`) backed by a DNS-01 certificate
+     (`letsencrypt-dns01-prod`) on `openbao.oa.dev` exposing only the allowlisted machine/CLI API.
    - `vault-secrets-operator` Helm release (`1.6.2`) pinned to control-plane nodes with a
      default `VaultConnection` pointing to `http://openbao-active.openbao.svc.cluster.local:8200`.
    - `openbao-raft-snapshot` CronJob (`0 */6 * * *`) using a dedicated `openbao-backup`
      ServiceAccount (`snapshot-backup` policy) to take Raft snapshots and upload them to
      S3 (`s3://marin-us-east-02a/openbao-snapshots/` via `https://cwobject.com` in
      `Pulumi.cw-us-east-02a.yaml`, or Cloudflare R2).
-   - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`, `cw-us-west-04a`) authenticate to
+   - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`) authenticate to
      OpenBao via stateless `jwt` auth against each cluster's public CKS OIDC issuer
      (`https://oidc.cks.coreweave.com/id/<uuid>`) rather than Kubernetes TokenReview.
    - OpenBao Identity OIDC (`https://openbao.oa.dev/v1/identity/oidc`) mints RS256 JWTs
@@ -59,13 +73,14 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      short-lived certificates replacing CRL revocation and the public internal root CA synced
      from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
-   - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
-     explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`).
+   - `iris.oa.dev` self-hosted Access application (24h session): human SSO (`openathena.ai` +
+     explicit allowlist) and Service Token policy (`iris-grafana`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
-   - `grafana.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
-     explicit allowlist).
-   - `openbao.oa.dev` self-hosted Access application (4h session): explicit operator emails only.
+   - `grafana.oa.dev` uses domain-only human SSO with an 8h session.
+   - `openbao.oa.dev` is DNS-only (`proxied=False`) and is not fronted by Cloudflare Access;
+     Traefik restricts it to allowlisted HTTPS machine/CLI paths while UI and admin APIs require
+     `kubectl port-forward`.
    - Control-plane DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`,
      `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`), and `grafana.oa.dev`
      is independently gated by `enableGrafanaCutover: false` until explicit cutover.
@@ -116,8 +131,12 @@ rm -f /tmp/state.json
 
 ## Deploy Procedure
 
-1. Populate `marin-control-plane:openbaoOperatorEmails` (and any non-`openathena.ai`
-   `irisAllowedEmails`) in `Pulumi.cw-us-east-02a.yaml`.
+1. For external Iris access, list approved directory IDs under `irisAllowedPrincipals` in
+   `Pulumi.cw-us-east-02a.yaml`. Each ID needs an explicit `user` role in
+   [the hub config](../../lib/iris/config/marin.yaml). Preview and apply read the hub's
+   synced principal directory using the stack's Kubernetes context. For a fresh cluster,
+   use an empty list until VSO syncs the directory. Set scheduling limits on the hub
+   and grant submission separately on each approved spoke.
 2. Preview and apply with `enableDnsCutover: false`:
 
 ```bash
@@ -214,8 +233,8 @@ validation against the `cw-us-east-02a` Traefik LoadBalancer:
 1. Confirm `marin-control-plane:traefikTarget` matches the `cw-us-east-02a` Traefik LB hostname.
 2. Set `marin-control-plane:enableDnsCutover: "true"` in `Pulumi.cw-us-east-02a.yaml`.
 3. Run `pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff` and inspect the
-   4 protected `cloudflare:DnsRecord` creates (`openbao.oa.dev` and `iris.oa.dev` proxied for
-   Cloudflare Access; `finelog.oa.dev` and `loom.oa.dev` DNS-only).
+   4 protected `cloudflare:DnsRecord` creates (`iris.oa.dev` proxied for Cloudflare Access;
+   `openbao.oa.dev`, `finelog.oa.dev`, and `loom.oa.dev` DNS-only).
 4. Apply with `pulumi -C infra/control-plane up --stack cw-us-east-02a`.
 
 ## Day-2 Migration to KMS Auto-Unseal

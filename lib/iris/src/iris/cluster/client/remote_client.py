@@ -15,6 +15,7 @@ from connectrpc.errors import ConnectError
 from connectrpc.interceptor import InterceptorSync
 from finelog.client import LogClient
 from finelog.rpc import logging_pb2
+from pyarrow import Table
 from rigging.connect import proxy_path
 from rigging.timing import Deadline, Duration, ExponentialBackoff
 
@@ -24,6 +25,7 @@ from iris.cluster.endpoints import LOG_SERVER_ENDPOINT_NAME
 from iris.cluster.log_keys import build_log_source
 from iris.cluster.runtime.entrypoint import build_runtime_entrypoint
 from iris.cluster.runtime.env import with_slice_topology_env
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.stats.tables import TASK_STATUS_NAMESPACE, TASK_STATUS_STORAGE_POLICY, TaskStatusRow
 from iris.cluster.types import (
     EndpointAccess,
@@ -183,6 +185,7 @@ class RemoteClusterClient:
         if environment is None:
             environment = EnvironmentSpec().to_sandbox_proto() if sandboxed else EnvironmentSpec().to_proto()
         env_config = with_slice_topology_env(environment, resources, replicas)
+        validate_task_credentials(env_config.env_vars, env_config.secrets)
 
         runtime_ep = build_runtime_entrypoint(entrypoint, env_config)
 
@@ -477,6 +480,9 @@ class RemoteClusterClient:
         if not endpoints:
             raise ConnectError(Code.NOT_FOUND, f"No {endpoint_name!r} endpoint registered on controller")
         return endpoints[0].address
+
+    def query_finelog(self, sql: str, *, max_rows: int) -> Table:
+        return self._log_client.query(sql, max_rows=max_rows)
 
     def list_workers(
         self,

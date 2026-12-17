@@ -6,12 +6,17 @@
 import json
 
 import pytest
-from verifyit.modes.grade_judge import JudgeReply
+from shellbox.machine import CommandSemantics, PackageSpec
+from verifyit.modes.grade_judge import JudgeConnection, JudgeReply, judge_reply
 
+from taskcompendium.importers.evalchemy.facts_grounding import convert_facts_grounding
 from taskcompendium.importers.evalchemy.scorers.facts_grounding import (
     grade_facts_grounding,
     parse_ufg_rev21_verdict,
 )
+from taskcompendium.models import EnvironmentRequirements, Source
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import RawRow
 
 FULL_PROMPT = "Answer only from the document.\n\nWhat colour is the sky?\n\nThe sky is blue."
 REQUEST = "What colour is the sky?"
@@ -101,3 +106,36 @@ def test_one_unsupported_sentence_fails_an_eligible_response():
 )
 def test_grounding_parser_matches_the_notebook_rules(answer, grounded):
     assert parse_ufg_rev21_verdict(answer)[0] is grounded
+
+
+def test_converted_task_omits_greedy_judge_temperature(judge_server, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    row = RawRow(
+        id="facts-grounding-0",
+        source=Source(dataset="facts-grounding", revision="rev", row="examples.csv:0", importer_revision="1"),
+        data={
+            "source_index": 0,
+            "system_instruction": "Answer only from the document.",
+            "user_request": REQUEST,
+            "context_document": DOCUMENT,
+            "full_prompt": FULL_PROMPT,
+            "domain": "science",
+            "type": "qa",
+            "high_level_type": "qa",
+        },
+    )
+    context = ConversionContext(
+        inputs={},
+        grader_environment=EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            package_spec=PackageSpec(pypi_packages=("verifyit",)),
+        ),
+    )
+    task = convert_facts_grounding(row, context)
+    assert task.grader.judge is not None
+    connection = JudgeConnection(
+        f"http://127.0.0.1:{judge_server.server_port}/v1", "fixture-key", default_model="fixture-judge"
+    )
+    judge_server.reply = BASELINE
+    judge_reply(task.grader.judge, [{"role": "user", "content": FULL_PROMPT}], connection=connection)
+    assert "temperature" not in judge_server.requests[-1]

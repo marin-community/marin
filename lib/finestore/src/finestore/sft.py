@@ -46,7 +46,10 @@ class SftStage(StrEnum):
     CHAT = "chat_normalization"
     RENDER = "chat_rendering"
     NORMALIZE = "text_normalization"
-    EVAL_BLOOM = "eval_bloom"
+    EVAL_ITEMS = "eval_items"
+    DECON_KEYS = "decon_keys"
+    DECON_SCAN = "decon_scan"
+    DECON_SCORE = "decon_score"
     DECONTAM = "decontamination"
     FILTER = "filtering_and_deduplication"
     TRAINING = "training_preparation"
@@ -54,18 +57,16 @@ class SftStage(StrEnum):
 
 SFT_FILE_STAGES = frozenset({SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM})
 
-# The one SFT n-gram length, pinned below in SftEvalCoverage. RL's
-# LexicalContaminationEvidence pins the same length for its receipts.
-SFT_NGRAM_LENGTH = 13
-
 
 class SftEvalCoverage(SftRecord):
     """Readable coverage of the eval corpus used for decontamination."""
 
     eval_corpus_version: str = Field(min_length=1)
-    ngram_length: int = Field(ge=SFT_NGRAM_LENGTH, le=SFT_NGRAM_LENGTH)
-    min_matched_features: int = Field(gt=0)
-    eval_bloom_uri: str = Field(min_length=1)
+    items_version: str = Field(min_length=1)
+    key_width: int = Field(gt=0)
+    scorer_version: str = Field(min_length=1)
+    cutoff: float = Field(gt=0.0, le=1.0)
+    eval_keys_uri: str = Field(min_length=1)
     aa: tuple[str, ...] = Field(min_length=1)
     lm_eval: tuple[str, ...] = Field(min_length=1)
     uncheatable: tuple[str, ...] = Field(min_length=1)
@@ -116,6 +117,8 @@ class SftPreparationReceipt(SftRecord):
         if (self.status == DeconReceiptStatus.REMEDIATED) != (self.dropped_rows > 0):
             raise ValueError("SFT decontamination status disagrees with the contaminated drops")
         evidence = self.decontaminated_against
+        if bool(evidence.matched_evals) != (self.dropped_rows > 0):
+            raise ValueError("SFT matched evals disagree with the contaminated drops")
         benchmarks = set(evidence.aa + evidence.lm_eval + evidence.uncheatable + evidence.atlas_references)
         if any(name not in benchmarks or count > self.dropped_rows for name, count in evidence.matched_evals.items()):
             raise ValueError("SFT matched evals must be covered benchmarks counted within the contaminated drops")
