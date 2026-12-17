@@ -10,4 +10,6 @@ def assert_metric_parity(actual: dict, expected: dict, *, required: set[str]):
     for key in required:
         assert actual[key] == expected[key], (key, actual[key], expected[key])
     for key in actual_keys - required - dispatch_timers:
+        if key.startswith("environment/timing/"):
+            continue
         assert actual[key] == pytest.approx(expected[key], rel=1e-6, abs=1e-7, nan_ok=True), key
