@@ -40,6 +40,7 @@ from iris.cluster.config import (
     SliceConfig,
     StorageConfig,
     StorageCredentialsBrokerConfig,
+    load_config,
     resolve_config_secrets,
     resolve_principal_references,
     validate_config,
@@ -56,6 +57,7 @@ from iris.cluster.platforms.k8s.controller import (
     PrerequisitesNotProvisionedError,
     configure_client_s3,
 )
+from iris.cluster.platforms.k8s.egress_allowlist import allowlist_policy_manifest
 from iris.cluster.platforms.k8s.fake import InMemoryK8sService
 from iris.cluster.platforms.k8s.kueue_manifests import RESOURCE_FLAVOR_NAME, build_cluster_queue
 from iris.cluster.platforms.k8s.nodepool_manifests import (
@@ -1572,6 +1574,32 @@ def test_start_controller_creates_the_allowlist_policy_only_on_cilium_clusters(c
     assert {
         "matchLabels": {"k8s:io.kubernetes.pod.namespace": "cw-object-storage", "k8s:app.kubernetes.io/name": "lota"}
     } in endpoints
+
+
+def test_local_openbao_task_egress_allows_only_traefik_https() -> None:
+    config = load_config(Path(__file__).parents[4] / "config" / "cw-us-east-02a.yaml")
+    provider = config.kubernetes_provider
+    assert provider is not None and provider.cilium is not None
+    policy = allowlist_policy_manifest(
+        provider.namespace, config.defaults.egress_allowlist.allow, provider.cilium.egress_endpoints
+    )
+    # Cilium sees the backend pod and port after service translation.
+    destinations = [
+        (labels, section.get("toPorts"))
+        for section in policy["spec"]["egress"]
+        for selector in section.get("toEndpoints", [])
+        if (labels := selector.get("matchLabels", {})).get("k8s:io.kubernetes.pod.namespace") in {"traefik", "openbao"}
+    ]
+    assert destinations == [
+        (
+            {
+                "k8s:io.kubernetes.pod.namespace": "traefik",
+                "k8s:app.kubernetes.io/name": "traefik",
+                "k8s:app.kubernetes.io/instance": "traefik-traefik",
+            },
+            [{"ports": [{"port": "8443", "protocol": "TCP"}]}],
+        )
+    ]
 
 
 @pytest.mark.parametrize("change", ["health_config", "literal_endpoint", "injected_credential"])

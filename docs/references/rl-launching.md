@@ -381,6 +381,19 @@ The loader retries its prompt up to `trainer.rollout_buffer.max_stale_retries` t
 After that the prompt waits for its next turn in the prompt order. A rejection frees capacity
 in the same family.
 
+With rolling quotas, `async/stale_count/<family>/<reason>` counts each attempt the buffer
+rejects as stale, including retries. If the family’s next opening falls after the last
+planned update, the buffer counts the attempt only under `beyond_run`, even if it arrived
+late. Otherwise, `on_arrival` means the group already exceeded the age limit at the latest
+published policy step. `at_next_slot` means the group was within the limit at that step
+but would be too old at its family’s next opening. If the trainer has already taken the
+last batch within the group’s age limit, raising the family quota cannot help.
+
+W&B and FineStore batch metrics omit stale rejections after the trainer takes the last
+batch. At shutdown, the trainer logs these counts under `rollout_drain` and sends them
+to training telemetry if enabled. For a run total, sum the batch counts from either
+W&B or FineStore. If the log has a final `rollout_drain` entry, add its counts once.
+
 For Mochi’s `train-long-agentic` preset, [pass a setting](../recipes/rl-experiments.md#change-one-input)
 with `--set trainer.rollout_buffer.batch_policy=rolling`. The runner derives the counts from
 the preset’s batch mix and batch size.
@@ -439,8 +452,8 @@ records may remain unuploaded.
 The trainer worker arms a 300-second watchdog before draining checkpoint
 uploads. It stays armed until the worker exits, including while Python joins
 the event loop's executor. The Iris task runtime reclaims the training cluster
-after the driver exits. The trainer still closes external resources and
-flushes reports and trajectory retention before returning.
+after the driver exits. The trainer closes external resources and flushes
+reports before returning.
 
 Each Ray node writes to its own Iris task's stdout and stderr. Use the job
 logs to see output across the gang. Ray's C++ and Python services default to

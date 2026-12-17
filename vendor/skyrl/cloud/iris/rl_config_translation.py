@@ -247,19 +247,6 @@ def _data_override(value: Any) -> Any:
     return json.loads(value)
 
 
-def _apply_trajectory_retention_path(generator: Dict[str, Any], experiments_dir: str, job_name: str) -> None:
-    retention = dict(generator.get("trajectory_retention", {}))
-    if not retention.get("output_path") and experiments_dir and job_name:
-        retention["output_path"] = join_resource_path(
-            experiments_dir,
-            job_name,
-            "trace_jobs",
-            "training_trajectories",
-        )
-    if retention:
-        generator["trajectory_retention"] = retention
-
-
 def _apply_loop_judge_trace_root(generator: Dict[str, Any], exp_args: Mapping[str, Any]) -> None:
     """Bind the judge trace root to the launch's durable trace-jobs root.
 
@@ -268,6 +255,11 @@ def _apply_loop_judge_trace_root(generator: Dict[str, Any], exp_args: Mapping[st
     """
     judge = dict(generator.get("loop_judge", {}))
     if judge.get("enabled"):
+        if "judge_masked_timeouts" not in judge:
+            raise ValueError(
+                "generator.loop_judge.enabled=true requires an explicit generator.loop_judge.judge_masked_timeouts; "
+                "set it true to un-mask a judged wall-clock timeout or false to leave masked timeouts unjudged"
+            )
         trace_jobs_root = str(exp_args.get("trace_jobs_root", ""))
         if not trace_jobs_root:
             raise ValueError("generator.loop_judge.enabled=true requires the launch to supply trace_jobs_root")
@@ -323,11 +315,8 @@ def _skyrl_config_sections(
         trainer["ckpt_path"] = exp_args["checkpoint_root"]
     elif not trainer.get("ckpt_path") and experiments_dir and job_name:
         trainer["ckpt_path"] = join_resource_path(experiments_dir, job_name, "checkpoints")
-    _apply_trajectory_retention_path(generator, experiments_dir, job_name)
     _apply_loop_judge_trace_root(generator, exp_args)
     _reject_loop_judging_without_a_judge_session(generator, environment)
-    if exp_args.get("trajectory_root"):
-        generator.setdefault("trajectory_retention", {})["output_path"] = exp_args["trajectory_root"]
     if exp_args.get("resume_checkpoint_count") is not None:
         trainer["max_ckpts_to_keep"] = int(exp_args["resume_checkpoint_count"])
     if exp_args.get("seed") is not None:
