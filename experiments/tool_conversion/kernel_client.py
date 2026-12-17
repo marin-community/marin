@@ -3,12 +3,15 @@
 
 """Example client written into the workspace by a visible Bash setup call.
 
-This executes stdin in a real local IPython kernel. It is not a model-facing
+This executes stdin in a local IPython kernel when the setup call could start one,
+and otherwise runs the cell directly in this interpreter. It is not a model-facing
 tool and is not silently installed: a converted demonstration must include its
 file creation and kernel startup before invoking it through Bash.
 Read README.md, "Scope and limits — read before reuse", before using this entry point.
 """
 
+import ast
+import os
 import sys
 import time
 import traceback
@@ -19,23 +22,34 @@ try:
 except ImportError:
     BlockingKernelClient = None
 
+KERNEL_STARTUP_SECONDS = 30
+DIRECT_NOTICE = "kernel unavailable; executing the cell directly — state does not persist between cells"
+
 
 def run_cell_direct() -> None:
     """Execute the cell in this interpreter when no kernel can start.
 
-    The persistent-kernel contract degrades to per-cell execution: stdout, stderr and
-    error exit status still flow through, but state does not survive between cells. The
-    degradation is announced on stderr so the conversation can see it.
+    The persistent-kernel contract degrades to per-cell execution: stdout, stderr,
+    printed final values and error exit status still flow through, but state does not
+    survive between cells. The degradation is announced on stderr so the conversation
+    can see it.
     """
-    print(
-        "kernel unavailable; executing the cell directly — state does not persist between cells",
-        file=sys.stderr,
-        flush=True,
-    )
+    print(DIRECT_NOTICE, file=sys.stderr, flush=True)
     failed = False
     try:
-        code = sys.stdin.read()
-        exec(compile(code, "<cell>", "exec"), {"__name__": "__main__"})
+        # The client lives in a temporary directory, so the task workspace needs an
+        # explicit entry on the import path.
+        workspace = os.getcwd()
+        if workspace not in sys.path:
+            sys.path.insert(0, workspace)
+        module = ast.parse(sys.stdin.read(), "<cell>", "exec")
+        last_expression = module.body.pop() if module.body and isinstance(module.body[-1], ast.Expr) else None
+        scope = {"__name__": "__main__"}
+        exec(compile(module, "<cell>", "exec"), scope)
+        if last_expression is not None:
+            value = eval(compile(ast.Expression(last_expression.value), "<cell>", "eval"), scope)
+            if value is not None:
+                print(repr(value), flush=True)
     except SystemExit:
         raise
     except BaseException:
@@ -45,13 +59,31 @@ def run_cell_direct() -> None:
         raise SystemExit(1)
 
 
+def kernel_exited(connection_file: Path) -> bool:
+    """Whether the kernel launched by the setup call is no longer running."""
+    try:
+        pid = int(connection_file.with_name("kernel.pid").read_text())
+    except FileNotFoundError:
+        return False
+    except ValueError:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
 def main() -> None:
-    if BlockingKernelClient is None:
+    connection_file = Path(sys.argv[1])
+    if BlockingKernelClient is None or connection_file.with_name("no-kernel").exists():
         run_cell_direct()
         return
-    deadline = time.monotonic() + 30
-    while not Path(sys.argv[1]).exists():
-        if time.monotonic() >= deadline:
+    deadline = time.monotonic() + KERNEL_STARTUP_SECONDS
+    while not connection_file.exists():
+        if time.monotonic() >= deadline or kernel_exited(connection_file):
             # The kernel never started (no deps or a failed launch): degrade to direct
             # execution rather than failing every cell of the conversation.
             run_cell_direct()
@@ -62,7 +94,7 @@ def main() -> None:
     client.start_channels()
     failed = False
     try:
-        client.wait_for_ready(timeout=30)
+        client.wait_for_ready(timeout=KERNEL_STARTUP_SECONDS)
         request = client.execute(sys.stdin.read(), store_history=True, stop_on_error=True)
         deadline = time.monotonic() + 120
         while True:

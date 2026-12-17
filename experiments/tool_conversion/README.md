@@ -67,17 +67,18 @@ original trace in the residual selection; no partially converted row is accepted
 | `web-search(query)` | Residual | Requires an actual configured search backend and a compatible response contract |
 | Unrecognized tool sets | Error | Outside the pinned campaign contract; see the scope section |
 
-The first Bash call writes the Python client, attempts a user-level install of
-`ipykernel` and `jupyter_client` if either import fails, and starts a local IPython
-kernel if both imports succeed. Each call passes the original cell through a
-quoted, collision-checked heredoc. Calls that connect to the kernel share state
-and display final expressions without replaying previous cells.
+The first Bash call writes the Python client and starts a local IPython kernel when
+the environment already provides `ipykernel` and `jupyter_client`; it does not
+install them, so the sandbox image owns that provisioning. Each call passes the
+original cell through a quoted, collision-checked heredoc. Calls that connect to
+the kernel share state and display final expressions without replaying previous
+cells.
 
-If `jupyter_client` cannot be imported or the kernel connection file fails to
-appear before the startup timeout, the client reports the fallback on stderr and
-executes the cell directly in a fresh Python process. Direct execution loses
-state between cells and implicit display of final expressions. The environment
-must provide Python 3 and the original task's packages and files.
+If the dependencies are missing, or the kernel exits before writing its connection
+file, the client reports the fallback on stderr and executes the cell directly in a
+fresh Python process. Direct execution also displays a final expression and imports
+modules from the task's working directory, but loses state between cells. The
+environment must provide Python 3 and the original task's packages and files.
 
 The target is the `command` argument shared by Pi Bash and OpenCode Bash.
 The implementation does not translate timeout units between those harnesses.

@@ -151,8 +151,14 @@ def test_unreviewed_selection_is_rejected_before_creating_outputs(tmp_path):
 
 @pytest.mark.parametrize(
     "code,expected_stdout,expected_exit_code",
-    [("print('direct-exec')", "direct-exec\n", 0), ("raise ValueError('cell failed')", "", 1)],
-    ids=["success", "error"],
+    [
+        ("print('direct-exec')", "direct-exec\n", 0),
+        ("raise ValueError('cell failed')", "", 1),
+        ("x = [1, 2]\nx", "[1, 2]\n", 0),
+        ("x = 1", "", 0),
+        ("2 + 2", "4\n", 0),
+    ],
+    ids=["success", "error", "final-expression", "assignment-only", "bare-expression"],
 )
 def test_kernel_client_runs_cells_without_jupyter(tmp_path, code, expected_stdout, expected_exit_code):
     client = Path(kernel.__file__).with_name("kernel_client.py")
@@ -167,6 +173,33 @@ def test_kernel_client_runs_cells_without_jupyter(tmp_path, code, expected_stdou
     assert result.returncode == expected_exit_code
     assert result.stdout == expected_stdout
     assert result.stderr
+
+
+def test_kernel_client_fallback_imports_workspace_modules(tmp_path):
+    (tmp_path / "solution.py").write_text("def answer():\n    return 42\n")
+    client = Path(kernel.__file__).with_name("kernel_client.py")
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(client), str(tmp_path / "kernel.json")],
+        input="from solution import answer\nanswer()",
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert (result.returncode, result.stdout) == (0, "42\n")
+
+
+def test_kernel_client_skips_the_startup_wait_when_setup_skipped_the_launch(tmp_path):
+    (tmp_path / "no-kernel").write_text("")
+    client = Path(kernel.__file__).with_name("kernel_client.py")
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(client), str(tmp_path / "kernel.json")],
+        input="print('no wait')",
+        capture_output=True,
+        text=True,
+        timeout=2,
+    )
+    assert (result.returncode, result.stdout) == (0, "no wait\n")
 
 
 def test_parallel_notebook_calls_do_not_imply_cell_execution_order():
