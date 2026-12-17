@@ -78,6 +78,8 @@ EARLY_LAYERS = 17
 """Every attention head below this layer writes less than 1% of the stream."""
 CANCELLING_HEADS = (40, 1, 44, 2)
 """The heads of the hero's last layer that cancel its late spike, largest first."""
+USEFUL_LAST_HEADS = ((40, 1), (40, 1, 43), (40, 1, 43, 44), (40, 1, 43, 44, 2, 39))
+"""Sets of last-layer heads to keep, by how much removing each head alone costs. All others go together."""
 COPY_ROWS_PER_KIND = 64
 
 
@@ -217,6 +219,10 @@ def build_arms(num_layers: int, num_heads: int, global_every: int, spike_layer: 
     for label, kept in (("largest", CANCELLING_HEADS[:1]), ("largest4", CANCELLING_HEADS)):
         others = tuple(h for h in range(num_heads) if h not in kept)
         arms.append(EditArm(f"spike-canceller-only-{label}", without_heads(spike_layer + 1, others), full=True))
+    for kept in USEFUL_LAST_HEADS:
+        others = tuple(h for h in range(num_heads) if h not in kept)
+        label = "-".join(str(h) for h in kept)
+        arms.append(EditArm(f"last-layer-heads-{label}", without_heads(spike_layer + 1, others), full=True))
     for mean, label in ((True, "mean"), (False, "zero")):
         for branch in BRANCHES:
             arms.extend(EditArm(f"{branch}-layer{i}-{label}", without((branch, (i,)), mean=mean)) for i in every)
