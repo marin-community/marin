@@ -24,7 +24,7 @@ from shellbox.machine import (
     PackageSpec,
     ShellStatus,
 )
-from shellbox.transfer import download_files
+from shellbox.transfer import DownloadRejected, download_files
 
 UNSUPPORTED_COMMAND = "unsupported-native-command-with-a-long-name-for-output-truncation-testing"
 UNSUPPORTED_OUTPUT_LIMIT_BYTES = 64
@@ -292,21 +292,23 @@ def test_command_timeout_reuses_the_real_shellsim_machine(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "limits",
+    ("limits", "rejected"),
     [
-        {"max_files": 1, "max_bytes": 1024, "max_file_bytes": 1024},
-        {"max_files": 8, "max_bytes": 3, "max_file_bytes": 1024},
-        {"max_files": 8, "max_bytes": 1024, "max_file_bytes": 1},
+        ({"max_files": 1, "max_bytes": 1024, "max_file_bytes": 1024}, False),
+        ({"max_files": 8, "max_bytes": 3, "max_file_bytes": 1024}, False),
+        ({"max_files": 8, "max_bytes": 1024, "max_file_bytes": 1}, True),
     ],
+    ids=["file-budget", "byte-budget", "per-file-limit"],
 )
-def test_download_rejects_file_and_byte_overflow(limits):
+def test_download_rejects_file_and_byte_overflow(limits, rejected):
     async def check():
         machine = await ShellSimMachineFactory().create(MachineSpec(PackageSpec()))
         try:
             result = await machine.run(Command(("sh", "-c", "printf aa > first; printf bb > second")))
             assert result.exit_code == 0
-            with pytest.raises(RuntimeError):
+            with pytest.raises(RuntimeError) as error:
                 await download_files(machine, ("/workspace",), timeout=10, **limits)
+            assert isinstance(error.value, DownloadRejected) is rejected
         finally:
             await machine.close()
 

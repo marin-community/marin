@@ -14,13 +14,14 @@ from types import MappingProxyType
 import yaml
 from evalrecords.eval_policy import source_config_digest
 from evalrecords.records import EvalRef, EvalTaskRef, EvaluationSelection, HarborRef, ModelConfigRef
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.harbor.agent_context import MODEL_INFO_KEY, served_model_info
 from marin.evaluation.harbor.driver_config import HarborDatasetKind, ValidatedHarborConfig
 from marin.evaluation.harbor.runner import HarborExecutor
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import EvalExecutor
-from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS
 from rigging.secrets import SecretSpec
+from shellbox.deployment import DAYTONA_API_KEY, DAYTONA_EGRESS
 
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.evaluation.curated import requires_judge
@@ -29,19 +30,7 @@ logger = logging.getLogger(__name__)
 
 _DAYTONA_ENVIRONMENT_TYPE = "daytona"
 # Evals run only in the Daytona eval org; RL and data keys never reach this launcher.
-DAYTONA_SECRET_ENV: Mapping[str, SecretSpec] = MappingProxyType(
-    {
-        DAYTONA_API_KEY: (
-            "env:DAYTONA_EVAL_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
-        )
-    }
-)
-_TOGETHER_API_KEY_SECRET: SecretSpec = (
-    "env:TOGETHER_API_KEY",
-    "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest",
-)
-_VERIFIER_SECRET_ENV: Mapping[str, SecretSpec] = MappingProxyType({"TOGETHER_API_KEY": _TOGETHER_API_KEY_SECRET})
+DAYTONA_EVAL_SECRET: SecretSpec = (f"secret:{DAYTONA_EVAL_API_KEY_ENV}",)
 # Destinations beyond Iris's base egress allowlist (iris.cluster.egress). The
 # orchestrator job declares them; they take effect on clusters that enforce the
 # allowlist.
@@ -65,9 +54,9 @@ class HarborDefinition:
         return rules
 
     def secret_env_for(self, config: ValidatedHarborConfig) -> Mapping[str, SecretSpec]:
-        secret_env = dict(DAYTONA_SECRET_ENV) if config.environment == _DAYTONA_ENVIRONMENT_TYPE else {}
+        secret_env = {DAYTONA_API_KEY: DAYTONA_EVAL_SECRET} if config.environment == _DAYTONA_ENVIRONMENT_TYPE else {}
         for key in config.verifier_env_keys:
-            secret_env.setdefault(key, _VERIFIER_SECRET_ENV.get(key, (f"env:{key}",)))
+            secret_env.setdefault(key, (f"secret:{key}",))
         return MappingProxyType(secret_env)
 
     def record_ref_for(self, config: ValidatedHarborConfig, runtime_task_limit: int | None) -> EvalRef:

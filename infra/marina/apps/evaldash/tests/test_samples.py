@@ -6,6 +6,8 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from evaldash.attempt_transcript import attempt_trajectory
+from evaldash.fixtures import build_native_fixtures
 from evaldash.samples import fetch_artifact, fetch_samples, list_sample_tasks
 from evalrecords.lm_eval_samples import export_lm_eval_samples, sample_from_lm_eval
 from evalrecords.records import MetricKind
@@ -587,3 +589,243 @@ def test_missing_selected_sample_metric_is_reported_without_using_saved_verdict(
     assert page.available is False
     assert page.error is not None
     assert page.rows == ()
+
+
+def test_harbor_verifier_output_is_available_to_sample_viewer(tmp_path) -> None:
+    results = tmp_path / "results"
+    trial_id = "fix-git__abc123"
+    sample = EvalSample(task="terminal-bench", doc_id="fix-git", kind=SampleKind.AGENTIC, metrics={"reward": 0.0})
+    with EvaluationStore.open(str(results), writer_id="harbor") as store:
+        store.add_sample(sample, trial_id=trial_id)
+        store.seal()
+    trial_dir = results / "harbor_jobs" / "harbor_terminal-bench_e217262a908e" / trial_id
+    for attempt, stdout in (("000", "superseded"), ("001", "FAILED tests/test_outputs.py::test_merge")):
+        verifier_dir = trial_dir / "attempts" / attempt / "verifier"
+        verifier_dir.mkdir(parents=True)
+        (verifier_dir / "test-stdout.txt").write_text(stdout)
+    (trial_dir / "result.json").write_text(json.dumps({"trial_relpath": f"{trial_id}/attempts/001"}))
+
+    row = fetch_samples(str(results), "terminal-bench", offset=0, limit=10, correct="all").rows[0]
+
+    assert row.trial_id == trial_id
+    stdout = fetch_artifact(str(results), row.verifier_uris.stdout)
+    assert stdout.text == "FAILED tests/test_outputs.py::test_merge"
+    assert stdout.uri == row.verifier_uris.stdout
+    stderr = fetch_artifact(str(results), row.verifier_uris.stderr)
+    assert stderr.available is False
+    assert stderr.reason == "not written by this trial"
+    assert fetch_artifact(str(results), f"harbor-verifier://{trial_id}/../../result.json").available is False
+
+
+def test_curated_generation_sample_links_its_attempt_conversation(tmp_path) -> None:
+    build_native_fixtures(str(tmp_path))
+    results = str(tmp_path / "native-fixture-gsm8k-0shot" / "results")
+
+    row, other = fetch_samples(results, "gsm8k-0shot", offset=0, limit=2, correct="all").rows
+    artifact = fetch_artifact(results, row.trajectory_uri)
+    capped = fetch_artifact(results, other.trajectory_uri, max_bytes=16)
+
+    assert not capped.available
+    assert artifact.available
+    assert not fetch_artifact(results, "evaluation-attempt://evaluation/attempts/absent.json").available
+    user, agent = json.loads(artifact.text)["steps"]
+    assert (user["source"], agent["source"]) == ("user", "agent")
+    assert agent["message"].startswith("The answer is")
+    assert "adding the terms" in agent["reasoning_content"]
+    assert agent["metrics"] == {"prompt_tokens": 16, "completion_tokens": 8}
+
+
+@pytest.mark.parametrize("legacy_step_messages", [False, True])
+def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_made_them(
+    legacy_step_messages: bool,
+) -> None:
+    call = {"id": "call-1", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
+    messages = [
+        {"role": "system", "content": "Use the shell."},
+        {"role": "user", "content": "How many files are in /tmp?"},
+        {"role": "assistant", "content": "None."},
+        {"role": "user", "content": "List the files."},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call-1", "content": "a.txt"},
+        {"role": "assistant", "content": "There is one file."},
+    ]
+    look = {"metadata": {"reasoning": "Look first."}, "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+    done = {"metadata": {}, "usage": {"prompt_tokens": 14, "completion_tokens": 5}, "stop_reason": "stop"}
+    steps = (
+        [{"messages": messages[:5], "turn": look}, {"messages": messages, "turn": done}]
+        if legacy_step_messages
+        else [{"message_index": 4, "turn": look}, {"message_index": 6, "turn": done}]
+    )
+
+    trajectory = attempt_trajectory({"conversations": [{"messages": messages, "steps": steps}]})
+
+    assert [step["source"] for step in trajectory["steps"]] == ["system", "user", "agent", "user", "agent", "agent"]
+    example, called = trajectory["steps"][2], trajectory["steps"][4]
+    assert example["reasoning_content"] is None
+    assert example["metrics"] == {}
+    assert called["reasoning_content"] == "Look first."
+    assert called["tool_calls"] == [{"tool_call_id": "call-1", "function_name": "bash", "arguments": {"command": "ls"}}]
+    assert called["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.txt"}]
+    assert trajectory["final_metrics"] == {"total_prompt_tokens": 24, "total_completion_tokens": 7}
+
+
+def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conversation() -> None:
+    def conversation(messages: list[dict], reasoning: str) -> dict:
+        return {"messages": messages, "steps": [{"messages": messages, "turn": {"metadata": {"reasoning": reasoning}}}]}
+
+    task = [{"role": "system", "content": "Use the shell."}, {"role": "user", "content": "Fix the bug."}]
+    call = {"id": "call-1", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
+    looked = {"role": "assistant", "content": "", "tool_calls": [call]}
+    listing = {"role": "tool", "tool_call_id": "call-1", "content": "a.py"}
+    rejected = {"role": "assistant", "content": "It is fixed."}
+    correction = {"role": "user", "content": "Tool call error:\n\n<error>\nNo tool calls found.\n</error>"}
+    # The harness sends the history back with the reply's reasoning attached, null for its empty content and
+    # its tool arguments serialized again, and leaves a rejected reply out.
+    resent_call = {"id": "call-1", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}
+    sent_back = [
+        *task,
+        {"role": "assistant", "content": None, "tool_calls": [resent_call], "reasoning": "Look first."},
+        listing,
+    ]
+    evidence = {
+        "item": {"operation": {"kind": "agent_episode", "harness": {"kind": "mini-swe-agent"}}},
+        "conversations": [
+            conversation([*task, looked], "Look first."),
+            conversation([*sent_back, rejected], "Done, I think."),
+            conversation([*sent_back, correction, {"role": "assistant", "content": "Patching."}], "Patch it."),
+            conversation(
+                [{"role": "user", "content": "Summarize the fix."}, {"role": "assistant", "content": "Done."}], ""
+            ),
+        ],
+    }
+
+    steps = attempt_trajectory(evidence)["steps"]
+
+    assert [step["source"] for step in steps] == ["system", "user", "agent", "agent", "user", "agent", "user", "agent"]
+    assert [step["reasoning_content"] for step in steps if step["source"] == "agent"] == [
+        "Look first.",
+        "Done, I think.",
+        "Patch it.",
+        "",
+    ]
+    assert steps[2]["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.py"}]
+    # The harness's own error marks the reply it ran nothing from.
+    assert "not_run" not in steps[2].get("annotations", {})
+    assert "No tool calls found." in steps[3]["annotations"]["not_run"]
+
+
+def test_attempt_trajectory_keeps_a_turn_that_repeats_an_earlier_one() -> None:
+    def conversation(usage: dict) -> dict:
+        messages = [{"role": "user", "content": "Is it done?"}, {"role": "assistant", "content": "Yes."}]
+        return {"messages": messages, "steps": [{"messages": messages, "turn": {"usage": usage}}]}
+
+    evidence = {"conversations": [conversation({"prompt_tokens": 5}), conversation({"prompt_tokens": 7})]}
+
+    trajectory = attempt_trajectory(evidence)
+
+    assert [step["source"] for step in trajectory["steps"]] == ["user", "agent", "agent"]
+    assert trajectory["final_metrics"]["total_prompt_tokens"] == 12
+
+
+def test_mini_swe_agent_format_error_marks_the_reply_not_run() -> None:
+    # EvalDash's image does not carry the rollout engine; the repository's test environment does.
+    mini_swe = pytest.importorskip("rolloutengine.agents.mini_swe.agent")
+    task = [{"role": "user", "content": "Fix the bug."}]
+    reply = {"role": "assistant", "content": "It is fixed."}
+    evidence = {
+        "item": {"operation": {"harness": {"kind": "mini-swe-agent"}}},
+        "conversations": [
+            {"messages": [*task, reply], "steps": [{"messages": [*task, reply], "turn": {}}]},
+            # The prompt mini-swe-agent itself builds for a reply it could not act on.
+            {"messages": [*task, mini_swe.FormatError("No tool calls found.").message], "steps": []},
+        ],
+    }
+
+    assert "No tool calls found." in attempt_trajectory(evidence)["steps"][1]["annotations"]["not_run"]
+
+
+def test_attempt_trajectory_shows_messages_kept_by_a_compaction_once() -> None:
+    def conversation(messages: list[dict]) -> dict:
+        return {"messages": messages, "steps": [{"messages": messages, "turn": {}}]}
+
+    def call(name: str) -> dict:
+        tool_call = {"id": name, "function": {"name": "bash", "arguments": "{}"}}
+        return {"role": "assistant", "content": "", "tool_calls": [tool_call]}
+
+    def result(name: str) -> dict:
+        return {"role": "tool", "tool_call_id": name, "content": f"{name} output"}
+
+    start = [{"role": "system", "content": "Use the shell."}, {"role": "user", "content": "Fix the bug."}]
+    summary = {"role": "user", "content": "Earlier work, summarized."}
+    evidence = {
+        "conversations": [
+            conversation([*start, call("a")]),
+            conversation([*start, call("a"), result("a"), call("b")]),
+            # The harness compacts: a summary replaces the history, and the latest call and result follow it.
+            conversation([start[0], summary, call("b"), result("b"), call("c")]),
+        ]
+    }
+
+    steps = attempt_trajectory(evidence)["steps"]
+
+    assert [step["source"] for step in steps] == ["system", "user", "agent", "agent", "user", "agent"]
+    assert steps[4]["message"] == "Earlier work, summarized."
+    assert steps[4]["annotations"] == {
+        "context": "resumes the conversation as of step 1",
+        "then_sent_again": "steps 4",
+    }
+    assert steps[3]["observation"]["results"] == [{"source_call_id": "b", "content": "b output"}]
+
+
+def test_attempt_trajectory_reads_terminus_replies_as_commands_and_their_terminal_output() -> None:
+    def reply(**fields: object) -> dict:
+        return {"role": "assistant", "content": json.dumps(fields)}
+
+    task = {"role": "user", "content": "Solve the task. Reply with JSON."}
+    listed = reply(analysis="Nothing yet.", plan="List files.", commands=[{"keystrokes": "ls\n", "duration": 0.1}])
+    screen = {"role": "user", "content": "New Terminal Output:\nroot@box:/app# ls\na.py"}
+    broken = {"role": "assistant", "content": '{"analysis": "Write it.", "commands": [{"keystrokes": "cat > a.py'}
+    rejection = {
+        "role": "user",
+        "content": (
+            "Previous response had parsing errors:\n"
+            "ERROR: Invalid JSON: Expecting ',' delimiter: line 1 column 60 (char 59)"
+            " | Content preview: '{\"analysis\"'...\n\n"
+            "Please fix these issues and provide a proper JSON response."
+        ),
+    }
+    prefixed = {
+        "role": "assistant",
+        "content": "<tool_call>\n" + reply(analysis="Done.", plan="", commands=[], task_complete=True)["content"],
+    }
+    messages = [task, listed, screen, broken, rejection, prefixed]
+    evidence = {
+        "item": {"operation": {"kind": "agent_episode", "harness": {"kind": "terminus-2"}}},
+        "conversations": [
+            {"messages": messages, "steps": [{"messages": messages[:end], "turn": {}} for end in (2, 4, 6)]},
+            # A context handoff starts over from the task with a summary the harness wrote.
+            {"messages": [task, {"role": "assistant", "content": "Summary so far."}], "steps": []},
+        ],
+    }
+
+    trajectory = attempt_trajectory(evidence)
+    prompt, ran, unread, finished, summary = trajectory["steps"]
+
+    assert trajectory["agent"] == {"name": "terminus-2"}
+    assert prompt["source"] == "user"
+    assert ran["message"] == "**Analysis**\n\nNothing yet.\n\n**Plan**\n\nList files."
+    assert ran["tool_calls"] == [
+        {"tool_call_id": None, "function_name": "bash_command", "arguments": {"keystrokes": "ls\n", "duration": 0.1}}
+    ]
+    assert ran["observation"]["results"] == [{"content": screen["content"]}]
+    # The harness could not read this reply and ran none of it, so it keeps its text.
+    assert (unread["message"], unread["tool_calls"]) == (broken["content"], [])
+    assert "Invalid JSON: Expecting ',' delimiter: line 1 column 60 (char 59)" in unread["annotations"]["not_run"]
+    assert "Content preview" not in unread["annotations"]["not_run"]
+    assert unread["observation"]["results"] == [{"content": rejection["content"]}]
+    assert finished["message"] == "**Before the JSON**\n\n<tool_call>\n\n**Analysis**\n\nDone."
+    assert finished["annotations"]["task_complete"] == "true"
+    assert summary["annotations"] == {
+        "context": "resumes the conversation as of step 1",
+        "origin": "prompt, not a model turn",
+    }

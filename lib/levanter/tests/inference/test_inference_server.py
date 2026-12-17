@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
+import json
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import equinox as eqx
@@ -17,6 +19,7 @@ from levanter.testing.model_configs import llama_test_config
 from levanter.trainer import TrainerConfig
 
 try:
+    import uvicorn
     from fastapi import HTTPException
     from fastapi.testclient import TestClient
     from openai.types import Completion
@@ -205,6 +208,74 @@ def test_endpoints_exist(test_client):
     assert "/v1/chat/completions" in routes
 
 
+@pytest.mark.parametrize(
+    ("times_out", "interrupts"),
+    [
+        pytest.param(False, False, id="drained"),
+        pytest.param(True, False, id="timeout"),
+        pytest.param(True, True, id="interrupted"),
+    ],
+)
+def test_shutdown_during_generation(
+    times_out, interrupts, monkeypatch, trainer_config, inference_server_config, generated_model_and_tokenizer
+):
+    model, tokenizer = generated_model_and_tokenizer
+    config = dataclasses.replace(inference_server_config, shutdown_timeout=1 if times_out else 30)
+    with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
+        server = InferenceServer.create(config, model, tokenizer)
+
+    ctx = server.inference_context
+    generation_started = threading.Event()
+    allow_generation = threading.Event()
+    original_execute = ctx._execute_batch
+    interruption = KeyboardInterrupt()
+
+    def run_server(_server):
+        if interrupts:
+            raise interruption
+
+    def blocked_execute(requests):
+        generation_started.set()
+        assert allow_generation.wait(timeout=20)
+        original_execute(requests)
+
+    payload = {
+        "model": TEST_MODEL_NAME,
+        "messages": [{"role": "user", "content": "Hello"}],
+        "max_tokens": 2,
+        "seed": 483,
+    }
+    try:
+        with TestClient(server.app) as client, ThreadPoolExecutor(max_workers=2) as executor:
+            warmup = client.post("/v1/chat/completions", json=payload)
+            assert warmup.status_code == 200, warmup.text
+            monkeypatch.setattr(ctx, "_execute_batch", blocked_execute)
+            monkeypatch.setattr(uvicorn.Server, "run", run_server)
+            result = executor.submit(client.post, "/v1/chat/completions", json=payload)
+            try:
+                assert generation_started.wait(timeout=10)
+                stopping = executor.submit(server.serve)
+                assert ctx.shutdown_event.wait(timeout=5)
+                if times_out:
+                    error = stopping.exception(timeout=5)
+                    if interrupts:
+                        assert error is interruption
+                    else:
+                        assert isinstance(error, TimeoutError)
+                    assert not result.done()
+                else:
+                    with pytest.raises(TimeoutError):
+                        stopping.result(timeout=2)
+            finally:
+                allow_generation.set()
+
+            if not times_out:
+                stopping.result(timeout=10)
+            assert result.result(timeout=15).status_code == 200
+    finally:
+        server.shutdown()
+
+
 def test_models_endpoint_reports_the_configured_model(test_client):
     """A client discovering the server (OpenAI SDK, dashboards) reads the id it should send back."""
     client, server = test_client
@@ -216,6 +287,39 @@ def test_models_endpoint_reports_the_configured_model(test_client):
     assert payload["object"] == "list"
     assert [model["id"] for model in payload["data"]] == [server.config.model_name]
     assert payload["data"][0]["max_model_len"] == server.inference_context.engine.config.max_seq_len
+
+
+def test_chat_max_completion_tokens_takes_precedence(test_client):
+    client, _server = test_client
+
+    schema = client.get("/openapi.json").json()["components"]["schemas"]["ChatCompletionRequest"]
+    assert {"max_tokens", "max_completion_tokens"} <= schema["properties"].keys()
+
+    payload = {
+        "model": TEST_MODEL_NAME,
+        "messages": [{"role": "user", "content": "Hello"}],
+        "n": 2,
+        "seed": 483,
+        "logprobs": True,
+        "max_completion_tokens": 5,
+    }
+    complete = client.post("/v1/chat/completions", json=payload)
+    assert complete.status_code == 200, complete.text
+    assert complete.json()["usage"]["completion_tokens"] == 10
+
+    streamed = client.post("/v1/chat/completions", json={**payload, "max_tokens": 2, "stream": True})
+    assert streamed.status_code == 200, streamed.text
+    data_prefix = "data: "
+    events = [line.removeprefix(data_prefix) for line in streamed.text.splitlines() if line.startswith(data_prefix)]
+    assert events[-1] == "[DONE]"
+    chunks = [json.loads(event) for event in events[:-1]]
+    stream_scores = {
+        choice["index"]: choice["logprobs"]["content"]
+        for chunk in chunks
+        for choice in chunk["choices"]
+        if choice["logprobs"] is not None
+    }
+    assert stream_scores == {choice["index"]: choice["logprobs"]["content"] for choice in complete.json()["choices"]}
 
 
 def test_chat_completion_without_a_chat_template_is_rejected(test_client, monkeypatch, local_gpt2_tokenizer):

@@ -16,6 +16,7 @@ with. A server's own key pair is its identity: the hub records rows under the
 `cluster` the sender's key authenticates, never a value the sender asserts.
 """
 
+import ipaddress
 import json
 from dataclasses import dataclass
 from enum import StrEnum
@@ -74,6 +75,33 @@ class GcpDeployment:
 
 
 @dataclass(frozen=True)
+class K8sToleration:
+    """Kubernetes pod toleration."""
+
+    key: str
+    operator: str = "Equal"
+    value: str = ""
+    effect: str = "NoSchedule"
+
+
+@dataclass(frozen=True)
+class K8sIngress:
+    """Traefik HTTPS ingress and optional source-IP allowlist for a Finelog server."""
+
+    host: str
+    ingress_class: str = "traefik"
+    cluster_issuer: str = "letsencrypt-http01-prod"
+    tls_secret: str = "finelog-tls"
+    allow_source_ranges: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.host:
+            raise ValueError("deployment.k8s.ingress.host must be non-empty")
+        for source in self.allow_source_ranges:
+            ipaddress.ip_network(source, strict=False)
+
+
+@dataclass(frozen=True)
 class K8sDeployment:
     """Kubernetes deployment knobs."""
 
@@ -104,6 +132,13 @@ class K8sDeployment:
     # preempt it off the shared control node. The cluster substrate owns that
     # PriorityClass; the Finelog stack only references it.
     priority_class_name: str | None = None
+    # Additional pod nodeSelector entries merged alongside kubernetes.io/arch.
+    node_selector: tuple[tuple[str, str], ...] = ()
+    tolerations: tuple[K8sToleration, ...] = ()
+    ingress: K8sIngress | None = None
+    # Optional Kubernetes/VSO Secret mounted read-only at `/run/rigging/secrets`
+    # so Finelog can read `file:/run/rigging/secrets/...` credentials directly.
+    secrets_volume_secret_name: str | None = None
 
     def __post_init__(self) -> None:
         if self.storage_gb <= 0:
@@ -343,8 +378,55 @@ def _build_forwarding(raw: dict, path: Path) -> ForwardingConfig:
     )
 
 
+def _build_k8s_toleration(raw: object) -> K8sToleration:
+    if not isinstance(raw, dict) or "key" not in raw:
+        raise ValueError("deployment.k8s.tolerations entries must be mappings with a `key`")
+    defaults = K8sToleration(key=str(raw["key"]))
+    return K8sToleration(
+        key=str(raw["key"]),
+        operator=str(raw.get("operator", defaults.operator)),
+        value=str(raw.get("value", defaults.value)),
+        effect=str(raw.get("effect", defaults.effect)),
+    )
+
+
+def _build_k8s_ingress(raw: object) -> K8sIngress:
+    if not isinstance(raw, dict) or "host" not in raw:
+        raise ValueError("deployment.k8s.ingress must be a mapping with a `host`")
+    defaults = K8sIngress(host=str(raw["host"]))
+    ranges_raw = raw.get("allow_source_ranges") or ()
+    if isinstance(ranges_raw, str) or not isinstance(ranges_raw, list | tuple):
+        raise ValueError("deployment.k8s.ingress.allow_source_ranges must be a list of CIDRs")
+    return K8sIngress(
+        host=str(raw["host"]),
+        ingress_class=str(raw.get("ingress_class", defaults.ingress_class)),
+        cluster_issuer=str(raw.get("cluster_issuer", defaults.cluster_issuer)),
+        tls_secret=str(raw.get("tls_secret", defaults.tls_secret)),
+        allow_source_ranges=tuple(str(r) for r in ranges_raw),
+    )
+
+
 def _build_k8s(raw: dict) -> K8sDeployment:
     defaults = K8sDeployment(namespace=raw["namespace"])
+    node_selector_raw = raw.get("node_selector")
+    if node_selector_raw is None:
+        node_selector: tuple[tuple[str, str], ...] = ()
+    elif isinstance(node_selector_raw, dict):
+        node_selector = tuple((str(k), str(v)) for k, v in node_selector_raw.items())
+    else:
+        raise ValueError("deployment.k8s.node_selector must be a mapping")
+
+    tolerations_raw = raw.get("tolerations")
+    if tolerations_raw is None:
+        tolerations: tuple[K8sToleration, ...] = ()
+    elif isinstance(tolerations_raw, list):
+        tolerations = tuple(_build_k8s_toleration(item) for item in tolerations_raw)
+    else:
+        raise ValueError("deployment.k8s.tolerations must be a list")
+
+    ingress_raw = raw.get("ingress")
+    ingress = _build_k8s_ingress(ingress_raw) if ingress_raw is not None else None
+
     return K8sDeployment(
         namespace=raw["namespace"],
         kubeconfig=raw.get("kubeconfig"),
@@ -359,6 +441,10 @@ def _build_k8s(raw: dict) -> K8sDeployment:
         memory_limit=str(raw.get("memory_limit", defaults.memory_limit)),
         object_storage_endpoint=raw.get("object_storage_endpoint"),
         priority_class_name=raw.get("priority_class_name"),
+        node_selector=node_selector,
+        tolerations=tolerations,
+        ingress=ingress,
+        secrets_volume_secret_name=raw.get("secrets_volume_secret_name"),
     )
 
 

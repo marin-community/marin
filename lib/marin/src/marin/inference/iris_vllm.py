@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
@@ -24,8 +24,11 @@ from rigging.network import interface_for_ipv4
 from rigging.timing import Duration, ExponentialBackoff
 
 from marin.inference.config import ServingGeometry
+from marin.inference.vllm_cache import RESTORE_DEADLINE_SECONDS, VllmCompilationCache, VllmCompilationCacheReference
 
 logger = logging.getLogger(__name__)
+
+_Read = TypeVar("_Read")
 
 _TIMEOUT_SECONDS = 30 * 60.0
 _POLL_SECONDS = 1.0
@@ -48,6 +51,9 @@ class VllmCoordinatorActor:
         self._vllm_primary_address = vllm_primary_address
         self._state = _GangState.WAITING
         self._stopped_followers: set[int] = set()
+        self._compilation_cache_shared = False
+        self._compilation_cache_reference: str | None = None
+        self._compilation_cache_restores: dict[int, bool] = {}
         self._lock = threading.Lock()
 
     def vllm_primary_address(self) -> str:
@@ -73,6 +79,25 @@ class VllmCoordinatorActor:
     def followers_stopped(self, task_indices: tuple[int, ...]) -> bool:
         with self._lock:
             return all(task_index in self._stopped_followers for task_index in task_indices)
+
+    def share_compilation_cache(self, reference_json: str | None) -> None:
+        """Latch the leader's cache reference JSON; ``None`` tells followers to skip restore."""
+        with self._lock:
+            self._compilation_cache_shared = True
+            self._compilation_cache_reference = reference_json
+
+    def compilation_cache(self) -> tuple[bool, str | None]:
+        """Return whether the leader shared its cache, and the reference JSON if any."""
+        with self._lock:
+            return self._compilation_cache_shared, self._compilation_cache_reference
+
+    def compilation_cache_restored(self, task_index: int, restored: bool) -> None:
+        with self._lock:
+            self._compilation_cache_restores[task_index] = restored
+
+    def compilation_cache_restores(self) -> dict[int, bool]:
+        with self._lock:
+            return dict(self._compilation_cache_restores)
 
 
 class IrisGangIdentity(Protocol):
@@ -192,21 +217,39 @@ def _wait_for_coordinator_state(
     check_alive: Callable[[], None] | None = None,
     maximum_poll_seconds: float = _MAX_POLL_SECONDS,
 ) -> _GangState:
-    client = _coordinator_client(launch.coordinator_name)
-    state = _GangState.WAITING
+    return _poll_coordinator(
+        launch,
+        lambda client: client.state(),
+        lambda state: state in states,
+        check_alive=check_alive,
+        maximum_poll_seconds=maximum_poll_seconds,
+    )
 
-    def refresh_state() -> bool:
-        nonlocal state
+
+def _poll_coordinator(
+    launch: IrisGangIdentity,
+    read: Callable[[ActorClient], _Read],
+    done: Callable[[_Read], bool],
+    *,
+    check_alive: Callable[[], None] | None = None,
+    maximum_poll_seconds: float = _MAX_POLL_SECONDS,
+) -> _Read:
+    """Read the leader's coordinator with backoff until ``done`` accepts the value."""
+    client = _coordinator_client(launch.coordinator_name)
+    values: list[_Read] = []
+
+    def refresh() -> bool:
         if check_alive is not None:
             check_alive()
-        state = client.state()
+        values.append(read(client))
         return True
 
     polling = ExponentialBackoff(initial=_POLL_SECONDS, maximum=maximum_poll_seconds)
     while True:
-        _wait_until(refresh_state, error_message="Timed out contacting the vLLM leader")
-        if state in states:
-            return state
+        _wait_until(refresh, error_message="Timed out contacting the vLLM leader")
+        value = values.pop()
+        if done(value):
+            return value
         time.sleep(polling.next_interval())
 
 
@@ -266,6 +309,142 @@ def iris_vllm_followers(launch: IrisGangIdentity) -> Iterator[None]:
         lambda: client.followers_stopped(follower_indices),
         error_message="Timed out stopping vLLM followers",
     )
+
+
+def share_iris_vllm_compilation_cache(
+    launch: IrisGangIdentity,
+    reference: VllmCompilationCacheReference | None,
+    *,
+    timeout_seconds: float = RESTORE_DEADLINE_SECONDS,
+) -> None:
+    """Share the leader's restored cache and wait, bounded, for follower restores.
+
+    The cache only saves compile time, so a timeout or follower failure logs a
+    warning and lets the leader launch vLLM anyway.
+    """
+    if launch.task_index != 0:
+        raise RuntimeError("Only the vLLM leader may share its compilation cache")
+    if launch.num_tasks == 1:
+        return
+    follower_indices = tuple(range(1, launch.num_tasks))
+    restores: dict[int, bool] = {}
+    started = time.monotonic()
+    deadline = started + timeout_seconds
+    reference_json = reference.model_dump_json() if reference is not None else None
+    try:
+        client = _coordinator_client(launch.coordinator_name)
+
+        def share() -> bool:
+            client.share_compilation_cache(reference_json)
+            return True
+
+        _wait_until(
+            share,
+            error_message="Timed out sharing the vLLM compilation cache",
+            timeout_seconds=timeout_seconds,
+        )
+        if reference is None:
+            return
+
+        def followers_reported() -> bool:
+            nonlocal restores
+            restores = client.compilation_cache_restores()
+            return all(task_index in restores for task_index in follower_indices)
+
+        _wait_until(
+            followers_reported,
+            error_message="Timed out waiting for vLLM followers to restore the compilation cache",
+            timeout_seconds=max(deadline - time.monotonic(), 0.0),
+        )
+    except Exception as error:
+        missing = [task_index for task_index in follower_indices if task_index not in restores]
+        logger.warning(
+            "Launching vLLM before follower compilation cache restores finished; missing=%s reason=%s",
+            missing,
+            error,
+        )
+        return
+    missed = [task_index for task_index in follower_indices if not restores[task_index]]
+    restored = len(follower_indices) - len(missed)
+    wait_seconds = time.monotonic() - started
+    if missed:
+        logger.warning(
+            "vLLM follower compilation cache restores finished with misses=%s key=%s restored=%d/%d wait=%.1fs",
+            missed,
+            reference.cache_key,
+            restored,
+            len(follower_indices),
+            wait_seconds,
+        )
+        return
+    logger.info(
+        "vLLM followers restored the compilation cache key=%s restored=%d/%d wait=%.1fs",
+        reference.cache_key,
+        restored,
+        len(follower_indices),
+        wait_seconds,
+    )
+
+
+def restore_iris_vllm_compilation_cache(
+    launch: IrisGangIdentity,
+    check_alive: Callable[[], None],
+    *,
+    maximum_poll_seconds: float = _MAX_POLL_SECONDS,
+) -> VllmCompilationCache | None:
+    """Restore the leader's managed cache on this follower host.
+
+    Wait until the leader shares its cache or requests shutdown, restore it, and
+    acknowledge. The caller closes the returned restore-only cache after vLLM stops.
+    """
+    if launch.task_index == 0:
+        raise RuntimeError("The vLLM leader does not restore a follower compilation cache")
+
+    def shared_or_stopping(read: tuple[tuple[bool, str | None], _GangState]) -> bool:
+        (is_shared, _), state = read
+        return is_shared or state is _GangState.STOPPING
+
+    (is_shared, reference_json), _ = _poll_coordinator(
+        launch,
+        lambda client: (client.compilation_cache(), client.state()),
+        shared_or_stopping,
+        check_alive=check_alive,
+        maximum_poll_seconds=maximum_poll_seconds,
+    )
+    if not is_shared:
+        return None
+    if reference_json is None:
+        logger.info("vLLM leader has no managed compilation cache; follower %d skips restore", launch.task_index)
+        return None
+
+    cache: VllmCompilationCache | None = None
+    try:
+        cache = VllmCompilationCache.restore_reference(VllmCompilationCacheReference.model_validate_json(reference_json))
+    except Exception:
+        logger.warning("vLLM follower %d failed to restore the compilation cache", launch.task_index, exc_info=True)
+    restored = cache is not None and cache.restored
+    client = _coordinator_client(launch.coordinator_name)
+
+    def acknowledge_restore() -> bool:
+        client.compilation_cache_restored(launch.task_index, restored)
+        return True
+
+    try:
+        _wait_until(
+            acknowledge_restore,
+            error_message="Timed out acknowledging the vLLM compilation cache restore",
+        )
+    except Exception:
+        # The leader treats missing acknowledgements as best effort, so a failed
+        # ack must not stop this follower's Ray process.
+        logger.warning(
+            "vLLM follower %d failed to acknowledge the compilation cache restore", launch.task_index, exc_info=True
+        )
+    except BaseException:
+        if cache is not None:
+            cache.close()
+        raise
+    return cache
 
 
 def _build_task_launch(
@@ -340,6 +519,7 @@ def _wait_until(
     predicate: Callable[[], bool],
     *,
     error_message: str,
+    timeout_seconds: float = _TIMEOUT_SECONDS,
 ) -> None:
     def retry_transient_actor_error() -> bool:
         try:
@@ -353,6 +533,6 @@ def _wait_until(
 
     ExponentialBackoff(initial=_POLL_SECONDS, maximum=_MAX_POLL_SECONDS).wait_until_or_raise(
         retry_transient_actor_error,
-        timeout=Duration.from_seconds(_TIMEOUT_SECONDS),
+        timeout=Duration.from_seconds(timeout_seconds),
         error_message=error_message,
     )
