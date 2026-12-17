@@ -1,0 +1,56 @@
+# Hero mechanics: understand, then simplify what is fragile
+
+Goal: know what each component of the 535B-A23B hero does, and simplify or redesign the ones that learned fragile
+mechanics. All numbers are for the merged 65K checkpoint (step 390251). Loss changes are on 1,024 validation windows
+of 4,096 tokens, masked by document, against a baseline of 1.873, unless noted.
+
+A mechanic counts as fragile when any of these holds:
+
+1. One small part (a head, a direction, a dimension) carries a large loss if it is disturbed.
+2. Two parts must cancel closely.
+3. It breaks on input that training never showed but inference can.
+
+A part that can be removed at no cost is not fragile. It is waste, and is listed apart.
+
+## Fragile
+
+| Mechanic | Evidence | Open question | Candidate change |
+|---|---|---|---|
+| Layer 46 MLP writes a spike up to ~3,100 that layer 47 head 40 cancels | Hiding it from layer 47: +5.6. Head 40 at its mean: +9.9. Spike and cancellation correlate 0.9999 per token (measured without document masking) | What it is for. It follows uncertainty: median 39 to 3,078 from the easiest to the hardest decile | A scalar times a learned bias, or a temperature, at the output (`hero-spike-probe-65k-2`) |
+| One head carries each late layer | Layer 45 head 8: +3.9. Layer 46 head 36: +1.8 (both at their means) | Whether heads 45.8 and 46.36 belong to the same circuit as the spike | Depends on the first row |
+| Final dimension 1788 | Zeroed +0.125, mean +0.108. About 31% of the final squared norm on the prompt tokens | Whether it only sets the logit scale | Explicit logit scale |
+| End-of-text vector: norm ~75 against ~0.1 for other tokens after layer 0 | Harmless under document masking. Without it, one such token at position 0 or 2 takes median loss from 1.83 to 6.50 or 5.20 | Why position 1 is much milder (2.23) | Let training see across some document boundaries, or bound the vector |
+
+## Waste
+
+| Part | Evidence | Open question |
+|---|---|---|
+| Routed experts, layers 0-2 | All three zeroed: +0.0006 | Where the useful depth starts: first 8 zeroed +0.017, first 12 +0.090 |
+| Attention, layers 0-16 | Any one layer zeroed: +0.004 or less. Heads write under 1% of the stream | Cost of zeroing them together (`hero-early-attn-65k-1`) |
+| Routed neurons with norm below 0.3 | 16.5% of them zeroed: no change in 65K Paloma or Uncheatable loss | None |
+
+## Looks healthy
+
+- Copying: loss 0.05 on repeated random tokens, 0.09 from ~3,800 tokens back. No single copy head in layers 42-47
+  matters much, so they back each other up.
+- Rounding of the spike costs nothing measurable in bf16. Lower-precision formats are untested.
+
+## Being measured
+
+- Gated norms and short convolutions: `hero-gate-probe-65k-1`.
+- Copy attention against distance and context length: `hero-copy-distance-65k-1`.
+- 9 to 16 experts per token: `hero-early-attn-65k-1`.
+
+## From finding to change
+
+1. Explain the mechanic with an intervention, not a correlation.
+2. Check whether small models learn it too. If they do not, a small-scale ablation cannot test the fix.
+3. Try the replacement on the finished model first, where a fit is cheap.
+4. Train it at small scale at the baseline step count, one change at a time, judged on Paloma macro loss and on the
+   fragility measure itself.
+
+## Probe pitfalls
+
+- Mask attention across documents. An unmasked probe gave a false finding here.
+- Check a mean ablation against zeroing. Layer 0 attention costs +7.5 at its mean and nothing at zero.
+- Single-part ablations miss parts that back each other up. Remove them in groups too.
