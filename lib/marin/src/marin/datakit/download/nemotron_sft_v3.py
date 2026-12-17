@@ -28,6 +28,7 @@ from zephyr.worker_context import zephyr_worker_ctx
 
 from marin.datakit.chat_normalize import (
     CHAT_SCHEMA,
+    ConvertedChatData,
     normalize_chat_step,
     validate_chat_messages,
     validate_tool_definitions,
@@ -40,7 +41,7 @@ from marin.datakit.download.rollout_transforms import load_parquet_batched, open
 from marin.datakit.multilingual_math import MULTILINGUAL_V2_LANGUAGES, multilingual_math_defect
 from marin.execution.step_spec import StepSpec
 
-TRANSFORM_VERSION = "2026.09.17.chat-v4"
+TRANSFORM_VERSION = "2026.12.17.chat-v5"
 MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
 TRAIN_MESSAGES_VERSION = "2026.12.05"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
@@ -594,7 +595,7 @@ def transform_chat(
     partition_name: str,
     excluded_uuids: frozenset[str] = frozenset(),
     lean_upgrade: LeanUpgrade | None = None,
-) -> None:
+) -> ConvertedChatData:
     """Convert one pinned partition to chat documents.
 
     Rows whose `uuid` is in `excluded_uuids` are dropped. With `lean_upgrade`, only the rows it keeps remain, with its
@@ -629,7 +630,8 @@ def transform_chat(
         schema=_source_chat_schema(family),
         skip_existing=True,
     )
-    context.execute(pipeline)
+    outcome = context.execute(pipeline)
+    return ConvertedChatData(output_dir=output_path, counters=dict(outcome.counters))
 
 
 def _source_chat_schema(family: str) -> pa.Schema:

@@ -31,9 +31,10 @@ from marin.datakit.normalize import (
     _make_split_writer,
 )
 from marin.datakit.source_key import DatakitArtifactPath
+from marin.execution.artifact import read_record
 from marin.execution.step_spec import StepSpec
 
-CHAT_NORMALIZE_VERSION = "2026.09.18.1"
+CHAT_NORMALIZE_VERSION = "2026.12.17.1"
 MAX_REJECTED_RECORD_FRACTION = 0.05
 LONG_FINAL_RESPONSE_ESTIMATED_TOKEN_THRESHOLD = 2_000
 
@@ -446,6 +447,14 @@ def normalize_chat_source(
     )
 
 
+def conversion_counters(output_path: str) -> dict[str, int | float]:
+    """The counters a converter recorded as ``ConvertedChatData``, or none when it reported none."""
+    record = read_record(output_path)
+    if record is None or record.result is None:
+        return {}
+    return ConvertedChatData.model_validate(record.result).counters
+
+
 def normalize_chat_step(
     *,
     name: str,
@@ -471,9 +480,9 @@ def normalize_chat_step(
     }
     return StepSpec(
         name=name,
-        fn=lambda output_path: normalize_chat_to_parquet(
-            input_path=download.output_path,
-            output_path=output_path,
+        fn=lambda output_path: _normalize_chat_step(
+            output_path,
+            download=download,
             messages_field=messages_field,
             id_field=id_field,
             target_partition_bytes=target_partition_bytes,
@@ -485,4 +494,42 @@ def normalize_chat_step(
         ),
         deps=[download],
         hash_attrs=hash_attrs,
+    )
+
+
+def _normalize_chat_step(
+    output_path: str,
+    *,
+    download: StepSpec,
+    messages_field: str,
+    id_field: str,
+    target_partition_bytes: int,
+    worker_resources: ResourceConfig | None,
+    max_workers: int,
+    file_extensions: tuple[str, ...] | None,
+    dedup_mode: DedupMode,
+    output_schema: pa.Schema,
+) -> ChatSourceData:
+    """Normalize the converted rows and record both stages' counters.
+
+    The converter's counters come from the ``ConvertedChatData`` it records, so a downstream
+    registration receipt keeps the source's drop reasons.
+    """
+    conversion = conversion_counters(download.output_path)
+    normalized = normalize_chat_to_parquet(
+        input_path=download.output_path,
+        output_path=output_path,
+        messages_field=messages_field,
+        id_field=id_field,
+        target_partition_bytes=target_partition_bytes,
+        worker_resources=worker_resources,
+        max_workers=max_workers,
+        file_extensions=file_extensions,
+        dedup_mode=dedup_mode,
+        output_schema=output_schema,
+    )
+    return ChatSourceData(
+        main_output_dir=normalized.main_output_dir,
+        dup_output_dir=normalized.dup_output_dir,
+        counters={"conversion": conversion, "normalization": normalized.counters},
     )
