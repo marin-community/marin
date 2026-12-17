@@ -595,15 +595,20 @@ memory in colocated-role capacity estimates.
 
 ## Task scans
 
-Use `python -m experiments.post_training.snowball_rl --preset scan --tasks NAME --run`
-to scan a locked training selection with Snowball. The Mochi launcher provides
+To scan a locked training selection with Snowball, run:
+
+```bash
+uv run python -m experiments.post_training.snowball_rl --preset scan --tasks NAME --version YYYY.MM.DD --run
+```
+
+The Mochi launcher provides
 `big-mochi-scan` on two racks. `--init` selects the starting model.
 The launch plan shows the scan store under the cluster's `rl-data/task-scans`
 prefix. Relaunch with the same model and rollout settings to continue. A task
 with identical content reuses its stored rollouts, including across selection
 versions. Concurrent scans can collect extra samples for the same task.
 
-Run `python -m experiments.post_training.task_scan STORE --tasks NAME`
+Run `uv run python -m experiments.post_training.task_scan STORE --tasks NAME`
 for a family summary. Add `--output FILE` for JSON Lines with one row per task.
 The launcher shows group and verdict counts in `--status`.
 
