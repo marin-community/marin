@@ -84,6 +84,7 @@
 .analysis-stop-matrix { min-width: 45rem; }
 .analysis-stop-matrix tbody th { min-width: 11rem; white-space: normal; }
 .analysis-stop-matrix td { white-space: nowrap; }
+.analysis-stop-matrix td .analysis-text-button { color: #152b3f; }
 #analysis-findings, #analysis-funnel { grid-column: 1 / -1; }
 #analysis-funnel { content-visibility: auto; contain-intrinsic-size: auto 800px; }
 #analysis-stage-trend { content-visibility: auto; contain-intrinsic-size: auto 360px; }
