@@ -83,7 +83,7 @@ from rigging.secrets import get_secret
 from skyrlrecipe.documents import MISSING, get_path
 
 from experiments.post_training import rl_compose as recipe
-from experiments.post_training import rl_gate, rl_publication
+from experiments.post_training import rl_gate, rl_publication, task_scan
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_command import (
     EXIT_CODES,
@@ -494,10 +494,13 @@ def _status(
                     json.loads(best_path.read_text())["step"] if best_path.exists() else "none eligible"
                 )
         evaluation = {}
+        if preset.recipe.config.generator.scan_stages:
+            store = str(StoragePath(path) / EXPORTS_SUBDIRECTORY)
+            evaluation.update(scan_store=store, scan_stored_rollouts=task_scan.scan_rollout_counts(store).total())
         if receipt is not None and launch is not None:
             if preset.recipe.config.generator.scan_stages:
                 metrics = read_attempt_metrics(launch.export_root, launch.attempt_id).get(0, {})
-                evaluation = {key: value for key, value in metrics.items() if key.startswith("scan/")}
+                evaluation.update({key: value for key, value in metrics.items() if key.startswith("scan/")})
             else:
                 status_rows = []
                 measured = evaluation_status(path, preset, receipt, launch, status_rows=status_rows)

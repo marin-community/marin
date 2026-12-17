@@ -58,6 +58,13 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
     return dict(summaries), per_task
 
 
+def scan_rollout_counts(store: str) -> Counter[str]:
+    rows = ReadView(run_records_root(store)).iter_rows(
+        ROLLOUT_ATTEMPTS_TABLE, columns=("attempt_id",), where=[("evaluation", "==", SCAN_EVALUATION)]
+    )
+    return Counter(row["attempt_id"] for row in rows)
+
+
 @click.command()
 @click.argument("store")
 @click.option("--tasks", required=True)
@@ -83,30 +90,13 @@ def main(store: str, tasks: str, output: Path | None) -> None:
         "generator.sampling_params.max_generate_length",
     )
     settings = {key: value for key in keys if (value := get_path(config["skyrl"], key)) is not MISSING}
-    rows = ReadView(run_records_root(store)).iter_rows(
-        ROLLOUT_ATTEMPTS_TABLE, columns=("attempt_id",), where=[("evaluation", "==", SCAN_EVALUATION)]
-    )
-    counts = Counter(row["attempt_id"] for row in rows)
-    launches = []
-    for row in attempts:
-        launch = row.config or {}
-        layout = {
-            key: value
-            for key, value in get_path(launch, "skyrl.generator", {}).items()
-            if key.startswith("inference_engine_") or key == "num_inference_engines"
-        }
-        index = row.index.model_dump(include={"source_revision", "branch", "tree_hash"}) if row.index is not None else {}
-        launches.append(
-            row.model_dump(include={"attempt_id", "started_at", "vllm_version"})
-            | index
-            | {
-                "rollouts": counts[row.attempt_id],
-                "seed": get_path(launch, "run.seed", None),
-                "engine_layout": layout,
-                "allocation": get_path(launch, "iris.allocation", None),
-                "cluster": get_path(launch, "iris.cluster", None),
-            }
-        )
+    counts = scan_rollout_counts(store)
+    launches = [
+        row.model_dump(include={"attempt_id", "started_at", "vllm_version"})
+        | (row.index.model_dump(include={"source_revision", "branch", "tree_hash"}) if row.index is not None else {})
+        | {"rollouts": counts[row.attempt_id], "seed": get_path(row.config or {}, "run.seed", None)}
+        for row in attempts
+    ]
     model = config["inputs"]["model"]["identity"]
     click.echo(
         json.dumps(

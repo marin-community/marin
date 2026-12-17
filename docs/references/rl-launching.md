@@ -125,7 +125,8 @@ The launch command without `--run` shows status, including counts once the scan 
 
 Run `uv run python -m experiments.post_training.task_scan STORE --tasks NAME@VERSION`
 with the scan output's `exports` directory. Add `--output FILE` for one JSON line per task.
-The report prints rollout settings and each launch's code revision, vLLM build, engine layout and seed.
+The report prints rollout settings and each launch's code revision, vLLM build, seed and rollout count.
+Engine layout and cluster are recorded per launch.
 The store name under `rl-data/task-scans` includes the model family, checkpoint, scan generation,
 and a hash of the checkpoint identity and effective rollout settings.
 Launch each scan campaign from one commit. Raise the scan generation to rescan after a change

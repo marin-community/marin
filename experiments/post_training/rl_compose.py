@@ -824,7 +824,7 @@ def _effective_scan_settings(config: dict) -> dict:
     return {key: value for key in SCAN_ROLLOUT_KEYS if (value := get_path(effective, key)) is not MISSING}
 
 
-def _scan_name(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
+def _scan_name(preset: Preset, spec: SkyRLSpec, settings: dict) -> str:
     model = spec.model
     if not isinstance(model, ResolvedModelLocator):
         model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
@@ -832,7 +832,7 @@ def _scan_name(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
         {
             "model": (model.identity, model.uri, model.tokenizer_uri, model.tokenizer_revision),
             "fixed_reply_tokens": preset.recipe.fixed_reply_tokens,
-            "config": _effective_scan_settings(config),
+            "config": settings,
             "generation": SCAN_GENERATION,
         }
     )
@@ -849,7 +849,15 @@ def run_step(
     scan_prefix = None
     if config.get("generator", {}).get("scan_stages"):
         scan_prefix = prefix_join(artifact_prefix(layout.cluster), "rl-data/task-scans")
-        spec = replace(spec, name=_scan_name(preset, spec, config))
+        settings = _effective_scan_settings(config)
+        name = _scan_name(preset, spec, settings)
+        for key, value in settings.items():
+            set_path(config, key, value)
+        generator = config["generator"]
+        for key in ("l_max", "l_cache"):
+            generator["trajectory_reward_shaping"]["overlong"].pop(key)
+        generator["loop_judge"].pop("trace_root", None)
+        spec = replace(spec, name=name, config_yaml=yaml.safe_dump(config, sort_keys=False))
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)
