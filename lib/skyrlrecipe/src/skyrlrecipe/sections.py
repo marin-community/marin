@@ -510,8 +510,8 @@ class Trainer(Section):
     hf_export_checkpoint: Literal["latest", "best"] = field("latest")
     """Best selection queues only the final export, after the last evaluation. latest or best native checkpoint for
     HF export"""
-    batch_builder: Literal["driver", "worker"] = field("driver")
-    "driver, worker"
+    batch_builder: Literal["auto", "driver", "worker"] = field("auto")
+    "auto, driver, worker"
     trajectory_selector: TrajectorySelector = Field(default_factory=TrajectorySelector)
     debug_mode: Literal["off", "light", "distributed"] = field("light")
     """light is the shared default: fatal Python stacks, bounded NCCL flight recording, process receipts, and per-

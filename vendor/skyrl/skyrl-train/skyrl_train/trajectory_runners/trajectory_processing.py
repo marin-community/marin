@@ -44,6 +44,7 @@ from skyrl_gym.verification import VerificationResult, VerificationStatus, norma
 from skyrl_train.trajectory_runners.types import BatchFields
 
 BATCH_ERROR_METRIC_PREFIX = "generate/errors/"
+MISSING_REQUIRED_ROLLOUT_LOGPROBS = "rollout_logprobs are required for every generated group"
 _NUM_TRIALS_METRIC = "generate/num_trials"
 _NUM_FAILED_INSTANCES_METRIC = "generate/num_failed_instances"
 _NUM_FAILED_TRAJECTORIES_METRIC = "generate/num_failed_trajectories"
@@ -184,7 +185,7 @@ def _require_rollout_logprobs(trajectory_batches: Sequence[TrajectoryBatch]) -> 
                 present or not any(mask) for present, mask in zip(available, output["loss_masks"], strict=True)
             ):
                 continue
-        raise ValueError("rollout_logprobs are required for every generated group")
+        raise ValueError(MISSING_REQUIRED_ROLLOUT_LOGPROBS)
 
 
 def scalar_reward_token_credit(reward: float, response_ids: Sequence[int]) -> List[float]:

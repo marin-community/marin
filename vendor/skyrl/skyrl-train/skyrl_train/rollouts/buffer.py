@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from itertools import repeat
+from itertools import groupby, repeat
 from typing import Literal, NamedTuple, Protocol
 
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy, Refill, dispatch_window
@@ -25,6 +25,7 @@ from skyrl_train.group_admission import (
     AdmissionRejection,
     GroupAdmissionPolicy,
     GroupAdmissionStalledError,
+    ROLLOUT_LOGPROBS_AVAILABLE_KEY,
     TrainingGroupInvariantError,
 )
 from skyrl_train.grader_reporting import GraderStats, GraderSummary
@@ -39,7 +40,7 @@ from skyrl_train.rollout_observability import rollout_wait
 from skyrl_train.rollouts.loader import JudgedGroup
 from skyrl_train.telemetry import GeneratedWork
 from skyrl_train.trajectory_runners.trajectory_processing import get_outcome_rewards, get_trajectory_passes
-from skyrl_train.trajectory_runners.trajectory_reward_shaping import NormalizedReward
+from skyrl_train.trajectory_runners.trajectory_reward_shaping import NormalizedReward, loop_credit_without_markers
 from skyrl_train.trajectory_runners.types import TrajectoryBatch, TaskRequestBatch
 from math import fsum
 import numpy as np
@@ -170,8 +171,10 @@ class RowFacts:
     is_last_step: np.ndarray
     exclude_from_baseline: np.ndarray
     fields: BatchFields
+    rollout_logprobs_available: tuple[bool, ...] | None
     rewards: GroupRewards
-    loop_credit: bool
+    loop_credit_totals: tuple[float, ...]
+    charged_loop_credit_runs: tuple[tuple[tuple[float, int], ...], ...]
     shaping_components: tuple[RewardShapingComponents, ...] | None
     shaping_response_tokens: tuple[int, ...]
     loop_incidence: tuple[bool, ...]
@@ -197,15 +200,17 @@ class RowFacts:
 
     @classmethod
     def from_batch(cls, batch: TrajectoryBatch) -> RowFacts:
-        """Capture finalized row scalars without retaining token arrays or verifier records."""
+        """Capture row facts for training batch assembly and rollout metrics."""
         responses = batch["response_ids"]
         count = len(responses)
+        loop_credit = loop_credit_without_markers(batch)
         rewards = GroupRewards.from_batch(batch)
         results = batch.get("verification_results")
         reward_sign_totals = tuple(float(np.sum(reward)) for reward in batch["rewards"])
         scores = normalized_verifier_scores(batch)
         graded = frozenset(graded_row_indices(batch))
         policy_steps = batch.get("rollout_policy_steps")
+        rollout_logprobs_available = batch.get(ROLLOUT_LOGPROBS_AVAILABLE_KEY)
         masks = [np.asarray(mask) for mask in batch["loss_masks"]]
         stamped_steps = (
             [
@@ -226,8 +231,16 @@ class RowFacts:
                 batch.get("exclude_from_baseline") or [False] * len(batch["response_ids"]), dtype=bool
             ),
             fields=BatchFields.from_batch(batch),
+            rollout_logprobs_available=(
+                tuple(rollout_logprobs_available) if rollout_logprobs_available is not None else None
+            ),
             rewards=rewards,
-            loop_credit=any(np.count_nonzero(row) for row in batch.get("loop_advantages") or ()),
+            loop_credit_totals=tuple(sum(row) for row in loop_credit) or (0.0,) * count,
+            charged_loop_credit_runs=tuple(
+                tuple((value, sum(1 for _ in run)) for value, run in groupby(value for value in row if value < 0))
+                for row in loop_credit
+            )
+            or ((),) * count,
             shaping_components=tuple(dict(values) for values in batch["reward_shaping_components"])
             if batch.get("reward_shaping_components") is not None
             else None,

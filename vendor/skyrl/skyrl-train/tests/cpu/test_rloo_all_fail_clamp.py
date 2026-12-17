@@ -10,10 +10,11 @@ import pytest
 import torch
 from omegaconf import open_dict
 
-from skyrl_train.batch_assembly import BatchPlan, assemble_slice
+from skyrl_train.batch_assembly import BatchPlan, assemble_slice, install_plan_advantages
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.group_admission import GroupAdvantageInvariant
-from skyrl_train.rollouts.buffer import RolloutGroup, RowFacts
+from skyrl_train.metric_reduction import LocalReduction
+from skyrl_train.rollouts.buffer import RowFacts
 from skyrl_train.trajectory_runners.types import BatchFields
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.training_batch import TrainingInputBatch
@@ -108,8 +109,7 @@ def test_clamp_does_not_touch_excluded_rows():
     assert values[1] == 0.0, "excluded rows keep zero advantage"
 
 
-def test_driver_batch_advantages_applies_the_clamp_from_batch_metadata():
-    """The driver path must clamp through the outcomes carried on batch metadata."""
+def test_batch_builders_clamp_advantages_using_unshaped_outcomes():
     batch = {
         "prompt_token_ids": [[1]] * 8,
         "response_ids": [[2, 3]] * 8,
@@ -119,7 +119,6 @@ def test_driver_batch_advantages_applies_the_clamp_from_batch_metadata():
         "stop_reasons": ["stop"] * 8,
         "unshaped_rewards": [0.0] * 8,
     }
-    group = RolloutGroup(batch, "g0", 0, {"uid": "g0"})
     facts = RowFacts.from_batch(batch)
     plan = BatchPlan(
         global_step=0,
@@ -148,6 +147,11 @@ def test_driver_batch_advantages_applies_the_clamp_from_batch_metadata():
     clamped = driver_call(True)
     assert clamped[0] < 0 and clamped[1] < 0, "looping rows must keep negative advantage"
     assert clamped[2:] == [0.0] * 6, "clean wrong answers must get exactly zero advantage"
+    algorithm = _clamp_algorithm()
+    algorithm.rloo_clamp_all_fail_positive_advantage = True
+    install_plan_advantages(assembled, plan, range(8), algorithm, reduction=LocalReduction())
+    assert assembled["advantages"].sum(-1).tolist() == clamped
+
     unclamped = driver_call(False)
     assert any(value > 0 for value in unclamped[2:]), "without the flag the driver path must not clamp"
 
@@ -166,6 +170,7 @@ def _clamp_algorithm():
 def test_pad_batch_extends_unshaped_outcomes_with_the_rows():
     """DP padding must keep one outcome per row so the clamp's row contract holds."""
     cfg = get_default_config()
+    cfg.trainer.batch_builder = "driver"
     cfg.trainer.train_batch_size = 4
     cfg.trainer.policy_mini_batch_size = 4
     cfg.generator.n_samples_per_prompt = 2

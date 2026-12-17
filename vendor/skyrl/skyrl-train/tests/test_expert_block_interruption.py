@@ -117,6 +117,7 @@ class _Engine:
 
 def _trainer(*, verify=True):
     cfg = get_default_config()
+    cfg.trainer.batch_builder = "driver"
     with open_dict(cfg):
         cfg.trainer.placement.colocate_all = False
         cfg.trainer.offload_optimizer_during_rollouts = False

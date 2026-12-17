@@ -25,6 +25,7 @@ POLICY_MODEL_ID = "policy"
 
 
 class BatchBuilder(StrEnum):
+    AUTO = "auto"
     DRIVER = "driver"
     WORKER = "worker"
 

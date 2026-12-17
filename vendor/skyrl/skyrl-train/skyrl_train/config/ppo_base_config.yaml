@@ -40,7 +40,7 @@ checkpoint_export:
 trainer:
   # Best selection queues only the final export, after the last evaluation.
   hf_export_checkpoint: latest  # latest or best native checkpoint for HF export
-  batch_builder: driver  # driver, worker
+  batch_builder: auto  # auto, driver, worker
   trajectory_selector:
     type: null # null | best_of_n; selection runs after reward postprocessing and before teacher scoring
   # light is the shared default: fatal Python stacks, bounded NCCL flight recording,
