@@ -211,6 +211,9 @@ def assert_batch_exact(actual, expected):
             np.testing.assert_array_equal(actual.metadata[key], value)
         else:
             assert actual.metadata[key] == value
+    if expected.routed_expert_rows is None:
+        assert actual.routed_expert_rows is None
+        return
     assert actual.routed_expert_rows.response_len == expected.routed_expert_rows.response_len
     assert actual.routed_expert_rows.num_experts == expected.routed_expert_rows.num_experts
     for row, reference in zip(actual.routed_expert_rows.rows, expected.routed_expert_rows.rows, strict=True):
@@ -458,6 +461,7 @@ def worker_config(tmp_path):
         ({"trainer.algorithm.policy_loss_type": "clip_cov"}, "the configured loss and estimator", None),
         ({"trainer.placement.colocate_all": True}, "colocated placement", None),
         ({"trainer.algorithm.distillation": {}}, "distillation", None),
+        pytest.param({"generator.sampling_params.logprobs": 0}, None, None, id="sampled-scores-only"),
         ({"generator.sampling_params.logprobs": 4}, "top-K rollout scores", None),
         ({"trainer.trajectory_selector.type": "best_of_n"}, "trajectory selection", None),
         ({"trainer.step_wise_training": True}, "step-wise training", None),
@@ -684,12 +688,29 @@ def test_fresh_rollout_reports_candidate_validation_failure(scores, reason):
     assert exc.value.rejections == (AdmissionRejection.MISSING_BEHAVIOR_TOPK,)
 
 
-def test_rebatching_cannot_turn_missing_scores_into_required_scores():
+@pytest.mark.parametrize("rebatch", [False, True], ids=["unscored-group", "rebatched-group"])
+def test_driver_and_worker_reject_missing_required_rollout_scores(worker_config, rebatch):
+    cfg = worker_config
+    cfg.trainer.algorithm.off_policy_correction = "tis"
+    cfg.generator.sampling_params.logprobs = 0
+    validate_cfg(cfg)
+    assert cfg.trainer.batch_builder == "worker"
     row = {"prompt_token_ids": [[1]], "response_ids": [[2]], "loss_masks": [[1]], "rewards": [1.0]}
     scored = dict(row, rollout_logprobs=[np.array([-0.7])])
-    batch = concatenate_trajectory_batches([scored, row])
-    with pytest.raises(ValueError, match="rollout_logprobs are required"):
-        concatenate_trajectory_batches([batch], require_rollout_logprobs=True)
+    batches = [scored, row]
+    if rebatch:
+        batches = [concatenate_trajectory_batches(batches)]
+    admitted = [
+        AdmittedRollout(
+            index, str(index), 0, len(batch["response_ids"]), len(batch["response_ids"]), RowFacts.from_batch(batch)
+        )
+        for index, batch in enumerate(batches)
+    ]
+    with pytest.raises(ValueError, match="rollout_logprobs are required") as driver:
+        concatenate_trajectory_batches(batches, require_rollout_logprobs=True)
+    with pytest.raises(ValueError) as worker:
+        plan_worker_batch(cfg, admitted, global_step=0, dp_size=2, max_staleness_steps=0, num_experts=None)
+    assert str(worker.value) == str(driver.value)
 
 
 @pytest.mark.parametrize("missing", [0, 1])
@@ -755,7 +776,7 @@ def test_sample_outside_topk_respects_rank_and_total_mass(probabilities, sampled
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [0, 8], ids=["ppo", "ftpo"])
 async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabled(
-    tmp_path, width, monkeypatch, config
+    tmp_path, width, monkeypatch, config, worker_config
 ):
     def rollout(uid, ids=None, scores=None):
         batch = {
@@ -779,6 +800,8 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
         rollout("mismatched", saved_ids, [-1.0, *saved_scores[1:]]),
         rollout("matching", saved_ids, saved_scores),
     ]
+    if not width:
+        saved_groups.append(rollout("second-rank", saved_ids, saved_scores))
     uids = [group.uid for group in saved_groups]
     original = RolloutBuffer(RolloutBufferConfig(len(uids), len(uids), 1, BatchPolicy.FULL_BATCH, None, None))
     payloads = ObjectStorePayloads(str(tmp_path))
@@ -806,7 +829,7 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
         )
 
     monkeypatch.setattr("skyrl_train.rollouts.context.start_rollout_buffer", local_buffer)
-    cfg = config if width else get_default_config()
+    cfg = config if width else worker_config
     cfg.trainer.algorithm.off_policy_correction = "none"
     cfg.trainer.logger = "console"
     cfg.generator.n_samples_per_prompt = 1
@@ -814,7 +837,7 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
     cfg.trainer.train_batch_size = len(uids)
     cfg.trainer.policy_mini_batch_size = len(uids)
     cfg.trainer.placement.colocate_all = False
-    cfg.trainer.placement.policy_num_gpus_per_node = 1
+    cfg.trainer.placement.policy_num_gpus_per_node = 1 if width else 2
     cfg.trainer.placement.ref_num_gpus_per_node = 1
     cfg.trainer.rollout_buffer.max_staleness_steps = 3
     cfg.trainer.rollout_buffer.dispatch_batches = 1
@@ -850,7 +873,7 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
             assert prompt["uid"] == uid
             await context._writer.write_rollout(await restored.acquire_lease(), rollout(uid, fresh_ids, fresh_scores))
 
-    groups, _ = await context.next_batch(stall_timeout=5, on_admitted=AsyncMock())
+    groups, metadata = await context.next_batch(stall_timeout=5, on_admitted=AsyncMock())
     batch = concatenate_trajectory_batches([group.trajectory_batch for group in groups])
     assert sorted(group.uid for group in groups) == sorted(uids)
     if width:
@@ -861,3 +884,24 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
             assert selected.logprobs[row, 0].tolist() == pytest.approx(scores)
     else:
         assert "student_topk_indices" not in batch and "behavior_topk_logprobs" not in batch
+        assert cfg.trainer.batch_builder == "worker"
+        plan, _ = plan_worker_batch(
+            cfg, metadata.groups, global_step=7, dp_size=2, max_staleness_steps=3, num_experts=None
+        )
+        algorithm = cfg.trainer.algorithm
+        batch["rewards"] = token_reward_rows(batch["rewards"], batch["response_ids"])
+        expected = assemble_slice(plan, range(len(plan.uids)), batch, pad_token_id=0, algorithm=algorithm)
+        expected.metadata.update(pad_size=0, global_step=7)
+        reader = context.reader(metadata, stall_timeout=5)
+        for rank, reference in enumerate(expected.chunk(len(plan.uids) // 2)):
+            indices = plan.group_indices(rank, 2)
+            groups = await reader.read(plan.global_step, indices)
+            actual = assemble_rank_slice(
+                plan,
+                indices,
+                [group.trajectory_batch for group in groups],
+                plan.rank_rows(rank, 2),
+                pad_token_id=0,
+                algorithm=algorithm,
+            )
+            assert_batch_exact(actual, reference)

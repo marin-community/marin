@@ -25,6 +25,7 @@ from skyrl_train.group_admission import (
     AdmissionRejection,
     GroupAdmissionPolicy,
     GroupAdmissionStalledError,
+    ROLLOUT_LOGPROBS_AVAILABLE_KEY,
     TrainingGroupInvariantError,
 )
 from skyrl_train.grader_reporting import GraderStats, GraderSummary
@@ -170,6 +171,7 @@ class RowFacts:
     is_last_step: np.ndarray
     exclude_from_baseline: np.ndarray
     fields: BatchFields
+    rollout_logprobs_available: tuple[bool, ...] | None
     rewards: GroupRewards
     loop_credit_totals: tuple[float, ...]
     charged_loop_credit_runs: tuple[tuple[tuple[float, int], ...], ...]
@@ -208,6 +210,7 @@ class RowFacts:
         scores = normalized_verifier_scores(batch)
         graded = frozenset(graded_row_indices(batch))
         policy_steps = batch.get("rollout_policy_steps")
+        rollout_logprobs_available = batch.get(ROLLOUT_LOGPROBS_AVAILABLE_KEY)
         masks = [np.asarray(mask) for mask in batch["loss_masks"]]
         stamped_steps = (
             [
@@ -228,6 +231,9 @@ class RowFacts:
                 batch.get("exclude_from_baseline") or [False] * len(batch["response_ids"]), dtype=bool
             ),
             fields=BatchFields.from_batch(batch),
+            rollout_logprobs_available=(
+                tuple(rollout_logprobs_available) if rollout_logprobs_available is not None else None
+            ),
             rewards=rewards,
             loop_credit_totals=tuple(sum(row) for row in loop_credit) or (0.0,) * count,
             charged_loop_credit_runs=tuple(
