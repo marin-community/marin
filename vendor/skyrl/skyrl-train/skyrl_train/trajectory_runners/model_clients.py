@@ -323,7 +323,7 @@ def _reasoning_violation(
     return violation, positions[error.marker_index]
 
 
-def _chat_closure_violations(
+async def _chat_closure_violations(
     tokenizer: PreTrainedTokenizerBase,
     response_ids: Sequence[int],
     decoded: str,
@@ -337,7 +337,8 @@ def _chat_closure_violations(
         decoded, stop_reason, tools=tools, submission_schema=submission_schema,
         prompt_reasoning_closer=reasoning_closer_from_prompt(prompt_text),
     )
-    return localize_sampled_tokens(errors, response_ids, tokenizer)
+    # Cumulative decoding is CPU work on the reply's token IDs, so keep it off the rollout loop.
+    return await asyncio.to_thread(localize_sampled_tokens, errors, response_ids, tokenizer)
 
 
 class DirectModelClient:
@@ -407,6 +408,7 @@ class DirectModelClient:
     def _chat_options(options: dict[str, Any]) -> dict[str, Any]:
         result = dict(options)
         result.pop("input", None)
+        result.pop("model", None)
         if not result.get("tools"):
             result.pop("tools", None)
         for key in OUTPUT_LIMIT_OPTION_KEYS:
@@ -457,7 +459,6 @@ class DirectModelClient:
             tokenize_options = {key: value for key, value in chat_options.items() if key in CHAT_TOKENIZE_FIELDS}
             render_request = {
                 "json": {
-                    "model": self._client.model_name,
                     "messages": messages,
                     **tokenize_options,
                     "add_generation_prompt": True,
@@ -471,7 +472,6 @@ class DirectModelClient:
                 chat_options["max_completion_tokens"] = token_budget
 
             body = {
-                "model": self._client.model_name,
                 "messages": messages,
                 "session_id": session_id,
                 **{key: value for key, value in sampling_params.items() if key not in _CHAT_SAMPLING_EXCLUSIONS},
@@ -563,7 +563,7 @@ class DirectModelClient:
             )
             closure_violations = ()
             if self._compiler.enabled:
-                closure_violations = _chat_closure_violations(
+                closure_violations = await _chat_closure_violations(
                     tokenizer, response_ids, decoded, stop_reason, prompt_ids,
                     chat_options.get("tools") or (), submission_schema,
                 )

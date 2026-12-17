@@ -9,7 +9,7 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory, docker
-from shellbox.machine import Backend, MachineSpec
+from shellbox.machine import Backend, MachineOperationFailed, MachineSpec
 
 
 def _guest_owner(member: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -39,14 +39,14 @@ class GvisorMachine(DockerMachine):
             stdin=stream.getvalue(),
         )
         if result.exit_code:
-            raise RuntimeError(result.stderr.decode(errors="replace"))
+            raise MachineOperationFailed(result.stderr.decode(errors="replace"))
 
     async def download(self, source: str, target: Path) -> None:
         probe = await docker("exec", "--user", "0", self.name, "test", "-d", source)
         if probe.exit_code == 0:
             result = await docker("exec", "--user", "0", self.name, "tar", "-cf", "-", "-C", source, ".")
             if result.exit_code:
-                raise RuntimeError(result.stderr.decode(errors="replace"))
+                raise MachineOperationFailed(result.stderr.decode(errors="replace"))
             target.mkdir(parents=True, exist_ok=True)
             with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as archive:
                 archive.extractall(target, filter="data")
@@ -56,7 +56,7 @@ class GvisorMachine(DockerMachine):
             "exec", "--user", "0", self.name, "tar", "-cf", "-", "-C", str(path.parent), "--", path.name
         )
         if result.exit_code:
-            raise RuntimeError(result.stderr.decode(errors="replace"))
+            raise MachineOperationFailed(result.stderr.decode(errors="replace"))
         target.parent.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as archive:
             member = archive.getmember(path.name).replace(name=target.name)

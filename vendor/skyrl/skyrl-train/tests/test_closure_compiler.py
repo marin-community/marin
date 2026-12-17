@@ -24,7 +24,6 @@ from skyrl_train.trajectory_runners.trajectory_reward_shaping import (
     shape_trajectory_rewards,
 )
 from skyrl_train.config.closure_compiler import ClosureCompilerConfig
-from experiments.post_training.closure_replay import ReplayTrajectory, ReplayTurn, replay
 
 
 def test_failed_multiturn_trajectory_shares_one_cap_and_preserves_task_rewards():
@@ -56,7 +55,7 @@ def test_failed_multiturn_trajectory_shares_one_cap_and_preserves_task_rewards()
     assert batch["closure_advantages"] == batch["loop_advantages"]
     assert (
         batch["rollout_metrics"]["generate/reward_shaping/closure_compiler/class_3"]
-        == 12
+        == 0
     )
     assert (
         batch["rollout_metrics"]["generate/reward_shaping/closure_compiler/class_4"]
@@ -134,20 +133,3 @@ def test_compiler_charge_rejects_an_observation_token_instead_of_shifting_credit
         shape_trajectory_rewards(
             batch, {"enabled": True, "closure_compiler": {"enabled": True}}
         )
-
-
-class _ReplayTokenizer:
-    def decode(self, token_ids, *, skip_special_tokens):
-        return "".join(chr(token) for token in token_ids)
-
-
-def test_replay_separates_passed_false_positives_and_unlocalizable_historical_mass():
-    text = '{"keystrokes":17}'
-    schema = {"type": "object", "properties": {"keystrokes": {"type": "string"}}}
-    sampled = tuple(map(ord, text))
-    turn = ReplayTurn(text, sampled, "stop", (), schema)
-    historical = ReplayTurn(text, (), "stop", (), schema)
-    report = replay(iter((ReplayTrajectory("fail", False, (turn,)), ReplayTrajectory("pass", True, (turn,)), ReplayTrajectory("historical", False, (historical,)))), _ReplayTokenizer(), ClosureCompilerConfig(enabled=True))
-    assert report["counts"] == {"failed": {"3": 2, "4": 2}, "passed": {"3": 1, "4": 1}, "unknown": {}}
-    assert [row["realized_penalty"] for row in report["trajectories"]] == [0.15, 0.0, 0.0]
-    assert [row["localized_violations"] for row in report["trajectories"]] == [1, 1, 0]

@@ -92,7 +92,7 @@ from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 from marinskyrl.model_manifest import ModelManifest
 from cloud.iris.telemetry_env import telemetry_environment
 from marinskyrl.resource_locator import RolloutModelLoading, is_cloud_uri, is_hugging_face_repo_id, join_resource_path
-from marinskyrl.speculative_decoding import SpeculatorModelConfig, SpeculatorModelSourceKind, is_hugging_face_commit
+from marinskyrl.speculative_decoding import DraftModelConfig, DraftModelSourceKind, is_hugging_face_commit
 from marinskyrl.process_diagnostics import (
     ProcessOutcomeKind,
     initialize_process_diagnostics,
@@ -132,6 +132,7 @@ except ImportError as error:
 RENDEZVOUS_FILENAME = "ray_head.json"
 DONE_FILENAME = "ray_head.done"
 HEAD_RESULT_SUCCEEDED = "succeeded"
+LOCAL_SANDBOX_TOOLS = ("bwrap", "skopeo", "umoci")
 
 
 @dataclass(frozen=True)
@@ -487,12 +488,12 @@ def _draft_mirror_manifest(model: HuggingFaceModelCache) -> ModelManifest:
 
 
 def prepare_draft_model(
-    model: SpeculatorModelConfig,
+    model: DraftModelConfig,
     *,
     cache_ttl_days: int,
     cache_source_prefix: str,
     model_caches: tuple[HuggingFaceModelCache, ...] = (),
-) -> SpeculatorModelConfig:
+) -> DraftModelConfig:
     """Resolve a draft locator, mirroring a Hub revision once when needed."""
     cached = next((cache for cache in model_caches if cache.uri == model.source_uri), None)
     if cached is not None:
@@ -523,15 +524,15 @@ def prepare_draft_model(
                 source_prefix=cache_source_prefix,
                 tokenizer_mode="policy",
             )
-            return SpeculatorModelConfig(source_uri=source_uri, source_identity=manifest.identity)
-        return SpeculatorModelConfig(source_uri=cached.uri, source_identity=manifest.identity)
-    if model.source_kind is SpeculatorModelSourceKind.LOCAL:
+            return DraftModelConfig(source_uri=source_uri, source_identity=manifest.identity)
+        return DraftModelConfig(source_uri=cached.uri, source_identity=manifest.identity)
+    if model.source_kind is DraftModelSourceKind.LOCAL:
         assert model.local_source_path is not None
         filesystem, root = fs_and_path(model.local_source_path)
         names = {entry.path for _, entry in file_inventory(filesystem, root)}
         validate_hf_model_weights(names, model.local_source_path)
         return model
-    if model.source_kind is SpeculatorModelSourceKind.HUGGING_FACE:
+    if model.source_kind is DraftModelSourceKind.HUGGING_FACE:
         if cache_ttl_days <= 0:
             raise ValueError("--draft-model-cache-ttl-days must be positive for a Hugging Face draft model")
         if not cache_source_prefix:
@@ -552,7 +553,7 @@ def prepare_draft_model(
                 f"Draft manifest identity mismatch: requested {model.source_identity}, "
                 f"found {manifest.identity} at {source_uri}"
             )
-    return SpeculatorModelConfig(source_uri=source_uri, source_identity=manifest.identity)
+    return DraftModelConfig(source_uri=source_uri, source_identity=manifest.identity)
 
 
 def materialize_data_sources(data_sources_json: str) -> None:
@@ -1600,7 +1601,7 @@ def _runtime_namespace(config: DictConfig) -> argparse.Namespace:
     draft_mapping = speculative.get("model") if isinstance(speculative, DictConfig) and not checkpoint_export else None
     draft_model = None
     if draft_mapping:
-        draft_model = SpeculatorModelConfig.from_mapping(
+        draft_model = DraftModelConfig.from_mapping(
             _container(draft_mapping), context="generator.speculative_decoding.model"
         )
     offline = os.environ.get("HF_HUB_OFFLINE", "").lower() in {"1", "true", "yes", "on"}
@@ -1647,13 +1648,10 @@ def _write_final_config(
     *,
     policy_model: PreparedPolicyModel | None,
     policy_tokenizer: PreparedPolicyTokenizer | None,
-    draft_model: SpeculatorModelConfig | None,
+    draft_model: DraftModelConfig | None,
 ) -> Path:
     """Persist the post-staging root document consumed by the training subprocess."""
     root = OmegaConf.create(OmegaConf.to_container(config, resolve=False))
-    original_model_path = str(root.skyrl.get("trainer", {}).get("policy", {}).get("model", {}).get("path", ""))
-    if not original_model_path:
-        original_model_path = str(root.inputs.model.uri)
     values = TaskLocalSkyRLValues(
         train_data=(),
         validation_data=(),
@@ -1664,12 +1662,6 @@ def _write_final_config(
     if policy_model is not None:
         OmegaConf.update(skyrl, "trainer.policy.model.source_uri", policy_model.source_uri, force_add=True)
         OmegaConf.update(skyrl, "trainer.policy.model.source_identity", policy_model.source_identity, force_add=True)
-        OmegaConf.update(
-            skyrl,
-            "generator.engine_init_kwargs.served_model_name",
-            original_model_path.rstrip("/").rsplit("/", 1)[-1],
-            force_add=True,
-        )
     tokenizer = policy_tokenizer or policy_model
     if tokenizer is not None:
         for role in ("policy", "ref"):
@@ -1724,12 +1716,24 @@ def _print_env_snapshot() -> None:
         print(f"  {key}={os.environ.get(key, '<unset>')}", flush=True)
 
 
+def _check_local_sandbox_tools(launch_config: DictConfig) -> None:
+    if (
+        launch_config.run.mode == RunMode.CHECKPOINT_EXPORT
+        or OmegaConf.select(launch_config, "skyrl.environment.task_sessions.local") is None
+    ):
+        return
+    missing_tools = ", ".join(tool for tool in LOCAL_SANDBOX_TOOLS if shutil.which(tool) is None)
+    if missing_tools:
+        raise SystemExit(f"LOCAL sandbox toolchain is incomplete. Missing executables on PATH: {missing_tools}")
+
+
 def main() -> None:
     cli_args = parse_args()
     config_path = Path(materialize_launch_config(str(cli_args.config)))
     launch_config = load_launch_config(config_path)
     if not cli_args.environment_prepared:
         os.environ.update({str(key): str(value) for key, value in launch_config.runtime.task_env.items()})
+    _check_local_sandbox_tools(launch_config)
     args = _runtime_namespace(launch_config)
     if args.role_topology is not None:
         args.ray_labels = {

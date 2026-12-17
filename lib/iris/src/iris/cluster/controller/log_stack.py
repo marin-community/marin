@@ -60,13 +60,15 @@ logger = logging.getLogger(__name__)
 class LogStack:
     """A finelog ``LogClient`` plus the tables the controller's components write to.
 
-    ``server`` holds the in-process ``finelog_server`` when one was started for
-    this stack (tests and local mode); it is ``None`` when connecting to an
-    externally-hosted server.
+    ``token_provider`` supplies the controller's Finelog bearer token, which
+    ``client`` sends on each RPC; ``None`` sends no token. ``server`` holds the
+    in-process ``finelog_server`` when one was started for this stack (tests and
+    local mode); it is ``None`` when connecting to an externally-hosted server.
     """
 
     client: LogClient
     address: str
+    token_provider: TokenProvider | None
     task_stats_table: Table
     task_event_table: Table
     profile_table: Table
@@ -103,13 +105,13 @@ def build_log_stack(
     log_service_address: str,
     local_log_dir: Path,
     host: str,
-    worker_token_provider: TokenProvider | None,
+    token_provider: TokenProvider | None,
 ) -> LogStack:
     """Connect to the log service (starting an in-process server if needed) and resolve tables.
 
     When ``log_service_address`` is empty, start a bundled native ``finelog_server``
     under ``local_log_dir`` and connect to it; otherwise connect to the externally
-    hosted server. ``worker_token_provider``, when set, is attached as a bearer token so the
+    hosted server. ``token_provider``, when set, is attached as a bearer token so the
     log server accepts controller-originated PushLogs/FetchLogs.
     """
     server = None
@@ -126,11 +128,12 @@ def build_log_stack(
         address = f"http://{resolve_external_host(host)}:{server.port}"
         logger.info("Local log server ready at %s (log_dir=%s)", address, local_log_dir)
 
-    interceptors = (BearerTokenInjector(worker_token_provider, "authorization"),) if worker_token_provider else ()
+    interceptors = (BearerTokenInjector(token_provider, "authorization"),) if token_provider else ()
     client = LogClient.connect(address, interceptors=interceptors)
     return LogStack(
         client=client,
         address=address,
+        token_provider=token_provider,
         task_stats_table=client.get_table(TASK_STATS_NAMESPACE, IrisTaskStat),
         task_event_table=client.get_table(TASK_EVENT_NAMESPACE, TaskEventRow, storage_policy=TASK_EVENT_STORAGE_POLICY),
         profile_table=client.get_table(PROFILE_NAMESPACE, IrisProfile),

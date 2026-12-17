@@ -10,7 +10,6 @@ JSON Schema support requires verifyit's ``schema`` extra.
 
 import json
 import re
-from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
@@ -19,7 +18,7 @@ from typing import Any, Final, Protocol
 from jsonschema.validators import validator_for
 
 from verifyit.modes.grade_json_schema import has_nonfinite_number
-from verifyit.reasoning_markup import COMPLETED_STOP_REASON, REASONING_DELIMITERS
+from verifyit.reasoning_markup import REASONING_DELIMITERS, span_cut_short
 
 TOOL_OPEN = "<tool_call>"
 TOOL_CLOSE = "</tool_call>"
@@ -50,8 +49,8 @@ class FailureClass(IntEnum):
 class StructuralViolation:
     """One error at a character offset; EOF errors belong to the final sampled token.
 
-    ``raw_json`` also counts toward class 4, independently of its underlying class.
-    It does not create a second penalty.
+    A ``raw_json`` error reports as class 4 whatever its underlying class, and its
+    layer still sets the weight. It does not create a second penalty.
     """
 
     failure_class: FailureClass
@@ -61,6 +60,11 @@ class StructuralViolation:
     at_eof: bool = False
     raw_json: bool = False
     token_index: int | None = None
+
+    @property
+    def reporting_class(self) -> FailureClass:
+        """The class the reported counts use: a raw JSON submission always reports as class 4."""
+        return FailureClass.RAW_JSON if self.raw_json else self.failure_class
 
 
 class SampleDecoder(Protocol):
@@ -124,7 +128,7 @@ def _markup(
     for frame in stack:
         if frame.opener == TOOL_OPEN:
             payloads.append(_Payload(frame.payload_start, len(text), True))
-        if stop_reason == COMPLETED_STOP_REASON:
+        if not span_cut_short(stop_reason):
             violations.append(
                 StructuralViolation(FailureClass.UNCLOSED, Layer.MARKUP, "unclosed", len(text), at_eof=True)
             )
@@ -255,7 +259,7 @@ def _compile_payload(
         value = json.loads(source)
     except json.JSONDecodeError as error:
         at_eof = payload.at_eof and _json_error_at_eof(source, error)
-        if at_eof and stop_reason != COMPLETED_STOP_REASON:
+        if at_eof and span_cut_short(stop_reason):
             return []
         if at_eof:
             return [
@@ -316,10 +320,12 @@ def compile_structure(
     submission_schema: dict[str, Any] | None = None,
     prompt_reasoning_closer: str | None = None,
 ) -> tuple[StructuralViolation, ...]:
-    """Classify markup, JSON and advertised-schema errors at exact character offsets.
+    """Classify markup, JSON and advertised-schema errors at the sampled character offset.
 
-    Raw JSON is inspected only with an explicit task schema. Ordinary prose and
-    braces in reasoning are never treated as JSON submissions.
+    An error with no position in the parsed document, such as a nonfinite number, is
+    reported at its payload's start. A task schema makes the reply's submission text a
+    raw JSON document, reasoning excluded; without one, only tool-call payloads are
+    parsed as JSON.
     """
     start = len(text) - len(text.lstrip())
     submission_pending = False
@@ -374,22 +380,29 @@ def localize_sampled_tokens(
     if all(error.at_eof for error in violations):
         return tuple(replace(error, token_index=len(token_ids) - 1) for error in violations)
     decoded = tokenizer.decode(token_ids, skip_special_tokens=False)
-    last_offset = max(error.char_offset for error in violations if not error.at_eof)
-    ends = []
-    for index in range(len(token_ids)):
-        prefix = tokenizer.decode(token_ids[: index + 1], skip_special_tokens=False)
-        length = len(prefix)
-        while length and not decoded.startswith(prefix[:length]):
-            length -= 1
-        ends.append(length)
-        if length > last_offset:
-            break
-    return tuple(
-        replace(
-            error,
-            token_index=(
-                len(token_ids) - 1 if error.at_eof else min(bisect_right(ends, error.char_offset), len(token_ids) - 1)
-            ),
-        )
-        for error in violations
-    )
+    located: dict[int, int] = {}
+    localized = []
+    for error in violations:
+        if error.at_eof:
+            localized.append(replace(error, token_index=len(token_ids) - 1))
+            continue
+        if error.char_offset not in located:
+            located[error.char_offset] = _token_at_offset(decoded, token_ids, tokenizer, error.char_offset)
+        localized.append(replace(error, token_index=located[error.char_offset]))
+    return tuple(localized)
+
+
+def _token_at_offset(decoded: str, token_ids: Sequence[int], tokenizer: SampleDecoder, offset: int) -> int:
+    """Return the index of the first token whose agreed prefix extends past ``offset``."""
+    low, high = 0, len(token_ids) - 1
+    while low < high:
+        middle = (low + high) // 2
+        prefix = tokenizer.decode(token_ids[: middle + 1], skip_special_tokens=False)
+        agreed = len(prefix)
+        while agreed and not decoded.startswith(prefix[:agreed]):
+            agreed -= 1
+        if agreed > offset:
+            high = middle
+        else:
+            low = middle + 1
+    return low

@@ -1,0 +1,63 @@
+{
+  "content_sha256": "cfd480ff69644c6dd2bbb6c10ebed4de0cff8fdc8d51a837a9fef0ee061ee6b8",
+  "definition_sha256": "a6f243032099d53ae0f56033543d88d28a884a6513bf0a3c435afbbf000a12b1",
+  "held_out": {
+    "eval-lite": "2026.11.25.1"
+  },
+  "kind": "selection",
+  "rows": {
+    "skipped": 0,
+    "train": 105608
+  },
+  "sources": {
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_calendar_v2": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-7",
+      "source_key": "c82c9559135ceb9fc94244ae4b6d163c045d1df94a7f298015db78c6cce624c0"
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_comp_coding": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-8",
+      "source_key": "c85b5f31421d22db5583d1e076ac621105fb1781855b5b5fdd17f016a16cb33c"
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-9",
+      "source_key": "b6ec88f9ab2ef91030c932655e60303eae1b2ef9bc740096e74da52fd44e1aee"
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_stem_mcqa": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-10",
+      "source_key": "7884f0a21e19736913d718ab31a75cc519933f82caaca17b7ec50b23e71a2c98"
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_structured_outputs_v2": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-11",
+      "source_key": "007b03c37c1e53ac788167e953fc9ab5e268fee176203a6c995af1235b1cb735"
+    },
+    "Nemotron:openscience": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-1",
+      "source_key": "3ff500a814c6ddb935011a6e6de9669df38323b1a977d0c879989462f3ec8a7b"
+    },
+    "OpenAthena:structure-closure": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-12",
+      "source_key": "841fa859042b274504d2ed2c6fdfc0a3312f89766d1abc236cc9cfa006b1ae7e"
+    },
+    "PRIME-RL:eurus2_code": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-0",
+      "source_key": "c7c2645dc1446e5c7960361c2ecdebed9b3dd9d8fa2954227689174cf1121092"
+    },
+    "Reasoning Gym:reasoning_gym": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-6",
+      "source_key": "28ae1dfa91acf80adbdc783f5ac4a6630cc53b8e076e16315b7b886c05182690"
+    },
+    "TaskTrove:laion__nemotron-gym-agent-calendar-v2": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-3",
+      "source_key": "7873522499d5cf342ebd1a3a029c8de9115a46d706a813d8be4c8dd364f84742"
+    },
+    "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-4",
+      "source_key": "49edbc8ba0d4b36e28e62d0a82b6a327b3b031af6a169deb7269e2f248fffb73"
+    },
+    "TaskTrove:laion__nemotron-gym-instruction-following-structured-v3": {
+      "root": "s3://marin-us-east-02a/marin/rl-data/inputs/snowball-admitted-030/2026.11.04/source-5",
+      "source_key": "d688b9479d5f274c1f099c8132482515812adac59ca2dbcd765fea5ab63a2820"
+    }
+  },
+  "version": "2026.12.09.2728948"
+}

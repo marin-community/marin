@@ -62,7 +62,6 @@ def config():
                 "trainer.train_batch_size=4",
                 "trainer.policy_mini_batch_size=4",
                 "generator.n_samples_per_prompt=1",
-                "generator.trajectory_retention.enabled=false",
             ],
         )
 
@@ -310,6 +309,42 @@ def test_dp_slices_with_fields_and_longest_rows_on_other_ranks_match_driver(dp_s
     ("overrides", "message"),
     [
         ({}, None),
+        (
+            {"trainer.algorithm.rloo_clamp_all_fail_positive_advantage": True},
+            "rloo_clamp_all_fail_positive_advantage requires the rloo_n or rloo_n_pbs",
+        ),
+        (
+            {
+                "trainer.algorithm.rloo_clamp_all_fail_positive_advantage": True,
+                "trainer.algorithm.advantage_estimator": "grpo",
+            },
+            "rloo_clamp_all_fail_positive_advantage requires the rloo_n or rloo_n_pbs",
+        ),
+        (
+            {
+                "trainer.algorithm.rloo_clamp_all_fail_positive_advantage": True,
+                "trainer.algorithm.advantage_estimator": "rloo_n",
+                "trainer.algorithm.group_advantage_min_size": 2,
+                "generator.trajectory_reward_shaping.enabled": True,
+            },
+            None,
+        ),
+        (
+            {
+                "trainer.algorithm.rloo_clamp_all_fail_positive_advantage": True,
+                "trainer.algorithm.advantage_estimator": "rloo_n",
+                "trainer.algorithm.group_advantage_min_size": 2,
+                "generator.loop_judge.enabled": True,
+            },
+            None,
+        ),
+        (
+            {
+                "trainer.algorithm.rloo_clamp_all_fail_positive_advantage": True,
+                "trainer.algorithm.advantage_estimator": "rloo_n",
+            },
+            "rloo_clamp_all_fail_positive_advantage does nothing without",
+        ),
         ({"batch.loop_advantages": [[0.0, 0.1]] * 4}, "g0.*nonzero loop credit"),
         ({"batch.teacher_evidence": [None] * 4}, "g0.*teacher evidence"),
         ({"batch.distillation": [None] * 4}, "g0.*teacher evidence"),
@@ -324,7 +359,7 @@ def test_dp_slices_with_fields_and_longest_rows_on_other_ranks_match_driver(dp_s
             },
             "g0.*route dtype without the model expert count",
         ),
-        ({"trainer.algorithm.use_kl_loss": True}, "DPO and reference-model objectives"),
+        ({"trainer.algorithm.use_kl_loss": True}, "reference-model objectives"),
         ({"trainer.algorithm.advantage_estimator": "reward"}, "configured loss and estimator"),
         ({"trainer.algorithm.policy_loss_type": "clip_cov"}, "configured loss and estimator"),
         ({"trainer.placement.colocate_all": True}, "colocated placement"),
@@ -346,6 +381,15 @@ def test_dp_slices_with_fields_and_longest_rows_on_other_ranks_match_driver(dp_s
                 "generator.trajectory_reward_shaping.reasoning_span.penalty": 0.5,
             },
             "marker-target reasoning penalties",
+        ),
+        (
+            {
+                "generator.trajectory_reward_shaping.enabled": True,
+                "generator.trajectory_reward_shaping.reasoning_span.target": "marker",
+                "generator.trajectory_reward_shaping.reasoning_span.penalty": 0.5,
+                "generator.trajectory_reward_shaping.closure_compiler.enabled": True,
+            },
+            "closure_compiler and reasoning_span marker charges",
         ),
         (
             {

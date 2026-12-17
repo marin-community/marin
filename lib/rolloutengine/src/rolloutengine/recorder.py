@@ -22,6 +22,8 @@ from rolloutengine.models import (
     BUDGET_STOP_REASON,
     LENGTH_STOP_REASON,
     MAX_TURNS_STOP_REASON,
+    REPEAT_STALL_STOP_REASON,
+    REPETITION_STOP_REASON,
     TOTAL_TURN_TIMEOUT_STOP_REASON,
     TRACE_METRIC,
     ContextRecovery,
@@ -38,6 +40,7 @@ from rolloutengine.models import (
     ModelRequestError,
     ModelTurn,
     ModelTurnCompleted,
+    OverlappingModelRequest,
     Prompt,
     RenderedRequestFailure,
     Rollout,
@@ -52,6 +55,7 @@ from rolloutengine.models import (
     Transition,
     TransitionCompleted,
 )
+from rolloutengine.tool_stall import ToolAction, ToolBatch, ToolStallWindow
 from rolloutengine.trace import _token_trace
 
 ADVANCE_INCOMPLETE = "advance_incomplete"
@@ -61,8 +65,12 @@ FAILURE_ERROR_LIMIT = 2_000
 
 
 def _failure_record(operation: RolloutOperation, cause: BaseException) -> ErrorIdentity:
-    """The failure of an interrupted attempt: its operation, and the cause's type, message, and notes."""
-    diagnostics: dict[str, str | list[str]] = {"error": str(cause)[:FAILURE_ERROR_LIMIT]}
+    """The failure of an interrupted attempt: its operation, the cause's type, message, and notes, and the
+    diagnostics its producer attached. A wrapped provider error's message is left out: it can carry
+    credential-bearing URLs, so backends put only safe fields in their diagnostics."""
+    producer = getattr(cause, "failure", None)
+    diagnostics: dict[str, Any] = dict(producer.diagnostics) if isinstance(producer, ErrorIdentity) else {}
+    diagnostics["error"] = str(cause)[:FAILURE_ERROR_LIMIT]
     notes = getattr(cause, "__notes__", ())
     if notes:
         diagnostics["notes"] = list(notes)
@@ -127,7 +135,7 @@ class _Conversation:
         self.assistant_index = len(self.messages)
         self.messages.append(turn.message)
         self.pending = RolloutStep(
-            turn, Transition(done=True), self.trace.response_end, tuple(self.messages), request_options
+            turn, Transition(done=True), self.trace.response_end, self.assistant_index, request_options
         )
 
     def complete(self, transition: Transition) -> None:
@@ -192,6 +200,7 @@ class _Request:
     token_ids: tuple[int, ...] | None
     conversation: _Conversation | None
     waited: float
+    tool_batch: ToolBatch | None = None
 
 
 class _Recorder:
@@ -218,6 +227,7 @@ class _Recorder:
         self.mode = mode
         self.events = events
         self.context_recovery = context_recovery
+        self.tool_stall = None if limits.repeat_stall_copies is None else ToolStallWindow(limits.repeat_stall_copies)
         self.earlier: list[ConversationRecord] = []
         self.conversation: _Conversation | None = None
         self.request: tuple[_Request, ModelRequest] | None = None
@@ -275,6 +285,7 @@ class _Recorder:
         *,
         token_ids: tuple[int, ...] | None = None,
         options: dict[str, Any] | None = None,
+        tool_actions: tuple[ToolAction, ...] = (),
     ) -> ModelTurn:
         await self._enter()
         conversation = self.conversation
@@ -297,7 +308,13 @@ class _Recorder:
             self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
             self.model_error = RolloutContractError("Pinned prompt tokens must start with the tokens served so far")
             raise RolloutEnded("The pinned prompt broke the token contract") from self.model_error
-        request = _Request(observations, token_ids, None, self._waited())
+        tool_batch = None
+        if self.tool_stall is not None and tool_actions:
+            results = (observation["content"] for observation in observations)
+            tool_batch = tuple(zip(tool_actions, results, strict=True))
+            if self.tool_stall.stalls_with(tool_batch):
+                self._stop_at_limit(observations, token_ids, reason=REPEAT_STALL_STOP_REASON)
+        request = _Request(observations, token_ids, None, self._waited(), tool_batch)
         model_request = conversation.request(observations, token_ids)
         if options is not None:
             model_request = replace(model_request, options=options)
@@ -364,7 +381,7 @@ class _Recorder:
                 raise asyncio.CancelledError
             raise refusal
         if self.model_call is not None:
-            raise RuntimeError("A harness sends only one model request at a time")
+            raise OverlappingModelRequest()
 
     def _refusal(self) -> RolloutEnded | None:
         """Why the attempt takes no more requests, or ``None`` if it takes them."""
@@ -380,11 +397,19 @@ class _Recorder:
         deadlines = self.deadlines
         return deadlines is None or deadlines.tool.expired() or deadlines.total.expired() or deadlines.attempt_expired()
 
-    def _stop_at_limit(self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None) -> NoReturn:
+    def _stop_at_limit(
+        self,
+        observations: tuple[dict[str, Any], ...],
+        token_ids: tuple[int, ...] | None,
+        *,
+        reason: str | None = None,
+    ) -> NoReturn:
         """Refuse the request at a limit, and record the observations as the end of the last turn's step."""
         self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
         self._set_tool_deadline(None)
-        if self.stop_reason != LENGTH_STOP_REASON:
+        if reason is not None:
+            self.stop_reason = reason
+        elif self.stop_reason != LENGTH_STOP_REASON:
             self.stop_reason = BUDGET_STOP_REASON if self.budget_reached else MAX_TURNS_STOP_REASON
         self.stopped = True
         raise LimitReached(self.stop_reason)
@@ -452,7 +477,12 @@ class _Recorder:
             conversation.unanswered_request = model_request
             self.model_error = outcome
             raise RolloutEnded("The model request failed") from outcome
-        turn = outcome
+        return self._accept_turn(conversation, model_request, outcome, started)
+
+    def _accept_turn(
+        self, conversation: _Conversation, model_request: ModelRequest, turn: ModelTurn, started: float
+    ) -> ModelTurn:
+        """Record a sampled turn and apply its stop reason before the harness uses it."""
         try:
             if self.limits.max_total_tokens is not None and turn.usage is None and not turn.prompt_token_ids:
                 raise RolloutContractError("A token budget needs ModelTurn.usage or prompt token IDs from the model")
@@ -482,12 +512,19 @@ class _Recorder:
         )
         self.turns += 1
         self.turn_ended = time.monotonic()
+        if turn.stop_reason == REPETITION_STOP_REASON:
+            # A cutoff completes the sampled turn before the harness can execute a partial action.
+            self._end_step(done=True, observations=(), token_ids=None, waited=0.0)
+            self.stopped = True
+            raise LimitReached(self.stop_reason)
         self._set_tool_deadline(self.limits.tool_turn_timeout)
         return turn
 
     def _record_request(self, request: _Request) -> None:
         """Record a sent request: it ends the previous step, and a ``start`` begins its conversation."""
         self.request = None
+        if self.tool_stall is not None:
+            self.tool_stall.record(request.tool_batch)
         new = request.conversation
         if new is None:
             self._end_step(

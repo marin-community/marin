@@ -46,7 +46,7 @@ from rolloutengine.agents.terminus.tmux_session import (
     TmuxSession,
     encode_model_output,
 )
-from rolloutengine.harness.core import HarnessContext
+from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import RolloutEnded
 
@@ -139,11 +139,12 @@ async def run_terminus(options: TerminusOptions, context: HarnessContext, comple
     """Run Terminus-2 on the task's instruction until it confirms completion, runs out of context, or the attempt ends.
 
     Raises:
-        ValueError: The task is not one user instruction, or it has no machine.
+        UnsupportedTask: The task is not one user instruction.
+        ValueError: The attempt has no task machine.
     """
     events = context.task.context.events
     if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise ValueError("Terminus requires one user instruction as the task context")
+        raise UnsupportedTask("Terminus requires one user instruction as the task context")
     if context.machine is None:
         raise ValueError("Terminus requires a task machine")
     session = TmuxSession(
@@ -783,6 +784,13 @@ so ask everything you need to know."""
         return None
 
     async def _query_llm(self, chat: Chat, prompt: str, original_instruction: str) -> LLMResponse:
+        # Check the pending prompt on every main request, including retries after truncated replies.
+        handoff_prompt = await self._check_proactive_summarization(
+            chat, original_instruction, self._session, pending_prompt=prompt
+        )
+        if handoff_prompt:
+            prompt = handoff_prompt
+
         try:
             return await chat.chat(prompt, **self._llm_call_kwargs)
 
@@ -959,19 +967,6 @@ so ask everything you need to know."""
             if not session_alive:
                 logger.debug("Session has ended, breaking out of agent loop")
                 return
-
-            # Always check context length: summarize if enabled, or proactively
-            # raise ContextLengthExceededError if disabled — before dispatching an
-            # oversized request.
-            if original_instruction:
-                handoff_prompt = await self._check_proactive_summarization(
-                    chat,
-                    original_instruction,
-                    self._session,
-                    pending_prompt=prompt,
-                )
-                if handoff_prompt:
-                    prompt = handoff_prompt
 
             interaction = await self._handle_llm_interaction(chat, prompt, original_instruction)
             is_task_complete = interaction.is_task_complete

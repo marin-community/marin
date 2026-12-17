@@ -14,7 +14,7 @@ from jax.sharding import PartitionSpec as P
 
 from levanter.grug._moe import ep_ragged_all_to_all
 from levanter.grug._moe.ep_ragged_all_to_all import _shadow_routing, capacity_block_experts
-from levanter.grug.grug_moe import ShadowExperts, moe_mlp
+from levanter.grug.grug_moe import OverflowRounds, ShadowExperts, moe_mlp
 
 # The cases below sit on drop boundaries of this exact layout, so it must not follow the device count.
 _SHARDS = 4
@@ -143,28 +143,69 @@ def _relative_error(actual, expected) -> float:
     return float(np.max(np.abs(actual - expected)) / np.max(np.abs(expected)))
 
 
+def test_overflow_rounds_follow_the_busiest_receiver_across_groups():
+    # The first group has 112 rows left for expert 0, while the second has none.
+    # Both groups must issue the same number of collectives.
+    counts = jnp.zeros((2, 4, 4), dtype=jnp.int32).at[0, :, 0].set(30)
+    accepted = jnp.zeros_like(counts).at[0, :, 0].set(2)
+
+    def rounds(options):
+        def schedule(transport, first_pass):
+            return ep_ragged_all_to_all._overflow_schedule(
+                transport,
+                (first_pass,),
+                local_experts=1,
+                capacity=options.capacity(local_experts=1, tokens_per_shard=32),
+                token_sharding_axes=("group",),
+            ).rounds
+
+        return jax.vmap(schedule, axis_name="group")(counts, accepted)
+
+    np.testing.assert_array_equal(rounds(OverflowRounds()), [4, 4])
+    np.testing.assert_array_equal(rounds(OverflowRounds(rows_per_token=4)), [1, 1])
+
+
 @pytest.mark.tpu
 @pytest.mark.parametrize(
-    ("capacity_factor", "shadow", "padded", "expected_drops"),
+    ("capacity_factor", "shadow", "padded", "overflow_rounds", "expected_drops", "expected_rounds"),
     [
-        (1.0, None, False, 126),
-        (16.0, ShadowExperts(count=2, rows_per_token=0.25), False, 0),
-        (1.0, ShadowExperts(count=2, rows_per_token=2.0), False, 0),
+        (1.0, None, False, None, 126, None),
+        (16.0, ShadowExperts(count=2, rows_per_token=0.25), False, OverflowRounds(), 0, 0),
+        (1.0, ShadowExperts(count=2, rows_per_token=2.0), False, None, 0, None),
         # Clips both the spilled hot rows (56) and the other experts' rows (21).
-        (1.0, ShadowExperts(count=2, rows_per_token=0.25), True, 77),
+        (1.0, ShadowExperts(count=2, rows_per_token=0.25), True, None, 77, None),
+        # CF 0.5 forces one receiver to fill more than two overflow buffers.
+        (0.5, ShadowExperts(count=2, rows_per_token=0.25), True, OverflowRounds(), 0, 3),
+        # Without shadow experts the rounds also carry the hot experts' rows.
+        (0.5, None, True, OverflowRounds(), 0, 4),
+        (0.5, None, True, OverflowRounds(rows_per_token=4), 0, 1),
     ],
-    ids=["transport_only_drops", "split_group_no_drops", "shadow_keeps_hot_tails", "spill_is_clipped"],
+    ids=[
+        "transport_only_drops",
+        "zero_rounds",
+        "shadow_keeps_hot_tails",
+        "spill_is_clipped",
+        "spill_replayed",
+        "overflow_without_shadow",
+        "larger_overflow_buffer",
+    ],
 )
 def test_ragged_shadow_experts_keep_the_modelled_assignments_with_their_function(
     expert_mesh: Mesh,
     capacity_factor: float,
     shadow: ShadowExperts | None,
     padded: bool,
+    overflow_rounds: OverflowRounds | None,
     expected_drops: int,
+    expected_rounds: int | None,
 ):
     selected_np = _skewed_routing()
     valid_np = _token_valid(padded)
-    keep = _surviving_assignments(selected_np, valid_np, capacity_factor=capacity_factor, shadow=shadow)
+    keep = (
+        np.broadcast_to(valid_np[:, None], selected_np.shape)
+        if overflow_rounds is not None
+        else _surviving_assignments(selected_np, valid_np, capacity_factor=capacity_factor, shadow=shadow)
+    )
     hidden, intermediate = _dims()
     keys = jax.random.split(jax.random.key(0), 5)
     tokens = selected_np.shape[0]
@@ -209,6 +250,7 @@ def test_ragged_shadow_experts_keep_the_modelled_assignments_with_their_function
             capacity_factor=capacity_factor,
             report_capacity_overflow=True,
             shadow_experts=shadow,
+            overflow_rounds=overflow_rounds,
         )
 
     # TPU megablox rejects "highest" on bf16 operands.
@@ -225,6 +267,7 @@ def test_ragged_shadow_experts_keep_the_modelled_assignments_with_their_function
         )(args[0], args[2], args[3], args[4])
 
     assert int(counts.dropped) == expected_drops
+    assert counts.overflow_round_count == expected_rounds
     assert _relative_error(actual, expected) < tolerance
     for name, got, want in zip(("x", "weights", "w13", "w2"), actual_grads, expected_grads, strict=True):
         assert _relative_error(got, want) < tolerance, name

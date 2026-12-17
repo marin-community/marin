@@ -42,7 +42,7 @@ from marin.execution.lazy import ArtifactStep
 
 from experiments.sft.delphi_chat_template import DELPHI_RESERVED_TOKEN_RENAMES, DELPHI_V0_CHAT_TEMPLATE
 from experiments.sft.launcher import DatasetSpec, HFModel, SFTSpec, run_sft_cli
-from experiments.sft.prepare_checkpoint import prepare_checkpoint_step
+from experiments.sft.prepare_checkpoint import HubCheckpoint, MeanRowInit, prepare_checkpoint_step
 
 # Prepared (reserved-slot-renamed + embedding-reinit'd) checkpoint + tokenizer; build a new one with
 # delphi_prepared_checkpoint_step.
@@ -81,9 +81,9 @@ def delphi_prepared_checkpoint_step() -> ArtifactStep:
     return prepare_checkpoint_step(
         name="checkpoints/delphi-1e22-prepared",
         version="2026.07.16",
-        source_model=DELPHI_1E22_BASE_MODEL,
-        source_revision=DELPHI_1E22_BASE_REVISION,
+        source=HubCheckpoint(DELPHI_1E22_BASE_MODEL, DELPHI_1E22_BASE_REVISION),
         token_renames=DELPHI_RESERVED_TOKEN_RENAMES,
+        row_init=MeanRowInit(token_ids=tuple(sorted(DELPHI_RESERVED_TOKEN_RENAMES)), seed=0),
     )
 
 
