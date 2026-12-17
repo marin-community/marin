@@ -11,7 +11,7 @@ import pulumi
 import pulumi_coreweave as coreweave
 from rigging.filesystem.cluster_config import DataConfig, StoreType
 
-from iac.buckets.lifecycle import expiration_rules
+from iac.buckets.lifecycle import ExpirationRule, expiration_rules
 
 HERO_CHECKPOINT_PREFIX = "marin/grug/hero-"
 PROTECTED_HERO_BUCKET = "marin-us-east-02a"
@@ -19,6 +19,11 @@ CHECKPOINT_DELETE_ACTIONS = ("s3:DeleteObject", "s3:DeleteObjectVersion")
 COREWEAVE_ORGANIZATION_ID = "208261"
 COREWEAVE_MULTIPART_ABORT_RULE_ID = "marin-abort-incomplete-mpu"
 COREWEAVE_MULTIPART_EXPIRATION = 7
+
+# OpenBao Raft snapshots. `infra/control-plane/openbao.py` uploads one to this location every 15 minutes.
+OPENBAO_SNAPSHOT_BUCKET = "marin-us-east-02a"
+OPENBAO_SNAPSHOT_PREFIX = "openbao-snapshots"
+OPENBAO_SNAPSHOT_EXPIRATION = ExpirationRule(id="openbao-snapshots-30d", prefix=f"{OPENBAO_SNAPSHOT_PREFIX}/", days=30)
 
 # Dedicated CoreWeave S3 bucket holding Pulumi stack state. Workload OIDC roles minted by OpenBao
 # (`infra/control-plane/openbao/bootstrap.sh`) and Belay must be explicitly denied because CoreWeave's
@@ -264,6 +269,41 @@ def belay_bucket_denies(bucket_name: str, temp_bucket: str) -> list[dict]:
     ]
 
 
+def coreweave_lifecycle_rules(
+    bucket_name: str, lifecycle_config: DataConfig
+) -> list[coreweave.ObjectStorageBucketLifecycleConfigurationRuleArgs]:
+    """Return the complete lifecycle configuration of one CoreWeave bucket.
+
+    Every bucket aborts stale multipart uploads and expires the scratch TTL prefixes. The
+    OpenBao snapshot bucket also expires its Raft snapshots.
+    """
+    expirations = expiration_rules(lifecycle_config)
+    if bucket_name == OPENBAO_SNAPSHOT_BUCKET:
+        expirations = (*expirations, OPENBAO_SNAPSHOT_EXPIRATION)
+    abort_multipart = coreweave.ObjectStorageBucketLifecycleConfigurationRuleArgs(
+        id=COREWEAVE_MULTIPART_ABORT_RULE_ID,
+        status="Enabled",
+        filter=coreweave.ObjectStorageBucketLifecycleConfigurationRuleFilterArgs(prefix=""),
+        abort_incomplete_multipart_upload=(
+            coreweave.ObjectStorageBucketLifecycleConfigurationRuleAbortIncompleteMultipartUploadArgs(
+                days_after_initiation=COREWEAVE_MULTIPART_EXPIRATION
+            )
+        ),
+    )
+    return [
+        abort_multipart,
+        *(
+            coreweave.ObjectStorageBucketLifecycleConfigurationRuleArgs(
+                id=rule.id,
+                status="Enabled",
+                filter=coreweave.ObjectStorageBucketLifecycleConfigurationRuleFilterArgs(prefix=rule.prefix),
+                expiration=coreweave.ObjectStorageBucketLifecycleConfigurationRuleExpirationArgs(days=rule.days),
+            )
+            for rule in expirations
+        ),
+    ]
+
+
 class CoreweaveDataBuckets(pulumi.ComponentResource):
     """Create CoreWeave buckets and their complete lifecycle configurations."""
 
@@ -277,27 +317,6 @@ class CoreweaveDataBuckets(pulumi.ComponentResource):
         opts: pulumi.ResourceOptions | None = None,
     ) -> None:
         super().__init__("marin:buckets:CoreweaveDataBuckets", name, None, opts)
-        lifecycle_rules = [
-            coreweave.ObjectStorageBucketLifecycleConfigurationRuleArgs(
-                id=COREWEAVE_MULTIPART_ABORT_RULE_ID,
-                status="Enabled",
-                filter=coreweave.ObjectStorageBucketLifecycleConfigurationRuleFilterArgs(prefix=""),
-                abort_incomplete_multipart_upload=(
-                    coreweave.ObjectStorageBucketLifecycleConfigurationRuleAbortIncompleteMultipartUploadArgs(
-                        days_after_initiation=COREWEAVE_MULTIPART_EXPIRATION
-                    )
-                ),
-            )
-        ]
-        lifecycle_rules.extend(
-            coreweave.ObjectStorageBucketLifecycleConfigurationRuleArgs(
-                id=rule.id,
-                status="Enabled",
-                filter=coreweave.ObjectStorageBucketLifecycleConfigurationRuleFilterArgs(prefix=rule.prefix),
-                expiration=coreweave.ObjectStorageBucketLifecycleConfigurationRuleExpirationArgs(days=rule.days),
-            )
-            for rule in expiration_rules(lifecycle_config)
-        )
         temp_bucket = coreweave_temp_bucket(data_config)
         for bucket in sorted(data_config.buckets.values(), key=lambda spec: spec.name):
             if bucket.store is not StoreType.COREWEAVE:
@@ -320,7 +339,7 @@ class CoreweaveDataBuckets(pulumi.ComponentResource):
             coreweave.ObjectStorageBucketLifecycleConfiguration(
                 f"lifecycle-{bucket.name}",
                 bucket=resource.name,
-                rules=lifecycle_rules,
+                rules=coreweave_lifecycle_rules(bucket.name, lifecycle_config),
                 opts=pulumi.ResourceOptions(
                     parent=self,
                     provider=coreweave_provider,

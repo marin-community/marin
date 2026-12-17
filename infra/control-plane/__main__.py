@@ -57,9 +57,6 @@ class ControlPlaneConfig:
     ingress_class: str
     cluster_issuer: str
     traefik_target: str
-    r2_endpoint: str
-    r2_snapshot_bucket: str
-    r2_snapshot_prefix: str
     enable_dns_cutover: bool
     enable_grafana_cutover: bool
     iris_hub_image: str
@@ -82,9 +79,6 @@ class ControlPlaneConfig:
             ingress_class=cfg.get("ingressClass") or "traefik",
             cluster_issuer=cfg.get("clusterIssuer") or DEFAULT_CLUSTER_ISSUER,
             traefik_target=cfg.require("traefikTarget"),
-            r2_endpoint=cfg.require("r2Endpoint"),
-            r2_snapshot_bucket=cfg.require("r2SnapshotBucket"),
-            r2_snapshot_prefix=cfg.get("r2SnapshotPrefix") or "openbao-snapshots",
             enable_dns_cutover=cfg.get_bool("enableDnsCutover") or False,
             enable_grafana_cutover=cfg.get_bool("enableGrafanaCutover") or False,
             iris_hub_image=cfg.get("irisHubImage") or DEFAULT_IRIS_HUB_IMAGE,
@@ -110,9 +104,6 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
     )
 
     openbao_args = OpenBaoStackArgs(
-        r2_endpoint=config.r2_endpoint,
-        r2_snapshot_bucket=config.r2_snapshot_bucket,
-        r2_snapshot_prefix=config.r2_snapshot_prefix,
         namespace_dependency=substrate.namespaces[OPENBAO_NAMESPACE],
         nodepool_dependency=substrate.nodepool,
     )
