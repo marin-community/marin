@@ -1093,7 +1093,7 @@ class RebuiltTask:
     workdir: str
     payload_sha256: str
     setup_sha256: str
-    dependency_commands: tuple[str, ...] = ()
+    setup_uses_network: bool
     agent_path: str | None = None
 
 
@@ -1164,7 +1164,7 @@ class CompiledRecipe:
     workdir: str
     setup_script: str
     payload: bytes
-    dependency_commands: tuple[str, ...] = ()
+    setup_uses_network: bool
     agent_path: str | None = None
 
 
@@ -1216,7 +1216,7 @@ def compile_recipe(
         workdir,
         "\n".join(steps.commands) + "\n",
         _pack_tar(steps.resources, modes),
-        tuple(steps.dependency_commands),
+        steps.setup_uses_network,
         steps.agent_path,
     )
 
@@ -1238,10 +1238,10 @@ class _RecipeSteps:
     """Setup commands, exports and staged files accumulated while lowering a recipe."""
 
     commands: list[str] = field(default_factory=list)
-    dependency_commands: list[str] = field(default_factory=list)
     env_exports: list[str] = field(default_factory=list)
     resources: dict[str, bytes] = field(default_factory=dict)
     copied_files: set[str] = field(default_factory=set)
+    setup_uses_network: bool = False
     agent_path: str | None = None
 
 
@@ -1260,8 +1260,7 @@ def _recipe_body(instructions: list[Instruction], files: dict[str, bytes]) -> tu
             workdir = _enter_workdir(item, workdir, steps)
         elif item.command == "run":
             for segment in _run_commands(item, workdir, steps.copied_files):
-                if segment.is_dependency:
-                    steps.dependency_commands.append(segment.setup)
+                steps.setup_uses_network |= segment.is_dependency
                 steps.commands.append(segment.setup)
         elif item.command == "copy":
             _stage_copy(item, workdir, files, steps)
@@ -1425,7 +1424,7 @@ def rebuild_task(task_binary: bytes) -> RebuiltTask:
         workdir=workdir,
         payload_sha256=hashlib.sha256(payload).hexdigest(),
         setup_sha256=hashlib.sha256(setup_script.encode()).hexdigest(),
-        dependency_commands=recipe.dependency_commands,
+        setup_uses_network=recipe.setup_uses_network,
         agent_path=recipe.agent_path if base_ref.startswith(TB2_BASE) else None,
     )
 
@@ -1762,7 +1761,7 @@ def _first_pass_bake_inputs(
                 task_id=path,
                 base_ref=base_ref,
                 needs=needs,
-                setup_uses_network=bool(recipe.dependency_commands),
+                setup_uses_network=recipe.setup_uses_network,
                 uvx_warm_batch=tuple(sorted(f"{uvx_binary} {spec} pytest --version" for spec in needs.uvx_specs)),
             )
         except DeferredRebuild as error:

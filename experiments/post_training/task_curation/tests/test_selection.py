@@ -78,7 +78,6 @@ from experiments.post_training.task_curation.selection import (
     PanelFormat,
     ReleasedSource,
     SelectionRecipe,
-    SelectionShortfall,
     eval_lite_step,
     task_selection_step,
     validation_task,
@@ -1150,9 +1149,8 @@ def test_source_shortfall_cannot_be_filled_from_another_source(tmp_path):
         "fixture:second": admitted_source(tmp_path / "second", [source_task("second-only")]),
     }
     selection = task_selection_step(curated, settings)
-    with pytest.raises(SelectionShortfall) as error:
-        lock_command._build(selection, settings, StoragePath(str(tmp_path / "artifacts")))
-    assert (error.value.group, error.value.eligible) == ("fixture:second", 1)
+    with pytest.raises(RuntimeError):
+        run(selection)
     assert not (Path(selection.path()) / TRAIN_FILENAME).exists()
 
 

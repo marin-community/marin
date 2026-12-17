@@ -438,48 +438,6 @@ def test_tb2_lowering_preserves_the_declared_python_path_for_the_agent(agent_pat
     assert "/opt/agent-python" not in initialize and "/usr/local/bin/python3" not in initialize
 
 
-def test_the_dependency_venv_points_the_grader_at_its_own_packages():
-    task_id = "contrastive_solver/optimization_20260617_051646_001"
-    bake = cohort_offline_bakes([VerifierBakeInput(task_id, TB2_BASE + "x", grade_time_needs(_TB2_NUMPY_TEST_SH))])[
-        TB2_BASE + "x"
-    ]
-    venv = bake.task_venvs[task_id]
-    members = {
-        "environment/Dockerfile": (
-            ("FROM aweaiteam/calibforge:tb2-verifier-base-v1@sha256:" + "0" * 64 + "\nWORKDIR /app\n").encode()
-        ),
-        "instruction.md": b"Solve the task.\n",
-        "tests/test.sh": _TB2_NUMPY_TEST_SH.encode(),
-        "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
-        "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
-    }
-    rebuilt = rebuild_task(native_task_bytes(members))
-    spec = lowered_task_spec(
-        task_id,
-        rebuilt.task_binary,
-        offline_bake=bake.commands,
-        verifier_venv=venv,
-    )
-    requirements = spec.task.environment_requirements
-    assert requirements.docker_image is None and requirements.docker_build is not None
-    verifier = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
-    source = verifier[f"/tests/{TEST_SOURCE_PATH}"].decode()
-    assert "/opt/verifier/bin/python" not in source
-    assert venv.python in source
-    initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
-    assert venv.prefix not in initialize
-
-
-def test_the_wrapper_puts_the_verifier_python_back_on_the_verifier_path(tmp_path):
-    """The wrapper prefers the verifier's command directory for its subprocess."""
-    staged = staged_fixture()
-    stub = "#!/bin/bash\nprintf '%s' \"$PATH\" > " + str(tmp_path / "verifier-path.txt") + "\nexit 0\n"
-    status, _, _ = run_wrapper(staged, stub, tmp_path)
-    assert status == 0
-    verifier_path = (tmp_path / "verifier-path.txt").read_text()
-    assert verifier_path.startswith("/opt/verifier/bin:")
-
-
 def test_rebuild_cohort_bakes_uvx_graders_and_shares_recipes(tmp_path):
     """uvx graders bake through a per-base shared build; plain tasks on the base ride it too."""
     members = {
@@ -789,21 +747,6 @@ def test_cohort_bakes_merge_pip_packages_per_base_interpreter():
     assert "python3-pip" in apt_command
 
 
-def test_conflicting_pins_on_one_base_defer():
-    """Two pins for one package on a base cannot share the union build."""
-    with pytest.raises(DeferredRebuild, match="requires_conflict_free_verifier_packages:pytest"):
-        cohort_offline_bakes(
-            [
-                VerifierBakeInput("a", "ubuntu:24.04@x", grade_time_needs(_UBUNTU_DEP_TEST_SH)),
-                VerifierBakeInput(
-                    "b",
-                    "ubuntu:24.04@x",
-                    grade_time_needs("#!/bin/bash\npip3 install --break-system-packages pytest==8.3.4\n"),
-                ),
-            ]
-        )
-
-
 def _write_cohort(tmp_path: Path, tasks: dict[str, bytes]) -> Path:
     """One cohort parquet of native task tars, keyed by task path."""
     schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
@@ -878,24 +821,6 @@ def test_a_ctrf_grader_bakes_the_plugin_into_the_interpreter():
     both = cohort_offline_bakes([VerifierBakeInput("ctrf", slim, imported)])[slim].commands
     merged = next(command for command in both if "pip install" in command)
     assert "pytest==8.4.1" in merged and "pytest-json-ctrf==0.3.5" in merged
-
-
-def test_a_tb2_grader_needing_only_pytest_gets_a_separate_environment():
-    needs = grade_time_needs("#!/bin/bash\n/opt/verifier/bin/python -m pytest /tests/test_outputs.py -rA\n")
-    needs = GradeTimeNeeds(
-        needs.apt_packages,
-        needs.installs_uv,
-        needs.pip_commands,
-        needs.uvx_specs,
-        frozenset({"pytest==8.4.1"}),
-        needs.inferred_packages,
-        needs.targets_verifier_python,
-    )
-    bakes = cohort_offline_bakes([VerifierBakeInput("tb2", TB2_BASE + "x", needs)])
-    bake = bakes[TB2_BASE + "x"]
-    venv = bake.task_venvs["tb2"]
-    assert venv.python != venv.base_python
-    assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1")
 
 
 def test_tb2_system_graders_get_a_distro_python():

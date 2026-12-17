@@ -49,9 +49,9 @@
     },
     {
       "format": "task_spec",
-      "rows": 13,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/2026.12.15.21642758/drops.parquet",
-      "version": "2026.12.15.21642758"
+      "rows": 768,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/2026.12.15.7744635/drops.parquet",
+      "version": "2026.12.15.7744635"
     }
   ],
   "family_limits": {
@@ -73,12 +73,12 @@
     {
       "agentic": true,
       "family": "calibforge",
-      "format": "task_spec",
+      "format": "lowered",
       "license": "other",
-      "rows": 1299,
-      "sha256": "21ff48908f1a576874c6ef49e8a60fede33de8db53e704f956ea6a4aeeb73f20",
-      "uri": "hf://datasets/open-athena/calibforge-v4-rebuilt-taskcompendium-20261209@58fccdfe71ebabcbe6334c52f781859b779aa95e/tasks.parquet",
-      "version": "2026.12.15.6"
+      "rows": 1347,
+      "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
+      "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
+      "version": "2026.12.07.1"
     },
     {
       "agentic": false,
