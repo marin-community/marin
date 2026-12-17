@@ -37,6 +37,7 @@ from finestore.rl.curation import (
     OversightEvidence,
     OversightLevel,
     Verdict,
+    huggingface_dataset_url,
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
@@ -44,7 +45,12 @@ from rigging.filesystem.storage_path import prefix_join
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
-from experiments.post_training.task_curation.datasets.nemotron_ultra.components import MATHTIR_QC_COHORT
+from experiments.post_training.task_curation.datasets.nemotron_ultra.components import (
+    BLENDS,
+    MATHTIR_QC_COHORT,
+    ULTRA_REPO,
+    ULTRA_REVISION,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
@@ -186,6 +192,17 @@ def _cohort(
     )
 
 
+# Build provenance for the pinned RiMA cohort below: at a7f20352e7, convert_mcqa in
+# datasets/nemotron_ultra/graders.py rendered the answer slot and stripped the annotation. The
+# release is imported as a prebuilt cohort, so later converter changes do not reach it: its rows
+# carry the answer regexes that converter wrote, without the optional-decoration forms a later
+# converter change added, so only a rebuild gives them those forms.
+RIMA_REPAIRED_REPO = "open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1"
+RIMA_REPAIRED_REVISION = "8f0dd9fff863edca06abc7110a837bab446d0936"
+RIMA_REPAIRED_VERSION = "2026.12.13.1"
+RIMA_REPAIRED_ROWS = 2061
+
+
 def sources() -> list[RlDataSource]:
     calibforge = _public_release("smartie-continuation-20261016/calibforge", "6a6429ccba098e11ea9f6297a70cb43a34670c0f")
     shared_v2 = _public_release("calibforge-shared-20261017-v2", "3b6c5b5533f1b702163f365b7ce869b834cb2994")
@@ -194,6 +211,27 @@ def sources() -> list[RlDataSource]:
     staged_v2 = _public_release("smartie-swesmith-staged-v2", PUBLIC_STAGED_REVISION)
     mathtir_qc = replace(MATHTIR_QC_COHORT, name=MATHTIR_CAMPAIGN_SOURCE)
     return [
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="nemotron-ultra-rlvr2-stem-mcqa-rima-repaired",
+                version=RIMA_REPAIRED_VERSION,
+                repo=RIMA_REPAIRED_REPO,
+                revision=RIMA_REPAIRED_REVISION,
+                expected_rows=RIMA_REPAIRED_ROWS,
+            ),
+            info=replace(
+                BLENDS["rlvr2"]["ultra_sft_step3200_stem_mcqa_cot_rima_new"],
+                variant="repaired-20261213",
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                upstream_url=huggingface_dataset_url(ULTRA_REPO, ULTRA_REVISION),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release", "converted"),
+                notes=(
+                    "RiMA multiple-choice tasks with the answer instruction rendered and the reasoning "
+                    "annotation removed."
+                ),
+            ),
+        ),
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -711,6 +749,51 @@ def sources() -> list[RlDataSource]:
                 campaign="RL Data Atlas",
                 recipe_revision="datasets/tasktrove/python_tests.py @ e6be97168d",
                 level=OversightLevel.NONE,
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-laion__nemotron-gym-math-advanced-calculations-v4",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-nemotron-math-adv-calc-v4-qc-drop-20261207-v1",
+                revision="50f60372d9a391c07866adbfb28005ec7bee3753",
+                expected_rows=5213,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="laion__nemotron-gym-math-advanced-calculations-v4",
+                upstream_name="laion/nemotron-gym-math-advanced-calculations-v4",
+                subset=None,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="math-answer",
+                tags=("agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 3 passes (50/5,263 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 92 good, "
+                        "8 some_issues, 0 unknown, 0 bad (issue_rate=0.080)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-laion__nemotron-gym-math-advanced-calculations-v4/sample/"
+                        "0443c201-0cc2-4812-a3de-504a23773863.parquet",
+                    ),
+                ),
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
+                ),
+                notes=(
+                    "Repaired via Atlas v2 qc-drop across 3 passes: 50 defective tasks dropped from the "
+                    "5,263-task deduped pool, leaving 5,213 tasks published in canonical TaskSpec layout "
+                    "to a private open-athena repository. Post-drop 100-task Sample QC issued 92 good and "
+                    "0 bad verdicts at issue rates 0.160 -> 0.210 -> 0.130 -> 0.080, ending Good."
+                ),
             ),
         ),
         _rebuilt_cohort(
