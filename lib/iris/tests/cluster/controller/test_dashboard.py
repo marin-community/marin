@@ -33,6 +33,7 @@ from iris.cluster.controller.backend import (
     DeviceCapacity,
     DirectReconcileRequest,
 )
+from iris.cluster.controller.budget import BudgetContext
 from iris.cluster.controller.codec import constraints_from_json, device_counts_from_json, device_variant_from_json
 from iris.cluster.controller.controller import backend_observation_request
 from iris.cluster.controller.dashboard import ControllerDashboard, ProxyControllerDashboard
@@ -236,10 +237,8 @@ def _make_controller_mock(state, scheduler, autoscaler=None):
             pending_tasks=[],
             jobs={},
             pending_task_rows=[],
-            user_spend={},
-            user_budget_limits={},
+            budgets=BudgetContext({}, UserBudgetDefaults()),
             requested_bands={},
-            user_budget_defaults=UserBudgetDefaults(),
         )
 
     def _get_job_scheduling_diagnostics(job_wire_id):

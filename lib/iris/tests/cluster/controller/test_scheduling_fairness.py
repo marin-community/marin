@@ -4,9 +4,7 @@
 """Integration tests for priority bands, per-user fairness, and scheduling caps."""
 
 from iris.cluster.controller import reads, writes
-from iris.cluster.controller.budget import (
-    compute_user_spend,
-)
+from iris.cluster.controller.budget import read_budget_context
 from iris.cluster.controller.scheduling.policy import (
     _sort_pending_tasks_by_resolved_band,
     apply_scheduling_gates,
@@ -194,7 +192,7 @@ def test_batch_childs_spend_does_not_count_against_the_budget():
         _activate_job(state, JobName.root("bob", "interactive-job"))
 
         with state._db.read_snapshot() as snap:
-            assert compute_user_spend(snap).keys() == {"bob"}
+            assert read_budget_context(snap, UserBudgetDefaults()).spend.keys() == {"bob"}
 
 
 def test_spend_and_worker_scheduler_use_job_owner():
@@ -226,5 +224,5 @@ def test_spend_and_worker_scheduler_use_job_owner():
         gated = apply_scheduling_gates(context, max_tasks_per_job_per_cycle=100)
         order = compute_scheduling_order(context, gated)
 
-        assert context.user_spend == {"power": 6}
+        assert context.budgets.spend == {"power": 6}
         assert order.task_band_map[pending_id.task(0)] == job_pb2.PRIORITY_BAND_BATCH
