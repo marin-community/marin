@@ -18,6 +18,13 @@ UPDATE_TABLE = "update_health"
 PRODUCER = "https://github.com/marin-community/marin/pull/13560"
 
 
+def canonical_source(source: str) -> str:
+    """Resolve the archive and disposition labels for the repaired SWE-rebench selection."""
+    if source == "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124":
+        return "ibragim-bad/SWE-rebench-V2.1"
+    return source
+
+
 class Fate(StrEnum):
     TRAINED = "trained"
     DROPPED = "dropped"

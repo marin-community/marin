@@ -137,7 +137,7 @@ def test_findings_rank_measured_costs_and_compare_covered_steps():
     for step in range(1, 19):
         stale_count = 1 if step <= 10 else 5
         for index in range(10):
-            stale, solved = index < stale_count, index == stale_count
+            stale, solved, tool_error = index < stale_count, index == stale_count, index >= 8
             rows.append(
                 RolloutFate(
                     attempt_id="a" if step < 11 else "b",
@@ -145,8 +145,8 @@ def test_findings_rank_measured_costs_and_compare_covered_steps():
                     lease_policy_step=step,
                     source=("alpha", "beta", "gamma")[index % 3],
                     family="code" if index % 3 == 0 else "math",
-                    fate="dropped" if stale else "no_signal" if solved else "trained",
-                    fate_reason="stale" if stale else "all_pass" if solved else None,
+                    fate="dropped" if stale or tool_error else "no_signal" if solved else "trained",
+                    fate_reason="stale" if stale else "all_pass" if solved else "tool_error" if tool_error else None,
                     response_tokens=50 if solved else 4,
                     elapsed_seconds=20 if stale and index < 4 else None,
                 )
@@ -167,9 +167,9 @@ def test_findings_rank_measured_costs_and_compare_covered_steps():
     funnel = summarize_funnel(rows, outcomes)
     result = summarize_findings(rows, outcomes, funnel["steps"], (5, 11), 10)
     assert result["ranked"] == {
-        "tokens": ["all_pass", "stale"],
-        "rollouts": ["stale", "all_pass"],
-        "seconds": ["stale", "all_pass"],
+        "tokens": ["stale", "all_pass", "tool_error"],
+        "rollouts": ["stale", "tool_error", "all_pass"],
+        "seconds": ["stale", "tool_error", "all_pass"],
     }
     assert result["missing"]["rollouts"] == 1 and result["missing"]["reasons"][0]["reason"] == "incomplete_rewards"
     assert result["matrix"]["source"][-1] == {"name": "delta", "generated": 1, "tokens": 0, "cells": {"missing": 1}}
@@ -185,6 +185,36 @@ def test_findings_rank_measured_costs_and_compare_covered_steps():
     assert stale["trend"] == {"before": 0.1, "after": 0.5, "recent": 0.5}
     assert stale["verdict"]["level"] == "act" and result["issues"]["all_pass"]["verdict"]["level"] == "ok"
     assert result["issues"]["all_pass"]["seconds"] is None and result["length_stop"]["level"] == "watch"
+
+
+def test_findings_escalate_sustained_timeouts_after_resume():
+    losses_by_step = (
+        dict(enumerate((1, 3, 0, 2, 5, 2, 3, 4, 2, 3, 4, 4, 3), start=36))
+        | dict(enumerate((14, 10, 10, 14, 12, 11, 11), start=56))
+        | dict.fromkeys(range(63, 80), 10)
+        | dict(enumerate((9, 10, 8, 11), start=80))
+    )
+    rows = [
+        RolloutFate(
+            attempt_id="pre" if step < 55 else "post",
+            rollout_id=f"{step}-{index}",
+            lease_policy_step=step,
+            fate=None if step not in losses_by_step else "dropped" if timed_out else "trained",
+            timeout_kind="total_turn" if timed_out else None,
+            response_tokens=12,
+        )
+        for step in range(36, 88)
+        for index in range(100)
+        for timed_out in (index < losses_by_step.get(step, 0),)
+    ]
+    outcomes = {(row.attempt_id, row.rollout_id): stage_outcome(row) for row in rows}
+    funnel = summarize_funnel(rows, outcomes)
+    issue = summarize_findings(rows, outcomes, funnel["steps"], (35, 55), 0)["issues"]["total_turn_timeout"]
+    assert issue["trend"] == pytest.approx({"before": 0.035, "after": 0.117142857, "recent": 0.095})
+    verdict = issue["verdict"]
+    assert verdict["level"] == "act"
+    assert (verdict["baseline_steps"], verdict["recent_losses"], verdict["recent_rollouts"]) == (13, 38, 400)
+    assert verdict["median"] == 0.03 and verdict["act_at"] == 0.06
 
 
 def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
@@ -552,6 +582,9 @@ def test_analysis_joins_legacy_rollouts_by_prompt_and_lease():
 
 
 def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path, monkeypatch):
+    source = "ibragim-bad/SWE-rebench-V2.1"
+    sealed = "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"
+    other = "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@separate-revision"
     path = tmp_path / "lineage.json"
     path.write_text(
         dumps(
@@ -563,9 +596,9 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
                 "live_attempt": "resume",
                 "lag_events": [{"attempt_id": "resume", "step": 6, "lag": 3, "groups": 1}],
                 "rollouts": [
-                    {"attempt_id": "parent", "rollout_id": "old", "lease_policy_step": 5},
-                    {"attempt_id": "resume", "rollout_id": "seen", "lease_policy_step": 6},
-                    {"attempt_id": "resume", "rollout_id": "edge", "lease_policy_step": 7},
+                    {"attempt_id": "parent", "rollout_id": "old", "lease_policy_step": 5, "source": source},
+                    {"attempt_id": "resume", "rollout_id": "seen", "lease_policy_step": 6, "source": sealed},
+                    {"attempt_id": "resume", "rollout_id": "edge", "lease_policy_step": 7, "source": other},
                 ],
                 "attempts": [
                     {
@@ -602,3 +635,10 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
     full = api.get("/analysis", params=KEY).json()
     assert full["fate_totals"]["gaps"] == {"no_disposition": 2, "in_flight": 1}
     assert full["fate_chart"]["bins"][-1]["gaps"] == {"in_flight": 1}
+    assert set(full["sources"]) == {source, other} and full["source_aliases"] == {sealed: source}
+    assert [(row["name"], row["generated"]) for row in full["findings"]["matrix"]["source"]] == [(source, 2), (other, 1)]
+    pin = {"revision": full["revision"]}
+    slices = api.get("/analysis/slices", params=KEY | pin | {"group_by": "source", "source": sealed}).json()
+    assert [(row["label"], row["count"]) for row in slices["rows"]] == [(source, 2)]
+    drill = api.get("/analysis/rollouts", params=KEY | pin | {"group_by": "source", "group_value_filter": sealed}).json()
+    assert {(row["rollout_id"], row["source"]) for row in drill["rows"]} == {("old", source), ("seen", source)}

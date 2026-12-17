@@ -7,7 +7,7 @@ import json
 import os
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from hashlib import blake2b
 from pathlib import Path
@@ -20,7 +20,7 @@ from fastapi.responses import Response
 from finestore.reader import ReadView
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE
 from finestore.rl.run_records import METRICS_TABLE, read_attempts
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from .analysis_findings import summarize_findings
 from .analysis_funnel import Stage, StageOutcome, stage_outcome, summarize_funnel
@@ -35,6 +35,7 @@ from .analysis_records import (
     Timeout,
     TokenTraceRow,
     UpdateHealth,
+    canonical_source,
     lag_bucket,
     legacy_fates,
     literal_numbers,
@@ -143,6 +144,23 @@ class Dataset:
     waits: tuple[dict, ...] = ()
     live_attempt: str | None = None
     recipe_tis_cap: float | None = None
+    source_aliases: dict[str, str] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.source_aliases = {
+            source: canonical
+            for row in self.rows
+            if (source := row.source) is not None and (canonical := canonical_source(source)) != source
+        }
+        if self.source_aliases:
+            self.rows = tuple(
+                (
+                    row.model_copy(update={"source": self.source_aliases[row.source]})
+                    if row.source is not None and row.source in self.source_aliases
+                    else row
+                )
+                for row in self.rows
+            )
 
     @cached_property
     def live_edge(self) -> tuple[str, int] | None:
@@ -183,6 +201,7 @@ class Dataset:
         return {
             "available_steps": [min(steps), max(steps)] if steps else None,
             "sources": sorted({row.source for row in self.rows if row.source}),
+            "source_aliases": self.source_aliases,
             "families": sorted({row.family for row in self.rows if row.family}),
         }
 
@@ -716,6 +735,11 @@ class DrillQuery(Selection):
     missing_family: bool = False
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=40, ge=1, le=250)
+
+    @field_validator("group_value_filter")
+    @classmethod
+    def canonical_source_group(cls, value: str | None, info: ValidationInfo) -> str | None:
+        return canonical_source(value) if value is not None and info.data.get("group_by") == "source" else value
 
     def matches(self, row: RolloutFate) -> bool:
         step = row.consume_step if self.consumed else row.step

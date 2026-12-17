@@ -9,6 +9,8 @@ const rankNames = { tokens: 'Response tokens', rollouts: 'Rollouts', seconds: 'R
 
 export function FindingSummary({ findings, total }) {
   const leader = findings.issues[findings.ranked.tokens[0]];
+  const highestTokenCost = Object.values(findings.issues).reduce((highest, issue) =>
+    issue.tokens > (highest?.tokens ?? 0) ? issue : highest, null);
   const change = findings.change;
   if (!leader && !findings.missing.rollouts) return null;
   return <div className="analysis-answer">
@@ -18,14 +20,22 @@ export function FindingSummary({ findings, total }) {
       {leader.sources.some(({ name }) => name != null) && <> Top sources are {leader.sources.filter(({ name }) => name != null)
         .slice(0, 2).map(({ name }) => sliceName(name)).join(' and ')}.</>}
     </p> : <p><strong>Check the missing rollout records.</strong> The selection has no confirmed losses.</p>}
+    {highestTokenCost && highestTokenCost !== leader && <p>{lossReason(highestTokenCost.reason)} has the largest recorded token cost at {compact.format(highestTokenCost.tokens)}.</p>}
     {change && <p>{trendName(change.key)} rose from {rate(change.before)} to {rate(change.after)}, the largest rise after resume {findings.resume}.</p>}
   </div>;
 }
 
-function Verdict({ verdict }) {
+function Verdict({ verdict, resume }) {
+  const { median, spread, watch_above: watch, act_above: act, act_at: relative,
+    recent_losses: losses, recent_rollouts: rollouts, min_act_losses: minimum } = verdict;
+  const baseline = resume == null ? 'Earlier covered steps' : `Covered steps before resume ${resume}`;
   const rule = verdict.reference === 'length' ? 'ScaleRL length-stop reference. Watch from 5%, act from 10%.'
-    : verdict.median == null ? 'At least four earlier covered steps and a recent covered step are needed.'
-    : `Recent rate vs earlier median ${rate(verdict.median)}. Spread ${rate(verdict.spread)} is 1.4826 × MAD with a 1 percentage point floor. Watch above median + 1.5 spreads, act above + 3.`;
+    : median == null ? `${baseline}. At least four baseline steps and a recent covered step are needed.`
+    : `${baseline} had a median of ${rate(median)} and a robust spread of ${rate(spread)}. ` +
+      `Recent rate ${share(losses, rollouts)} (${count(losses)} of ${count(rollouts)} rollouts). ` +
+      `Watch above ${rate(watch)} (median + 1.5 spreads). Act above ${rate(act)} (median + 3 spreads)` +
+      (relative == null ? '. ' : ` or from ${rate(relative)} (at least 2× the median and 3 percentage points higher). `) +
+      `Act requires at least ${minimum} recent losses.`;
   return <span className="finding-verdict" data-level={verdict.level} title={rule} tabIndex={0}
     aria-label={`${verdict.level}. ${rule}`}>{verdict.level}</span>;
 }
@@ -45,7 +55,7 @@ function Issue({ issue, total, resume, window, inspect, change }) {
   const topShare = sources.slice(0, 3).reduce((sum, row) => sum + row.rollouts, 0) / rollouts;
   const direction = trend.before == null || trend.after == null ? '' : trend.after > trend.before ? '↑' : trend.after < trend.before ? '↓' : '→';
   return <article className="finding-card" data-reason={reason} style={{ '--stage-color': STAGES[stage][1] }}>
-    <header><h3>{stageName(stage)} · {lossReason(reason)}</h3><Verdict verdict={issue.verdict} /></header>
+    <header><h3>{stageName(stage)} · {lossReason(reason)}</h3><Verdict verdict={issue.verdict} resume={resume} /></header>
     <p className="finding-lever">{leverFor(reason)}</p>
     <dl className="finding-cost">
       <div><dt>Rollouts</dt><dd>{count(rollouts)} <small>· {share(rollouts, total)} of generated</small></dd></div>
@@ -54,7 +64,8 @@ function Issue({ issue, total, resume, window, inspect, change }) {
       <div title={seconds == null ? undefined : `${count(seconds)} seconds from ${count(timed)} of ${count(rollouts)} rollouts`}>
         <dt>Rollout seconds</dt><dd>{seconds == null ? 'Not recorded' : compact.format(seconds)}{timed > 0 && timed < rollouts && <small> · partial</small>}</dd></div>
     </dl>
-    <p className="finding-trend">{resume != null && <>Resume {resume} <b>{rate(trend.before)} {direction || '→'} {rate(trend.after)}</b> · </>}
+    <p className="finding-trend">{resume != null && (trend.before != null || trend.after != null) &&
+      <>Resume {resume} <b>{rate(trend.before)} {direction || '→'} {rate(trend.after)}</b> · </>}
       Last {window} steps <b>{rate(trend.recent)}</b></p>
     <details className="finding-slices" onToggle={(event) => setShowSlices(event.currentTarget.open)}>
       <summary>{topShare > .5 ? `Concentrated · ${rate(topShare)} from ${Math.min(sources.length, 3)} ${sources.length === 1 ? 'source' : 'sources'}` : 'Sources and families'}
@@ -80,7 +91,7 @@ export const Findings = memo(function Findings({ data, inspect, change }) {
     {ranked[metric].length > 0 ? <>
       <div className="analysis-controls"><label>Rank by <select value={metric} onChange={(event) => rankBy(event.target.value)}>
         {Object.entries(rankNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
-      </select></label></div>
+      </select></label><span className="analysis-note">ACT findings appear first.</span></div>
       <div className="finding-cards">{ranked[metric].map((key) => <Issue key={key} issue={issues[key]} total={funnel.generated[0]}
         resume={resume} window={window} inspect={inspect} change={change} />)}</div>
     </> : <p className="analysis-note">No confirmed losses in this selection.</p>}

@@ -10,9 +10,9 @@ from math import floor, isfinite, sqrt
 from statistics import fmean, median
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
-from .analysis_records import Fate, Reason, RolloutFate, UpdateHealth
+from .analysis_records import Fate, Reason, RolloutFate, UpdateHealth, canonical_source
 
 _GROUP_FIELDS = {
     "source": "source",
@@ -63,6 +63,11 @@ class Selection(BaseModel):
     group_by: Grouping = "family"
     sort: Sort = "count"
     descending: bool = True
+
+    @field_validator("source")
+    @classmethod
+    def canonical_source_filter(cls, value: str | None) -> str | None:
+        return canonical_source(value) if value is not None else None
 
     @model_validator(mode="after")
     def ordered_bounds(self):

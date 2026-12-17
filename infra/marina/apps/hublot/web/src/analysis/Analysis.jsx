@@ -329,7 +329,9 @@ export default function Analysis({ run, window, date, search, navigate, followLi
         <label>Last step <input type="number" min="0" value={filter.last} placeholder={data?.available_steps?.[1]}
           onChange={(event) => change({ last: event.target.value, offset: 0 })} /></label>
         {[['source', 'Source', data?.sources], ['family', 'Family', data?.families]].map(([key, title, values]) =>
-          <label key={key}>{title}<select aria-label={title} value={filter[key]} onChange={(event) => change({ [key]: event.target.value, offset: 0 })}>
+          <label key={key}>{title}<select aria-label={title}
+            value={(key === 'source' && data?.source_aliases?.[filter.source]) || filter[key]}
+            onChange={(event) => change({ [key]: event.target.value, offset: 0 })}>
             <option value="">All</option>{(values ?? []).map((value) => <option key={value}>{value}</option>)}
           </select></label>)}
       </div>
@@ -337,6 +339,9 @@ export default function Analysis({ run, window, date, search, navigate, followLi
       {result.pending && !data && <p className="analysis-note" role="status">Loading run analysis…</p>}
       {data && <details className="analysis-details analysis-coverage"><summary>Coverage and sources</summary>
         {data.provenance.length > 0 && <p className="analysis-note">{data.provenance.join(' · ')}</p>}
+        {Object.entries(data.source_aliases ?? {}).map(([alias, source]) => <p className="analysis-note" key={alias}>
+          Archive label <code>{alias}</code> is grouped under <code>{source}</code>.
+        </p>)}
         {data.notes.map((note) => <p className="analysis-note" key={note}>{note}</p>)}
         {data.missing_times > 0 && <p className="analysis-note">{display(data.missing_times)} rollouts have no archive time.</p>}
       </details>}

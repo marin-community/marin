@@ -148,7 +148,7 @@
 .finding-verdict { display: inline-block; border-radius: 3px; padding: 2px 5px; background: #e5f3ef; color: #125643;
   font-size: .72rem; font-weight: 600; text-transform: uppercase; }
 .finding-verdict[data-level="watch"] { background: #fff1cf; color: #714707; }
-.finding-verdict[data-level="act"] { background: #fbe7e2; color: #8d3022; }
+.finding-verdict[data-level="act"] { background: #8d3022; color: #fff; }
 .finding-cost { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 6px; margin: 8px 0 4px; }
 .finding-cost dt, .finding-trend, .finding-contributors span { color: var(--muted); font-size: .76rem; }
 .finding-cost dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
