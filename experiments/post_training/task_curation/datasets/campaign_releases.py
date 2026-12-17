@@ -20,6 +20,12 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 
+# Build provenance for the Atlas v2 qc-drop cohorts below: the qc-drop pass and the canonical
+# republish are not part of this repository. They run at 031a5471db on benfeuer/atlas-v2-core:
+# experiments/post_training/atlas_v2/enrichment/qc_drop.py prunes the defective tasks and revokes
+# and re-runs dedup over the survivors, and experiments/post_training/atlas_v2/stages/qc_review.py
+# records the Sample QC panels cited below.
+
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -33,6 +39,7 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
+from rigging.filesystem.storage_path import prefix_join
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
@@ -57,6 +64,7 @@ MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
+ATLAS_QC_EVIDENCE_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas/qc"
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -1012,10 +1020,9 @@ def sources() -> list[RlDataSource]:
                         "5 some_issues, 3 bad, 0 unknown (issue_rate=0.080)."
                     ),
                     reviewed=100,
-                    evidence_url=(
-                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
-                        "tasktrove-tasktrove-taco-built-image/sample/"
-                        "8bb2cd37-7dc2-47bc-b634-610cb87b8400.parquet"
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-tasktrove-taco-built-image/sample/8bb2cd37-7dc2-47bc-b634-610cb87b8400.parquet",
                     ),
                 ),
                 daytona_snapshot_count=1,
@@ -1028,8 +1035,8 @@ def sources() -> list[RlDataSource]:
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.SKIPPED,
                 notes=(
-                    "The Sample QC issue rate fell from 0.130 (Some issues) to 0.110 after the first qc-drop pass. "
-                    "Published in canonical TaskSpec layout to a private open-athena repository. "
+                    "Two qc-drop passes removed 24 defective tasks from the 5,116-task lowered parent release. "
+                    "Published in canonical TaskSpec layout to a private open-athena repository; "
                     "Stage 6 runtime verification is pending for the repaired release."
                 ),
             ),
@@ -1295,10 +1302,9 @@ def sources() -> list[RlDataSource]:
                         "24 unknown, 0 bad (issue_rate=0.060)."
                     ),
                     reviewed=100,
-                    evidence_url=(
-                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
-                        "tasktrove-gair__openswe__openswe_oss/sample/"
-                        "172d411b-186a-45a1-8973-574e3670371a.parquet"
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-gair__openswe__openswe_oss/sample/172d411b-186a-45a1-8973-574e3670371a.parquet",
                     ),
                 ),
                 notes=(
