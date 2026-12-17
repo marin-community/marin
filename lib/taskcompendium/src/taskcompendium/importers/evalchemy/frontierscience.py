@@ -49,6 +49,7 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
         references=(row.data["answer"],),
         reasoning_effort="high",
         prompt_template=_OLYMPIAD_PROMPT,
+        max_completion_tokens=32768,
         exact_gate=False,
         label_scores={"VERDICT: CORRECT": 1.0, "VERDICT: INCORRECT": 0.0},
         label_scan="lines",

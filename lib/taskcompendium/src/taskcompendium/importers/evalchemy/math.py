@@ -114,7 +114,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             },
             label_scan="whole",
             label_case="upper",
-            max_completion_tokens=2048,
+            max_completion_tokens=32768,
         )
         if judged
         else None
