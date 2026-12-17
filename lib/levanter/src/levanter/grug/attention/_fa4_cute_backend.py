@@ -828,7 +828,7 @@ def _native_backward_accum_output_shapes(
 
 
 def _sm100_semaphore_shapes(q: jax.Array, k: jax.Array, tile: tuple[int, int]) -> tuple[jax.ShapeDtypeStruct, ...]:
-    """FA4 one-CTA SM100 uses one semaphore per query tile and two per KV tile."""
+    """SM100 uses one dQ semaphore per query tile and two each for dK and dV per KV tile."""
     batch, seq_len, q_heads, _ = q.shape
     tile_m, tile_n = tile
     dq = jax.ShapeDtypeStruct((batch, q_heads, (seq_len + tile_m - 1) // tile_m, 1), jnp.int32)
