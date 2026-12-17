@@ -53,6 +53,7 @@ from levanter.grug.grug_moe import (
     MoeImplementation,
 )
 from levanter.grug.sharding import _axis_names, compact_grug_mesh
+from levanter.layers.stacked import ArrayStacked
 from levanter.models.lm_model import LmExample
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.schedule import BatchSchedule
@@ -717,7 +718,7 @@ def build_tagged_evaluator(
     eval_array_sharding = NamedSharding(mesh, P(_BATCH_AXES, None))
 
     def eval_loss_fn(model: Transformer, batch: LmExample | GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
-        # Evaluate at the compute dtype, as the train step does at `mp.cast_to_compute(params)`.
+        # Evaluate at the compute dtype, as the train step does (see `_cast_to_compute_except_layer_stacks`).
         # Parameters are stored float32, and `gpu_fa4_cute` accepts only bf16/fp16, so without this
         # every eval raises `TypeError: ... supports only bf16/fp16, got float32` on Blackwell. The
         # reference attention path takes float32, which hid this on H100.
@@ -1128,9 +1129,18 @@ def balance_attention_rows(batch: GrugLmExample) -> GrugLmExample:
     )
 
 
+def _cast_to_compute_except_layer_stacks(mp: jmp.Policy, model: Transformer) -> Transformer:
+    """The layer scan casts the layer stacks itself, one layer at a time."""
+    return jax.tree.map(
+        lambda x: x if isinstance(x, ArrayStacked) else mp.cast_to_compute(x),
+        model,
+        is_leaf=lambda x: isinstance(x, ArrayStacked),
+    )
+
+
 def _loss_and_grads(params, batch, mp: jmp.Policy, z_loss: float | None):
     def loss_fn(model):
-        compute_params = mp.cast_to_compute(model)
+        compute_params = _cast_to_compute_except_layer_stacks(mp, model)
         return compute_params.next_token_loss(
             batch.tokens,
             batch.loss_weight,
