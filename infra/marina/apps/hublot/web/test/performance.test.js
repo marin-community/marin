@@ -21,7 +21,7 @@ function fixture() {
     attempts: 10, model_client_await: 100 }));
   return { phases, steps, fleet, waits, snapshots: [] };
 }
-const incidents = (f, view = range) => assess(f, view, f);
+const incidents = (f, view = range) => assess(f, view, f).incidents;
 const findings = (f, view) => incidents(f, view).flatMap((i) => i.items);
 const ids = (f, view) => findings(f, view).map((item) => item.id);
 
@@ -161,4 +161,65 @@ test('prefill compares complete cohorts and stays quiet if timing coverage disap
   f.fleet[2].matched_engines = 10;
   f.fleet[3].block_start = 4 * minute;
   assert.deepEqual(ids(f), []);
+});
+
+function cacheRun(rates) {
+  const f = fixture();
+  const sync = { ...phase('weight_sync', 7, 2 * minute, 2.5 * minute), outcome: 'success' };
+  const fleet = rates.map((rate, i) => ({ ...f.fleet[0], t: i * minute, hits: rate * 1000000 }));
+  return { ...f, fleet, phases: [sync], events: [], start: 0, end: fleet.length * minute };
+}
+
+test('prefix recovery weights the baseline by tokens and stops at the first recovered minute', () => {
+  const f = cacheRun([.8, .9, 0, .1, .6, .77, .78, .1]);
+  Object.assign(f.fleet[1], { hits: 2700000, queries: 3000000 });
+  const [item] = findings(f);
+  assert.equal(item.id, 'prefix');
+  assert.match(item.detail, /88% baseline, 10% minimum, within 10 points by 270 s across 4,000,000/);
+  assert.equal(item.from, 2.5 * minute);
+  assert.equal(item.to, 7 * minute);
+  assert.deepEqual(item.charts.find((c) => c.unit === '%').data.map((p) => p.value), [80, 90, 10, 60, 77, 78]);
+});
+
+test('a brief cold cache stays quiet but repeated dips can add up', () => {
+  const f = cacheRun([.9, .9, 0, .2, .9, .9, 0, .6, .9]);
+  const second = f.fleet.splice(6);
+  assert.deepEqual(ids(f), []);
+  assert.match(assess(f, range, f).cacheNote, /within 10 points by 150 s/);
+  f.events.push({ kind: 'sync_complete', step: '8', reason: 'training_step', t: 6.5 * minute, duration: 30 });
+  f.fleet.push(...second);
+  const [item] = findings(f);
+  assert.match(item.detail, /2 publications.*Step 8/);
+  assert.equal(item.from, 6.5 * minute);
+});
+
+test('recovery needs a stable baseline, sustained volume and continuous paired counters', () => {
+  for (const patch of [{ pairs: 7 }, { hits: null }, { hits: -1 }, { queries: 0 }, { queries: 100 }, { model: 'b' }]) {
+    const f = cacheRun([.9, .9, 0, .1, .2, .4, .85]);
+    Object.assign(f.fleet[4], patch);
+    assert.deepEqual(ids(f), []);
+  }
+  const f = cacheRun([.9, .9, 0, .1, .2]);
+  assert.match(findings(f)[0].detail, /still below range at 150 s/);
+  f.phases.push(phase('checkpoint', 7, 4 * minute, 5 * minute));
+  assert.deepEqual(ids(f), []);
+  assert.deepEqual(ids(cacheRun([.6, .95, 0, .1, .2])), []);
+  const light = cacheRun([.9, .9, 0, .1, .2]);
+  for (const r of light.fleet.slice(0, 2)) Object.assign(r, { hits: 9000000, queries: 10000000 });
+  assert.deepEqual(ids(light), []);
+});
+
+test('only a successful training publication can time recovery', () => {
+  const f = cacheRun([.9, .9, .9, .1, .2]);
+  f.phases[0].outcome = 'failed';
+  assert.deepEqual(ids(f), []);
+  f.phases = [];
+  for (const reason of ['initial', 'checkpoint_restore', 'evaluation']) {
+    f.events = [{ kind: 'sync_complete', reason, t: 2.5 * minute, duration: 30, step: '7' }];
+    assert.deepEqual(ids(f), []);
+    assert.match(assess(f, range, f).cacheNote, /cannot show recovery/);
+  }
+  f.events = [];
+  assert.match(findings(f)[0].detail, /Reuse fell/);
+  assert.match(assess(f, range, f).cacheNote, /cannot show recovery/);
 });

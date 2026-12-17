@@ -109,6 +109,18 @@ can prevent a warning. Only **Measure failed attempts in archive** opens
 the archive index for these checks. Its totals cover saved completions
 during the interval. Admission can happen much later.
 
+A cold prefix cache is expected after weights change. Hublot compares
+hits per queried token with the two complete minutes before a training
+sync. Each minute needs at least a million queried tokens. Recovery
+shows when the first full minute came within 10 percentage points of
+the baseline. Gaps stop the comparison.
+
+A single cold sample stays quiet. A warning needs at least two low
+samples across one or more publications. Together, the hit shortfalls
+at the baseline rates must reach half a minute of typical query volume.
+Without a publication marker, Hublot can still detect a drop in reuse
+but cannot time recovery.
+
 ## Finelog reads
 
 Marina authorizes access to the named app and proxies its read API. Hublot

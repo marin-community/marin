@@ -30,9 +30,13 @@ function recent(rows, n, check) {
   }
 }
 
-function adjacent(a, b) {
-  if (a.step == null) return b.t - a.t === minute && a.model === b.model &&
+function comparable(a, b) {
+  return a.model === b.model &&
     (a.engines == null || Math.min(a.engines, b.engines) >= .85 * Math.max(a.engines, b.engines));
+}
+
+function adjacent(a, b) {
+  if (a.step == null) return b.t - a.t === minute && comparable(a, b);
   return b.step === a.step + 1 && a.to <= b.from && b.from - a.to < 5 * minute && !b.breakBefore;
 }
 
@@ -220,28 +224,98 @@ function starvation({ fleet, phases, pending }) {
   });
 }
 
-// Input here is already differenced within each counter series, never a mean of rates.
+function paired(r) {
+  return r.pairs > 0 && r.pairs >= coverage * r.engines && valid(r.hits) &&
+    valid(r.queries) && r.hits >= 0 && r.hits <= r.queries;
+}
+
+// Input is already differenced within each counter series. Weight rates by tokens.
+function reuse(rows) {
+  const queries = sum(rows, 'queries');
+  if (queries >= minInput && rows.every((r) => paired(r) && r.queries > 0)) return sum(rows, 'hits') / queries;
+}
+
 export function prefixEvidence(rows, baseline = []) {
-  if (!rows.length || !rows.every((r) => r.pairs > 0 && r.pairs >= coverage * r.engines && valid(r.hits) &&
-      valid(r.queries) && r.hits >= 0 && r.hits <= r.queries)) return;
-  const hits = sum(rows, 'hits'), queries = sum(rows, 'queries');
+  if (!rows.length || !rows.every(paired)) return;
+  const queries = sum(rows, 'queries');
   if (queries === 0 && rows.every((r) => r.inputs >= coverage * r.engines && r.prompt > 0) && sum(rows, 'prompt') >= minInput) {
     return `Zero cache queries for ${fmt(sum(rows, 'prompt'))} input tokens on reporting engines. Check cache settings and counters.`;
   }
-  if (queries < minInput || !baseline.length || !baseline.every((r) => r.pairs >= coverage * r.engines &&
-      r.queries > 0 && valid(r.hits) && r.hits <= r.queries) || sum(baseline, 'queries') < minInput) return;
-  const before = sum(baseline, 'hits') / sum(baseline, 'queries');
-  if (before >= .5 && hits / queries <= before - .25)
-    return `Reuse fell from ${pct(before)} to ${pct(hits / queries)} across ${fmt(queries)} queried tokens.`;
+  const before = reuse(baseline), rate = reuse(rows);
+  if (before >= .5 && rate <= before - .25)
+    return `Reuse fell from ${pct(before)} to ${pct(rate)} across ${fmt(queries)} queried tokens.`;
 }
 
-function prefix({ fleet }) {
+function cacheCharts(rows) {
+  const rates = rows.map((r) => ({ ...r, reuse: r.queries > 0 ? 100 * r.hits / r.queries : null }));
+  return [trace(rates, 'reuse', 'Prefix hits', '%'), trace(rows, 'hits', 'Cache hits', 'tokens'),
+    trace(rows, 'queries', 'Cache queries', 'tokens'), trace(rows, 'prompt', 'Input', 'tokens')];
+}
+
+// A training sync can appear both as a phase and a completion event. Exclude
+// the transfer from both sides of the comparison, including partial minutes.
+function weightSyncs(phases, events, window) {
+  const syncs = phases.filter((p) => p.kind === 'weight_sync' && p.end >= window.start && p.start < window.end);
+  for (const e of events) {
+    if (e.kind !== 'sync_complete' || e.t < window.start || e.t >= window.end || !(e.duration > 0)) continue;
+    if (syncs.some((p) => p.step === e.step && p.start <= e.t && e.t <= p.end)) continue;
+    syncs.push({ start: e.t - Math.round(e.duration * 1000), end: e.t, step: e.step,
+      outcome: e.reason === 'training_step' ? 'success' : null });
+  }
+  return syncs.sort((a, b) => a.end - b.end);
+}
+
+function recovery(fleet, markers) {
+  const cycles = [];
+  for (const marker of markers) {
+    const start = Math.ceil(marker.end / minute) * minute;
+    const end = Math.floor(marker.start / minute) * minute;
+    const baseline = fleet.filter((r) => r.from >= end - 2 * minute && r.to <= end);
+    if (baseline.length !== 2 || !adjacent(...baseline) ||
+        !baseline.every((r) => valid(reuse([r])))) continue;
+    const before = reuse(baseline);
+    if (before < .5 || baseline.some((r) => Math.abs(r.hits / r.queries - before) > .10)) continue;
+    const rows = [];
+    let low = 1, deficit = 0, recovered = false;
+    for (const row of fleet) {
+      if (row.from < start) continue;
+      const rate = reuse([row]);
+      if (!valid(rate) || row.from !== start + rows.length * minute ||
+          !comparable(rows.at(-1) ?? baseline[1], row)) break;
+      rows.push(row);
+      low = Math.min(low, rate);
+      if (rate >= before - .10) {
+        recovered = true;
+        break;
+      }
+      deficit += before * row.queries - row.hits;
+    }
+    if (!rows.length) continue;
+    const to = rows.at(-1).to;
+    const seconds = Math.ceil((to - marker.end) / 1000);
+    const status = recovered ? `within 10 points by ${seconds} s` : `still below range at ${seconds} s`;
+    const detail = `Step ${marker.step} · Prefix reuse after weight publication · ${pct(before)} baseline, ` +
+      `${pct(low)} minimum, ${status} across ${fmt(sum(rows, 'queries'))} queried tokens.`;
+    cycles.push({ from: marker.end, to, detail, rows: [...baseline, ...rows],
+      below: rows.length - Number(recovered), deficit: deficit / mean(baseline, 'queries') });
+  }
+  // One cold minute is expected. Require repeated evidence and a shortfall
+  // equivalent to half a minute of this model's usual query volume.
+  const dips = cycles.filter((c) => c.below);
+  if (sum(dips, 'below') >= 2 && sum(dips, 'deficit') >= .5) {
+    const latest = dips.at(-1);
+    const repeated = dips.length > 1 ? `Reuse dipped after ${dips.length} publications. ` : '';
+    return { from: latest.from, to: latest.to, detail: repeated + latest.detail, charts: cacheCharts(latest.rows),
+      next: 'Cold caches are expected. Compare the hit rate and query volume with the two minutes before publication.' };
+  }
+  return { summary: cycles.at(-1)?.detail };
+}
+
+function prefix({ fleet, cache }) {
+  if (cache.charts) return cache;
   const check = (rows, baseline = []) => {
     const detail = prefixEvidence(rows, baseline);
-    const all = [...baseline, ...rows];
-    if (detail) return { detail, from: rows[0].from, charts: [
-      trace(all, 'hits', 'Cache hits', 'tokens'), trace(all, 'queries', 'Cache queries', 'tokens'),
-      trace(all, 'prompt', 'Input', 'tokens')] };
+    if (detail) return { detail, from: rows[0].from, charts: cacheCharts([...baseline, ...rows]) };
   };
   return recent(fleet, 4, (rows) => check(rows.slice(2), rows.slice(0, 2))) ??
     recent(fleet, 2, (rows) => check(rows));
@@ -310,9 +384,12 @@ export const rules = [
 export function assess(model, range, data) {
   const phases = model.phases.filter((p) => p.start < range.to && p.end > range.from);
   const batches = updates(phases, data.steps, range, model.series?.submissionRate?.[0]?.data ?? []);
+  const syncs = weightSyncs(phases, model.events ?? [], data);
+  const markers = syncs.filter((p) => p.outcome === 'success' && p.step != null && p.end > p.start &&
+    p.end < data.end && syncs.filter((s) => s.step === p.step).length === 1);
+  const pauses = [...syncs, ...phases.filter((p) => ['startup', 'evaluation', 'checkpoint'].includes(p.kind))];
   const intervals = (rows) => rows.map((r) => ({ ...r, from: r.t, to: r.t + minute }))
-    .filter((r) => r.from >= range.from && r.to <= range.to && !phases.some((p) =>
-      ['startup', 'evaluation', 'checkpoint', 'weight_sync'].includes(p.kind) && overlap(r, span(p))));
+    .filter((r) => r.from >= range.from && r.to <= range.to && !pauses.some((p) => overlap(r, span(p))));
   const waits = intervals(data.waits);
   const fleet = intervals(data.fleet).sort((a, b) => a.t - b.t).map((r) => {
     const dispatch = waits.find((w) => w.t === r.t);
@@ -321,11 +398,14 @@ export function assess(model, range, data) {
   });
   const pending = unfinished(data.snapshots, phases, range);
   const context = { range, phases, batches, pending, fleet, waits, snapshots: data.snapshots };
-  const models = [...new Set(fleet.map((r) => r.model))].map((name) => fleet.filter((r) => r.model === name));
+  const models = [...new Set(fleet.map((r) => r.model))].map((name) => {
+    const rows = fleet.filter((r) => r.model === name);
+    return { fleet: rows, cache: recovery(rows, markers) };
+  });
   const incidents = [];
   for (const rule of rules) {
     const result = rule.node === 'inference'
-      ? models.map((rows) => rule.check({ ...context, fleet: rows })).filter(Boolean).sort((a, b) => b.to - a.to)[0]
+      ? models.map((group) => rule.check({ ...context, ...group })).filter(Boolean).sort((a, b) => b.to - a.to)[0]
       : rule.check(context);
     if (!result) continue;
     const item = { ...rule, level: possible, ...result, charts: result.charts.filter((c) => c.data.length) };
@@ -334,5 +414,9 @@ export function assess(model, range, data) {
     for (const match of matches) incidents.splice(incidents.indexOf(match), 1);
     incidents.push({ from: Math.min(...items.map((i) => i.from)), to: Math.max(...items.map((i) => i.to)), items });
   }
-  return incidents.sort((a, b) => b.to - a.to);
+  const summary = models.find((group) => group.cache.summary)?.cache.summary;
+  const cacheNote = !markers.length ? 'No confirmed training publication in the engine window. Hit rates alone cannot show recovery.' :
+    summary ?? 'Cache recovery needs comparable traffic on both sides of publication.';
+  return { incidents: incidents.sort((a, b) => b.to - a.to),
+    cacheNote: models.some((group) => group.cache.charts) ? null : cacheNote };
 }

@@ -41,10 +41,10 @@ export function usePerformance(model, range, live, revision, read, detailRequest
   const current = key && result?.key === key ? result : null;
   const data = current?.data;
   const to = current?.to;
-  const incidents = useMemo(() => data ? assess(model, { from, to }, data) : [], [data, model, from, to]);
+  const { incidents, cacheNote } = useMemo(() => data ? assess(model, { from, to }, data) : { incidents: [] }, [data, model, from, to]);
   const affected = new Set(incidents.flatMap((i) => i.items.map((item) => item.node)));
   if (affected.has('dispatch') || affected.has('workers')) affected.add('rollouts');
-  return { incidents, affected, data, from, to, failed: current?.failed, retry: () => setRetry((n) => n + 1) };
+  return { incidents, cacheNote, affected, data, from, to, failed: current?.failed, retry: () => setRetry((n) => n + 1) };
 }
 
 export function WarningList({ report, onChoose, origin }) {
@@ -85,6 +85,7 @@ export function WarningList({ report, onChoose, origin }) {
         {!count && <p>No warning found in the available samples.</p>}
         <p>Latest example per check through {clock(to)} UTC. Overlapping findings count once.</p>
         {data.start < data.end && <p>Engine and environment checks cover {times({ from: data.start, to: data.end })}. Zoom to check earlier minutes.</p>}
+        {report.cacheNote && data.fleet.some((r) => r.pairs) && <p>{report.cacheNote}</p>}
         {missing.length > 0 && <p>Missing {missing.join(', ')}.</p>}
         {data.history > report.from && <p>Batch and family checks cover the latest 24 hours in view.</p>}
         {data.invalid && <p>Some buffer snapshots were unreadable.</p>}
