@@ -153,6 +153,7 @@ def main() -> None:
     parser.add_argument("--tries-root", default=common.TRIES)
     parser.add_argument("--output", default=common.OUTPUT)
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--presign", action="store_true")
     args = parser.parse_args()
     grouped = read_tries(args.tries_root)
     chosen = selected_records(grouped)
@@ -164,6 +165,8 @@ def main() -> None:
         summary["parquet"] = url
         with StoragePath(f"{args.output.rstrip('/')}/report.json").open("wb") as handle:
             handle.write(json.dumps(summary, indent=2, sort_keys=True).encode())
+        if args.presign:
+            print(f"PRESIGNED {common.presigned_read(url)}", flush=True)
     print(json.dumps(summary, indent=2, sort_keys=True))
 
 
