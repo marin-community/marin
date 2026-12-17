@@ -418,7 +418,7 @@ def stops_by_step(rows: Sequence[RolloutFate]) -> list[dict]:
             "elapsed": describe(row.timeout_elapsed_seconds for row in group),
             "attempt_elapsed": describe(row.elapsed_seconds for row in group),
             "loops": (
-                dict(sum((Counter(row.loop_hits or {}) for row in group), Counter()))
+                dict(Counter(hit for row in group for hit in row.loop_hits or ()))
                 if any(row.loop_hits is not None for row in group)
                 else None
             ),
@@ -427,7 +427,13 @@ def stops_by_step(rows: Sequence[RolloutFate]) -> list[dict]:
     ]
 
 
-def with_robust_grad(updates: Sequence[UpdateHealth], *, window: int = 20) -> list[UpdateHealth]:
+class UpdateHealthPoint(UpdateHealth):
+    grad_norm_median_window: float | None = None
+    grad_norm_mad_window: float | None = None
+    grad_norm_z: float | None = None
+
+
+def with_robust_grad(updates: Sequence[UpdateHealth], *, window: int = 20) -> list[UpdateHealthPoint]:
     history = deque(maxlen=window)
     result = []
     for row in updates:
@@ -440,6 +446,8 @@ def with_robust_grad(updates: Sequence[UpdateHealth], *, window: int = 20) -> li
                 z = 0.6744897501960817 * (value - center) / mad if mad else None
             history.append(value)
         result.append(
-            row.model_copy(update={"grad_norm_median_window": center, "grad_norm_mad_window": mad, "grad_norm_z": z})
+            UpdateHealthPoint(
+                **row.model_dump(), grad_norm_median_window=center, grad_norm_mad_window=mad, grad_norm_z=z
+            )
         )
     return result

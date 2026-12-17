@@ -41,7 +41,7 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
             "run_id": "run",
             "execution_uid": EXECUTION.uid,
             "prompt_uid": "prompt",
-            "loop_hits": ["repeat"],
+            "loop_hits": ["loop_family"],
         }
         fate.extend(
             [
@@ -57,8 +57,10 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
                     "stop_reason": "done",
                     "response_tokens": 21,
                     "tis_cap": 2.0,
-                    "first_nonfinite_token": 19,
-                    "first_nonfinite_field": "trainer_logprob",
+                    "tis_truncated_tokens": 1,
+                    "band_masked_tokens": 0,
+                    "clipped_low_tokens": 0,
+                    "clipped_high_tokens": 0,
                 },
                 shared
                 | {
@@ -67,7 +69,7 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
                     "fate_reason": "timeout",
                     "stop_reason": "total_turn_timeout",
                     "timeout_kind": "total_turn",
-                    "reward_raw": 0.0,
+                    "reward_raw": None,
                 },
                 shared
                 | {
@@ -92,6 +94,21 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
                     "stop_reason": "done",
                     "reward_raw": 0.5,
                 },
+                shared
+                | {
+                    "rollout_id": "rejected-update",
+                    "lease_policy_step": 21,
+                    "consume_step": 22,
+                    "lag": 1,
+                    "fate": "dropped",
+                    "fate_reason": "nonfinite",
+                    "response_tokens": 21,
+                    "loss_tokens": 21,
+                    "tis_cap": 2.0,
+                    "nonfinite_tokens": 2,
+                    "first_nonfinite_token": 19,
+                    "first_nonfinite_field": "trainer_logprob",
+                },
             ]
         )
         tokens = store.table(TRACE_TABLE, primary_key=("attempt_id", "rollout_id"))
@@ -99,21 +116,29 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
             "attempt_id": "native",
             "turn_index": [1] * 21,
             "token_ids": list(range(21)),
-            "consume_step": 7,
             "behavior_logprob": [-2.0] * 21,
             "advantage": [0.25] * 21,
-            "loss_mask": [1.0] * 21,
         }
         tokens.extend(
             [
                 token
                 | {
                     "rollout_id": "kept",
+                    "consume_step": 7,
+                    "trainer_logprob": [-2.0] * 9 + [None] * 9 + [-1.0, None, None],
+                    "nonfinite_field": None,
+                    "flags": ["outside_cap"],
+                    "loss_mask": [1.0] * 9 + [0.0] * 9 + [1.0, 0.0, 0.0],
+                },
+                token
+                | {
+                    "rollout_id": "rejected-update",
+                    "consume_step": 22,
                     "trainer_logprob": [-2.0] * 18 + [-1.0, float("inf"), float("nan")],
                     "nonfinite_field": [None] * 19 + ["trainer_logprob"] * 2,
                     "flags": ["nonfinite"],
+                    "loss_mask": [1.0] * 21,
                 },
-                token | {"rollout_id": "equal", "trainer_logprob": [-1.0] * 21, "nonfinite_field": None},
             ]
         )
         updates = store.table(UPDATE_TABLE, primary_key=("attempt_id", "step"))
@@ -122,16 +147,30 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
                 "attempt_id": "native",
                 "step": step,
                 "raw_grad_norm": norm,
-                "grad_norm_z": 0.0,
-                "grad_norm_median_window": 8.0,
-                "grad_norm_mad_window": 4.0,
                 "loss": 0.1,
                 "tis_truncated_fraction": 0.04,
-                "nonfinite": {"grad": 0},
+                "nonfinite": {"behavior_logprob": 0, "advantage": 0, "trainer_logprob": 0, "loss": 0, "grad": 0},
                 "trained_rollouts": 1,
                 "trained_loss_tokens": 10,
             }
             for step, norm in enumerate([0.9, 1.0, 1.1, 1.2, 1.05, 1.0, 1.1, 3.0])
+        )
+        nonfinite = {"behavior_logprob": 0, "advantage": 0, "trainer_logprob": 2, "loss": 0, "grad": 5}
+        updates.extend(
+            [
+                {
+                    "attempt_id": "native",
+                    "step": 22,
+                    "raw_grad_norm": float("inf"),
+                    "loss": float("nan"),
+                    "tis_truncated_fraction": None,
+                    "clip_low_fraction": None,
+                    "clip_high_fraction": None,
+                    "nonfinite": nonfinite,
+                    "trained_rollouts": 0,
+                    "trained_loss_tokens": 0,
+                }
+            ]
         )
         store.flush()
         update_attempt(
@@ -172,7 +211,7 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
                 run_archive=RunArchive(EXECUTION, StoragePath(ROOT), 0, attempt_id="native"),
             )
         )
-        response = api.get("/analysis", params=KEY | {"group_by": "family"})
+        response = api.get("/analysis", params=KEY | {"group_by": "family", "last": 20})
         assert response.status_code == 200, response.text
         report = response.json()
         assert report["coverage"] == {"rollouts": 5, "classified": 4}
@@ -187,9 +226,15 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert math["yield"] == pytest.approx(8 / 20)
         assert unknown["label"] is None and unknown["yield"] is None
         assert [point["step"] for point in report["updates"] if (point["grad_norm_z"] or 0) > 6] == [7]
-        assert report["updates"][-1]["nonfinite_counts"] == {"grad": 0}
+        assert report["updates"][-1]["nonfinite"]["grad"] == 0
+        [rejected] = api.get("/analysis", params=KEY | {"first": 22, "last": 22}).json()["updates"]
+        assert rejected["nonfinite"] == nonfinite
+        assert rejected["raw_grad_norm"] == "+Inf" and rejected["loss"] == "NaN"
+        assert (
+            rejected["tis_truncated_fraction"] is rejected["clip_low_fraction"] is rejected["clip_high_fraction"] is None
+        )
         pin = {"commit_id": report["commit_id"], "revision": report["revision"]}
-        task_slice = api.get("/analysis/slices", params=KEY | pin | {"group_by": "task", "offset": 0}).json()
+        task_slice = api.get("/analysis/slices", params=KEY | pin | {"group_by": "task", "offset": 0, "last": 20}).json()
         assert [(row["label"], row["count"]) for row in task_slice["rows"]] == [("task", 5)]
         assert api.get("/analysis", params=KEY | {"first": 7, "last": 5}).status_code == 422
 
@@ -217,14 +262,23 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert sorted(row["rollout_id"] for row in consumed["rows"]) == ["equal", "kept"]
         assert consumed["families"] == [{"family": "code", "groups": 1}]
 
-        query = KEY | pin | {"rollout": "kept", "attempt": "native", "limit": 8}
+        kept = api.get(
+            "/analysis/trace", params=KEY | pin | {"rollout": "kept", "attempt": "native", "offset": 18}
+        ).json()
+        observed, masked, _ = kept["tokens"]
+        assert kept["rollout"]["loop_hits"] == ["loop_family"]
+        assert kept["flags"] == ["outside_cap"] and observed["tis_weight"] == 2.0
+        assert masked["trainer_logprob"] is masked["tis_weight"] is None
+
+        query = KEY | pin | {"rollout": "rejected-update", "attempt": "native", "limit": 8}
         response = api.get("/analysis/trace", params=query)
         assert response.status_code == 200, response.text
         trace = response.json()
         assert trace["status"] == "available" and trace["flags"] == ["nonfinite"]
         assert [row["token_index"] for row in trace["tokens"]] == list(range(11, 19))
-        assert trace["tokens"][-1]["tis_weight"] == 2.0
-        assert trace["tokens"][-1]["clipped"] is None
+        assert trace["tokens"][-1]["log_ratio"] == 1.0
+        assert trace["tokens"][-1]["tis_weight"] is trace["tokens"][-1]["clipped"] is None
+        assert trace["rollout"]["tis_truncated_tokens"] is trace["rollout"]["clipped_high_tokens"] is None
         assert trace["next"] == 19
         final = api.get("/analysis/trace", params=query | {"offset": 19}).json()
         before, observed = final["tokens"]
@@ -274,8 +328,8 @@ def test_analysis_joins_legacy_rollouts_by_prompt_and_lease():
                             (3, 4, "consumed", None),
                             (4, 6, "fully_masked", "fully_masked"),
                             (6, 8, "dynamic_sampling", "dynamic_sampling"),
-                            (7, 9, "duplicate_uid", "duplicate_uid"),
-                            (8, 10, "below_minimum_group_size", "below_minimum_group_size"),
+                            (7, 9, "duplicate", "duplicate"),
+                            (8, 10, "below_min_group", "below_min_group"),
                         ]
                     ]
                 )

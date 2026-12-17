@@ -31,6 +31,7 @@ from .analysis_records import (
     Reason,
     RolloutFate,
     Timeout,
+    TokenTraceRow,
     UpdateHealth,
     lag_bucket,
     legacy_fates,
@@ -41,6 +42,7 @@ from .analysis_stats import (
     LeaseCounts,
     Selection,
     StopGroup,
+    UpdateHealthPoint,
     bins_by_step,
     counts_by_step,
     fate_chart,
@@ -73,6 +75,7 @@ _MISMATCH_FIELDS = {
 _ARCHIVE_TIMING = {
     Timeout.ATTEMPT: "timing/attempt",
     Timeout.TOTAL_TURN: "timing/conversation",
+    Timeout.SANDBOX_START: "timing/setup",
     Timeout.GRADER: "timing/grading",
 }
 _SESSION_LIMIT = {
@@ -92,7 +95,6 @@ _HEALTH_METRICS = {
     "policy/loss_tokens": "trained_loss_tokens",
     "policy/grad_clip_threshold": "grad_clip_threshold",
     "policy/grad_clipped": "grad_clipped",
-    "policy/skipped_steps": "skipped",
     "policy/trained_rollouts": "trained_rollouts",
 }
 _GROUP_EVENTS = (
@@ -124,7 +126,7 @@ _LEGACY_COLUMNS = (
 @dataclass
 class Dataset:
     rows: tuple[RolloutFate, ...]
-    updates: list[UpdateHealth]
+    updates: list[UpdateHealthPoint]
     metrics: list[dict]
     lag_events: list[dict]
     commit_id: str | None
@@ -510,7 +512,7 @@ def _with_archive_timing(fate: RolloutFate, archive: dict, config: dict) -> Roll
 
 def _updates(
     points: list[dict], native: list[UpdateHealth], *, continuation: bool
-) -> tuple[list[UpdateHealth], list[dict]]:
+) -> tuple[list[UpdateHealthPoint], list[dict]]:
     merged = {}
     for point in points:
         identity = point["attempt_id"], point["step"]
@@ -531,8 +533,6 @@ def _updates(
             row = recorded[identity].model_copy(update={"timestamp_ms": point["timestamp_ms"]})
         else:
             values = {field: point["values"][name] for name, field in _HEALTH_METRICS.items() if name in point["values"]}
-            if values.get("skipped") not in (0, 1):
-                values.pop("skipped", None)
             row = UpdateHealth.model_validate(
                 {"step": step, "timestamp_ms": point["timestamp_ms"], "attempt_id": attempt} | values
             )
@@ -542,12 +542,12 @@ def _updates(
             previous.attempt_id or "",
         ):
             chosen[step] = row
-    health = [row for _, row in sorted(chosen.items())]
+    ordered = [row for _, row in sorted(chosen.items())]
     if continuation:
-        health = with_robust_grad(health)
+        health = with_robust_grad(ordered)
     else:
         histories = defaultdict(list)
-        for row in health:
+        for row in ordered:
             histories[row.attempt_id].append(row)
         health = sorted((row for rows in histories.values() for row in with_robust_grad(rows)), key=lambda row: row.step)
     return health, sorted(merged.values(), key=lambda point: point["step"])
@@ -593,10 +593,7 @@ def _load_dataset(view: ReadView | None, events: list[dict], snapshot: dict, att
             )
             for fate in (*recorded, *(row for row in legacy if (row.attempt_id, row.rollout_id) not in native_keys))
         )
-        updates = [
-            UpdateHealth.model_validate(row | {"nonfinite_counts": row.get("nonfinite_counts", row.get("nonfinite"))})
-            for row in view.iter_rows(UPDATE_TABLE, where=filters)
-        ]
+        updates = [UpdateHealth.model_validate(row) for row in view.iter_rows(UPDATE_TABLE, where=filters)]
         traces = TRACE_TABLE in view.table_names()
         provenance.append("FineStore")
     if snapshot.get("rollouts"):
@@ -897,6 +894,7 @@ def analysis_router(
         row = data.view.point(TRACE_TABLE, attempt_id=attempt, rollout_id=rollout)
         if row is None:
             return result | {"status": "not_flagged"}
+        stored = TokenTraceRow.model_validate(row)
         start = offset if offset is not None else max(0, (selected.first_nonfinite_token or 0) - 8)
         unit_ppo_ratio = any(
             point["attempt_id"] == attempt
@@ -904,12 +902,12 @@ def analysis_router(
             and _unit_ppo_ratio(point["values"])
             for point in data.metrics
         )
-        tokens = token_page(row, selected, start, limit + 1, unit_ppo_ratio=unit_ppo_ratio)
+        tokens = token_page(stored, selected, start, limit + 1, unit_ppo_ratio=unit_ppo_ratio)
         return literal_numbers(
             result
             | {
                 "status": "available" if tokens else "out_of_range",
-                "flags": row.get("flags", []),
+                "flags": stored.flags,
                 "tokens": [token.model_dump() for token in tokens[:limit]],
                 "offset": start,
                 "next": tokens[limit].token_index if len(tokens) > limit else None,

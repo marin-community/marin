@@ -392,7 +392,6 @@ export const Health = memo(function Health({ data, inspect, domain }) {
   const title = HEALTH.find(([key]) => key === signal)[1];
   const points = data.updates.map((row) => [row.step, typeof row[signal] === 'number' ? row[signal] : null]);
   const spikes = data.updates.filter((row) => row.grad_norm_z > 6 || typeof row.raw_grad_norm === 'string');
-  const skipped = data.updates.filter((row) => row.skipped);
   const graded = data.updates.some((row) => row.grad_clipped !== null || row.grad_clip_threshold !== null);
   const threshold = signal === 'grad_norm_z' ? reference(6, 'marin#13540 · robust z > 6') : undefined;
   const top = threshold ? Math.ceil(Math.max(6.01, ...points.map(([, value]) => value ?? 0)) / 10) * 10 : undefined;
@@ -414,7 +413,6 @@ export const Health = memo(function Health({ data, inspect, domain }) {
     <div className="analysis-controls">
       {spikes.map((row) => <button key={row.step} className="analysis-spike" onClick={() => open(row.step)}>
         Step {row.step} · grad {display(row.raw_grad_norm)} · z {display(row.grad_norm_z)}</button>)}
-      {data.updates.some((row) => row.skipped !== null) && <span>{skipped.length} recorded skips</span>}
       {graded && <span>{data.updates.some((row) => row.grad_clip_threshold != null)
         ? 'Grad clip threshold ' + display(data.updates.at(-1)?.grad_clip_threshold) + ' · '
           + data.updates.filter((row) => row.grad_clipped).length + ' active'
@@ -422,12 +420,12 @@ export const Health = memo(function Health({ data, inspect, domain }) {
       <a className="analysis-note" href="https://github.com/marin-community/marin/issues/13540"
         title="Marin #13540 · gradient spike reference at robust z > 6">Grad reference</a>
     </div>
-    {skipped.map((row) => <p className="analysis-note" key={row.step}>Step {row.step} skipped · {row.skip_reason ?? 'reason unrecorded'}</p>)}
-    {data.updates.filter((row) => row.nonfinite_counts && Object.values(row.nonfinite_counts).some(Boolean)).map((row) =>
-      <p className="analysis-note" key={row.step}>Step {row.step} · nonfinite {Object.entries(row.nonfinite_counts)
-        .map(([field, count]) => field + ' ' + count).join(', ')}</p>)}
+    {data.updates.filter((row) => row.nonfinite && Object.values(row.nonfinite).some(Boolean)).map((row) =>
+      <p className="analysis-note" key={row.step}>Step {row.step} · nonfinite {Object.entries(row.nonfinite)
+        .filter(([, count]) => count)
+        .map(([field, count]) => `${label(field)} ${count} ${field === 'grad' ? 'parameter arrays' : 'loss tokens'}`)
+        .join(' · ')}</p>)}
     <Missing fields={[!points.some(([, value]) => value !== null) && title, !graded && 'gradient clipping',
-      !data.updates.some((row) => row.nonfinite_counts !== null) && 'nonfinite counts',
-      !data.updates.some((row) => row.skipped !== null) && 'skipped updates and reasons']} producer={data.producer} />
+      !data.updates.some((row) => row.nonfinite !== null) && 'nonfinite counts']} producer={data.producer} />
   </Panel>;
 });

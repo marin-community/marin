@@ -3,14 +3,14 @@
 
 """Read the rollout analysis contract and qualify legacy records by observed evidence."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping
 from enum import StrEnum
 from math import exp, isfinite, isnan
 from statistics import pstdev
 from typing import Any, Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel
 
 FATE_TABLE = "rollout_fates"
 TRACE_TABLE = "token_traces"
@@ -52,7 +52,11 @@ class Timeout(StrEnum):
     GRADER = "grader"
 
 
-type NonfiniteField = Literal["behavior_logprob", "trainer_logprob", "log_ratio", "advantage", "loss", "grad"]
+class NonfiniteField(StrEnum):
+    BEHAVIOR_LOGPROB = "behavior_logprob"
+    ADVANTAGE = "advantage"
+    TRAINER_LOGPROB = "trainer_logprob"
+    LOSS = "loss"
 
 
 class RolloutFate(BaseModel):
@@ -91,7 +95,7 @@ class RolloutFate(BaseModel):
     loss_tokens: int | None = None
     masked_tokens: int | None = None
     turns: int | None = None
-    loop_hits: dict[str, int] | None = None
+    loop_hits: list[str] | None = None
     logp_behavior_sum: float | None = None
     logp_trainer_sum: float | None = None
     log_ratio_mean: float | None = None
@@ -103,8 +107,6 @@ class RolloutFate(BaseModel):
     clip_high: float | None = None
     clipped_low_tokens: int | None = None
     clipped_high_tokens: int | None = None
-    mask_band_low: float | None = None
-    mask_band_high: float | None = None
     band_masked_tokens: int | None = None
     nonfinite_tokens: int | None = None
     first_nonfinite_token: int | None = None
@@ -114,16 +116,6 @@ class RolloutFate(BaseModel):
     archive_run: str | None = None
     archive_commit_id: str | None = None
     classification_gap: Literal["no_disposition", "incomplete_rewards", "retry", "ambiguous_eligibility"] | None = None
-
-    @field_validator("loop_hits", mode="before")
-    @classmethod
-    def count_detector_hits(cls, value):
-        return dict(Counter(value)) if isinstance(value, list) else value
-
-    @field_validator("fate_reason", mode="before")
-    @classmethod
-    def normalize_legacy_rejection(cls, value):
-        return _REJECTIONS.get(value, value) if isinstance(value, str) else value
 
     @property
     def step(self) -> int | None:
@@ -140,86 +132,108 @@ def lag_bucket(lag: int) -> str:
     return "4-7" if lag < 8 else "8+"
 
 
+class TokenTraceRow(BaseModel):
+    attempt_id: str
+    rollout_id: str
+    consume_step: int
+    flags: list[Literal["nonfinite", "outside_cap", "sample"]]
+    token_ids: list[int]
+    turn_index: list[int]
+    behavior_logprob: list[float]
+    trainer_logprob: list[float | None]
+    advantage: list[float]
+    loss_mask: list[float]
+    nonfinite_field: list[NonfiniteField | None] | None
+
+
 class TokenTrace(BaseModel):
     rollout_id: str
-    consume_step: int | None = None
+    consume_step: int
     token_index: int
     turn_index: int
     token_id: int
-    behavior_logprob: float | None = None
-    trainer_logprob: float | None = None
+    behavior_logprob: float
+    trainer_logprob: float | None
     log_ratio: float | None = None
     ratio: float | None = None
     tis_weight: float | None = None
     clipped: Literal["low", "high", "none"] | None = None
-    band_masked: bool | None = None
-    advantage: float | None = None
-    loss_mask: float | None = None
-    token_loss: float | None = None
+    advantage: float
+    loss_mask: float
     nonfinite_field: NonfiniteField | None = None
 
 
-def token_page(row: dict, fate: RolloutFate, first: int, count: int, *, unit_ppo_ratio: bool) -> list[TokenTrace]:
-    """Project the native columnar trace to one visible page of token records."""
-    token_ids = row["token_ids"]
-    fields = TokenTrace.model_fields.keys() - {"rollout_id", "consume_step", "token_index", "token_id"}
+def token_page(
+    row: TokenTraceRow, fate: RolloutFate, first: int, count: int, *, unit_ppo_ratio: bool
+) -> list[TokenTrace]:
+    """Project the stored columnar trace to one page of token records."""
     result = []
-    for index in range(first, min(first + count, len(token_ids))):
-        values = {name: row[name][index] for name in fields if row.get(name) is not None}
-        behavior, trainer = values.get("behavior_logprob"), values.get("trainer_logprob")
-        if behavior is not None and trainer is not None:
+    for index in range(first, min(first + count, len(row.token_ids))):
+        behavior, trainer = row.behavior_logprob[index], row.trainer_logprob[index]
+        advantage, mask = row.advantage[index], row.loss_mask[index]
+        difference = ratio = weight = clipped = None
+        if trainer is not None:
             difference = trainer - behavior
             try:
                 ratio = exp(difference)
             except OverflowError:
                 ratio = float("inf")
-            values.setdefault("log_ratio", difference)
-            values.setdefault("ratio", ratio)
-            if isfinite(difference) and values.get("loss_mask"):
-                if fate.tis_cap is not None:
-                    values.setdefault("tis_weight", min(ratio, fate.tis_cap))
-                if unit_ppo_ratio:
-                    if fate.clip_low is not None and fate.clip_high is not None:
-                        advantage = values.get("advantage")
-                        if advantage is not None and isfinite(advantage):
-                            clipped = "none"
-                            if advantage < 0 and 1 < fate.clip_low:
-                                clipped = "low"
-                            if advantage > 0 and 1 > fate.clip_high:
-                                clipped = "high"
-                            values.setdefault("clipped", clipped)
-                    if fate.mask_band_low is not None or fate.mask_band_high is not None:
-                        low = fate.mask_band_low if fate.mask_band_low is not None else 0
-                        high = fate.mask_band_high if fate.mask_band_high is not None else float("inf")
-                        values.setdefault("band_masked", ratio < low or ratio > high)
+            if mask and isfinite(difference):
+                if fate.tis_cap is not None and fate.tis_truncated_tokens is not None:
+                    weight = min(ratio, fate.tis_cap)
+                if (
+                    unit_ppo_ratio
+                    and fate.clip_low is not None
+                    and fate.clip_high is not None
+                    and fate.clipped_low_tokens is not None
+                    and fate.clipped_high_tokens is not None
+                    and isfinite(advantage)
+                ):
+                    clipped = "none"
+                    if advantage < 0 and 1 < fate.clip_low:
+                        clipped = "low"
+                    if advantage > 0 and 1 > fate.clip_high:
+                        clipped = "high"
         result.append(
             TokenTrace(
-                rollout_id=fate.rollout_id,
-                consume_step=row.get("consume_step"),
-                token_id=token_ids[index],
+                rollout_id=row.rollout_id,
+                consume_step=row.consume_step,
+                token_id=row.token_ids[index],
                 token_index=index,
-                **values,
+                turn_index=row.turn_index[index],
+                behavior_logprob=behavior,
+                trainer_logprob=trainer,
+                log_ratio=difference,
+                ratio=ratio,
+                tis_weight=weight,
+                clipped=clipped,
+                advantage=advantage,
+                loss_mask=mask,
+                nonfinite_field=row.nonfinite_field[index] if row.nonfinite_field is not None else None,
             )
         )
     return result
+
+
+class NonfiniteCounts(BaseModel):
+    behavior_logprob: int
+    advantage: int
+    trainer_logprob: int
+    loss: int
+    grad: int
 
 
 class UpdateHealth(BaseModel):
     step: int
     loss: float | None = None
     raw_grad_norm: float | None = None
-    grad_norm_median_window: float | None = None
-    grad_norm_mad_window: float | None = None
-    grad_norm_z: float | None = None
-    skipped: bool | None = None
-    skip_reason: str | None = None
     grad_clip_threshold: float | None = None
     grad_clipped: bool | None = None
     tis_truncated_fraction: float | None = None
     clip_low_fraction: float | None = None
     clip_high_fraction: float | None = None
     entropy: float | None = None
-    nonfinite_counts: dict[str, int] | None = None
+    nonfinite: NonfiniteCounts | None = None
     trained_rollouts: int | None = None
     trained_loss_tokens: int | None = None
     timestamp_ms: int | None = None
@@ -237,7 +251,7 @@ def literal_numbers(value: Any) -> Any:
     return value
 
 
-_REJECTIONS = {
+_FINELOG_REJECTIONS = {
     "stale": Reason.STALE,
     "fully_masked": Reason.FULLY_MASKED,
     "below_min": Reason.BELOW_MINIMUM_GROUP_SIZE,
@@ -269,8 +283,8 @@ def _recorded_reason(row: Mapping, rejection: str | None, timeout: Timeout | Non
     operation = str(failure.get("operation") or "").lower()
     if timeout is not None:
         return Reason.TIMEOUT
-    if rejection in _REJECTIONS and rejection != "fully_masked":
-        return _REJECTIONS[rejection]
+    if rejection in _FINELOG_REJECTIONS and rejection != "fully_masked":
+        return _FINELOG_REJECTIONS[rejection]
     if any(word in operation for word in ("grade", "verifier", "grading")) or any(
         grade.get("failure") for grade in row.get("grades") or ()
     ):
@@ -296,7 +310,7 @@ def legacy_fates(attempts: list[dict], dispositions: Mapping[tuple[str, str], di
     for identity, rows in groups.items():
         admission = dispositions.get(identity, {})
         consumed = admission.get("disposition") == "consumed"
-        rejected = admission.get("disposition") in _REJECTIONS or admission.get("disposition") == "rejected"
+        rejected = admission.get("disposition") in _FINELOG_REJECTIONS or admission.get("disposition") == "rejected"
         terminal = {}
         for row in rows:
             sample = row.get("repetition_index", row["rollout_id"])

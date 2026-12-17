@@ -10,8 +10,9 @@ const PAGE = 40;
 const FILTER = { source: '', family: '', first: '', last: '', group_by: 'family', sort: 'count', descending: true, offset: 0, stop_offset: 0 };
 const TOKEN_FIELDS = [['token_index', 'Token'], ['turn_index', 'Turn'], ['token_id', 'Token ID'],
   ['behavior_logprob', 'Behavior logprob'], ['trainer_logprob', 'Trainer logprob'], ['log_ratio', 'Log ratio (derived)'],
-  ['ratio', 'Ratio (derived)'], ['tis_weight', 'Capped trainer ratio'], ['clipped', 'Clipped'], ['band_masked', 'Band masked'],
-  ['advantage', 'Advantage'], ['loss_mask', 'Loss mask'], ['token_loss', 'Loss']];
+  ['ratio', 'Ratio (derived)'], ['tis_weight', 'Capped trainer ratio'], ['clipped', 'Clipped'],
+  ['advantage', 'Advantage'], ['loss_mask', 'Loss mask'], ['nonfinite_field', 'Nonfinite field']];
+const CORRECTION_FIELDS = new Set(['tis_weight', 'clipped']);
 const READ_PATH = 'analysis';
 const NO_WAITS = [];
 
@@ -128,12 +129,17 @@ function TokenInspector({ read, base, row, commit, run, date, followLink, close,
   const facts = record && [
     ['Raw reward', record.reward_raw], ['Shaped reward', record.reward_shaped], ['Group size', record.group_size],
     ['Group reward min', record.group_reward_min], ['Group reward max', record.group_reward_max],
-    ['Group reward standard deviation', record.group_reward_std], ['Sequence advantage', record.advantage],
+    ['Group reward population std. dev.', record.group_reward_std], ['Mean loss-token advantage', record.advantage],
     ['Clip low', record.clip_low], ['Clip high', record.clip_high], ['TIS cap', record.tis_cap],
-    ['Mask band low', record.mask_band_low], ['Mask band high', record.mask_band_high],
+    ['TIS-truncated tokens', record.tis_truncated_tokens], ['Band-masked tokens', record.band_masked_tokens],
+    ['Clipped-low tokens', record.clipped_low_tokens], ['Clipped-high tokens', record.clipped_high_tokens],
     ['Nonfinite tokens', record.nonfinite_tokens], ['First nonfinite token', record.first_nonfinite_token],
     ['First nonfinite field', record.first_nonfinite_field],
   ];
+  const missingDecisions = data?.status === 'available'
+    ? TOKEN_FIELDS.filter(([key]) => CORRECTION_FIELDS.has(key) && data.tokens.every((token) => token[key] == null))
+      .map(([, title]) => title)
+    : [];
   return <div className="analysis-trace">
     <div className="analysis-controls"><h3>Rollout {row.rollout_id}</h3>
       {commit && <a href={rolloutLink(run, date, commit, row)} onClick={followLink}>Open conversation</a>}
@@ -146,19 +152,16 @@ function TokenInspector({ read, base, row, commit, run, date, followLink, close,
     {data?.status === 'not_flagged' && <p className="missing-line">This rollout has no flagged trace.</p>}
     {data?.status === 'out_of_range' && <p className="missing-line">No tokens in this page.</p>}
     {!!data?.flags?.length && <p className="analysis-note">Trace flags · {data.flags.map(label).join(', ')}</p>}
-    {data?.status === 'available' && ['tis_weight', 'clipped', 'band_masked', 'token_loss'].some((key) =>
-      data.tokens.every((token) => token[key] == null)) &&
-      <Missing field={TOKEN_FIELDS.filter(([key]) => ['tis_weight', 'clipped', 'band_masked', 'token_loss'].includes(key)
-        && data.tokens.every((token) => token[key] == null)).map(([, title]) => title).join(', ')} producer={producer} />}
+    {missingDecisions.length > 0 && <p className="analysis-note">
+      {missingDecisions.join(', ')} unavailable for these tokens.
+    </p>}
     {data?.tokens.length > 0 && <>
       <div className="analysis-table-scroll"><table className="analysis-table">
         <thead><tr>{TOKEN_FIELDS.map(([field, title]) => <th key={field}>{title}</th>)}</tr></thead>
         <tbody>{data.tokens.map((token) =>
           <tr key={token.token_index} className={token.token_index === record.first_nonfinite_token ? 'analysis-nonfinite' : undefined}>
             {TOKEN_FIELDS.map(([key]) => {
-              const nonfinite = (key === token.nonfinite_field || key === record.first_nonfinite_field
-                && token.token_index === record.first_nonfinite_token ||
-                key === 'token_loss' && token.nonfinite_field === 'loss');
+              const nonfinite = key === token.nonfinite_field || (key === 'nonfinite_field' && token.nonfinite_field);
               return <td key={key} className={nonfinite ? 'analysis-nonfinite-field' : undefined}>
                 {display(token[key])}
               </td>;
