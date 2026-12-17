@@ -74,6 +74,7 @@ def _pi_package() -> Path:
 
 
 async def _setup(machine: Machine, options: PiOptions, instruction: str, directory: Path) -> bytes:
+    """Stage Pi settings and return one newline-terminated JSON configuration for worker stdin."""
     pwd = await machine.run(Command(("pwd",)))
     if pwd.exit_code != 0:
         raise RuntimeError(f"Pi could not determine the guest workdir: {pwd.stderr!r}")
