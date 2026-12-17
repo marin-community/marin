@@ -11,12 +11,11 @@ kernel replay (``proof_task``).
 
 A read shows the whole file when the sandbox did not cut its output and the text it gives has the
 byte size that an ``ls -l`` of ``Main.lean`` has printed so far, its own output included: the lines
-``nl -ba`` or ``cat -n``
-numbered from 1, or the end of the output when ``cat Main.lean`` ends the command. Without a listed
-size, only a command that prints the file and nothing else, through no pipe or partial reader such
-as ``head``, ``tail``, ``sed`` or ``awk``, counts. The protected declaration is named by its full
-name; the file declares it by its last components inside its ``namespace`` blocks, and
-``statement_contract`` checks that the two agree.
+``nl -ba`` or ``cat -n`` numbered from 1, or the end of the output when ``cat Main.lean`` ends the
+command. Without a listed size, only a command that prints the file and nothing else, through no
+pipe or partial reader such as ``head``, ``tail``, ``sed`` or ``awk``, counts. The protected
+declaration is named by its full name; the file declares it by its last components inside its
+``namespace`` blocks, and ``statement_contract`` checks that the two agree.
 
 A row without such a read before its first edit freezes no task. That is what keeps a statement
 taken from a truncated or reordered view out of a reference, the defect a QC census found in sixteen
