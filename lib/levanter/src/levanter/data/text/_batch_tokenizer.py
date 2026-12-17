@@ -11,6 +11,10 @@ from levanter.utils.py_utils import logical_cpu_core_count
 
 LONG_STRING_WORKAROUND = 10_000
 ws = regex.compile(r"\s")
+# A space between a letter or digit and a letter: GPT-2 and Llama 3 style pre-tokenizers start a word piece
+# (" word") there, so encoding the text on either side separately gives the same ids as encoding it whole.
+# A whitespace character inside indentation or after punctuation ("):\n") is not such a boundary.
+word_boundary = regex.compile(r"(?<=[\p{L}\p{N}]) (?=\p{L})")
 
 # When the long-string workaround triggers, encode each over-long text in
 # sub-batches of this many pieces. Caps in-flight memory at one sub-batch
@@ -142,7 +146,9 @@ class BatchTokenizer(BatchProcessor[dict, dict]):
             if n - pos > self._workaround_len:
                 # ``search`` scans from ``pos`` without copying; only the emitted
                 # piece is materialized below.
-                match = ws.search(text, pos + self._workaround_len)
+                start = pos + self._workaround_len
+                # Prefer a word boundary within one more piece length; past that, any whitespace keeps pieces short.
+                match = word_boundary.search(text, start, start + self._workaround_len) or ws.search(text, start)
                 split = match.start() if match is not None else n
             else:
                 split = n

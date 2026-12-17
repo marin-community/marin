@@ -417,6 +417,29 @@ def test_batch_tokenizer_bos_survives_long_string_split(marin_tokenizer_with_bos
     assert ids.count(bos_id) == 1
 
 
+def test_long_string_workaround_keeps_code_whitespace_tokens(marin_tokenizer_with_bos):
+    """Indented code keeps the ids of whole-string encoding across piece boundaries.
+
+    Llama 3's pre-tokenizer joins a newline to the punctuation before it ("):\\n") and keeps an indentation run in
+    one piece, so a boundary at an arbitrary whitespace character changes the ids there.
+    """
+    code = (
+        "def scale(values, factor):\n"
+        "    result = []\n"
+        "    for value in values:\n"
+        "        if value is not None:\n"
+        "            result.append(value * factor)\n"
+        "\n"
+        "    return result\n"
+        "\n\n"
+    )
+    batch = [{"text": code * 200}]
+    split_tok = BatchTokenizer(marin_tokenizer_with_bos, _workaround_len=500, long_string_workaround=True)
+    whole_tok = BatchTokenizer(marin_tokenizer_with_bos, _workaround_len=10**9, long_string_workaround=True)
+
+    assert split_tok(batch) == whole_tok(batch)
+
+
 def test_batch_tokenizer_no_bos_when_tokenizer_has_none(local_gpt2_marin_tokenizer):
     """Tokenizer without a BOS id: enforce_bos=True is a no-op (and doesn't crash)."""
     tokenizer = local_gpt2_marin_tokenizer
