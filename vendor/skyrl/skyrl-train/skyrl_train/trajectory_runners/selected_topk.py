@@ -77,9 +77,10 @@ def collate_response_topk(
     """Pad exact candidate IDs and sampler logprobs to [batch, response, K].
 
     Each response needs [length, K] arrays for IDs and scores. Include rows
-    for masked tool tokens. If rollout_logprobs is present, check the score
-    wherever a candidate matches a sampled token in the loss mask. A shape
-    or score mismatch raises ValueError.
+    for masked tool tokens. On loss tokens, observed sampled scores must
+    agree with matching candidates. An omitted token may tie the lowest
+    candidate. Their combined probability cannot exceed one. A shape or
+    score mismatch raises ValueError.
 
     The output mask selects loss tokens. Outside the mask, IDs (int32 or
     int64) are -1 and scores (float32) are NaN.

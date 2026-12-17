@@ -595,6 +595,69 @@ def test_fresh_rollout_reports_candidate_validation_failure(scores, reason):
     assert exc.value.rejections == (AdmissionRejection.MISSING_BEHAVIOR_TOPK,)
 
 
+@pytest.mark.parametrize("missing", [0, 1])
+def test_optional_sampled_scores_survive_mixed_batching(missing):
+    group = {
+        "prompt_token_ids": [[1]],
+        "response_ids": [[2]],
+        "loss_masks": [[1]],
+        "rewards": [1.0],
+        "student_topk_indices": [np.array([[2, 3]])],
+        "behavior_topk_logprobs": [np.array([[-0.7, -2.0]])],
+    }
+    groups = [dict(group), dict(group)]
+    groups[1 - missing]["rollout_logprobs"] = [np.array([-0.7])]
+    policy = GroupAdmissionPolicy(
+        GroupAdvantageInvariant.exact_physical(physical_group_size=1),
+        rollout_logprobs_required=False,
+        student_topk_width=2,
+    )
+    batch = concatenate_trajectory_batches(groups)
+    assert all(entry.decision.accepted for entry in policy.evaluate_batch(batch, ["a", "b"]))
+    selected = collate_response_topk(batch, (2, 1), 2)
+    assert selected.indices.tolist() == [[[2, 3]], [[2, 3]]]
+    assert selected.mask.all()
+    required = rollout_policy(2).admission.evaluate_batch(batch, ["a", "b"])
+    assert required[missing].decision.rejections == (AdmissionRejection.MISSING_ROLLOUT_LOGPROBS,)
+    assert required[1 - missing].decision.accepted
+    with pytest.raises(ValueError, match="rollout_logprobs are required"):
+        concatenate_trajectory_batches([batch], require_rollout_logprobs=True)
+
+    # A reported zero has the same numeric value as padding.
+    batch["rollout_logprobs"][1 - missing][0] = 0.0
+    with pytest.raises(ValueError, match="sampled scores disagree"):
+        collate_response_topk(batch, (2, 1), 2)
+
+
+@pytest.mark.parametrize(
+    "probabilities,sampled,reason",
+    [
+        ([0.4, 0.1], 0.2, "outranks"),
+        ([0.6, 0.3], 0.2, "exceed unit mass"),
+        ([0.6, 0.3], 0.1, None),
+        ([0.4, 0.3], 0.3, None),
+        ([0.4, 0.3], 0.30000001, None),
+    ],
+)
+def test_sample_outside_topk_respects_rank_and_total_mass(probabilities, sampled, reason):
+    batch = {
+        "prompt_token_ids": [[1]],
+        "response_ids": [[4]],
+        "loss_masks": [[1]],
+        "rewards": [1.0],
+        "student_topk_indices": [np.array([[2, 3]])],
+        "behavior_topk_logprobs": [np.log([probabilities]).astype(np.float32)],
+        "rollout_logprobs": [np.log([sampled])],
+    }
+    group = RolloutGroup(batch, "sample", 1, {})
+    policy = rollout_policy(2)
+    if reason:
+        with pytest.raises(TrainingGroupInvariantError, match=reason):
+            policy.verdict(group)
+    else:
+        assert policy.verdict(group).trainable
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [0, 8], ids=["ppo", "ftpo"])
 async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabled(

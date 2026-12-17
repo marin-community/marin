@@ -141,6 +141,8 @@ class TrajectoryBatch(TypedDict):
     env_metrics: NotRequired[List[Dict[str, Any]]]
     env_classes: NotRequired[List[str]]
     rollout_logprobs: Optional[List[np.ndarray]]
+    # Mixed batches pad missing scores with zeros. An observed zero is also a valid log probability.
+    rollout_logprobs_available: NotRequired[list[bool]]
     student_topk_indices: Optional[List[np.ndarray]]
     behavior_topk_logprobs: Optional[List[np.ndarray]]
     rollout_routed_experts: Optional[List[np.ndarray]]
@@ -199,6 +201,10 @@ class BatchFields:
     def from_groups(cls, groups: Sequence["BatchFields"]) -> "BatchFields":
         """Combine ordered group descriptors using the first group's list-field policy."""
         present = frozenset(key for group in groups for key in group.present)
+        if {"student_topk_indices", "rollout_logprobs"} <= present and any(
+            "rollout_logprobs" not in group.present for group in groups
+        ):
+            present = present | {"rollout_logprobs_available"}
         if "unshaped_rewards" in present and any("unshaped_rewards" not in group.present for group in groups):
             present = present | {"unshaped_reward_available"}
         return cls(

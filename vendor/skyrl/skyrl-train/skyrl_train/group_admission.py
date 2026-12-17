@@ -290,6 +290,7 @@ def _inspect_group(group: GeneratedGroup) -> _GroupFacts:
     )
 
     rollout_logprobs = _aligned_sequence(batch, "rollout_logprobs", row_count)
+    available = _aligned_sequence(batch, "rollout_logprobs_available", row_count)
     has_trainable_rollout_logprobs = rollout_logprobs is not None
     if rollout_logprobs is not None:
         for row_index, (response, loss_mask, logprobs) in enumerate(
@@ -303,7 +304,9 @@ def _inspect_group(group: GeneratedGroup) -> _GroupFacts:
                     f"got {len(logprobs)} and {len(response)}"
                 )
             trained_logprobs = logprobs[np.asarray(loss_mask, dtype=bool)]
-            if not np.isfinite(trained_logprobs).all() or (trained_logprobs > 0).any():
+            if trained_logprobs.size and available is not None and not available[row_index]:
+                has_trainable_rollout_logprobs = False
+            elif not np.isfinite(trained_logprobs).all() or (trained_logprobs > 0).any():
                 has_trainable_rollout_logprobs = False
 
     return _GroupFacts(
@@ -326,7 +329,8 @@ PROBABILITY_TOLERANCE = 1e-4
 def validate_response_topk(batch: Mapping[str, object], width: int | None) -> None:
     """Require one full-width row of sampler evidence per response token.
 
-    Masked tokens keep their offsets but need no valid scores.
+    Training candidates are the sampler's highest-scoring tokens. Masked
+    tokens keep their offsets but need no valid scores.
     """
     if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
         raise ValueError("candidate scoring requires a positive integer width")
@@ -336,6 +340,7 @@ def validate_response_topk(batch: Mapping[str, object], width: int | None) -> No
     scores = _aligned_sequence(batch, "behavior_topk_logprobs", count)
     masks = _aligned_sequence(batch, "loss_masks", count)
     sampled = _aligned_sequence(batch, "rollout_logprobs", count)
+    available = _aligned_sequence(batch, "rollout_logprobs_available", count)
     if indices is None or scores is None or masks is None:
         raise ValueError("student-selected scoring requires rollout top-K indices, behavior scores and loss masks")
     for row, tokens in enumerate(responses):
@@ -358,15 +363,26 @@ def validate_response_topk(batch: Mapping[str, object], width: int | None) -> No
             raise ValueError("trainable candidate IDs must be nonnegative and unique")
         if not np.isfinite(values).all() or (values > 0).any():
             raise ValueError("trainable candidate scores must be finite and nonpositive")
-        if (np.exp(values).sum(-1) > 1 + PROBABILITY_TOLERANCE).any():
-            raise ValueError("candidate probabilities exceed unit mass")
-        if sampled is not None:
+        mass = np.exp(values).sum(-1)
+        if sampled is not None and (available is None or available[row]):
             chosen = np.asarray(sampled[row])
             if chosen.shape != (len(tokens),):
                 raise ValueError("sampled scores must align with response tokens")
-            rows, cols = np.nonzero(ids == np.asarray(tokens)[active, None])
-            if not np.allclose(values[rows, cols], chosen[active][rows], rtol=0, atol=PROBABILITY_TOLERANCE):
+            chosen = chosen[active]
+            if not np.isfinite(chosen).all() or (chosen > 0).any():
+                raise ValueError("sampled scores must be finite and nonpositive")
+            matches = ids == np.asarray(tokens)[active, None]
+            rows, cols = np.nonzero(matches)
+            if not np.allclose(values[rows, cols], chosen[rows], rtol=0, atol=PROBABILITY_TOLERANCE):
                 raise ValueError("behavior top-k and sampled scores disagree for the same token IDs")
+
+            # Training rows hold the sampler's actual top K. Count a sampled token outside that set once.
+            omitted = ~matches.any(axis=1)
+            if (omitted & (chosen > values.min(axis=1) + PROBABILITY_TOLERANCE)).any():
+                raise ValueError("sampled token outside the top K outranks a candidate")
+            mass[omitted] += np.exp(chosen[omitted])
+        if (mass > 1 + PROBABILITY_TOLERANCE).any():
+            raise ValueError("candidate and sampled probabilities exceed unit mass")
 
 
 class GroupAdmissionPolicy:
@@ -434,6 +450,7 @@ class GroupAdmissionPolicy:
             "loss_masks",
             "exclude_from_baseline",
             "rollout_logprobs",
+            "rollout_logprobs_available",
             "is_last_step",
             "student_topk_indices",
             "behavior_topk_logprobs",
