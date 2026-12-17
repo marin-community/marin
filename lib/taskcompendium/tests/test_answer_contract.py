@@ -28,6 +28,9 @@ from taskcompendium.submission import submission_instruction
 
 ROW = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
 
+BOXED_DEMAND = "Put your answer inside \\boxed{}."
+"""A prompt that demands a boxed answer."""
+
 
 def multi_turn_task(*prompts: str, answer_format=PlainText()) -> TaskSpec:
     return TaskSpec(
@@ -48,7 +51,7 @@ def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
 @pytest.mark.parametrize(
     ("prompt", "demands"),
     [
-        ("Solve the problem step by step. Put your answer inside \\boxed{}.", ("boxed",)),
+        (f"Solve the problem step by step. {BOXED_DEMAND}", ("boxed",)),
         ("Remember to put your answer inside \\boxed{}.", ("boxed",)),
         ("Provide the value in \\boxed{}.", ("boxed",)),
         ("Write \\boxed{...} on the last line.", ("boxed",)),
@@ -96,7 +99,7 @@ def test_demanded_formats_name_the_families_the_prompt_states(prompt, demands):
 
 def test_plain_text_fails_when_the_text_demands_a_boxed_answer():
     """The appended plain-text instruction contradicts the source demand."""
-    result = answer_contract_check(task_with("Put your answer inside \\boxed{}."))
+    result = answer_contract_check(task_with(BOXED_DEMAND))
     assert result.status is CheckStatus.FAIL
     assert result.check == ANSWER_CONTRACT_CHECK_NAME
 
@@ -135,8 +138,8 @@ def test_a_native_action_task_passes_beside_a_tool_calling_prompt():
 @pytest.mark.parametrize(
     ("prompt", "answer_format", "status"),
     [
-        ("Put your answer inside \\boxed{}.", StatedFormat(), CheckStatus.PASS),
-        ("Put your answer inside \\boxed{}.", Boxed(), CheckStatus.PASS),
+        (BOXED_DEMAND, StatedFormat(), CheckStatus.PASS),
+        (BOXED_DEMAND, Boxed(), CheckStatus.PASS),
         ("Answer as a JSON object.", JsonAnswer(), CheckStatus.PASS),
         ("Answer as a JSON object.", PlainText(), CheckStatus.FAIL),
         ("Name the primary colors as a comma-separated list.", PlainText(), CheckStatus.PASS),
@@ -151,8 +154,8 @@ def test_the_declared_format_must_agree_with_the_stated_demand(prompt, answer_fo
 @pytest.mark.parametrize(
     ("prompts", "demands", "status"),
     [
-        (("Put your answer inside \\boxed{}.", "What is the capital of France?"), (), CheckStatus.PASS),
-        (("What is the capital of France?", "Put your answer inside \\boxed{}."), ("boxed",), CheckStatus.FAIL),
+        ((BOXED_DEMAND, "What is the capital of France?"), (), CheckStatus.PASS),
+        (("What is the capital of France?", BOXED_DEMAND), ("boxed",), CheckStatus.FAIL),
     ],
     ids=["earlier-turn", "final-turn"],
 )
@@ -170,13 +173,12 @@ def test_a_converter_written_plain_text_instruction_owns_the_contract():
     converter_written = PlainText(instruction="Reply with only the sorted words as a comma-separated list.")
     assert answer_contract_check(task_with(prompt, converter_written)).status is CheckStatus.PASS
     # The instruction, not the format type, is what keeps a demanded box from failing.
-    boxed = "Put your answer inside \\boxed{}."
-    assert answer_contract_check(task_with(boxed, converter_written)).status is CheckStatus.PASS
-    assert answer_contract_check(task_with(boxed, PlainText())).status is CheckStatus.FAIL
+    assert answer_contract_check(task_with(BOXED_DEMAND, converter_written)).status is CheckStatus.PASS
+    assert answer_contract_check(task_with(BOXED_DEMAND, PlainText())).status is CheckStatus.FAIL
 
 
 def test_verify_task_reports_a_failed_contract_alongside_the_grader_controls():
-    task = task_with("Put your answer inside \\boxed{}.", PlainText())
+    task = task_with(BOXED_DEMAND, PlainText())
     checks = {check.check: check.status for check in verify_task(task)}
     assert checks[ANSWER_CONTRACT_CHECK_NAME] is CheckStatus.FAIL
     assert checks["empty"] is CheckStatus.PASS
@@ -188,6 +190,6 @@ def test_verify_task_reports_a_failed_contract_alongside_the_grader_controls():
 
 def test_an_ejection_wrapped_stated_format_passes_without_an_appended_instruction():
     """The runtime presents the wrapped format, so the check reads that format too."""
-    task = task_with("Put your answer inside \\boxed{}.", FinalAction(normal_submission=StatedFormat()))
+    task = task_with(BOXED_DEMAND, FinalAction(normal_submission=StatedFormat()))
     assert answer_contract_check(task).status is CheckStatus.PASS
     assert submission_instruction(task.answer_format) == ""

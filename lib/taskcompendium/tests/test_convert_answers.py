@@ -19,8 +19,9 @@ from taskcompendium.convert.answers import (
 )
 from taskcompendium.convert.code import python_reply
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import Boxed, ConversationTrace, GradingAttempt, Source, TaskSpec
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
+from taskcompendium.models import Boxed, ConversationTrace, GradingAttempt, PlainText, Source, TaskSpec
+from taskcompendium.pipeline.answer_contract import answer_contract_check
+from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.pipeline.verification import answer_event
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
@@ -127,13 +128,19 @@ def test_math_choice_with_an_ordered_list_accepts_the_members_without_brackets()
 
 
 def test_math_answer_declares_the_boxed_format_its_prompt_asks_for():
-    """A prompt demanding ``\\boxed{}`` declares ``Boxed``, so the reply grades its last box."""
-    task = math_answer_task(ROW, prompt="Put your answer in \\boxed{}.", answer="5", answer_format=Boxed())
+    """A prompt demanding ``\\boxed{}`` declares ``Boxed``, so admission keeps the row."""
+    prompt = "Put your answer in \\boxed{}."
+    task = math_answer_task(ROW, prompt=prompt, answer="5", answer_format=Boxed())
 
     assert isinstance(task, TaskSpec)
-    assert task.answer_format == Boxed()
+    assert answer_contract_check(task).status is CheckStatus.PASS
     assert reward(task, "Working: 2 + 3 = 5.\nSo \\boxed{5}.") == 1.0
     assert reward(task, "So \\boxed{6}.") == 0.0
+    # Without the declaration the same prompt states a demand the plain-text default cannot meet.
+    undeclared = math_answer_task(ROW, prompt=prompt, answer="5")
+    assert isinstance(undeclared, TaskSpec)
+    assert isinstance(undeclared.answer_format, PlainText)
+    assert answer_contract_check(undeclared).status is CheckStatus.FAIL
 
 
 @pytest.mark.parametrize(

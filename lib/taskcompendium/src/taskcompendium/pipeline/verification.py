@@ -103,7 +103,11 @@ def grader_readiness(checks: list[CheckResult]) -> GraderReadiness:
 
 
 def verify_task(task: TaskSpec) -> list[CheckResult]:
-    """Check a conversation task's answer contract, answer grader, and runtime requirements."""
+    """Check a conversation task's answer contract and grader, and record unsupported runtime requirements.
+
+    A task with no grader reports its source evaluator instead, because there is no grader to
+    check.
+    """
     grader = task.grader
     if isinstance(grader, NoGrader):
         return [CheckResult(check="source_evaluator", status=CheckStatus.UNSUPPORTED, detail=grader.reason)]

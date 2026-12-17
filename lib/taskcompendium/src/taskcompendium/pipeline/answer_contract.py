@@ -16,6 +16,7 @@ import re
 from types import MappingProxyType
 
 from taskcompendium.models import (
+    BaseAnswerFormat,
     Boxed,
     JsonAnswer,
     JsonValueAnswer,
@@ -33,9 +34,9 @@ _ANSWER_MARKER = r"(?i:answer|response|solution|result|value|output)"
 _BOXED_DEMAND = re.compile(
     rf"{_ANSWER_MARKER}[^.\n]{{0,40}}\\box(?:ed|\{{)" r"|\\box(?:ed)?\{\s*(?:\.{2,}|\\?ldots|\\?dots)?\s*\}"
 )
-"""A demand for a boxed answer, not any mention of a box. The answer word must sit in the same
-sentence as the box, or the box must be an empty template: a problem that quotes a boxed
-expression or a worked example states no demand."""
+"""A demand for a boxed answer, not any mention of a box. An answer word within the same
+sentence as the box marks a demand, as does an empty template: a quoted boxed expression or a
+box in a sentence with no answer word states none."""
 _JSON_DEMAND = re.compile(
     r"answer (?:as|in|with) (?:a |an |one )?(?:json|json object|json value)"
     r"|respond with (?:a |an |one )?json|reply with (?:a |an |one )?json"
@@ -139,6 +140,14 @@ _AGREEING_FORMATS = MappingProxyType(
 )
 
 
+def _agreeing_families(answer_format: BaseAnswerFormat) -> tuple[str, ...]:
+    """The demand families the declared format satisfies, including a subclass's."""
+    for format_type, families in _AGREEING_FORMATS.items():
+        if isinstance(answer_format, format_type):
+            return families
+    return ()
+
+
 def answer_contract_check(task: TaskSpec) -> CheckResult:
     """Require the declared answer format to agree with the format the task text demands.
 
@@ -182,7 +191,7 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
                 status=CheckStatus.PASS,
                 detail="A plain reply can satisfy the demanded list",
             )
-    accepted = _AGREEING_FORMATS.get(type(answer_format), ())
+    accepted = _agreeing_families(answer_format)
     if any(demand in accepted for demand in demands):
         return CheckResult(
             check=ANSWER_CONTRACT_CHECK_NAME,
