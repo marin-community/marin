@@ -41,27 +41,18 @@ class ToolAction:
     is_wait: bool
 
 
-type ToolBatch = tuple[tuple[ToolAction, str], ...]
-"""The ordered calls and exact result contents of one completed tool turn."""
+type ToolBatch = tuple[tuple[ToolAction, ...], str]
+"""One completed tool turn: its ordered calls and the exact contents of its observations."""
 
 
 def completed_batch(
     actions: tuple[ToolAction, ...],
     observations: tuple[Mapping[str, Any], ...],
 ) -> ToolBatch | None:
-    """Pair a turn's calls with its results.
-
-    When the turn has one observation per call, each call pairs with its own content. Otherwise every call
-    shares the joined contents of the turn's observations, which is how an agent harness reports the messages
-    that answered its turn.
-    """
+    """The batch of a turn, or ``None`` when the turn made no call."""
     if not actions:
         return None
-    contents = [_content(observation) for observation in observations]
-    if len(contents) == len(actions):
-        return tuple(zip(actions, contents, strict=True))
-    joined = json.dumps({"observations": contents})
-    return tuple((action, joined) for action in actions)
+    return actions, json.dumps({"observations": [_content(observation) for observation in observations]})
 
 
 def _content(observation: Mapping[str, Any]) -> str:
@@ -92,7 +83,7 @@ class ToolStallWindow:
         for period in range(1, min(MAX_TOOL_PERIOD, len(batches) // self.copies) + 1):
             cycle = batches[-period:]
             if batches[-period * self.copies :] == cycle * self.copies and any(
-                not action.is_wait for batch in cycle for action, _ in batch
+                not action.is_wait for actions, _ in cycle for action in actions
             ):
                 return True
         return False

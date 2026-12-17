@@ -13,6 +13,8 @@ from rolloutengine.models import ModelTurn, Prompt
 from rolloutengine.test_support import ReplayModel, arithmetic_task, engine, rollout_spec, tool_call
 
 TURNS = 8
+ACTION = "cat notes.txt"
+QUESTION = "What is six plus six?"
 
 
 def stall_limits() -> dict:
@@ -47,7 +49,7 @@ def replay_agent(turns: int, replies: list[dict], *, annotated: bool = False):
     """An agent that sends one prompt per turn, rebuilding each assistant message from ``replies``."""
 
     async def agent(_context, completion):
-        messages = [{"role": "user", "content": "What is six plus six?"}]
+        messages = [{"role": "user", "content": QUESTION}]
         for index in range(turns):
             await completion(Prompt(tuple(messages), {}))
             assistant = dict(replies[index])
@@ -68,8 +70,8 @@ async def run_agent(agent, model, limits, *, actions=default_stall_actions, repl
 @pytest.mark.parametrize(
     "actions, content",
     [
-        (TERMINUS_JSON, terminus("cat notes.txt")),
-        (TERMINUS_XML, terminus_xml("cat notes.txt")),
+        (TERMINUS_JSON, terminus(ACTION)),
+        (TERMINUS_XML, terminus_xml(ACTION)),
     ],
 )
 async def test_agent_stall_stop_fires_on_repeated_actions(annotated, actions, content):
@@ -92,10 +94,10 @@ async def test_stopped_agent_is_still_graded():
 
 
 async def test_changed_observation_prevents_a_stall():
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
+    model = ReplayModel([{"role": "assistant", "content": terminus(ACTION)}] * TURNS)
 
     async def agent(_context, completion):
-        messages = [{"role": "user", "content": "What is six plus six?"}]
+        messages = [{"role": "user", "content": QUESTION}]
         for index in range(TURNS):
             turn = await completion(Prompt(tuple(messages), {}))
             messages.extend([dict(turn.message), {"role": "user", "content": f"output {index}"}])
@@ -107,7 +109,7 @@ async def test_changed_observation_prevents_a_stall():
 
 @pytest.mark.parametrize(
     "command, stop",
-    [("", "stop"), ("sleep 5", "stop"), ("ps aux", "stop"), ("jobs -p", "stop"), ("cat notes.txt", "repeat_stall")],
+    [("", "stop"), ("sleep 5", "stop"), ("ps aux", "stop"), ("jobs -p", "stop"), (ACTION, "repeat_stall")],
 )
 @pytest.mark.parametrize(
     "actions, message_of",
@@ -123,14 +125,14 @@ async def test_only_waiting_actions_escape_the_stall(actions, message_of, comman
 
 
 async def test_stall_is_off_by_default():
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
+    model = ReplayModel([{"role": "assistant", "content": terminus(ACTION)}] * TURNS)
     result = await run_agent(replay_agent(TURNS, model.messages), model, {}, actions=TERMINUS_JSON)
     assert result.rollout.stop_reason == "stop"
     assert len(model.requests) == TURNS
 
 
 async def test_budget_reaches_before_the_stall():
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
+    model = ReplayModel([{"role": "assistant", "content": terminus(ACTION)}] * TURNS)
     result = await run_agent(
         replay_agent(TURNS, model.messages), model, {**stall_limits(), "max_total_tokens": 1}, actions=TERMINUS_JSON
     )
@@ -139,7 +141,7 @@ async def test_budget_reaches_before_the_stall():
 
 async def test_empty_annotations_keep_one_conversation_without_a_stall_limit():
     """A reply that only adds empty annotations matches the history, whatever the stall limit."""
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
+    model = ReplayModel([{"role": "assistant", "content": terminus(ACTION)}] * TURNS)
     result = await run_agent(
         replay_agent(TURNS, model.messages, annotated=True),
         model,
@@ -153,7 +155,7 @@ async def test_empty_annotations_keep_one_conversation_without_a_stall_limit():
     assert len(result.rollout.conversations[0].steps) == TURNS
 
 
-@pytest.mark.parametrize("arguments", ["not json", '{"command": "cat notes.txt"'])
+@pytest.mark.parametrize("arguments", ["not json", '{"command": "cat notes.txt"}'])
 def test_unparsable_arguments_have_their_own_identity(arguments):
     """A malformed call and a valid one that spells the same text stay different actions."""
 

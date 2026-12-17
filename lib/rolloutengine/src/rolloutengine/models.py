@@ -560,7 +560,7 @@ class RolloutLimits(BaseModel):
     cleanup_timeout: float = Field(gt=0)
     repeat_stall_copies: int | None = Field(default=None, ge=2)
     """End an attempt after this many identical copies of a completed action cycle with an action beyond waiting.
-    ``None`` keeps the previous behavior; grading still runs on the final state."""
+    ``None`` disables the stop, and grading still runs on the final state."""
 
 
 class TaskRolloutSpec(BaseModel):
