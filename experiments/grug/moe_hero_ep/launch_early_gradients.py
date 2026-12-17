@@ -43,7 +43,12 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.grug.dispatch import dispatch_grug_training_run
 from experiments.grug.moe_hero_ep.exported_weights import load_exported_params
-from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult, hero_expert_axis_size, hero_rack_batch_size
+from experiments.grug.moe_hero_ep.hero_recipe import (
+    HERO_MIXED_PRECISION,
+    HeroThroughputResult,
+    hero_expert_axis_size,
+    hero_rack_batch_size,
+)
 from experiments.grug.moe_hero_ep.launch_branch_ablation import probe_batch
 from experiments.grug.moe_hero_ep.launch_neuron_ablation import (
     MAX_RETRIES,
@@ -168,6 +173,8 @@ def _run_local(config: EarlyGradientConfig) -> None:
     mesh = compact_grug_mesh(expert_axis_size=hero_expert_axis_size(context_axis_size=1), replica_axis_size=1)
     # The dataset builds examples on one local device, so it must run outside the mesh context.
     batches = held_out_batches(base.data, mesh, MAX_BATCH_PAIRS)
+    # The exports are bf16, so bf16 parameters lose nothing. The fp32 gradients would not fit beside the backward pass.
+    mp = jmp.get_policy(HERO_MIXED_PRECISION)
     with set_mesh(mesh):
         for name, export in config.exports:
             path = prefix_join(config.output_path, f"{name}.npz")
@@ -175,8 +182,8 @@ def _run_local(config: EarlyGradientConfig) -> None:
             done = jax.process_index() == 0 and StoragePath(path).exists()
             if bool(multihost_utils.broadcast_one_to_all(np.int32(done))):
                 continue
-            params = load_exported_params(base.model, export, mesh=mesh, mp=base.trainer.mp)
-            out = measure(params, batches, base.trainer.mp, HERO_Z_LOSS_WEIGHT)
+            params = load_exported_params(base.model, export, mesh=mesh, mp=mp)
+            out = measure(params, batches, mp, HERO_Z_LOSS_WEIGHT)
             del params
             squares = sum(float(np.sum(value)) for key, value in out.items() if key.startswith("ab/"))
             logger.info("GRADIENTS %s loss %.4f norm %.4g", name, out["losses"].mean(), math.sqrt(max(squares, 0.0)))
