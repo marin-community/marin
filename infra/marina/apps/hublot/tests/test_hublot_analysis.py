@@ -13,7 +13,8 @@ from finestore.store import DataStore
 from finestore.testing.simulated_s3 import simulated_s3
 from rigging.filesystem.storage_path import StoragePath
 
-from infra.marina.apps.hublot.backend.analysis_records import FATE_TABLE, TRACE_TABLE, UPDATE_TABLE
+from infra.marina.apps.hublot.backend.analysis_funnel import Stage, stage_outcome, summarize_funnel
+from infra.marina.apps.hublot.backend.analysis_records import FATE_TABLE, TRACE_TABLE, UPDATE_TABLE, RolloutFate
 from infra.marina.apps.hublot.backend.app import RunArchive, hublot_api
 from infra.marina.apps.hublot.backend.queries import Execution
 from infra.marina.apps.hublot.tests.test_hublot_app import rollout_fixture
@@ -21,6 +22,99 @@ from infra.marina.apps.hublot.tests.test_hublot_app import rollout_fixture
 ROOT = "s3://analysis-test/run-records"
 EXECUTION = Execution("fixture", "iris:x37", "/fixtures/analysis")
 KEY = {"run": EXECUTION.link_id}
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"fate": "dropped", "fate_reason": "sandbox_error"}, ("sandbox", "sandbox_error")),
+        ({"timeout_kind": "sandbox_start"}, ("sandbox", "sandbox_start_timeout")),
+        ({"failure_exception_type": "AgentSetupTimeoutError"}, ("sandbox", "sandbox_start_timeout")),
+        ({"timeout_kind": "total_turn"}, ("generation", "total_turn_timeout")),
+        ({"timeout_kind": "model_turn"}, ("generation", "model_turn_timeout")),
+        ({"timeout_kind": "tool_turn"}, ("generation", "tool_turn_timeout")),
+        ({"timeout_kind": "attempt"}, ("generation", "attempt_timeout")),
+        ({"failure_operation": "advance", "failure_category": "agent"}, ("generation", "tool_error")),
+        ({"fate": "dropped", "fate_reason": "prompt_too_long"}, ("generation", "prompt_too_long")),
+        ({"fate": "dropped", "fate_reason": "cancelled"}, ("generation", "cancelled")),
+        ({"fate": "dropped", "stop_reason": "repeat_stall"}, ("generation", "repeat_stall")),
+        ({"fate": "dropped", "fate_reason": "grader_error"}, ("reward", "grader_error")),
+        ({"timeout_kind": "grader"}, ("reward", "grader_timeout")),
+        ({"classification_gap": "incomplete_rewards"}, ("reward", "incomplete_rewards")),
+        *[
+            ({"fate": "dropped", "fate_reason": reason}, ("admission", reason))
+            for reason in ("stale", "below_minimum_group_size", "duplicate_uid", "dynamic_sampling", "fully_masked")
+        ],
+        *[
+            ({"fate": "no_signal", "fate_reason": reason}, ("group_signal", reason))
+            for reason in ("all_pass", "all_fail", "all_equal")
+        ],
+        ({"fate": "dropped", "fate_reason": "nonfinite", "nonfinite_tokens": 1}, ("trainer", "nonfinite")),
+        ({"fate": "dropped", "fate_reason": "nonfinite", "nonfinite_tokens": 0}, ("trainer", "rejected_update")),
+        ({"stop_reason": "length"}, ("unknown", "in_flight")),
+        ({"failure_operation": "advance", "failure_category": "passthrough"}, ("unknown", "in_flight")),
+        ({"fate": "dropped", "fate_reason": "timeout"}, ("unknown", "timeout_scope_missing")),
+        ({"fate": "trained", "stop_reason": "total_turn_timeout"}, ("trained", "trained")),
+        (
+            {"fate": "no_signal", "fate_reason": "all_pass", "consume_step": 10, "timeout_kind": "total_turn"},
+            ("group_signal", "all_pass"),
+        ),
+        (
+            {"fate": "dropped", "fate_reason": "stale", "stop_reason": "total_turn_timeout"},
+            ("generation", "total_turn_timeout"),
+        ),
+        (
+            {"fate": "dropped", "fate_reason": "stale", "classification_gap": "incomplete_rewards"},
+            ("reward", "incomplete_rewards"),
+        ),
+        (
+            {"timeout_kind": "total_turn", "failure_operation": "start", "failure_category": "infrastructure"},
+            ("sandbox", "sandbox_error"),
+        ),
+        ({"fate": "dropped", "fate_reason": "stale", "stop_reason": "length"}, ("admission", "stale")),
+    ],
+)
+def test_stage_outcome_uses_earliest_attributable_loss(fields, expected):
+    row = RolloutFate.model_validate({"attempt_id": "live", "rollout_id": "r", "lease_policy_step": 9} | fields)
+    assert stage_outcome(row, ("live", 8)) == expected
+
+
+def test_stage_funnel_accounts_for_each_rollout_and_its_known_tokens():
+    data = [
+        {"failure_operation": "start"},
+        {"timeout_kind": "total_turn", "response_tokens": 9},
+        {"classification_gap": "incomplete_rewards", "response_tokens": 3},
+        {"fate": "dropped", "fate_reason": "stale", "response_tokens": 4},
+        {"fate": "no_signal", "fate_reason": "all_pass", "response_tokens": 8},
+        {"fate": "dropped", "fate_reason": "nonfinite", "response_tokens": 6},
+        {"response_tokens": 2},
+        {"fate": "trained", "response_tokens": 10, "loss_tokens": 6, "stop_reason": "length"},
+    ]
+    rows = [
+        RolloutFate.model_validate(
+            {"attempt_id": "a", "rollout_id": str(index), "lease_policy_step": 2 + index // 4} | detail
+        )
+        for index, detail in enumerate(data)
+    ]
+    outcomes = {(row.attempt_id, row.rollout_id): stage_outcome(row) for row in rows}
+    funnel = summarize_funnel(rows, outcomes)
+    assert funnel["generated"] == [8, 42]
+    assert funnel["token_coverage"] == 7 and funnel["yield"] is None
+    assert [(row["stage"], row["entering"], row["count"]) for row in funnel["stages"]] == [
+        (Stage.SANDBOX, [8, 42], [1, 0]),
+        (Stage.GENERATION, [7, 42], [1, 9]),
+        (Stage.REWARD, [6, 33], [1, 3]),
+        (Stage.ADMISSION, [5, 30], [1, 4]),
+        (Stage.SIGNAL, [4, 26], [1, 8]),
+        (Stage.TRAINER, [3, 18], [1, 6]),
+        (Stage.UNKNOWN, [2, 12], [1, 2]),
+        (Stage.TRAINED, [1, 10], [1, 10]),
+    ]
+    before, after = funnel["steps"]
+    assert before["generated"] == [4, 16] and before["generation_timeouts"] == [1, 9]
+    assert after["generated"] == [4, 26] and "generation_timeouts" not in after
+    assert funnel["stops"] == {"length": 1}
+    assert summarize_funnel((rows[1], rows[-1]), outcomes)["yield"] == pytest.approx(6 / 19)
 
 
 def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
@@ -234,6 +328,24 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
             rejected["tis_truncated_fraction"] is rejected["clip_low_fraction"] is rejected["clip_high_fraction"] is None
         )
         pin = {"commit_id": report["commit_id"], "revision": report["revision"]}
+        stage = next(row for row in report["funnel"]["stages"] if row["stage"] == "generation")
+        assert stage["reasons"] == {"total_turn_timeout": [1, 20]}
+        stage_matches = api.get(
+            "/analysis/rollouts",
+            params=KEY
+            | pin
+            | {
+                "family": "code",
+                "first": 5,
+                "last": 5,
+                "step": 5,
+                "loss_stage": "generation",
+                "loss_reasons": "total_turn_timeout,tool_turn_timeout",
+            },
+        ).json()
+        assert [(row["rollout_id"], row["loss_evidence"]) for row in stage_matches["rows"]] == [
+            ("timed-out", "total_turn_timeout")
+        ]
         task_slice = api.get("/analysis/slices", params=KEY | pin | {"group_by": "task", "offset": 0, "last": 20}).json()
         assert [(row["label"], row["count"]) for row in task_slice["rows"]] == [("task", 5)]
         assert api.get("/analysis", params=KEY | {"first": 7, "last": 5}).status_code == 422

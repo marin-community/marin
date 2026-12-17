@@ -6,7 +6,7 @@
 import json
 import os
 from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from hashlib import blake2b
@@ -22,6 +22,7 @@ from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_
 from finestore.rl.run_records import METRICS_TABLE, read_attempts
 from pydantic import BaseModel, Field
 
+from .analysis_funnel import Stage, StageOutcome, stage_outcome, summarize_funnel
 from .analysis_records import (
     FATE_TABLE,
     PRODUCER,
@@ -163,6 +164,10 @@ class Dataset:
         return {(row.attempt_id, row.rollout_id): row for row in self.rows}
 
     @cached_property
+    def stage_outcomes(self) -> dict[tuple[str, str], StageOutcome]:
+        return {key: stage_outcome(row, self.live_edge) for key, row in self.rollout_index.items()}
+
+    @cached_property
     def dimensions(self) -> dict:
         steps = [row.step for row in self.updates] + [row.step for row in self.rows if row.step is not None]
         return {
@@ -284,6 +289,7 @@ class Dataset:
                 "boundaries": self.boundaries,
                 "waits": self.waits,
                 "fate_totals": totals,
+                "funnel": summarize_funnel(rows, self.stage_outcomes),
                 "worst_sources": worst_sources(rows),
                 "missing_times": (
                     sum(row.finished_at_ms is None for row in self.rows) if selection.start_ms is not None else 0
@@ -671,6 +677,8 @@ class DrillQuery(Selection):
     unrecorded: bool = False
     fate: Fate | Reason | Literal["unclassified"] | None = None
     fate_keys: str | None = None
+    loss_stage: Stage | None = None
+    loss_reasons: str | None = Field(default=None, max_length=512)
     stop: str | None = None
     stop_category: StopGroup | None = None
     timeout: Timeout | None = None
@@ -851,9 +859,18 @@ def analysis_router(
     @router.get("/rollouts")
     def matches(key: Annotated[RunLookup, Depends(lookup)], query: Annotated[DrillQuery, Query()]) -> dict:
         data = get_data(key, query.revision)
-        candidates = data.rollouts_for(
+        candidates: Iterable[RolloutFate] = data.rollouts_for(
             query.first, query.last, query.start_ms, query.end_ms, query.source, query.family, query.consumed
         )
+        outcomes = data.stage_outcomes if query.loss_stage is not None else None
+        reasons = set(query.loss_reasons.split(",")) if query.loss_reasons else set()
+        if outcomes is not None:
+            candidates = (
+                row
+                for row in candidates
+                if (outcome := outcomes[row.attempt_id, row.rollout_id]).stage == query.loss_stage
+                and (not reasons or outcome.reason in reasons)
+            )
         rows = [row for row in candidates if query.matches(row)]
         families = defaultdict(set)
         sources = Counter(row.source for row in rows) if query.pivot == "source" else Counter()
@@ -861,10 +878,15 @@ def analysis_router(
             for row in rows:
                 if row.group_id is not None:
                     families[row.family].add((row.attempt_id, row.group_id))
+        page = rows[query.offset : query.offset + query.limit]
         return literal_numbers(
             {
                 "total": len(rows),
-                "rows": [_drill_row(row) for row in rows[query.offset : query.offset + query.limit]],
+                "rows": [
+                    _drill_row(row)
+                    | ({"loss_evidence": outcomes[row.attempt_id, row.rollout_id].reason} if outcomes else {})
+                    for row in page
+                ],
                 "commit_id": data.commit_id,
                 "revision": data.revision,
                 "sources": [{"source": source, "count": count} for source, count in sources.most_common()],

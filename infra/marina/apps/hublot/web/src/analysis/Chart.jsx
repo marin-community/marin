@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { startTransition, useEffect, useId, useRef, useState } from 'react';
 import { number } from '../display.js';
 import { drawChart } from './chartEngine.js';
 
@@ -32,6 +32,25 @@ export function Panel({ id, title, children }) {
     <div className="pane-heading"><h2 id={id + '-heading'}>{title}</h2></div>
     {children}
   </section>;
+}
+
+export function DeferredPanel({ panel, children, placeholder = 360 }) {
+  const element = useRef(null);
+  const [mounted, mount] = useState(false);
+  useEffect(() => {
+    let frame;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      frame = requestAnimationFrame(() => startTransition(() => mount(true)));
+    }, { rootMargin: '110px' });
+    observer.observe(element.current);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, []);
+  return <div ref={element} className="analysis-deferred" data-analysis-panel={panel}
+    id={mounted ? undefined : panel} style={mounted ? undefined : { minHeight: placeholder }}>
+    {mounted && children}
+  </div>;
 }
 
 export function Missing({ field, fields, producer }) {

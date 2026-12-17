@@ -1,9 +1,10 @@
-import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { LiveStatus, usePoll } from '../Live.jsx';
 import { utc } from '../display.js';
 import { attemptLink } from '../rolloutLinks.js';
-import { Chart, display, groupLabel, label, Missing } from './Chart.jsx';
+import { Chart, DeferredPanel, display, groupLabel, label, Missing } from './Chart.jsx';
 import { FateSummary, Health, Mismatch, Pages, SliceDetails, Slices, Stops, Waterfall } from './Panels.jsx';
+import { FunnelSummary, StageFunnel, lossReason, stageName } from './StageFunnel.jsx';
 import './analysis.css';
 
 const PAGE = 40;
@@ -96,25 +97,6 @@ function useSliceReader(read, base, prefetchReady) {
   return [cachedRead, requests];
 }
 
-function DeferredPanel({ panel, children, placeholder = 360 }) {
-  const element = useRef(null);
-  const [mounted, mount] = useState(false);
-  useEffect(() => {
-    let frame;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
-      observer.disconnect();
-      frame = requestAnimationFrame(() => startTransition(() => mount(true)));
-    }, { rootMargin: '110px' });
-    observer.observe(element.current);
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, []);
-  return <div ref={element} className="analysis-deferred" data-analysis-panel={panel}
-    id={mounted ? undefined : panel} style={mounted ? undefined : { minHeight: placeholder }}>
-    {mounted && children}
-  </div>;
-}
-
 function rolloutLink(run, date, commit, row) {
   return attemptLink('?' + paramsFrom('', { run: row.archive_run ?? run, date: row.archive_run ? null : date,
     view: 'rollouts' }), row, row.archive_commit_id ?? commit);
@@ -194,6 +176,7 @@ function Inspector({ read, base, selected, close, run, date, commit, followLink,
   return <aside className="inspector analysis-inspector" aria-labelledby={labelledBy}>
     <div className="pane-heading"><h2 id={labelledBy}>Inspector</h2>
       {selected.step != null && <span>Step {selected.step}</span>}
+      {selected.loss_stage && <span>{stageName(selected.loss_stage)}</span>}
       <button className="fold-button" type="button" onClick={close}>Close</button>
     </div>
     <div className="inspect-card">
@@ -218,13 +201,16 @@ function Inspector({ read, base, selected, close, run, date, commit, followLink,
           {result.pending && <p className="analysis-note" role="status">Finding matching rollouts…</p>}
           {data && !rows.length && <p className="missing-line">No matching rollouts were recorded.</p>}
           {!!rows.length && <div className="analysis-table-scroll"><table className="analysis-table">
-            <thead><tr>{['Task', 'Group', 'Rollout', 'Fate', 'Reward', 'Response tokens', 'Attempt elapsed (s)'].map((name) =>
+            <thead><tr>{['Task', 'Group', 'Rollout', 'Fate', ...(selected.loss_stage ? ['Stage evidence'] : []),
+              'Reward', 'Response tokens', 'Attempt elapsed (s)'].map((name) =>
               <th key={name}>{name}</th>)}</tr></thead>
             <tbody>{rows.map((row) => <tr key={row.attempt_id + '/' + row.rollout_id}>
               <td><button className="analysis-text-button" disabled={!row.task_id} onClick={() => drill({ selected_task: row.task_id })}>{row.task_id ?? '—'}</button></td>
               <td><button className="analysis-text-button" disabled={!row.group_id} onClick={() => drill({ selected_group: row.group_id, selected_attempt: row.attempt_id })}>{row.group_id ?? '—'}</button></td>
               <td><button className="analysis-text-button" onClick={() => setRollout(row)}>{row.rollout_id}</button></td>
-              <td>{label(row.fate_reason ?? row.fate)}</td><td>{display(row.reward_raw)}</td>
+              <td>{label(row.fate_reason ?? row.fate)}</td>
+              {selected.loss_stage && <td>{lossReason(row.loss_evidence)}</td>}
+              <td>{display(row.reward_raw)}</td>
               <td>{display(row.response_tokens)}</td><td>{display(row.elapsed_seconds)}</td>
             </tr>)}</tbody>
           </table></div>}
@@ -260,6 +246,7 @@ export default function Analysis({ run, window, date, search, navigate, followLi
   const [paused, setPaused] = useState(false);
   const [revision, refresh] = useState(0);
   const [selected, select] = useState(null);
+  const [showFates, setShowFates] = useState(false);
   const [bars, setBars] = useState(barCount);
   useEffect(() => {
     const resize = () => setBars(barCount());
@@ -331,14 +318,14 @@ export default function Analysis({ run, window, date, search, navigate, followLi
           <button type="button" onClick={() => refresh((value) => value + 1)}>Check latest</button>
         </div>
       </div>
-      {data && <FateSummary data={data} />}
+      {data && <FunnelSummary funnel={data.funnel} />}
       <div className="analysis-controls analysis-filters">
         <label>First step <input type="number" min="0" value={filter.first} placeholder={data?.available_steps?.[0]}
           onChange={(event) => change({ first: event.target.value, offset: 0 })} /></label>
         <label>Last step <input type="number" min="0" value={filter.last} placeholder={data?.available_steps?.[1]}
           onChange={(event) => change({ last: event.target.value, offset: 0 })} /></label>
         {[['source', 'Source', data?.sources], ['family', 'Family', data?.families]].map(([key, title, values]) =>
-          <label key={key}>{title}<select value={filter[key]} onChange={(event) => change({ [key]: event.target.value, offset: 0 })}>
+          <label key={key}>{title}<select aria-label={title} value={filter[key]} onChange={(event) => change({ [key]: event.target.value, offset: 0 })}>
             <option value="">All</option>{(values ?? []).map((value) => <option key={value}>{value}</option>)}
           </select></label>)}
       </div>
@@ -354,7 +341,11 @@ export default function Analysis({ run, window, date, search, navigate, followLi
       {selected && <Inspector key={JSON.stringify(selected)} read={read} base={selected.base} selected={selected.opts}
         close={() => select(null)} run={run.id} date={date} commit={selected.commit} followLink={followLink} producer={data?.producer} />}
       {data && <div className="analysis-grid">
-        <Waterfall data={data} inspect={inspect} domain={stepDomain} />
+        <StageFunnel data={data} inspect={inspect} domain={stepDomain} />
+        <details className="analysis-details analysis-recorded-fates" onToggle={(event) => setShowFates(event.currentTarget.open)}>
+          <summary>Recorded fates by lease step</summary>
+          {showFates && <><FateSummary data={data} /><Waterfall data={data} inspect={inspect} domain={stepDomain} /></>}
+        </details>
         <Health data={data} inspect={inspect} domain={stepDomain} />
         <DeferredPanel panel="analysis-slices">
           <Slices slices={defaultSlices ? data.slices : cachedSlice ?? slices.data} pending={!cachedSlice && !defaultSlices && slices.pending}

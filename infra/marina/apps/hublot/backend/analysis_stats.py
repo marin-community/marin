@@ -152,7 +152,7 @@ def fate_key(row: RolloutFate) -> str:
     return row.fate_reason or row.fate or "unclassified"
 
 
-def _fate_gap(row: RolloutFate, live_edge: tuple[str, int] | None) -> str:
+def fate_gap(row: RolloutFate, live_edge: tuple[str, int] | None) -> str:
     gap = row.classification_gap or "no_disposition"
     if (
         live_edge
@@ -169,7 +169,7 @@ def fate_counts(rows: Sequence[RolloutFate], live_edge: tuple[str, int] | None =
     counts = Counter(row.fate or "unclassified" for row in rows)
     no_signal = Counter(row.fate_reason for row in rows if row.fate == Fate.NO_SIGNAL)
     drops = Counter(row.fate_reason or "other" for row in rows if row.fate == Fate.DROPPED)
-    gaps = Counter(_fate_gap(row, live_edge) for row in rows if row.fate is None)
+    gaps = Counter(fate_gap(row, live_edge) for row in rows if row.fate is None)
     return {
         "count": len(rows),
         "fates": dict(counts),
@@ -285,7 +285,7 @@ def counts_by_step(rows: Sequence[RolloutFate], live_edge: tuple[str, int] | Non
             bucket.tokens[reason] += row.response_tokens
             bucket.response_coverage += 1
         if row.fate is None:
-            bucket.gaps[_fate_gap(row, live_edge)] += 1
+            bucket.gaps[fate_gap(row, live_edge)] += 1
         if row.fate is Fate.TRAINED and bucket.trained_tokens is not None:
             bucket.trained_tokens = None if row.loss_tokens is None else bucket.trained_tokens + row.loss_tokens
     return dict(sorted(steps.items()))
