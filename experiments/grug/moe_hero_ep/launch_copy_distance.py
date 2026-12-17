@@ -23,13 +23,14 @@ import jax.numpy as jnp
 import levanter.tracker
 import numpy as np
 from haliax.partitioning import set_mesh
+from jax.experimental import multihost_utils
 from jax.sharding import PartitionSpec as P
 from levanter.grug.attention import AttentionMask, align_kv_heads
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.store.jagged_array import set_jagged_array_read_cache_bytes
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.experiment.cli import build_options
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.grug.dispatch import dispatch_grug_training_run
 from experiments.grug.moe_hero_ep.copy_rows import RANDOM_TOKENS
@@ -37,6 +38,7 @@ from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_branch_ablation import probe_batch
 from experiments.grug.moe_hero_ep.launch_head_probe import recorded_attention
 from experiments.grug.moe_hero_ep.launch_neuron_ablation import (
+    MAX_RETRIES,
     MERGED_65K_CHECKPOINT,
     NeuronAblationConfig,
     build_neuron_ablation,
@@ -82,13 +84,14 @@ def cell_rows(rng: np.random.Generator, filler: np.ndarray, length: int, distanc
     return rows
 
 
-def measure(config: CopyDistanceConfig) -> dict[str, np.ndarray]:
+def measure(config: CopyDistanceConfig) -> None:
+    """Write ``cells/<length>-<distance>-<filler>.npz`` for every cell that is not there yet."""
     base, block = config.base, config.block
     num_heads, head_dim = base.model.num_heads, base.model.inferred_head_dim
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
     to_dropless = functools.partial(_to_dropless_local, implementation=base.dropless_moe_implementation)
     cast = base.trainer.mp.cast_to_compute
-    rng = np.random.default_rng(0)
+    is_main = jax.process_index() == 0
     text = filler_text(config, config.rows_per_cell)
 
     def on_mesh(x):
@@ -124,46 +127,44 @@ def measure(config: CopyDistanceConfig) -> dict[str, np.ndarray]:
         losses = to_dropless(cast(params)).next_token_loss(ids, None, mask=AttentionMask.causal(), reduction="none")
         return jax.sharding.reshard(jnp.mean(losses[:, ids.shape[1] - block + 8 : -1], axis=1), P())
 
-    cells, attention, losses = [], [], []
     with set_mesh(mesh):
         params = load_checkpoint_params(base.model, base.checkpoint, mesh=mesh, mp=base.trainer.mp)
         for length in config.lengths:
             farthest = length - block - 1
             for distance in (*(d for d in config.distances if d < farthest), farthest):
                 for kind, name in enumerate(FILLERS):
+                    path = prefix_join(config.output_path, f"cells/{length}-{distance}-{name}.npz")
+                    if bool(multihost_utils.broadcast_one_to_all(np.int32(is_main and StoragePath(path).exists()))):
+                        continue
+                    # Seeded by the cell, so a restarted job draws the same rows.
+                    rng = np.random.default_rng((length, distance, kind))
                     filler = text if name == "text" else rng.integers(*RANDOM_TOKENS, size=text.shape)
                     rows = cell_rows(rng, filler, length, distance, block)
                     ids = on_mesh(rows)
-                    attention.append(np.asarray(run(params, ids, on_mesh(np.full(len(rows), distance)))).mean(axis=1))
-                    losses.append(np.asarray(copy_losses(params, ids)))
-                    cells.append((length, distance, kind))
-                    best = np.sort(attention[-1], axis=None)[-10:].mean()
+                    attention = np.asarray(run(params, ids, on_mesh(np.full(len(rows), distance)))).mean(axis=1)
+                    losses = np.asarray(copy_losses(params, ids))
+                    if not is_main:
+                        continue
+                    buffer = io.BytesIO()
+                    np.savez_compressed(buffer, attention=attention, losses=losses)
+                    with fsspec.open(path, "wb") as f:
+                        f.write(buffer.getvalue())
+                    best = np.sort(attention, axis=None)[-10:].mean()
                     logger.info(
                         "COPY length %d distance %d %s loss %.3f top-10 %.3f",
                         length,
                         distance,
                         name,
-                        losses[-1].mean(),
+                        losses.mean(),
                         best,
                     )
-    return {
-        "cells": np.asarray(cells),
-        "fillers": np.asarray(FILLERS),
-        "attention": np.stack(attention),
-        "losses": np.stack(losses),
-    }
 
 
 def _run_local(config: CopyDistanceConfig) -> None:
     if config.base.tensorstore_cache_bytes is not None:
         set_jagged_array_read_cache_bytes(config.base.tensorstore_cache_bytes)
     config.base.trainer.initialize()
-    arrays = measure(config)
-    if jax.process_index() == 0:
-        buffer = io.BytesIO()
-        np.savez_compressed(buffer, **arrays)
-        with fsspec.open(prefix_join(config.output_path, "copy_distance.npz"), "wb") as f:
-            f.write(buffer.getvalue())
+    measure(config)
     levanter.tracker.current_tracker().finish()
 
 
@@ -182,6 +183,7 @@ def run_copy_distance(config: CopyDistanceConfig) -> None:
         local_entrypoint=_run_local,
         resources=base.resources,
         processes_per_task=base.processes_per_task,
+        max_retries_failure=MAX_RETRIES,
     )
 
 
