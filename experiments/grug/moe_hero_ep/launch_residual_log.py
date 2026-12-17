@@ -107,9 +107,11 @@ def block_outputs(block: Block, x, mask, is_global) -> tuple[jax.Array, jax.Arra
 
 
 def scan_layers_open(
-    model: Transformer, token_ids: jax.Array, segment_ids: jax.Array | None, layer
+    model: Transformer, token_ids: jax.Array, segment_ids: jax.Array | None, layer, *per_layer: jax.Array
 ) -> tuple[jax.Array, jax.Array, dict]:
-    """Run ``layer(x, block, mask, is_global) -> (x, reads)`` over depth.
+    """Run ``layer(x, block, mask, is_global, *slices) -> (x, reads)`` over depth.
+
+    ``slices`` are this layer's entries of the ``per_layer`` arrays, which have a leading layer axis.
 
     ``segment_ids`` keeps attention and the short convs inside each document, as in training; None lets them cross.
 
@@ -130,14 +132,14 @@ def scan_layers_open(
     long_bounds, short_bounds, valid = (jax.sharding.reshard(x, _BATCH_SPEC) for x in (long_bounds, short_bounds, valid))
 
     def body(x, inputs):
-        block, is_global = inputs
+        block, is_global, slices = inputs
         mask = long_mask.with_fa4_bounds(jnp.where(is_global, long_bounds, short_bounds), valid)
-        return layer(x, block, mask, is_global)
+        return layer(x, block, mask, is_global, *slices)
 
     blocks = model.stacked_blocks.stacked
     # ``blocks`` may hold only the first layers; each keeps its place in the whole model's schedule.
     schedule = _long_layer_schedule(cfg.num_layers, cfg.global_every)[: blocks.rms_attn.weight.shape[0]]
-    end, reads = jax.lax.scan(body, start, xs=(blocks, schedule))
+    end, reads = jax.lax.scan(body, start, xs=(blocks, schedule, per_layer))
     return start, end, reads
 
 
