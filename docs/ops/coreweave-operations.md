@@ -25,7 +25,7 @@ cloudflared access login https://iris.oa.dev
 kubectl --context marin-gpu_US-EAST-02A -n openbao port-forward svc/openbao-active 8200:8200 &
 export BAO_ADDR="http://127.0.0.1:8200"
 export VAULT_ADDR="${BAO_ADDR}"
-bao login -method=oidc -role=operator
+bao login -method=oidc role=operator
 ```
 
 ## 2. Running Pulumi Against CoreWeave S3
