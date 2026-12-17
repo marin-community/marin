@@ -1,7 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Nemotron post-training SFT exports as structured Harmony chat sources."""
+"""Nemotron post-training SFT exports as structured Harmony chat sources.
+
+The math-proofs v3 export interleaves its four task types in one train split, so each of its
+partitions selects rows by ``metadata.data_type`` from one shared pinned download instead of by
+file. The other families split by file.
+"""
 
 import json
 from collections.abc import Iterator, Mapping
