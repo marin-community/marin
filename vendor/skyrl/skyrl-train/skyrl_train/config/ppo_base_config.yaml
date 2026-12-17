@@ -525,8 +525,10 @@ trajectory_runner:
   max_concurrent_tasks: 1024
   # Training machine trajectories across the rollout worker pool, with at least one slot per worker.
   max_concurrent_training_machine_tasks: null
-  # One worker pool executes all task families on the trainer's node.
+  # One worker pool executes all task families.
   rollout_workers:
+    # Pin workers to the driver or spread them across Ray nodes with a shared trainer.export_path.
+    placement: driver
     num_workers: 4
     cpus_per_worker: 8
     executor_threads: 256 # Default thread pool for blocking task operations.
