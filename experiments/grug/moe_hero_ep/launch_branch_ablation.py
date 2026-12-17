@@ -4,7 +4,7 @@
 """Score a hero checkpoint with parts of its layers removed.
 
 Each arm edits the forward: it scales a layer's attention, routed-expert or shared-expert output, replaces it with its
-mean, moves or removes a direction of the residual stream, or lowers the number of routed experts per token. The edits
+mean, moves or removes a direction of the residual stream, or changes the number of routed experts per token. The edits
 are arrays carried by the scanned block, so one compiled eval serves every arm with the same expert count.
 
 Means are measured once, on the probe batch, separately for start-of-text tokens and all others.
@@ -21,6 +21,7 @@ import io
 import json
 import logging
 import operator
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -180,7 +181,7 @@ def build_arms(num_layers: int, spike_layer: int) -> tuple[EditArm, ...]:
             arms.append(
                 EditArm(f"routed-last{n}-{label}", without(("routed", every[-n:]), mean=mean), full=not mean and n < 8)
             )
-    for k in (1, 2, 4, 6, 7):
+    for k in (1, 2, 4, 6, 7, 9, 10, 12, 16):
         arms.append(EditArm(f"experts-per-token{k}", no_edit, full=True, experts_per_token=k))
     for mean, label in ((True, "mean"), (False, "zero")):
         for branch in BRANCHES:
@@ -194,6 +195,8 @@ class BranchAblationConfig:
     spike_layer: int
     probe_rows: int
     output_path: str
+    arm_pattern: str
+    """Run the arms whose whole name matches this regular expression."""
 
 
 @dataclass(frozen=True)
@@ -305,7 +308,7 @@ def run_arms(config: BranchAblationConfig) -> None:
             )
             return edited_model(params, edits, arm.experts_per_token or base.model.num_experts_per_token)
 
-        arms = build_arms(num_layers, config.spike_layer)
+        arms = [a for a in build_arms(num_layers, config.spike_layer) if re.fullmatch(config.arm_pattern, a.name)]
         plain = np.asarray(row_losses(params, ids, segment_ids, loss_weight))
         for arm in arms:
             path = StoragePath(prefix_join(config.output_path, f"probe/{arm.name}.json"))
@@ -360,8 +363,9 @@ def run_branch_ablation(config: BranchAblationConfig) -> None:
 @click.option("--run-id", required=True, help="Run identifier for the artifact name.")
 @click.option("--checkpoint", default=MERGED_65K_CHECKPOINT, show_default=True, help="Checkpoint directory (step-N).")
 @click.option("--spike-layer", default=46, show_default=True, help="Layer whose MLP output the next attention cancels.")
+@click.option("--arms", default=".*", show_default=True, help="Regular expression an arm's whole name must match.")
 @build_options
-def main(run_id: str, checkpoint: str, spike_layer: int) -> ArtifactStep[HeroThroughputResult]:
+def main(run_id: str, checkpoint: str, spike_layer: int, arms: str) -> ArtifactStep[HeroThroughputResult]:
     # The same model, data, trainer and rack as the neuron ablation; only the work differs.
     step = build_neuron_ablation(run_id=run_id, checkpoint=checkpoint, arms=())
 
@@ -372,6 +376,7 @@ def main(run_id: str, checkpoint: str, spike_layer: int) -> ArtifactStep[HeroThr
             spike_layer=spike_layer,
             probe_rows=base.eval_tokens_per_batch // PROBE_SEQ_LEN,
             output_path=ctx.output_path,
+            arm_pattern=arms,
         )
 
     return dataclasses.replace(step, run=run_branch_ablation, build_config=build_config)
