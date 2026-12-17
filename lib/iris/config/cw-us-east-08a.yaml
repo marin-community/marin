@@ -63,7 +63,7 @@ provisioning:
       target: iris-cw-us-east-08a.208261-marin-us-east-08a.coreweave.app
     rbac: { service_account: iris-controller }
     grafana_observer_rbac:
-      usernames: [cwtoken-uhBSRqWXRtyV7WWciRtYr-readonly-ops-token]
+      usernames: [cwtoken-uZbfixHPkuYKb8ForkULq-grafana-k8s-read]
 
 platform:
   label_prefix: cw-use08a
@@ -99,10 +99,15 @@ auth:
   # GitHub GPU workflows submit through the marin hub as github-iris; the
   # remaining non-openathena identities are interactive principals.
   allowed_submitters:
+    - principal:human-080
     - "*@openathena.ai"
     - wg0420@princeton.edu
     - percyliang@gmail.com
     - michaeljryan@stanford.edu
+  openbao_api_addr: https://openbao.oa.dev
+  secret_group_members:
+    research:
+      - "*@openathena.ai"
   # The spoke makes the CoreWeave S3 keys for the jobs it accepts and for their
   # child jobs. It logs in to OpenBao with its own CKS OIDC identity (`jwt` auth).
   storage_credentials_broker:

@@ -69,6 +69,8 @@ def test_zip_excludes_development_artifacts_and_keeps_runtime_files(workspace, g
         "tests/blocked.py",
         "gha-creds-test.json",
         ".env",
+        ".env.bak",
+        "src/.env.local",
         ".env~",
         "..env.~undo-tree~",
         "src/#main.py#",

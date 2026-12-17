@@ -658,7 +658,8 @@ _ROLE_IDS = {"system": 910, "user": 911, "assistant": 912}
 
 
 def _fake_word_ids(text: str) -> list[int]:
-    return [1000 + (hash(word) % 500) for word in text.split()]
+    # Distinct assistant probes must stay distinct when the renderer compares suffixes.
+    return [1000 + int.from_bytes(word.encode(), "big") for word in text.split()]
 
 
 def _fake_render(

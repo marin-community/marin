@@ -421,8 +421,8 @@ The cluster config carries two endpoints for the same S3-compatible store:
 Both domains require virtual-hosted bucket addressing. Let Iris, Rigging, or
 [`fsutil`](../../../docs/references/fsutil.md) derive it; do not build endpoint
 URLs by hand. For local access, use [temporary CoreWeave S3 credentials](../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
-For jobs submitted through the Marin hub, the hub mints temporary keys for the submitting user. Iris configures native AWS credential discovery for the task and mounts
-only its storage file into the output uploader.
+Iris gets temporary keys for the submitter. The task and output uploader share
+the [current S3 key](secrets.md#coreweave-storage-keys).
 The controller and node health agents read the cluster's own key pair from
 `iris-storage-secrets`, a volume that tasks do not mount. Sandboxes receive only
 explicit secrets.
@@ -506,7 +506,7 @@ Credentials have separate owners and scopes:
 | `controller.coreweave.synced_secrets` | Names of the Secrets that VSO syncs from OpenBao: signing key, principal directory, and S3 key pair. The deploy mounts them and never writes or deletes them. |
 | `controller.coreweave.storage_credentials_ref` | Without `synced_secrets`: a reference the deploy operator resolves and writes into the `iris-storage-secrets` Secret. |
 | `iris-storage-secrets` volume | Object-storage access for the controller and node health agents alone. |
-| Per-attempt Secret | Submitted and inherited application secrets, plus controller-issued temporary CoreWeave keys. The output uploader mounts only the derived storage file. |
+| Per-attempt Secret | Submitted and inherited application secrets, plus controller-issued temporary CoreWeave keys. The output uploader has read-only access to the storage profile and key. |
 | `iris-controller-secrets` volume | Controller-only credentials such as the cluster signing key; node agents and task Pods do not mount it. |
 | `defaults.task_env` | Non-secret cluster defaults written into task Pod environments. |
 
@@ -964,6 +964,14 @@ On the CoreWeave spokes, eligible new root jobs default to
 endpoints, including the node-local LOTA cache. See
 [container profiles](container-profiles.md#egress-policy) for the base
 allowlist, job overrides, and exceptions.
+
+On `cw-us-east-02a`, the load balancer for `openbao.oa.dev:443` sends requests
+to local Traefik pods on TCP 8443. The Cilium policy permits this destination
+for task secret references. If Traefik changes, compare the service selector
+and the `websecure` port in its EndpointSlices with `cilium.egress_endpoints`.
+The storage broker uses the internal OpenBao service. Before you activate the
+broker, make sure that `openbao-allow-control-plane` permits TCP 8200 from
+`app=iris-controller` in `iris` and blocks direct access from task pods.
 
 The CoreWeave `infra/pulumi` stacks manage the controller's permission to
 create and patch Cilium policies. Iris installs the namespace policy at

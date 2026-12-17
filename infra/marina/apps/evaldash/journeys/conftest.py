@@ -48,7 +48,8 @@ def seeded_records(marina_database: DatabaseSpec) -> Iterator[str]:
         fixtures.build_fixtures(prefix)
         record = read_record(record_path(prefix, "snowball-2026.07.20-mmlu"))
         write_record(
-            record.model_copy(update={"rl_attempt": RLAttemptRef(run_id="native/fixture", attempt_id="wanted")}), prefix
+            record.model_copy(update={"rl_attempt": RLAttemptRef(run_id="native/fixture", attempt_id="wanted", step=0)}),
+            prefix,
         )
         fixtures.build_native_fixtures(prefix)
         _ingest_fixture_records(marina_database, (prefix,))
