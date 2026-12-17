@@ -147,6 +147,7 @@ def measure_problems(args) -> dict:
     sources = all_sft_sources()
     per_type = v3_problem_sets(sources[partitions_of(args.source)[0]].chat_steps[0].output_path, args.workers)
     releases = {release.rsplit("@", 1)[0]: release_problems(release) for release in args.compare}
+    untyped_rows = per_type.pop("untyped", {"rows": 0})["rows"]
     all_problems: set[str] = set()
     partitions: dict = {}
     for data_type, values in per_type.items():
@@ -159,6 +160,7 @@ def measure_problems(args) -> dict:
         }
     return {
         "partitions": partitions,
+        "untyped_rows": untyped_rows,
         "unique_problems": len(all_problems),
         **{f"problems_overlap_{name}": len(all_problems & problems) for name, problems in releases.items()},
         **{f"unique_problems_{name}": len(problems) for name, problems in releases.items()},
