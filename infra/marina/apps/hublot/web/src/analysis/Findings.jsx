@@ -72,6 +72,7 @@ function Issue({ issue, total, generatedTokens, metric, resume, inspect, change,
 
 export const Findings = memo(function Findings({ data, inspect, change, scope }) {
   const [metric, rankBy] = useState('tokens');
+  const [showSteady, setShowSteady] = useState(false);
   const { findings, funnel } = data;
   const { ranked, issues, resume } = findings;
   const active = ranked[metric].filter((key) => issues[key].verdict.level !== 'ok');
@@ -89,8 +90,9 @@ export const Findings = memo(function Findings({ data, inspect, change, scope })
       {Object.entries(rankNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
     </select></label></div>}
     {active.length > 0 && <div className="finding-cards">{active.map(card)}</div>}
-    {steady.length > 0 && <details className="analysis-details"><summary>{steady.length} more {steady.length === 1 ? 'finding' : 'findings'}, steady</summary>
-      <div className="finding-cards">{steady.map(card)}</div>
+    {steady.length > 0 && <details className="analysis-details" open={showSteady} onToggle={(event) => setShowSteady(event.currentTarget.open)}>
+      <summary>{steady.length} more {steady.length === 1 ? 'finding' : 'findings'}, steady</summary>
+      {showSteady && <div className="finding-cards">{steady.map(card)}</div>}
     </details>}
   </Panel>;
 });

@@ -6,9 +6,9 @@ import { compactCount, count, LOSS_STAGES, lossReason, share, stageName, STAGES,
 const GENERATION_TIMEOUTS = 'generation_timeouts';
 const HATCH = '#8a98a6';
 const SMALL_SHARE = 0.025;
-const NO_SOURCES = [];
 
 const ReasonSources = memo(function ReasonSources({ sources, stage, reason, inspect, unit }) {
+  const [open, setOpen] = useState(false);
   const show = ({ name, rollouts, generated, tokens, generated_tokens: tokenTotal }) => <button type="button" key={name ?? ''} className="analysis-text-button"
     title={name ?? undefined} onClick={() => inspect({ loss_stage: stage === 'unknown' ? null : stage,
       missing_record: stage === 'unknown', loss_reasons: reason,
@@ -16,9 +16,11 @@ const ReasonSources = memo(function ReasonSources({ sources, stage, reason, insp
     {groupLabel(name)} · {unit === 'tokens' ? `${compactCount.format(tokens)} tokens (${share(tokens, tokenTotal)})`
       : `${count(rollouts)} rollouts (${share(rollouts, generated)})`}
   </button>;
-  return <div className="stage-sources">{sources.slice(0, 3).map(show)}
-    {sources.length > 3 && <details><summary>+{sources.length - 3} more</summary>{sources.slice(3).map(show)}</details>}
-  </div>;
+  return <details className="stage-detail-sources" onToggle={(event) => setOpen(event.currentTarget.open)}><summary>Sources</summary>
+    {open && <div className="stage-sources">{sources.slice(0, 3).map(show)}
+      {sources.length > 3 && <details><summary>+{sources.length - 3} more</summary>{sources.slice(3).map(show)}</details>}
+    </div>}
+  </details>;
 });
 
 function FunnelRow({ row, total, unit, inspect, records, missing }) {
@@ -42,9 +44,8 @@ function FunnelRow({ row, total, unit, inspect, records, missing }) {
         onClick={() => open([key])} aria-label={stageName(row.stage) + ' · ' + lossReason(key) + ' · ' + count(size[measure]) + ' ' + unit}>
         {lossReason(key)} <strong>{format(size[measure])}</strong>
       </button>
-      {!!records[key]?.sources.length && <details className="stage-detail-sources"><summary>Sources</summary>
-        <ReasonSources sources={records[key]?.sources ?? NO_SOURCES} stage={row.stage} reason={key} inspect={inspect} unit={unit} />
-      </details>}
+      {!!records[key]?.sources.length && <ReasonSources sources={records[key].sources}
+        stage={row.stage} reason={key} inspect={inspect} unit={unit} />}
     </div>;
   return <div className="stage-row" data-stage={row.stage} style={{ '--stage-color': STAGES[row.stage][1] }}>
     <div className="stage-row-heading"><h3>{stageName(row.stage)}</h3>
@@ -119,8 +120,9 @@ function StageTrend({ funnel, findings, unit, boundaries, domain, inspect }) {
         window[1] += total;
       }
       const [before, after] = totals.map(([lost, total]) => total ? lost / total : null);
+      if (before == null || after == null || share(before, 1) === share(after, 1)) continue;
       const impact = Math.abs(after - before) * totals[1][1];
-      if (before != null && after != null && share(before, 1) !== share(after, 1) && impact > (shift?.impact ?? 0)) {
+      if (impact > (shift?.impact ?? 0)) {
         shift = { name: line.name, before, after, impact };
       }
     }
