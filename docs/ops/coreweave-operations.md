@@ -135,11 +135,11 @@ uv run iris --cluster=marin job run --cpu 1 --memory 2GB -- \
   python3 -c 'import os; print("ROLLOUT_OK", os.environ.get("IRIS_TASK_ID"))'
 ```
 
-## 4. Finelog Hub Operations (and Turned-Down Grafana)
+## 4. Finelog Hub and Grafana Operations
 
 - **Finelog hub** runs on `marin-gpu_US-EAST-02A` in namespace `finelog-hub` (`deploy/finelog-marin-hub`, config `lib/finelog/config/marin-cw.yaml`).
 - **Finelog spokes** run in namespace `iris` on each spoke (`finelog-cw-use02a`, `finelog-cw-rno2a`, `finelog-cw-use08a`) and forward to `https://finelog.oa.dev` using Ed25519 JWTs.
-- **Grafana** is turned down; its CoreWeave Kubernetes manifest (`infra/grafana/k8s/cw-us-east-02a.yaml`, OpenBao VSO secrets, Cloudflare Access) is retained for future bring-up.
+- **Grafana** runs on `marin-gpu_US-EAST-02A` in namespace `grafana` from `infra/grafana/k8s/cw-us-east-02a.yaml`, behind Cloudflare Access at `https://grafana.oa.dev`. See `infra/grafana/README.md`.
 
 Check Finelog hub health:
 
