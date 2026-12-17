@@ -4,7 +4,9 @@ import { utc } from '../display.js';
 import { attemptLink } from '../rolloutLinks.js';
 import { Chart, DeferredPanel, display, groupLabel, label, Missing } from './Chart.jsx';
 import { FateSummary, Health, Mismatch, Pages, SliceDetails, Slices, Stops, Waterfall } from './Panels.jsx';
-import { FunnelSummary, StageFunnel, lossReason, stageName } from './StageFunnel.jsx';
+import { Findings, FindingSummary } from './Findings.jsx';
+import { StageFunnel } from './StageFunnel.jsx';
+import { lossReason, stageName } from './findingLabels.js';
 import './analysis.css';
 
 const PAGE = 40;
@@ -166,6 +168,7 @@ function Inspector({ read, base, selected, close, run, date, commit, followLink,
   const result = useRead(read, READ_PATH + '/rollouts', rollout ? '' : query.toString());
   const { data } = result;
   const rows = data?.rows ?? [];
+  const stageEvidence = selected.loss_stage || selected.missing_record != null;
   const labelledBy = 'analysis-inspector-title';
   function drill(patch) {
     setOffset(0);
@@ -177,6 +180,7 @@ function Inspector({ read, base, selected, close, run, date, commit, followLink,
     <div className="pane-heading"><h2 id={labelledBy}>Inspector</h2>
       {selected.step != null && <span>Step {selected.step}</span>}
       {selected.loss_stage && <span>{stageName(selected.loss_stage)}</span>}
+      {selected.missing_record && <span>Missing records</span>}
       <button className="fold-button" type="button" onClick={close}>Close</button>
     </div>
     <div className="inspect-card">
@@ -201,7 +205,7 @@ function Inspector({ read, base, selected, close, run, date, commit, followLink,
           {result.pending && <p className="analysis-note" role="status">Finding matching rollouts…</p>}
           {data && !rows.length && <p className="missing-line">No matching rollouts were recorded.</p>}
           {!!rows.length && <div className="analysis-table-scroll"><table className="analysis-table">
-            <thead><tr>{['Task', 'Group', 'Rollout', 'Fate', ...(selected.loss_stage ? ['Stage evidence'] : []),
+            <thead><tr>{['Task', 'Group', 'Rollout', 'Fate', ...(stageEvidence ? ['Stage evidence'] : []),
               'Reward', 'Response tokens', 'Attempt elapsed (s)'].map((name) =>
               <th key={name}>{name}</th>)}</tr></thead>
             <tbody>{rows.map((row) => <tr key={row.attempt_id + '/' + row.rollout_id}>
@@ -209,7 +213,7 @@ function Inspector({ read, base, selected, close, run, date, commit, followLink,
               <td><button className="analysis-text-button" disabled={!row.group_id} onClick={() => drill({ selected_group: row.group_id, selected_attempt: row.attempt_id })}>{row.group_id ?? '—'}</button></td>
               <td><button className="analysis-text-button" onClick={() => setRollout(row)}>{row.rollout_id}</button></td>
               <td>{label(row.fate_reason ?? row.fate)}</td>
-              {selected.loss_stage && <td>{lossReason(row.loss_evidence)}</td>}
+              {stageEvidence && <td>{lossReason(row.loss_evidence)}</td>}
               <td>{display(row.reward_raw)}</td>
               <td>{display(row.response_tokens)}</td><td>{display(row.elapsed_seconds)}</td>
             </tr>)}</tbody>
@@ -318,7 +322,7 @@ export default function Analysis({ run, window, date, search, navigate, followLi
           <button type="button" onClick={() => refresh((value) => value + 1)}>Check latest</button>
         </div>
       </div>
-      {data && <FunnelSummary funnel={data.funnel} />}
+      {data && <FindingSummary findings={data.findings} total={data.funnel.generated} />}
       <div className="analysis-controls analysis-filters">
         <label>First step <input type="number" min="0" value={filter.first} placeholder={data?.available_steps?.[0]}
           onChange={(event) => change({ first: event.target.value, offset: 0 })} /></label>
@@ -336,11 +340,10 @@ export default function Analysis({ run, window, date, search, navigate, followLi
         {data.notes.map((note) => <p className="analysis-note" key={note}>{note}</p>)}
         {data.missing_times > 0 && <p className="analysis-note">{display(data.missing_times)} rollouts have no archive time.</p>}
       </details>}
-      {data?.boundaries.length > 0 && <p className="analysis-note analysis-resumes">
-        Resume boundaries at steps {data.boundaries.join(', ')}</p>}
       {selected && <Inspector key={JSON.stringify(selected)} read={read} base={selected.base} selected={selected.opts}
         close={() => select(null)} run={run.id} date={date} commit={selected.commit} followLink={followLink} producer={data?.producer} />}
       {data && <div className="analysis-grid">
+        <Findings data={data} inspect={inspect} change={change} />
         <StageFunnel data={data} inspect={inspect} domain={stepDomain} />
         <details className="analysis-details analysis-recorded-fates" onToggle={(event) => setShowFates(event.currentTarget.open)}>
           <summary>Recorded fates by lease step</summary>

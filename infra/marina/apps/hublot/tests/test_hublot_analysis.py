@@ -13,6 +13,7 @@ from finestore.store import DataStore
 from finestore.testing.simulated_s3 import simulated_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from infra.marina.apps.hublot.backend.analysis_findings import summarize_findings
 from infra.marina.apps.hublot.backend.analysis_funnel import Stage, stage_outcome, summarize_funnel
 from infra.marina.apps.hublot.backend.analysis_records import FATE_TABLE, TRACE_TABLE, UPDATE_TABLE, RolloutFate
 from infra.marina.apps.hublot.backend.app import RunArchive, hublot_api
@@ -129,6 +130,61 @@ def test_stage_funnel_accounts_for_each_rollout_and_its_known_tokens():
     half_unknown = summarize_funnel((mixed, rows[6]), outcomes)["steps"][0]
     assert half_unknown["evidenced"] == [1, 9] and half_unknown["generated"] == [2, 11]
     assert not half_unknown["low_coverage"]
+
+
+def test_findings_rank_measured_costs_and_compare_covered_steps():
+    rows = []
+    for step in range(1, 19):
+        stale_count = 1 if step <= 10 else 5
+        for index in range(10):
+            stale, solved = index < stale_count, index == stale_count
+            rows.append(
+                RolloutFate(
+                    attempt_id="a" if step < 11 else "b",
+                    rollout_id=f"{step}-{index}",
+                    lease_policy_step=step,
+                    source=("alpha", "beta", "gamma")[index % 3],
+                    family="code" if index % 3 == 0 else "math",
+                    fate="dropped" if stale else "no_signal" if solved else "trained",
+                    fate_reason="stale" if stale else "all_pass" if solved else None,
+                    response_tokens=50 if solved else 4,
+                    elapsed_seconds=20 if stale and index < 4 else None,
+                )
+            )
+    rows.append(
+        RolloutFate(
+            attempt_id="a",
+            rollout_id="missing",
+            lease_policy_step=2,
+            source="delta",
+            family="tools",
+            classification_gap="incomplete_rewards",
+            response_tokens=9000,
+            elapsed_seconds=99999,
+        )
+    )
+    outcomes = {(row.attempt_id, row.rollout_id): stage_outcome(row) for row in rows}
+    funnel = summarize_funnel(rows, outcomes)
+    result = summarize_findings(rows, outcomes, funnel["steps"], (5, 11), 10)
+    assert result["ranked"] == {
+        "tokens": ["all_pass", "stale"],
+        "rollouts": ["stale", "all_pass"],
+        "seconds": ["stale", "all_pass"],
+    }
+    assert result["missing"]["rollouts"] == 1 and result["missing"]["reasons"][0]["reason"] == "incomplete_rewards"
+    assert result["matrix"]["source"][-1] == {"name": "delta", "generated": 1, "tokens": 0, "cells": {"missing": 1}}
+    stale = result["issues"]["stale"]
+    assert (stale["rollouts"], stale["tokens"], stale["seconds"], stale["timed"]) == (50, 200, 840, 42)
+    assert stale["sources"] == [
+        {"name": "alpha", "rollouts": 26, "generated": 72},
+        {"name": "beta", "rollouts": 16, "generated": 54},
+        {"name": "gamma", "rollouts": 8, "generated": 54},
+    ]
+    assert stale["families"][0] == {"name": "code", "rollouts": 26, "generated": 72}
+    assert result["resume"] == 11 and result["change"]["key"] == "stale"
+    assert stale["trend"] == {"before": 0.1, "after": 0.5, "recent": 0.5}
+    assert stale["verdict"]["level"] == "act" and result["issues"]["all_pass"]["verdict"]["level"] == "ok"
+    assert result["issues"]["all_pass"]["seconds"] is None and result["length_stop"]["level"] == "watch"
 
 
 def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
@@ -347,6 +403,11 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         pin = {"commit_id": report["commit_id"], "revision": report["revision"]}
         stage = next(row for row in report["funnel"]["stages"] if row["stage"] == "generation")
         assert stage["reasons"] == {"total_turn_timeout": [1, 20]}
+        findings = report["findings"]
+        timeout = findings["issues"]["total_turn_timeout"]
+        assert timeout["sources"][0]["name"] == "tools" and timeout["rollouts"] == 1 and timeout["tokens"] == 20
+        gaps = api.get("/analysis/rollouts", params=KEY | pin | {"missing_record": True}).json()
+        assert gaps["total"] == findings["missing"]["rollouts"] == 1
         stage_matches = api.get(
             "/analysis/rollouts",
             params=KEY
@@ -383,6 +444,7 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert {row["rollout_id"] for row in matches} == {"equal", "kept", "other"}
 
         report = api.get("/analysis", params=KEY | {"first": 5, "last": 5, "family": "code"}).json()
+        assert report["run_stage_rates"]["generation"] == findings["issues"]["total_turn_timeout"]["rollouts"] / 5
         assert report["fate_chart"]["bins"][0]["tokens"] == 61
         assert report["fate_chart"]["bins"][0]["yield"] == pytest.approx(10 / 61)
         chosen = api.get("/analysis/rollouts", params=KEY | pin | {"step": 5, "scatter": True, "family": "code"}).json()

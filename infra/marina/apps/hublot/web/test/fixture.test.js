@@ -9,6 +9,15 @@ import {
 } from '../src/display.js';
 import { driverPhases, driverSetup } from '../src/phases.js';
 import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
+import { leverFor } from '../src/analysis/findingLabels.js';
+
+test('loss findings point to the control or evidence relevant to the reason', () => {
+  assert.match(leverFor('all_pass'), /pass-rate curriculum/);
+  assert.match(leverFor('total_turn_timeout'), /limit.*elapsed P90.*resume/);
+  assert.match(leverFor('sandbox_error'), /environment and image/);
+  assert.match(leverFor('stale'), /staleness window/);
+  assert.match(leverFor('nonfinite'), /flagged token/);
+});
 
 test('tool arguments show multiline commands and preserve incomplete payloads', () => {
   const command = 'cd /tmp\nprintf "done"';

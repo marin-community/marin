@@ -41,6 +41,10 @@ class StageOutcome(NamedTuple):
     stage: Stage
     reason: str
 
+    @property
+    def missing_record(self) -> bool:
+        return self.stage is Stage.UNKNOWN or self.reason in {"incomplete_rewards", "reason_unrecorded"}
+
 
 _ORDER = {stage: index for index, stage in enumerate(Stage)}
 _TIMEOUT_SITES = {
@@ -166,7 +170,8 @@ def summarize_funnel(rows: Sequence[RolloutFate], outcomes: Mapping[tuple[str, s
     token_coverage = loss_coverage = training_tokens = 0
     trainer_recorded = False
     for row in rows:
-        stage, reason = outcomes[row.attempt_id, row.rollout_id]
+        outcome = outcomes[row.attempt_id, row.rollout_id]
+        stage, reason = outcome
         tokens = row.response_tokens or 0
         generated.add(tokens)
         stage_totals[stage].add(tokens)
@@ -182,7 +187,8 @@ def summarize_funnel(rows: Sequence[RolloutFate], outcomes: Mapping[tuple[str, s
         if row.step is not None:
             step = per_step[row.step]
             step["generated"].add(tokens)
-            step[stage].add(tokens)
+            if not outcome.missing_record or stage is Stage.UNKNOWN:
+                step[stage].add(tokens)
             if reason in _GENERATION_TIMEOUTS:
                 step["generation_timeouts"].add(tokens)
 

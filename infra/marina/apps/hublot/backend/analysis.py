@@ -22,6 +22,7 @@ from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_
 from finestore.rl.run_records import METRICS_TABLE, read_attempts
 from pydantic import BaseModel, Field
 
+from .analysis_findings import summarize_findings
 from .analysis_funnel import Stage, StageOutcome, stage_outcome, summarize_funnel
 from .analysis_records import (
     FATE_TABLE,
@@ -168,6 +169,15 @@ class Dataset:
         return {key: stage_outcome(row, self.live_edge) for key, row in self.rollout_index.items()}
 
     @cached_property
+    def run_stage_rates(self) -> dict[Stage, float]:
+        counts = Counter(
+            outcome.stage
+            for outcome in self.stage_outcomes.values()
+            if outcome.stage is not Stage.TRAINED and not outcome.missing_record
+        )
+        return {stage: count / len(self.rows) for stage, count in counts.items()}
+
+    @cached_property
     def dimensions(self) -> dict:
         steps = [row.step for row in self.updates] + [row.step for row in self.rows if row.step is not None]
         return {
@@ -281,6 +291,7 @@ class Dataset:
                 and values.get("policy/ppo_ratio_exact_unit_fraction") is not None
             ):
                 unit_ratios.append(_unit_ppo_ratio(values))
+        funnel = summarize_funnel(rows, self.stage_outcomes)
         return (
             {
                 "commit_id": self.commit_id,
@@ -289,7 +300,11 @@ class Dataset:
                 "boundaries": self.boundaries,
                 "waits": self.waits,
                 "fate_totals": totals,
-                "funnel": summarize_funnel(rows, self.stage_outcomes),
+                "funnel": funnel,
+                "findings": summarize_findings(
+                    rows, self.stage_outcomes, funnel["steps"], self.boundaries, funnel["stops"].get("length", 0)
+                ),
+                "run_stage_rates": self.run_stage_rates,
                 "worst_sources": worst_sources(rows),
                 "missing_times": (
                     sum(row.finished_at_ms is None for row in self.rows) if selection.start_ms is not None else 0
@@ -679,6 +694,7 @@ class DrillQuery(Selection):
     fate_keys: str | None = None
     loss_stage: Stage | None = None
     loss_reasons: str | None = Field(default=None, max_length=512)
+    missing_record: bool | None = None
     stop: str | None = None
     stop_category: StopGroup | None = None
     timeout: Timeout | None = None
@@ -862,14 +878,18 @@ def analysis_router(
         candidates: Iterable[RolloutFate] = data.rollouts_for(
             query.first, query.last, query.start_ms, query.end_ms, query.source, query.family, query.consumed
         )
-        outcomes = data.stage_outcomes if query.loss_stage is not None else None
+        outcomes = data.stage_outcomes if query.loss_stage is not None or query.missing_record is not None else None
         reasons = set(query.loss_reasons.split(",")) if query.loss_reasons else set()
         if outcomes is not None:
             candidates = (
                 row
                 for row in candidates
-                if (outcome := outcomes[row.attempt_id, row.rollout_id]).stage == query.loss_stage
+                if (
+                    (outcome := outcomes[row.attempt_id, row.rollout_id]).stage == query.loss_stage
+                    or query.loss_stage is None
+                )
                 and (not reasons or outcome.reason in reasons)
+                and (query.missing_record is None or outcome.missing_record == query.missing_record)
             )
         rows = [row for row in candidates if query.matches(row)]
         families = defaultdict(set)
