@@ -438,13 +438,9 @@ def _panel_source_tasks(
         tasks = (TaskSpec.model_validate_json(value) for value in raw if value is not None)
     elif source.format == PanelFormat.HISTORICAL:
         tasks = (validation_task(row, grader_environments) for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
-    elif source.format == PanelFormat.LOWERED:
-        tasks = (
-            _parse_task_spec(row[LOWERED_TASK_SPEC_COLUMN], LOWERED_TASK_SPEC_COLUMN)
-            for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN)
-        )
     else:
-        tasks = (TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]) for row in _parquet_rows(root, TASK_SPEC_COLUMN))
+        column = LOWERED_TASK_SPEC_COLUMN if source.format == PanelFormat.LOWERED else TASK_SPEC_COLUMN
+        tasks = (_parse_task_spec(row[column], column) for row in _parquet_rows(root, column))
     for task in tasks:
         count += 1
         yield task
