@@ -29,7 +29,7 @@ def rl_progress_client(tmp_path, monkeypatch):
         source = Path(__file__).parents[1] / "apps/rl_progress"
         store.publish(read_applet_package(package_applet(source)), "test", UUID(APPLET_ID))
         client = TestClient(
-            create_app(MarinaConfig(data_root=str(tmp_path), iap_audience=None, database=database)),
+            create_app(MarinaConfig(data_root=str(tmp_path), database=database)),
             client=("127.0.0.1", 40000),
         )
 
