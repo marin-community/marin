@@ -92,6 +92,7 @@ auth:
   # *@openathena.ai covers human operators. Machine submitters are admitted
   # explicitly; github-iris runs CI workloads through the marin hub.
   allowed_submitters:
+    - principal:human-080
     - "*@openathena.ai"
     - morrisy@stanford.edu
     - wg0420@princeton.edu
