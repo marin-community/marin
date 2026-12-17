@@ -811,9 +811,8 @@ def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_ke
             with pytest.raises(asyncio.CancelledError) as caught:
                 await asyncio.wait_for(creation, 5)
             assert caught.value.args == ("original cancellation",)
-            # The cancelled start keeps nothing private: the digest's shared
-            # unpack tree — completed by the trusted unpacker, valid for the next
-            # start — is the only thing the cancellation left behind.
+            # The cancelled start leaves the digest's shared unpack tree behind,
+            # completed by the trusted unpacker, for the next start to reuse.
             assert (tree / "rootfs" / "late-write").read_text() == "completed"
         finally:
             if writer is not None and not released:
@@ -1807,11 +1806,10 @@ def test_overlay_keeper_identity_accepts_a_directory_root_marker(tmp_path):
 
 
 def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oci_image, tmp_path):
-    """Two machines of one digest share the node's unpacked rootfs and keep private writes.
+    """Two machines of one digest share one node unpack and keep private writes.
 
-    The rollout-time start never unpacks: both creates reuse the cached tree, and
-    each machine's writes land in its own layer, not in the shared cache. This is
-    the behavior the ~200-concurrent-start rollout depends on.
+    The first create unpacks the digest into the node cache; the second reuses that
+    tree, and each machine's writes land in its own layer, not in the shared cache.
     """
     busybox = shutil.which("busybox")
     if busybox is None:

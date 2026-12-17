@@ -258,14 +258,9 @@ def _overlaid_directories() -> tuple[str, ...]:
 def _probe_overlay_support(bwrap: Path) -> bool:
     """Whether this bwrap can mount a private overlay root over a shared lower layer.
 
-    bwrap 0.11 added ``--overlay-src``/``--overlay``, but setuid installs reject
-    them and old kernels lack the needed overlayfs features, so the answer is
-    probed once per factory, not assumed from a version string. The probe overlays
-    the host root — the same mechanics image machines use over a cached rootfs,
-    with a real ``/bin/sh`` to run — and verifies both directions of the merge:
-    the command reads a lower file and its write lands in the private upper on
-    the host. A probe that cannot run at all means no overlay support: image
-    machines fall back to cloning the cached rootfs.
+    bwrap 0.11 added ``--overlay-src``/``--overlay``, but setuid installs reject them
+    and old kernels lack the needed overlayfs features, so the answer comes from a
+    real run, not a version string. A probe that cannot run means no overlay support.
     """
     with tempfile.TemporaryDirectory(prefix="shellbox-overlay-probe-") as probe:
         parent = Path(probe)
@@ -822,9 +817,9 @@ class LocalMachine(ProcessMachine):
         marker = self.image.root_marker if self.image is not None else None
         if marker is None:
             return False
-        # The markers name directories in every usable OCI rootfs. `os.path.isfile`
-        # never matches one, so the keeper wait ran out its whole timeout and every
-        # overlay-backed start failed (#12943).
+        # The markers name directories in every usable OCI rootfs. A regular-file
+        # test never matches one, so the keeper wait would run out its whole timeout
+        # and every overlay-backed start would fail.
         return os.path.isdir(guest_root / marker) and actual.st_dev != self._host_root_device
 
     async def _watch_keeper(self, descriptor: int) -> None:
@@ -1337,17 +1332,18 @@ async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> No
 def admission_limit(
     node_memory_mb: int | None,
     per_machine_mb: int | None,
-    headroom_fraction: float = 0.5,
+    machine_memory_fraction: float,
 ) -> int | None:
     """The concurrent local-machine cap for a node, or ``None`` when it cannot be sized.
 
-    The cap divides the share of node memory left after ``headroom_fraction`` (kept for the
-    trainer itself) by one machine's reservation, and never falls below one machine: a node
-    that cannot fit even one machine is a launch-time error, not a runtime stall.
+    The cap is the share of node memory the caller allows machines, ``machine_memory_fraction``,
+    divided by one machine's reservation. It never falls below one machine: a node that cannot
+    fit even one is a launch-time error, not a runtime stall. The share is the caller's policy,
+    because how much of the node a training worker keeps for itself belongs to the deployment.
     """
     if node_memory_mb is None or not per_machine_mb or per_machine_mb <= 0:
         return None
-    return max(1, int(node_memory_mb * headroom_fraction) // int(per_machine_mb))
+    return max(1, int(node_memory_mb * machine_memory_fraction) // int(per_machine_mb))
 
 
 class MachineAdmission:
@@ -1527,12 +1523,7 @@ class LocalMachineFactory(MachineFactory):
 
     @cached_property
     def bundle_parent(self) -> Path:
-        """The parent directory image-machine roots are created under.
-
-        Clones reflink exactly when they share the cached rootfs's filesystem, so
-        the cache's own directory is preferred; the OS temp root otherwise. The
-        probe runs once per factory, in the real cache-to-bundle direction.
-        """
+        """The directory image-machine roots are created under."""
         return image_bundle_parent(self.image_cache.directory)
 
     @cached_property
@@ -1544,22 +1535,15 @@ class LocalMachineFactory(MachineFactory):
     def overlay_supported(self) -> bool:
         """Whether image machines start as private overlays of the cached rootfs.
 
-        False means each start clones the cached rootfs: the same private writable
-        root at a per-start disk cost. Probed on the bwrap binary this factory
-        starts, preferring the one an earlier start selected.
+        False means each start clones the cached rootfs instead. Probed on the bwrap
+        binary this factory starts, preferring one an earlier start selected.
         """
         candidates = _bwrap_candidates(self._bwrap_override)
         bwrap = self._selected_bwrap if self._selected_bwrap is not None else candidates[0]
         return self._overlay_supported(bwrap)
 
     def _overlay_supported(self, bwrap: Path) -> bool:
-        """Whether ``bwrap`` can mount a private overlay root over a shared lower layer.
-
-        Probed once per binary: a setuid install rejects the overlay options and an
-        old kernel lacks the required overlayfs features, so the answer comes from a
-        real run. Image machines fall back to cloning the cached rootfs when it is
-        False.
-        """
+        """Whether ``bwrap`` can mount a private overlay root over a shared lower layer."""
         if bwrap not in self._overlay_probes:
             self._overlay_probes[bwrap] = _probe_overlay_support(bwrap)
         return self._overlay_probes[bwrap]
@@ -1686,20 +1670,23 @@ class LocalMachineFactory(MachineFactory):
         """Take an admission slot for the machine's lifetime, then start the machine.
 
         Starts queue at the node boundary while the slot is held, so a node never
-        runs more concurrent local machines than its memory reserves room for. The
-        kernel drops the slot's lock if the holder dies, so an OOM-killed worker
-        frees its slots without running cleanup. ``admitted`` is set as soon as the
-        slot is granted: that is where a caller's startup budget starts, so the
-        queue wait is not startup work.
+        runs more concurrent starts than its memory reserves room for. The kernel
+        drops the slot's lock if the holder dies, so an OOM-killed worker frees its
+        slots without running cleanup. ``admitted`` is set as soon as the slot is
+        granted: that is where a caller's startup budget starts, so the queue wait
+        is not startup work.
+
+        A grouped task holds one slot, for its primary. Peer containers start inside
+        that slot: a slot per container would let two concurrent two-container tasks
+        take the cap with their primaries and wait forever for their peers.
         """
+        if peer is not None:
+            return await self._create(spec, peer._bwrap, peer=peer, aliases=aliases)
         handle = await self.admission.acquire()
         if admitted is not None:
             admitted.set()
         try:
-            if peer is None:
-                machine = await self._create_primary(spec, aliases or "")
-            else:
-                machine = await self._create(spec, peer._bwrap, peer=peer, aliases=aliases)
+            machine = await self._create_primary(spec, aliases or "")
         except BaseException:
             self.admission.release(handle)
             raise
@@ -1828,9 +1815,11 @@ class LocalMachineFactory(MachineFactory):
                 root.mkdir()
                 (parent / "work").mkdir()
             else:
-                # A clone reflinks against the cached tree, so one unpacked image
-                # serves every machine that starts from it.
-                cloning = asyncio.create_task(asyncio.to_thread(clone_rootfs, cached.root, parent / "root"))
+                # The clone reflinks against the cached tree when the host supports
+                # it, so one unpacked image serves every machine that starts from it.
+                cloning = asyncio.create_task(
+                    asyncio.to_thread(clone_rootfs, cached.root, parent / "root", require_reflink=self._reflink_required)
+                )
                 root = await asyncio.shield(cloning)
             effective = replace(spec, workdir=spec.workdir or cached.workdir)
             machine = LocalMachine(
@@ -1855,8 +1844,8 @@ class LocalMachineFactory(MachineFactory):
                 if cloning is not None and not cloning.done():
                     try:
                         await cloning
-                    except BaseException:
-                        pass  # The clone failed or was cancelled; the target is still ours.
+                    except asyncio.CancelledError:
+                        pass  # The cancelled start still owns the target and removes it below.
                 if machine is not None:
                     await machine._close_local()
                 else:

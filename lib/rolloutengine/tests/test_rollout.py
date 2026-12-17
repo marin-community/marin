@@ -2533,10 +2533,9 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
 async def test_queued_start_waits_outside_the_startup_budget():
     """A start queued behind a node's machine cap keeps its whole startup budget.
 
-    The #12489 failure: about 200 concurrent starts queued behind the local backend's
-    admission cap and every 600 s startup budget burned down while a start waited, so
-    starts failed in exact 600 s waves without ever running. A factory reports
-    admission, and the budget starts there.
+    A local backend queues starts behind the node's admission cap. If the startup
+    budget covers that wait, a start whose queue wait exceeds the budget fails
+    without ever running; a factory reports admission, and the budget starts there.
     """
     admitted = asyncio.Event()
     release = asyncio.Event()
@@ -2576,11 +2575,6 @@ async def test_queued_start_waits_outside_the_startup_budget():
 async def test_start_after_the_queue_fails_within_the_startup_budget():
     """A start that leaves the queue but never finishes fails at the budget, as START."""
     admitted = asyncio.Event()
-    closed = asyncio.Event()
-
-    class StuckMachine:
-        async def close(self):
-            closed.set()
 
     class QueuingFactory(DockerMachineFactory):
         backend = Backend.DOCKER
@@ -2588,8 +2582,7 @@ async def test_start_after_the_queue_fails_within_the_startup_budget():
         async def create_queued(self, spec, admitted_event):
             admitted_event.set()  # The start leaves the queue immediately.
             admitted.set()
-            await asyncio.Event().wait()  # Never finishes.
-            return StuckMachine()
+            await asyncio.Event().wait()  # Never finishes, so it never returns a machine.
 
     spec = rollout_spec(
         arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
@@ -2601,7 +2594,6 @@ async def test_start_after_the_queue_fails_within_the_startup_budget():
             timeout=5,
         )
     assert caught.value.operation is RolloutOperation.START
-    assert not closed.is_set()
 
 
 @pytest.mark.parametrize("cancel", [False, True])

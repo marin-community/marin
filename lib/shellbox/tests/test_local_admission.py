@@ -3,15 +3,13 @@
 
 """Local machine admission: node-level caps on concurrent machines, held across processes.
 
-The cap exists because the #105 OOM post-mortem showed a driver node with 16 rollout-worker
-processes each creating local machines: starts overcommitted node memory faster than timeouts
-and cleanup reclaimed it. Slots are kernel-held file locks so an OOM-killed worker releases
-its slots without any cleanup path running.
+Rollout workers on one node are separate processes creating local machines, so starts
+overcommit node memory faster than timeouts and cleanup reclaim it unless they queue.
+Slots are kernel-held file locks, so a worker that dies releases its slots without running
+cleanup.
 
 Acquisition is asynchronous: a waiter sweeps every slot non-blockingly and backs off between
-sweeps, so any freed slot goes to some waiter, and cancelling a waiter — the pair-7 failure,
-where a 600 s start timeout abandoned a thread that later took a slot and never released it —
-cannot leak a slot because a cancelled waiter holds no lock at all.
+sweeps, so any freed slot goes to some waiter, and a cancelled waiter holds no lock at all.
 """
 
 import asyncio
@@ -50,7 +48,7 @@ def test_admission_caps_concurrent_machines_at_the_budget(tmp_path):
 
 
 def test_admission_waiter_takes_any_freed_slot(tmp_path):
-    """A waiter must take a freed non-zero slot: pair 7 queued every waiter on slot 0 alone."""
+    """A waiter takes a freed non-zero slot; a blocking wait on slot 0 would starve it."""
 
     async def scenario():
         admission = MachineAdmission(3, tmp_path)
@@ -144,11 +142,12 @@ def test_admission_slots_are_distinct_files(tmp_path):
 
 
 def test_admission_limit_sizes_from_node_memory_and_reservation():
-    """Half the node (trainer headroom) divided by one machine's reservation, floored at one."""
-    assert admission_limit(704 * 1024, 8192) == 44
-    assert admission_limit(1024, 8192) == 1  # A tiny node still admits one machine.
-    assert admission_limit(None, 8192) is None  # No readable node limit disables the cap.
-    assert admission_limit(704 * 1024, None) is None  # No declared reservation disables the cap.
+    """The allowed share of node memory divided by one machine's reservation, floored at one."""
+    # 704 GiB * 0.5 / 8 GiB: half of one node over one machine's reservation.
+    assert admission_limit(704 * 1024, 8192, 0.5) == 44
+    assert admission_limit(1024, 8192, 0.5) == 1  # A tiny node still admits one machine.
+    assert admission_limit(None, 8192, 0.5) is None  # No readable node limit disables the cap.
+    assert admission_limit(704 * 1024, None, 0.5) is None  # No declared reservation disables the cap.
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Machine creation requires the Linux local backend")

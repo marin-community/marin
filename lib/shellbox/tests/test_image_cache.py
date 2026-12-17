@@ -135,6 +135,9 @@ def test_unpack_cache_failed_owner_removes_its_tree(tmp_path, layered_oci_image,
     """An owner whose unpack fails removes the partial tree, so no waiter verifies it."""
 
     def failed_unpack(args, *rest, **kwargs):
+        directory = Path(args[-1])
+        (directory / "rootfs").mkdir(parents=True)
+        (directory / "rootfs" / "partial").write_text("half-written")
         raise RuntimeError("unpack exploded")
 
     monkeypatch.setattr(subprocess, "run", failed_unpack)

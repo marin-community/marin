@@ -4,12 +4,11 @@
 """Measure local-backend sandbox start latency at rollout concurrency.
 
 One node, one image: the preflight unpacks the digest once into the node's
-rootfs cache (as the rollout preflight would), then ~200 machines start
-through ``LocalMachineFactory`` under the same admission cap and two-phase
-startup budget the rollout applies — the admission-queue wait untimed, the
-post-queue startup work bounded by the 600 s budget. The distribution answers
-whether math_tir can return to the #105 mix: starts must complete well inside
-the budget with no timeouts.
+rootfs cache, then ~200 machines start through ``LocalMachineFactory`` under the
+same admission cap and two-phase startup budget the rollout applies — the
+admission-queue wait untimed, the post-queue startup work bounded by the 600 s
+budget. A distribution that stays well inside the budget with no timeouts is the
+evidence that the local backend serves a rollout at this concurrency.
 
 Usage (inside a privileged Iris task, from a checkout of this branch):
 
@@ -17,11 +16,10 @@ Usage (inside a privileged Iris task, from a checkout of this branch):
         --image ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:... \
         --concurrency 200
 
-The task's ``--disk`` must cover the peak: the cached rootfs and the machine
-clone bundles share the pod's temp filesystem, and clones reflink there (the
-factory fails closed when they cannot). Kubelet's du-style accounting charges
-reflinked files whole, so ``--disk`` must still exceed the cache plus the
-machines' written bytes — but not one full rootfs per machine.
+The task's ``--disk`` must cover the peak. Only a bwrap overlay start costs its
+written bytes: kubelet's du-style accounting charges a reflinked clone the whole
+rootfs, so a clone layout needs the cache plus one rootfs per admitted machine,
+and the run refuses to start without that room.
 """
 
 import argparse
@@ -62,8 +60,14 @@ goal is showing starts complete well under it.
 """
 
 
+REPORT_NAME = "start-latency.json"
+"""The report filename, for the task's output directory and the object-storage copy."""
+
 MACHINE_RESERVATION_MB = 8192
 """One local machine's declared memory, the reservation the admission cap divides the node by."""
+
+MACHINE_MEMORY_FRACTION = 0.5
+"""The share of the node the machines may occupy; the rest is the worker's own headroom."""
 
 
 def _cgroup_memory_mb() -> int | None:
@@ -87,12 +91,12 @@ def percentiles(samples: list[float]) -> dict[str, float]:
 
     return {
         "count": len(ordered),
-        "min_s": round(ordered[0], 3),
-        "p50_s": round(at(0.50), 3),
-        "p90_s": round(at(0.90), 3),
-        "p99_s": round(at(0.99), 3),
-        "max_s": round(ordered[-1], 3),
-        "mean_s": round(statistics.fmean(ordered), 3),
+        "min": round(ordered[0], 3),
+        "p50": round(at(0.50), 3),
+        "p90": round(at(0.90), 3),
+        "p99": round(at(0.99), 3),
+        "max": round(ordered[-1], 3),
+        "mean": round(statistics.fmean(ordered), 3),
     }
 
 
@@ -161,12 +165,9 @@ def _pod_disk_limit() -> int | None:
     raw = os.environ.get("IRIS_TASK_RESOURCES")
     if not raw:
         return None
-    try:
-        resources = json.loads(raw)
-        limit = int(resources.get("disk_bytes") or 0)
-        return limit or None
-    except (ValueError, TypeError):
-        return None
+    resources = json.loads(raw)
+    limit = int(resources.get("disk_bytes") or 0)
+    return limit or None
 
 
 def _disk_report(factory: LocalMachineFactory, cached: PreparedLocalImage, admission_cap: int) -> dict[str, object]:
@@ -201,7 +202,7 @@ def _disk_report(factory: LocalMachineFactory, cached: PreparedLocalImage, admis
         "pod_limit_gib": round(limit_bytes / 2**30, 2) if limit_bytes else None,
         "free_gib": round(free_bytes / 2**30, 2),
         "needed_gib": round(needed_bytes / 2**30, 2),
-        "clone_mode": "overlay" if factory.overlay_supported else "reflink",
+        "clone_mode": "overlay" if factory.overlay_supported else "reflink-clone",
         "cache_st_dev": os.stat(factory.image_cache.directory).st_dev,
         "temp_st_dev": os.stat(temp_root).st_dev,
     }
@@ -238,8 +239,8 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
             else:
                 async with asyncio.timeout(STARTUP_BUDGET_SECONDS):
                     machine = await asyncio.shield(creation)
-            # create resolves only once the keeper is up and the root pivoted:
-            # this is the latency the rollout startup budget pays.
+            # create resolves only once the keeper is up and the root pivoted.
+            # ``elapsed`` spans the queue wait too; the budget covers what follows.
             elapsed = time.monotonic() - started
             latencies.append(elapsed)
             queue_waits.append(queue_seconds)
@@ -248,15 +249,17 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
             if probe.exit_code != 0:
                 detail = probe.stderr.decode(errors="replace")[:200]
                 failures.append(f"start {index}: probe exit {probe.exit_code}: {detail}")
-        except Exception as error:  # the report names every failure
+        except Exception as error:  # the report names every failure it keeps
             latencies.append(time.monotonic() - started)
             failures.append(f"start {index}: {type(error).__name__}: {str(error)[:200]}")
             if not creation.done():
                 creation.cancel()
                 try:
                     await creation
-                except (asyncio.CancelledError, Exception):
+                except asyncio.CancelledError:
                     pass
+                except Exception as late:  # the creation failed after the start gave up
+                    failures.append(f"start {index}: late creation {type(late).__name__}: {str(late)[:200]}")
         finally:
             waiting.cancel()
             if machine is not None:
@@ -274,14 +277,10 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
 
 
 def _publish(report: dict[str, object], output: Path, s3_output: str | None) -> None:
-    """Write the report, and its object-storage copy when a prefix is given.
-
-    The copy exists because the pod's own output capture is what a killed run
-    loses: a one-shot read of the prefix still finds the report.
-    """
+    """Write the finished report, and its object-storage copy when a prefix is given."""
     output.write_text(json.dumps(report, indent=2))
     if s3_output:
-        destination = StoragePath(s3_output) / "start-latency.json"
+        destination = StoragePath(s3_output) / REPORT_NAME
         destination.write_text(json.dumps(report, indent=2))
         print(f"report written to {destination}")
 
@@ -293,9 +292,7 @@ async def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(line_buffering=True)
 
-    output = (
-        Path(args.output) if args.output else Path(os.environ.get("IRIS_OUTPUT_DIR", ".") or ".") / "start-latency.json"
-    )
+    output = Path(args.output) if args.output else Path(os.environ.get("IRIS_OUTPUT_DIR", ".") or ".") / REPORT_NAME
     output.parent.mkdir(parents=True, exist_ok=True)
     report: dict[str, object] = {
         "image": args.image,
@@ -318,11 +315,12 @@ async def main() -> int:
     # The cap comes from the same function the local deployment uses, so the
     # queue boundary measured here is the one production applies.
     node_memory_mb = _cgroup_memory_mb()
-    admission_cap = (
-        args.max_concurrent
-        if args.max_concurrent is not None
-        else admission_limit(node_memory_mb, MACHINE_RESERVATION_MB) or args.concurrency
-    )
+    if args.max_concurrent is not None:
+        admission_cap = args.max_concurrent
+    else:
+        # No readable node limit leaves the cap at the requested concurrency.
+        sized = admission_limit(node_memory_mb, MACHINE_RESERVATION_MB, MACHINE_MEMORY_FRACTION)
+        admission_cap = args.concurrency if sized is None else sized
     factory = LocalMachineFactory(
         max_concurrent_machines=admission_cap,
         image_cache=cache_directory,

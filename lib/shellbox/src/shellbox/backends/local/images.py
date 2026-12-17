@@ -160,9 +160,8 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
     digest = image.manifest_digest.replace(":", "-")
     lock_path = cache / f"{UNPACK_LOCK_PREFIX}{digest}.lock"
     tree = cache / f"{UNPACK_TREE_PREFIX}{digest}"
-    # The handle outlives this open: it holds the digest's flock until the
-    # unpack is done, so it cannot be a with-block. Opened without O_CREAT
-    # races: os.open with O_CREAT|O_APPEND is atomic and works for every caller.
+    # O_CREAT with O_APPEND is atomic, so concurrent first callers cannot race
+    # on creating the lock file.
     descriptor = os.open(lock_path, os.O_CREAT | os.O_APPEND | os.O_RDWR)
     try:
         if not _try_lock(descriptor):
@@ -194,12 +193,8 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
 def image_bundle_parent(cache: Path) -> Path:
     """The parent directory image-machine clone roots are created under.
 
-    A clone reflinks exactly when it shares the cached rootfs's filesystem and
-    that filesystem supports reflinks; ``cp --reflink=auto`` otherwise silently
-    pays a full multi-GiB copy per start. The cache's own tree is therefore the
-    placement whenever the probe passes in that direction; the OS temp root
-    keeps the legacy full-copy location when it cannot, and a factory that
-    requires reflinks fails closed on that host instead.
+    Beside the cache when a cache-to-target copy can reflink, so a clone stays a
+    metadata-only copy; the OS temp root otherwise.
     """
     if reflink_supported(cache, cache / BUNDLE_PARENT_SUBDIR):
         return cache / BUNDLE_PARENT_SUBDIR
@@ -209,13 +204,9 @@ def image_bundle_parent(cache: Path) -> Path:
 def reflink_supported(source: Path, target: Path) -> bool:
     """Whether a copy from the ``source`` directory to the ``target`` directory can reflink.
 
-    The probe copies a single file with ``cp --reflink=always`` in the real
-    source-to-target direction, because ``cp --reflink=auto`` silently falls
-    back to a full copy when the two directories sit on filesystems that cannot
-    share extents. Both directories are created when missing. The filenames are
-    per-call unique: workers on one node probe concurrently, and a fixed name
-    would have one worker's cleanup unlink another's probe mid-copy, failing
-    the shared node for everyone.
+    Copies one probe file with ``cp --reflink=always`` in the real direction, since
+    ``--reflink=auto`` silently falls back to a full copy across filesystems. Probe
+    names are per call: workers on one node probe concurrently.
     """
     source.mkdir(parents=True, exist_ok=True)
     target.mkdir(parents=True, exist_ok=True)
@@ -235,17 +226,18 @@ def reflink_supported(source: Path, target: Path) -> bool:
         probe_target.unlink(missing_ok=True)
 
 
-def clone_rootfs(source: Path, target: Path) -> Path:
+def clone_rootfs(source: Path, target: Path, *, require_reflink: bool = False) -> Path:
     """Clone a cached rootfs tree into a private writable ``target`` directory.
 
-    Uses reflinks when the source and target share a filesystem that supports
-    them. Otherwise it copies the tree.
-    The caller owns and removes ``target``.
+    ``require_reflink`` copies with ``--reflink=always``, so a host that passed the
+    probe but cannot reflink this tree fails instead of paying a full copy. The
+    caller owns and removes ``target``.
     """
     if target.exists() or target.is_symlink():
         raise FileExistsError(target)
+    reflink = "--reflink=always" if require_reflink else "--reflink=auto"
     subprocess.run(
-        ["cp", "-a", "--reflink=auto", str(source), str(target)],
+        ["cp", "-a", reflink, str(source), str(target)],
         check=True,
         capture_output=True,
         text=True,
