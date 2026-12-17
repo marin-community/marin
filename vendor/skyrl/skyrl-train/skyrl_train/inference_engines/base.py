@@ -176,7 +176,7 @@ class InferenceEngineInterface(ABC):
 
     @abstractmethod
     async def init_weight_update_communicator(
-        self, master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing: bool = False
+        self, master_addr, master_port, rank_offset, world_size, group_name, backend
     ):
         raise NotImplementedError()
 

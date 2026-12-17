@@ -19,7 +19,7 @@ def litmus_row(extraction: dict) -> RawRow:
     data = {
         "agent_ref": {"name": "litmus_agent_agent"},
         "responses_create_params": {"input": [{"role": "user", "content": "Report the measured value as [[value]]."}]},
-        "question_family": "tier5_admet_direct",
+        "question_family": "tier1_rdkit",
         "question_license": "OpenMDW-1.1",
         **extraction,
         "expected_answer": 5.0,

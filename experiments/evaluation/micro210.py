@@ -5,7 +5,6 @@
 
 import hashlib
 import json
-from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, dataclass, fields, replace
 
@@ -21,14 +20,11 @@ from marin.rl.skyrl import (
     ArtifactHfModel,
     IrisSkyRLExecution,
     SkyRLGenerationPlan,
-    SkyRLModelSource,
-    SkyRLPolicyModel,
     SkyRLRetentionPolicy,
     SkyRLRun,
     SkyRLRunConfig,
     SkyRLSpec,
     SkyRLTopology,
-    resolve_skyrl_policy,
     run_skyrl,
     skyrl_step,
 )
@@ -74,6 +70,8 @@ def generation_config(config: dict, judge: JudgeConfig) -> dict:
     # SkyRLGenerationPlan supplies the entrypoint and placement mode.
     del config["entrypoint"]
     del config["trainer"]["placement"]["colocate_all"]
+    # The pinned protocol still names the retired ZIP export.
+    del config["generator"]["trajectory_retention"]
     config["environment"]["task_sessions"]["remote_judge"].update(base_url=judge.base_url, api_key_env="JUDGE_API_KEY")
     config["extra_env"]["JUDGE_BASE_URL"] = judge.base_url
     config["terminal_bench"]["installed_agent"]["judge_model"] = judge.model
@@ -128,29 +126,6 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
         f"{name}/model", version, model.uri, kind=LevanterCheckpoint, config=asdict(model)
     )
     source = ArtifactHfModel(model_artifact, model.tokenizer_uri, model.tokenizer_revision, relative_path="")
-    return _micro210_step(source, lambda _: model, name=name, version=version)
-
-
-def micro210_policy_step(run: ArtifactStep[SkyRLRun]) -> ArtifactStep[SkyRLRun]:
-    """Score the selected HF export of an RL run once the run completes."""
-
-    def exported(context: StepContext) -> Micro210Model:
-        if context.is_fingerprint:
-            return _PLACEHOLDER_MODEL
-        policy = resolve_skyrl_policy(context, run)
-        return Micro210Model(policy.uri, export_identity(policy.uri), policy.tokenizer_uri, policy.tokenizer_revision)
-
-    name = f"evaluation/micro210/{run.name}"
-    return _micro210_step(SkyRLPolicyModel(run), exported, name=name, version=run.version)
-
-
-def _micro210_step(
-    source: SkyRLModelSource,
-    resolve_model: Callable[[StepContext], Micro210Model],
-    *,
-    name: str,
-    version: str,
-) -> ArtifactStep[SkyRLRun]:
     binding = micro210_evaluation(_PLACEHOLDER_MODEL, run_id=f"{name}@{version}", output_uri="<resolved-at-build>")
     frozen = binding.policy()
     evaluation_policy = frozen["evaluation"]
@@ -191,11 +166,10 @@ def _micro210_step(
         run = builder(context)
         document = yaml.safe_load(run.launch_config_yaml)
         document["ray"].update(evaluation_policy["ray_timeouts"])
-        document["skyrl"]["generator"]["trajectory_retention"]["run_id"] = binding.run_id
         rendered = yaml.safe_dump(document)
         return Micro210Run(
             replace(run, launch_config_yaml=rendered),
-            replace(binding, model=resolve_model(context), output_uri=context.output_path),
+            replace(binding, model=model, output_uri=context.output_path),
             hashlib.sha256(rendered.encode()).hexdigest(),
         )
 

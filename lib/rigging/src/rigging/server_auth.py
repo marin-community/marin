@@ -72,6 +72,8 @@ class VerifiedIdentity:
     audience: str | None = None
     # Set only for an Iris task token: the wire name of the job that owns the token.
     job_id: str | None = None
+    # Set only for an Iris task token minted for one attempt: that attempt's uid.
+    attempt_uid: str | None = None
 
 
 # Identity granted to a credentialless caller admitted by ambient trust:
