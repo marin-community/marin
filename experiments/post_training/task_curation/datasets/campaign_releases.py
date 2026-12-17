@@ -38,6 +38,7 @@ from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.python_tests import (
+    CURRICULUM_EASY_QC_RECIPE_REVISION,
     CURRICULUM_EASY_QC_REPO,
     CURRICULUM_EASY_QC_REVISION,
     CURRICULUM_EASY_QC_ROWS,
@@ -483,7 +484,7 @@ def sources() -> list[RlDataSource]:
                 sampled=22,
                 spread=SINGLE_ENVIRONMENT_SPREAD,
                 campaign="RL Data Atlas QC lane (launch27)",
-                recipe_revision="datasets/tasktrove/python_tests.py @ 62b2414817",
+                recipe_revision=CURRICULUM_EASY_QC_RECIPE_REVISION,
                 level=OversightLevel.NONE,
                 verification=(
                     "Authoritative-test validation on Iris in-region (jobs qc-curriculum-validation-repaired-"

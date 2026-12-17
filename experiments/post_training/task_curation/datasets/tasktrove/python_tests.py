@@ -423,6 +423,14 @@ CURRICULUM_EASY_QC_REVISION = "02b5efb80f2cb814a42a3d1cdb148d1d7ac0657f"
 CURRICULUM_EASY_QC_ROWS = 502
 """The repaired curriculum_easy release: launch27 QC lane, private pending release."""
 
+CURRICULUM_EASY_QC_RECIPE_REVISION = (
+    "marin-community/marin-logbooks codex/12695-curriculum-easy-qc @ "
+    "643c97856c3b8a33eccdaadf520adea5e9667ae6 "
+    "logbooks/12695-curriculum-easy-qc/scripts/build_release.py"
+)
+"""The campaign scripts that rebuilt and published the release: it repairs 22 task specs, excludes
+3, and moves the verifier environment to the extended curriculum grader lock."""
+
 CURRICULUM_EASY_QC_COHORT = PrebuiltCohort(
     name="tasktrove-curriculum_easy",
     version=CURRICULUM_EASY_QC_VERSION,
