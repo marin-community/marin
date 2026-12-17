@@ -21,7 +21,7 @@ import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256, parquet_rows
-from taskcompendium.importers.genomeqa import FORMAT_BY_SHA256
+from taskcompendium.importers.genomeqa import EVAL_REPO, EVAL_REVISION, FORMAT_BY_SHA256
 from taskcompendium.pipeline.sources import raw_input_sha256
 
 TASK_GROUP = "genomeqa"
@@ -30,8 +30,6 @@ FINEDNA_REPO = "HuggingFaceBio/FineDNA"
 SHARD = "rl/mix/train-00000-of-00001.parquet"
 RELEASE = "e918c3649ffc614684d10e46e1eb5ba41170e7f9"
 MIX_SHA256 = "0ca179bd7e0d03f33f870a522a2bc94f78784bff114a6e8d3e85366e67167b45"
-EVAL_REPO = "HuggingFaceBio/genomeqa"
-EVAL_REVISION = "e655e415fa30681dddbaf4acc182bcbd8ac41943"
 MIN_BASES = 50
 EVAL_SPAN = re.compile(rf"[ACGTN]{{{MIN_BASES},}}")
 COMPLEMENT = str.maketrans("ACGTN", "TGCAN")

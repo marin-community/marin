@@ -15,6 +15,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
+from taskcompendium.importers.genomeqa import EVAL_REPO, EVAL_REVISION
 from taskcompendium.models import SUBSET_LABEL, GraderMachine, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
@@ -24,8 +25,6 @@ from verifyit.spec import McqSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.finedna.genomeqa_overlap import (
-    EVAL_REPO,
-    EVAL_REVISION,
     FINEDNA_REPO,
     HOLDOUT_FILE,
     RELEASE,
