@@ -197,6 +197,7 @@ def reward_trainer():
 def test_step_wise_informative_tokens_include_earlier_turns(reward_trainer):
     reward_trainer.cfg.trainer.step_wise_training = True
     trajectory = {
+        "prompt_token_ids": [[1]] * 6,
         "response_ids": [[2, 3, 4], [2], [2], [2, 3], [2], [2]],
         "loss_masks": [[1, 1, 1], [1], [1], [1, 0], [1], [1]],
         "is_last_step": [False, True, True, False, True, True],
