@@ -9,7 +9,7 @@ import pytest
 
 from rolloutengine.agents.terminus.agent import TerminusParser, terminus_stall_actions
 from rolloutengine.harness.external import AgentHarness, ReplyMatch, default_stall_actions
-from rolloutengine.models import ModelTurn, Prompt
+from rolloutengine.models import REPEAT_STALL_STOP_REASON, ModelTurn, Prompt
 from rolloutengine.test_support import ReplayModel, arithmetic_task, engine, rollout_spec, tool_call
 
 TURNS = 8
@@ -81,7 +81,7 @@ async def test_agent_stall_stop_fires_on_repeated_actions(annotated, actions, co
         replay_agent(TURNS, model.messages, annotated=annotated), model, stall_limits(), actions=actions
     )
 
-    assert result.rollout.stop_reason == "repeat_stall"
+    assert result.rollout.stop_reason == REPEAT_STALL_STOP_REASON
     assert len(model.requests) == 3
 
 
@@ -89,7 +89,7 @@ async def test_stopped_agent_is_still_graded():
     model = ReplayModel([{"role": "assistant", "content": "12"}] * TURNS)
     result = await run_agent(replay_agent(TURNS, model.messages), model, stall_limits())
 
-    assert result.rollout.stop_reason == "repeat_stall"
+    assert result.rollout.stop_reason == REPEAT_STALL_STOP_REASON
     assert result.grade.reward == 1.0
 
 
@@ -109,7 +109,7 @@ async def test_changed_observation_prevents_a_stall():
 
 @pytest.mark.parametrize(
     "command, stop",
-    [("", "stop"), ("sleep 5", "stop"), ("ps aux", "stop"), ("jobs -p", "stop"), (ACTION, "repeat_stall")],
+    [("", "stop"), ("sleep 5", "stop"), ("ps aux", "stop"), ("jobs -p", "stop"), (ACTION, REPEAT_STALL_STOP_REASON)],
 )
 @pytest.mark.parametrize(
     "actions, message_of",
@@ -156,8 +156,8 @@ async def test_empty_annotations_keep_one_conversation_without_a_stall_limit():
 
 
 @pytest.mark.parametrize("arguments", ["not json", '{"command": "cat notes.txt"}'])
-def test_unparsable_arguments_have_their_own_identity(arguments):
-    """A malformed call and a valid one that spells the same text stay different actions."""
+def test_different_argument_encodings_stay_distinct(arguments):
+    """A call's arguments keep the encoding they arrived in, so distinct calls stay distinct actions."""
 
     def turn(arguments):
         message = {"role": "assistant", "tool_calls": [{"function": {"name": "bash", "arguments": arguments}}]}
