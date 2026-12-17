@@ -193,7 +193,7 @@ items:
           terminationGracePeriodSeconds: 30
           containers:
             - name: grafana
-              image: ghcr.io/marin-community/grafana:92e9543@sha256:e5ddecfc3c7bde2b180a7f95ed667a1485103468173b948d41eb870f11081b6c
+              image: ghcr.io/marin-community/grafana:bd1be61@sha256:f417380e72daeca7ed7c4ed134e53ce3db115a2a2468afbeba68408131c96e66
               imagePullPolicy: IfNotPresent
               ports:
                 - name: http
