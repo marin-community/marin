@@ -665,7 +665,7 @@ def run_spec(
         )
         # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
         if holdout is None:
-            _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
+            _refuse_judged(summary if scanning else selection_summary(evaluation_tasks), evaluation.file)
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(
@@ -685,7 +685,7 @@ def run_spec(
             answer_count = (
                 holdout.count * evaluation.answers
                 if holdout is not None
-                else evaluation_answer_count(evaluation, evaluation_tasks)
+                else evaluation_answer_count(evaluation, selection if scanning else evaluation_tasks)
             )
             expected_tasks = answer_count // evaluation.answers
             if scanning:
@@ -785,7 +785,9 @@ def scan_store(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
     if not isinstance(model, ResolvedModelLocator):
         model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
     config_path = REPO_ROOT / "vendor/skyrl/skyrl-train/skyrl_train/config/ppo_base_config.yaml"
-    effective = merge_mappings(yaml.safe_load(config_path.read_text()), config)
+    defaults = yaml.safe_load(config_path.read_text())
+    session_defaults = yaml.safe_load((config_path.parent / "task_session_config/default.yaml").read_text())
+    effective = merge_mappings(merge_mappings(defaults, {"environment": {"task_sessions": session_defaults}}), config)
     rollout = {key: get_path(effective, key) for key in _SCAN_ROLLOUT_KEYS if get_path(effective, key) is not MISSING}
     rollout["generator"] = {
         key: value

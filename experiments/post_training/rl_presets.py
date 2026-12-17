@@ -574,15 +574,9 @@ def scan_preset(base: Preset, name: str) -> Preset:
     )
     sampling = recipe.config.generator.sampling_params.model_dump()
     sampling.update(min_tokens=0, logprobs=None, ignore_eos=recipe.fixed_reply_tokens is not None)
+    policy = sections.Policy(megatron_config=sections.PolicyMegatronConfig(moe_router_replay=False))
     config = recipe.config.merge(
-        RecipePatch(
-            generator=sections.Generator(scan_stages=stages),
-            trainer=sections.Trainer(
-                policy=sections.Policy(
-                    megatron_config=sections.PolicyMegatronConfig(moe_router_replay=False),
-                )
-            ),
-        )
+        RecipePatch(generator=sections.Generator(scan_stages=stages), trainer=sections.Trainer(policy=policy))
     )
     profile = EvaluationProfile(n_samples_per_prompt=8, sampling_params=EvalSamplingParams(**sampling))
     return Preset(

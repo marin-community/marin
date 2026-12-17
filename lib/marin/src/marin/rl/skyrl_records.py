@@ -189,7 +189,9 @@ def read_stored_skyrl_attempts(
     """Read the current ID and native training attempts without querying Iris."""
     current = read_stored_skyrl_attempt(run_output)
     config = read_skyrl_attempt_config(run_output, current)
-    if config is None:
+    if config and run_id not in (None, config["run"]["id"]):
+        config = None
+    if config is None or export_root not in (None, config["artifacts"]["export_root"]):
         # Indexed attempts are prepared before the native coordinator writes its resolved launch.
         attempts = read_attempts(export_root or prefix_join(run_output, EXPORTS_SUBDIRECTORY))
         return None, {

@@ -38,16 +38,14 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
         )
         counts.update(facts)
         per_task.append(
-            dict(
-                task_id=task.task_id,
-                task_digest=task.task_digest,
-                family=task.strata.family,
-                verdict=verdict,
-                rollouts=len(rows),
-                **facts,
-                outcomes=Counter(row.outcome.status for row in rows),
-                stop_reasons=Counter(row.stop_reason for row in rows),
-            )
+            task.model_dump(include={"task_id", "task_digest", "family"})
+            | facts
+            | {
+                "verdict": verdict,
+                "rollouts": len(rows),
+                "outcomes": Counter(row.outcome.status for row in rows),
+                "stop_reasons": Counter(row.stop_reason for row in rows),
+            }
         )
     for counts in summaries.values():
         counts["reward"] = counts["reward"] / counts["valid"] if counts["valid"] else None
@@ -71,7 +69,8 @@ def main(store: str, tasks: str, output: Path | None) -> None:
     if not configs:
         raise click.ClickException("The store has no recorded scan attempts")
     families, per_task = summarize(store, manifest, tuple(configs[0]["skyrl"]["generator"]["scan_stages"]))
-    click.echo(json.dumps({"model": configs[0]["inputs"]["model"]["identity"], "families": families}, indent=2))
+    model = configs[0]["inputs"]["model"]["identity"]
+    click.echo(json.dumps({"model": model, "tasks": selection.version, "families": families}, indent=2))
     if output is not None:
         output.write_text("".join(json.dumps(row) + "\n" for row in per_task))
 

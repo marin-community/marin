@@ -11,7 +11,6 @@ from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, GradeStatus, RolloutOu
 
 SCAN_EVALUATION = "scan"
 SCAN_LOOP_METRIC = "scan/loop_hit"
-# Stop reasons defined by rolloutengine/models.py.
 _LIMIT_STOPS = {"length", "repetition", "repeat_stall", "max_turns", "total_turn_timeout", "budget_reached"}
 
 

@@ -608,7 +608,7 @@ prefix. Relaunch with the same model and rollout settings to continue. A task
 with identical content reuses its stored rollouts, including across selection
 versions. Concurrent scans can collect extra samples for the same task.
 
-Run `uv run python -m experiments.post_training.task_scan STORE --tasks NAME`
+Run `uv run python -m experiments.post_training.task_scan STORE --tasks NAME@VERSION`
 for a family summary. Add `--output FILE` for JSON Lines with one row per task.
 After a scan finishes, the launcher shows group and verdict counts in `--status`.
 The report reads archived results while a scan is running.
