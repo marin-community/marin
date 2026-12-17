@@ -168,8 +168,9 @@ infrastructure reasons. A request exception stops its task. Other tasks finish
 before the scan reports the exceptions and fails. The length filter can leave
 tasks unscanned. Local and sandbox tasks queue separately, and a scan stopped
 early may cover fewer sandbox tasks. Mochi's loop detector skips failed timeout rows.
-Scan mode uses one config key read by several launcher branches. A GB200 run is
-needed to confirm that each cross-host Mochi engine stays inside one rack.
+Scan mode uses one config key read by several launcher branches. Mochi's
+cross-host engines use rack-local placement groups. Startup checks the NVLink
+fabric of every host in each group before loading the model.
 
 
 ## One Hydra launch document

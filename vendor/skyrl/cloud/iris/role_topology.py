@@ -8,7 +8,7 @@ from typing import Any
 
 import pynvml
 from iris.cluster.platforms.k8s.coreweave_topology import NVL72_GPUS_PER_NODE, SCHEDULABLE_RACK_NODES, is_rack_based
-from skyrlrecipe.locality import LocalityPlan, RoleTopologyMode, plan_nvlink_roles
+from skyrlrecipe.locality import LocalityPlan, RoleTopologyMode, plan_nvlink_engines, plan_nvlink_roles
 
 from cloud.iris.role_plan import ModelRoleKind, RoleExecution, SkyRLRolePlan
 
@@ -44,6 +44,22 @@ def derive_role_topology(config: Mapping[str, Any], plan: SkyRLRolePlan) -> Role
     width, variant = allocation["gpus_per_node"], allocation["gpu_variant"]
     if not is_rack_based(variant) or width != NVL72_GPUS_PER_NODE:
         raise ValueError("NVLink role placement requires four-GPU NVL72 hosts")
+
+    if not any(claim.kind is ModelRoleKind.POLICY for claim in plan.claims):
+        rollout = plan.claim("rollout")
+        return RoleTopology(
+            tuple(f"inference_{index}" for index in range(rollout.replicas)),
+            plan_nvlink_engines(
+                num_inference_engines=rollout.replicas,
+                tensor_parallel_size=rollout.tensor_parallel_size,
+                pipeline_parallel_size=rollout.pipeline_parallel_size,
+                data_parallel_size=rollout.data_parallel_size,
+                expert_parallel_size=rollout.expert_parallel_size,
+                inference_backend=rollout.backend,
+                gpus_per_node=width,
+                max_nodes_per_domain=SCHEDULABLE_RACK_NODES,
+            ),
+        )
 
     policy = plan.claim("policy")
     roles = ["policy"]

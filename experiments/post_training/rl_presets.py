@@ -600,9 +600,7 @@ def scan_preset(base: Preset) -> Preset:
         default_draft=base.default_draft,
         optional_drafts=base.optional_drafts,
         evaluations=(Evaluation("scan", "train", profile, source="tasks"),),
-        recipe=replace(
-            recipe, config=config, layout=replace(recipe.layout, workload=Generation(generation), role_topology=None)
-        ),
+        recipe=replace(recipe, config=config, layout=replace(recipe.layout, workload=Generation(generation))),
     )
 
 

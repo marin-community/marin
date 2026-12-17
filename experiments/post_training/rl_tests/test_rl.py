@@ -212,6 +212,7 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     [scan_step] = snowball.build_experiment(scan, table=MOCHI, tasks=recipe.selection_artifact(SELECTION_IDENTITY)).runs
     launch_path = tmp_path / "mochi-data-scan.yaml"
     launch_path.write_text(materialized_config(scan_step, str(tmp_path)).launch_config_yaml)
+    assert yaml.safe_load(launch_path.read_text())["iris"].get("role_topology") == "nvlink.domain"
     launch_paths["mochi-data-scan"] = str(launch_path)
     composed = gate.compose_configs(list(launch_paths.values()), validate_driver=True)
     configs = dict(zip(launch_paths, composed, strict=True))

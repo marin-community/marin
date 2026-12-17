@@ -41,7 +41,7 @@ from rigging.config_discovery import find_project_root
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from skyrlrecipe import RLEntrypoint
-from skyrlrecipe.locality import RoleTopologyMode, plan_nvlink_roles
+from skyrlrecipe.locality import RoleTopologyMode, plan_nvlink_engines, plan_nvlink_roles
 
 from marin.evaluation.utils import discover_hf_checkpoints
 from marin.execution.artifact import Artifact
@@ -171,6 +171,21 @@ class SkyRLRolePlan(_InferenceGeometry):
     def uses_expert_parallel_placement(self) -> bool:
         """Whether rollout uses cross-host, one-GPU expert-parallel workers."""
         return not self.colocate_all and self._cross_host_engines(self.policy_num_gpus_per_node)
+
+    def nvlink_num_nodes(self, inference_backend: str) -> int:
+        return plan_nvlink_roles(
+            policy_gpus=self.policy_num_nodes * self.policy_num_gpus_per_node,
+            num_inference_engines=self.num_inference_engines,
+            tensor_parallel_size=self.inference_engine_tensor_parallel_size,
+            pipeline_parallel_size=self.inference_engine_pipeline_parallel_size,
+            data_parallel_size=self.inference_engine_data_parallel_size,
+            expert_parallel_size=self.inference_engine_expert_parallel_size,
+            inference_backend=inference_backend,
+            colocate_all=self.colocate_all,
+            colocate_policy_ref=self.colocate_policy_ref,
+            gpus_per_node=self.gpus_per_node,
+            max_nodes_per_domain=SCHEDULABLE_RACK_NODES,
+        ).num_nodes
 
     @property
     def num_nodes(self) -> int:
@@ -330,6 +345,18 @@ class SkyRLGenerationPlan(_InferenceGeometry):
     @property
     def entrypoint(self) -> str:
         return RLEntrypoint.GENERATE.value
+
+    def nvlink_num_nodes(self, inference_backend: str) -> int:
+        return plan_nvlink_engines(
+            num_inference_engines=self.num_inference_engines,
+            tensor_parallel_size=self.inference_engine_tensor_parallel_size,
+            pipeline_parallel_size=self.inference_engine_pipeline_parallel_size,
+            data_parallel_size=self.inference_engine_data_parallel_size,
+            expert_parallel_size=self.inference_engine_expert_parallel_size,
+            inference_backend=inference_backend,
+            gpus_per_node=self.gpus_per_node,
+            max_nodes_per_domain=SCHEDULABLE_RACK_NODES,
+        ).num_nodes
 
     @property
     def num_nodes(self) -> int:
@@ -1033,21 +1060,9 @@ def _launch_config_yaml(
     if execution.role_topology is not None:
         if not is_rack_based(spec.topology.gpu_variant) or spec.topology.gpus_per_node != NVL72_GPUS_PER_NODE:
             raise ValueError("NVLink role placement requires four-GPU NVL72 hosts")
-        plan = spec.topology.role_plan
-        locality = plan_nvlink_roles(
-            policy_gpus=plan.policy_num_nodes * plan.policy_num_gpus_per_node,
-            num_inference_engines=plan.num_inference_engines,
-            tensor_parallel_size=plan.inference_engine_tensor_parallel_size,
-            pipeline_parallel_size=plan.inference_engine_pipeline_parallel_size,
-            data_parallel_size=plan.inference_engine_data_parallel_size,
-            expert_parallel_size=plan.inference_engine_expert_parallel_size,
-            inference_backend=cast(str, _declared_config_value(recipe, "generator.backend")),
-            colocate_all=plan.colocate_all,
-            colocate_policy_ref=plan.colocate_policy_ref,
-            gpus_per_node=spec.topology.gpus_per_node,
-            max_nodes_per_domain=SCHEDULABLE_RACK_NODES,
+        num_nodes = spec.topology.role_plan.nvlink_num_nodes(
+            cast(str, _declared_config_value(recipe, "generator.backend"))
         )
-        num_nodes = locality.num_nodes
     task_env = recipe.get("extra_env", {})
     if not isinstance(task_env, dict):
         raise ValueError("SkyRL extra_env must be a mapping")

@@ -71,6 +71,29 @@ def plan_nvlink_roles(
     """Validate the supported role geometry and count whole hosts per domain."""
     if colocate_all or not colocate_policy_ref:
         raise ValueError("NVLink role placement requires separate policy and inference GPUs with a shared reference")
+    _check_nvlink_engines(
+        num_inference_engines,
+        tensor_parallel_size,
+        pipeline_parallel_size,
+        data_parallel_size,
+        expert_parallel_size,
+        inference_backend,
+    )
+    return plan_locality_groups(
+        [policy_gpus] + [data_parallel_size] * num_inference_engines,
+        gpus_per_node=gpus_per_node,
+        max_nodes_per_domain=max_nodes_per_domain,
+    )
+
+
+def _check_nvlink_engines(
+    num_inference_engines: int,
+    tensor_parallel_size: int,
+    pipeline_parallel_size: int,
+    data_parallel_size: int,
+    expert_parallel_size: int,
+    inference_backend: str,
+) -> None:
     if num_inference_engines and (
         inference_backend != "vllm"
         or tensor_parallel_size != 1
@@ -78,8 +101,30 @@ def plan_nvlink_roles(
         or expert_parallel_size != data_parallel_size
     ):
         raise ValueError("NVLink role placement requires vLLM TP1/PP1 EP=DP inference engines")
+
+
+def plan_nvlink_engines(
+    *,
+    num_inference_engines: int,
+    tensor_parallel_size: int,
+    pipeline_parallel_size: int,
+    data_parallel_size: int,
+    expert_parallel_size: int,
+    inference_backend: str,
+    gpus_per_node: int,
+    max_nodes_per_domain: int,
+) -> LocalityPlan:
+    """Count whole hosts per domain for a generation-only job."""
+    _check_nvlink_engines(
+        num_inference_engines,
+        tensor_parallel_size,
+        pipeline_parallel_size,
+        data_parallel_size,
+        expert_parallel_size,
+        inference_backend,
+    )
     return plan_locality_groups(
-        [policy_gpus] + [data_parallel_size] * num_inference_engines,
+        [data_parallel_size] * num_inference_engines,
         gpus_per_node=gpus_per_node,
         max_nodes_per_domain=max_nodes_per_domain,
     )
