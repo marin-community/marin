@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Collection, Iterator
+from collections.abc import Iterator
 from dataclasses import asdict, fields, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -16,7 +16,6 @@ import click
 import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
-from finestore.rl.run_records import AttemptRecord
 from finestore.rl.strata import MembershipState, SelectionTaskRow, read_selection_manifest
 from finestore.schema import arrow_schema
 from iris.rpc import job_pb2
@@ -53,7 +52,7 @@ from rolloutengine.agents.pi.agent import PI_HARNESS
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend
-from skyrlrecipe import RecipePatch, SkyRLRecipe, sections
+from skyrlrecipe import ContextBudget, RecipePatch, SkyRLRecipe, sections
 from skyrlrecipe.declared import EvaluationProfile, shellbox_options
 from skyrlrecipe.documents import MISSING, get_path, merge_mappings, set_path
 from skyrlrecipe.settings import parse_setting as typed_setting_value
@@ -773,64 +772,72 @@ def _recipe_env(value: object) -> Iterator[str]:
             yield from _recipe_env(child)
 
 
+# Raise the generation when code changes rollout behavior without changing a keyed setting.
+SCAN_GENERATION = 1
 SCAN_ROLLOUT_KEYS = (
     "context_budget",
-    "environment",
-    "trajectory_runner.command_timeout",
-    "trainer.max_prompt_length",
-    "trainer.policy.model",
     "generator.model_dtype",
-    "generator.timeout_multiplier",
-    "generator.error_handling",
     "generator.chat_template",
     "generator.chat_template_kwargs",
     "generator.engine_init_kwargs.tool_parser",
     "generator.engine_init_kwargs.enable_auto_tools",
     "generator.eval_sampling_params",
     "generator.eval_n_samples_per_prompt",
+    "generator.error_handling",
     "generator.loop_judge",
     "generator.trajectory_reward_shaping",
-    "generator.apply_overlong_filtering",
-    "generator.rope_scaling",
-    "generator.rope_theta",
     "generator.speculative_decoding",
-)
-
-
-SCAN_REPORT_KEYS = (
-    *(key for key in SCAN_ROLLOUT_KEYS if key != "environment"),
+    "trainer.rope_scaling",
+    "trainer.rope_theta",
+    "trainer.policy.model.lora.adapter_path",
+    "environment.task_sessions.factory_order",
+    "environment.task_sessions.local",
+    "environment.task_sessions.remote_judge",
+    "environment.task_sessions.daytona",
+    "environment.task_sessions.evaluation_backend_options",
+    "environment.task_sessions.retry",
     "environment.task_sessions.agent_harnesses",
-    "generator.max_turns",
-    "generator.max_input_length",
-    "generator.engine_init_kwargs.max_model_len",
-    "generator.sampling_params.max_generate_length",
+    "environment.task_sessions.task_spec.default_harness",
+    "environment.task_sessions.task_spec.harness_by_dataset",
+    "environment.task_sessions.task_spec.by_dataset",
+    "environment.task_sessions.task_spec.by_family",
+    "environment.task_sessions.task_spec.online_setup_families",
+    "environment.task_sessions.task_spec.task_machine_by_backend",
+    "environment.task_sessions.task_spec.session",
+    "environment.task_sessions.task_spec.task_machine",
+    "environment.task_sessions.task_spec.linux_task_resources",
+    "environment.task_sessions.task_spec.verifier_machine",
+    "environment.task_sessions.task_spec.image_verifier_resources",
 )
+_SCAN_DEFAULTS = REPO_ROOT / "vendor/skyrl/skyrl-train/skyrl_train/config"
 
 
-def scan_launches(attempts: Collection[AttemptRecord]) -> tuple[AttemptRecord | None, list[dict]]:
-    """Find the latest configured scan attempt and project launch provenance."""
-    latest = max((row for row in attempts if row.config is not None), key=lambda row: row.started_at or "", default=None)
-    return latest, [
-        row.model_dump(include={"attempt_id", "started_at", "vllm_version"})
-        | (row.index.model_dump(include={"source_revision", "branch"}) if row.index is not None else {})
-        for row in attempts
-    ]
+def _effective_scan_settings(config: dict) -> dict:
+    defaults = yaml.safe_load((_SCAN_DEFAULTS / "ppo_base_config.yaml").read_text())
+    sessions = yaml.safe_load((_SCAN_DEFAULTS / "task_session_config/default.yaml").read_text())
+    effective = merge_mappings(merge_mappings(defaults, {"environment": {"task_sessions": sessions}}), config)
+    for key, value in ContextBudget.model_validate(config["context_budget"]).derived_values().items():
+        set_path(effective, key, value)
+    sampling = effective["generator"]["eval_sampling_params"]
+    if sampling.get("max_generate_length") == "${generator.sampling_params.max_generate_length}":
+        sampling["max_generate_length"] = effective["generator"]["sampling_params"]["max_generate_length"]
+    return {key: value for key in SCAN_ROLLOUT_KEYS if (value := get_path(effective, key)) is not MISSING}
 
 
 def _scan_name(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
     model = spec.model
     if not isinstance(model, ResolvedModelLocator):
         model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
-    rollout = {key: value for key in SCAN_ROLLOUT_KEYS if (value := get_path(config, key)) is not MISSING}
     digest = canonical_sha256(
         {
             "model": (model.identity, model.uri, model.tokenizer_uri, model.tokenizer_revision),
             "fixed_reply_tokens": preset.recipe.fixed_reply_tokens,
-            "config": rollout,
+            "config": _effective_scan_settings(config),
+            "generation": SCAN_GENERATION,
         }
     )
     model_name = "-".join(PurePosixPath(model.identity.partition("@")[0]).parts[-2:])
-    return f"{spec.model_family or 'model'}-{model_name}-{digest}"
+    return f"{spec.model_family or 'model'}-{model_name}-g{SCAN_GENERATION}-{digest}"
 
 
 def run_step(

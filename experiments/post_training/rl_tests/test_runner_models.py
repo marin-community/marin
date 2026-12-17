@@ -879,9 +879,17 @@ def test_scan_store_tracks_rollout_inputs(selection, tmp_path, monkeypatch):
     resolved = spec.model.resolve(StepContext.for_fingerprint(deps=spec.model.deps()))
     restaged = replace(resolved, local_path="/tmp/alternate-staging")
     assert rl_compose.run_step(preset, replace(spec, model=restaged)).path() == original
-    for key, value in (("tool_parser", "alternate_parser"), ("enable_auto_tools", False)):
-        tool_config = yaml.safe_load(spec.config_yaml)
-        tool_config["generator"]["engine_init_kwargs"][key] = value
-        assert rl_compose.run_step(preset, replace(spec, config_yaml=yaml.safe_dump(tool_config))).path() != original
-    config["generator"]["eval_sampling_params"]["temperature"] = 0.25
-    assert rl_compose.run_step(preset, replace(spec, config_yaml=yaml.safe_dump(config))).path() != original
+    timeout_key = "environment.task_sessions.task_spec.session.tool_turn_timeout"
+    for key, value, same_store in (
+        ("generator.engine_init_kwargs.tool_parser", "alternate_parser", False),
+        ("generator.eval_sampling_params.temperature", 0.25, False),
+        (timeout_key, 90, True),
+        (timeout_key, 91, False),
+    ):
+        changed = deepcopy(config)
+        rl_compose.set_path(changed, key, value)
+        assert (
+            rl_compose.run_step(preset, replace(spec, config_yaml=yaml.safe_dump(changed))).path() == original
+        ) == same_store
+    monkeypatch.setattr(rl_compose, "SCAN_GENERATION", rl_compose.SCAN_GENERATION + 1)
+    assert rl_compose.run_step(preset, spec).path() != original

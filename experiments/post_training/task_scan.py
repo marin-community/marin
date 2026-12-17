@@ -8,15 +8,16 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import click
-from finestore.rl.rollouts import GradeStatus
+from finestore.reader import ReadView
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, GradeStatus
 from finestore.rl.run_records import read_attempts, run_records_root
 from finestore.rl.strata import MembershipState, SelectionManifest, read_selection_manifest
-from finestore.rl.task_scan import read_scan_rollouts, scan_progress
+from finestore.rl.task_scan import SCAN_EVALUATION, read_scan_rollouts, scan_progress
 from skyrlrecipe.documents import MISSING, get_path
 
 from experiments.post_training.task_sets import task_set_ref
 
-from .rl_compose import SCAN_REPORT_KEYS, native_swesmith_selection, scan_launches, selection_artifact, selection_summary
+from .rl_compose import SCAN_ROLLOUT_KEYS, native_swesmith_selection, selection_artifact, selection_summary
 
 
 def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) -> tuple[dict, list[dict]]:
@@ -68,12 +69,44 @@ def main(store: str, tasks: str, output: Path | None) -> None:
     manifest = read_selection_manifest(selection.path())
     if manifest is None:
         raise click.ClickException("The locked selection has no manifest")
-    latest, launches = scan_launches(read_attempts(store).values())
+    attempts = read_attempts(store).values()
+    latest = max((row for row in attempts if row.config is not None), key=lambda row: row.started_at or "", default=None)
     if latest is None or latest.config is None:
         raise click.ClickException("The store has no recorded scan attempts")
     config = latest.config
     families, per_task = summarize(store, manifest, tuple(config["skyrl"]["generator"]["scan_stages"]))
-    settings = {key: value for key in SCAN_REPORT_KEYS if (value := get_path(config["skyrl"], key)) is not MISSING}
+    keys = (
+        *SCAN_ROLLOUT_KEYS,
+        "generator.max_turns",
+        "generator.max_input_length",
+        "generator.engine_init_kwargs.max_model_len",
+        "generator.sampling_params.max_generate_length",
+    )
+    settings = {key: value for key in keys if (value := get_path(config["skyrl"], key)) is not MISSING}
+    rows = ReadView(run_records_root(store)).iter_rows(
+        ROLLOUT_ATTEMPTS_TABLE, columns=("attempt_id",), where=[("evaluation", "==", SCAN_EVALUATION)]
+    )
+    counts = Counter(row["attempt_id"] for row in rows)
+    launches = []
+    for row in attempts:
+        launch = row.config or {}
+        layout = {
+            key: value
+            for key, value in get_path(launch, "skyrl.generator", {}).items()
+            if key.startswith("inference_engine_") or key == "num_inference_engines"
+        }
+        index = row.index.model_dump(include={"source_revision", "branch", "tree_hash"}) if row.index is not None else {}
+        launches.append(
+            row.model_dump(include={"attempt_id", "started_at", "vllm_version"})
+            | index
+            | {
+                "rollouts": counts[row.attempt_id],
+                "seed": get_path(launch, "run.seed", None),
+                "engine_layout": layout,
+                "allocation": get_path(launch, "iris.allocation", None),
+                "cluster": get_path(launch, "iris.cluster", None),
+            }
+        )
     model = config["inputs"]["model"]["identity"]
     click.echo(
         json.dumps(
