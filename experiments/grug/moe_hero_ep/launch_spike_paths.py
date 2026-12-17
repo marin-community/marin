@@ -11,6 +11,10 @@ five, in any set of heads, an edited view of the spike, and rescores the same te
 It also tests directly whether the spike means "do not read this token": attention to spiked tokens is blocked, with
 and without the spike hidden from keys and values. The cancelling head always reads the true stream, and the spike's
 direction is taken out of the stream after the attention in every variant.
+
+To say what each head does, every head is also removed alone. The change is split into the true next token, the tokens
+the head reads, the tokens that followed them, and everything already in the document. Rows of random tokens that only
+copying can predict are scored beside the real text.
 """
 
 import dataclasses
@@ -37,6 +41,7 @@ from marin.experiment.cli import build_options
 from rigging.filesystem.storage_path import prefix_join
 
 from experiments.grug.dispatch import dispatch_grug_training_run
+from experiments.grug.moe_hero_ep.copy_rows import COPY_KINDS, copy_rows, predicts
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_branch_ablation import PROBE_SEQ_LEN, probe_batch
 from experiments.grug.moe_hero_ep.launch_head_probe import recorded_attention
@@ -65,9 +70,14 @@ _PER_ROW = P(_BATCH_SPEC[0], None, None, None)
 WITHOUT_BELOW = 1 / 15
 WITH_ABOVE = 5 / 6
 SPIKED_ABOVE = 1 / 2
-CLASSES = ("all", "without", "with")
+CLASSES = ("all", "without", "with", *COPY_KINDS)
+COPY_ROWS_PER_KIND = 16
+DOCUMENT_START = 4
+"""Heads park attention on a document's first tokens, so those do not count as tokens a head reads."""
 TOP_TOKENS = 5
 TOP_KEYS = 4
+HEAD_EXAMPLES = 40
+HEAD_REMOVED = "head {}, write nothing"
 
 
 class Path(StrEnum):
@@ -167,7 +177,7 @@ def build_variants(num_heads: int, canceller: int, strong: tuple[int, ...]) -> d
             variants[f"{group}, write {output}"] = Variant(heads, output=output)
     for head in others:
         variants[f"head {head}, hidden: all"] = Variant((head,), ALL_PATHS)
-        variants[f"head {head}, write nothing"] = Variant((head,), output=Output.NOTHING)
+        variants[HEAD_REMOVED.format(head)] = Variant((head,), output=Output.NOTHING)
     return variants
 
 
@@ -196,6 +206,11 @@ def run_probe(config: SpikePathsConfig) -> dict[str, np.ndarray]:
     other -= (other @ unit) * unit
     other /= np.linalg.norm(other)
     probe = probe_batch(base.data, config.num_rows, PROBE_SEQ_LEN)
+    synthetic, copied = copy_rows(np.random.default_rng(0), COPY_ROWS_PER_KIND, PROBE_SEQ_LEN)
+    kinds = np.repeat(np.arange(len(COPY_KINDS) + 1), [config.num_rows, *[COPY_ROWS_PER_KIND] * len(COPY_KINDS)])
+    tokens = np.concatenate([probe.tokens, synthetic]).astype(np.int32)
+    segments = np.concatenate([probe.segment_ids, np.zeros_like(synthetic)]).astype(np.int32)
+    loss_weight = np.concatenate([probe.loss_weight, predicts(copied)]).astype(np.float32)
     example_rows = np.linspace(0, config.num_rows - 1, config.example_rows).round().astype(int)
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
     to_dropless = functools.partial(_to_dropless_local, implementation=base.dropless_moe_implementation)
@@ -242,7 +257,8 @@ def run_probe(config: SpikePathsConfig) -> dict[str, np.ndarray]:
             normed = (normed * shrink).astype(normed.dtype)
         if view == View.UNSHRUNK:
             normed = (normed / shrink).astype(normed.dtype)
-        return block.attn_gated_norm(normed)
+        # XLA rejects a bf16 argument that feeds a matrix product directly, so the views cross between programs as fp32.
+        return block.attn_gated_norm(normed).astype(jnp.float32)
 
     def head_reads(block, normed, mask) -> dict[Path, jax.Array]:
         """Per head: query, key and value as the model hands them to its attention backend, and the output gate."""
@@ -264,7 +280,7 @@ def run_probe(config: SpikePathsConfig) -> dict[str, np.ndarray]:
         u = jnp.asarray(unit)
         ordinary = ids != BOS_ID
         spiked = ordinary & (size > SPIKED_ABOVE * HIGH_SPIKE)
-        own_reads, edited_reads = head_reads(block, own, mask), head_reads(block, edited, mask)
+        own_reads, edited_reads = (head_reads(block, x.astype(before.dtype), mask) for x in (own, edited))
         reads = {
             path: jnp.where(switches["paths"][i][None, None, :, None], edited_reads[path], own_reads[path])
             for i, path in enumerate(Path)
@@ -309,19 +325,53 @@ def run_probe(config: SpikePathsConfig) -> dict[str, np.ndarray]:
                 else jnp.sum(jnp.exp(reference) * (reference - logp), axis=-1)
             ),
         }
+        each_weight, each_index = jax.lax.top_k(attention, TOP_KEYS)
         shown = jnp.einsum("bhqk,gh->bqgk", attention, jnp.asarray(shown_heads / shown_heads.sum(1, keepdims=True)))
         key_weight, key_index = jax.lax.top_k(shown, TOP_KEYS)
         examples = {"top_ids": top_ids, "top_logp": top_logp, "key_weight": key_weight, "key_index": key_index}
+        examples |= {
+            "head_key_weight": jnp.moveaxis(each_weight, 1, 2),
+            "head_key_index": jnp.moveaxis(each_index, 1, 2),
+        }
         examples = {name: x[jnp.asarray(example_rows)] for name, x in replicated(examples).items()}
         # Attention given to spiked keys, beside the share of readable keys that are spiked.
         to_spiked = jnp.einsum("bhqk,bk->bhq", attention, spiked.astype(jnp.float32))
         readable = mask.materialize_mask(ids.shape[1], ids.shape[1]).astype(jnp.float32)
         available = jnp.einsum("bqk,bk->bq", readable, spiked.astype(jnp.float32)) / jnp.sum(readable, axis=-1)
         total = jnp.sum(weights, axis=(0, 2))
+        before_edit = logp if reference is None else reference
+        effect = before_edit - logp  # what the chosen heads add to each token's log probability
+        position = jnp.arange(ids.shape[1])
+        from_start = position - jax.lax.cummax(jnp.where(is_first, position, 0), axis=1)
+        one_hot = jax.nn.one_hot(ids, logp.shape[-1], dtype=jnp.float32)
+        one_hot_next = jnp.pad(one_hot[:, 1:], ((0, 0), (0, 1), (0, 0)))
+        read = jnp.einsum("bhqk,h->bqk", attention, chosen / jnp.sum(chosen))
+        read = read * (from_start >= DOCUMENT_START)[:, None, :]
+        read_total = jnp.einsum("bqk,bcq->c", read, weights, out_sharding=P())
+        is_past = (position[:, None] > position[None, :])[None]
+
+        def on_tokens(values, tokens):  # [B, Q, V] values at the token each key holds
+            return jnp.einsum("bqv,bkv->bqk", values, tokens)
+
+        same = on_tokens(one_hot, one_hot) * readable * is_past
+        is_new = jnp.sum(same, axis=-1) == 0  # the token's first time in its document
+        probability_change = jnp.exp(before_edit) - jnp.exp(logp)
+        in_document = on_tokens(probability_change, one_hot) * readable * is_new[:, None, :]
         stats = {
             "to_spiked": jnp.einsum("bhq,bcq->ch", to_spiked, weights, out_sharding=P()) / total[:, None],
             "available": jnp.einsum("bq,bcq->c", available, weights, out_sharding=P()) / total,
             "picked_mean": picked_mean,
+            # Mean change in log probability of the tokens read, and of the tokens that followed them.
+            "effect_on_read": (
+                jnp.einsum("bqk,bqk,bcq->c", read, on_tokens(effect, one_hot), weights, out_sharding=P()) / read_total
+            ),
+            "effect_on_next": (
+                jnp.einsum("bqk,bqk,bcq->c", read * is_past, on_tokens(effect, one_hot_next), weights, out_sharding=P())
+                / jnp.einsum("bqk,bcq->c", read * is_past, weights, out_sharding=P())
+            ),
+            "read_share": read_total / total,
+            "effect_on_document": jnp.einsum("bqk,bcq->c", in_document, weights, out_sharding=P()) / total,
+            "effect_on_vocabulary": jnp.einsum("bqv,bcq->cv", effect, weights, out_sharding=P())[:3] / total[:3, None],
         }
         return replicated(per_token), examples, replicated(stats), logp
 
@@ -338,15 +388,17 @@ def run_probe(config: SpikePathsConfig) -> dict[str, np.ndarray]:
 
     with set_mesh(mesh):
         params = load_checkpoint_params(base.model, base.checkpoint, mesh=mesh, mp=base.trainer.mp)
-        ids, segment_ids = on_mesh(probe.tokens), on_mesh(probe.segment_ids)
+        ids, segment_ids = on_mesh(tokens), on_mesh(segments)
         before, mlp_out, size = stream(params, ids, segment_ids)
         spike_size = np.asarray(jax.jit(replicated)(size))
-        scored = probe.loss_weight * (probe.tokens != BOS_ID)
+        scored = loss_weight * (tokens != BOS_ID)
+        is_real = kinds[:, None] == 0
         has = {
-            "all": np.ones_like(scored),
-            "without": spike_size < WITHOUT_BELOW * HIGH_SPIKE,
-            "with": spike_size > WITH_ABOVE * HIGH_SPIKE,
+            "all": np.broadcast_to(is_real, scored.shape),
+            "without": is_real & (spike_size < WITHOUT_BELOW * HIGH_SPIKE),
+            "with": is_real & (spike_size > WITH_ABOVE * HIGH_SPIKE),
         }
+        has |= {kind: np.broadcast_to(kinds[:, None] == i + 1, scored.shape) for i, kind in enumerate(COPY_KINDS)}
         class_weight = np.stack([scored * has[name] for name in CLASSES], axis=1).astype(np.float32)
         weights = jax.make_array_from_callback(
             class_weight.shape,
@@ -354,9 +406,10 @@ def run_probe(config: SpikePathsConfig) -> dict[str, np.ndarray]:
             functools.partial(operator.getitem, class_weight),
         )
         out = {
-            "tokens": probe.tokens,
-            "segment_ids": probe.segment_ids,
-            "loss_weight": probe.loss_weight,
+            "tokens": tokens,
+            "segment_ids": segments,
+            "loss_weight": loss_weight,
+            "kinds": kinds,
             "sets": np.asarray(probe.sets),
             "spike_size": spike_size,
             "example_rows": example_rows,
@@ -368,6 +421,7 @@ def run_probe(config: SpikePathsConfig) -> dict[str, np.ndarray]:
         # Variants that share a view sit together, so only one edited stream is held.
         edited, held = own, None
         reference, baseline = None, {}
+        heads_removed = {HEAD_REMOVED.format(head): head for head in range(num_heads)}
         means: dict[tuple[int, ...], jax.Array] = {}
         score = functools.partial(finish, params, before, mlp_out, size, ids, segment_ids, own)
 
@@ -389,12 +443,33 @@ def run_probe(config: SpikePathsConfig) -> dict[str, np.ndarray]:
             del logp
             for key, value in per_token.items():
                 out[f"{key}_sum/{name}"] = np.einsum("bq,bcq->bc", value, class_weight)
-            if not name.startswith("head "):
+            own_keys = ("picked_mean", "effect_on_vocabulary")
+            if name.startswith("head "):
+                out |= {f"{key}/{name}": np.asarray(value) for key, value in stats.items() if key not in own_keys}
+            else:
                 out[f"loss_change/{name}"] = (per_token["loss"] - baseline["loss"]).astype(np.float16)
                 out[f"entropy_change/{name}"] = (per_token["entropy"] - baseline["entropy"]).astype(np.float16)
-                out |= {f"{key}/{name}": np.asarray(value) for key, value in stats.items() if key != "picked_mean"}
+                out |= {f"{key}/{name}": np.asarray(value) for key, value in stats.items() if key not in own_keys}
+            each_head = {key: np.asarray(examples.pop(key)) for key in ("head_key_weight", "head_key_index")}
+            examples = {key: np.asarray(value) for key, value in examples.items()}
             if name in EXAMPLE_VARIANTS:
-                out |= {f"{key}/{name}": np.asarray(value) for key, value in examples.items()}
+                out |= {f"{key}/{name}": value for key, value in examples.items()}
+            if name == UNEDITED:
+                own_examples = examples | each_head
+            if name in heads_removed:
+                # Where removing the head moves the prediction most: at most one place per 64 tokens of a row.
+                moved = per_token["kl"][example_rows] * scored[example_rows]
+                blocks = moved.reshape(len(moved), -1, min(64, moved.shape[1]))
+                at = blocks.argmax(-1) + np.arange(blocks.shape[1]) * blocks.shape[2]
+                row, block_at = np.unravel_index(np.argsort(-blocks.max(-1), axis=None)[:HEAD_EXAMPLES], at.shape)
+                where, head = (row, at[row, block_at]), heads_removed[name]
+                out[f"example_at/{name}"] = np.stack([example_rows[row], where[1]])
+                out[f"example_kl/{name}"] = moved[where]
+                out[f"example_without/{name}"] = examples["top_ids"][where]
+                out[f"example_with/{name}"] = own_examples["top_ids"][where]
+                for key in each_head:
+                    out[f"example_{key}/{name}"] = own_examples[key][where][:, head]
+                out[f"effect_on_vocabulary/{name}"] = np.asarray(stats["effect_on_vocabulary"]).astype(np.float16)
             change = out[f"loss_sum/{name}"].sum(0) - out[f"loss_sum/{UNEDITED}"].sum(0)
             logger.info("PATHS %s: %s", name, np.round(change / class_weight.sum((0, 2)), 4).tolist())
         out |= {"loss": baseline["loss"], "entropy": baseline["entropy"]}
@@ -407,7 +482,7 @@ def run_probe(config: SpikePathsConfig) -> dict[str, np.ndarray]:
             return jax.sharding.reshard(losses, P())
 
         out["loss_model"] = np.asarray(own_losses(params, ids, segment_ids))
-        gap = np.average(out["loss"] - out["loss_model"], weights=probe.loss_weight)
+        gap = np.average(out["loss"] - out["loss_model"], weights=loss_weight)
         logger.info("PATHS unedited minus model loss %.5f", gap)
     return out
 
@@ -458,8 +533,8 @@ def main(run_id: str, means: str, checkpoint: str) -> ArtifactStep[HeroThroughpu
             canceller=40,
             strong_heads=(1, 44, 2),
             means_path=means,
-            num_rows=128,
-            example_rows=32,
+            num_rows=96,
+            example_rows=48,
             output_path=ctx.output_path,
         )
 
