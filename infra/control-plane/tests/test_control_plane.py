@@ -766,12 +766,12 @@ def test_cloudflare_access_gating_and_policy_isolation(
         assert service_policy.inputs["decision"] == "non_identity"
         assert len(service_policy.inputs["includes"]) == 1
 
-        # Iris attaches both reusable policies by ID, pins allowed_idps, and matches live cookie flags.
+        # Iris attaches both reusable policies by ID, pins allowed_idps, and leaves cookie flags unset as live.
         assert apps[IRIS_PUBLIC_HOST]["name"] == "iris"
         assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "24h"
         assert apps[IRIS_PUBLIC_HOST]["allowedIdps"] == ["idp-1", "idp-2"]
-        assert apps[IRIS_PUBLIC_HOST]["httpOnlyCookieAttribute"] is False
-        assert apps[IRIS_PUBLIC_HOST]["enableBindingCookie"] is False
+        assert "httpOnlyCookieAttribute" not in apps[IRIS_PUBLIC_HOST]
+        assert "enableBindingCookie" not in apps[IRIS_PUBLIC_HOST]
         assert "sameSiteCookieAttribute" not in apps[IRIS_PUBLIC_HOST]
         iris_policy_refs = apps[IRIS_PUBLIC_HOST]["policies"]
         assert iris_policy_refs == [

@@ -201,8 +201,6 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             type="self_hosted",
             session_duration=IRIS_SESSION_DURATION,
             allowed_idps=list(args.iris_allowed_idps),
-            http_only_cookie_attribute=False,
-            enable_binding_cookie=False,
             policies=[
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(
                     id=self.iris_human_policy.id,
