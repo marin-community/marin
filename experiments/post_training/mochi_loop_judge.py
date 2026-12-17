@@ -19,6 +19,7 @@ from experiments.post_training import rl
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
 from experiments.post_training.rl_presets import (
     STOP_TOKEN_IDS,
+    Draft,
     Layout,
     ModelPresets,
     Preset,
@@ -42,7 +43,7 @@ _INITIALIZER = ArtifactHfModel(
 # Both arms share one layout: PP24/CP4/EP4/TP1 with 96 policy GPUs (PP16 was
 # disqualified at legal maximum). The inference engines keep the serving shape
 # (5 engines, TP1/PP1, DP16/EP16) and the dspark draft model.
-_DSPARK = sections.SpeculatorModel(
+_DSPARK = sections.DraftModel(
     source_uri="s3://marin-us-east-08a/marin/checkpoints/dspark/mochi/ablation-interleaved-two-layer/2026.11.25-skyrl",
     source_identity="sha256:e163ef4fb50cbdfd578f1d26a27adf35b7c22e5a597a8da63b4591a2190aa468",
 )
@@ -224,7 +225,7 @@ def _arm(name: str, recipe: Recipe) -> Preset:
         checkpoints="none",
         tasks=_POOL_NAME,
         model=_INITIALIZER,
-        speculative_decoding_model=_DSPARK,
+        default_draft=Draft("dspark-two-layer", target=_INITIALIZER.step, model=_DSPARK),
         evaluations=(),
         seed=20261020,
         sample_namespace="datasets/mochi-rl",
