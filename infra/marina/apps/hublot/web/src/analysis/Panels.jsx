@@ -98,7 +98,8 @@ export function SliceDetails({ slice }) {
 
 export const Stops = memo(function Stops({ data, stops, inspect, offset, page, domain }) {
   const [metric, setMetric] = useState('stops');
-  const { rows, matrix, total, limits, has_elapsed: hasElapsed, has_loops: hasLoops, bin_size: binSize } = stops;
+  const { rows, matrix, total, limits, has_elapsed: hasElapsed, has_attempt_elapsed: hasAttemptElapsed,
+    has_loops: hasLoops, bin_size: binSize } = stops;
   const reasons = matrix.columns.filter((name) => name !== 'finished' && name !== 'unrecorded');
   const matrixColumns = ['total_turn_timeout', 'length', 'error', 'max_turns', 'repetition', 'other', 'finished', 'unrecorded']
     .filter((name) => matrix.columns.includes(name));
@@ -160,7 +161,8 @@ export const Stops = memo(function Stops({ data, stops, inspect, offset, page, d
       {limits.length > 0 && <p className="analysis-note">Recorded limits · {limits.map(([source, kind, seconds]) =>
         groupLabel(source) + ' ' + label(kind) + ' ' + countText(seconds) + '\u00a0s').join(' · ')}</p>}
       <div className="analysis-table-scroll"><table className="analysis-table">
-        <thead><tr>{['Lease step', 'Source', 'Timeout kind', 'Rollouts', 'Limit (s)', ...(hasElapsed ? ['Deadline elapsed (s)'] : []), 'Attempt hours', ...(hasLoops ? ['Loop hits'] : [])].map((name) =>
+        <thead><tr>{['Lease step', 'Source', 'Timeout kind', 'Rollouts', ...(limits.length ? ['Limit (s)'] : []),
+          ...(hasElapsed ? ['Deadline elapsed (s)'] : []), ...(hasAttemptElapsed ? ['Attempt hours'] : []), ...(hasLoops ? ['Loop hits'] : [])].map((name) =>
           <th key={name}>{name}</th>)}</tr></thead>
         <tbody>{rows.map((row) => <tr key={JSON.stringify([row.step, row.source, row.stop, row.timeout, row.limit])}>
           <td><button className="analysis-text-button" onClick={() => inspect({
@@ -168,14 +170,14 @@ export const Stops = memo(function Stops({ data, stops, inspect, offset, page, d
             timeout: row.timeout, timeout_limit: row.limit, missing_limit: row.limit == null,
           })}>{row.step}</button></td>
           <td title={row.source ?? undefined}>{groupLabel(row.source)}</td>
-          <td>{label(row.timeout)}</td><td>{countText(row.count)}</td><td>{countText(row.limit)}</td>
+          <td>{label(row.timeout)}</td><td>{countText(row.count)}</td>{limits.length > 0 && <td>{countText(row.limit)}</td>}
           {hasElapsed && <td>{row.elapsed.count ? <details><summary>Median {measure(row.elapsed.median)}</summary>
             {row.limit > 0 && <meter value={Math.min(1, row.elapsed.p90 / row.limit)} min="0" max="1"
               title="P90 elapsed relative to the configured timeout limit" />}
             <Statistics stats={row.elapsed} /></details> : '—'}</td>}
-          <td>{row.attempt_elapsed.count ? <details><summary>Median {measure(row.attempt_elapsed.median / 3600)} h</summary>
+          {hasAttemptElapsed && <td>{row.attempt_elapsed.count ? <details><summary>Median {measure(row.attempt_elapsed.median / 3600)} h</summary>
             <Statistics stats={Object.fromEntries(Object.entries(row.attempt_elapsed).map(([key, value]) =>
-              [key, value == null || key === 'count' ? value : value / 3600]))} /></details> : '—'}</td>
+              [key, value == null || key === 'count' ? value : value / 3600]))} /></details> : '—'}</td>}
           {hasLoops && <td>{row.loops == null ? '—' : Object.entries(row.loops).map(([detector, n]) => detector + ' ' + n).join(', ') || '0'}</td>}
         </tr>)}</tbody>
       </table></div>

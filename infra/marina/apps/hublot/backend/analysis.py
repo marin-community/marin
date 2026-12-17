@@ -1035,6 +1035,7 @@ def analysis_router(
                     "matrix": matrix | {"steps": stop_chart(bins)},
                     "limits": sorted(limits, key=lambda key: (key[0] or "", key[1], key[2])),
                     "has_elapsed": any(row["elapsed"]["count"] for row in rows),
+                    "has_attempt_elapsed": any(row["attempt_elapsed"]["count"] for row in rows),
                     "has_loops": any(row["loops"] is not None for row in rows),
                 }
             )

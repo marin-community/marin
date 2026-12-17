@@ -77,7 +77,9 @@ export const Findings = memo(function Findings({ data, inspect, change, scope })
   const active = ranked[metric].filter((key) => issues[key].verdict.level !== 'ok');
   const steady = ranked[metric].filter((key) => issues[key].verdict.level === 'ok');
   const first = issues[active[0]];
-  const source = first?.sources.find(({ name }) => name != null);
+  const [source] = first ? largestExcess(first.sources.filter(({ name }) => name != null)
+    .map(({ name, rollouts, generated }) => ({ name, total: generated, fraction: rollouts / generated,
+      baseline: first.rollouts / funnel.generated[0] })), 1) : [];
   const takeaway = first ? `${lossReason(first.reason)}${source ? ` in ${sliceName(source.name)}` : ''}.` : null;
   const card = (key) => <Issue key={key} issue={issues[key]} total={funnel.generated[0]}
     generatedTokens={funnel.generated[1]} metric={metric} resume={resume} inspect={inspect} change={change} scope={scope} />;

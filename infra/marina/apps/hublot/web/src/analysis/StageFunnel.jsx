@@ -8,12 +8,13 @@ const HATCH = '#8a98a6';
 const SMALL_SHARE = 0.025;
 const NO_SOURCES = [];
 
-const ReasonSources = memo(function ReasonSources({ sources, stage, reason, inspect }) {
-  const show = ({ name, rollouts, generated }) => <button type="button" key={name ?? ''} className="analysis-text-button"
+const ReasonSources = memo(function ReasonSources({ sources, stage, reason, inspect, unit }) {
+  const show = ({ name, rollouts, generated, tokens, generated_tokens: tokenTotal }) => <button type="button" key={name ?? ''} className="analysis-text-button"
     title={name ?? undefined} onClick={() => inspect({ loss_stage: stage === 'unknown' ? null : stage,
       missing_record: stage === 'unknown', loss_reasons: reason,
       ...(name == null ? { missing_source: true } : { source: name }) })}>
-    {groupLabel(name)} · {count(rollouts)} ({share(rollouts, generated)} of source)
+    {groupLabel(name)} · {unit === 'tokens' ? `${compactCount.format(tokens)} tokens (${share(tokens, tokenTotal)})`
+      : `${count(rollouts)} rollouts (${share(rollouts, generated)})`}
   </button>;
   return <div className="stage-sources">{sources.slice(0, 3).map(show)}
     {sources.length > 3 && <details><summary>+{sources.length - 3} more</summary>{sources.slice(3).map(show)}</details>}
@@ -42,7 +43,7 @@ function FunnelRow({ row, total, unit, inspect, records, missing }) {
         {lossReason(key)} <strong>{format(size[measure])}</strong>
       </button>
       {!!records[key]?.sources.length && <details className="stage-detail-sources"><summary>Sources</summary>
-        <ReasonSources sources={records[key]?.sources ?? NO_SOURCES} stage={row.stage} reason={key} inspect={inspect} />
+        <ReasonSources sources={records[key]?.sources ?? NO_SOURCES} stage={row.stage} reason={key} inspect={inspect} unit={unit} />
       </details>}
     </div>;
   return <div className="stage-row" data-stage={row.stage} style={{ '--stage-color': STAGES[row.stage][1] }}>
@@ -118,8 +119,9 @@ function StageTrend({ funnel, findings, unit, boundaries, domain, inspect }) {
         window[1] += total;
       }
       const [before, after] = totals.map(([lost, total]) => total ? lost / total : null);
-      if (before != null && after != null && share(before, 1) !== share(after, 1) && Math.abs(after - before) > (shift?.size ?? 0)) {
-        shift = { name: line.name, before, after, size: Math.abs(after - before) };
+      const impact = Math.abs(after - before) * totals[1][1];
+      if (before != null && after != null && share(before, 1) !== share(after, 1) && impact > (shift?.impact ?? 0)) {
+        shift = { name: line.name, before, after, impact };
       }
     }
   }

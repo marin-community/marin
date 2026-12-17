@@ -178,11 +178,17 @@ def test_findings_rank_measured_costs_and_compare_covered_steps():
     stale = result["issues"]["stale"]
     assert (stale["rollouts"], stale["tokens"], stale["seconds"], stale["timed"]) == (50, 200, 840, 42)
     assert stale["sources"] == [
-        {"name": "alpha", "rollouts": 26, "generated": 72},
-        {"name": "beta", "rollouts": 16, "generated": 54},
-        {"name": "gamma", "rollouts": 8, "generated": 54},
+        {"name": "alpha", "rollouts": 26, "generated": 72, "tokens": 104, "generated_tokens": 288},
+        {"name": "beta", "rollouts": 16, "generated": 54, "tokens": 64, "generated_tokens": 676},
+        {"name": "gamma", "rollouts": 8, "generated": 54, "tokens": 32, "generated_tokens": 584},
     ]
-    assert stale["families"][0] == {"name": "code", "rollouts": 26, "generated": 72}
+    assert stale["families"][0] == {
+        "name": "code",
+        "rollouts": 26,
+        "generated": 72,
+        "tokens": 104,
+        "generated_tokens": 288,
+    }
     assert stale["decision"] == {"rejection_p90": 3, "rejection_count": 26}
     assert result["resume"] == 11 and result["change"]["key"] == "stale"
     assert stale["trend"] == {
@@ -709,7 +715,13 @@ def test_findings_surface_large_absolute_loss_even_without_a_rising_rate():
     funnel = summarize_funnel(cells)
     issue = summarize_findings(cells, funnel["steps"], (), 0)["issues"]["all_pass"]
     assert issue["verdict"]["trend"] == "steady" and issue["verdict"]["level"] == "watch"
-    assert issue["verdict"]["large_source"] == {"name": "solved", "generated": 2000, "rollouts": 1400}
+    assert issue["verdict"]["large_source"] == {
+        "name": "solved",
+        "generated": 2000,
+        "rollouts": 1400,
+        "tokens": 0,
+        "generated_tokens": 0,
+    }
     assert 0 <= issue["verdict"]["act_above"] <= 1
     recent = stage_cells(rows[-100:], {(row.attempt_id, row.rollout_id): stage_outcome(row) for row in rows[-100:]})
     issue = summarize_findings(recent, summarize_funnel(recent)["steps"], (), 0)["issues"]["all_pass"]

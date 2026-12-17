@@ -21,12 +21,19 @@ _LENGTH_WATCH = 0.05
 _LENGTH_ACT = 0.10
 
 
-def _contributors(counts: Counter, totals: Counter) -> list[dict]:
-    average = counts.total() / totals.total() if totals else 0
+def _contributors(counts: Mapping[str | None, Volume], totals: Mapping[str | None, Volume]) -> list[dict]:
+    average = sum(volume.rollouts for volume in counts.values()) / sum(volume.rollouts for volume in totals.values())
     return [
-        {"name": name, "rollouts": count, "generated": totals[name]}
-        for name, count in sorted(
-            counts.items(), key=lambda item: (average * totals[item[0]] - item[1], -item[1], item[0] or "")
+        {
+            "name": name,
+            "rollouts": volume.rollouts,
+            "generated": totals[name].rollouts,
+            "tokens": volume.tokens,
+            "generated_tokens": totals[name].tokens,
+        }
+        for name, volume in sorted(
+            counts.items(),
+            key=lambda item: (average * totals[item[0]].rollouts - item[1].rollouts, -item[1].rollouts, item[0] or ""),
         )
     ]
 
@@ -133,14 +140,17 @@ def summarize_findings(
     gap_cost = Cost()
     reason_steps: dict[StageOutcome, dict[int, Volume]] = defaultdict(lambda: defaultdict(Volume))
     decision_rows: dict[StageOutcome, dict[str | None, list[RolloutFate]]] = defaultdict(lambda: defaultdict(list))
-    totals: list[Counter] = [Counter(), Counter()]
-    contributors: list[dict[StageOutcome, Counter]] = [defaultdict(Counter), defaultdict(Counter)]
+    totals: list[dict[str | None, Volume]] = [defaultdict(Volume), defaultdict(Volume)]
+    contributors: list[dict[StageOutcome, dict[str | None, Volume]]] = [
+        defaultdict(lambda: defaultdict(Volume)),
+        defaultdict(lambda: defaultdict(Volume)),
+    ]
     matrix_counts: list[dict[str | None, Counter]] = [defaultdict(Counter), defaultdict(Counter)]
     matrix_costs: list[Counter] = [Counter(), Counter()]
     for (step, source, family, outcome), cell in cells.items():
         cost = cell.cost
         for total, name in zip(totals, (source, family), strict=True):
-            total[name] += cost.rollouts
+            total[name].add(cost.tokens, cost.rollouts)
         if outcome.stage is Stage.TRAINED:
             continue
         costs[outcome].merge(cost)
@@ -152,12 +162,12 @@ def summarize_findings(
         if cell.decision_rows:
             decision_rows[outcome][source].extend(cell.decision_rows)
         for index, name in enumerate((source, family)):
-            contributors[index][outcome][name] += cost.rollouts
+            contributors[index][outcome][name].add(cost.tokens, cost.rollouts)
             matrix_counts[index][name]["missing" if missing else outcome.stage] += cost.rollouts
             if not missing:
                 matrix_costs[index][name] += cost.tokens
 
-    generated = totals[0].total()
+    generated = sum(volume.rollouts for volume in totals[0].values())
     length_rate = length_stops / generated if generated else 0.0
     length_verdict: dict = {
         "rate": length_rate,
@@ -232,8 +242,8 @@ def summarize_findings(
 
     matrix = {
         group: [
-            {"name": name, "generated": total[name], "tokens": token_cost[name], "cells": counts[name]}
-            for name in sorted(total, key=lambda name: (-token_cost[name], -total[name], name or ""))
+            {"name": name, "generated": total[name].rollouts, "tokens": token_cost[name], "cells": counts[name]}
+            for name in sorted(total, key=lambda name: (-token_cost[name], -total[name].rollouts, name or ""))
         ]
         for group, total, counts, token_cost in zip(
             ("source", "family"), totals, matrix_counts, matrix_costs, strict=True

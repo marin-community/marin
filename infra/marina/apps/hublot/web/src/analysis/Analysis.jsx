@@ -167,7 +167,7 @@ function TokenInspector({ read, base, row, commit, run, date, followLink, close 
     ['Clipped-low tokens', record.clipped_low_tokens], ['Clipped-high tokens', record.clipped_high_tokens],
     ['Nonfinite tokens', record.nonfinite_tokens], ['First nonfinite token', record.first_nonfinite_token],
     ['First nonfinite field', record.first_nonfinite_field],
-  ];
+  ].filter(([, value]) => value != null);
   const missingDecisions = data?.status === 'available'
     ? TOKEN_FIELDS.filter(([key]) => CORRECTION_FIELDS.has(key) && data.tokens.every((token) => token[key] == null))
       .map(([, title]) => title)
@@ -178,7 +178,7 @@ function TokenInspector({ read, base, row, commit, run, date, followLink, close 
       <button type="button" onClick={close}>Back to rollouts</button></div>
     <ReadError result={result}>Could not read the token trace.</ReadError>
     {result.pending && <p className="analysis-note" role="status">Reading the recorded token trace…</p>}
-    {facts && <dl className="analysis-statistics">{facts.map(([name, value]) =>
+    {!!facts?.length && <dl className="analysis-statistics">{facts.map(([name, value]) =>
       <div key={name}><dt>{name}</dt><dd>{display(value)}</dd></div>)}</dl>}
     {data?.status === 'not_recorded' && <p className="analysis-note">This run’s archive contains rollout records and has no token trace table.</p>}
     {data?.status === 'not_flagged' && <p className="analysis-note">The archive stores traces for flagged or sampled rollouts, and this rollout has no trace.</p>}
@@ -308,7 +308,8 @@ function Inspector({ read, base, selected, close, run, date, commit, followLink,
             <tbody>{rows.map((row) => <tr key={row.attempt_id + '/' + row.rollout_id}>
               <td data-label="Task"><button className="analysis-filter-button" disabled={!row.task_id} onClick={() => drill({ selected_task: row.task_id })}>{row.task_id ?? '—'}</button></td>
               <td data-label="Group"><button className="analysis-filter-button" disabled={!row.group_id} title={row.group_id}
-                onClick={() => drill({ selected_group: row.group_id, selected_attempt: row.attempt_id })}>{row.group_id?.slice(0, 8) ?? '—'}</button></td>
+                onClick={() => drill({ selected_group: row.group_id, selected_attempt: row.attempt_id })}>{row.group_id?.slice(0, 8) ?? '—'}</button>
+                {row.group_id && <> <CopyID value={row.group_id} icon /></>}</td>
               <td data-label="Rollout"><button className="analysis-text-button" title={row.rollout_id} onClick={() => setRollout(row)}>{row.rollout_id.slice(0, 8)}</button> <CopyID value={row.rollout_id} icon /></td>
               <td data-label="Stage evidence">{stageName(row.stage)}{row.stage !== row.loss_evidence && ` · ${lossReason(row.loss_evidence)}`}</td>
               <td data-label="Reward">{display(row.reward_raw)}</td><td data-label="Response tokens">{display(row.response_tokens)}</td>
