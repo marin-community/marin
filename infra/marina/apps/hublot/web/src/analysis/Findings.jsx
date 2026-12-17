@@ -111,7 +111,8 @@ export function SourceMatrix({ findings, runRates, inspect, trainerRecorded }) {
       <table className="analysis-table finding-matrix"><thead><tr><th scope="col">{group === 'source' ? 'Source' : 'Family'}</th>
         <th scope="col">Lost tokens</th>{MATRIX_STAGES.map((stage) => <th key={stage} scope="col">{matrixLabel(stage)}</th>)}</tr></thead>
         <tbody>{(expanded ? rows : rows.slice(0, 10)).map(({ name, generated, tokens, cells }) => <tr key={name ?? ''}>
-          <th scope="row" title={name ?? undefined}>{sliceName(name)}<small>{count(generated)} rollouts</small></th>
+          <th scope="row" title={name ?? undefined}>{sliceName(name)}<small>{count(generated)} rollouts</small>
+            <small className="finding-phone-cost">{compact.format(tokens)} lost tokens</small></th>
           <td title={count(tokens)}>{compact.format(tokens)}</td>
           {MATRIX_STAGES.map((stage) => {
             const missing = stage === 'missing';

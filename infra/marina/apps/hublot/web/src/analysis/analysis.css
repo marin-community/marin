@@ -102,6 +102,7 @@
 #analysis-findings, #analysis-funnel, .analysis-recorded-fates { grid-column: 1 / -1; }
 #analysis-funnel { content-visibility: auto; contain-intrinsic-size: auto 800px; }
 #analysis-stage-trend { content-visibility: auto; contain-intrinsic-size: auto 360px; }
+#analysis-stage-trend .analysis-chart-frame { margin-top: 8px; }
 #analysis-stage-trend .chart-legend { margin-top: 9px; }
 .stage-row { padding: 8px 0 4px; border-top: 1px solid var(--line); }
 .stage-row-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 5px; }
@@ -165,6 +166,7 @@
 .finding-matrix { min-width: 48rem; }
 .finding-matrix thead th { white-space: normal; }
 .finding-matrix tbody th { min-width: 10rem; max-width: 19rem; overflow-wrap: anywhere; }
+.finding-matrix .finding-phone-cost { display: none; }
 .finding-matrix td > button, .finding-matrix td > span {
   display: block; min-width: 3.4rem; min-height: 2rem; padding: 5px; border: 1px solid transparent; border-radius: 4px;
   text-align: center; font: inherit; color: #152b3f; background: #f3f5f7;
@@ -178,6 +180,10 @@
   .analysis-answer { padding: 8px 9px; }
   .analysis-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analysis-filters label select { max-width: 100%; }
+  .finding-matrix { width: 39rem; min-width: 39rem; table-layout: fixed; }
+  .finding-matrix tr > :first-child { position: sticky; left: 0; width: 7.5rem; min-width: 0; background: white; }
+  .finding-matrix tr > :nth-child(2) { display: none; }
+  .finding-matrix .finding-phone-cost { display: block; }
   .analysis-panel .analysis-scroll-hint { display: block; }
   .stage-row-heading { column-gap: 8px; }
   .stage-row-heading h3 { width: auto; }
