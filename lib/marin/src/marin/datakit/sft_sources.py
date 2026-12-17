@@ -75,6 +75,8 @@ _ChatSourceRow = tuple[str, Callable[[], tuple[StepSpec, ...]]]
 
 # These rough mixture weights precede chat conversion and filtering. Safety-v1,
 # Math-v3, and Multilingual-v1 Japanese use file-size estimates until materialization.
+# The math-proofs v3 partitions use the card's recorded generated-token counts. The card
+# records no per-type input tokens, so these omit the prompts until tokenization measures them.
 NEMOTRON_SFT_V3_TOKEN_COUNTS_B: Mapping[str, float] = MappingProxyType(
     {
         "nemotron_sft_v3/agentic_v1/interactive_agent": 0.083861191,
