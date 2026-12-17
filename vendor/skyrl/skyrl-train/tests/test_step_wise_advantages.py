@@ -18,6 +18,7 @@ from skyrl_train.trajectory_runners.types import BatchFields
 
 def step_wise_rloo_trainer() -> RayPPOTrainer:
     cfg = get_default_config()
+    cfg.trainer.batch_builder = "driver"
     cfg.trainer.step_wise_training = True
     cfg.trainer.train_batch_size = 1
     cfg.trainer.policy_mini_batch_size = 1
