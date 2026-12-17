@@ -149,7 +149,7 @@ def terminus_harness(options: TerminusOptions) -> AgentHarness:
 
 
 def terminus_stall_actions(kind: TerminusParser) -> StallActions:
-    """Read the commands of one Terminus reply with the parser that the run also executes them with."""
+    """Return the reader of the commands in one Terminus reply for response format ``kind``."""
     parser = terminus_parser(kind)
 
     def actions(message: Mapping[str, Any]) -> tuple[ToolAction, ...]:
@@ -287,7 +287,7 @@ class Terminus2:
             temperature=options.temperature,
             reasoning_effort=options.reasoning_effort,
         )
-        self._parser = self._get_parser()
+        self._parser = terminus_parser(options.parser)
         self._prompt_template = self._get_prompt_template_path().read_text()
         self._timeout_template = (TEMPLATES / "timeout.txt").read_text()
         self._context_window_manager = ContextWindowManager(self._llm)
@@ -303,9 +303,6 @@ class Terminus2:
         self._proactive_summarization_threshold = options.proactive_summarization_threshold
         self._interleaved_thinking = options.interleaved_thinking
         self._chat = Chat(self._llm, interleaved_thinking=self._interleaved_thinking)
-
-    def _get_parser(self) -> TerminusResponseParser:
-        return terminus_parser(self._parser_name)
 
     def _get_prompt_template_path(self) -> Path:
         """Return the path to the prompt template for this format."""

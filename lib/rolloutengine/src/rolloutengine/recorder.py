@@ -259,8 +259,7 @@ class _Recorder:
         ):
             # The turn and token limits end the attempt before a new conversation. A length stop does not.
             self._stop_at_limit(self.step_observations, None)
-        if self.tool_stall is not None and tool_batch is not None and self.tool_stall.stalls_with(tool_batch):
-            self._stop_at_limit(self.step_observations, None, reason=REPEAT_STALL_STOP_REASON)
+        self._check_stall(self.step_observations, None, tool_batch)
         if current is None:
             self.begin_turn_budget()
         conversation = _Conversation(prompt, self.mode)
@@ -302,8 +301,7 @@ class _Recorder:
             self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
             self.model_error = RolloutContractError("Pinned prompt tokens must start with the tokens served so far")
             raise RolloutEnded("The pinned prompt broke the token contract") from self.model_error
-        if self.tool_stall is not None and tool_batch is not None and self.tool_stall.stalls_with(tool_batch):
-            self._stop_at_limit(observations, token_ids, reason=REPEAT_STALL_STOP_REASON)
+        self._check_stall(observations, token_ids, tool_batch)
         request = _Request(observations, token_ids, None, self._waited(), tool_batch)
         model_request = conversation.request(observations, token_ids)
         if options is not None:
@@ -386,6 +384,16 @@ class _Recorder:
     def _ended(self) -> bool:
         deadlines = self.deadlines
         return deadlines is None or deadlines.tool.expired() or deadlines.total.expired() or deadlines.attempt_expired()
+
+    def _check_stall(
+        self,
+        observations: tuple[dict[str, Any], ...],
+        token_ids: tuple[int, ...] | None,
+        tool_batch: ToolBatch | None,
+    ) -> None:
+        """Refuse a request that closes the configured number of identical action cycles."""
+        if self.tool_stall is not None and tool_batch is not None and self.tool_stall.stalls_with(tool_batch):
+            self._stop_at_limit(observations, token_ids, reason=REPEAT_STALL_STOP_REASON)
 
     def _stop_at_limit(
         self,

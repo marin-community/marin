@@ -137,50 +137,6 @@ def _arguments(arguments: Any) -> tuple[str, str | None]:
     return json.dumps(parsed, sort_keys=True, default=str), command if isinstance(command, str) else None
 
 
-async def complete_agent_prompt(
-    session: ModelSession,
-    prompt: Prompt,
-    last: tuple[Prompt, ModelTurn] | None,
-    length_stop: LengthStopPolicy = LengthStopPolicy.END,
-    reply_match: ReplyMatch = ReplyMatch.NORMALIZED,
-    stall_actions: StallActions = default_stall_actions,
-) -> ModelTurn:
-    """Serve an external agent's prompt as a repeat, reply, or new conversation.
-
-    A prompt that extends the last turn exactly is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose
-    messages match it after normalization, unless that turn was cut by its output limit. ``length_stop``
-    decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
-    conversation. A request that answers the last turn carries that turn's calls and the messages the agent
-    added, so the session's optional stall limit sees them even when the prompt restarts the conversation.
-    """
-    if last is None:
-        return await session.start(prompt)
-    previous, turn = last
-    if prompt == previous:
-        return turn
-    history = (*previous.messages, turn.message)
-    prefix = prompt.messages[: len(history)]
-    cut = turn.stop_reason == LENGTH_STOP_REASON
-    extends_history = _messages_equal(prefix, history)
-    observations = prompt.messages[len(history) :] if extends_history else ()
-    batch = _completed_batch(turn.message, observations, stall_actions) if extends_history else None
-    exact_reply = (
-        prefix == history
-        and prompt.options == previous.options
-        and not (cut and length_stop is LengthStopPolicy.NEW_CONVERSATION)
-    )
-    text_reply = (
-        reply_match is ReplyMatch.NORMALIZED
-        and prompt.token_ids is None
-        and not cut
-        and reply_options_match(previous.options, prompt.options)
-        and extends_history
-    )
-    if exact_reply or text_reply:
-        return await session.reply(observations, token_ids=prompt.token_ids, options=prompt.options, tool_batch=batch)
-    return await session.start(prompt, tool_batch=batch)
-
-
 @dataclass(frozen=True)
 class AgentHarness(Harness):
     """A harness for an agent that owns its prompts and tool loop.
@@ -209,7 +165,8 @@ class AgentHarness(Harness):
             raise NotImplementedError(f"The agent harness does not give these task tools to the agent: {tools}")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        completions = _Completions(session, self)
+        stall_actions = self.stall_actions if context.limits.repeat_stall_copies is not None else None
+        completions = _Completions(session, self, stall_actions)
         agent = asyncio.create_task(self.agent(context, completions.complete))
         context.cleanup.push("agent_stop", lambda: completions.stop(agent))
         try:
@@ -226,12 +183,56 @@ class AgentHarness(Harness):
             agent.result()
 
 
+async def complete_agent_prompt(
+    session: ModelSession,
+    prompt: Prompt,
+    last: tuple[Prompt, ModelTurn] | None,
+    harness: AgentHarness,
+    stall_actions: StallActions | None,
+) -> ModelTurn:
+    """Serve an external agent's prompt as a repeat, reply, or new conversation.
+
+    A prompt that extends the last turn exactly is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose
+    messages match it after normalization, unless that turn was cut by its output limit. ``length_stop``
+    decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
+    conversation. A request that answers the last turn carries that turn's calls and the messages the agent
+    added, so the session's optional stall limit sees them even when the prompt restarts the conversation.
+    """
+    if last is None:
+        return await session.start(prompt)
+    previous, turn = last
+    if prompt == previous:
+        return turn
+    history = (*previous.messages, turn.message)
+    prefix = prompt.messages[: len(history)]
+    cut = turn.stop_reason == LENGTH_STOP_REASON
+    extends_history = _messages_equal(prefix, history)
+    observations = prompt.messages[len(history) :] if extends_history else ()
+    batch = _completed_batch(turn.message, observations, stall_actions) if extends_history and stall_actions else None
+    exact_reply = (
+        prefix == history
+        and prompt.options == previous.options
+        and not (cut and harness.length_stop is LengthStopPolicy.NEW_CONVERSATION)
+    )
+    text_reply = (
+        harness.reply_match is ReplyMatch.NORMALIZED
+        and prompt.token_ids is None
+        and not cut
+        and reply_options_match(previous.options, prompt.options)
+        and extends_history
+    )
+    if exact_reply or text_reply:
+        return await session.reply(observations, token_ids=prompt.token_ids, options=prompt.options, tool_batch=batch)
+    return await session.start(prompt, tool_batch=batch)
+
+
 class _Completions:
     """Answer the agent's completion calls with the model session, each call in its caller's task."""
 
-    def __init__(self, session: ModelSession, harness: AgentHarness):
+    def __init__(self, session: ModelSession, harness: AgentHarness, stall_actions: StallActions | None):
         self.session = session
         self.harness = harness
+        self.stall_actions = stall_actions
         self.last: tuple[Prompt, ModelTurn] | None = None
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.released = asyncio.Event()
@@ -250,9 +251,8 @@ class _Completions:
                     self.session,
                     prompt,
                     self.last,
-                    self.harness.length_stop,
-                    self.harness.reply_match,
-                    self.harness.stall_actions,
+                    self.harness,
+                    self.stall_actions,
                 )
             except RolloutEnded:
                 self.end()
