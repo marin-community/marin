@@ -867,7 +867,22 @@ class RayPPOTrainer:
         if self._control.should_evaluate and self.eval_dataset is not None:
             if step_wall is not None:
                 step_wall.start("evaluation")
+            dispatched_before_eval = self.context.dispatched_groups
+            # The rolling window still counts the batch we just consumed. After the
+            # checkpoint snapshot, release its slots while evaluation holds weights
+            # fixed. Online draft capture must start after the evaluation requests.
+            if (
+                self.cfg.trainer.overlap_eval_with_rollouts
+                and self.global_step < self.total_training_steps
+                and not self._control.should_training_stop
+                and self._inference_policy_step == self.policy_version_step
+                and (self.speculative_decoding is None or self.speculative_decoding.training is None)
+            ):
+                await self._publish(self.global_step + 1)
             await self._evaluate_and_log(state, Timer(EVALUATION_TIMER_KEY, self.all_timings), commit=False)
+            self.all_metrics["rollout/groups_dispatched_during_eval"] = (
+                self.context.dispatched_groups - dispatched_before_eval
+            )
             self._control.should_evaluate = False
 
         if self._control.should_save_hf_model:
@@ -1421,7 +1436,7 @@ class RayPPOTrainer:
             if stop:
                 logger.info("Training stopped early by callback")
                 break
-            if self.global_step < self.total_training_steps:
+            if self.global_step < self.total_training_steps and self.context.policy_step != self.global_step + 1:
                 await self._publish(self.global_step + 1)
         pbar.close()
 
@@ -1718,7 +1733,9 @@ class RayPPOTrainer:
         started = time.perf_counter()
         try:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
-                active = await self.context.pause_for_evaluation(overlap=self.cfg.trainer.overlap_eval_with_rollouts)
+                active = await self.context.prepare_for_evaluation(
+                    overlap=self.cfg.trainer.overlap_eval_with_rollouts, next_step=self.global_step + 1
+                )
                 if self.global_step:
                     self.all_metrics["rollout/in_flight_groups_at_eval"] = active
             async with evaluation_session(self.trajectory_runner, self.cfg, self.global_step) as pool:

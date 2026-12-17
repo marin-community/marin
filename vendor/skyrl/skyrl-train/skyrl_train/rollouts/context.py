@@ -151,6 +151,7 @@ class TrainingContext:
         self._grader_report = grader_report
         self.mode = TrainingType.SYNC if config.max_staleness_steps == 0 else TrainingType.ASYNC
         self._policy_step = 0
+        self.dispatched_groups = 0
         self._buffer = buffer
         self._payloads = payloads
         self._writer = payloads.writer(self._buffer, content_policy)
@@ -279,10 +280,17 @@ class TrainingContext:
                 {"training": summary["subsets"], "training_tasks": summary["tasks"]},
             )
 
-    async def pause_for_evaluation(self, *, overlap: bool) -> int:
-        """Pause new dispatch and report how many groups were running at the boundary."""
-        self._submission_allowed.clear()
+    @property
+    def policy_step(self) -> int:
+        """Training step currently open for rollout leases."""
+        return self._policy_step
+
+    async def prepare_for_evaluation(self, *, overlap: bool, next_step: int) -> int:
+        """Allow refill only when the trainer has opened the next batch."""
         active = len(self._running)
+        if overlap and self._policy_step == next_step:
+            return active
+        self._submission_allowed.clear()
         if active and not overlap:
             await self.wait(asyncio.gather(*self._running))
         return active
@@ -453,6 +461,7 @@ class TrainingContext:
                 task = RolloutTask(lease, prompt, request)
                 self._in_flight[lease.lease_id] = task
                 running = asyncio.create_task(self._run(task))
+                self.dispatched_groups += 1
                 self._running.add(running)
                 running.add_done_callback(self._running.discard)
         except Exception as error:

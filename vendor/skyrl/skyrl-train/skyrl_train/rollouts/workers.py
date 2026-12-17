@@ -215,7 +215,7 @@ class RolloutWorkerPool:
         eval_step: int,
         val_set_name: str | None = None,
     ) -> None:
-        """Give evaluation priority and begin one frozen session."""
+        """Begin one frozen session, draining training first when overlap is disabled."""
         async with self._routing:
             if self._eval_session_active:
                 raise RuntimeError("an eval session is already active")
@@ -253,7 +253,7 @@ class RolloutWorkerPool:
 
     def _training_worker(self) -> int | None:
         """The least-loaded worker that may take training work now, if any."""
-        if self._eval_session_active:
+        if self._eval_session_active and not self._spec.config.trainer.overlap_eval_with_rollouts:
             return None
         return min(range(len(self._actors)), key=self._pending.__getitem__, default=None)
 
