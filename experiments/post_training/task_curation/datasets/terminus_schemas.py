@@ -161,3 +161,6 @@ TERMINUS_2_SCHEMA = {
     },
     "required": ["analysis", "plan", "commands"],
 }
+
+SCHEMAS = {"terminus_1": TERMINUS_1_SCHEMA, "terminus_2": TERMINUS_2_SCHEMA}
+"""The declared action schema each NeMo terminal harness grades against, keyed by harness name."""

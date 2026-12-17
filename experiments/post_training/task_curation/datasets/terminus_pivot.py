@@ -16,6 +16,7 @@ from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUs
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.terminus_schemas import SCHEMAS
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -25,16 +26,18 @@ REVISION = "eaef26944643644c8a3dbbf361ce6128142f5976"
 NEMO_REVISION = "951ee9ec835dde26c32302dcb86bcf0ed445bf4d"
 VERSION = "2026.11.15.2"
 AGENT = "terminus_judge_string_only_simple_agent"
-HARNESSES = ("terminus_1", "terminus_2")
-"""The harness names the shipped scorer's schema table is keyed by."""
+HARNESSES = tuple(SCHEMAS)
+"""The harness names the shipped scorer knows how to grade."""
 ANSWER_PATH = "/app/answer.txt"
 """Where the runtime writes the final reply, for the oracle and the grader script."""
+REFERENCE_PATH = "solution/reference.json"
+"""The oracle resource holding the recorded teacher action."""
 FILES = grade_script(HERE / "terminus_grade.py", *shipped_files(HERE, "terminus_schemas.py"))
 
 
 def original_answer(_task: TaskSpec) -> OracleCommand:
     return OracleCommand(
-        command=f"mkdir -p /app && cat /solution/reference.json > {ANSWER_PATH}",
+        command=f"mkdir -p /app && cat /{REFERENCE_PATH} > {ANSWER_PATH}",
         answer_file=ANSWER_PATH,
     )
 
@@ -57,7 +60,12 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
         return source_defect("invalid_expected_action", "Expected action is not a JSON object")
     package = script_package(
         FILES,
-        {"expected": expected, "harness": harness, "threshold": row.data.get("threshold", 0.9)},
+        {
+            "expected": expected,
+            "harness": harness,
+            "threshold": row.data.get("threshold", 0.9),
+            "answer_path": ANSWER_PATH,
+        },
         environment=required_grader_environment(context),
         timeout=600.0,
         answer_path=ANSWER_PATH,
@@ -67,7 +75,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
         update={
             "resources": ResourceGroups(
                 verifier=package.resources,
-                oracle=(inline_resource("solution/reference.json", row.data["expected_answer"].encode()),),
+                oracle=(inline_resource(REFERENCE_PATH, row.data["expected_answer"].encode()),),
             ),
             "labels": {"nemo_gym_revision": NEMO_REVISION, "nemo_agent": AGENT},
         }

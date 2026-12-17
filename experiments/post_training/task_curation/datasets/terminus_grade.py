@@ -9,9 +9,7 @@ from pathlib import Path
 
 from jsonschema.exceptions import ValidationError
 from openapi_schema_validator import validate
-from terminus_schemas import TERMINUS_1_SCHEMA, TERMINUS_2_SCHEMA
-
-SCHEMAS = {"terminus_1": TERMINUS_1_SCHEMA, "terminus_2": TERMINUS_2_SCHEMA}
+from terminus_schemas import SCHEMAS
 
 
 def score(expected: dict, candidate_text: str, harness: str, threshold: float) -> float:
@@ -42,7 +40,7 @@ def score(expected: dict, candidate_text: str, harness: str, threshold: float) -
 
 def main() -> None:
     config = json.loads(Path("/tests/config.json").read_text(encoding="utf-8"))
-    candidate = Path("/app/answer.txt").read_text(encoding="utf-8")
+    candidate = Path(config["answer_path"]).read_text(encoding="utf-8")
     print(score(config["expected"], candidate, config["harness"], config["threshold"]))
 
 

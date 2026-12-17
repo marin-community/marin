@@ -38,6 +38,7 @@ from verifyit.spec import (
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.terminus_pivot import DATASET as V1_DATASET
+from experiments.post_training.task_curation.datasets.terminus_pivot import REFERENCE_PATH
 from experiments.post_training.task_curation.datasets.terminus_pivot import REVISION as V1_REVISION
 from experiments.post_training.task_curation.datasets.terminus_schemas import TERMINUS_2_SCHEMA
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -66,7 +67,6 @@ JUDGE_REQUEST_TIMEOUT = 120.0
 HISTORY_CHAR_LIMIT = 120_000
 TRUNCATION_MARKER = "[earlier terminal output truncated]\n\n"
 HISTORY_RESOURCE = "terminal_history.txt"
-REFERENCE_RESOURCE = "solution/reference.json"
 
 NEXT_ACTION_TOOL = FunctionDefinition(
     name="next_action",
@@ -145,9 +145,9 @@ and replies without a parsable action fail. Transport, parse and ambiguity failu
 def reference_action(task: TaskSpec) -> dict[str, Any]:
     """The pinned teacher action stored as the oracle resource ``solution/reference.json``."""
     for resource in task.resources.oracle:
-        if resource.path == REFERENCE_RESOURCE:
+        if resource.path == REFERENCE_PATH:
             return json.loads(resource_bytes(resource).decode("utf-8"))
-    raise ValueError(f"task {task.id} carries no {REFERENCE_RESOURCE} oracle resource")
+    raise ValueError(f"task {task.id} carries no {REFERENCE_PATH} oracle resource")
 
 
 def reference_keystrokes(reference: dict[str, Any]) -> str:
@@ -162,7 +162,7 @@ def is_wait_reference(reference: dict[str, Any]) -> bool:
     return not (reference.get("task_complete") or reference.get("is_task_complete"))
 
 
-def leaks_prefix(events: tuple) -> bool:
+def prefix_declares_completion(events: tuple) -> bool:
     """Check for a completion declaration in an assistant turn."""
     for event in events:
         if not isinstance(event, TextMessage) or event.role != "assistant":
@@ -210,7 +210,7 @@ def degenerate_final_state(events: tuple) -> bool:
 
 def drop_reason(task: TaskSpec) -> str | None:
     """The primary filter reason that drops this pivot, in evidence priority order."""
-    if leaks_prefix(task.context.events):
+    if prefix_declares_completion(task.context.events):
         return "leak_prefix"
     if is_wait_reference(reference_action(task)):
         return "wait_reference"
@@ -316,7 +316,7 @@ def decode_pinned_task(serialized: str) -> TaskSpec:
 
 
 def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """One pinned v1 row: verify its hash, apply the v2 filters, regrade with the judge."""
+    """Reject a row whose hash or pivot a v2 filter refuses; otherwise regrade it with the judge."""
     serialized = row.data.get("task_spec")
     if not isinstance(serialized, str):
         return unsupported("missing_task_spec", f"row {row.id} carries no serialized TaskSpec")
