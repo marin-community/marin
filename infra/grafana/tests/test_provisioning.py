@@ -122,11 +122,32 @@ def test_egress_allowlist_admits_each_upstream_host():
         urlsplit(env["MARIN_IRIS_URL"]).hostname,
         urlsplit(observe["url"]).hostname,
         urlsplit(WANDB_GRAPHQL_URL).hostname,
+        urlsplit(env["GF_AUTH_JWT_JWK_SET_URL"]).hostname,
         "slack.com",  # the native Slack contact points
     }
 
     assert upstreams <= https_names
     assert dns_names == https_names
+
+
+def test_ingress_routes_the_public_host_through_the_cloudflare_allowlist_to_grafana():
+    """Each name in the Ingress must resolve in this manifest; Traefik reports a bad one only at request time."""
+    ingress = _manifest_item("Ingress")
+    middleware = _manifest_item("Middleware")["metadata"]
+    service = _manifest_item("Service")
+    (container,) = _manifest_item("Deployment")["spec"]["template"]["spec"]["containers"]
+    env = {variable["name"]: variable.get("value") for variable in container["env"]}
+    (rule,) = ingress["spec"]["rules"]
+    (path,) = rule["http"]["paths"]
+    (tls,) = ingress["spec"]["tls"]
+
+    assert ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"] == (
+        f"{middleware['namespace']}-{middleware['name']}@kubernetescrd"
+    )
+    assert path["backend"]["service"]["name"] == service["metadata"]["name"]
+    assert path["backend"]["service"]["port"]["name"] in {port["name"] for port in service["spec"]["ports"]}
+    assert rule["host"] == urlsplit(env["GF_SERVER_ROOT_URL"]).hostname
+    assert tls["hosts"] == [rule["host"]]
 
 
 def test_image_build_starts_for_each_file_that_the_image_copies():
