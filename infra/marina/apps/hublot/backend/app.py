@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future, wait
+from concurrent.futures import wait
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -61,15 +61,6 @@ from .query_contract import (
     RolloutSort,
     RolloutTaskSort,
 )
-from .rollout_buffer import (
-    BUFFER_HISTORY_LIMIT,
-    BUFFER_OVERLAP_MS,
-    BUFFER_PAGE_SIZE,
-    BUFFER_SETTINGS_LIMIT,
-    BUFFER_STARTUP_MS,
-    ArchiveReplay,
-    buffer_settings,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +74,7 @@ ARCHIVE_STARTUP_WINDOW_MS = 20 * MINUTE_MS
 INDEX_WAIT = 20
 MAX_ROLLOUT_ID_LENGTH = 1024
 MAX_ROLLOUT_PAGE_SIZE = 100
+BUFFER_PAGE_SIZE = 2048
 MAX_SAFE_INTEGER = 2**53 - 1
 # Finelog reserves negative sequence numbers for migrated telemetry.
 MIN_SEQ = -(2**63)
@@ -635,18 +627,6 @@ def _read_metrics(
     return _window_response({"buckets": rows, "bucketMs": bucket_ms, "next": end if end < visible.end else None})
 
 
-def _wait_for_index[T: rollouts.ArchiveTables](
-    cache: rollouts.RolloutIndexes[T], lookup: rollouts.RunLookup, build: Callable[[T | None], T | None]
-) -> Future[T | None] | None:
-    """Return the requested build when ready. Each caller checks its own revision."""
-    pending, selected = cache.start(lookup, build)
-    # Keep CPU available to the index builder on request-billed Marina instances.
-    done, _ = wait([pending], timeout=INDEX_WAIT)
-    if done:
-        cache.finish(pending)
-    return pending if selected and done else None
-
-
 def create_api(_services: Services) -> FastAPI:
     url = os.environ.get("HUBLOT_FINELOG_URL")
     return hublot_api(partial(_connect, url), finelog_key=url)
@@ -672,11 +652,8 @@ def hublot_api(
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
     pace = process_cache.get_or_create("hublot.sample_pace", (finelog_key,), lambda: ReadPace(next_start=0.0))
-    histories = process_cache.get_or_create(
-        "hublot.buffers.v1", (finelog_key, run_archive), rollouts.RolloutIndexes[ArchiveReplay]
-    )
     indexes = process_cache.get_or_create(
-        "hublot.rollout_indexes.v5", (finelog_key, run_archive), rollouts.RolloutIndexes[rollouts.RolloutSummary]
+        "hublot.rollout_indexes.v5", (finelog_key, run_archive), rollouts.RolloutIndexes
     )
 
     @contextmanager
@@ -762,8 +739,12 @@ def hublot_api(
                 attempt_id = run_archive.attempt_id if run_archive is not None else None
                 return rollouts.RolloutSummary(view, previous, attempt_id=attempt_id) if view is not None else None
 
-        pending = _wait_for_index(indexes, lookup, build)
-        if pending is None:
+        pending, selected = indexes.start(lookup, build)
+        # Keep CPU available to the index builder on request-billed Marina instances.
+        done, _ = wait([pending], timeout=INDEX_WAIT)
+        if done:
+            indexes.finish(pending)
+        if not selected or not done:
             return JSONResponse({"state": "loading"}, status_code=202, headers=NO_STORE)
         index = pending.result()
         if index is None:
@@ -882,66 +863,6 @@ def hublot_api(
                 "ended": any(row["ended"] for row in page),
             }
         )
-
-    @api.get("/buffer-archive")
-    def get_archive_buffer(
-        run: str = "",
-        date: str | None = None,
-        start: str | None = Query(None, alias="from"),
-        end: str | None = Query(None, alias="to"),
-        revision: str | None = None,
-    ) -> JSONResponse:
-        execution, window = _metrics_scope(run, start, end, None, run_archive)
-        lookup = rollouts.RunLookup(run, date, None)
-
-        def build(previous: ArchiveReplay | None) -> ArchiveReplay | None:
-            if previous is None:
-                startup = Window(window.start - ATTEMPT_MARGIN_MS, min(window.end, window.start + BUFFER_STARTUP_MS))
-                with finelog_reader() as read:
-                    lines = read(
-                        queries.buffer_settings_sql(execution, startup, BUFFER_SETTINGS_LIMIT), BUFFER_SETTINGS_LIMIT
-                    )
-                config = buffer_settings([row["line"] for row in lines])
-                if config is None:
-                    return None
-            else:
-                config = previous.config
-            # A fresh load or manual refresh also checks for late decisions outside the polling window.
-            since = window.start
-            if previous and revision:
-                since = max(since, previous.through - BUFFER_OVERLAP_MS)
-            with finelog_reader() as read:
-                history = read(
-                    queries.buffer_history_sql(execution, Window(since, window.end), BUFFER_HISTORY_LIMIT),
-                    BUFFER_HISTORY_LIMIT,
-                )
-            with _archive_errors():
-                view = (
-                    archive.open_archive(StoragePath(previous.view.root), previous=previous.view)
-                    if previous
-                    else resolve_archive_view(lookup)
-                )
-                if view is None:
-                    return None
-                if (
-                    previous
-                    and view is previous.view
-                    and all((r["timestamp_ms"], r["seq"]) in previous.records for r in history)
-                ):
-                    previous.through = max(previous.through, window.end)
-                    return previous
-                attempt_id = run_archive.attempt_id if run_archive is not None else None
-                return ArchiveReplay(view, execution.job, config, history, window.end, previous, attempt_id=attempt_id)
-
-        pending = _wait_for_index(histories, lookup, build)
-        if pending is None:
-            return JSONResponse({"state": "loading"}, status_code=202, headers=NO_STORE)
-        index = pending.result()
-        if index is None:
-            return JSONResponse({"state": "absent"}, headers=NO_STORE)
-        if revision == index.revision:
-            return JSONResponse({"state": "unchanged", "revision": index.revision}, headers=NO_STORE)
-        return _window_response({"state": "ready", "revision": index.revision, **asdict(index.result)})
 
     @api.get("/window")
     def get_window(

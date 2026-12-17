@@ -7,7 +7,7 @@ export function atTime(frames, time) {
     if (frames[mid].time_ms <= time) lo = mid + 1;
     else hi = mid;
   }
-  return frames[Math.max(lo - 1, 0)];
+  return frames[lo - 1];
 }
 
 // Advance policy age once, at the instant the trainer takes a whole batch.
@@ -24,7 +24,7 @@ function validCounts(frame) {
     if (!Array.isArray(row)) return false;
     const [quota, leased, cells] = row;
     if (!Number.isSafeInteger(quota) || quota <= 0 || !Array.isArray(cells) ||
-      !(leased === null || (Number.isSafeInteger(leased) && leased >= 0))) return false;
+      !Number.isSafeInteger(leased) || leased < 0) return false;
     const totals = new Map();
     for (const cell of cells) {
       if (!Array.isArray(cell) || cell.length !== 3 || !cell.every(Number.isSafeInteger)) return false;
@@ -38,16 +38,16 @@ function validCounts(frame) {
   });
 }
 
-function timeline(readings, archive) {
+export function recordedTimeline(unique) {
+  const readings = [...unique.values()].sort((a, b) => a.time_ms - b.time_ms || a.ordinal - b.ordinal);
   const frames = [], steps = [];
-  let previous, repairFrom, gaps = 0, restarts = 0;
+  let previous, gaps = 0, restarts = 0;
   for (const reading of readings) {
     const { epoch, ordinal, step, time_ms, stage } = reading;
     const last = frames.at(-1);
     if (previous && (epoch !== previous.epoch || ordinal !== previous.ordinal + 1 ||
-        step !== last.step || (!archive && time_ms - last.time_ms > sampleGapMs))) {
+        step !== last.step || time_ms - last.time_ms > sampleGapMs)) {
       frames.push({ time_ms: Math.min(time_ms, last.time_ms + 1), stage: 'gap' });
-      if (epoch === previous.epoch && ordinal > previous.ordinal + 1) repairFrom ??= last.time_ms;
       gaps++;
       if (epoch !== previous.epoch) restarts++;
     }
@@ -65,7 +65,7 @@ function timeline(readings, archive) {
     }
     previous = frame;
   }
-  return { frames, steps, gaps, restarts, archive, repairFrom };
+  return { frames, steps, gaps, restarts };
 }
 
 function parse(value) {
@@ -99,41 +99,7 @@ export function snapshots(previous, rows, start = 0) {
     unique.delete(key);
   }
   if (boundary) unique.set(boundary.epoch + ':' + boundary.ordinal, boundary);
-  return added || unique.size !== previous.size ? unique : previous;
-}
-
-export function recordedTimeline(unique) {
-  return timeline([...unique.values()].sort((a, b) => a.time_ms - b.time_ms || a.ordinal - b.ordinal));
-}
-
-export function estimatedTimeline(archive) {
-  const { quotas, waits, events, stale, limit } = archive;
-  const changes = events.map(([time, name, policy, batch]) => ({ time, name, policy, batch, stage: 'sample' }));
-  for (const [start, finish] of Object.values(waits)) {
-    changes.push({ time: start, stage: 'wait' }, { time: finish, stage: 'take' });
-  }
-  changes.sort((a, b) => a.time - b.time);
-  const active = new Map(Object.keys(quotas).map((name) => [name, new Map()]));
-  let step = 1, drops = 0;
-  const frames = changes.map(({ time, name, policy, batch, stage }, index) => {
-    if (stage === 'sample') {
-      const cells = active.get(name);
-      const key = batch + ':' + policy;
-      cells.set(key, [batch, policy, (cells.get(key)?.[2] ?? 0) + 1]);
-    }
-    while (drops < stale.length && stale[drops] <= time) drops++;
-    const families = Object.create(null);
-    for (const [family, cells] of active) {
-      families[family] = [quotas[family], null, [...cells.values()]];
-      if (stage === 'take') {
-        for (const [key, [assigned]] of cells) if (assigned <= step) cells.delete(key);
-      }
-    }
-    const frame = { epoch: 'archive', ordinal: index, stage, time_ms: time, step, limit, stale: drops, families };
-    if (stage === 'take') step++;
-    return frame;
-  });
-  return timeline(frames, archive);
+  return added || unique.size !== previous?.size ? unique : previous;
 }
 
 export function counts(frame) {
@@ -153,7 +119,7 @@ export function counts(frame) {
     result.total += row.total;
     result.ready += row.ready;
     result.quota += quota;
-    result.leased = result.leased === null || leased === null ? null : result.leased + leased;
+    result.leased += leased;
     if (row.oldest !== null) result.oldest = Math.max(result.oldest ?? 0, row.oldest);
   }
   return result;

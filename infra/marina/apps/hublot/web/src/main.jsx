@@ -889,7 +889,7 @@ function App() {
       </main>}
       {runView === 'buffer' && resolved && <main className="buffer-page">
         <Suspense fallback={<p role="status">Opening buffer…</p>}>
-          <BufferReplay key={resolved.run.id} resolved={resolved} date={date} read={readForeground} />
+          <BufferReplay key={resolved.run.id} resolved={resolved} read={readForeground} />
         </Suspense>
       </main>}
       {runView === 'rollouts' && resolved && <main className="rollouts-page">

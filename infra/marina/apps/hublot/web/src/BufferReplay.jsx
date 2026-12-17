@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MAX_OVERVIEW_DAYS } from './contracts.js';
 import { LiveStatus, usePoll } from './Live.jsx';
 import { clock, elapsed, utc } from './display.js';
-import { atTime, counts, estimatedTimeline, recordedTimeline, snapshots } from './buffer.js';
+import { atTime, counts, recordedTimeline, snapshots } from './buffer.js';
 import './buffer.css';
 
 const overlap = 120000;
 const replayWindow = MAX_OVERVIEW_DAYS * 86400000;
 
-function useBufferHistory(resolved, date, read, paused) {
+function useBufferHistory(resolved, read, paused) {
   const { run, window: range } = resolved;
   const [ended, setEnded] = useState(run.end_ms != null);
   const [history, setHistory] = useState(null);
@@ -22,9 +22,11 @@ function useBufferHistory(resolved, date, read, paused) {
       const prior = cache.current;
       const end = ended ? (prior.end ?? range.to) : Math.max(range.to, Date.now());
       const start = Math.max(range.from, end - replayWindow);
-      const params = new URLSearchParams({ run: run.id, from: Math.max(start, (prior.through ?? start) - overlap), to: end });
+      // Keep polling recent telemetry even on runs that never recorded snapshots.
+      const from = Math.max(start, (prior.through ?? start) - overlap);
+      const params = new URLSearchParams({ run: run.id, from, to: end });
       const rows = [];
-      let page, terminal = ended, through = prior.through;
+      let page, terminal = ended, through;
       do {
         page = await read('buffer', params, { signal });
         if (signal.aborted) return;
@@ -34,22 +36,10 @@ function useBufferHistory(resolved, date, read, paused) {
         if (page.next) params.set('cursor', page.next);
       } while (page.next);
       const unique = snapshots(prior.unique, rows, start);
-      if (unique.size) {
-        if (unique !== prior.unique) setHistory(recordedTimeline(unique));
-        cache.current = { unique, through, end };
-      } else {
-        const query = new URLSearchParams({ run: run.id, from: start, to: end });
-        if (date) query.set('date', date);
-        if (prior.revision) query.set('revision', prior.revision);
-        const data = await read('buffer-archive', query, { signal });
-        if (signal.aborted || data.state === 'loading') return;
-        if (data.state !== 'unchanged') {
-          setHistory(data.events ? estimatedTimeline(data) : {
-            unavailable: data.unavailable ?? 'No snapshots or matching rolling archive are available for this run.',
-          });
-        }
-        cache.current = { through: end, end, revision: data.revision };
-      }
+      if (unique !== prior.unique) setHistory(unique.size ? recordedTimeline(unique) : {});
+      // Backfill once if the first readings arrived during an incremental poll.
+      const first = unique.size && !prior.unique?.size && from > start;
+      cache.current = { unique, through: first ? undefined : through ?? end, end };
       setError(null);
       setChecked(Date.now());
       setEnded(terminal);
@@ -59,22 +49,21 @@ function useBufferHistory(resolved, date, read, paused) {
   }, true);
 
   function refresh() {
-    // Revisit missed snapshots or request the complete trainer history for archive replay.
-    if (cache.current.revision) cache.current = { end: cache.current.end };
-    else if (history?.repairFrom != null) cache.current.through = history.repairFrom;
+    // A missing first or last reading leaves no ordinal gap to repair.
+    cache.current = { end: cache.current.end };
     setChecked(null);
     setReload((n) => n + 1);
   }
   return { history, checked, ended, error, busy, refresh };
 }
 
-export default function BufferReplay({ resolved, date, read }) {
+export default function BufferReplay({ resolved, read }) {
   const [position, setPosition] = useState(null);
   const [speed, setSpeed] = useState(60);
   const [playing, setPlaying] = useState(false);
   const paused = position !== null;
-  const { history, checked, ended, error, busy, refresh } = useBufferHistory(resolved, date, read, paused);
-  const { frames, steps, archive, gaps, restarts } = history ?? {};
+  const { history, checked, ended, error, busy, refresh } = useBufferHistory(resolved, read, paused);
+  const { frames, steps, gaps, restarts } = history ?? {};
   const start = frames?.[0]?.time_ms;
   const end = frames?.at(-1)?.time_ms;
   const time = position?.time_ms ?? end;
@@ -83,8 +72,6 @@ export default function BufferReplay({ resolved, date, read }) {
     steps?.find((entry) => (entry.take ?? entry.wait).time_ms >= time) ?? steps?.at(-1);
   const summary = counts(frame);
   const selection = counts(focused?.take);
-  const estimated = archive?.estimated[focused?.step];
-  const estimatedTotal = useMemo(() => archive && Object.values(archive.estimated).reduce((a, b) => a + b, 0), [archive]);
 
   useEffect(() => {
     if (!playing) return;
@@ -107,15 +94,18 @@ export default function BufferReplay({ resolved, date, read }) {
   }, []);
 
   return <>
-    <LiveStatus ended={ended} paused={paused} checked={checked} latest={end} refreshing={busy}
-      waiting={!!history?.unavailable} loading={!history} error={error}>
+    <LiveStatus ended={ended} paused={paused} checked={checked} refreshing={busy}
+      waiting={!frames || checked - end > overlap} loading={!history} error={error}>
+      {frames && <span>Latest snapshot {utc(end)}</span>}
       {!ended && !paused && frames && <button onClick={() => jump({ time_ms: end })}>Pause live</button>}
-      {(paused || ended || error) && <button onClick={() => {
+      {(paused || ended || error || (history && !frames)) && <button onClick={() => {
         jump(null);
         refresh();
       }}>{ended || !paused ? 'Check latest' : 'Return to live'}</button>}
     </LiveStatus>
-    {!frames ? <p className="buffer-empty" role="status">{history?.unavailable ?? (error ? 'Replay unavailable.' : 'Reading buffer history…')}</p> :
+    {!frames ? <p className="buffer-empty" role="status">{error ? 'Replay unavailable.' : history
+      ? 'No buffer snapshots found in this window. Buffer counts are unknown.'
+      : 'Reading buffer snapshots…'}</p> :
       <article className="buffer-replay">
         <section>
           <div className="buffer-line">
@@ -131,7 +121,7 @@ export default function BufferReplay({ resolved, date, read }) {
               </select>
             </div>
           </div>
-          <p>{archive ? 'Estimated from archived finishes and trainer waits' : `Recorded at waits, selections and 15-second intervals · Up to ${MAX_OVERVIEW_DAYS} days`}
+          <p>Recorded at waits, selections and 15-second intervals · Up to {MAX_OVERVIEW_DAYS} days
             {' · '}{clock(time, true)} UTC</p>
           <Timeline history={history} time={time} jump={jump} focused={focused} total={summary?.total} />
           {focused && <div className="buffer-line">
@@ -150,21 +140,16 @@ export default function BufferReplay({ resolved, date, read }) {
             </div>
             <strong>{selection ? <>
               Step {focused.step} takes {selection.quota} groups · {selection.total} → {counts(focused.after).total}
-              {estimated ? ' · ' + estimated + ' estimated' : ''}
             </> : 'Selection unavailable'}</strong>
           </div>}
         </section>
         {summary ? <Breakdown frame={frame} summary={summary} /> :
           <p className="buffer-empty">{frame?.omitted === 'size'
             ? 'This buffer exceeded the snapshot size limit.'
-            : 'Counts unavailable here. The next complete snapshot resumes the replay.'}</p>}
+            : 'No complete snapshot at this point.'}</p>}
         <footer>
           {!!(gaps || restarts) && <p>Gaps or incomplete readings · {gaps} &nbsp; Restarts · {restarts}</p>}
-          {archive && <p>Arrival uses the last response finish. Selection uses the end of the trainer wait.
-            {' '}Hublot estimates {estimatedTotal} batch assignments in family completion order.
-            {' '}Incomplete or unmatched groups excluded · {archive.excluded}. Unfinished work is unavailable.</p>}
-          <p>Age counts updates from dispatch to the next batch. Stale drops so far · {frame?.stale ?? '—'}.
-            {!archive && ' Leased groups include work waiting to start.'}</p>
+          <p>Age counts updates since dispatch. Stale drops so far · {frame?.stale ?? '—'}</p>
         </footer>
       </article>}
   </>;
@@ -239,9 +224,12 @@ function Breakdown({ frame, summary }) {
   const scale = Math.max(4, ...rows.map((row) => Math.ceil(row.total / row.quota)));
   return <>
     <div className="buffer-stats">
-      <div>In buffer<b>{total}</b>{leased == null ? 'Leases unavailable' : leased + ' unfinished leases'}</div>
+      <div>Completed groups<b>{total}</b>
+        <details><summary>Outstanding leases (all batches) · {leased}</summary>
+          Leases include queued and running work across all batches. They cannot tell you which batch is blocked.
+        </details></div>
       <div>Ready for step {frame.step}<b>{ready} / {quota}</b>{ready === quota ? 'Batch ready' : (quota - ready) + ' short'}</div>
-      <div>For later batches<b>{total - ready}</b>Assigned to later steps</div>
+      <div>Ready for later batches<b>{total - ready}</b>Cannot fill step {frame.step}</div>
       <div>Oldest policy age<b>{oldest ?? '—'}</b>{atLimit} at the limit of {frame.limit}</div>
     </div>
     <section>
@@ -250,8 +238,8 @@ function Breakdown({ frame, summary }) {
           <span key={i}><i className={'age-' + i} />{label}</span>)}</div>
       </div>
       <div className="buffer-table">
-        <table><thead><tr><th>Quota family</th><th>In buffer</th><th>Next batch</th><th>Later</th>
-          <th>One division per batch quota</th><th>Oldest</th><th>Leased</th></tr></thead>
+        <table><thead><tr><th>Quota family</th><th>Completed</th><th>Next batch</th><th>Later batches</th>
+          <th>One division per batch quota</th><th>Oldest</th><th>Leased (all batches)</th></tr></thead>
           <tbody>{rows.map((row) => <tr key={row.name} className={row.ready < row.quota ? 'short' : ''}>
             <th scope="row">{row.name}</th><td>{row.total}</td><td>{row.ready} / {row.quota}</td>
             <td>{row.total - row.ready}</td>
@@ -259,7 +247,7 @@ function Breakdown({ frame, summary }) {
               {row.ages.map((n, i) => <i key={i} className={'age-' + i} style={{ width: 100 * n / row.quota / scale + '%' }}
                 title={n + ' groups'} />)}
             </div></td>
-            <td>{row.oldest ?? '—'}</td><td>{row.leased ?? '—'}</td>
+            <td>{row.oldest ?? '—'}</td><td>{row.leased}</td>
           </tr>)}</tbody>
         </table>
       </div>

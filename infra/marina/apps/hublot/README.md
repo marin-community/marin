@@ -32,23 +32,17 @@ White chart backgrounds mark gaps between recorded phases.
 
 ## Buffer
 
-Open **Buffer** or choose **Replay rollout buffer** in Trainer. Drag the timeline
-or pick a step. **Wait starts** shows what the trainer still needs. **Just before**
-and **Just after** show the whole batch leaving at once. Each bar division
-represents one batch quota. Policy age counts updates since dispatch. Groups
-assigned to later batches cannot fill the next batch. Leases include work that
-has yet to start. Scrubbing pauses refresh. Choose **Return to live** to catch up.
+Open **Buffer** or choose **Replay rollout buffer** in Trainer. Scrub the
+timeline or pick a step. **Wait starts** shows which groups are missing.
+**Just before** and **Just after** show the batch leaving at admission.
+Each bar division represents one batch quota. Policy age counts updates
+since dispatch. Completed groups assigned to later batches cannot fill
+the next one. Outstanding leases span all batches.
 
-With buffer snapshots, the pane shows the last reading at the cursor and leaves
-gaps between missing readings. On older rolling runs Hublot estimates arrivals
-from the final retry of each response and selections from the trainer waits.
-Replay needs one archived attempt matching the Iris job. Hublot waits for
-SkyRL to report `rollout_retries` for every response before counting a group.
-It reads the quotas from startup logs and the family column from a versioned
-training panel. Each step shows how many batch assignments Hublot estimated
-from completion order when trainer records were missing. If the trainer
-selected a group that the archive lacks, the selection stays unavailable.
-Choose **Check latest** or **Return to live** to pick up late records.
+Replay uses recorded SkyRL buffer snapshots for rolling and full-batch
+runs. It shows up to seven days and leaves gaps where readings are missing.
+Without snapshots, buffer counts are unknown. Scrubbing pauses refresh.
+**Return to live** and **Check latest** reread the window for late snapshots.
 
 ## Rollouts
 

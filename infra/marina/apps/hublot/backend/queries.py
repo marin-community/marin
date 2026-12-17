@@ -66,8 +66,6 @@ _CONTROLLER = "json_get(attributes_json, 'role') = 'controller'"
 _LIFECYCLE_EVENT = "lifecycle"
 _TERMINAL_EVENT = "terminal"
 BUFFER_EVENT = "rollout_buffer_snapshot"
-ROLLING_POLICY = "    batch_policy: rolling"
-FAMILY_HEADER = "    groups_per_family:"
 _START = f"name = '{_LIFECYCLE_EVENT}' AND {_CONTROLLER} AND json_get(body_json, 'state') = 'started'"
 _END = f"name = '{_TERMINAL_EVENT}' AND {_CONTROLLER}"
 _SOURCE_FIELDS = ("region", "node_name", "process_index", "resource_attributes_json")
@@ -514,28 +512,4 @@ SELECT timestamp_ms, seq, name = '{_TERMINAL_EVENT}' AS ended, body_json
 FROM "{NAMESPACE}"
 WHERE timestamp_ms >= {window.start} AND timestamp_ms < {window.end}
   AND {_SERVICE_FILTER} AND ({execution.predicate}) AND (name = '{BUFFER_EVENT}' OR ({_END})) {_cursor_sql(after)}
-ORDER BY timestamp_ms, seq LIMIT {limit}"""
-
-
-def buffer_settings_sql(execution: Execution, window: Window, limit: int) -> str:
-    """Read only scalar settings and the family section of the driver startup log."""
-    setting = "^ ( (n_samples_per_prompt|train_batch_size)|   max_staleness_steps|     [a-zA-Z0-9_-]+): [0-9]+$"
-    return f"""
-SELECT substr(data, 1, 160) AS line
-FROM "{LOG_NAMESPACE}"
-WHERE epoch_ms >= {window.start} AND epoch_ms < {window.end}
-  AND cluster = {_literal(execution.cluster)} AND prefix(key, {_literal(execution.job + TASK_ZERO_SUFFIX)})
-  AND (data IN ({_literal(FAMILY_HEADER)}, {_literal(ROLLING_POLICY)})
-       OR regexp_like(data, '{setting}'))
-ORDER BY epoch_ms, seq LIMIT {limit}"""
-
-
-def buffer_history_sql(execution: Execution, window: Window, limit: int) -> str:
-    """Read the batch chosen by the trainer and successful waits for older runs."""
-    return f"""
-SELECT timestamp_ms, seq, name, attributes_json, body_json
-FROM "{NAMESPACE}"
-WHERE timestamp_ms >= {window.start} AND timestamp_ms < {window.end}
-  AND {_SERVICE_FILTER} AND ({execution.predicate})
-  AND (name = 'rollout_group_disposition' OR ({_BATCH_WAIT} AND json_get(attributes_json, 'outcome') = 'success'))
 ORDER BY timestamp_ms, seq LIMIT {limit}"""

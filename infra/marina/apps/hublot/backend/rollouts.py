@@ -280,20 +280,12 @@ def _conversation_counts(rows: pa.RecordBatch) -> pa.RecordBatch:
     )
 
 
-class ArchiveTables:
-    """Projected rows and their snapshot for incremental refresh."""
-
-    view: ReadView
-    commit_id: str
-    tables: dict[str, pa.Table | None]
-
-
-def summary_rows(
+def _summary_rows(
     view: ReadView,
     table: str,
     columns: Sequence[str],
     summarize: Callable[[pa.RecordBatch], pa.RecordBatch],
-    previous: ArchiveTables | None = None,
+    previous: "RolloutSummary | None" = None,
     *,
     attempt_id: str | None = None,
 ) -> pa.Table | None:
@@ -430,7 +422,7 @@ def _conversation_matches(rows: pa.RecordBatch, term: str) -> pa.RecordBatch:
 
 
 def _find_rollout_matches(view: ReadView, term: str, attempt_id: str | None) -> tuple[SearchHit, ...]:
-    conversations = summary_rows(
+    conversations = _summary_rows(
         view,
         ROLLOUT_CONVERSATIONS_TABLE,
         _TEXT_COLUMNS,
@@ -545,7 +537,7 @@ def rollout_page(
         return {"state": "ready", "total": total, "rows": [_rollout_row(hit, matches is not None) for hit in selected]}
 
 
-class RolloutSummary(ArchiveTables):
+class RolloutSummary:
     """Keep a pinned snapshot, its compact summary, and recent search matches."""
 
     def __init__(self, view: ReadView, previous: "RolloutSummary | None" = None, *, attempt_id: str | None = None):
@@ -559,10 +551,10 @@ class RolloutSummary(ArchiveTables):
             if name not in ("attempt_id", "rollout_id", "input_row", "grades", "artifacts")
         ]
         self.tables = {
-            ROLLOUT_ATTEMPTS_TABLE: summary_rows(
+            ROLLOUT_ATTEMPTS_TABLE: _summary_rows(
                 view, ROLLOUT_ATTEMPTS_TABLE, attempt_fields, lambda rows: rows, previous, attempt_id=attempt_id
             ),
-            ROLLOUT_CONVERSATIONS_TABLE: summary_rows(
+            ROLLOUT_CONVERSATIONS_TABLE: _summary_rows(
                 view, ROLLOUT_CONVERSATIONS_TABLE, _COUNT_COLUMNS, _conversation_counts, previous, attempt_id=attempt_id
             ),
         }
@@ -603,12 +595,12 @@ class RolloutSummary(ArchiveTables):
 
 
 @dataclass
-class _IndexBuild[T: ArchiveTables]:
+class _IndexBuild:
     key: RunLookup
-    future: Future[T | None]
+    future: Future[RolloutSummary | None]
     accessed: float
 
-    def prepared(self) -> T | None:
+    def prepared(self) -> RolloutSummary | None:
         if self.future.done() and self.future.exception() is None:
             return self.future.result()
         return None
@@ -623,17 +615,17 @@ class _IndexBuild[T: ArchiveTables]:
         return False
 
 
-class RolloutIndexes[T: ArchiveTables]:
+class RolloutIndexes:
     """Share recent snapshots so a second viewer can page without evicting the live table."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollouts")
         self.search_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollout-search")
-        self._pending: _IndexBuild[T] | None = None
-        self._ready: OrderedDict[RunLookup, _IndexBuild[T]] = OrderedDict()
+        self._pending: _IndexBuild | None = None
+        self._ready: OrderedDict[RunLookup, _IndexBuild] = OrderedDict()
 
-    def _cached(self, key: RunLookup, now: float) -> _IndexBuild[T] | None:
+    def _cached(self, key: RunLookup, now: float) -> _IndexBuild | None:
         for item in reversed(self._ready.values()):
             if now - item.accessed < INDEX_IDLE_TIMEOUT and item.matches(key):
                 item.accessed = now
@@ -641,7 +633,9 @@ class RolloutIndexes[T: ArchiveTables]:
                 return item
         return None
 
-    def start(self, key: RunLookup, build: Callable[[T | None], T | None]) -> tuple[Future[T | None], bool]:
+    def start(
+        self, key: RunLookup, build: Callable[[RolloutSummary | None], RolloutSummary | None]
+    ) -> tuple[Future[RolloutSummary | None], bool]:
         """Return the active future and whether it belongs to the requested snapshot."""
         with self._lock:
             now = time.monotonic()
@@ -656,7 +650,7 @@ class RolloutIndexes[T: ArchiveTables]:
             self._pending = _IndexBuild(key, self._executor.submit(build, previous), now)
             return self._pending.future, True
 
-    def finish(self, started: Future[T | None]) -> None:
+    def finish(self, started: Future[RolloutSummary | None]) -> None:
         """Keep the last successful index available through slow or failed refreshes."""
         with self._lock:
             if self._pending and self._pending.future is started:

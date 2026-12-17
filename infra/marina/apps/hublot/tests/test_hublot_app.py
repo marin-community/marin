@@ -13,8 +13,6 @@ from time import time
 from types import SimpleNamespace
 from typing import ClassVar
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
 from finelog.client import LogClient
@@ -38,10 +36,7 @@ from finestore.rl.rollouts import (
     RolloutOutcome,
     RolloutRecord,
     RolloutToolCall,
-    TaskInputRow,
 )
-from finestore.rl.run_records import AttemptRecord, update_attempt
-from finestore.store import DataStore
 from finestore.testing.simulated_s3 import SimulatedS3, simulated_s3
 from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
 from marin.rollouts.catalog import ROLLOUT_RUNS_NAMESPACE, RolloutRunKind, RolloutRunRecord, rollout_run_record
@@ -499,7 +494,7 @@ def test_run_archive_serves_only_its_own_execution_without_finelog(archive_stora
         detail = client.get("/rollout", params={"run": other, "attempt": "train", "rollout": "rollout-1"})
         assert detail.status_code == 404
         foreign = {"run": f"fixture@{other}@{JOB}", "from": str(RUN_END - 10000), "to": str(RUN_END)}
-        for route in ("/window", "/samples", "/buffer", "/buffer-archive"):
+        for route in ("/window", "/samples", "/buffer"):
             assert client.get(route, params=foreign).status_code == 404
 
 
@@ -1274,140 +1269,3 @@ def test_buffer_pages_cover_same_millisecond_and_late_readings(
     assert [json.loads(row)["ordinal"] for row in late["rows"]] == [2]
     assert late["through"] == END + 2
     assert not late["ended"]
-
-
-def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
-    api: TestClient, finelog_url: str, telemetry: Table, saved_archive: SimulatedS3
-) -> None:
-    panel = "s3://marin-us-east-02a/marin/rl-data/task-selection/fixture/1/train.parquet"
-    sink = pa.BufferOutputStream()
-    pq.write_table(pa.table({"family": ["slow", "fast"]}), sink)
-    saved_archive.put_object(panel, sink.getvalue().to_pybytes())
-    lines = [
-        "    max_staleness_steps: 3",
-        "    batch_policy: rolling",
-        "    groups_per_family:",
-        "      slow: 1",
-        "      fast: 1",
-        "  train_batch_size: 2",
-        "  n_samples_per_prompt: 2",
-    ]
-    with closing(LogServiceClientSync(finelog_url)) as logs:
-        logs.push_logs(
-            logging_pb2.PushLogsRequest(
-                key=JOB + "/0:0",
-                cluster="fixture",
-                entries=[
-                    logging_pb2.LogEntry(timestamp=logging_pb2.Timestamp(epoch_ms=START + i), source="stdout", data=line)
-                    for i, line in enumerate(lines)
-                ],
-            )
-        )
-
-    def attempt(
-        uid: str, family: int, repetition: int, finish: int, retry: int = 0, *, retrying: bool = False
-    ) -> RolloutRecord:
-        record = rollout_fixture("attempt-1", f"{uid}-{repetition}-{retry}", size=0, task=uid, retry_index=retry)
-        failure = None
-        if retrying:
-            failure = RolloutFailure(
-                exception_type="ConnectionError",
-                category=ErrorCategory.AGENT,
-                retry_disposition=RetryDisposition.TRANSIENT,
-            )
-        values = dict(
-            group_id=uid,
-            native_uid=uid,
-            policy_step=1,
-            repetition_index=repetition,
-            finished_at_ms=START + finish,
-            input_row=TaskInputRow(uri=panel, index=family),
-            failure=failure,
-            metrics=[] if retrying else [RolloutMetric(name="rollout_retries", value=float(retry))],
-        )
-        return RolloutRecord(record.attempt.model_copy(update=values), ())
-
-    with closing(RolloutLog(ARCHIVE)) as store:
-        store.write(
-            [
-                attempt("a", 0, 0, 10),
-                attempt("a", 0, 1, 11, retrying=True),
-                attempt("a", 0, 1, 30, 1),
-                attempt("b", 1, 0, 12, retrying=True),
-                attempt("b", 1, 1, 13, retrying=True),
-                attempt("c", 1, 0, 18),
-                attempt("d", 1, 0, 21),
-                attempt("d", 1, 1, 22),
-            ],
-            {},
-        )
-
-    def disposition(uid: str, kind: str) -> Telemetry:
-        return Telemetry(
-            END,
-            "rollout_group_disposition",
-            json.dumps(dict(disposition=kind, source="shared")),
-            json.dumps(dict(uid=uid, rollout_policy_step=1, batch_id=1)),
-        )
-
-    telemetry.write(
-        [
-            Telemetry(
-                END,
-                "async_phase_window",
-                '{"phase":"rollout_wait","outcome":"success","step":"1"}',
-                json.dumps(dict(started_unix_ms=START, finished_unix_ms=END)),
-            ),
-            disposition("a", "consumed"),
-            disposition("d", "stale"),
-        ]
-    )
-    telemetry.flush(timeout=10)
-    resolved = api.get("/run", params={"run": "iris:fixture"}).json()
-    params = {"run": resolved["run"]["id"], **resolved["window"]}
-    with DataStore.open(ARCHIVE) as records:
-        update_attempt(records, AttemptRecord(run_id="example-run", attempt_id="run", iris_job_id="/other/run"))
-    missing = api.get("/buffer-archive", params=params).json()
-    assert "unique training attempt" in missing["unavailable"]
-
-    with DataStore.open(ARCHIVE) as records:
-        update_attempt(records, AttemptRecord(run_id="example-run", attempt_id="attempt-1", iris_job_id=JOB))
-    pending = api.get("/buffer-archive", params={**params, "revision": missing["revision"]}).json()
-    assert pending["events"] == [[START + 30, "slow", 1, 1]]
-    assert pending["excluded"] == 2
-
-    # Both repetitions of b were archived before backoff. Only their final responses count.
-    with closing(RolloutLog(ARCHIVE)) as store:
-        store.write([attempt("b", 1, 0, 15, 1), attempt("b", 1, 1, 16, 1)], {})
-    initial = api.get("/buffer-archive", params={**params, "revision": pending["revision"]}).json()
-    assert initial["events"] == [[START + 16, "fast", 1, 1], [START + 30, "slow", 1, 1]]
-    assert initial["estimated"] == {"1": 1}
-    assert initial["excluded"] == 1 and initial["stale"] == [START + 22]
-
-    # A delayed trainer record identifies c as the choice, but c is still missing a response.
-    telemetry.write([disposition("c", "consumed")])
-    telemetry.flush(timeout=10)
-    poll = api.get("/buffer-archive", params={**params, "revision": initial["revision"]}).json()
-    assert poll == {"state": "unchanged", "revision": initial["revision"]}
-    refreshed = api.get("/buffer-archive", params=params).json()
-    assert refreshed["events"] == [[START + 16, "fast", 1, 2], [START + 30, "slow", 1, 1]]
-    assert refreshed["estimated"] == {"2": 1}
-
-    # The worker clock puts the final response one millisecond after the trainer took the batch.
-    with closing(RolloutLog(ARCHIVE)) as store:
-        store.write([attempt("c", 1, 1, END - START + 1)], {})
-    updated = api.get("/buffer-archive", params={**params, "revision": refreshed["revision"]}).json()
-    assert updated["events"] == refreshed["events"] + [[END, "fast", 1, 1]]
-    assert updated["excluded"] == 0
-
-    with DataStore.open(ARCHIVE) as records:
-        update_attempt(records, AttemptRecord(run_id="example-run", attempt_id="attempt-2", iris_job_id=JOB))
-    ambiguous = api.get("/buffer-archive", params={**params, "revision": updated["revision"]}).json()
-    assert "unique training attempt" in ambiguous["unavailable"]
-
-    # The sidecar knows which attempt it owns even when the job has multiple attempts.
-    execution = queries.Execution("fixture", "iris:fixture", JOB)
-    owned = app.RunArchive(execution, StoragePath(ARCHIVE), START, attempt_id="attempt-1")
-    sidecar = app.hublot_api(lambda _: LogClient.connect(finelog_url), finelog_key=finelog_url, run_archive=owned)
-    with TestClient(sidecar) as client:
-        assert client.get("/buffer-archive", params=params).json()["events"] == updated["events"]
