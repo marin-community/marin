@@ -492,6 +492,56 @@ def test_verifier_cheat_cases_match_expected_rewards(helper, block, reward, lean
     assert (result.status, result.reward) == (Outcome.GRADED, reward), result
 
 
+HELPER_LEMMA = "lemma unused_lemma : True := trivial"
+USES_HELPER = "theorem uses_helper : helper = helper := by\n  sorry"
+"""A target that depends on the frozen definition, and an unused lemma that a reply can restate differently."""
+
+
+@pytest.mark.parametrize(
+    ("statement", "helper", "block", "reward", "status"),
+    [
+        (
+            ABS_LINEAR_BOUND,
+            HELPER_LEMMA,
+            "lemma unused_lemma : (1 : Nat) = 1 := rfl\n\n" + ABS_LINEAR_BOUND_HONEST,
+            0.0,
+            "changed_declaration",
+        ),
+        (
+            USES_HELPER,
+            HELPER_DEF,
+            "def helper : Nat := 2\n\n" + USES_HELPER.replace("sorry", "rfl"),
+            0.0,
+            "changed_declaration",
+        ),
+        (
+            ABS_LINEAR_BOUND,
+            HELPER_DEF,
+            "-- kept, but written with other spaces and a comment\ndef helper   :Nat:=  (1)\n\n"
+            + ABS_LINEAR_BOUND_HONEST,
+            1.0,
+            "accepted",
+        ),
+        (
+            ABS_LINEAR_BOUND,
+            HELPER_DEF,
+            "def helper : Nat := 1\n\ndef scratch : Nat := 7\n\n" + ABS_LINEAR_BOUND_HONEST,
+            1.0,
+            "accepted",
+        ),
+    ],
+    ids=["changed_unused_lemma_statement", "changed_used_definition", "reformatted_definition", "extra_helper"],
+)
+def test_a_reply_keeps_every_frozen_declaration_but_may_add_its_own(
+    statement, helper, block, reward, status, lean_kernel_machines
+):
+    """A prefix declaration the reply changes scores 0 whether or not the target uses it; whitespace, comments
+    and extra declarations of its own do not cost an honest proof its point."""
+    spec = task(statement, name="uses_helper" if statement == USES_HELPER else "abs_linear_bound", helper=helper)
+    result = grade(spec, reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward, details(result)["status"]) == (Outcome.GRADED, reward, status), result
+
+
 @pytest.mark.parametrize("name", sorted(REAL_PROOFS))
 def test_proofnet_rows_accept_an_independently_checked_proof(name, lean_kernel_machines):
     row, block = REAL_PROOFS[name]
