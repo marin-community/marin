@@ -138,6 +138,15 @@ def without_neurons(params: Transformer, layer: int, neurons: np.ndarray) -> Tra
     return eqx.tree_at(lambda m: m.stacked_blocks.stacked.shared, params, type(shared)(edited))
 
 
+def save(config: SharpeningConfig, arrays: dict[str, np.ndarray]) -> None:
+    if jax.process_index() != 0:
+        return
+    buffer = io.BytesIO()
+    np.savez_compressed(buffer, **arrays)
+    with fsspec.open(prefix_join(config.output_path, "sharpening.npz"), "wb") as f:
+        f.write(buffer.getvalue())
+
+
 def run_probe(config: SharpeningConfig) -> dict[str, np.ndarray]:
     base, spike = config.base, config.spike_layer
     num_heads, hidden_dim = base.model.num_heads, base.model.hidden_dim
@@ -298,10 +307,16 @@ def run_probe(config: SharpeningConfig) -> dict[str, np.ndarray]:
             )
             return jnp.einsum("bsk,k->bs", ramp(values, 0.0, high), weights["ramp"])
 
-        temperature = scalar(correction.temperature, learned["temperature"])
-        gain = scalar(correction.bias, learned["gain"])
+        # Left to itself, XLA may build the bias term whole on every device.
+        temperature, gain = (
+            jax.sharding.reshard(x, _BATCH_SPEC)
+            for x in (scalar(correction.temperature, learned["temperature"]), scalar(correction.bias, learned["gain"]))
+        )
         logits = logits * jnp.exp(temperature)[..., None]
-        return jax.nn.log_softmax(logits + gain[..., None] * jnp.einsum("d,dv->v", learned["bias"], proj))
+        if correction.bias is not None:
+            # The projection is split over tokens like the logits, so the bias term never exists whole.
+            logits = logits + logits_of(gain[..., None] * learned["bias"], proj)
+        return jax.nn.log_softmax(logits)
 
     optimizer = optax.adam(optax.cosine_decay_schedule(FIT_LEARNING_RATE, FIT_STEPS))
 
@@ -385,6 +400,7 @@ def run_probe(config: SharpeningConfig) -> dict[str, np.ndarray]:
             score(params, final_hidden(params, first["off"], scaled_vector, segment_ids[0], Route()), ids[0]),
         )
         del intact, bare, scaled_vector, first
+        save(config, out)
 
         def fit_all(system: str, hiddens) -> None:
             keep(system, score(params, hiddens[0], ids[0]))
@@ -393,6 +409,7 @@ def run_probe(config: SharpeningConfig) -> dict[str, np.ndarray]:
                 keep(f"{system} + {name}", reads)
                 for path, value in jax.tree_util.tree_leaves_with_path(learned):
                     out[f"learned/{system} + {name}{jax.tree_util.keystr(path)}"] = np.asarray(value)
+            save(config, out)
 
         for system, heads in (("intact", "others"), ("other heads gone", None)):
             fit_all(
@@ -430,12 +447,7 @@ def _run_local(config: SharpeningConfig) -> None:
     if config.base.tensorstore_cache_bytes is not None:
         set_jagged_array_read_cache_bytes(config.base.tensorstore_cache_bytes)
     config.base.trainer.initialize()
-    arrays = run_probe(config)
-    if jax.process_index() == 0:
-        buffer = io.BytesIO()
-        np.savez_compressed(buffer, **arrays)
-        with fsspec.open(prefix_join(config.output_path, "sharpening.npz"), "wb") as f:
-            f.write(buffer.getvalue())
+    save(config, run_probe(config))
     levanter.tracker.current_tracker().finish()
 
 
