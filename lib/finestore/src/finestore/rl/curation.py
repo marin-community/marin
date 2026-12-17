@@ -196,6 +196,7 @@ class SourceOrigin(StrEnum):
     TEVATRON = "Tevatron"
     TRISHULLAB = "trishullab"
     TERMINALWORLD = "TerminalWorld"
+    TIGER_LAB = "Tiger-lab"
     NEWFACADE = "Newfacade"
     AGENTICA_ORG = "agentica-org"
     CYBENCH = "CyBench"
