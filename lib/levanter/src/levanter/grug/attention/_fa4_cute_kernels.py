@@ -1770,13 +1770,18 @@ def _segmented_backward_arches(
 ) -> _BackwardArchSelection:
     """Select the backward kernel path, rejecting tile shapes that do not hold up.
 
-    Compute capability 9.x, 10.x, and 12.x are restricted to a 64x64 backward at 128 threads.
+    Compute capability 8.x, 9.x, 10.x, and 12.x are restricted to a 64x64 backward at 128 threads.
     That is narrower than ``SegmentedFlashAttentionBackwardSm120.can_implement``, which admits
     any 16-aligned key tile whose shared memory fits, and the gap is load-bearing rather than
     conservative: measured on GB200 at head dimension 128, a 192x64 or 256x64 backward passes
     ``can_implement`` and returns gradients off by four orders of magnitude, and 256 threads
     does the same at 128x64. The remaining admissible shapes are 1.7x to 24x slower than 64x64.
     Widen this only against a gradient comparison, never against ``can_implement`` alone.
+
+    Compute capability 8.x runs the same main kernel with the 8.x postprocess, because the 12.x
+    postprocess stores through ``stmatrix``, which needs compute capability 9.0. With its 2-warp
+    atom layouts, ``SegmentedFlashAttentionBackwardSm80`` does not assemble for sm_80, sm_86, or
+    sm_89 once the sequence spans more than one query tile.
     """
     is_sm120_config = tile_m == 64 and tile_n == 64 and num_threads == 128
     if compute_arch is None:
@@ -1785,7 +1790,12 @@ def _segmented_backward_arches(
 
     arch_family = compute_arch // 10
     if arch_family == 8:
-        return _BackwardArchSelection(path_arch=80, postprocess_arch=80)
+        if not is_sm120_config:
+            raise NotImplementedError(
+                "SM80 segmented FA4/CuTe backward requires the 64x64/128-thread path, "
+                f"got tile_m={tile_m}, tile_n={tile_n}, num_threads={num_threads}."
+            )
+        return _BackwardArchSelection(path_arch=120, postprocess_arch=80)
     if arch_family == 9:
         if not is_sm120_config:
             raise NotImplementedError(
