@@ -8,7 +8,7 @@ Three pieces of glue used by ``prepare_eval_corpus.py``:
 * ``patch_hf_dataset_loading`` -- monkey-patch ``datasets.load_dataset`` /
   ``load_dataset_builder`` to inject ``trust_remote_code=True`` (necessary
   on ``datasets`` 4.x where the env var and config flag were removed) and to
-  map legacy dataset IDs that the Hub no longer resolves.
+  map un-namespaced legacy dataset IDs to their namespaced repositories.
 * ``flatten_task_dict`` -- walk the (possibly nested) result of
   ``lm_eval.tasks.get_task_dict`` and yield only ``(str_name, Task)`` leaf
   pairs. lm-eval-harness returns groups as nested dicts keyed by
@@ -31,9 +31,25 @@ import datasets
 
 logger = logging.getLogger(__name__)
 
-# Legacy un-namespaced dataset IDs in the pinned lm-eval task configs that the
-# Hub no longer resolves ("Repository id must be 'namespace/name'").
-_HF_DATASET_IDS = {"gsm8k": "openai/gsm8k"}
+# Un-namespaced dataset IDs in the pinned lm-eval task configs, mapped to the
+# repositories that the Hub redirects them to: ``datasets`` reads files through
+# ``hf://`` paths, which huggingface_hub accepts only as "namespace/name".
+_HF_DATASET_IDS = {
+    "anli": "facebook/anli",
+    "gsm8k": "openai/gsm8k",
+    "medmcqa": "openlifescienceai/medmcqa",
+    "nq_open": "google-research-datasets/nq_open",
+    "openbookqa": "allenai/openbookqa",
+    "qa4mre": "community-datasets/qa4mre",
+    "sciq": "allenai/sciq",
+    "squad_v2": "rajpurkar/squad_v2",
+    "super_glue": "aps/super_glue",
+    "swag": "allenai/swag",
+    "trivia_qa": "mandarjoshi/trivia_qa",
+    "truthful_qa": "truthfulqa/truthful_qa",
+    "web_questions": "stanfordnlp/web_questions",
+    "winogrande": "allenai/winogrande",
+}
 
 
 def patch_hf_dataset_loading() -> None:
