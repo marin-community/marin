@@ -133,6 +133,9 @@ _PYTHON_311_SLIM = "python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89
 task dates, so a bookworm digest would change those tasks' Debian release."""
 
 PINNED_BASES = {
+    "python:3.12-slim-bookworm@sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e": (
+        "python:3.12-slim-bookworm@sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e"
+    ),
     "aweaiteam/calibforge:tb2-verifier-base-v1": (
         "aweaiteam/calibforge:tb2-verifier-base-v1@sha256:"
         "0f61b2776c40231d5d868278ed6042295ddbc9d24b036cd72f0b88ebe9bd621a"
