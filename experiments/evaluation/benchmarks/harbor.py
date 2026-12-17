@@ -24,7 +24,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
     EpisodeAgent,
@@ -40,7 +39,7 @@ from taskcompendium.evaluation.spec import (
     SummaryKind,
     TrialPolicy,
 )
-from taskcompendium.importers.harbor.config import HarborTaskConfig, UnsupportedHarborFeature, read_task_config
+from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digests
 from taskcompendium.importers.harbor.package import (
     GradingRule,
@@ -55,7 +54,12 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, I
 
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.campaign import CampaignRuntime
-from experiments.post_training.task_curation.harbor_packages import PACKAGE_ARCHIVES, extract_package, package_rows
+from experiments.post_training.task_curation.harbor_packages import (
+    ARCHIVE_SUFFIX,
+    PACKAGE_ARCHIVES,
+    extract_package,
+    package_rows,
+)
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     DownloadRequest,
@@ -78,6 +82,12 @@ MAX_OUTPUT_TOKENS = 8192
 """The reply limit Harbor gives an agent whose policy and model state none."""
 PI_MAX_OUTPUT_TOKENS = 16384
 """The reply limit Harbor gives Pi when its policy and model state none."""
+FULL_CONTEXT_PROTOCOL = "full-context"
+"""Package timeouts and ``FULL_CONTEXT_MAX_OUTPUT_TOKENS`` replies, using the served model's full context window."""
+MINI_SWE_FULL_CONTEXT_PROTOCOL = "mini-swe-agent-full-context"
+"""The ``full-context`` protocol under ``mini-swe-agent`` on datasets whose default ``full-context`` runs Terminus 2."""
+FULL_CONTEXT_MAX_OUTPUT_TOKENS = 32768
+"""The reply limit shared by every ``full-context`` agentic protocol."""
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 NODE_VERSION = "22.23.5"
 """The Node.js release Pi runs on; Pi requires 22.19 or later."""
@@ -103,6 +113,17 @@ class PackageEdit:
         if text.count(self.old) != 1:
             raise ValueError(f"{self.path} must contain the edited text exactly once")
         file.write_text(text.replace(self.old, self.new))
+
+
+@dataclass(frozen=True)
+class ScopedPackageEdit(PackageEdit):
+    """Apply a package edit only when the extracted package directory is named in ``packages``."""
+
+    packages: tuple[str, ...]
+
+    def apply(self, directory: Path) -> None:
+        if directory.name in self.packages:
+            super().apply(directory)
 
 
 @dataclass(frozen=True)
@@ -133,20 +154,6 @@ def package_tests(_directory: Path) -> GradingRule:
     return PackageTests()
 
 
-def require_agent_sized_verifier(config: HarborTaskConfig, episode: EpisodeInputs) -> None:
-    """Reject a package whose separate verifier is larger than its agent's machine.
-
-    A curated run gives the grader's machine the agent's size, so it would undersize such a verifier.
-    """
-    verifier = config.verifier.environment
-    if verifier is None:
-        return
-    for field in ("cpus", "memory_mb", "storage_mb"):
-        needed, given = getattr(verifier, field), getattr(episode, field)
-        if needed is not None and (given is None or needed > given):
-            raise UnsupportedHarborFeature(f"the verifier's {field} {needed} exceeds the agent's {given}")
-
-
 @dataclass(frozen=True)
 class HarborConversion:
     """Lower one package row, after ``edits`` and as ``job`` runs it, with its grading rule and locked image digests."""
@@ -174,20 +181,17 @@ class HarborConversion:
                     image_digests=self.image_digests,
                     job=job,
                 )
-                # The episode has the agent's size as the job sets it, which the package's own config does not.
-                config = read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout)
-                require_agent_sized_verifier(config, lowered.episode)
             except UnsupportedHarborFeature as error:
                 return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
         task = lowered.task
-        labels = {**task.labels, EPISODE_LABEL: lowered.episode.model_dump_json()}
+        labels = {**task.labels, EPISODE_LABEL: lowered.episode.model_dump_json(exclude_unset=True)}
         return task.model_copy(update={"labels": labels, "tags": ("eval",)})
 
 
 def harbor_item(task: TaskSpec, *, agent: AgentEpisode) -> EvaluationItem:
     """Run ``agent`` with the episode inputs the package declared."""
     episode = EpisodeInputs.model_validate_json(task.labels[EPISODE_LABEL])
-    return chat_item(task).model_copy(update={"operation": agent, "episode": episode})
+    return EvaluationItem(task_id=task.id, source_row=task.source.row, operation=agent, episode=episode)
 
 
 def image_lock(recipe: str) -> dict[str, str]:
@@ -339,12 +343,63 @@ def harbor_source(
     )
 
 
-# Terminus 2 installs tmux at startup when the image lacks it.
 TMUX_INSTALL = (
     "RUN if ! command -v tmux >/dev/null; then apt-get update"
     " && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tmux"
     " && rm -rf /var/lib/apt/lists/*; fi\n"
 )
+"""Dockerfile instructions that install tmux, which Terminus 2 otherwise installs at startup, needing the network."""
+
+
+PATCH_LARGE_FILE_BYTES = 1024 * 1024
+"""New files above this size, such as core dumps and build output, stay out of an agent's collected patch."""
+ARTIFACTS = "/logs/artifacts"
+MODEL_PATCH = f"{ARTIFACTS}/model.patch"
+
+
+WORKSPACE_TREE = "/opt/marin/workspace-tree"
+"""The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
+COLLECT_TIMEOUT = 600
+
+
+def workspace_git(workspace: str) -> str:
+    return f"git -c safe.directory={workspace}"
+
+
+def workspace_tree_command(workspace: str) -> str:
+    """The command that records the image's workspace in ``WORKSPACE_TREE``."""
+    git = workspace_git(workspace)
+    return (
+        f"mkdir -p {WORKSPACE_TREE.rsplit('/', 1)[0]} && cd {workspace} && {git} add -A"
+        f" && {git} write-tree > {WORKSPACE_TREE} && {git} reset -q"
+    )
+
+
+def patch_collect_command(workspace: str) -> str:
+    """The command that writes the changes since ``WORKSPACE_TREE`` to ``MODEL_PATCH``."""
+    return (
+        f'set -e; cd {workspace}; git="{workspace_git(workspace)} -c core.quotePath=false"; '
+        f"tree=$(cat {WORKSPACE_TREE}); $git add -A; "
+        '$git diff --cached --name-only --diff-filter=A "$tree" | while IFS= read -r file; do '
+        f'if [ -f "$file" ] && [ "$(wc -c < "$file")" -gt {PATCH_LARGE_FILE_BYTES} ]; then '
+        '$git rm -q --cached -- "$file"; fi; '
+        "done; "
+        f'mkdir -p {ARTIFACTS}; $git diff --cached --binary "$tree" > {MODEL_PATCH}'
+    )
+
+
+def patch_apply_step(workspace: str, *, on_failure: str = "exit 1") -> str:
+    """The verifier step that applies ``MODEL_PATCH`` to a fresh copy of the workspace it was taken against.
+
+    Such a patch fails to apply only when grading itself fails, so ``on_failure`` must end the script without a
+    reward, which records an infrastructure error rather than a zero.
+    """
+    return (
+        f"if [ -s {MODEL_PATCH} ]; then\n"
+        f'    echo "Applying the agent\'s patch, $(wc -c < {MODEL_PATCH}) bytes"\n'
+        f"    {workspace_git(workspace)} -C {workspace} apply --binary {MODEL_PATCH} || {on_failure}\n"
+        "fi\n"
+    )
 
 
 def pi_install(agent: PiAgent) -> str:
@@ -382,8 +437,9 @@ def lock_images(dataset: HarborDataset) -> dict[str, str]:
         root = Path(directory)
         download_source(DownloadRequest(dataset.source, str(root / "staged")), campaign=CampaignRuntime())
         for archive in sorted(root.glob(f"staged/{PACKAGE_ARCHIVES}")):
-            package = root / "package"
+            package = root / "extracted" / archive.name.removesuffix(ARCHIVE_SUFFIX)
             extract_package(archive.read_bytes(), package)
+            edit_package(package, dataset.edits)
             references.update(image_references(package))
             shutil.rmtree(package)
     logger.info("Resolving %d images for %s", len(references), dataset.recipe)

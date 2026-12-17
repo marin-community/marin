@@ -183,34 +183,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="GAIR__OpenSWE__openswe_oss",
-                upstream_name="GAIR/OpenSWE__openswe_oss",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="swe",
-                tags=("agentic", "multi-turn", "license:other", "language:unknown"),
-                notes=(
-                    "Complete canonical openswe_oss population with native build/evaluation commands and "
-                    "private full-harness grading. Shipped OSS gold remains in a separate solution "
-                    "archive; the other configuration ships no oracle. Native failures are retained for "
-                    "quality review. Quality review pending at this release. Independent quality review "
-                    "is incomplete. All 36,884 archives passed the static audit; native runtime controls "
-                    "cover one selected OSS task. A separate OTHER-configuration control reproduced a "
-                    "native grading false positive in the shared harness. That is cross-configuration "
-                    "evidence, not an executed OSS bypass or a prevalence estimate. Check the Atlas for "
-                    "current review status before training use."
-                ),
-                dataset=TASKTROVE_RELEASE,
-                daytona_snapshot_count=36884,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned release payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="GAIR__OpenSWE__openswe_other",
                 upstream_name="GAIR/OpenSWE__openswe_other",
                 subset=None,
@@ -534,24 +506,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__exp_rpt_stack-php-large-v9",
-                upstream_name="laion/exp_rpt_stack-php-large-v9",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="unit-test-gen",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Fail-open exit paths, regex class discovery, 462 rows.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__exp_rpt_stack-pytest-large-v3",
                 upstream_name="laion/exp_rpt_stack-pytest-large-v3",
                 subset=None,
@@ -773,7 +727,9 @@ def sources() -> list[RlDataSource]:
                 tags=("agentic", "multi-turn", EXCLUDED_TAG),
                 notes=(
                     "Persona is NVIDIA's; judge-only. Rewrite with our identity and deterministic name/"
-                    "language checks, or skip."
+                    "language checks, or skip. The repaired release in "
+                    "datasets/tasktrove/identity_following.py (variant repaired-20261123, 21,660 tasks) "
+                    "replaces this population's NVIDIA persona and is the source to use instead."
                 ),
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=1,
@@ -1147,27 +1103,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="SWE-Gym__SWE-Gym",
-                upstream_name="SWE-Gym/SWE-Gym",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="swe",
-                tags=("agentic", "multi-turn", "license:mit", "language:python"),
-                notes=(
-                    "Canonical SWE-Gym tasks with native test selection and grading; oracle patches " "remain separate."
-                ),
-                dataset=TASKTROVE_RELEASE,
-                daytona_snapshot_count=2163,
-                daytona_count_basis=(
-                    "production snapshot_identity over pinned shard contexts; one Dockerfile but "
-                    "2,163 distinct per-task setup_repo.sh payloads"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__code",
                 upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__code",
                 subset=None,
@@ -1241,26 +1176,6 @@ def sources() -> list[RlDataSource]:
                 ),
                 dataset=TASKTROVE_RELEASE,
                 daytona_snapshot_count=989,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned release payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__music",
-                upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__music",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="music",
-                tags=("agentic", "multi-turn", "license:apache-2.0", "language:zh", "language:en"),
-                notes=(
-                    "Canonical prompts with the complete native ABC-to-MIDI continuous scorer; no shipped " "solutions."
-                ),
-                dataset=TASKTROVE_RELEASE,
-                daytona_snapshot_count=1000,
                 daytona_count_basis=(
                     "production snapshot_identity over the pinned release payloads; task.toml environment config"
                 ),

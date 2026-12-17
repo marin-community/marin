@@ -15,6 +15,7 @@ import pytest
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import NetworkPolicy
+from shellbox.requirements import machine_spec
 from taskcompendium.evaluation.corpus import evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, PiAgent, TerminusAgent
 from taskcompendium.importers.harbor.package import JobSettings
@@ -26,28 +27,38 @@ import experiments.evaluation.benchmarks.harbor as harbor_module
 import experiments.post_training.task_curation.harbor_packages as packages_module
 from experiments.evaluation.benchmarks.agentic import (
     BIXBENCH,
+    DS_1000_MINI_200,
+    DS_1000_SEABORN_DATA,
     FINANCEAGENT,
+    OT_TBLITE,
+    OT_TBLITE_3TRIAL,
+    OT_TBLITE_SYMPY_REVISION,
     SWEBENCH_APPLY,
-    SWEBENCH_ARTIFACTS,
     SWEBENCH_COLLECT,
     SWEBENCH_ENVIRONMENT,
-    SWEBENCH_LARGE_FILE_BYTES,
     SWEBENCH_MULTILINGUAL,
     SWEBENCH_WORKSPACE,
-    SWEBENCH_WORKSPACE_TREE,
+    sources,
 )
 from experiments.evaluation.benchmarks.harbor import (
+    ARTIFACTS,
     NODE_VERSION,
+    PATCH_LARGE_FILE_BYTES,
+    TMUX_INSTALL,
+    WORKSPACE_TREE,
     HarborConversion,
     HarborDataset,
     PackageEdit,
+    ScopedPackageEdit,
     edit_package,
     harbor_source,
     huggingface_packages,
     image_lock,
+    lock_images,
     package_tests,
     pi_install,
 )
+from experiments.evaluation.benchmarks.swebench_pro import SWEBENCH_PRO_EDITS, TEST_WORKDIR, WORKSPACE
 from experiments.post_training.task_curation.harbor_packages import (
     extract_package,
     package_archive,
@@ -61,6 +72,8 @@ REVISION = "a" * 40
 BIXBENCH_PACKAGE = Path(__file__).parent / "fixtures" / "harbor" / "bixbench-bix-1-q1"
 # A FinanceAgent package of DCAgent/financeagent_terminal@86f788bc, with its environment's other tools left out.
 FINANCEAGENT_PACKAGE = Path(__file__).parent / "fixtures" / "harbor" / "financeagent-0"
+# DS-1000 package 3 of penfever/harbor-datasets@cedf53d7, with its environment and tests reduced to stubs.
+DS_1000_PACKAGE = Path(__file__).parent / "fixtures" / "harbor" / "ds1000-3"
 
 
 def write_package(directory: Path, config: str) -> None:
@@ -198,10 +211,10 @@ def test_a_harbor_repository_publishes_one_agent_item_per_package(tmp_path, loca
     [case] = evaluation_cases(artifact.path)
     assert isinstance(case.item.operation, AgentEpisode)
     assert case.item.operation.harness == TerminusAgent()
-    assert case.item.episode == EpisodeInputs(
-        agent_timeout=900, verifier_timeout=120, cpus=2, memory_mb=4096, network=NetworkPolicy.DENY
-    )
-    assert case.task.environment_requirements.docker_image == f"{IMAGE}@{DIGEST}"
+    assert case.item.episode == EpisodeInputs(agent_timeout=900, verifier_timeout=120)
+    requirements = case.task.environment_requirements
+    assert requirements.docker_image == f"{IMAGE}@{DIGEST}"
+    assert (requirements.cpus, requirements.memory_mb, requirements.network) == (2, 4096, NetworkPolicy.DENY)
     assert isinstance(case.task.grader, ScriptGrader) and case.task.grader.placement == AgentMachine()
 
 
@@ -233,11 +246,10 @@ def test_swebench_multilingual_agents_work_offline_and_their_patch_grades_on_a_n
     artifact = run(source.pipeline(source, options), max_concurrent=1)[0]
 
     [case] = evaluation_cases(artifact.path)
-    assert case.item.episode is not None and case.item.episode.network == NetworkPolicy.DENY
-    assert "network" not in case.task.environment_requirements.capabilities
+    assert case.task.environment_requirements.network == NetworkPolicy.DENY
     grader = case.task.grader
     assert isinstance(grader, ScriptGrader) and isinstance(grader.placement, GraderMachine)
-    assert "network" in grader.placement.environment.capabilities
+    assert grader.placement.environment.network == NetworkPolicy.ALLOW
     assert grader.placement.collect
 
     def files(build):
@@ -279,12 +291,12 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
     (agent / "built.txt").write_text("changed\n")
     (agent / "new file.bin").write_bytes(bytes(range(256)) * 16)
     git(agent, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the agent commits")
-    (agent / "core").write_bytes(b"\0" * (SWEBENCH_LARGE_FILE_BYTES + 1))
+    (agent / "core").write_bytes(b"\0" * (PATCH_LARGE_FILE_BYTES + 1))
 
     def run_in(workspace, script):
         localized = (
-            script.replace(SWEBENCH_WORKSPACE_TREE, str(tmp_path / "tree"))
-            .replace(SWEBENCH_ARTIFACTS, str(tmp_path / "artifacts"))
+            script.replace(WORKSPACE_TREE, str(tmp_path / "tree"))
+            .replace(ARTIFACTS, str(tmp_path / "artifacts"))
             .replace(SWEBENCH_WORKSPACE, str(workspace))
         )
         subprocess.run(["bash", "-c", localized], check=True, capture_output=True)
@@ -301,21 +313,42 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
 
 
 @pytest.mark.parametrize(
-    ("agent", "verifier", "rejected"),
-    [
-        ("cpus = 2\nmemory_mb = 4096", "cpus = 2\nmemory_mb = 4096", False),
-        ("cpus = 2\nmemory_mb = 4096", "cpus = 1", False),
-        ("cpus = 2\nmemory_mb = 4096", "memory_mb = 8192", True),
-        ("cpus = 2", "storage_mb = 20480", True),
-    ],
-    ids=["same-size", "smaller", "more-memory", "disk-the-agent-leaves-unset"],
+    ("patch", "reward"),
+    [(None, "1"), ("--- a/missing\n+++ b/missing\n@@ -1 +1 @@\n-x\n+y\n", None)],
+    ids=["nothing-to-apply", "patch-does-not-apply"],
 )
-def test_a_package_whose_verifier_is_larger_than_its_agent_is_rejected(tmp_path, agent, verifier, rejected):
+def test_swebench_pro_grading_that_cannot_apply_the_patch_leaves_no_reward(tmp_path, patch, reward):
+    workspace, artifacts, verifier = tmp_path / "app", tmp_path / "artifacts", tmp_path / "verifier"
+    for directory in (workspace, artifacts, verifier):
+        directory.mkdir()
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    if patch is not None:
+        (artifacts / "model.patch").write_text(patch)
+    # The packages' script writes its reward when it exits, however it exits.
+    reward_file = verifier / "reward.txt"
+    script = (
+        "set -uo pipefail\n"
+        f"finish() {{ [ $? -eq 0 ] && echo 1 > {reward_file} || echo 0 > {reward_file}; }}\n"
+        "trap finish EXIT\n" + TEST_WORKDIR
+    )
+    for edit in SWEBENCH_PRO_EDITS:
+        if edit.path == "tests/test.sh":
+            assert script.count(edit.old) == 1
+            script = script.replace(edit.old, edit.new)
+    localized = script.replace(ARTIFACTS, str(artifacts)).replace(WORKSPACE, str(workspace))
+
+    subprocess.run(["bash", "-c", localized], capture_output=True)
+
+    assert (reward_file.read_text().strip() if reward_file.exists() else None) == reward
+
+
+def test_a_package_keeps_separate_agent_and_verifier_resources(tmp_path):
     directory = tmp_path / "package"
     write_package(
         directory,
-        f'[verifier]\nenvironment_mode = "separate"\n[verifier.environment]\ndocker_image = "{IMAGE}"\n{verifier}\n'
-        f'[environment]\ndocker_image = "{IMAGE}"\n{agent}\n',
+        f'[verifier]\nenvironment_mode = "separate"\n[verifier.environment]\ndocker_image = "{IMAGE}"\n'
+        "cpus = 4\nmemory_mb = 8192\nstorage_mb = 20480\n"
+        f'[environment]\ndocker_image = "{IMAGE}"\ncpus = 2\nmemory_mb = 4096\n',
     )
     row = RawRow(
         id="row",
@@ -325,9 +358,33 @@ def test_a_package_whose_verifier_is_larger_than_its_agent_is_rejected(tmp_path,
 
     task = HarborConversion(package_tests, {IMAGE: DIGEST})(row, ConversionContext({}, None))
 
-    assert isinstance(task, ImportRejection) == rejected
-    if rejected:
-        assert task.kind is ImportFailureKind.UNSUPPORTED
+    assert isinstance(task, TaskSpec)
+    assert isinstance(task.grader, ScriptGrader) and isinstance(task.grader.placement, GraderMachine)
+    agent = machine_spec(task.environment_requirements)
+    verifier = machine_spec(task.grader.placement.environment)
+    assert (agent.cpus, agent.memory_mb, agent.storage_mb) == (2, 4096, None)
+    assert (verifier.cpus, verifier.memory_mb, verifier.storage_mb) == (4, 8192, 20480)
+
+
+def test_a_judged_answer_file_ignores_the_size_of_the_verifier_it_replaces(tmp_path):
+    directory = tmp_path / "bix-1-q1"
+    shutil.copytree(BIXBENCH_PACKAGE, directory)
+    config = directory / "task.toml"
+    config.write_text(
+        config.read_text().replace("[verifier]\n", '[verifier]\nenvironment_mode = "separate"\n', 1)
+        + f'\n[verifier.environment]\ndocker_image = "{IMAGE}"\nmemory_mb = 1048576\n'
+    )
+    row = RawRow(
+        "tasks/bix-1-q1.tar.gz:0",
+        Source(dataset="bixbench", revision=REVISION, row="tasks/bix-1-q1.tar.gz:0", importer_revision="1"),
+        {"name": "bix-1-q1", "archive": package_archive(directory)},
+    )
+
+    task = HarborConversion(BIXBENCH.rule, image_lock(BIXBENCH.recipe) | {IMAGE: DIGEST})(
+        row, ConversionContext({}, None)
+    )
+
+    assert isinstance(task, TaskSpec)
 
 
 def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_image(
@@ -446,6 +503,127 @@ def test_financeagent_images_install_the_openai_sdk_in_place_of_litellm():
     assert [path for path, text in files.items() if "litellm" in text.lower()] == []
     assert "openai==" in files["Dockerfile"]
     assert "OpenAI(api_key=api_key).chat.completions.create(" in files["retrieve_information.py"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [source for source in sources() if source.info.upstream_dataset == DS_1000_MINI_200.recipe],
+    ids=lambda source: source.config.protocol_name,
+)
+def test_ds_1000_runs_offline_with_tmux_and_seaborn_data_in_its_image(source):
+    row = RawRow(
+        "tasks/3.tar.gz:0",
+        Source(dataset="ds-1000", revision=REVISION, row="tasks/3.tar.gz:0", importer_revision="1"),
+        {"name": "3", "archive": package_archive(DS_1000_PACKAGE)},
+    )
+
+    task = source.config.recipe.convert(row, ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    assert task.environment_requirements.network == NetworkPolicy.DENY
+    # Offline, Terminus cannot install tmux and seaborn cannot download its sample datasets, so the image has both.
+    build = task.environment_requirements.docker_build
+    assert build is not None
+    [dockerfile] = build.files
+    image = base64.b64decode(dockerfile.source.content_base64).decode()
+    assert DS_1000_SEABORN_DATA in image and TMUX_INSTALL in image
+
+
+@pytest.mark.parametrize(
+    "source",
+    [source for source in sources() if source.info.upstream_dataset in (OT_TBLITE.recipe, OT_TBLITE_3TRIAL.recipe)],
+    ids=lambda source: f"{source.info.upstream_dataset}:{source.config.protocol_name}",
+)
+def test_ot_tblite_pins_sympy_clone_only_in_sympy_bug_fix(tmp_path, source):
+    sympy_package = tmp_path / "sympy-bug-fix"
+    write_package(sympy_package, "[environment]\n")
+    (sympy_package / "environment").mkdir()
+    (sympy_package / "environment" / "Dockerfile").write_text(
+        "FROM docker.io/ubuntu:22.04\n"
+        "RUN git clone https://github.com/sympy/sympy.git /workdir/sympy\n"
+        "RUN rm -rf /workdir/sympy/.git\n"
+        "RUN /workdir/build.sh\n"
+    )
+    sibling_package = tmp_path / "other-task"
+    write_package(sibling_package, "[environment]\n")
+    (sibling_package / "environment").mkdir()
+    (sibling_package / "environment" / "Dockerfile").write_text("FROM docker.io/ubuntu:22.04\nRUN echo ok\n")
+
+    sympy_row = RawRow(
+        "tasks/sympy-bug-fix.tar.gz:0",
+        Source(dataset="ot-tblite", revision=REVISION, row="tasks/sympy-bug-fix.tar.gz:0", importer_revision="1"),
+        {"name": "sympy-bug-fix", "archive": package_archive(sympy_package)},
+    )
+    sibling_row = RawRow(
+        "tasks/other-task.tar.gz:0",
+        Source(dataset="ot-tblite", revision=REVISION, row="tasks/other-task.tar.gz:0", importer_revision="1"),
+        {"name": "other-task", "archive": package_archive(sibling_package)},
+    )
+
+    sympy_task = source.config.recipe.convert(sympy_row, ConversionContext({}, None))
+    sibling_task = source.config.recipe.convert(sibling_row, ConversionContext({}, None))
+
+    assert isinstance(sympy_task, TaskSpec) and sympy_task.environment_requirements.docker_build is not None
+    assert isinstance(sibling_task, TaskSpec)
+    [sympy_dockerfile] = sympy_task.environment_requirements.docker_build.files
+    sympy_text = base64.b64decode(sympy_dockerfile.source.content_base64).decode()
+    assert "git clone https://github.com/sympy/sympy.git" not in sympy_text
+    [fetch_line] = [line for line in sympy_text.splitlines() if OT_TBLITE_SYMPY_REVISION in line]
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    subprocess.run(["git", "-C", str(upstream), "init", "-q"], check=True)
+    (upstream / "marker.txt").write_text("pinned\n")
+    subprocess.run(["git", "-C", str(upstream), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pinned"],
+        check=True,
+    )
+    pinned_sha = subprocess.run(
+        ["git", "-C", str(upstream), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    (upstream / "marker.txt").write_text("newer\n")
+    subprocess.run(
+        ["git", "-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "newer"],
+        check=True,
+    )
+    checkout = tmp_path / "checkout"
+    command = (
+        fetch_line.removeprefix("RUN ")
+        .replace("https://github.com/sympy/sympy.git", f"file://{upstream}")
+        .replace(OT_TBLITE_SYMPY_REVISION, pinned_sha)
+        .replace("/workdir/sympy", str(checkout))
+    )
+    subprocess.run(["bash", "-c", command], check=True)
+    assert (checkout / "marker.txt").read_text() == "pinned\n"
+
+
+def test_lock_images_applies_scoped_edits_and_isolates_package_named_staged(tmp_path, monkeypatch):
+    staged_package = tmp_path / "staged"
+    write_package(staged_package, "[environment]\n")
+    (staged_package / "environment").mkdir()
+    (staged_package / "environment" / "Dockerfile").write_text("FROM placeholder:1\n")
+    other_package = tmp_path / "other"
+    write_package(other_package, f'[environment]\ndocker_image = "{IMAGE}"\n')
+
+    def fake_download(request, *, campaign):
+        tasks = Path(request.output_path) / "tasks"
+        tasks.mkdir(parents=True)
+        for package in (staged_package, other_package):
+            (tasks / f"{package.name}.tar.gz").write_bytes(package_archive(package))
+
+    monkeypatch.setattr(harbor_module, "download_source", fake_download)
+    monkeypatch.setattr(harbor_module, "resolve_image_digests", lambda refs: {ref: DIGEST for ref in refs})
+    dataset = HarborDataset(
+        recipe="fixture",
+        benchmark="fixture",
+        title="Fixture",
+        source=huggingface_packages("org/fixture", REVISION),
+        version="1",
+        edits=(ScopedPackageEdit("environment/Dockerfile", "placeholder:1", "resolved:2", packages=("staged",)),),
+    )
+
+    assert lock_images(dataset) == {IMAGE: DIGEST, "resolved:2": DIGEST}
 
 
 @pytest.mark.parametrize("text", ["absent", "twice"])

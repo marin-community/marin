@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from rolloutengine.models import ModelTurn, Prompt, Transition
 from taskcompendium.models import TaskSpec
@@ -37,6 +37,11 @@ class StepReward:
     token_rewards: tuple[float, ...] | None = None
     token_credit: tuple[float, ...] | None = None
     reward_components: dict[str, float] = field(default_factory=dict)
+
+
+def step_reward(transition: Transition) -> StepReward:
+    """Read the reward payload written by a native SkyRL episode harness."""
+    return cast(StepReward | None, transition.data) or StepReward()
 
 
 @dataclass(frozen=True)
