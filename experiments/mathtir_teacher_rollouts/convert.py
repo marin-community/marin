@@ -28,6 +28,8 @@ from experiments.mathtir_teacher_rollouts import assemble, common, records
 logger = logging.getLogger(__name__)
 
 SOURCE_NAME = "mathtir-teacher-rollouts-20261217"
+# The template marks trainable spans with a transformers-only tag, which renders no text.
+RENDER_TEMPLATE = MARIN_CHAT_TEMPLATE.replace("{% generation %}", "").replace("{% endgeneration %}", "")
 SOURCE_CHAT_SCHEMA = pa.schema(
     [
         *CHAT_SCHEMA,
@@ -87,10 +89,10 @@ def openai_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     pending: list[str] = []
     calls = 0
     for message in messages:
-        role = message["role"]
+        role = str(getattr(message["role"], "value", message["role"]))
         text = "".join(part["text"] for part in message.get("content") or [])
-        channel = message.get("channel")
-        recipient = message.get("recipient") or ""
+        channel = str(getattr(message.get("channel"), "value", message.get("channel")))
+        recipient = str(message.get("recipient") or "")
         if role == "assistant" and channel == "analysis":
             rebuilt.append({"role": "assistant", "content": "", "reasoning_content": text})
         elif role == "assistant" and recipient.startswith("functions."):
@@ -111,14 +113,7 @@ def openai_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             else:
                 rebuilt.append({"role": "assistant", "content": text})
         elif role == "tool":
-            rebuilt.append(
-                {
-                    "role": "tool",
-                    "name": recipient.removeprefix("functions.") if recipient else None,
-                    "tool_call_id": pending.pop(0),
-                    "content": text,
-                }
-            )
+            rebuilt.append({"role": "tool", "tool_call_id": pending.pop(0), "content": text})
         else:
             rebuilt.append({"role": role, "content": text})
     return rebuilt
@@ -128,7 +123,7 @@ def render_check(record: records.RolloutRecord) -> dict[str, Any]:
     """Render the converted chat through Mochi's template and report what reached the prompt."""
     document = chat_row(record)
     rendered = (
-        jinja2.Template(MARIN_CHAT_TEMPLATE)
+        jinja2.Template(RENDER_TEMPLATE)
         .render(
             messages=openai_messages(document["messages"]),
             tools=record.tool_definitions,
@@ -179,7 +174,7 @@ def main() -> None:
         url = f"{args.output.rstrip('/')}/chat/rollouts.parquet"
         with StoragePath(url).open("wb") as handle:
             handle.write(buffer.getvalue())
-        logger.info("wrote %s (%d rows)", url, table.num_rows)
+        logger.info("wrote %s (%d rows, %d bytes)", url, table.num_rows, buffer.getbuffer().nbytes)
     if args.verify:
         ordered = sorted(chosen, key=lambda record: record.started_at)
         step = max(1, len(ordered) // args.verify)

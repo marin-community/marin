@@ -14,6 +14,7 @@ from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.grading_result import Outcome
 
@@ -145,7 +146,13 @@ def write_parquet(rows: list[dict[str, Any]], output: str) -> str:
     url = f"{output.rstrip('/')}/rollouts.parquet"
     with StoragePath(url).open("wb") as handle:
         handle.write(buffer.getvalue())
+    logger.info("%s holds %d rows in %d bytes", url, table.num_rows, buffer.getbuffer().nbytes)
     return url
+
+
+def buffer_bytes(url: str) -> int:
+    filesystem, path = url_to_fs(url)
+    return int(filesystem.info(path)["size"])
 
 
 def main() -> None:
@@ -163,6 +170,7 @@ def main() -> None:
         url = write_parquet([row(record) for record in chosen], args.output)
         logger.info("wrote %s", url)
         summary["parquet"] = url
+        summary["parquet_bytes"] = buffer_bytes(url)
         with StoragePath(f"{args.output.rstrip('/')}/report.json").open("wb") as handle:
             handle.write(json.dumps(summary, indent=2, sort_keys=True).encode())
     print(json.dumps(summary, indent=2, sort_keys=True))
