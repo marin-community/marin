@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Command,
+    ExitReason,
     Machine,
 )
 
@@ -121,13 +122,15 @@ async def run_shell_call(
     result = await machine.run(
         Command(("bash", "-c", command), cwd=cwd, timeout=timeout, output_limit_bytes=output_limit_bytes)
     )
-    return json.dumps(
-        {
-            "exit_code": result.exit_code,
-            "reason": result.reason.value,
-            "stdout": result.stdout.decode(errors="replace"),
-            "stderr": result.stderr.decode(errors="replace"),
-            "stdout_truncated": result.stdout_truncated,
-            "stderr_truncated": result.stderr_truncated,
-        }
-    )
+    observation: dict[str, object] = {
+        "exit_code": result.exit_code,
+        "reason": result.reason.value,
+        "stdout": result.stdout.decode(errors="replace"),
+        "stderr": result.stderr.decode(errors="replace"),
+        "stdout_truncated": result.stdout_truncated,
+        "stderr_truncated": result.stderr_truncated,
+    }
+    # The tool description does not state the limit, so a stopped command reports it.
+    if result.reason == ExitReason.TIMED_OUT and timeout is not None:
+        observation["timeout"] = timeout
+    return json.dumps(observation)
