@@ -15,12 +15,15 @@ import re
 from openai import APIError
 from verifyit.candidate import Candidate, grade_candidate, grade_ejection_candidate
 from verifyit.grade import GradingInfraError, InvalidTask, Reward, Status, empty_output_policy
+from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 from verifyit.reasoning_markup import COMPLETED_STOP_REASON, ReasoningReply
 from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
     JudgeSpec,
+    MathProfile,
+    MathSpec,
     NumericSpec,
     PredictedActionSpec,
     ReasoningMarkupSpec,
@@ -60,6 +63,8 @@ from taskcompendium.submission import (
     require_submission_compatibility,
     visible_format,
 )
+
+_DEGREE_SIGN = "°"
 
 
 def grade_result(verifier: Spec | None, verdict: Reward) -> GradeResult:
@@ -189,6 +194,19 @@ def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec
     return isinstance(final, TextMessage) and final.role == "assistant" and not final.content.strip()
 
 
+def _plain_quantity(reference: str, value: str) -> bool:
+    """Recognize a change of unit notation without accepting a fragment of a longer claim."""
+    if _DEGREE_SIGN in value:
+        if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", reference):
+            return value == reference + _DEGREE_SIGN
+        return value == re.sub(r"\^(?:\\circ\b|\{\\circ\})|\\text\{\s*degrees?\s*\}", _DEGREE_SIGN, reference)
+
+    unit = re.search(r"\\(?:text|mbox|mathrm)\{\s*([A-Za-z. ]+)\}$", reference)
+    if unit is None or unit.start() == 0:
+        return False
+    return value == reference[: unit.start()].rstrip() + " " + unit[1].strip()
+
+
 def grade_answer(task: TaskSpec, attempt: GradingAttempt) -> GradeResult:
     """Extract the task's submission and score it with its in-process verifyit mode."""
     grader = task.grader
@@ -207,6 +225,17 @@ def grade_answer(task: TaskSpec, attempt: GradingAttempt) -> GradeResult:
         if not gradeable_empty_text(task, attempt, verifier):
             return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, str(error))
         candidate = ""
+    if (
+        isinstance(verifier, MathSpec)
+        and verifier.profile == MathProfile.ANCHORED
+        and isinstance(visible_format(task.answer_format), Boxed)
+        and isinstance(candidate, str)
+        and _plain_quantity(verifier.expected, candidate)
+    ):
+        # VerifyIt's boxed parser can accept a matching fragment, so only restore a box for a complete quantity.
+        final = attempt.conversation.events[-1]
+        if isinstance(final, TextMessage) and extract_boxed(final.content) == candidate:
+            candidate = final.content
     if isinstance(verifier, ReasoningMarkupSpec):
         assert isinstance(candidate, str)
         # An attempt without a stop reason is a complete reply, such as a golden or control reply.
