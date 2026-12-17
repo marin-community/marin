@@ -182,8 +182,8 @@ function Funnel({ data, inspect, unit, select }) {
           <span className="finding-verdict" data-level={findings.length_stop.level}
             title="Length stops use 5% and 10% thresholds">{share(findings.length_stop.rate, 1)}</span></>}
       </p>}
-      {row.stage === 'trained' && <p className="analysis-note" title="Token yield requires complete response and trained loss-token counts.">
-        Token yield · {funnel.yield == null ? 'Missing records' : share(funnel.yield, 1)}</p>}
+      {row.stage === 'trained' && funnel.yield != null && <p className="analysis-note">
+        Training used {share(funnel.yield, 1)} of generated response tokens.</p>}
     </div>)}
   </Panel>;
 }

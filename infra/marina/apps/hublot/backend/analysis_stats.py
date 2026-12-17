@@ -150,16 +150,24 @@ def slice_rows(
     selection: Selection,
     classify: Callable[[RolloutFate], tuple[str, str]],
     *,
+    stages: dict[str | None, Counter[str]] | None = None,
     offset: int,
     limit: int,
 ) -> dict:
     groups = defaultdict(list)
-    stages = defaultdict(Counter)
+    stage_counts = defaultdict(Counter, stages or {})
     for row in rows:
-        stage, reason = classify(row)
-        name = reason if selection.group_by == "reason" else group_value(row, selection.group_by)
+        if selection.group_by == "reason":
+            stage, name = classify(row)
+            stage_counts[name][stage] += 1
+        else:
+            name = group_value(row, selection.group_by)
         groups[name].append(row)
-        stages[name][stage] += 1
+
+    def counts(label, group):
+        if label not in stage_counts:
+            stage_counts[label] = Counter(classify(row)[0] for row in group)
+        return stage_counts[label]
 
     def metric(label, group):
         sort = selection.sort
@@ -168,9 +176,10 @@ def slice_rows(
         if sort == "count":
             return len(group)
         if sort == "trained":
-            return stages[label]["trained"] / len(group)
+            return counts(label, group)["trained"] / len(group)
         if sort == "losses":
-            return (len(group) - stages[label]["trained"] - stages[label]["unknown"]) / len(group)
+            stages = counts(label, group)
+            return (len(group) - stages["trained"] - stages["unknown"]) / len(group)
         if sort == "timeouts":
             return sum(row.timeout_kind is not None for row in group) / len(group)
         if sort == "reward":
@@ -196,7 +205,7 @@ def slice_rows(
             {
                 "label": label,
                 "count": len(group),
-                "stages": stages[label],
+                "stages": counts(label, group),
                 "share": len(group) / len(rows),
                 "interval": wilson(len(group), len(rows)),
                 "reward": describe(row.reward_raw for row in group),

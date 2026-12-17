@@ -12,6 +12,7 @@ from functools import cached_property, lru_cache
 from hashlib import blake2b
 from math import isfinite
 from pathlib import Path
+from statistics import fmean
 from threading import Lock
 from time import monotonic
 from typing import Annotated, Literal
@@ -59,7 +60,7 @@ from .rollouts import RunLookup, _conversation_counts, _summary_rows
 
 _ROW_LIMIT = 50_000
 _REFRESH_SECONDS = 60
-_RESPONSE_FORMAT = 2
+_RESPONSE_FORMAT = 3
 _MISMATCH = "policy/mismatch/"
 _TOKEN_AGE = "async/staleness_tokens_"
 _MISMATCH_FIELDS = {
@@ -198,13 +199,21 @@ class Dataset:
         return {stage: count / len(self.rows) for stage, count in counts.items()}
 
     @cached_property
+    def rows_by_scope(self) -> dict[str, dict[str | None, list[RolloutFate]]]:
+        sources, families = defaultdict(list), defaultdict(list)
+        for row in self.rows:
+            sources[row.source].append(row)
+            families[row.family].append(row)
+        return {"source": sources, "family": families}
+
+    @cached_property
     def dimensions(self) -> dict:
         steps = [row.step for row in self.updates] + [row.step for row in self.rows if row.step is not None]
         return {
             "available_steps": [min(steps), max(steps)] if steps else None,
-            "sources": sorted({row.source for row in self.rows if row.source}),
+            "sources": sorted(source for source in self.rows_by_scope["source"] if source),
             "source_aliases": self.source_aliases,
-            "families": sorted({row.family for row in self.rows if row.family}),
+            "families": sorted(family for family in self.rows_by_scope["family"] if family),
         }
 
     @cached_property
@@ -213,8 +222,17 @@ class Dataset:
         def select(first, last, start, end, source, family, consumed=False):
             if not consumed and (first, last, start, end, source, family) == (None,) * 6:
                 return self.rows
+            candidates = self.rows
+            if source is not None:
+                candidates = self.rows_by_scope["source"].get(source, ())
+            if family is not None:
+                family_rows = self.rows_by_scope["family"].get(family, ())
+                if len(family_rows) < len(candidates):
+                    candidates = family_rows
+            if not consumed and (first, last, start, end) == (None,) * 4 and (source is None or family is None):
+                return tuple(candidates)
             selected = Selection(first=first, last=last, start_ms=start, end_ms=end, source=source, family=family)
-            return tuple(row for row in self.rows if selected.includes_rollout(row, self.timestamps, consumed=consumed))
+            return tuple(row for row in candidates if selected.includes_rollout(row, self.timestamps, consumed=consumed))
 
         return select
 
@@ -256,7 +274,16 @@ class Dataset:
     def slices_for(self):
         @lru_cache(maxsize=16)
         def select(selection: Selection, offset: int, limit: int):
-            return slice_rows(self.selected_rows(selection), selection, self.classify, offset=offset, limit=limit)
+            stages = None
+            if selection.group_by in self.rows_by_scope and selection.start_ms is None and selection.end_ms is None:
+                stages = defaultdict(Counter)
+                for key, cell in self.selected_cells(selection).items():
+                    outcome = key.outcome
+                    stage = Stage.UNKNOWN if outcome.missing_record else outcome.stage
+                    stages[getattr(key, selection.group_by)][stage] += cell.cost.rollouts
+            return slice_rows(
+                self.selected_rows(selection), selection, self.classify, stages=stages, offset=offset, limit=limit
+            )
 
         return select
 
@@ -370,6 +397,23 @@ class Dataset:
             "updates": [row.model_dump() for row in self.updates],
         }
 
+    @cached_property
+    def policy_health(self) -> dict:
+        token_age = self.trainer_signals["token_age"]
+        means = [value for _, value in token_age.get("mean", ()) if value is not None and isfinite(value)]
+        maxima = [value for _, value in token_age.get("max", ()) if value is not None and isfinite(value)]
+        pooled = {
+            metric: dict(self.trainer_signals["mismatch"].get(f"pooled/{metric}", ()))
+            for metric in ("kl_k1", "ess_fraction")
+        }
+        step = max((step for points in pooled.values() for step in points), default=None)
+        return {
+            "token_age_mean": fmean(means) if means else None,
+            "token_age_max": max(maxima, default=None),
+            "mismatch_step": step,
+            **{metric: points.get(step) for metric, points in pooled.items()},
+        }
+
     def _summary(self, selection: Selection) -> str:
         cells = self.selected_cells(selection)
         funnel = summarize_funnel(cells)
@@ -397,9 +441,7 @@ class Dataset:
             "coverage": {"rollouts": funnel["generated"][0], "classified": funnel["known"][0]},
             "scatter_available": any(cell.scatter for cell in self.cells.values()),
             "optimizer": self.trainer_signals["updates"],
-            "token_age": self.trainer_signals["token_age"],
-            "lag_unit": self.trainer_signals["lag_unit"],
-            "lag_events": self.trainer_signals["lag_events"],
+            "policy_health": self.policy_health,
         }
         return _compact_json(summary)
 

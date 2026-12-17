@@ -674,6 +674,8 @@ def test_filtered_stage_cells_match_timestamp_row_path(tmp_path, monkeypatch):
             "finished_at_ms": 100 + index,
             "family": "tools" if index % 2 else "code",
             "source": sources[index % len(sources)],
+            "task_id": f"task-{index % 7}",
+            "reward_raw": index % 3 / 2,
             "response_tokens": index + 30,
             "elapsed_seconds": index + 45,
         }
@@ -684,7 +686,13 @@ def test_filtered_stage_cells_match_timestamp_row_path(tmp_path, monkeypatch):
     snapshot.write_text(dumps({"run_ids": [EXECUTION.link_id], "cached_only": True, "rollouts": rows}))
     monkeypatch.setenv("HUBLOT_ANALYSIS_SNAPSHOT", str(snapshot))
     api = TestClient(hublot_api(lambda _: None, finelog_key="analysis-stage-cells"))
-    for filters in ({}, {"source": polaris}, {"family": "code", "first": 3}, {"source": ifeval, "last": 3}):
+    for filters in (
+        {},
+        {"source": polaris},
+        {"family": "code", "first": 3},
+        {"source": ifeval, "last": 3},
+        {"source": polaris, "family": "code"},
+    ):
         selected = api.get("/analysis", params=KEY | filters).json()
         scanned = api.get("/analysis", params=KEY | filters | {"start_ms": 100, "end_ms": 180}).json()
         for key in ("funnel", "findings", "coverage"):
@@ -694,6 +702,14 @@ def test_filtered_stage_cells_match_timestamp_row_path(tmp_path, monkeypatch):
             == selected["coverage"]["rollouts"]
         )
         assert selected["source_aliases"] == aliases
+        for group, sort in (("family", "losses"), ("source", "trained"), ("task", "count"), ("reason", "label")):
+            scope = KEY | filters | {"revision": selected["revision"], "group_by": group, "sort": sort, "limit": 3}
+            precomputed = api.get("/analysis/slices", params=scope)
+            row_path = api.get("/analysis/slices", params=scope | {"start_ms": 100, "end_ms": 180})
+            assert precomputed.status_code == row_path.status_code == 200
+            assert precomputed.json() == row_path.json()
+            if not filters and group == "family":
+                assert sum(row["stages"].get("unknown", 0) for row in precomputed.json()["rows"]) == 16
     narrowed = api.get("/analysis", params=KEY | {"start_ms": 122, "end_ms": 124}).json()
     assert narrowed["coverage"]["rollouts"] == 2
 
@@ -751,7 +767,12 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
                     {
                         "id": "parent",
                         "rows": [
-                            {"policy/step": step, "policy/raw_grad_norm": norm}
+                            {
+                                "policy/step": step,
+                                "policy/raw_grad_norm": norm,
+                                "async/staleness_tokens_mean": 0.5,
+                                "async/staleness_tokens_max": 5,
+                            }
                             for step, norm in enumerate([0.9, 1.0, 1.1, 1.2, 1.0, 1.1])
                         ],
                     },
@@ -763,6 +784,9 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
                                 "policy/raw_grad_norm": 3.0,
                                 "async/staleness_tokens_mean": 1.5,
                                 "async/staleness_tokens_max": 3,
+                                "policy/mismatch/pooled/kl_k1": -0.12,
+                                "policy/mismatch/pooled/ess_fraction": 0.45,
+                                "policy/mismatch/staleness0/kl_k1": 0.002,
                             }
                         ],
                     },
@@ -778,7 +802,13 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
     assert data["boundaries"] == [6]
     assert [row["attempt_id"] for row in data["optimizer"]][-2:] == ["parent", "resume"]
     assert data["optimizer"][-1]["grad_norm_z"] == 26.305
-    assert data["token_age"] == {"mean": [[6, 1.5]], "max": [[6, 3]]}
+    assert data["policy_health"] == {
+        "token_age_mean": 0.64286,
+        "token_age_max": 5,
+        "mismatch_step": 6,
+        "kl_k1": -0.12,
+        "ess_fraction": 0.45,
+    }
     full = api.get("/analysis", params=KEY).json()
     assert {row["reason"]: row["rollouts"] for row in full["findings"]["missing"]["reasons"]} == {
         "no_disposition": 2,

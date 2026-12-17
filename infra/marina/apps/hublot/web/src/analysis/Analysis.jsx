@@ -4,7 +4,7 @@ import { attemptLink } from '../rolloutLinks.js';
 import { Chart, DeferredPanel, display, groupLabel, label, SectionReadout } from './Chart.jsx';
 import { Health, Mismatch, Pages, SliceDetails, Slices, Stops } from './Panels.jsx';
 import { Findings } from './Findings.jsx';
-import { RunHealth } from './RunHealth.jsx';
+import { revealEvidence, RunHealth } from './RunHealth.jsx';
 import { StageFunnel } from './StageFunnel.jsx';
 import { count, lossReason, share, stageName } from './findingLabels.js';
 import './analysis.css';
@@ -87,7 +87,12 @@ function StepInput({ bound, value, steps, other, change }) {
     return () => clearTimeout(timer);
   }, [apply, draft]);
   return <label>{isFirst ? 'First step' : 'Last step'} <input type="number" step="1" min={minimum} max={maximum}
-    value={draft ?? shown} onChange={(event) => edit(event.target.value)} onBlur={apply}
+    value={draft ?? shown} onChange={(event) => {
+      const next = event.target.value;
+      if (next === '' && value !== '' && draft == null && event.nativeEvent.inputType?.startsWith('delete')) {
+        change({ [bound]: '', offset: 0 });
+      } else edit(next);
+    }} onBlur={apply}
     onKeyDown={(event) => { if (event.key === 'Enter') apply(); }} /></label>;
 }
 
@@ -95,13 +100,16 @@ function sliceParams(base, { group_by, sort, descending, offset }) {
   return paramsFrom(base, { group_by, sort, descending, offset }).toString();
 }
 
+function isRunScope(base) {
+  const scope = new URLSearchParams(base);
+  return !['first', 'last', 'source', 'family', 'start_ms', 'end_ms'].some((key) => scope.has(key));
+}
+
 function SlicePanel({ read, base, data, filter, change, inspect }) {
   const query = sliceParams(base, filter);
   const result = useRead(read, READ_PATH + '/slices', query);
   useEffect(() => {
-    const scope = new URLSearchParams(base);
-    if (result.pending || result.error || query !== sliceParams(base, FILTER) ||
-        ['first', 'last', 'source', 'family', 'start_ms', 'end_ms'].some((key) => scope.has(key))) return;
+    if (result.pending || result.error || query !== sliceParams(base, FILTER) || !isRunScope(base)) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       for (const group_by of ['source', 'reason', 'task']) {
@@ -127,9 +135,12 @@ function StopPanel({ read, base, data, bars, inspect, offset, page, domain }) {
   return <Stops data={data} stops={result.data} inspect={inspect} offset={offset} page={page} domain={domain} />;
 }
 
-function Optimizer({ read, base, data, inspect, domain }) {
+function Optimizer({ read, base, data, inspect, domain, evidence, setEvidence }) {
   const query = paramsFrom(base, { first: null, last: null, start_ms: null, end_ms: null, source: null, family: null }).toString();
   const result = useRead(read, READ_PATH + '/trainer', query);
+  useLayoutEffect(() => {
+    if (evidence && revealEvidence(evidence)) setEvidence(null);
+  }, [evidence, result.data, result.error, setEvidence]);
   const signals = result.data ? { ...result.data, boundaries: data.boundaries,
     scatter_available: data.scatter_available, producer: data.producer } : null;
   const drill = useCallback((options) => inspect({ ...options, runWide: true }), [inspect]);
@@ -138,7 +149,8 @@ function Optimizer({ read, base, data, inspect, domain }) {
   return <section id="analysis-optimizer" className="analysis-optimizer" aria-label="Optimizer update">
     <Health data={signals ?? { updates: data.optimizer, boundaries: data.boundaries }} inspect={drill} domain={domain} />
     {signals ? <Mismatch data={signals} inspect={drill} domain={domain} scatter={scatter} />
-      : <p className="analysis-note" role="status">{result.error ? 'Could not read lag and mismatch.' : 'Loading lag and mismatch…'}</p>}
+      : <p id={result.error ? 'analysis-mismatch' : undefined} className="analysis-note" role="status">
+        {result.error ? 'Could not read lag and mismatch.' : 'Loading lag and mismatch…'}</p>}
   </section>;
 }
 
@@ -348,6 +360,7 @@ export default function Analysis({ run, window, date, search, navigate, followLi
   const [paused, setPaused] = useState(false);
   const [revision, refresh] = useState(0);
   const [selected, select] = useState(null);
+  const [evidence, setEvidence] = useState(null);
   const [bars, setBars] = useState(barCount);
   useEffect(() => {
     let timer;
@@ -369,6 +382,21 @@ export default function Analysis({ run, window, date, search, navigate, followLi
   const commit = data?.commit_id;
   const detailBase = useMemo(() => data ? paramsFrom(result.query, { revision: data.revision, commit_id: commit }).toString() : '',
     [result.query, data, commit]);
+  const defaultSlices = detailBase && isRunScope(detailBase) &&
+    sliceParams(detailBase, filter) === sliceParams(detailBase, FILTER) ? sliceParams(detailBase, FILTER) : '';
+  useEffect(() => {
+    if (!defaultSlices) return;
+    const controller = new AbortController();
+    let timer;
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => {
+        if (!document.getElementById('analysis-slices-heading')) {
+          read(READ_PATH + '/slices', defaultSlices, { signal: controller.signal }).catch(() => {});
+        }
+      }, 350);
+    });
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer); controller.abort(); };
+  }, [defaultSlices, read]);
   const waits = useDeferredValue(data?.waits ?? NO_WAITS);
   const loaded = data?.window ? { from: data.window[0], to: data.window[1] } : window;
   const selection = range && range.from >= loaded.from && range.to <= loaded.to ? range : held ?? loaded;
@@ -448,11 +476,15 @@ export default function Analysis({ run, window, date, search, navigate, followLi
         close={() => select(null)} run={run.id} date={date} commit={selected.commit} followLink={followLink}
         opener={selected.opener} steps={data?.available_steps} />}
       {data && <div className="analysis-grid">
-        <RunHealth data={data} />
+        <RunHealth data={data} jump={(target) => {
+          setEvidence(target);
+          document.getElementById('analysis-optimizer')?.scrollIntoView();
+        }} />
         <Findings data={data} inspect={inspect} change={change} scope={filter} />
         <StageFunnel data={data} inspect={inspect} domain={stepDomain} />
         <DeferredPanel panel="analysis-optimizer" placeholder={570}>
-          <Optimizer read={read} base={detailBase} data={data} inspect={inspect} domain={runDomain} />
+          <Optimizer read={read} base={detailBase} data={data} inspect={inspect} domain={runDomain}
+            evidence={evidence} setEvidence={setEvidence} />
         </DeferredPanel>
         <details id="analysis-stop-section" className="analysis-details" open={showStops || undefined}>
           <summary>Stop reasons and timeouts</summary>

@@ -11,6 +11,25 @@ import { driverPhases, driverSetup } from '../src/phases.js';
 import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
 import { cardCopy, trendText } from '../src/analysis/findingCopy.js';
 import { largestExcess } from '../src/analysis/findingLabels.js';
+import { optimizerHealth, policyHealth } from '../src/analysis/runHealth.js';
+
+test('run health distinguishes old spikes, recent spikes and missing mismatch evidence', () => {
+  const spike = { step: 39, grad_norm_z: 7 };
+  assert.deepEqual(optimizerHealth([spike, { step: 47, grad_clipped: false }]), {
+    value: '1 gradient spike · last at step 39', details: ['clipping off'], level: 'watch',
+  });
+  assert.equal(optimizerHealth([spike, { step: 46 }]).level, 'act');
+  assert.equal(optimizerHealth([{ step: 46, raw_grad_norm: 'NaN' }]).level, 'act');
+  assert.equal(optimizerHealth([{ step: 46, grad_norm_z: 6 }]).level, 'ok');
+  assert.equal(optimizerHealth([{ step: 46 }]).level, 'unknown');
+  const ages = { token_age_mean: 4.75, token_age_max: 14 };
+  assert.deepEqual(policyHealth({ ...ages, kl_k1: 0.1, ess_fraction: 0.3 }), {
+    value: 'Age 4.8 mean · 14 max', details: ['KL 0.1 · ESS 30%', 'Within verl guide'], level: 'ok',
+  });
+  assert.equal(policyHealth({ ...ages, kl_k1: -0.101 }).level, 'act');
+  assert.equal(policyHealth({ ...ages, kl_k1: 0, ess_fraction: 0.29 }).level, 'act');
+  assert.equal(policyHealth({ ...ages, kl_k1: 0, ess_fraction: 'NaN' }).level, 'unknown');
+});
 
 test('finding copy uses the selected cost and distinguishes deadline time from attempt time', () => {
   const selection = { total: 100, generatedTokens: 1000, metric: 'tokens', resume: 55, window: 8, sourceLabel: (name) => name };

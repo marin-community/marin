@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { Chart, display, groupLabel, Keys, label, line, Missing, Panel, percent, reference } from './Chart.jsx';
 import { largestExcess, share, STAGES } from './findingLabels.js';
+import { GRAD_SPIKE_Z, VERL_ESS, VERL_KL } from './runHealth.js';
 
 const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
@@ -232,8 +233,8 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
     const lag = point.lag?.replace('staleness', '');
     inspect({ step: value[0], consumed: true, ...(lag && lag !== 'pooled' ? { group_by: 'lag', group_value_filter: lag } : {}) });
   }
-  const threshold = useMemo(() => metric === 'kl_k1' ? reference(.1, 'verl · KL > 0.1')
-    : metric === 'ess_fraction' ? reference(.3, 'verl · ESS < 0.3') : undefined, [metric]);
+  const threshold = useMemo(() => metric === 'kl_k1' ? reference(VERL_KL, `verl · KL > ${VERL_KL}`)
+    : metric === 'ess_fraction' ? reference(VERL_ESS, `verl · ESS < ${VERL_ESS}`) : undefined, [metric]);
   const [, heading, units] = SIGNALS.find(([id]) => id === metric);
   const [older, consumed] = data.lag_events.reduce(([older, consumed], row) =>
     [older + (Number.parseInt(row.lag, 10) > 0 ? row.count : 0), consumed + row.count], [0, 0]);
@@ -243,9 +244,9 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
     maximum = Math.max(maximum, value);
     minimum = Math.min(minimum, value);
   }
-  const takeaway = metric === 'kl_k1' && maximum > .1
+  const takeaway = metric === 'kl_k1' && maximum > VERL_KL
     ? `Trainer-to-sampler divergence reached ${display(maximum)} nats.`
-    : metric === 'ess_fraction' && minimum < .3
+    : metric === 'ess_fraction' && minimum < VERL_ESS
       ? `Effective sample size fell to ${percent(minimum)} of the batch.`
       : older > 0 ? `${share(older, consumed)} of consumed ${data.lag_unit} used an older model version.` : null;
   return <Panel id="analysis-mismatch" title="How closely do sampling and training agree?"
@@ -300,9 +301,9 @@ const GRAD_SIGNALS = [['raw_grad_norm', 'Raw gradient norm'], ['grad_norm_z', 'R
 export const Health = memo(function Health({ data, inspect, domain }) {
   const [signal, setSignal] = useState('raw_grad_norm');
   const title = GRAD_SIGNALS.find(([key]) => key === signal)[1];
-  const spikes = data.updates.filter((row) => row.grad_norm_z > 6 || typeof row.raw_grad_norm === 'string');
+  const spikes = data.updates.filter((row) => row.grad_norm_z > GRAD_SPIKE_Z || typeof row.raw_grad_norm === 'string');
   const graded = data.updates.some((row) => row.grad_clipped != null || row.grad_clip_threshold != null);
-  const threshold = signal === 'grad_norm_z' ? reference(6, 'Robust z > 6') : undefined;
+  const threshold = signal === 'grad_norm_z' ? reference(GRAD_SPIKE_Z, `Robust z > ${GRAD_SPIKE_Z}`) : undefined;
   const open = (step) => inspect({ step, consumed: true, group_by: 'family' });
   const invalid = spikes.find((row) => typeof row.raw_grad_norm === 'string');
   const peak = spikes.reduce((best, row) => row.grad_norm_z > (best?.grad_norm_z ?? 0) ? row : best, null);
