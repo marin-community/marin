@@ -772,14 +772,28 @@ def _recipe_env(value: object) -> Iterator[str]:
             yield from _recipe_env(child)
 
 
-_SCAN_ROLLOUT_KEYS = """
-    context_budget environment trajectory_runner.command_timeout trainer.max_prompt_length trainer.policy.model
-    trainer.policy.megatron_config.moe_router_replay generator.model_dtype generator.timeout_multiplier
-    generator.error_handling generator.chat_template generator.chat_template_kwargs generator.sampling_params
-    generator.eval_sampling_params generator.eval_n_samples_per_prompt generator.loop_judge
-    generator.trajectory_reward_shaping generator.apply_overlong_filtering generator.rope_scaling generator.rope_theta
-    generator.speculative_decoding
-""".split()
+_SCAN_ROLLOUT_KEYS = (
+    "context_budget",
+    "environment",
+    "trajectory_runner.command_timeout",
+    "trainer.max_prompt_length",
+    "trainer.policy.model",
+    "generator.model_dtype",
+    "generator.timeout_multiplier",
+    "generator.error_handling",
+    "generator.chat_template",
+    "generator.chat_template_kwargs",
+    "generator.engine_init_kwargs.tool_parser",
+    "generator.engine_init_kwargs.enable_auto_tools",
+    "generator.eval_sampling_params",
+    "generator.eval_n_samples_per_prompt",
+    "generator.loop_judge",
+    "generator.trajectory_reward_shaping",
+    "generator.apply_overlong_filtering",
+    "generator.rope_scaling",
+    "generator.rope_theta",
+    "generator.speculative_decoding",
+)
 
 
 def _scan_name(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
@@ -788,7 +802,11 @@ def _scan_name(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
         model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
     rollout = {key: value for key in _SCAN_ROLLOUT_KEYS if (value := get_path(config, key)) is not MISSING}
     digest = canonical_sha256(
-        {"model": asdict(model), "fixed_reply_tokens": preset.recipe.fixed_reply_tokens, "config": rollout}
+        {
+            "model": (model.identity, model.uri, model.tokenizer_uri, model.tokenizer_revision),
+            "fixed_reply_tokens": preset.recipe.fixed_reply_tokens,
+            "config": rollout,
+        }
     )
     model_name = "-".join(PurePosixPath(model.identity.partition("@")[0]).parts[-2:])
     return f"{spec.model_family or 'model'}-{model_name}-{digest}"

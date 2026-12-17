@@ -162,12 +162,13 @@ def _run_rl(
     config: SkyRLRunConfig,
     *,
     inputs: RunInputs,
+    version: str,
     issue: int | None,
     forward_env: tuple[str, ...] = (),
     multiple: bool = False,
 ) -> SkyRLRun:
     path = StoragePath(config.output.resolved_config_uri).parent / RUN_INPUTS_FILENAME
-    if inputs.preset_name == "data-scan" or not path.exists():
+    if is_mutable_version(version) or not path.exists():
         path.parent.mkdirs()
         path.write_text(inputs.model_dump_json(indent=2) + "\n")
     metadata = os.environ.get(RUN_INDEX_ENV)
@@ -388,7 +389,9 @@ def build_experiment(
             resume_step=resume.step if resume is not None else None,
         )
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
-        runner = partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env, multiple=replicates > 1)
+        runner = partial(
+            _run_rl, inputs=inputs, version=run.version, issue=issue, forward_env=forward_env, multiple=replicates > 1
+        )
         runs.append(replace(run, run=runner))
     nominal_config = (
         rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)

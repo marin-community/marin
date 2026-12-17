@@ -56,7 +56,7 @@ async def scan(eval_dataloader, trajectory_runner, cfg):
                     for item in (request.trajectory_ids or ())
                 ),
             )
-            machine = task.spec.task_machine is not None
+            machine = row["input"].spec.task_machine is not None
             batch = await pool.run(
                 "machine" if machine else "local",
                 lambda: trajectory_runner.run(request),

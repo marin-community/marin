@@ -128,13 +128,16 @@ with the scan output's `exports` directory. Add `--output FILE` for one JSON lin
 The store is under the cluster's `rl-data/task-scans` prefix and spans code versions.
 Each rollout's attempt records its launch. Relaunching with the same model and rollout
 settings reuses rows by task ID and content digest. A family-label change alone does
-not rerun a task. Launches on one store take turns.
+not rerun a task. A relaunch after a completed scan takes the full allocation.
+A second launch queued behind a running scan also takes the full allocation when it starts.
+Local and sandbox tasks queue separately. A scan stopped early may cover fewer sandbox tasks
+than local tasks.
 
 Scans use the training harness, grader, limits, and sampling settings in the evaluation
 phase. Each task gets up to eight replacements for infrastructure failures per launch.
 One failed request ends the job. Prompts dropped by the length filter are unscanned.
 Scans omit task-health receipts, evaluation task rows, router replay, and training's
-engine-side behavior logprobs.
+engine-side behavior logprobs. On Mochi, the loop detector skips failed timeout rows.
 
 ## One Hydra launch document
 

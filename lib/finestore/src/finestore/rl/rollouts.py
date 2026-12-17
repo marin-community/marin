@@ -209,8 +209,8 @@ class RolloutAttempt(BaseModel):
     retry_index: int
     finished_at_ms: int
     task_id: str
-    task_digest: str | None = None
-    loop_hit: bool | None = None
+    task_digest: str | None = None  # None if the task had no recorded content digest.
+    loop_hit: bool | None = None  # None if the loop detector did not judge this rollout.
     native_uid: str
     harness: str
     input_row: TaskInputRow | None = None

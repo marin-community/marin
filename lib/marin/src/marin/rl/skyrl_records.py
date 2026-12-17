@@ -148,7 +148,7 @@ def read_stored_skyrl_attempt(run_output: str) -> AttemptRecord | None:
     attempt_id = config["run"]["attempt_id"]
     record = read_attempt(config["artifacts"]["export_root"], attempt_id)
     if record is None or record.result is None:
-        uri = config["artifacts"].get("terminal_manifest_uri") or prefix_join(run_output, TERMINAL_RECEIPT_FILENAME)
+        uri = config["artifacts"]["terminal_manifest_uri"]
         fs, key = filesystem_for(uri)
         if fs.exists(key):
             terminal = LaunchReceipt.model_validate_json(fs.cat(key))
