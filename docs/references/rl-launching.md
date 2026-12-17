@@ -614,8 +614,9 @@ After a scan finishes, the launcher shows group and verdict counts in `--status`
 The report reads archived results while a scan is running.
 
 Scans derive sampling settings from training and draw up to eight rollouts at a time.
-They stop when all of the first eight valid rollouts failed by a limit, a missing submission,
-or an invalid task. They also stop after 32 valid rollouts with equal rewards or after 64 valid rollouts. Infrastructure failures get a bounded number of
+At eight or more valid results, they stop if every valid rollout failed by a limit,
+a missing submission, or an invalid task. They also stop at 32 or more valid results
+with equal rewards, or at 64 valid results. Infrastructure failures get a bounded number of
 retries per task per launch. Tasks dropped by the prompt-length filter have
 no rollouts.
 
