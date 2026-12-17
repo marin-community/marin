@@ -122,7 +122,7 @@ def sources() -> list[RlDataSource]:
                     select=subset_selector(subset.subset),
                 ),
                 convert=convert_goedel,
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 grader=LEAN_KERNEL_GRADER_PACKAGES,
             ),
