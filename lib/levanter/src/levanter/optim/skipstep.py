@@ -74,6 +74,9 @@ class SkipStepConfig:
 
     IF there are fewer than `rolling_interval_length // 2` steps in the history, the step is always taken.
 
+    A step whose loss or gradient norm is not finite is always skipped and is left out of the history, so one
+    overflow neither writes NaN into the parameters nor disables the thresholds for the rest of the window.
+
     See https://github.com/allenai/OLMo-core/blob/main/src/olmo_core/optim/skip_step_optimizer.py
     """
 
@@ -155,15 +158,20 @@ class SkipStepConfig:
             # which is (NOT loss_ok) OR (NOT grad_norm_ok)
             should_skip = jnp.logical_not(jnp.logical_and(loss_ok, grad_norm_ok))
 
-            step_factor = jnp.where(jnp.logical_and(can_skip_based_on_history, should_skip), 0.0, 1.0)
+            is_finite = jnp.logical_and(jnp.isfinite(loss), jnp.isfinite(global_norm))
+            skip = jnp.logical_or(jnp.logical_not(is_finite), jnp.logical_and(can_skip_based_on_history, should_skip))
+            step_factor = jnp.where(skip, 0.0, 1.0)
 
             buffer_size = state.losses.shape[0]
 
-            new_losses = state.losses.at[state.current_idx].set(loss)
-            new_grad_norms = state.grad_norms.at[state.current_idx].set(global_norm)
-            new_valid_mask = state.valid_mask.at[state.current_idx].set(True)
-            new_current_idx = (state.current_idx + 1) % buffer_size
-            new_count = jnp.minimum(state.count + 1, buffer_size)
+            # A non-finite value would make the history mean and std NaN, which fails every later comparison.
+            record_idx = jnp.where(is_finite, state.current_idx, buffer_size)
+            new_losses = state.losses.at[record_idx].set(loss, mode="drop")
+            new_grad_norms = state.grad_norms.at[record_idx].set(global_norm, mode="drop")
+            new_valid_mask = state.valid_mask.at[record_idx].set(True, mode="drop")
+            recorded = is_finite.astype(state.current_idx.dtype)
+            new_current_idx = (state.current_idx + recorded) % buffer_size
+            new_count = jnp.minimum(state.count + recorded, buffer_size)
 
             levanter.tracker.jit_log(
                 {
@@ -180,13 +188,14 @@ class SkipStepConfig:
             inner_opt_state = state.inner_opt_state
 
             inner_updates, new_inner_opt_state = inner_optimizer.update(updates, inner_opt_state, params, **extra_args)
+            # Select rather than multiply: 0 * inf and 0 * NaN are NaN.
             actual_updates = jax.tree.map(
-                lambda x: step_factor * x if is_jax_array_like(x) else x,
+                lambda x: jnp.where(skip, jnp.zeros_like(x), x) if is_jax_array_like(x) else x,
                 inner_updates,  # type: ignore
             )
 
             new_inner_opt_state = jax.tree.map(
-                lambda x, y: jnp.where(step_factor == 0.0, x, y), inner_opt_state, new_inner_opt_state  # type: ignore
+                lambda x, y: jnp.where(skip, x, y), inner_opt_state, new_inner_opt_state  # type: ignore
             )
 
             return actual_updates, SkipStepState(
