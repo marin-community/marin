@@ -74,7 +74,7 @@ from skyrl_train.closure_training import (
     mixed_boundary_modes,
 )
 from skyrl_train.ftpo import select_ftpo_candidates
-from skyrl_train.distillation_adapters import collate_student_selected_rollout
+from skyrl_train.trajectory_runners.selected_topk import collate_response_topk
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
 from skyrl_train.distributed.dispatch import (
     ActorInfo,
@@ -2216,12 +2216,10 @@ class RayPPOTrainer:
         rewards = trajectory_batch["rewards"]
         logprobs = trajectory_batch.get("rollout_logprobs")
         if ftpo is not None:
-            candidates, scores, _ = collate_student_selected_rollout(
-                trajectory_batch,
-                response_ids,
-                response_masks_tensor.bool(),
-                self.cfg.generator.sampling_params.logprobs,
+            selected = collate_response_topk(
+                trajectory_batch, response_masks_tensor.shape, self.cfg.generator.sampling_params.logprobs
             )
+            candidates, scores = selected.indices, selected.logprobs
             excluded = trajectory_batch.get("exclude_from_baseline")
             final = trajectory_batch.get("is_last_step")
             if excluded is None:
