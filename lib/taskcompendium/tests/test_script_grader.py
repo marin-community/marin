@@ -549,6 +549,19 @@ def test_grading_failures_have_an_error_identity(failure):
     assert identity is not None
 
 
+@pytest.mark.parametrize(
+    "failure, exception_type",
+    [
+        (GradingFailure.TIMEOUT, "VerifierSetupTimeoutError"),
+        (GradingFailure.GRADER_TIMEOUT, "VerifierTimeoutError"),
+        (GradingFailure.VERIFIER_DEADLINE, "VerifierTimeoutError"),
+    ],
+)
+def test_grading_timeouts_name_the_step_that_timed_out(failure, exception_type):
+    identity = grading_failure_identity(GradeResult(Outcome.INFRA_ERROR, reward=None, failure=failure))
+    assert identity is not None and identity.exception_type == exception_type
+
+
 def test_grader_exit_counts_as_a_verifier_runtime_error():
     grade = GradeResult(Outcome.INFRA_ERROR, reward=None, failure=GradingFailure.GRADER_EXIT)
     identity = grading_failure_identity(grade)

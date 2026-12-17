@@ -13,6 +13,7 @@ from rigging.task_errors import (
     REWARD_FILE_NOT_FOUND_ERROR,
     VERIFIER_OUTPUT_PARSE_ERROR,
     VERIFIER_RUNTIME_ERROR,
+    VERIFIER_SETUP_TIMEOUT_ERROR,
     VERIFIER_TIMEOUT_ERROR,
     ErrorIdentity,
 )
@@ -67,7 +68,7 @@ def judge_provider_unavailable(detail: dict | None) -> bool:
 
 _GRADING_ERROR_TYPES = MappingProxyType(
     {
-        GradingFailure.TIMEOUT: VERIFIER_TIMEOUT_ERROR,
+        GradingFailure.TIMEOUT: VERIFIER_SETUP_TIMEOUT_ERROR,
         GradingFailure.MISSING_REWARD: REWARD_FILE_NOT_FOUND_ERROR,
         GradingFailure.EMPTY_REWARD: REWARD_FILE_EMPTY_ERROR,
         GradingFailure.INVALID_REWARD: VERIFIER_OUTPUT_PARSE_ERROR,
