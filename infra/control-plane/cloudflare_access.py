@@ -141,11 +141,14 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
         self.iris_app = cloudflare.ZeroTrustAccessApplication(
             "access-app-iris",
             account_id=args.account_id,
-            name="iris",
+            name="Iris Control Plane",
             domain=IRIS_PUBLIC_HOST,
             type="self_hosted",
             session_duration=IRIS_SESSION_DURATION,
             allowed_idps=list(args.iris_allowed_idps),
+            http_only_cookie_attribute=True,
+            same_site_cookie_attribute="lax",
+            enable_binding_cookie=True,
             policies=[
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(
                     name="Iris Human SSO",

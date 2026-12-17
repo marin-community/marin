@@ -750,10 +750,6 @@ def test_cloudflare_access_gating_and_policy_isolation(
         iris_includes = iris_policies["Iris Human SSO"]["includes"]
         assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in iris_includes)
 
-        assert "httpOnlyCookieAttribute" not in apps[IRIS_PUBLIC_HOST]
-        assert "enableBindingCookie" not in apps[IRIS_PUBLIC_HOST]
-        assert "sameSiteCookieAttribute" not in apps[IRIS_PUBLIC_HOST]
-
         # Grafana keeps domain-only SSO.
         assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"
         grafana_policies = apps[GRAFANA_PUBLIC_HOST]["policies"]
