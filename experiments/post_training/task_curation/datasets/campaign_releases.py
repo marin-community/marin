@@ -4,9 +4,11 @@
 """Published campaign cohorts and runnable rebuilt releases.
 
 Each entry pins an immutable Hugging Face revision in the RL Data Atlas.
-Rebuilt TaskCompendium cohorts use ``prebuilt.import_prebuilt`` to validate and
-admit their published tasks without repeating conversion. Their qualification
-evidence and oversight levels describe the checks behind admission.
+Rebuilt TaskCompendium cohorts use ``prebuilt.import_prebuilt`` (or
+``import_canonical_prebuilt`` where the release publishes canonical task specs
+instead of lowered envelopes) to validate and admit their published tasks
+without repeating conversion. Their qualification evidence and oversight
+levels describe the checks behind admission.
 
 Legacy Snowball Smartie releases remain inventory pointers: their host-local
 image locators, absent image bytes and omitted verifier material cannot be used
@@ -231,13 +233,16 @@ def sources() -> list[RlDataSource]:
                 oracle_validation=OracleValidation.SKIPPED,
             )
         ),
-        _rebuilt_cohort(
+        _canonical_cohort(
+            # The release publishes the canonical task_spec rows the rollout consumes
+            # (derived from the rebuild's lowered envelopes at publish time), so it
+            # imports through the canonical reader instead of the lowered-envelope one.
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.12.04.1",
-                repo="open-athena/calibforge-v3-rebuilt-taskcompendium-20261204",
-                revision="41eb4e300b959ab388d6788619dcb896aa6dd79d",
-                expected_rows=1347,
+                version="2026.12.16.1",
+                repo="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
+                revision="883c460ade70afd067d2bca64886e754638368bd",
+                expected_rows=1294,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -249,33 +254,32 @@ def sources() -> list[RlDataSource]:
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
-                daytona_snapshot_count=7,
+                daytona_snapshot_count=17,
                 daytona_count_basis=(
-                    "production snapshot_identity over the V3 lowered task specs at the pinned revision: "
-                    "1,347 specs, seven distinct identities, zero snapshot-build failures (release README)"
+                    "Daytona's production snapshot naming function measured 17 distinct image and "
+                    "resource identities across all 1,294 released rows. The release manifest records the counts."
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.VERIFIER_EXECUTED,
                 oversight=OversightEvidence(
                     campaign="Snowball Smartie RL",
-                    recipe_revision=(
-                        "experiments/post_training/task_curation/calibforge_rebuild.py @ "
-                        "b23070b880a7e17b8d15031e841735eda110aa09 (PR #12758)"
-                    ),
+                    recipe_revision="experiments/post_training/task_curation/calibforge_rebuild.py @ 95386bc10a",
                     verification=(
-                        "Release README qualification: 50 stratified untouched workspaces graded through the "
-                        "rollout engine with Daytona machines; 48 graded exactly 0 with 491 executed tests "
-                        "recorded through the artifact path, zero pristine 1.0s; the policy leg produced "
-                        "graded 1.0s with tool calls and byte-diffed workspaces. Ten defect tasks excluded."
+                        "Every rebuilt tb2 row matched its native agent Python and resolved grader packages "
+                        "independently. With online setup and an offline cutoff, all 563 untouched tb2 workspaces "
+                        "graded exactly 0 with exit code 0 and 5,868 executed tests. Earlier offline receipts "
+                        "cover sampled non-tb2 tasks whose task specs are unchanged. The private release contains "
+                        "the per-task qualification receipts and rebuild manifest."
                     ),
-                    reviewed=1347,
-                    admitted=1347,
+                    reviewed=563,
+                    admitted=1294,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "1,347 CalibForge V3 rebuilt tasks (2026-12-04 lowered TaskCompendium release) "
-                    "updating smartie-calibforge-rebuilt-v1 in place. The V3 rebuild excludes the ten "
-                    "defect tasks that kept V1 out of the mix; importer_revision 5."
+                    "The 2026.12.16.1 release contains 1,294 tasks. It preserves the native tb2 "
+                    "agent interpreter and installs grader dependencies into separate virtual environments. "
+                    "Grading stays offline after recipe setup. Five audited contract failures were removed. "
+                    "The in-place grader shares the agent machine, where the agent retains root access."
                 ),
             ),
         ),
@@ -993,13 +997,13 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _rebuilt_cohort(
+        _canonical_cohort(
             config=PrebuiltCohort(
                 name="taco-built-image",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-taco-taskcompendium-20261112",
-                revision="c96a95bc94e4824fae425811f246501f64abfadd",
-                expected_rows=5116,
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1",
+                revision="eaaf91e9180bc6fbead91e8ee3cd63b117d205f4",
+                expected_rows=5092,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1012,17 +1016,32 @@ def sources() -> list[RlDataSource]:
                 family="competitive-programming",
                 tags=("language:python", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 2 passes (24/5,116 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 92 good, "
+                        "5 some_issues, 3 bad, 0 unknown (issue_rate=0.080)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-tasktrove-taco-built-image/sample/8bb2cd37-7dc2-47bc-b634-610cb87b8400.parquet",
+                    ),
+                ),
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
-                    "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
-                    "all 5116 specs: one identity across actor and grader, at 2 CPU / 4096 MB / 10240 MB. "
-                    "Zero identity failures and execution-requirement refusals; within the ten-identity budget"
+                    "Measured on the 5,116-task lowered parent release using production daytona_identity, "
+                    "Harbor machine_spec and Shellbox snapshot_identity. One identity covered actor and grader "
+                    "at 2 CPU / 4096 MB / 10240 MB, within the ten-identity budget. "
+                    "The parent had zero identity failures and execution-requirement refusals."
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.SKIPPED,
                 notes=(
-                    "5,116 tasks retain the built output of their archived environment for both actor and grader "
-                    "(converter version 3; pending Stage 6 runtime verification)."
+                    "Two qc-drop passes removed 24 defective tasks from the 5,116-task lowered parent release. "
+                    "Published in canonical TaskSpec layout to a private open-athena repository; "
+                    "Stage 6 runtime verification is pending for the repaired release."
                 ),
             ),
         ),
