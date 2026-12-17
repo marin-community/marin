@@ -51,33 +51,6 @@ Select ten minutes or less for 10-second points and per-engine charts.
 Checkpoint and evaluation bands use the trainer's logged timer names and durations.
 White chart backgrounds mark gaps between recorded phases.
 
-## Performance checks
-
-Open **Warnings** beside the live status to see the latest example of
-each problem in view. Overlapping examples share one entry. **Observed**
-reports a measurement. **Possible** suggests an explanation to check.
-An exclamation mark identifies affected stages.
-
-Choose an entry to pause and compare its charts. The shaded interval
-marks the evidence. Move the pointer or use the arrow keys to compare
-values across charts. **Previous range** restores the range. **Follow
-latest** resumes live updates. Your pinned charts stay open.
-
-Checks use complete updates and fixed minutes, independent of the
-Inspector. Engine and environment checks use the latest 15 complete
-minutes in view. Batch records cover up to 24 hours and 2,000 steps.
-Family checks require recorded snapshots. Hublot reads up to 1,200
-snapshots or 512,000 characters. Zoom to check an earlier interval. A missing signal
-can prevent a warning. Only **Measure failed attempts in archive** opens
-the archive index for these checks. Its totals cover saved completions
-during the interval. Admission can happen much later.
-
-To add a check, write a function in `web/src/performance.js` and register
-its stage and explanation in `rules`. Return an interval and chart series
-when the evidence meets the threshold. Reuse `signals` for chart units.
-Cover a positive case, a healthy control and missing data in
-`web/test/performance.test.js`.
-
 ## Rollouts
 
 **Rollouts** checks the archive every 10 seconds while you follow an active
@@ -114,6 +87,33 @@ for the final attempt of each sample.
 Search checks prompts, replies, tool calls and results across all pages.
 When you select a task, search results include only its attempts.
 Select a match to open the exact field in the stored JSON.
+
+## Performance checks
+
+Open **Warnings** beside the live status to see the latest example of
+each problem in view. Overlapping examples share one entry. **Observed**
+reports a measurement. **Possible** suggests an explanation to check.
+An exclamation mark identifies affected stages.
+
+Choose an entry to pause and compare its charts. The shaded interval
+marks the evidence. Move the pointer or use the arrow keys to compare
+values across charts. **Previous range** restores the range. **Follow
+latest** resumes live updates. Your pinned charts stay open.
+
+Checks use complete updates and fixed minutes, independent of the
+Inspector. Engine and environment checks use the latest 15 complete
+minutes in view. Batch records cover up to 24 hours and 2,000 steps.
+Family checks require recorded snapshots. Hublot reads up to 1,200
+snapshots or 512,000 characters. Zoom to check an earlier interval. A missing signal
+can prevent a warning. Only **Measure failed attempts in archive** opens
+the archive index for these checks. Its totals cover saved completions
+during the interval. Admission can happen much later.
+
+To add a check, write a function in `web/src/performance.js` and register
+its stage and explanation in `rules`. Return an interval and chart series
+when the evidence meets the threshold. Reuse `signals` for chart units.
+Cover a positive case, a healthy control and missing data in
+`web/test/performance.test.js`.
 
 ## Finelog reads
 
