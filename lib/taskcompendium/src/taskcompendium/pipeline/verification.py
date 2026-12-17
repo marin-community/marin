@@ -4,6 +4,7 @@
 """Apply positive and negative controls to task graders."""
 
 import json
+from dataclasses import dataclass
 
 from verifyit.grade import negative_candidate, positive_candidate
 from verifyit.modes.extract import extract_boxed
@@ -34,8 +35,22 @@ from taskcompendium.runtime.task_grading import grade_task
 MALFORMED_JSON = "[}"
 """A reply no JSON parser accepts."""
 
+EMPTY_CONTROL_NAME = "empty"
+REFERENCE_CONTROL_NAME = "reference"
+PERTURBED_CONTROL_NAME = "perturbed"
+"""The control names that persist in verification results."""
+
 DIAGNOSTIC_TAIL_CHARS = 1500
 """Characters of grader stdout and stderr kept in a failed control's detail."""
+
+
+@dataclass(frozen=True)
+class ControlAnswer:
+    """One control reply and the reward the grader must give it."""
+
+    name: str
+    answer: str
+    expected_reward: float
 
 
 def control_result(grade: GradeResult, name: str, expected_reward: float) -> CheckResult:
@@ -116,8 +131,16 @@ def _verifier_checks(task: TaskSpec, verifier: Spec) -> list[CheckResult]:
         return _action_checks(task, verifier)
     if isinstance(verifier, JsonSchemaSpec):
         return [
-            *answer_checks(task, (("empty", "", 0.0), ("malformed", MALFORMED_JSON, 0.0))),
-            CheckResult(check="reference", status=CheckStatus.SKIPPED, detail="No schema-valid reference supplied"),
+            *answer_checks(
+                task,
+                (
+                    ControlAnswer(EMPTY_CONTROL_NAME, "", 0.0),
+                    ControlAnswer("malformed", MALFORMED_JSON, 0.0),
+                ),
+            ),
+            CheckResult(
+                check=REFERENCE_CONTROL_NAME, status=CheckStatus.SKIPPED, detail="No schema-valid reference supplied"
+            ),
         ]
     controls = _verifier_controls(verifier)
     grader = task.grader
@@ -127,11 +150,12 @@ def _verifier_checks(task: TaskSpec, verifier: Spec) -> list[CheckResult]:
     return answer_checks(task, controls)
 
 
-def _verifier_controls(verifier: Spec) -> tuple[tuple[str, str, float], ...] | None:
+def _verifier_controls(verifier: Spec) -> tuple[ControlAnswer, ...] | None:
     """The empty, reference, and perturbed answers for a reference-comparison mode.
 
-    ``None`` means the mode has no reference comparison to control, so its caller reports the
-    grader controls as unsupported.
+    ``None`` means these controls cannot be built for the mode, so its caller reports the
+    grader controls as unsupported: ``MathSpec`` compares an expected reference but produces no
+    perturbed candidate here, and a schema or action verifier has its own controls.
     """
     if isinstance(verifier, NumericSpec):
         perturbed = negative_candidate(verifier)
@@ -147,9 +171,13 @@ def _verifier_controls(verifier: Spec) -> tuple[tuple[str, str, float], ...] | N
     return None
 
 
-def _controls(reference: str, perturbed: str) -> tuple[tuple[str, str, float], ...]:
+def _controls(reference: str, perturbed: str) -> tuple[ControlAnswer, ...]:
     """The empty, reference, and perturbed control answers; only the reference earns the reward."""
-    return (("empty", "", 0.0), ("reference", reference, 1.0), ("perturbed", perturbed, 0.0))
+    return (
+        ControlAnswer(EMPTY_CONTROL_NAME, "", 0.0),
+        ControlAnswer(REFERENCE_CONTROL_NAME, reference, 1.0),
+        ControlAnswer(PERTURBED_CONTROL_NAME, perturbed, 0.0),
+    )
 
 
 def answer_event(task: TaskSpec, answer: str) -> TextMessage | AssistantToolCalls:
@@ -167,20 +195,20 @@ def _grade_control(task: TaskSpec, answer: str) -> GradeResult:
     return grade_task(task, GradingAttempt(ConversationTrace(events=events)))
 
 
-def answer_checks(task: TaskSpec, controls: tuple[tuple[str, str, float], ...]) -> list[CheckResult]:
+def answer_checks(task: TaskSpec, controls: tuple[ControlAnswer, ...]) -> list[CheckResult]:
     """Grade control answers while retaining unavailable graders as unsupported."""
     results = []
-    for name, answer, expected in controls:
-        result = _grade_control(task, answer)
+    for control in controls:
+        result = _grade_control(task, control.answer)
         passed = (
-            result.reward == expected
+            result.reward == control.expected_reward
             if result.status == Outcome.GRADED
-            else (expected == 0.0 and result.status == Outcome.SUBMISSION_FAILURE)
+            else (control.expected_reward == 0.0 and result.status == Outcome.SUBMISSION_FAILURE)
         )
         status = CheckStatus.PASS if passed else CheckStatus.FAIL
         if result.status in (Outcome.UNAVAILABLE, Outcome.INFRA_ERROR):
             status = CheckStatus.UNSUPPORTED
-        results.append(CheckResult(check=name, status=status, detail=f"{result.status}: reward={result.reward}"))
+        results.append(CheckResult(check=control.name, status=status, detail=f"{result.status}: reward={result.reward}"))
     return results
 
 
@@ -193,9 +221,9 @@ def _action_checks(task: TaskSpec, verifier: PredictedActionSpec) -> list[CheckR
     wrong = AssistantToolCalls(calls=(calls[0].model_copy(update={"name": "__wrong_tool__"}), *calls[1:]))
     results = []
     for name, response, expected in (
-        ("empty", TextMessage(role="assistant", content=""), 0.0),
-        ("reference", reference, 1.0),
-        ("perturbed", wrong, 0.0),
+        (EMPTY_CONTROL_NAME, TextMessage(role="assistant", content=""), 0.0),
+        (REFERENCE_CONTROL_NAME, reference, 1.0),
+        (PERTURBED_CONTROL_NAME, wrong, 0.0),
     ):
         grade = grade_task(task, GradingAttempt(ConversationTrace(events=(*task.context.events, response))))
         passed = grade.status == Outcome.GRADED and grade.reward == expected

@@ -13,6 +13,7 @@ nothing. ``StatedFormat`` declares that the source's own text owns the contract;
 """
 
 import re
+from types import MappingProxyType
 
 from taskcompendium.models import (
     Boxed,
@@ -66,12 +67,11 @@ _LETTER_MARKER_DEMAND = re.compile(
     r"|put your final answer.*inside .*angle brackets"
     r"|enclosed in single angle brackets"
 )
-"""A demand for an option letter, not a word after "answer". The letter tokens stay
-case-sensitive: an ``IGNORECASE`` whole-pattern flag would let ``[A-Z]`` match any letter,
-so "The answer is a positive integer." reads as a letter demand and rejects a good row. Each
-letter token also stops before another letter, so "the answer is True" names no option, and a
-letter must be followed by a delimiter or the line's end, so "ANSWER: A tonsillectomy" and
-"answer: M. Roshdy" name a word and a name, not an option."""
+"""A demand for an option letter, not a word after "answer". The letter token is an uppercase
+``[A-Z]`` that stops before another letter, so "the answer is True" names no option, and it must
+be followed by a delimiter or the line's end, so "ANSWER: A tonsillectomy" and "answer: M.
+Roshdy" name a word and a name. The token itself stays case-sensitive so a lowercase label
+after "answer" does not widen what counts as a marker."""
 _FENCED_CODE_DEMAND = re.compile(
     r"wrap (?:the|your|it in a|code|solution|program)[^.\n]{0,32}(?:```|fenced|code block)"
     r"|(?:return|submit|provide|place|put).{0,24}(?:final answer|answer|solution|code|program).{0,40}"
@@ -130,11 +130,13 @@ def demanded_formats(task: TaskSpec) -> tuple[str, ...]:
     return tuple(name for name, pattern in _DEMAND_PATTERNS if pattern.search(text))
 
 
-_AGREEING_FORMATS: dict[type, tuple[str, ...]] = {
-    Boxed: (_BOXED_FAMILY,),
-    JsonAnswer: (_JSON_FAMILY,),
-    JsonValueAnswer: (_JSON_FAMILY,),
-}
+_AGREEING_FORMATS = MappingProxyType(
+    {
+        Boxed: (_BOXED_FAMILY,),
+        JsonAnswer: (_JSON_FAMILY,),
+        JsonValueAnswer: (_JSON_FAMILY,),
+    }
+)
 
 
 def answer_contract_check(task: TaskSpec) -> CheckResult:

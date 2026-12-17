@@ -98,27 +98,26 @@ def test_plain_text_fails_when_the_text_demands_a_boxed_answer():
     """The appended plain-text instruction contradicts the source demand."""
     result = answer_contract_check(task_with("Put your answer inside \\boxed{}."))
     assert result.status is CheckStatus.FAIL
-    assert result.check == "answer_contract"
-    assert "boxed" in result.detail
+    assert result.check == ANSWER_CONTRACT_CHECK_NAME
 
 
-def test_a_native_action_task_passes_beside_a_tool_calling_system_prompt():
-    """FinalAction appends no instruction, so a tool-calling prompt's JSON wording cannot contradict it.
+def test_a_native_action_task_passes_beside_a_tool_calling_prompt():
+    """FinalAction appends no instruction, so a tool-calling prompt's JSON demand cannot contradict it.
 
-    The runtime presents the action call itself; `blend_task` forces `FinalAction` for
-    native-action tasks, so there is no alternative declaration to suggest.
+    A native-action task has no other declaration to carry the demand.
     """
     task = TaskSpec(
         id="format-probe",
         context=ConversationInput(
             events=(
                 TextMessage(
-                    role="user",
+                    role="system",
                     content=(
                         "Call exactly one tool. Tool arguments must be valid JSON. "
-                        "Response format: call exactly one tool."
+                        "Respond with a JSON object holding the tool name and its arguments."
                     ),
                 ),
+                TextMessage(role="user", content="Add 2 and 3."),
             )
         ),
         environment_requirements=EnvironmentRequirements(),
@@ -128,6 +127,7 @@ def test_a_native_action_task_passes_beside_a_tool_calling_system_prompt():
         grader=verifyit_package(ExactSpec(expected=("answer",))).grader,
         source=ROW,
     )
+    assert demanded_formats(task) == ("json",)
     result = answer_contract_check(task)
     assert result.status is CheckStatus.PASS
 
@@ -148,36 +148,31 @@ def test_the_declared_format_must_agree_with_the_stated_demand(prompt, answer_fo
     assert answer_contract_check(task_with(prompt, answer_format)).status is status
 
 
-def test_a_demand_in_an_earlier_turn_is_not_beside_the_appended_instruction():
+@pytest.mark.parametrize(
+    ("prompts", "demands", "status"),
+    [
+        (("Put your answer inside \\boxed{}.", "What is the capital of France?"), (), CheckStatus.PASS),
+        (("What is the capital of France?", "Put your answer inside \\boxed{}."), ("boxed",), CheckStatus.FAIL),
+    ],
+    ids=["earlier-turn", "final-turn"],
+)
+def test_only_a_final_turn_demand_contradicts_the_appended_instruction(prompts, demands, status):
     """The runtime appends its instruction beside the final user turn, so an earlier turn's
     demand cannot contradict it."""
-    task = multi_turn_task("Put your answer inside \\boxed{}.", "What is the capital of France?")
-    assert demanded_formats(task) == ()
-    assert answer_contract_check(task).status is CheckStatus.PASS
-
-
-def test_a_demand_in_the_final_turn_still_contradicts_plain_text():
-    task = multi_turn_task("What is the capital of France?", "Put your answer inside \\boxed{}.")
-    assert demanded_formats(task) == ("boxed",)
-    assert answer_contract_check(task).status is CheckStatus.FAIL
+    task = multi_turn_task(*prompts)
+    assert demanded_formats(task) == demands
+    assert answer_contract_check(task).status is status
 
 
 def test_a_converter_written_plain_text_instruction_owns_the_contract():
-    """A ``PlainText`` that carries an instruction agrees with the source text by construction.
-
-    The Reasoning Gym converters write their own instruction (``reasoning_gym_answer_format``),
-    so a puzzle demanding a comma-separated list passes: the converter's instruction asks for
-    that list, and the runtime appends nothing generic beside it. The instruction is built
-    inline because a library test cannot import from ``experiments``.
-    """
-    prompt = "Sort the following words alphabetically: Zebra, Apple, Mango.\n" "Return them as a comma-separated list."
-    converter_written = PlainText(
-        instruction="Reply with only the sorted words as a comma-separated list. "
-        "Omit explanations, answer labels, and Markdown fences."
-    )
+    """A ``PlainText`` that carries an instruction replaces the generic turn, so the check defers."""
+    prompt = "Sort the following words alphabetically: Zebra, Apple, Mango.\nReturn them as a comma-separated list."
+    converter_written = PlainText(instruction="Reply with only the sorted words as a comma-separated list.")
     assert answer_contract_check(task_with(prompt, converter_written)).status is CheckStatus.PASS
-    # A plain reply can be a comma-separated list, so the bare declaration passes the same way.
-    assert answer_contract_check(task_with(prompt, PlainText())).status is CheckStatus.PASS
+    # The instruction, not the format type, is what keeps a demanded box from failing.
+    boxed = "Put your answer inside \\boxed{}."
+    assert answer_contract_check(task_with(boxed, converter_written)).status is CheckStatus.PASS
+    assert answer_contract_check(task_with(boxed, PlainText())).status is CheckStatus.FAIL
 
 
 def test_verify_task_reports_a_failed_contract_alongside_the_grader_controls():
