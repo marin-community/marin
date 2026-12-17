@@ -23,7 +23,7 @@ import re
 import shlex
 import tarfile
 import tomllib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -63,7 +63,6 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
 )
 from experiments.post_training.task_curation.environment import dockerfile_lines
 from experiments.post_training.task_curation.environment_fidelity import (
-    DEFAULT_WORKDIR,
     ENVIRONMENT_DOCKERFILE,
     ENVIRONMENT_PREFIX,
     PINNED_BASES,
@@ -401,6 +400,8 @@ VERIFIER_STDOUT_TAIL_BYTES = 12288
 _UNSUPPORTED_BAKE = "requires_offline_bake_support:"
 _BAKE_EVIDENCE_LENGTH = 60
 _BAKE_PIN_CONFLICT = "requires_conflict_free_verifier_packages:"
+_BASE_IMAGE_BAKE = "base_image"
+_SYSTEM_PIP_PACKAGE = "python3-pip"
 UV_INSTALL_COMMAND = "curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh"
 """The astral uv bootstrap the archived graders run; it must also run at build time."""
 
@@ -660,7 +661,7 @@ _APT_TRANSIENT_FLAGS = frozenset({"-qq", "-y"})
 """apt flags that carry no package and drop out of the bake's merged install."""
 
 _APT_INSTALL_FORM = re.compile(r"\bapt(?:-get)?\s+(?:-\S+\s+)*install\b")
-"""The apt install forms the parser recognizes; anything else defers."""
+"""Detect apt installs so unsupported spellings are deferred explicitly."""
 
 _APT_PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.-]*(=[^ ]+)?$")
 """The Debian package-name grammar, with an optional ``=version`` pin."""
@@ -748,7 +749,7 @@ beyond the verifier base's own."""
 
 @dataclass(frozen=True)
 class VerifierVenv:
-    """One dependency venv the base bake creates inside the shared image."""
+    """One dependency venv created in the grader image."""
 
     name: str
     packages: tuple[str, ...]
@@ -800,7 +801,7 @@ class TaskBake:
     commands: tuple[str, ...] = ()
     verifier_venv: VerifierVenv | None = None
     distro_venv: VerifierVenv | None = None
-    kind: str = "base_image"
+    kind: str = _BASE_IMAGE_BAKE
 
 
 @dataclass(frozen=True)
@@ -945,12 +946,16 @@ def _apt_install_command(packages: Iterable[str]) -> str:
     )
 
 
+def _needs_system_pip(base_ref: str, packages: Collection[str]) -> bool:
+    return bool(packages) and "python:" not in base_ref
+
+
 def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     """One base's BaseBake: its Dockerfile RUN commands and per-task venv assignments."""
     commands: list[str] = []
     apt = set(base.apt)
-    if base.interpreter_packages and not re.search(r"python:", base_ref):
-        apt.add("python3-pip")
+    if _needs_system_pip(base_ref, base.interpreter_packages):
+        apt.add(_SYSTEM_PIP_PACKAGE)
     if apt or base.needs_uv:
         commands.append(_apt_install_command(apt))
     if base.needs_uv:
@@ -981,13 +986,7 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
 def _uvx_batch_images(
     base_ref: str, base: _BaseNeeds, *, batching: bool
 ) -> tuple[dict[tuple[str, ...], tuple[str, ...]], dict[str, tuple[str, ...]]]:
-    """The base's warm batch images and each task's route onto one.
-
-    Warm tool environments live in one image per batch: a chained single RUN keeps
-    the interpreter stored once, and the batches keep every image beside the
-    provider's snapshot cap. A warm that needs the torch index rides alone, and
-    each batch carries only the grade-time apt its riders declare.
-    """
+    """Group warm tool environments into bounded images with their grader dependencies."""
     if not batching:
         return {}, {}
     batches: list[tuple[str, ...]] = []
@@ -1014,8 +1013,8 @@ def _uvx_batch_images(
             if set(task.commands) <= batch_commands:
                 apt |= task.apt_packages
                 packages.update(task.interpreter_packages)
-        if packages and not re.search(r"python:", base_ref):
-            apt.add("python3-pip")
+        if _needs_system_pip(base_ref, packages):
+            apt.add(_SYSTEM_PIP_PACKAGE)
         interpreter = (_system_pip_install(base_ref, tuple(sorted(packages))),) if packages else ()
         images[batch] = (_apt_install_command(apt), UV_INSTALL_COMMAND, " && ".join(sorted(batch)), *interpreter)
     routes = {
@@ -1034,14 +1033,14 @@ def agent_machine_test_wrapper(
     workdir: str,
     *,
     grader_bin: str = f"{VERIFIER_TREE}/bin",
-    pytest_receipt: str | None = None,
+    request_ctrf: bool = False,
     pytest_failure_exit: int | None = None,
 ) -> str:
     """Wrapper script that runs ``test.source.sh`` in-place and writes ``reward.json`` when ``reward.txt`` is numeric."""
     quoted_workdir = shlex.quote(workdir)
     pytest_options = (
-        f'export PYTEST_ADDOPTS="${{PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }}--ctrf {shlex.quote(pytest_receipt)}"\n'
-        if pytest_receipt is not None
+        f'export PYTEST_ADDOPTS="${{PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }}--ctrf {shlex.quote(VERIFIER_CTRF_PATH)}"\n'
+        if request_ctrf
         else ""
     )
     pytest_verdict = (
@@ -1519,7 +1518,7 @@ def _verifier_resources(files: Mapping[str, bytes], workdir: str, bake: TaskBake
     # stage the original test.sh as test.source.sh behind the in-place receipt wrapper.
     # A task with a dependency venv points its grader's interpreter at that venv.
     verifier: list[TaskResource] = []
-    pytest_receipt = None
+    request_ctrf = False
     pytest_failure_exit = None
     for path in sorted(files):
         if not path.startswith("tests/"):
@@ -1541,28 +1540,25 @@ def _verifier_resources(files: Mapping[str, bytes], workdir: str, bake: TaskBake
                 and b"-m pytest" in content
                 and b"--ctrf" not in content
             ):
-                pytest_receipt = VERIFIER_CTRF_PATH
+                request_ctrf = True
             verifier.append(_resource(TEST_SOURCE_PATH, content, _script_mode(content)))
         else:
             verifier.append(_resource(staged, files[path]))
     default_venv = verifier_venv or distro_venv
     grader_bin = f"{default_venv.prefix}/bin" if default_venv is not None else f"{VERIFIER_TREE}/bin"
     wrapper = agent_machine_test_wrapper(
-        workdir, grader_bin=grader_bin, pytest_receipt=pytest_receipt, pytest_failure_exit=pytest_failure_exit
+        workdir, grader_bin=grader_bin, request_ctrf=request_ctrf, pytest_failure_exit=pytest_failure_exit
     )
     verifier.append(_resource(TEST_WRAPPER_PATH, wrapper.encode(), EXECUTABLE_MODE))
     return tuple(verifier)
 
 
-def lowered_task_spec(
-    task_id: str, task_binary: bytes, *, bake: TaskBake = TaskBake(), agent_path: str | None = None
-) -> LoweredSpec:
+def lowered_task_spec(task_id: str, rebuilt: RebuiltTask, *, bake: TaskBake = TaskBake()) -> LoweredSpec:
     """Build the rollout task and its in-place verifier from a rebuilt archive."""
-    files = _archive_files(task_binary)
+    files = _archive_files(rebuilt.task_binary)
     document = tomllib.loads(files["task.toml"].decode())
     environment = document["environment"]
-    base_ref = environment["docker_image"]
-    workdir = environment.get("workdir") or DEFAULT_WORKDIR
+    base_ref, workdir = rebuilt.base_ref, rebuilt.workdir
     if workdir == "/":
         raise DeferredRebuild("requires_explicit_output_workspace")
     setup_script = setup_script_name((environment.get("setup") or {}).get("command", ""))
@@ -1571,7 +1567,7 @@ def lowered_task_spec(
     common = {
         "capabilities": ("shell", "filesystem"),
         "command_semantics": CommandSemantics.LINUX_PROCESS,
-        "environment_variables": {} if agent_path is None else {"PATH": agent_path},
+        "environment_variables": {} if rebuilt.agent_path is None else {"PATH": rebuilt.agent_path},
         "working_directory": workdir,
         "setup_commands": (f"sh {SETUP_ROOT}/{setup_script}",),
     }
@@ -1670,11 +1666,9 @@ class _RebuildOutcome:
     base_refs: list[str]
 
 
-def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
-    """A native task's pinned base and its archived verifier's grade-time downloads."""
+def _task_offline_needs(task_binary: bytes) -> GradeTimeNeeds:
+    """Read the archived verifier's grade-time dependencies."""
     files = _archive_files(task_binary)
-    instructions = parse_instructions(files[ENVIRONMENT_DOCKERFILE].decode(errors="replace"))
-    base_ref = _resolved_base(_single_from(instructions))
     if f"tests/{TEST_WRAPPER_PATH}" not in files:
         raise DeferredRebuild("missing_verifier_script")
     test_sh = files[f"tests/{TEST_WRAPPER_PATH}"]
@@ -1691,7 +1685,7 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
         declared |= needs.inferred_packages
         declared_names = {package.partition("==")[0] for package in declared}
         imported = frozenset(package for package in imported if package.partition("==")[0] not in declared_names)
-    return base_ref, replace(needs, imported_packages=imported)
+    return replace(needs, imported_packages=imported)
 
 
 def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
@@ -1725,7 +1719,7 @@ def _task_bake(bake: BaseBake, path: str) -> TaskBake:
         kind = "distro_python"
     else:
         commands = bake.commands
-        kind = "shared" if commands else "base_image"
+        kind = "shared" if commands else _BASE_IMAGE_BAKE
     return TaskBake(
         commands=(*commands, *distro.commands) if distro is not None else commands,
         verifier_venv=venv,
@@ -1749,12 +1743,12 @@ def _first_pass_bake_inputs(
         if _exclusion_status(path, excluded) is not None:
             continue
         try:
-            base_ref, needs = _task_offline_needs(raw)
+            recipe = rebuild_task(raw)
+            base_ref, needs = recipe.base_ref, _task_offline_needs(recipe.task_binary)
             if path in _GRADER_SUBPROCESS_PACKAGES:
                 needs = replace(needs, inferred_packages=needs.inferred_packages | _GRADER_SUBPROCESS_PACKAGES[path])
             for command in needs.pip_commands:
                 pip_packages(command)
-            recipe = rebuild_task(raw)
             # The bake serves only grade-time needs; the recipe's own dependency runs
             # stay in the start-time setup. Folding every recipe's apt union and agent
             # pins into shared images blew the provider's 5 GB snapshot cap and broke
@@ -1802,9 +1796,8 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             rebuilt = rebuild_task(raw)
             spec = lowered_task_spec(
                 path,
-                rebuilt.task_binary,
+                rebuilt,
                 bake=bake,
-                agent_path=rebuilt.agent_path,
             )
         except DeferredRebuild as error:
             evidence.append(TaskEvidence(task_id=path, status=DEFERRED, reason=str(error)))

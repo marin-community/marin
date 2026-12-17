@@ -144,7 +144,7 @@ def test_a_lowered_spec_stages_fixtures_through_setup_commands():
             {"files/input.csv": b"a\n1\n"},
         )
     )
-    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    spec = lowered_task_spec("fixture", rebuilt)
     requirements = spec.task.environment_requirements
     assert requirements.setup_commands == ("sh /setup_files/calibforge-initialize.sh",)
     assert requirements.docker_image == rebuilt.base_ref
@@ -159,9 +159,8 @@ def test_a_lowered_spec_stages_fixtures_through_setup_commands():
 
 
 def lowered_fixture_spec():
-    """A lowered spec for the standard fixture task."""
     rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
-    return lowered_task_spec("fixture", rebuilt.task_binary)
+    return lowered_task_spec("fixture", rebuilt)
 
 
 def staged_fixture() -> dict[str, bytes]:
@@ -316,7 +315,7 @@ def test_a_lowered_task_advertises_shell_tool():
 def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
     document = b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = 900.0\n\n[environment]\nworkdir = "/app"\n'
     rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=document))
-    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    spec = lowered_task_spec("fixture", rebuilt)
     assert isinstance(spec.task.grader, ScriptGrader)
     assert spec.task.grader.timeout == 900.0
     default_grader = lowered_fixture_spec().task.grader
@@ -325,9 +324,7 @@ def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
 
     bad_doc = b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = "600"\n\n[environment]\nworkdir = "/app"\n'
     with pytest.raises(DeferredRebuild, match="requires_numeric_verifier_timeout"):
-        lowered_task_spec(
-            "fixture", rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=bad_doc)).task_binary
-        )
+        lowered_task_spec("fixture", rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=bad_doc)))
 
 
 def test_rebuild_cohort_excludes_defects_and_deferrals(tmp_path):
@@ -388,14 +385,14 @@ def test_recipe_agent_pins_stay_out_of_the_bake_and_in_setup():
     bakes = cohort_offline_bakes([VerifierBakeInput(task_id, rebuilt.base_ref, grade_time_needs(_UBUNTU_DEP_TEST_SH))])
     commands = bakes[rebuilt.base_ref].commands
     apt_command = next(command for command in commands if "apt-get install" in command)
-    for package in ("ca-certificates", "curl", "python3-pip"):
-        assert f" {package}" in apt_command
-    pip_command = next(command for command in commands if "pip3 install" in command)
-    assert "pytest==8.4.1" in pip_command and "pytest-json-ctrf==0.3.5" in pip_command
+    assert {"ca-certificates", "curl", "python3-pip"} <= set(shlex.split(apt_command))
+    pip_command = shlex.split(next(command for command in commands if "pip3 install" in command))
+    assert {"pytest==8.4.1", "pytest-json-ctrf==0.3.5"} <= set(pip_command)
     assert "pybind11" not in pip_command
-    initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
-    assert "DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip" in initialize
-    assert "pip3 install pybind11 numpy" in initialize
+    initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode().splitlines()
+    recipe_install = shlex.split(next(line for line in initialize if "pip3 install" in line))
+    assert {"pybind11", "numpy"} <= set(recipe_install)
+    assert rebuilt.setup_uses_network
 
 
 def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
@@ -419,11 +416,10 @@ def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
     bake = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"]
     assert len({venv.name for venv in bake.task_venvs.values()}) == 2
     assert bake.task_venvs[task_a].name == bake.task_venvs[task_b].name != bake.task_venvs[task_c].name
-    numpy_venv = next(command for command in bake.commands if "numpy==2.2.6" in command)
-    duckdb_venv = next(command for command in bake.commands if "duckdb==1.2.1" in command)
-    assert numpy_venv.startswith("uv venv /opt/verifier-deps/deps-")
-    assert "uv pip install --python /opt/verifier-deps/deps-" in numpy_venv
-    assert numpy_venv != duckdb_venv
+    for task_id, pin in ((task_a, "numpy==2.2.6"), (task_c, "duckdb==1.2.1")):
+        install = next(command for command in bake.commands if pin in shlex.split(command))
+        arguments = shlex.split(install.rsplit("&&", 1)[-1])
+        assert arguments[arguments.index("--python") + 1] == bake.task_venvs[task_id].python
 
 
 @pytest.mark.parametrize("agent_path", [None, "/usr/bin:/opt/verifier/bin"])
@@ -432,7 +428,7 @@ def test_tb2_lowering_preserves_the_declared_python_path_for_the_agent(agent_pat
     if agent_path is not None:
         tb2_dockerfile += f'ENV PATH="{agent_path}"\n'
     rebuilt = rebuild_task(native_task(tb2_dockerfile))
-    spec = lowered_task_spec("fixture", rebuilt.task_binary, agent_path=rebuilt.agent_path)
+    spec = lowered_task_spec("fixture", rebuilt)
     requirements = spec.task.environment_requirements
     assert requirements.environment_variables.get("PATH") == agent_path
     initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
@@ -594,7 +590,7 @@ def test_variable_uvx_command_preserves_verified_negative_verdict(tmp_path, pyte
         'exit "${CF_TEST_STATUS}"\n'
     ).encode()
     rebuilt = rebuild_task(native_task_bytes(archive))
-    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    spec = lowered_task_spec("fixture", rebuilt)
     staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
 
     status, _, _ = run_wrapper(staged, staged[f"/tests/{TEST_SOURCE_PATH}"].decode(), tmp_path)
@@ -685,7 +681,7 @@ def test_uvx_warms_split_into_batch_images_when_the_shared_bake_would_bloat():
 
 def test_cohort_bakes_merge_pip_packages_per_base_interpreter():
     pip_only = (
-        "#!/bin/bash\npip3 install --break-system-packages pytest pytest-json-ctrf\n"
+        "#!/bin/bash\npip3 install --break-system-packages duckdb==1.2.1\n"
         "python3 -m pytest /tests/test_outputs.py -rA\n"
     )
     ubuntu = "ubuntu:24.04@x"
@@ -697,8 +693,8 @@ def test_cohort_bakes_merge_pip_packages_per_base_interpreter():
     )
     commands = bakes[ubuntu].commands
     pip_command = next(command for command in commands if "pip3 install" in command)
-    for package in ("pytest==8.4.1", "pytest-json-ctrf==0.3.5", "numpy==2.2.6"):
-        assert package in pip_command
+    pins = [token for token in shlex.split(pip_command) if "==" in token]
+    assert pins == ["duckdb==1.2.1", "numpy==2.2.6", "pytest-json-ctrf==0.3.5", "pytest==8.4.1"]
     apt_command = next(command for command in commands if "apt-get install" in command)
     assert "python3-pip" in apt_command
 
@@ -816,7 +812,7 @@ def test_tb2_wrapper_selects_the_baked_python_for_the_grader(tmp_path, interpret
     rebuilt = rebuild_task(native_task_bytes(archive))
     spec = lowered_task_spec(
         "fixture",
-        rebuilt.task_binary,
+        rebuilt,
         bake=task_bake,
     )
     bin_dir = tmp_path / "grader" / "bin"
