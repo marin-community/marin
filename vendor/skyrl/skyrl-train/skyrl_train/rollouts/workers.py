@@ -144,9 +144,9 @@ class RolloutWorker:
 class RolloutWorkerPool:
     """Rollout worker actors that the trainer uses as its trajectory runner.
 
-    Each training task or ``run`` request goes whole to the least-loaded worker; training tasks write their groups
-    straight to the rollout buffer. Evaluation uses the same pool and blocks new training submissions.
-    Active training requests drain first unless the runner permits overlap. A request fails with
+    The least-loaded worker takes each request. Training tasks write their groups straight to the rollout buffer.
+    Evaluation shares the pool. By default it waits for active training requests and blocks new ones.
+    With overlap enabled, workers accept both kinds of request during evaluation. A request fails with
     ``RolloutWorkerStalledError`` when its worker completes nothing for the progress timeout.
 
     Workers run on the driver's node beside the rollout buffer actor.
