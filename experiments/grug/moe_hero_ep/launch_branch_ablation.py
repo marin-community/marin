@@ -10,8 +10,9 @@ are arrays carried by the scanned block, so one compiled eval serves every arm w
 Means are measured once, on the probe batch, separately for start-of-text tokens and all others.
 
 Every arm is scored on the probe: one fixed batch of validation windows at 4096 tokens, so arms differ only by their
-edit. Arms marked ``full`` also run the dropless 65K Paloma and Uncheatable evals. Results go to
-``<output>/probe/<name>.json`` and ``<output>/arms/<name>.json``; a retried job skips finished ones.
+edit. It is also scored on random tokens that only copying predicts (``copy_rows``). Arms marked ``full`` also run the
+dropless 65K Paloma and Uncheatable evals. Results go to ``<output>/probe/<name>.json`` and
+``<output>/arms/<name>.json``; a retried job skips finished ones.
 """
 
 import asyncio
@@ -49,6 +50,7 @@ from marin.experiment.cli import build_options
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.grug.dispatch import dispatch_grug_training_run
+from experiments.grug.moe_hero_ep.copy_rows import COPY_KINDS, copy_rows, predicts
 from experiments.grug.moe_hero_ep.edited_transformer import EditedTransformer, LayerEdits, edited_layer, edited_model
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_neuron_ablation import (
@@ -72,6 +74,11 @@ logger = logging.getLogger(__name__)
 PROBE_SEQ_LEN = 4096
 _BATCH_SPEC = P(("replica_dcn", "data", "expert"), None)
 BRANCHES = ("attn", "routed", "shared")
+EARLY_LAYERS = 17
+"""Every attention head below this layer writes less than 1% of the stream."""
+CANCELLING_HEADS = (40, 1, 44, 2)
+"""The heads of the hero's last layer that cancel its late spike, largest first."""
+COPY_ROWS_PER_KIND = 64
 
 
 @dataclass(frozen=True)
@@ -108,6 +115,16 @@ def without(*removals: tuple[str, tuple[int, ...]], mean: bool) -> Callable[[Lay
             getattr(edits, f"{branch}_scale")[index] = 0.0
             if mean:
                 getattr(edits, f"{branch}_fill")[index] = getattr(means, branch)[index]
+
+    return edit
+
+
+def without_heads(layer: int, heads: tuple[int, ...]) -> Callable[[LayerEdits, BranchMeans], None]:
+    """Zero some attention heads of one layer."""
+
+    def edit(edits: LayerEdits, means: BranchMeans) -> None:
+        del means
+        edits.head_scale[layer, list(heads)] = 0.0
 
     return edit
 
@@ -158,7 +175,7 @@ def final_dimension_fixed(dimension: int, *, mean: bool) -> Callable[[LayerEdits
     return edit
 
 
-def build_arms(num_layers: int, spike_layer: int) -> tuple[EditArm, ...]:
+def build_arms(num_layers: int, num_heads: int, global_every: int, spike_layer: int) -> tuple[EditArm, ...]:
     """Every arm, the most informative first. ``spike_layer``'s MLP writes what the next attention cancels."""
     every = tuple(range(num_layers))
     spike = (("routed", (spike_layer,)), ("shared", (spike_layer,)), ("attn", (spike_layer + 1,)))
@@ -183,6 +200,23 @@ def build_arms(num_layers: int, spike_layer: int) -> tuple[EditArm, ...]:
             )
     for k in (1, 2, 4, 6, 7, 9, 10, 12, 16):
         arms.append(EditArm(f"experts-per-token{k}", no_edit, full=True, experts_per_token=k))
+    for n in (1, 2, 4, 6, 8, 10, 12, 14, 16, 17, 18, 20, 24):
+        arms.append(
+            EditArm(f"attn-first{n}-zero", without(("attn", every[:n]), mean=False), full=n in (4, 8, 12, 17, 24))
+        )
+    early = every[:EARLY_LAYERS]
+    for label, layers in (
+        ("global", tuple(i for i in early if (i + 1) % global_every == 0)),
+        ("local", tuple(i for i in early if (i + 1) % global_every != 0)),
+    ):
+        arms.append(EditArm(f"attn-first{EARLY_LAYERS}-{label}-zero", without(("attn", layers), mean=False)))
+    for n in (4, 8, 17):
+        arms.append(
+            EditArm(f"attn-routed-first{n}-zero", without(("attn", every[:n]), ("routed", every[:n]), mean=False))
+        )
+    for label, kept in (("largest", CANCELLING_HEADS[:1]), ("largest4", CANCELLING_HEADS)):
+        others = tuple(h for h in range(num_heads) if h not in kept)
+        arms.append(EditArm(f"spike-canceller-only-{label}", without_heads(spike_layer + 1, others), full=True))
     for mean, label in ((True, "mean"), (False, "zero")):
         for branch in BRANCHES:
             arms.extend(EditArm(f"{branch}-layer{i}-{label}", without((branch, (i,)), mean=mean)) for i in every)
@@ -288,10 +322,13 @@ def run_arms(config: BranchAblationConfig) -> None:
         assert evaluator is not None
         params = load_checkpoint_params(base.model, base.checkpoint, mesh=mesh, mp=base.trainer.mp)
         sharding = jax.sharding.NamedSharding(mesh, _BATCH_SPEC)
-        ids, segment_ids, loss_weight = (
-            jax.make_array_from_callback(x.shape, sharding, functools.partial(operator.getitem, x))
-            for x in (probe.tokens, probe.segment_ids, probe.loss_weight)
-        )
+
+        def on_mesh(x: np.ndarray) -> jax.Array:
+            return jax.make_array_from_callback(x.shape, sharding, functools.partial(operator.getitem, x))
+
+        ids, segment_ids, loss_weight = (on_mesh(x) for x in (probe.tokens, probe.segment_ids, probe.loss_weight))
+        copy_tokens, copied = copy_rows(np.random.default_rng(0), COPY_ROWS_PER_KIND, PROBE_SEQ_LEN)
+        copy_arrays = tuple(on_mesh(x) for x in (copy_tokens, np.zeros_like(copy_tokens), predicts(copied)))
         means = BranchMeans(**{name: np.asarray(x) for name, x in branch_means(params, ids, segment_ids).items()})
         if is_main:
             buffer = io.BytesIO()
@@ -308,18 +345,27 @@ def run_arms(config: BranchAblationConfig) -> None:
             )
             return edited_model(params, edits, arm.experts_per_token or base.model.num_experts_per_token)
 
-        arms = [a for a in build_arms(num_layers, config.spike_layer) if re.fullmatch(config.arm_pattern, a.name)]
+        arms = [
+            a
+            for a in build_arms(num_layers, num_heads, base.model.global_every, config.spike_layer)
+            if re.fullmatch(config.arm_pattern, a.name)
+        ]
         plain = np.asarray(row_losses(params, ids, segment_ids, loss_weight))
         for arm in arms:
             path = StoragePath(prefix_join(config.output_path, f"probe/{arm.name}.json"))
             if is_done(path):
                 continue
             began = time.monotonic()
-            losses = np.asarray(row_losses(arm_model(arm), ids, segment_ids, loss_weight))
+            model = arm_model(arm)
+            losses = np.asarray(row_losses(model, ids, segment_ids, loss_weight))
+            copy_losses = np.asarray(row_losses(model, *copy_arrays)).reshape(len(COPY_KINDS), -1)
+            del model
             if arm.name == "baseline":
                 logger.info("UNEDITED worst row difference from the model %g", np.abs(losses - plain).max())
+            copy_by_kind = dict(zip(COPY_KINDS, copy_losses.tolist(), strict=True))
             if is_main:
-                path.write_text(json.dumps({"losses": losses.tolist(), "sets": probe.sets}))
+                result = {"losses": losses.tolist(), "sets": probe.sets, "copy": copy_by_kind}
+                path.write_text(json.dumps(result))
                 logger.info("PROBE %s %.5f in %.1fs", arm.name, losses.mean(), time.monotonic() - began)
         for arm in (arm for arm in arms if arm.full):
             path = StoragePath(prefix_join(config.output_path, f"arms/{arm.name}.json"))

@@ -41,6 +41,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.grug.dispatch import dispatch_grug_training_run
 from experiments.grug.moe_hero_ep import model as hero_model
+from experiments.grug.moe_hero_ep.copy_rows import COPY_KINDS, copy_rows, predicts
 from experiments.grug.moe_hero_ep.edited_transformer import LayerEdits, edited_layer, edited_model
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_branch_ablation import PROBE_SEQ_LEN, ProbeBatch, probe_batch
@@ -57,11 +58,7 @@ from experiments.grug.moe_hero_ep.train import _apply_hero_ep_runtime_defaults, 
 logger = logging.getLogger(__name__)
 
 _BATCH_SPEC = P(("replica_dcn", "data", "expert"), None)
-GROUPS = ("real", "repeat", "far")
-REPEAT_BLOCK = 512
-FAR_BLOCK = 256
-RANDOM_TOKENS = (1_000, 100_000)
-"""Synthetic rows draw distinct token ids from this range, which holds no special tokens."""
+GROUPS = ("real", *COPY_KINDS)
 
 
 @dataclass(frozen=True)
@@ -92,21 +89,8 @@ def head_rows(real: ProbeBatch, num_rows: int, seq_len: int, seed: int) -> HeadR
     rng = np.random.default_rng(seed)
     quarter = num_rows // 4
     picked = np.linspace(0, len(real.tokens) - 1, num_rows - 2 * quarter).round().astype(int)
-    tokens, copied = [], []
-    for kind in ("repeat", "far"):
-        for _ in range(quarter):
-            fresh = rng.choice(np.arange(*RANDOM_TOKENS), size=seq_len, replace=False)
-            if kind == "repeat":
-                body = np.tile(fresh[:REPEAT_BLOCK], seq_len // REPEAT_BLOCK + 1)[: seq_len - 1]
-                first_copied = 1 + REPEAT_BLOCK
-            else:
-                first_copied = seq_len - FAR_BLOCK
-                body = np.concatenate([fresh[: first_copied - 1], fresh[:FAR_BLOCK]])
-            tokens.append(np.concatenate([[BOS_ID], body]))
-            # A copy's first token cannot be predicted, and its second only from one token of context.
-            copied.append(np.arange(seq_len) >= first_copied + 2)
-    synthetic, copied = np.stack(tokens).astype(np.int32), np.stack(copied)
-    predicts_copied = np.concatenate([copied[:, 1:], np.zeros((len(copied), 1), bool)], axis=1)
+    synthetic, copied = copy_rows(rng, quarter, seq_len)
+    predicts_copied = predicts(copied)
     ordinary = real.tokens[picked] != BOS_ID
     return HeadRows(
         tokens=np.concatenate([real.tokens[picked], synthetic]),
