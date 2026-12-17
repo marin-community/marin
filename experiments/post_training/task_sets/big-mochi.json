@@ -49,12 +49,6 @@
     },
     {
       "format": "task_spec",
-      "rows": 768,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/2026.12.15.7744635/drops.parquet",
-      "version": "2026.12.15.7744635"
-    },
-    {
-      "format": "task_spec",
       "rows": 8,
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-if_calendar/2026.12.16.1/drops.parquet",
       "version": "2026.12.16.1"
@@ -64,10 +58,16 @@
       "rows": 30,
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-swe-rebench-v1/2026.12.16.1/drops.parquet",
       "version": "2026.12.16.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 20,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/2026.12.17.857877/drops.parquet",
+      "version": "2026.12.17.857877"
     }
   ],
   "family_limits": {
-    "calibforge": 515,
+    "calibforge": 1274,
     "if_calendar": 5574,
     "ifeval": 9937,
     "polaris": 45223,
@@ -85,12 +85,12 @@
     {
       "agentic": true,
       "family": "calibforge",
-      "format": "lowered",
+      "format": "task_spec",
       "license": "other",
-      "rows": 1347,
-      "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
-      "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
-      "version": "2026.12.07.1"
+      "rows": 1294,
+      "sha256": "485c4f66e77866a0e09cb75d23b1e750d6bc3a22dd24411984fc9f46ff303dde",
+      "uri": "hf://datasets/open-athena/calibforge-v4-rebuilt-taskcompendium-20261209@883c460ade70afd067d2bca64886e754638368bd/tasks.parquet",
+      "version": "2026.12.16.1"
     },
     {
       "agentic": false,
