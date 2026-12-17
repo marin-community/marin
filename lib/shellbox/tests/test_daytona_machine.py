@@ -45,6 +45,7 @@ from daytona import (
     Resources,
     SandboxState,
 )
+from daytona._async import snapshot as daytona_async_snapshot
 from daytona._async.object_storage import AsyncObjectStorage
 from daytona._utils.errors import intercept_errors
 from daytona_api_client_async import SnapshotState
@@ -53,7 +54,7 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from rigging.task_errors import RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.daytona.errors import daytona_error_identity
+from shellbox.backends.daytona.errors import daytona_error_identity, daytona_operation_failure
 from shellbox.backends.daytona.machine import (
     PROVIDER_DIAGNOSTIC_CHAR_LIMIT,
     DaytonaImageBuild,
@@ -79,10 +80,12 @@ from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, InlineFile, RegistryImage, TaskResource
 from shellbox.machine import (
+    LINUX_PROCESS_CAPABILITIES,
     Command,
     CommandOutputLost,
     DockerImage,
     ExitReason,
+    Machine,
     MachineCapability,
     MachineDiskFull,
     MachineOperationFailed,
@@ -90,9 +93,27 @@ from shellbox.machine import (
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
+    Result,
     UnsupportedMachineSpec,
+    finish_setup,
+    matches_execution_requirements,
 )
 from yarl import URL
+
+
+@pytest.fixture(autouse=True)
+def offline_probe_on_loopback(monkeypatch):
+    """Point the offline-sandbox egress probe at a closed loopback port, since the fakes run it on this host.
+
+    Nothing listens on the discard port, so the real probe script runs and reports CLOSED without the network.
+    """
+    monkeypatch.setattr(daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", 9),))
+    monkeypatch.setattr(daytona_machine, "CUTOFF_POLL", 0.0)
+
+
+def offline_answer(command: str) -> SimpleNamespace | None:
+    """A sandbox without egress answering the egress probe, for fakes that answer every other command alike."""
+    return SimpleNamespace(exit_code=0, result="CLOSED\n") if "/dev/tcp" in command else None
 
 
 def sandbox_json(sandbox_id: str, state: str, toolbox_url: str) -> dict:
@@ -416,8 +437,15 @@ def test_daytona_large_argument_preserves_process_contract(tmp_path: Path, shell
 
 class LocalDaytona:
     def __init__(self):
-        self.sandbox = SimpleNamespace(id="fixture", fs=LocalFiles(), process=LocalProcess())
+        self.sandbox = SimpleNamespace(
+            id="fixture",
+            state=SandboxState.STARTED,
+            runner_id=None,
+            fs=LocalFiles(),
+            process=LocalProcess(),
+        )
         self.deleted = False
+        self.waited_for_delete = False
         self.closed = False
         self.params = None
         self.timeout = None
@@ -437,10 +465,12 @@ class LocalDaytona:
             raise DaytonaNotFoundError("Sandbox does not exist", status_code=404)
         return self.sandbox
 
-    async def delete(self, sandbox):
+    async def delete(self, sandbox, *, timeout: float | None = None, wait: bool = False):
         assert sandbox is self.sandbox
         await sandbox.process.close()
         self.deleted = True
+        self.waited_for_delete = wait
+        self.delete_timeout = timeout
 
     async def __aenter__(self):
         return self
@@ -454,7 +484,7 @@ class FailedDeletion(LocalDaytona):
         super().__init__()
         self.failure = failure
 
-    async def delete(self, sandbox):
+    async def delete(self, sandbox, *, timeout: float | None = None, wait: bool = False):
         await sandbox.process.close()
         raise self.failure
 
@@ -463,8 +493,8 @@ class FailedDeletion(LocalDaytona):
 def lifecycle_client():
     client = LocalDaytona()
 
-    async def prepared(_command, **_kwargs):
-        return SimpleNamespace(exit_code=0, result="/work\n")
+    async def prepared(command, **_kwargs):
+        return offline_answer(command) or SimpleNamespace(exit_code=0, result="/work\n")
 
     client.sandbox.process.exec = prepared
     return client
@@ -612,10 +642,10 @@ def test_daytona_transient_create_failure_falls_through_after_cleanup(
                 "Fixture create failure", status_code=create_status, headers={"content-type": "application/json"}
             )
 
-        async def delete(self, sandbox):
+        async def delete(self, sandbox, *, timeout: float | None = None, wait: bool = False):
             if delete_status is not None:
                 raise DaytonaError("Fixture delete failure", status_code=delete_status)
-            await super().delete(sandbox)
+            await super().delete(sandbox, timeout=timeout, wait=wait)
 
     class FallbackMachine(DockerMachine):
         async def close(self):
@@ -666,7 +696,7 @@ class SlowStart:
             raise self.error
         if "command -v setsid" in command:
             return SimpleNamespace(exit_code=self.setsid, result="" if self.setsid else "/usr/bin/setsid\n")
-        return SimpleNamespace(exit_code=0, result="/work\n")
+        return offline_answer(command) or SimpleNamespace(exit_code=0, result="/work\n")
 
     async def close(self):
         pass
@@ -693,7 +723,8 @@ def test_daytona_slow_starting_sandbox_answers_its_startup_checks(no_retry_wait,
             await machine.close()
 
     asyncio.run(scenario())
-    assert client.sandbox.process.requests == 7
+    # Five lost requests, the setsid and workdir checks, and the egress probe of an offline sandbox.
+    assert client.sandbox.process.requests == 8
 
 
 def test_daytona_unanswered_startup_checks_report_a_lost_connection_at_the_startup_deadline(no_retry_wait):
@@ -729,9 +760,11 @@ async def test_daytona_allowlist_respects_guest_network_policy(tmp_path: Path, n
     )
     async with ShellboxContext((factory,)) as context, context.allocate_machine(spec):
         if network is NetworkPolicy.DENY:
-            assert client.params.network_block_all is True
+            assert client.params.network_allow_list == daytona_machine.CUTOFF_ALLOW_LIST
+            assert client.params.network_block_all is None
             assert client.params.domain_allow_list is None
         else:
+            assert client.params.network_allow_list is None
             assert client.params.network_block_all is None
             assert client.params.domain_allow_list == "example.org"
 
@@ -748,6 +781,378 @@ async def test_daytona_block_all_refuses_required_network() -> None:
             context.check(spec)
     with pytest.raises(UnsupportedMachineSpec):
         await factory.create(spec)
+
+
+class EgressProbes(LocalProcess):
+    """A sandbox whose egress probe answers from ``answers`` in turn, repeating the last one."""
+
+    def __init__(self, *answers: str, exit_code: int | None = 0):
+        super().__init__()
+        self.answers = list(answers)
+        self.exit_code = exit_code
+        self.probes = 0
+
+    async def exec(self, command: str, **kwargs):
+        if "/dev/tcp" not in command:
+            return await super().exec(command, **kwargs)
+        self.probes += 1
+        return SimpleNamespace(exit_code=self.exit_code, result=self.answers[min(self.probes, len(self.answers)) - 1])
+
+
+class StalledProbe(LocalProcess):
+    """A sandbox whose egress probe never answers."""
+
+    async def exec(self, command: str, **kwargs):
+        if "/dev/tcp" in command:
+            await asyncio.Event().wait()
+        return await super().exec(command, **kwargs)
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_offline_machine_waits_for_its_network_policy_to_apply() -> None:
+    async def scenario():
+        client = LocalDaytona()
+        client.sandbox.process = EgressProbes("OPEN\n", "OPEN\n", "CLOSED\n")
+        machine = await DaytonaMachineFactory(lambda: client).create(
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+        )
+        await machine.close()
+        return client.sandbox.process.probes
+
+    assert asyncio.run(scenario()) == 3
+
+
+class PreparedEgressProbes(EgressProbes):
+    """Egress probes with stubbed container startup checks so tests do not depend on host setsid."""
+
+    async def exec(self, command: str, **kwargs):
+        if "/dev/tcp" not in command:
+            return SimpleNamespace(exit_code=0, result="/work\n")
+        return await super().exec(command, **kwargs)
+
+
+@pytest.mark.parametrize("image_build", list(DaytonaImageBuild))
+@pytest.mark.parametrize("last_answer", ["CLOSED", "OPEN"])
+def test_daytona_replaces_only_persistently_open_starts(monkeypatch, image_build, last_answer) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    clients: list[LocalDaytona] = []
+    first_delete_started = asyncio.Event()
+    release_first_delete = asyncio.Event()
+
+    class GatedFirstDelete(LocalDaytona):
+        async def delete(self, sandbox, *, timeout: float | None = None, wait: bool = False):
+            if wait:
+                first_delete_started.set()
+                await release_first_delete.wait()
+            await super().delete(sandbox, timeout=timeout, wait=wait)
+
+    def new_client():
+        if clients:
+            assert clients[-1].deleted and clients[-1].waited_for_delete and clients[-1].closed
+        client = GatedFirstDelete() if not clients else LocalDaytona()
+        client.sandbox.runner_id = f"runner-{len(clients)}"
+        client.sandbox.process = PreparedEgressProbes(("OPEN", "OPEN", last_answer)[len(clients)])
+        clients.append(client)
+        return client
+
+    async def scenario():
+        factory = DaytonaMachineFactory(new_client, image_build=image_build)
+        spec = MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+        task = asyncio.create_task(factory.create(spec))
+        await first_delete_started.wait()
+        # No replacement sandbox may start while the open sandbox's deletion is still pending.
+        await asyncio.sleep(0)
+        assert len(clients) == 1
+        release_first_delete.set()
+        if last_answer == "OPEN":
+            with pytest.raises(MachineOperationFailed, match="OPEN") as exc_info:
+                await task
+            assert type(exc_info.value) is MachineOperationFailed
+        else:
+            machine = await task
+            try:
+                assert machine.sandbox is clients[2].sandbox
+                assert not clients[2].deleted
+            finally:
+                await machine.close()
+
+    asyncio.run(scenario())
+    assert len(clients) == 3
+    assert len({client.params.name for client in clients}) == 3
+    assert all(client.deleted and client.closed for client in clients)
+    assert clients[0].waited_for_delete and clients[1].waited_for_delete
+    # The final exhausted attempt does not block waiting for destruction since no replacement follows.
+    assert not clients[2].waited_for_delete
+    assert all(client.params.network_allow_list == daytona_machine.CUTOFF_ALLOW_LIST for client in clients)
+    if image_build is DaytonaImageBuild.DECLARATIVE:
+        assert clients[0].params.image == "ubuntu:24.04"
+        retry_dockerfiles = []
+        for client in clients[1:]:
+            assert isinstance(client.params.image, Image)
+            dockerfile = client.params.image.dockerfile()
+            assert "FROM ubuntu:24.04\n" in dockerfile
+            retry_dockerfiles.append(dockerfile)
+        assert len(set(retry_dockerfiles)) == 2
+
+
+def _patch_loop_clock(monkeypatch, loop: asyncio.AbstractEventLoop):
+    """Advance ``loop.time()`` on demand without wall-clock sleeps."""
+    real_time = loop.time
+    offset = 0.0
+    monkeypatch.setattr(loop, "time", lambda: real_time() + offset)
+
+    def advance(seconds: float) -> None:
+        nonlocal offset
+        offset += seconds
+
+    return advance
+
+
+def test_daytona_declarative_dockerfile_retry_busts_cache_and_keeps_context(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    (tmp_path / "helper.txt").write_text("payload")
+    dockerfile_path = tmp_path / "Dockerfile"
+    # Intentionally omit the trailing newline so retry cache-busting must start on a new line.
+    dockerfile_path.write_text("FROM ubuntu:24.04\nCOPY helper.txt /helper.txt")
+    clients: list[LocalDaytona] = []
+    uploads: list[list[tuple[str, str]]] = []
+
+    class FakeObjectStorage:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def upload(self, source_path: str, _org_id: str, archive_path: str) -> str:
+            uploads[-1].append((archive_path, Path(source_path).read_text()))
+            return f"hash-{archive_path}"
+
+    class FakeObjectStorageApi:
+        async def get_push_access(self):
+            return SimpleNamespace(
+                storage_url="https://example.invalid",
+                access_key="k",
+                secret="s",
+                session_token="t",
+                bucket="b",
+                organization_id="org",
+            )
+
+    monkeypatch.setattr(daytona_async_snapshot, "AsyncObjectStorage", FakeObjectStorage)
+
+    def new_client():
+        client = LocalDaytona()
+        client.sandbox.runner_id = f"runner-{len(clients)}"
+        client.sandbox.process = PreparedEgressProbes(("OPEN", "CLOSED")[len(clients)])
+        clients.append(client)
+        return client
+
+    async def scenario():
+        factory = DaytonaMachineFactory(new_client, image_build=DaytonaImageBuild.DECLARATIVE)
+        spec = MachineSpec(DockerfileSource(context=tmp_path, dockerfile=dockerfile_path), workdir="")
+        machine = await factory.create(spec)
+        await machine.close()
+        for client in clients:
+            uploads.append([])
+            await daytona_async_snapshot.AsyncSnapshotService.process_image_context(
+                FakeObjectStorageApi(), client.params.image
+            )
+
+    asyncio.run(scenario())
+    assert len(clients) == 2
+    first_image = clients[0].params.image
+    second_image = clients[1].params.image
+    assert isinstance(first_image, Image) and isinstance(second_image, Image)
+    assert second_image.dockerfile() != first_image.dockerfile()
+    assert second_image.dockerfile().startswith("FROM ubuntu:24.04\nCOPY helper.txt /helper.txt\n")
+    assert uploads[0] == uploads[1] == [("helper.txt", "payload")]
+
+
+def test_daytona_open_egress_does_not_retry_after_startup_deadline(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    clients: list[LocalDaytona] = []
+
+    async def scenario():
+        advance = _patch_loop_clock(monkeypatch, asyncio.get_running_loop())
+
+        class LateDelete(LocalDaytona):
+            async def delete(self, sandbox, *, timeout: float | None = None, wait: bool = False):
+                advance(120.0)
+                await super().delete(sandbox, timeout=timeout, wait=wait)
+
+        def new_client():
+            client = LateDelete()
+            client.sandbox.process = PreparedEgressProbes("OPEN")
+            clients.append(client)
+            return client
+
+        factory = DaytonaMachineFactory(new_client, create_timeout=60.0)
+        with pytest.raises(MachineOperationFailed, match="OPEN"):
+            await factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
+
+    asyncio.run(scenario())
+    assert len(clients) == 1
+    assert clients[0].deleted and clients[0].waited_for_delete and clients[0].closed
+
+
+def test_daytona_deadline_during_cutoff_poll_preserves_completed_open_probe(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 60.0)
+    monkeypatch.setattr(daytona_machine, "CUTOFF_POLL", 10.0)
+    client = LocalDaytona()
+    client.sandbox.process = PreparedEgressProbes("OPEN")
+    factory = DaytonaMachineFactory(lambda: client, create_timeout=0.05)
+    with pytest.raises(MachineOperationFailed, match="OPEN"):
+        asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert client.deleted and client.closed
+
+
+def test_daytona_wait_for_destruction_timeout_reports_sandbox(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    monkeypatch.setattr(daytona_machine, "INTERRUPT_TIMEOUT", 0.05)
+
+    async def scenario():
+        advance = _patch_loop_clock(monkeypatch, asyncio.get_running_loop())
+
+        class ExhaustBudgetOnProbe(PreparedEgressProbes):
+            async def exec(self, command: str, **kwargs):
+                result = await super().exec(command, **kwargs)
+                if "/dev/tcp" in command:
+                    # Leave 10 ms on the startup deadline so wait_for_destruction falls back to INTERRUPT_TIMEOUT.
+                    advance(59.99)
+                return result
+
+        class HungDeletion(LocalDaytona):
+            async def delete(self, sandbox, *, timeout: float | None = None, wait: bool = False):
+                await asyncio.Event().wait()
+
+        client = HungDeletion()
+        client.sandbox.process = ExhaustBudgetOnProbe("OPEN")
+        factory = DaytonaMachineFactory(lambda: client, create_timeout=60.0)
+        with pytest.raises(MachineOperationFailed) as failed:
+            await factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
+        assert client.params is not None and client.params.name in str(failed.value)
+        assert client.closed
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("answer", "exit_code"), [("NO_PROBE", 0), ("OPEN", None), ("OPEN", 1)])
+def test_daytona_inconclusive_probe_fails_without_replacement(monkeypatch, answer, exit_code) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    client = LocalDaytona()
+    client.sandbox.process = PreparedEgressProbes(answer, exit_code=exit_code)
+    factory = DaytonaMachineFactory(lambda: client)
+    with pytest.raises(MachineOperationFailed, match=answer):
+        asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert client.sandbox.process.probes == 1
+    assert client.deleted and not client.waited_for_delete and client.closed
+
+
+def test_daytona_hung_runner_lookup_still_deletes_and_replaces_open_sandbox(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    monkeypatch.setattr(daytona_machine, "INTERRUPT_TIMEOUT", 0.05)
+    clients: list[LocalDaytona] = []
+
+    class SlowLookupOnce(LocalDaytona):
+        def __init__(self) -> None:
+            super().__init__()
+            self._hung_once = False
+
+        async def get(self, name):
+            if not self._hung_once:
+                self._hung_once = True
+                await asyncio.Event().wait()
+            return await super().get(name)
+
+    def new_client():
+        client = SlowLookupOnce() if not clients else LocalDaytona()
+        client.sandbox.process = PreparedEgressProbes(("OPEN", "CLOSED")[len(clients)])
+        clients.append(client)
+        return client
+
+    async def scenario():
+        machine = await DaytonaMachineFactory(new_client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
+        await machine.close()
+
+    asyncio.run(scenario())
+    assert len(clients) == 2
+    assert clients[0].deleted and clients[0].waited_for_delete and clients[0].closed
+
+
+def test_daytona_failed_deletion_stops_open_egress_replacement(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    client = FailedDeletion(DaytonaError("Deletion refused", status_code=403))
+    client.sandbox.process = PreparedEgressProbes("OPEN")
+    factory = DaytonaMachineFactory(lambda: client)
+    with pytest.raises(MachineOperationFailed) as failed:
+        asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert failed.value.failure.provider_status_code == 403
+    assert client.sandbox.process.probes == 1
+    assert client.closed
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_offline_probe_without_an_exit_status_is_deleted_before_use(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    client = LocalDaytona()
+    client.sandbox.process = EgressProbes("CLOSED\n", exit_code=None)
+    with pytest.raises(MachineOperationFailed, match="CLOSED"):
+        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert client.deleted and client.closed
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_stalled_offline_probe_ends_at_the_startup_deadline() -> None:
+    client = LocalDaytona()
+    client.sandbox.process = StalledProbe()
+    with pytest.raises(ConnectionError, match="startup deadline"):
+        asyncio.run(
+            DaytonaMachineFactory(lambda: client).create(
+                MachineSpec(RegistryImage("ubuntu:24.04"), workdir="", startup_timeout=1)
+            )
+        )
+    assert client.deleted and client.closed
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_offline_probe_detects_a_reachable_address(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+
+    async def scenario():
+        server = await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", 0)
+        monkeypatch.setattr(
+            daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", server.sockets[0].getsockname()[1]),)
+        )
+        offline, client = LocalDaytona(), LocalDaytona()
+        try:
+            with pytest.raises(MachineOperationFailed, match="OPEN"):
+                await DaytonaMachineFactory(lambda: offline).create(
+                    MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+                )
+            online = await DaytonaMachineFactory(lambda: client).create(
+                MachineSpec(RegistryImage("ubuntu:24.04"), workdir="", network=NetworkPolicy.ALLOW)
+            )
+            await online.close()
+        finally:
+            server.close()
+        assert client.params.network_block_all is False
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_block_all_policy_creates_online_specs_offline() -> None:
+    async def scenario():
+        client = LocalDaytona()
+        client.sandbox.process = EgressProbes("CLOSED\n")
+        factory = DaytonaMachineFactory(
+            lambda: client, network_policy=DaytonaNetworkPolicy(DaytonaNetworkMode.BLOCK_ALL)
+        )
+        machine = await factory.create(
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir="", network=NetworkPolicy.ALLOW)
+        )
+        await machine.close()
+        return client.params.network_allow_list, client.sandbox.process.probes
+
+    assert asyncio.run(scenario()) == (daytona_machine.CUTOFF_ALLOW_LIST, 1)
 
 
 @pytest.mark.requires_host_setsid
@@ -1406,6 +1811,72 @@ def test_daytona_repeats_a_repeatable_request_that_lost_its_connection(tmp_path,
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "image_build,state,reason,expected",
+    [
+        ("snapshot", "build_failed", "context canceled", MachineTerminated),
+        ("snapshot", "error", "context canceled", MachineTerminated),
+        ("image", "error", "context canceled", MachineTerminated),
+        ("image", "build_failed", "rpc error: context canceled", MachineTerminated),
+        ("image", "build_failed", "context deadline exceeded", MachineTerminated),
+        # A sandbox built from the task's Dockerfile can fail on the Dockerfile itself.
+        ("image", "build_failed", "RUN make returned a non-zero code: 2", DaytonaError),
+    ],
+)
+def test_daytona_creation_reports_a_provider_start_failure_as_a_lost_machine(image_build, state, reason, expected):
+    async def endpoint(request):
+        record = sandbox_json("failed", state, "https://fixture.invalid/toolbox")
+        return web.json_response({**record, "errorReason": reason})
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                if image_build == "snapshot":
+                    params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+                else:
+                    params = CreateSandboxFromImageParams(name="fixture", image="ubuntu:24.04")
+                with pytest.raises(DaytonaError if expected is DaytonaError else MachineTerminated) as caught:
+                    await _create_sandbox(client, params, 60)
+                assert type(caught.value) is expected
+                assert reason in str(caught.value)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "status,message",
+    [
+        (HTTPStatus.UNAUTHORIZED, "Invalid API key"),
+        (HTTPStatus.FORBIDDEN, "Total CPU quota exceeded"),
+        (HTTPStatus.BAD_REQUEST, "Invalid snapshot"),
+    ],
+    ids=["credentials", "quota", "invalid-parameters"],
+)
+def test_daytona_creation_keeps_a_rejected_request_permanent(status, message):
+    """Credentials, quota and invalid parameters fail creation as the SDK's error, never as a lost machine."""
+
+    async def endpoint(request):
+        return web.json_response({"message": message}, status=status)
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+                with pytest.raises(DaytonaError) as caught:
+                    await _create_sandbox(client, params, 60)
+                assert caught.value.status_code == status
+
+    asyncio.run(scenario())
+
+
 def _bad_gateway() -> ClientResponseError:
     url = URL("https://proxy.daytona.test/files/download")
     request = RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url)
@@ -1476,6 +1947,13 @@ def test_daytona_provider_failures_report_a_lost_machine(provider_error, state, 
     asyncio.run(scenario())
 
 
+# Daytona's answer when its runner cannot resolve a started sandbox's container IP.
+MISSING_CONTAINER_IP_RESPONSE = (
+    '{"message": "bad request: failed to resolve container IP after 3 attempts: no IP address found. '
+    'Is the Sandbox started?"}'
+)
+
+
 def _toolbox_response_error(status: HTTPStatus, content_type: str, body: str) -> DaytonaError:
     """The error the Daytona SDK raises when a toolbox request receives this HTTP response."""
     response = SimpleNamespace(
@@ -1504,12 +1982,7 @@ def _toolbox_response_error(status: HTTPStatus, content_type: str, body: str) ->
             ConnectionError,
         ),
         (
-            _toolbox_response_error(
-                HTTPStatus.BAD_REQUEST,
-                "application/json",
-                '{"message": "bad request: failed to resolve container IP after 3 attempts: no IP address found. '
-                'Is the Sandbox started?"}',
-            ),
+            _toolbox_response_error(HTTPStatus.BAD_REQUEST, "application/json", MISSING_CONTAINER_IP_RESPONSE),
             ConnectionError,
         ),
         (
@@ -1560,6 +2033,38 @@ def test_daytona_started_sandbox_reports_failures_other_than_a_rejected_request_
         # The failed command cleanup closed the machine, so later commands report it lost.
         with pytest.raises(MachineTerminated):
             await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "provider_error,expected",
+    [
+        (
+            _toolbox_response_error(HTTPStatus.BAD_REQUEST, "application/json", MISSING_CONTAINER_IP_RESPONSE),
+            ConnectionError,
+        ),
+        (
+            _toolbox_response_error(HTTPStatus.BAD_REQUEST, "application/json", '{"message": "invalid request"}'),
+            MachineOperationFailed,
+        ),
+    ],
+    ids=["container-unreachable", "invalid-request"],
+)
+def test_daytona_creation_reports_an_unreachable_new_sandbox_as_a_lost_connection(provider_error, expected):
+    class UnreachableSetup(LocalProcess):
+        async def exec(self, command, **kwargs):
+            if "setsid" in command:
+                raise provider_error
+            return await super().exec(command, **kwargs)
+
+    client = LocalDaytona()
+    client.sandbox.process = UnreachableSetup()
+
+    async def scenario():
+        with pytest.raises(expected) as caught:
+            await DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
+        assert caught.value is provider_error or caught.value.__cause__ is provider_error
 
     asyncio.run(scenario())
 
@@ -1634,7 +2139,7 @@ def test_daytona_client_that_never_closes_cannot_outlast_a_deadline(monkeypatch,
         async def exec(self, command, **kwargs):
             if self.started:
                 await asyncio.Future()
-            return SimpleNamespace(exit_code=0, result="/")
+            return offline_answer(command) or SimpleNamespace(exit_code=0, result="/")
 
         async def close(self):
             pass
@@ -2189,6 +2694,9 @@ def test_daytona_failed_snapshot_closes_client_without_starting_sandbox() -> Non
             snapshot.error_reason = "COPY input was missing"
             return snapshot
 
+        async def delete(self, snapshot):
+            self.snapshots.pop(snapshot.name, None)
+
     client.snapshot = FailedSnapshots()
     with pytest.raises(RuntimeError, match="COPY input was missing"):
         asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(source=RegistryImage("ubuntu:24.04"))))
@@ -2442,7 +2950,9 @@ def test_purge_fails_closed_when_sandbox_references_cannot_be_enumerated() -> No
 
 
 def test_daytona_network_policy_parses_declarative_fields() -> None:
-    assert DaytonaNetworkPolicy.from_config({"mode": "block_all"}).parameters() == {"network_block_all": True}
+    assert DaytonaNetworkPolicy.from_config({"mode": "block_all"}).parameters() == {
+        "network_allow_list": daytona_machine.CUTOFF_ALLOW_LIST
+    }
     assert DaytonaNetworkPolicy.from_config({"mode": "domain_allow_list", "value": "example.org"}).parameters() == {
         "domain_allow_list": "example.org"
     }
@@ -2569,6 +3079,110 @@ def test_daytona_connection_and_delete_conflict_use_shared_retry_identity(status
     assert daytona_error_identity(conflict, operation="create").retry_disposition is expected
 
 
+@pytest.mark.parametrize(("error_code", "kept"), [("SANDBOX_LIMIT_EXCEEDED", True), ("see https://x/?t=1", False)])
+def test_daytona_failure_keeps_safe_provider_diagnostics(error_code, kept):
+    error = DaytonaError(
+        "Failed: https://user:token@proxy.example/sandbox",
+        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+        headers={"Retry-After": "7"},
+        error_code=error_code,
+    )
+    failure = daytona_operation_failure(error, operation="create", elapsed=1.5)
+    assert failure.provider_status_code == 503
+    assert failure.diagnostics == {
+        "provider_sdk_call": "unknown",
+        **({"provider_error_code": error_code} if kept else {}),
+        "provider_rate_limits": {"retry-after": 7},
+        "provider_operation": "create",
+        "provider_elapsed": 1.5,
+    }
+
+
+def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
+    response = SimpleNamespace(
+        status=HTTPStatus.BAD_REQUEST,
+        reason=HTTPStatus.BAD_REQUEST.phrase,
+        data=b'{"message": "invalid request: https://user:token@proxy.example/"}',
+        headers=CIMultiDictProxy(
+            CIMultiDict({"Content-Type": "application/json", "X-Amz-Cf-Id": "RXAQv1E84dI0_3jiUm9j90Rov=="})
+        ),
+    )
+    provider_error = _sdk_error(ToolboxApiException(http_resp=response))
+
+    class Toolbox:
+        async def exec(self, command, **kwargs):
+            raise provider_error
+
+    async def refresh_data(request_timeout=None):
+        sandbox.state = SandboxState.STARTED
+
+    sandbox = SimpleNamespace(
+        id="sandbox-1", state=SandboxState.STARTING, process=Toolbox(), fs=LocalFiles(), refresh_data=refresh_data
+    )
+
+    async def scenario():
+        machine = DaytonaMachine(sandbox, MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""), AsyncExitStack())
+        with pytest.raises(MachineOperationFailed) as caught:
+            await machine.run(Command(("true",)))
+        return caught.value.failure
+
+    failure = asyncio.run(scenario())
+    assert failure.provider_status_code == 400
+    diagnostics = failure.diagnostics
+    assert 0 <= diagnostics.pop("provider_elapsed") < 60
+    # The state is the one Shellbox read while classifying the failure.
+    assert diagnostics == {
+        "provider_sdk_call": "unknown",
+        "provider_request_id": "RXAQv1E84dI0_3jiUm9j90Rov==",
+        "provider_operation": "run",
+        "sandbox_id": "sandbox-1",
+        "sandbox_state": "started",
+    }
+    assert "token" not in str(diagnostics)
+
+
+def test_daytona_failure_ignores_request_id_from_an_implicitly_chained_error():
+    try:
+        try:
+            raise DaytonaConflictError("sandbox already exists", headers={"X-Request-Id": "create-request"})
+        except DaytonaConflictError:
+            # A separate request can fail while the conflict is being handled.
+            raise DaytonaError("startup probe failed")  # noqa: B904
+    except DaytonaError as error:
+        diagnostics = daytona_operation_failure(error, operation="start", elapsed=1).diagnostics
+
+    assert "provider_request_id" not in diagnostics
+
+
+@pytest.mark.parametrize("probe", ["setsid", "su --help"])
+def test_daytona_status_less_startup_failure_records_its_sandbox_and_phase(probe):
+    class FailedStartup(LocalProcess):
+        async def exec(self, command, **kwargs):
+            if probe in command:
+                raise DaytonaError("Failed to execute command")
+            return SimpleNamespace(exit_code=0, result="")
+
+    client = LocalDaytona()
+    client.sandbox.process = FailedStartup()
+    spec = MachineSpec(RegistryImage("ubuntu:24.04"), required_command_user="nobody", network=NetworkPolicy.ALLOW)
+    with pytest.raises(MachineOperationFailed) as caught:
+        asyncio.run(DaytonaMachineFactory(lambda: client).create(spec))
+    assert client.closed and client.deleted
+    diagnostics = caught.value.failure.diagnostics
+    assert diagnostics.keys() == {
+        "provider_sdk_call",
+        "provider_operation",
+        "provider_elapsed",
+        "sandbox_id",
+        "sandbox_state",
+    }
+    assert (diagnostics["provider_operation"], diagnostics["sandbox_id"], diagnostics["sandbox_state"]) == (
+        "start",
+        "fixture",
+        "started",
+    )
+
+
 @pytest.mark.parametrize(
     "status_code",
     [HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.CONFLICT, HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE],
@@ -2609,3 +3223,102 @@ def test_repeatable_daytona_requests_stop_on_nontransient_failures(failure, no_r
         asyncio.run(retry_transient(request))
     assert caught.value is failure
     assert attempts == 1
+
+
+class NetworkSettingsSandbox(SimpleNamespace):
+    """A local sandbox that records provider network updates."""
+
+    async def update_network_settings(self, **settings):
+        self.network_updates.append(settings)
+
+
+def _cutoff_client() -> LocalDaytona:
+    client = LocalDaytona()
+    client.sandbox = NetworkSettingsSandbox(id="fixture", fs=LocalFiles(), process=LocalProcess(), network_updates=[])
+    return client
+
+
+def _cutoff_spec(tmp_path: Path) -> MachineSpec:
+    return MachineSpec(
+        source=RegistryImage("ubuntu:24.04"),
+        workdir=str(tmp_path),
+        network=NetworkPolicy.ALLOW,
+        capabilities=MachineCapability.NETWORK | MachineCapability.NETWORK_CUTOFF,
+        offline_after_setup=True,
+    )
+
+
+def test_daytona_matches_a_machine_that_goes_offline_after_setup(tmp_path):
+    spec = _cutoff_spec(tmp_path)
+    assert DaytonaMachineFactory(lambda: LocalDaytona()).matches(spec)
+    assert not matches_execution_requirements(spec, capabilities=LINUX_PROCESS_CAPABILITIES)
+
+
+def test_a_machine_that_cannot_cut_its_network_refuses_to_go_offline():
+    class Offline(Machine):
+        async def run(self, command: Command) -> Result:
+            raise AssertionError("not run")
+
+        async def upload(self, source: Path, target: str) -> None:
+            raise AssertionError("not run")
+
+        async def download(self, source: str, target: Path) -> None:
+            raise AssertionError("not run")
+
+        async def close(self) -> None:
+            pass
+
+    with pytest.raises(UnsupportedMachineSpec):
+        asyncio.run(Offline().block_network())
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_blocks_egress_and_proves_it_from_inside(tmp_path):
+    async def scenario():
+        client = _cutoff_client()
+        machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
+        try:
+            await finish_setup(machine, machine.spec)
+        finally:
+            await machine.close()
+        return client.sandbox.network_updates
+
+    assert asyncio.run(scenario()) == [dict(daytona_machine.OFFLINE_NETWORK)]
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_cut_that_leaves_egress_open_fails_the_machine(tmp_path, monkeypatch):
+    async def scenario():
+        server = await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", port),))
+        monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+        client = _cutoff_client()
+        machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
+        try:
+            with pytest.raises(MachineOperationFailed, match="has egress although"):
+                await machine.block_network()
+        finally:
+            await machine.close()
+            server.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_cut_whose_probe_cannot_run_fails_the_machine(tmp_path):
+    async def scenario():
+        client = _cutoff_client()
+        machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
+
+        async def no_dev_tcp(_command, **_kwargs):
+            return SimpleNamespace(exit_code=0, result="NO_PROBE\n")
+
+        client.sandbox.process.exec = no_dev_tcp
+        try:
+            with pytest.raises(MachineOperationFailed, match="NO_PROBE"):
+                await machine.block_network()
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())

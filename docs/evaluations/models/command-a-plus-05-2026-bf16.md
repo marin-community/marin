@@ -1,7 +1,7 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/CohereLabs/command-a-plus-05-2026-bf16.yaml
-  sha256: 9b6d90046080f65bdc7a6051ceb1ffde11b198f5000a4f325d91f8a7ff2ece5e
+  sha256: 1193d97f7ac8c5e283f95f90e0088684cf18a69a03b4396e26a8d44ec9c4c7c9
 - target: experiments/evaluation/serve/vllm_plugins/cohere_command4_unique_ids.py
   sha256: 934e60d670da90ffcbe59044de905145f8e34e4a180bf956ac6a071550609710
 ---
@@ -28,7 +28,7 @@ code_anchors:
 | Tokenizer | [`CohereLabs/command-a-plus-05-2026-bf16`](https://huggingface.co/CohereLabs/command-a-plus-05-2026-bf16) @ [`5fb6fde5fd12`](https://huggingface.co/CohereLabs/command-a-plus-05-2026-bf16/tree/5fb6fde5fd12ff89356aae552e11883bc49f069b) |
 | Prompt format | `chat` |
 | Hardware & parallelism | 4x GB200; TP4 |
-| vLLM runtime | Marin vLLM fork (default) |
+| vLLM runtime | `upstream` `0.34.0` plugins: `cohere-melody==0.15.3` |
 | Max model length | 131,072 tokens |
 | Weight loading | `stream` |
 | Request timeout | 7,200 s (2 h) |

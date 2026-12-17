@@ -25,9 +25,14 @@ session:
 # Shellbox tries the worker's configured factories in order.
 task_spec:
   default_harness: shellbox
-  # Per-dataset overrides of the harness and session.max_turns.
   harness_by_dataset: {}
-  max_turns_by_dataset: {}
+  by_dataset: {} # max_turns, max_tokens (training only), total_turn_timeout, attempt_timeout
+  # Selection family name -> {session: {...}, task_machine: {...}}. These settings replace the
+  # session and actor machine defaults when a row loads, so they can set a machine's network and
+  # separate families that share a dataset. by_dataset limits apply later, per request, and win.
+  by_family: {}
+  # These families may download dependencies before the actor goes offline.
+  online_setup_families: []
   # Machine settings for tasks that declare environment_requirements.required_backend.
   # Each machine's own declaration selects its template: the actor's replaces
   # task_machine and linux_task_resources, a grader's replaces verifier_machine and
@@ -39,8 +44,16 @@ task_spec:
       storage_mb: null
       gpus: 0
       network: deny
-      startup_timeout: 600
-      cleanup_timeout: 60
+      startup_timeout: &backend_startup_timeout 600
+      cleanup_timeout: &backend_cleanup_timeout 60
+    daytona:
+      cpus: 2
+      memory_mb: 4096
+      storage_mb: 10240
+      gpus: 0
+      network: deny
+      startup_timeout: *backend_startup_timeout
+      cleanup_timeout: *backend_cleanup_timeout
   session:
     max_turns: 1
     max_total_tokens: null
@@ -52,6 +65,7 @@ task_spec:
     cleanup_timeout: 60
     command_timeout: 30
     shell_tool: {}
+    repeat_stall_copies: null
   task_machine:
     cpus: null
     memory_mb: null

@@ -9,16 +9,37 @@ by cluster. If automatic lookup fails, try the run's UTC start date. Links
 opened with a date keep it in the URL. If a name matches multiple executions,
 choose one by cluster and job. The time bar controls the chart range.
 
-For active runs, **Overview** checks Finelog every 15 seconds. The dot beside
-**Live** turns into a spinner during each check. Select a time range or pause
-to inspect it. Choose **Follow latest** to resume. **Stale** means a read
-failed, a check is overdue or telemetry has gone quiet.
+For active runs, **Overview** checks Finelog every 15 seconds after the
+previous check finishes. **Checked** shows the last successful check.
+**Latest activity** shows when the run last reported work. A worker
+snapshot alone leaves that time unchanged. **Partial** means some chart
+data or timings are outstanding. Older curves stay visible while Hublot
+updates them. A failed check, 45 seconds without a successful check or
+two minutes of quiet telemetry marks the display **Stale**. Select a point
+or range to pause. Choose **Follow latest** to resume.
+
+When workers report unfinished responses, open the active count to see
+each task family's count and oldest age at the last snapshot. Each response
+counts once through retries and individual grading. A complete empty
+snapshot means idle. Missing workers or runs without this signal show
+unknown. Snapshots over a minute old are stale and drop out after five
+minutes. These ages cover the whole response. Completion events alone
+cannot tell which tool or model call is still running.
+
+In Rollouts on the graph, **Batch failures** shows submission failures and
+their share of training trials. **Submission failure %** plots that share.
+Hublot matches the count to one trial total from the same producer, step
+and payload kind. A missing, zero or ambiguous total leaves a gap. The
+evaluation summary uses attempts from the corresponding evaluations.
 
 Select a stage or stream to open its inspector. Select a batch wait in the
 Trainer card to focus the shared time range. Inference shows request counts,
 KV cache usage, and mean prefill and decode time per finished request when
 those samples are available. Model input and Model output show fleet token
-rates. Select **Per GPU** when the configured inference GPU count is available.
+rates. Prefill input counts prompt tokens, including cached tokens. Decode
+counts generated tokens. **Per GPU** divides the fleet rates or the number
+of running requests by the configured inference GPU count. A missing or
+inconsistent count hides this option.
 The graph samples fleet request counts and token rates automatically for the
 selected time range. The Inference chart reuses those counts and samples timing
 or KV cache usage when you select that tab. Each sampled point covers up to
@@ -33,7 +54,8 @@ White chart backgrounds mark gaps between recorded phases.
 ## Rollouts
 
 **Rollouts** checks the archive every 10 seconds while you follow an active
-run. An attempt may finish long before it appears here. The worker can wait
+run. An unchanged archive commit keeps the current table in place. A new
+commit refreshes the selected page. An attempt may finish long before it appears here. The worker can wait
 for the other samples in its group and for grading before saving the group.
 
 Moving over the rows or using the table pauses updates. A shared link opens
@@ -70,8 +92,10 @@ Select a match to open the exact field in the stored JSON.
 
 Marina authorizes access to the named app and proxies its read API. Hublot
 looks up the controller start and end first. It reads settings and recorded
-phases for the resolved window of 10 seconds to 7 days. Rollout metrics load
-after the timeline. Wide windows show counts, rates, and mean durations in
+phases for the resolved window of 10 seconds to 7 days.
+Live checks pick up delayed records even when the latest timestamp
+stays fixed. Rollout metrics load after the timeline. Wide windows
+show counts, rates, and mean durations in
 time buckets. A finished attempt can add activity to earlier buckets. Hublot
 shows idle buckets between recorded attempts once the rollout pages finish.
 Zooming keeps cached rollout points visible while Hublot reads the selected
@@ -103,6 +127,31 @@ shorter window when a read reaches the record, size, or time limit.
 The signal definitions in `web/src/contracts.js` drive both the browser charts
 and the server predicates. Run `npm run sync-query-contract` in `web/` after
 changing a signal. The app build checks the generated Python contract.
+
+## Run sidecar
+
+A run can serve its own Hublot from its Iris task. Start the sidecar as a
+background process beside the run's entry point, from the repository root:
+
+```sh
+python -m infra.marina.apps.hublot.backend.sidecar \
+  --archive s3://bucket/path/run-records
+```
+
+The sidecar registers the Iris endpoint `hublot`. Open
+`/proxy/<namespace>.hublot/` on the Iris dashboard origin, for example
+`https://iris.oa.dev/proxy/user.job.hublot/`. That link opens the run's
+**Rollouts** view.
+
+The sidecar reads the task's regional Finelog store, because the federation
+hub admits only controller tokens. It reads rollouts from `--archive` and does
+not look up the archive in Finelog. It serves rollouts only for its own task
+attempt, which is the run's execution, and rejects other executions. It runs the `build_command` from
+`applet.toml` in a background thread, with the task image's Node. The API
+serves during the build. The page shows a build message until the build
+finishes. A build failure writes a warning to the task log, and the page stays
+unavailable. The sidecar runs in its own process, so a Hublot failure does not
+stop the run. The job needs egress to `registry.npmjs.org` for `npm ci`.
 
 ## Validate and release
 
