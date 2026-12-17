@@ -16,6 +16,11 @@ size, only a command that prints the file and nothing else, through no pipe or p
 as ``head``, ``tail``, ``sed`` or ``awk``, counts. The protected declaration is named by its full
 name; the file declares it by its last components inside its ``namespace`` blocks, and
 ``statement_contract`` checks that the two agree.
+
+A row without such a read before its first edit freezes no task. That is what keeps a statement
+taken from a truncated or reordered view out of a reference, the defect a QC census found in sixteen
+published tasks (https://github.com/marin-community/marin/issues/13487). The cohort this converter
+freezes is pinned in ``goedel_prover_v3_release.py``.
 """
 
 import json

@@ -12,8 +12,8 @@ arguments are skipped, so a truncated or reordered header can never become a fro
 Targets declared inside `namespace` blocks are matched by their last name components and frozen
 under their fully qualified name.
 
-The cohort holds one task per distinct frozen contract in each split, in upstream order, and every
-reference compiled in the graded image
+The cohort holds one task per distinct frozen contract in each split, in upstream order: 1,229 tasks
+(501 from `iter1`, 728 from `iter2`). Every reference compiled in the graded image
 `ghcr.io/marin-community/rollout-images@sha256:f6a9282ebf0b853e36a2509cc338126a6a8f843e8101eab28c4169033ff9badb`
 (Lean 4.34.1, Mathlib v4.34.1) before publication.
 

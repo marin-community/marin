@@ -35,9 +35,9 @@ from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 impo
 )
 
 COHORT_REPO = "open-athena/goedel-prover-v3-train-iter12-wholefile-20261217-v1"
-COHORT_REVISION = "TBD"
-COHORT_ROWS = 0
-COHORT_SHA256 = "TBD"
+COHORT_REVISION = "34f5a366b19f84ccd2f0b25374b5a35bdb5e5197"
+COHORT_ROWS = 1229
+COHORT_SHA256 = "ffa14536ddf33a9bb0e21936e81bc9051975ed210b20efe669c94cba596342eb"
 
 SOURCE_SHA256 = {
     "iter1/train.parquet": "2b9a3280c5fdc95a6c6fe5a8a0bf475f149f479c82fd157f7ce14bafe7e4a16d",
