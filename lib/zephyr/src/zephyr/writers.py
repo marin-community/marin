@@ -109,6 +109,35 @@ def infer_arrow_schema(records: list[dict[str, Any]]) -> pa.Schema:
     return pa.Table.from_pylist(rows).schema
 
 
+def _with_running_timezones(batch_type: pa.DataType, running_type: pa.DataType) -> pa.DataType:
+    """Give each timezone-aware timestamp in *batch_type* the timezone of *running_type* at the same path.
+
+    A timezone only labels how the stored UTC instants display, so converting under the running
+    timezone keeps every value, but ``pa.unify_schemas`` refuses to merge differing timezones.
+    """
+    if pa.types.is_timestamp(batch_type) and pa.types.is_timestamp(running_type):
+        if batch_type.tz and running_type.tz:
+            return pa.timestamp(batch_type.unit, running_type.tz)
+        return batch_type
+    if pa.types.is_struct(batch_type) and pa.types.is_struct(running_type):
+        running_fields = {field.name: field.type for field in running_type}
+        return pa.struct(
+            [
+                (
+                    field.with_type(_with_running_timezones(field.type, running_fields[field.name]))
+                    if field.name in running_fields
+                    else field
+                )
+                for field in batch_type
+            ]
+        )
+    if pa.types.is_list(batch_type) and pa.types.is_list(running_type):
+        return pa.list_(
+            batch_type.value_field.with_type(_with_running_timezones(batch_type.value_type, running_type.value_type))
+        )
+    return batch_type
+
+
 def batchify(batch: Iterable, n: int = 1024) -> Iterable:
     iterator = iter(batch)
     while batch := tuple(itertools.islice(iterator, n)):
@@ -128,12 +157,15 @@ def _accumulate_row_tables(
     result each time the threshold is reached.
 
     When the caller did not pass an explicit schema, the schema is inferred
-    from the first micro-batch. If a later micro-batch doesn't fit that
-    schema — e.g. early rows pinned a column as ``null`` and a later row
-    supplies a concrete value, or a new top-level column appears — the
-    schemas are unified via :func:`pa.unify_schemas` and the batch is
-    rebuilt against the widened schema. On yield, prior chunks whose
-    schemas differ are reconciled via ``concat_tables(promote_options=
+    from the first micro-batch and widened, before each later micro-batch is
+    converted, by unifying in that batch's own inferred type via
+    :func:`pa.unify_schemas` — e.g. early rows pinned a column as ``null``
+    and a later row supplies a concrete value, a new top-level or nested
+    field appears, or a float follows ints. Widening must come before the
+    conversion, because ``from_pylist`` under a narrower schema does not
+    always raise: it truncates a float under an integer field and drops a key
+    missing from a struct type. On yield, chunks converted before and after a
+    widening are reconciled via ``concat_tables(promote_options=
     "permissive")``. Genuinely incompatible schemas (e.g. ``int`` vs
     ``string`` for the same field) still raise, with both schemas shown.
 
@@ -148,7 +180,7 @@ def _accumulate_row_tables(
     def _raise_schema_mismatch(e: Exception, dicts: list[dict[str, Any]]) -> None:
         actual_schema = infer_arrow_schema(dicts)
         origin = (
-            f"inferred from first {_MICRO_BATCH_SIZE} records (no explicit schema passed)"
+            "inferred from the records so far (no explicit schema passed)"
             if schema_inferred
             else "explicitly provided by caller"
         )
@@ -158,38 +190,37 @@ def _accumulate_row_tables(
             f"Got schema:\n{actual_schema}"
         ) from e
 
-    def _build_table(dicts: list[dict[str, Any]], schema: pa.Schema) -> tuple[pa.Table, pa.Schema]:
-        """Convert *dicts* to a table under *schema*, widening via ``pa.unify_schemas`` when needed.
+    # Inferred types of the micro-batches that the running schema already
+    # holds. The running schema only widens, so an entry never goes stale;
+    # the set is cleared at each flush so that it grows with the buffer, not
+    # with the stream.
+    covered_batch_types: set[pa.DataType] = set()
 
-        Returns ``(table, schema)`` where ``schema`` may be wider than the
-        input. Handles two kinds of divergence: (1) ``from_pylist`` raises
-        because a field's type doesn't fit, (2) ``from_pylist`` would
-        silently drop extra top-level keys (new fields appearing only in
-        later batches). Raises (via :func:`_raise_schema_mismatch`) when
-        *schema* was explicitly provided by the caller, or when the
-        divergence isn't representable as a widening (e.g. ``int`` vs
-        ``string``).
-        """
-        mismatch_error: Exception | None = None
+    def _widen_schema(dicts: list[dict[str, Any]], schema: pa.Schema | None) -> pa.Schema:
+        """Return the inferred running *schema* widened to hold every field and value type in *dicts*."""
+        batch_type = pa.infer_type(dicts)
+        if schema is not None and batch_type in covered_batch_types:
+            return schema
+        widened = infer_arrow_schema(dicts)
+        if schema is not None:
+            widened = pa.schema(_with_running_timezones(pa.struct(widened), pa.struct(schema)))
+            try:
+                widened = pa.unify_schemas([schema, widened], promote_options="permissive")
+            except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as e:
+                _raise_schema_mismatch(e, dicts)
+        covered_batch_types.add(batch_type)
+        return widened
+
+    def _build_table(dicts: list[dict[str, Any]], schema: pa.Schema) -> pa.Table:
+        """Convert *dicts* to a table under *schema*, raising if a field does not fit or a top-level key is extra."""
         try:
             table = pa.Table.from_pylist(dicts, schema=schema)
         except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as e:
-            mismatch_error = e
-
-        if mismatch_error is None:
-            extra_keys = {k for d in dicts for k in d.keys()} - set(schema.names)
-            if not extra_keys:
-                return table, schema
-            mismatch_error = pa.ArrowInvalid(f"extra top-level keys not in schema: {sorted(extra_keys)}")
-
-        if not schema_inferred:
-            _raise_schema_mismatch(mismatch_error, dicts)
-        new_schema = infer_arrow_schema(dicts)
-        try:
-            widened = pa.unify_schemas([schema, new_schema])
-        except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError):
-            _raise_schema_mismatch(mismatch_error, dicts)
-        return pa.Table.from_pylist(dicts, schema=widened), widened
+            _raise_schema_mismatch(e, dicts)
+        extra_keys = {k for d in dicts for k in d.keys()} - set(schema.names)
+        if extra_keys:
+            _raise_schema_mismatch(pa.ArrowInvalid(f"extra top-level keys not in schema: {sorted(extra_keys)}"), dicts)
+        return table
 
     for micro_batch in batchify(records, n=_MICRO_BATCH_SIZE):
         if any(isinstance(record, pa.RecordBatch) for record in micro_batch):
@@ -197,13 +228,9 @@ def _accumulate_row_tables(
         if convert is None:
             convert = asdict if is_dataclass(micro_batch[0]) else (lambda x: x)
         dicts = [convert(r) for r in micro_batch]
-        if schema is None:
-            # NOTE: _MICRO_BATCH_SIZE is small; if the initial schema turns
-            # out to be narrower than the stream's true schema, we widen
-            # below on the first mismatching batch.
-            schema = infer_arrow_schema(dicts)
-
-        table, schema = _build_table(dicts, schema)
+        if schema_inferred:
+            schema = _widen_schema(dicts, schema)
+        table = _build_table(dicts, schema)
         chunks.append(table)
         bytesize += table.nbytes
         if bytesize >= target_bytes:
@@ -213,6 +240,7 @@ def _accumulate_row_tables(
             yield pa.concat_tables(chunks, promote_options="permissive")
             chunks = []
             bytesize = 0
+            covered_batch_types.clear()
 
     if chunks:
         yield pa.concat_tables(chunks, promote_options="permissive")
@@ -388,7 +416,9 @@ def write_parquet_file(
         records: Row records or ``pyarrow.RecordBatch`` objects to write. One
             stream cannot mix the two representations.
         output_path: Path to output file
-        schema: PyArrow schema (optional, will be inferred from first batch if None)
+        schema: PyArrow schema. If None, it is inferred from the records
+            buffered before the first flush; a field or wider type that first
+            appears after that flush raises, since the file schema is fixed.
         target_buffer_bytes: Target buffer size in bytes for accumulating records
             before flushing to the writer.
 
@@ -448,7 +478,9 @@ def write_vortex_file(
         records: Row records or ``pyarrow.RecordBatch`` objects to write. One
             stream cannot mix the two representations.
         output_path: Path to output .vortex file
-        schema: PyArrow schema (optional, will be inferred from first batch if None)
+        schema: PyArrow schema. If None, it is inferred from the records
+            buffered before the first flush; a field or wider type that first
+            appears after that flush raises, since the file schema is fixed.
         target_buffer_bytes: Target buffer size in bytes for accumulating records
             before flushing to the writer.
 
