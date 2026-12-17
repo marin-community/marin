@@ -125,6 +125,7 @@ The launch command without `--run` shows status, including counts once the scan 
 
 Run `uv run python -m experiments.post_training.task_scan STORE --tasks NAME@VERSION`
 with the scan output's `exports` directory. Add `--output FILE` for one JSON line per task.
+The report prints the rollout settings and the recorded code revision of each launch.
 The store is under the cluster's `rl-data/task-scans` prefix and spans code versions.
 Each rollout's attempt records its launch. Relaunching with the same model and rollout
 settings reuses rows by task ID and content digest. A family-label change alone does

@@ -13,7 +13,7 @@ from finestore.rl.run_records import read_attempts, run_records_root
 from finestore.rl.strata import MembershipState, SelectionManifest, read_selection_manifest
 from finestore.rl.task_scan import read_scan_rollouts, scan_progress
 
-from experiments.post_training.rl_compose import native_swesmith_selection, selection_artifact, selection_summary
+from experiments.post_training import rl_compose
 from experiments.post_training.task_sets import task_set_ref
 
 
@@ -60,20 +60,45 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
 @click.option("--tasks", required=True)
 @click.option("--output", type=click.Path(path_type=Path, dir_okay=False))
 def main(store: str, tasks: str, output: Path | None) -> None:
-    selection = selection_artifact(tasks if "@" in tasks else task_set_ref(tasks))
-    if selection_summary(selection).get("harness_graded_datasets"):
-        selection = native_swesmith_selection(selection)
+    selection = rl_compose.selection_artifact(tasks if "@" in tasks else task_set_ref(tasks))
+    if rl_compose.selection_summary(selection).get("harness_graded_datasets"):
+        selection = rl_compose.native_swesmith_selection(selection)
     manifest = read_selection_manifest(selection.path())
     if manifest is None:
         raise click.ClickException("The locked selection has no manifest")
-    attempts = (row for row in read_attempts(store).values() if row.config is not None)
-    latest = max(attempts, key=lambda row: row.started_at or "", default=None)
+    attempts = read_attempts(store).values()
+    latest = max((row for row in attempts if row.config is not None), key=lambda row: row.started_at or "", default=None)
     if latest is None or latest.config is None:
         raise click.ClickException("The store has no recorded scan attempts")
     config = latest.config
-    families, per_task = summarize(store, manifest, tuple(config["skyrl"]["generator"]["scan_stages"]))
+    recipe = config["skyrl"]
+    generator = recipe["generator"]
+    families, per_task = summarize(store, manifest, tuple(generator["scan_stages"]))
+    keys = [key for key in rl_compose._SCAN_ROLLOUT_KEYS if key != "environment"]
+    keys.append("environment.task_sessions.agent_harnesses")
+    settings = {key: value for key in keys if (value := rl_compose.get_path(recipe, key)) is not rl_compose.MISSING}
+    if "context_budget" not in settings:
+        reply_tokens = generator["sampling_params"]["max_generate_length"]
+        settings["context_budget"] = {
+            "request_window_tokens": generator["max_input_length"] + reply_tokens,
+            "serving_window_tokens": generator["engine_init_kwargs"]["max_model_len"],
+            "max_new_tokens_per_turn": reply_tokens,
+            "max_turns": generator["max_turns"],
+        }
+    launches = [
+        row.model_dump(include={"attempt_id", "started_at", "vllm_version"})
+        | (row.index.model_dump(include={"source_revision", "branch"}) if row.index is not None else {})
+        for row in attempts
+    ]
     model = config["inputs"]["model"]["identity"]
-    click.echo(json.dumps({"model": model, "tasks": selection.version, "families": families}, indent=2))
+    report = {
+        "model": model,
+        "tasks": selection.version,
+        "settings": settings,
+        "launches": launches,
+        "families": families,
+    }
+    click.echo(json.dumps(report, indent=2))
     if output is not None:
         output.write_text("".join(json.dumps(row) + "\n" for row in per_task))
 
