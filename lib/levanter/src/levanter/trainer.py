@@ -276,6 +276,8 @@ class WrappedLossFunction:
                 wrapped_metrics[key] = auto_metric_from_name(key, value)
 
         mean_loss = loss.mean() if isinstance(loss, hax.NamedArray) else jnp.mean(loss)
+        # Keep the shape the loss chose: a plain metrics mapping counts every microbatch equally, and
+        # scaling that path by a float32 weight of one would change the accumulation dtype.
         if isinstance(aux, WeightedLossAux):
             return _ensure_scalar(mean_loss), WeightedLossAux(wrapped_metrics, aux.weight)
         return _ensure_scalar(mean_loss), wrapped_metrics

@@ -95,17 +95,20 @@ def microbatched(
             f"Got batch size {batch_size} and microbatch_size {microbatch_size}."
         )
 
-    def weighted_value_and_grad(*args, **kwargs):
-        (loss, aux), grads = cast(LossValueAndGrad, fn(*args, **kwargs))
-        if isinstance(aux, WeightedLossAux):
-            weight = jnp.asarray(aux.weight, dtype=jnp.result_type(aux.weight, jnp.float32))
-            loss = loss * weight
-            grads = _map_ordinary_grads(lambda g: g * weight, grads)
-            aux = WeightedLossAux(aux.metrics, weight)
-        return (loss, aux), grads
-
     @functools.wraps(fn)
     def wrapped_fn(*args, **kwargs):
+        # A loss declares a weight for each microbatch or it does not. Read that from the traced
+        # return type once, so the accumulation paths below stay explicit.
+        declares_weight = isinstance(eqx.filter_eval_shape(fn, *args, **kwargs)[0][1], WeightedLossAux)
+
+        def weighted_value_and_grad(*args, **kwargs):
+            (loss, aux), grads = cast(LossValueAndGrad, fn(*args, **kwargs))
+            if declares_weight:
+                weight = jnp.asarray(aux.weight, dtype=jnp.result_type(aux.weight, jnp.float32))
+                loss = loss * weight
+                grads = _map_ordinary_grads(lambda g: g * weight, grads)
+                aux = WeightedLossAux(aux.metrics, weight)
+            return (loss, aux), grads
 
         # first, determine the shape and make accumulator arrays
         r_shape = eqx.filter_eval_shape(weighted_value_and_grad, *args, **kwargs)
@@ -151,11 +154,10 @@ def microbatched(
                     is_leaf=lambda x: isinstance(x, Metric),
                 )
 
-                aux = (
-                    WeightedLossAux(metrics, acc_aux.weight + this_aux.weight)
-                    if isinstance(this_aux, WeightedLossAux)
-                    else metrics
-                )
+                if declares_weight:
+                    aux = WeightedLossAux(metrics, acc_aux.weight + this_aux.weight)
+                else:
+                    aux = metrics
                 grads = hq.accumulate_gradients(acc_grads, this_grads)
                 return hax.shard_with_axis_mapping(((acc_loss + this_loss, aux), grads), accum_axis_mapping)
 
@@ -165,9 +167,10 @@ def microbatched(
             # Average loss and grads over microbatches. Metrics handle their own reduction internally.
             # Unweighted microbatches divide by the static count: a float32 weight array would promote
             # bfloat16 gradients to float32 and change the accumulator dtype.
-            denominator = num_micro_steps
-            if isinstance(aux, WeightedLossAux):
+            if declares_weight:
                 denominator = jnp.where(aux.weight > 0, aux.weight, 1.0)
+            else:
+                denominator = num_micro_steps
             loss = loss / denominator
             grads = _map_ordinary_grads(lambda g: g / denominator, grads)
             acc = ((loss, aux), grads)
