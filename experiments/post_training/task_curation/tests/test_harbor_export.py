@@ -16,7 +16,7 @@ from experiments.post_training.task_curation.datasets.tasktrove import nl2bash
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tasktrove.export import harbor_export_step
 from experiments.post_training.task_curation.tasktrove.harbor_export import VerifierPayloadIdentity
-from experiments.post_training.task_curation.tests.conversion import converted_task, tasktrove_row
+from experiments.post_training.task_curation.tests.conversion import converted_task, nl2bash_reference_row, tasktrove_row
 
 GRADER_IMAGE = "example.test/grader@sha256:" + "a" * 64
 
@@ -26,13 +26,16 @@ def normalized_rows():
     source = nl2bash.sources()[0]
     task = converted_task(
         cast(CurationRecipe, source.config),
-        tasktrove_row(
-            {
-                "instruction.md": b"List /workspace and save output to /output/command_capture.txt.",
-                "environment/Dockerfile": b"FROM debian:12-slim\n",
-                "tests/test.sh": b"#!/bin/bash\nexit 1\n",
-                "tests/verifier_data.json": b'{"expected_output": "notes.txt"}',
-            }
+        nl2bash_reference_row(
+            tasktrove_row(
+                {
+                    "instruction.md": b"List /workspace and save output to /output/command_capture.txt.",
+                    "environment/Dockerfile": b"FROM debian:12-slim\nWORKDIR /workspace\n",
+                    "setup_files/setup_seeds.sh": b"touch /workspace/notes.txt\n",
+                    "solution/solve.sh": b"bash /tests/setup_seeds.sh\nls > /output/command_capture.txt\n",
+                }
+            ),
+            "notes.txt",
         ),
     )
     rejected = task.model_copy(update={"grader": NoGrader(reason="fixture missing grader")})

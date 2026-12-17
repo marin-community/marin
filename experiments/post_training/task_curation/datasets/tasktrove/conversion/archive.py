@@ -72,6 +72,14 @@ class TaskFiles:
 
 def unpack_task_binary(row: dict[str, Any], _context: ConversionContext) -> dict[str, Any]:
     """Expose an archived Harbor task's files, base64-encoded, with its instruction and verifier data."""
+    prepared = unpack_task_files(row)
+    if (verifier_data := archive_file(prepared, VERIFIER_DATA)) is not None:
+        prepared["verifier_data"] = json.loads(verifier_data)
+    return prepared
+
+
+def unpack_task_files(row: dict[str, Any]) -> dict[str, Any]:
+    """Decode an archive's files and provenance without interpreting its private grader data."""
     blob = row["task_binary"]
     if not isinstance(blob, bytes):
         raise ValueError("Task binary must contain archived bytes")
@@ -91,7 +99,7 @@ def unpack_task_binary(row: dict[str, Any], _context: ConversionContext) -> dict
                         "mode": format(member.mode & 0o7777, "04o"),
                         "mtime_ns": int(Decimal(member.pax_headers.get("mtime", str(member.mtime))) * 1_000_000_000),
                     }
-    prepared = {
+    return {
         "path": row["path"],
         "instruction": files["instruction.md"].decode(),
         "files": {name: base64.b64encode(data).decode() for name, data in files.items()},
@@ -99,9 +107,6 @@ def unpack_task_binary(row: dict[str, Any], _context: ConversionContext) -> dict
         "file_metadata": file_metadata,
         "archive_links": archive_links,
     }
-    if VERIFIER_DATA in files:
-        prepared["verifier_data"] = json.loads(files[VERIFIER_DATA])
-    return prepared
 
 
 def archive_file(data: Mapping[str, Any], path: str) -> bytes | None:
