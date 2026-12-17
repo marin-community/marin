@@ -101,12 +101,14 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag", required=True)
     parser.add_argument("--shards", type=int, default=1)
+    parser.add_argument("--only-shard", type=int, default=None)
     parser.add_argument("--concurrency", type=int, default=16)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--tries-root", default=None)
     parser.add_argument("--retry-infra", action="store_true")
     args = parser.parse_args()
-    for index in range(args.shards):
+    indices = [args.only_shard] if args.only_shard is not None else list(range(args.shards))
+    for index in indices:
         name = submit(
             tag=args.tag,
             shard_index=index,
