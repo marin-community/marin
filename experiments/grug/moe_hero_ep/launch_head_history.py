@@ -5,7 +5,7 @@
 
 For each checkpoint this saves what every head attends to (``head_patterns``), then rescores real text and random
 tokens that only copying predicts, with the attention of some layers removed. Where a layer has copy heads, it is also
-scored without only those.
+scored without only those. Layer 0's gates are saved for the whole vocabulary.
 """
 
 import dataclasses
@@ -35,6 +35,7 @@ from experiments.grug.moe_hero_ep.edited_transformer import LayerEdits, edited_m
 from experiments.grug.moe_hero_ep.exported_weights import INDEX_FILENAME, load_exported_params
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_branch_ablation import PROBE_SEQ_LEN, probe_batch
+from experiments.grug.moe_hero_ep.launch_head_gates import first_layer_gates
 from experiments.grug.moe_hero_ep.launch_head_probe import GROUPS, HeadProbeConfig, head_patterns, head_rows
 from experiments.grug.moe_hero_ep.launch_neuron_ablation import (
     NeuronAblationConfig,
@@ -98,6 +99,12 @@ def trace_checkpoint(config: HeadHistoryConfig, checkpoint: SpikeCheckpoint, row
         edits = jax.tree.map(lambda x: jax.make_array_from_callback(x.shape, everywhere, lambda i: x[i]), edits)
         return np.asarray(row_losses(edited_model(params, edits, model_config.num_experts_per_token), *arrays))
 
+    gates = first_layer_gates(params, base.trainer.mp, mesh)
+    typical = np.median(gates)
+    logger.info(
+        "HISTORY %s layer 0 median gate %.2e, open entries %d", checkpoint.name, typical, (gates > 0.5).any(1).sum()
+    )
+    patterns["layer0_gates"] = gates.astype(np.float16)
     out = patterns | {"groups": rows.groups, "loss/own": score(None, np.zeros(num_heads, bool))}
     for layer in config.layers:
         out[f"loss/layer {layer} removed"] = score(layer, np.ones(num_heads, bool))

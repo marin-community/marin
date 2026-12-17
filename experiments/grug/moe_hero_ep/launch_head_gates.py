@@ -26,6 +26,7 @@ import jax.numpy as jnp
 import levanter.tracker
 import numpy as np
 from haliax.partitioning import set_mesh
+from jax.sharding import Mesh
 from jax.sharding import PartitionSpec as P
 from levanter.grug.attention import AttentionMask, align_kv_heads
 from levanter.grug.sharding import compact_grug_mesh
@@ -46,7 +47,7 @@ from experiments.grug.moe_hero_ep.launch_neuron_ablation import (
     load_checkpoint_params,
 )
 from experiments.grug.moe_hero_ep.launch_residual_log import BOS_ID, scan_layers_open
-from experiments.grug.moe_hero_ep.model import _embedding_gather
+from experiments.grug.moe_hero_ep.model import Block, Transformer, _embedding_gather
 from experiments.grug.moe_hero_ep.train import _apply_hero_ep_runtime_defaults, _to_dropless_local
 
 logger = logging.getLogger(__name__)
@@ -86,6 +87,26 @@ class HeadGatesConfig:
     output_path: str
 
 
+def head_gates(block: Block, attn_in: jax.Array) -> jax.Array:
+    return 2 * jax.nn.sigmoid(jnp.einsum("bsd,dh->bsh", attn_in, block.attn.attn_gate).astype(jnp.float32))
+
+
+def first_layer_gates(params: Transformer, mp, mesh: Mesh) -> np.ndarray:
+    """Layer 0's gates for every vocabulary entry, [vocab, head]. They depend on the token alone."""
+
+    @jax.jit
+    def run(params):
+        model = mp.cast_to_compute(params)
+        block = jax.tree.map(lambda leaf: leaf[0], model.stacked_blocks.stacked)
+        vocab = model.config.vocab_size
+        # One copy of the vocabulary per device, because tokens are split over devices by row.
+        ids = jnp.broadcast_to(jnp.arange(vocab, dtype=jnp.int32), (mesh.devices.size, vocab))
+        x = model.embed_gated_norm(model.embed_norm(_embedding_gather(model.token_embed, ids)))
+        return jax.sharding.reshard(head_gates(block, block.attn_gated_norm(block.rms_attn(x))), P())[0]
+
+    return np.asarray(run(params))
+
+
 def run_probe(config: HeadGatesConfig) -> dict[str, np.ndarray]:
     base = config.base
     num_layers, num_heads, vocab = base.model.num_layers, base.model.num_heads, base.model.vocab_size
@@ -115,9 +136,6 @@ def run_probe(config: HeadGatesConfig) -> dict[str, np.ndarray]:
     def is_ordinary(ids):
         return ((ids != BOS_ID) & (ids != EOT_ID)).astype(np.float32)
 
-    def head_gates(block, attn_in):
-        return 2 * jax.nn.sigmoid(jnp.einsum("bsd,dh->bsh", attn_in, block.attn.attn_gate).astype(jnp.float32))
-
     def gated_layer(x, block, mask, is_global, choose):
         """``Block.__call__`` with ``choose(gates)`` in place of the head gates, and the true gates."""
         segment_ids = mask.segment_ids[0]
@@ -141,16 +159,6 @@ def run_probe(config: HeadGatesConfig) -> dict[str, np.ndarray]:
         for shared in block.shared or ():
             out = out + shared(mlp_in)
         return x + (block.sconv_mlp(out, segment_ids) if block.sconv_mlp is not None else out), own
-
-    @jax.jit
-    def embedding_gates(params):
-        """Layer 0's gates for every vocabulary entry."""
-        model = to_dropless(base.trainer.mp.cast_to_compute(params))
-        block = jax.tree.map(lambda leaf: leaf[0], model.stacked_blocks.stacked)
-        # One copy of the vocabulary per device, because tokens are split over devices by row.
-        ids = jnp.broadcast_to(jnp.arange(vocab, dtype=jnp.int32), (mesh.devices.size, vocab))
-        x = model.embed_gated_norm(model.embed_norm(_embedding_gather(model.token_embed, ids)))
-        return jax.sharding.reshard(head_gates(block, block.attn_gated_norm(block.rms_attn(x))), P())[0]
 
     @jax.jit
     def calibrate(params, ids, segment_ids, ordinary):
@@ -229,7 +237,7 @@ def run_probe(config: HeadGatesConfig) -> dict[str, np.ndarray]:
 
     with set_mesh(mesh):
         params = load_checkpoint_params(base.model, base.checkpoint, mesh=mesh, mp=base.trainer.mp)
-        layer0 = np.asarray(embedding_gates(params))
+        layer0 = first_layer_gates(params, base.trainer.mp, mesh)
         by_token = np.zeros((num_layers, vocab, num_heads), np.float32)
         by_head = np.zeros((num_layers, num_heads))
         counts = np.zeros(vocab)
