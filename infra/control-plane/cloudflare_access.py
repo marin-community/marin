@@ -63,6 +63,8 @@ class CloudflareAccessArgs:
     iris_allowed_email_domain: str = "openathena.ai"
     iris_allowed_emails: tuple[str, ...] = ()
     iris_allowed_idps: tuple[str, ...] = ()
+    iris_human_policy_import_id: str | None = None
+    iris_service_policy_import_id: str | None = None
     enable_dns_cutover: bool = False
     enable_grafana_cutover: bool = False
 
@@ -73,6 +75,8 @@ class CloudflareAccessArgs:
             raise ValueError("CloudflareAccessArgs.account_id must be non-empty")
         if not self.iris_allowed_email_domain:
             raise ValueError("CloudflareAccessArgs.iris_allowed_email_domain must be non-empty")
+        if not self.iris_allowed_idps:
+            raise ValueError("CloudflareAccessArgs.iris_allowed_idps must be non-empty")
         if (self.enable_dns_cutover or self.enable_grafana_cutover) and not self.traefik_target:
             raise ValueError(
                 "CloudflareAccessArgs.traefik_target is required when "
@@ -154,6 +158,21 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             for token in self.service_tokens.values()
         ]
 
+        human_policy_opts = pulumi.ResourceOptions(
+            parent=self,
+            provider=provider,
+            import_=(
+                f"{args.account_id}/{args.iris_human_policy_import_id}" if args.iris_human_policy_import_id else None
+            ),
+        )
+        service_policy_opts = pulumi.ResourceOptions(
+            parent=self,
+            provider=provider,
+            import_=(
+                f"{args.account_id}/{args.iris_service_policy_import_id}" if args.iris_service_policy_import_id else None
+            ),
+        )
+
         self.iris_human_policy = cloudflare.ZeroTrustAccessPolicy(
             "access-policy-iris-human",
             account_id=args.account_id,
@@ -163,7 +182,7 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                 email_domain=args.iris_allowed_email_domain,
                 allowed_emails=args.iris_allowed_emails,
             ),
-            opts=cf_opts,
+            opts=human_policy_opts,
         )
         self.iris_service_policy = cloudflare.ZeroTrustAccessPolicy(
             "access-policy-iris-service",
@@ -171,7 +190,7 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             name=IRIS_SERVICE_POLICY_NAME,
             decision="non_identity",
             includes=service_token_includes,
-            opts=cf_opts,
+            opts=service_policy_opts,
         )
 
         self.iris_app = cloudflare.ZeroTrustAccessApplication(
@@ -181,10 +200,9 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             domain=IRIS_PUBLIC_HOST,
             type="self_hosted",
             session_duration=IRIS_SESSION_DURATION,
-            allowed_idps=list(args.iris_allowed_idps) if args.iris_allowed_idps else None,
-            http_only_cookie_attribute=True,
-            same_site_cookie_attribute="lax",
-            enable_binding_cookie=True,
+            allowed_idps=list(args.iris_allowed_idps),
+            http_only_cookie_attribute=False,
+            enable_binding_cookie=False,
             policies=[
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(
                     id=self.iris_human_policy.id,

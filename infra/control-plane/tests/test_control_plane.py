@@ -766,10 +766,13 @@ def test_cloudflare_access_gating_and_policy_isolation(
         assert service_policy.inputs["decision"] == "non_identity"
         assert len(service_policy.inputs["includes"]) == 1
 
-        # Iris attaches both reusable policies by ID and pins allowed_idps.
+        # Iris attaches both reusable policies by ID, pins allowed_idps, and matches live cookie flags.
         assert apps[IRIS_PUBLIC_HOST]["name"] == "iris"
         assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "24h"
         assert apps[IRIS_PUBLIC_HOST]["allowedIdps"] == ["idp-1", "idp-2"]
+        assert apps[IRIS_PUBLIC_HOST]["httpOnlyCookieAttribute"] is False
+        assert apps[IRIS_PUBLIC_HOST]["enableBindingCookie"] is False
+        assert "sameSiteCookieAttribute" not in apps[IRIS_PUBLIC_HOST]
         iris_policy_refs = apps[IRIS_PUBLIC_HOST]["policies"]
         assert iris_policy_refs == [
             {"id": f"{human_policy.name}-id", "precedence": 1},
@@ -800,6 +803,16 @@ def test_cloudflare_access_gating_and_policy_isolation(
         component.grafana_aud,
         all_secrets_flagged.apply(_assert_secrets),
     ).apply(_assert_graph)
+
+
+def test_cloudflare_access_args_rejects_empty_allowed_idps() -> None:
+    with pytest.raises(ValueError, match="iris_allowed_idps"):
+        CloudflareAccessArgs(
+            zone_id="zone-123",
+            account_id="acct-456",
+            traefik_target="control-plane.208261-marin-gpu.coreweave.app",
+            iris_allowed_idps=(),
+        )
 
 
 @pulumi.runtime.test

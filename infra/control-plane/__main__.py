@@ -66,6 +66,8 @@ class ControlPlaneConfig:
     iris_allowed_email_domain: str
     iris_allowed_principals: tuple[str, ...]
     iris_allowed_idps: tuple[str, ...]
+    iris_human_policy_import_id: str | None
+    iris_service_policy_import_id: str | None
 
     @classmethod
     def from_pulumi(cls) -> "ControlPlaneConfig":
@@ -90,7 +92,9 @@ class ControlPlaneConfig:
             iris_hub_image=cfg.get("irisHubImage") or DEFAULT_IRIS_HUB_IMAGE,
             iris_allowed_email_domain=cfg.get("irisAllowedEmailDomain") or "openathena.ai",
             iris_allowed_principals=tuple(cfg.require_object("irisAllowedPrincipals")),
-            iris_allowed_idps=tuple(str(idp) for idp in cfg.get_object("irisAllowedIdps") or ()),
+            iris_allowed_idps=tuple(str(idp) for idp in cfg.require_object("irisAllowedIdps")),
+            iris_human_policy_import_id=cfg.get("irisHumanPolicyId"),
+            iris_service_policy_import_id=cfg.get("irisServicePolicyId"),
         )
 
 
@@ -162,6 +166,8 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
             iris_allowed_email_domain=config.iris_allowed_email_domain,
             iris_allowed_emails=iris_access_emails(config.kube_context, config.iris_allowed_principals),
             iris_allowed_idps=config.iris_allowed_idps,
+            iris_human_policy_import_id=config.iris_human_policy_import_id,
+            iris_service_policy_import_id=config.iris_service_policy_import_id,
             enable_dns_cutover=config.enable_dns_cutover,
             enable_grafana_cutover=config.enable_grafana_cutover,
         ),
