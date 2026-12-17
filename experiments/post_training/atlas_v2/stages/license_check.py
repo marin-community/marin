@@ -15,6 +15,7 @@ from finestore.rl.licenses import (
 from finestore.rl.licenses import (
     license_verdict as canonical_license_verdict,
 )
+from finestore.rl.status_taxonomy import ExclusionReason
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -229,7 +230,11 @@ def run_license_check(
                 },
             )
             if verdict.disposition != LicenseDisposition.PERMIT:
-                exclusion = "license-ban" if verdict.disposition == LicenseDisposition.BAN else "license-missing"
+                exclusion = (
+                    ExclusionReason.LICENSE_BAN
+                    if verdict.disposition == LicenseDisposition.BAN
+                    else ExclusionReason.LICENSE_MISSING
+                )
                 tx.upsert_registry_status(
                     source_id=source.source_id,
                     status=SourceStatus.EXCLUDED,

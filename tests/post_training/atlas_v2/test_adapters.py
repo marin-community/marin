@@ -110,7 +110,6 @@ class _FakeDaytonaBackend:
         env_digest: str,
         dockerfile: str,
         declared_startup_timeout: float,
-        push_ghcr: bool,
     ) -> DaytonaBuildOutcome:
         return self._outcome
 
@@ -201,7 +200,7 @@ def test_daytona_env_builder_and_concurrent_runtime_executor() -> None:
         _FakeDaytonaBackend(DaytonaBuildOutcome(ok=True, build_seconds=14.5, startup_seconds=4.2))
     )
     env = UniqueEnvSpec(env_digest="e" * 64, dockerfile="FROM python:3.12-slim", declared_startup_timeout=30.0)
-    res = builder.build_and_time(env, push_ghcr=False)
+    res = builder.build_and_time(env)
     assert res.status == "ready"
     assert res.build_seconds == 14.5
     assert res.startup_seconds == 4.2
@@ -639,7 +638,7 @@ class _FakeDaytonaClient:
         self.deleted: list[str] = []
         self._fail_create = fail_create
 
-    async def create(self, params: Any) -> str:
+    async def create(self, params: Any, *, timeout: float) -> str:
         if self._fail_create:
             raise RuntimeError("daytona sandbox launch failed")
         snap = str(params.snapshot)
@@ -672,13 +671,11 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
         env_digest="d" * 64,
         dockerfile="FROM python:3.12-slim\nRUN echo ok\n",
         declared_startup_timeout=60.0,
-        push_ghcr=False,
     )
     assert outcome.ok is True
     assert outcome.build_seconds == 12.5
     assert outcome.startup_seconds == 3.0
     assert outcome.snapshot_name == "shellbox-test-snap"
-    assert outcome.ghcr_uri is None
     assert fake_client.created == ["shellbox-test-snap"]
     assert fake_client.deleted == ["sbx-shellbox-test-snap"]
 
@@ -699,7 +696,6 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
             env_digest="e" * 64,
             dockerfile="FROM python:3.12-slim\n",
             declared_startup_timeout=60.0,
-            push_ghcr=False,
         )
 
 

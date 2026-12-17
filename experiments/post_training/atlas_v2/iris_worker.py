@@ -24,7 +24,7 @@ from experiments.post_training.atlas_v2.adapters.datakit_decontamination import 
 from experiments.post_training.atlas_v2.adapters.daytona_env import (
     DaytonaEnvBuilder,
     DaytonaSdkBuildBackend,
-    DaytonaSdkStartProber,
+    DaytonaStartProber,
 )
 from experiments.post_training.atlas_v2.adapters.hf_archive import HuggingFaceUpstreamFetcher
 from experiments.post_training.atlas_v2.adapters.llm_judges import (
@@ -175,7 +175,7 @@ def run_iris_ingest_worker(
 class NoopEnvBuilder:
     """Dry-run Stage 5 EnvBuilder for clean-room and local worker runs."""
 
-    def build_and_time(self, env: UniqueEnvSpec, *, push_ghcr: bool = False) -> EnvBuildResult:
+    def build_and_time(self, env: UniqueEnvSpec) -> EnvBuildResult:
         return EnvBuildResult(
             env_digest=env.env_digest,
             status="ready",
@@ -315,7 +315,9 @@ def main(
         )
         daytona_client_factory = DaytonaConnection(api_key=effective_daytona_key).client_factory()
         env_builder = DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=daytona_client_factory))
-        start_prober = DaytonaSdkStartProber(client_factory=daytona_client_factory)
+        from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+
+        start_prober = DaytonaStartProber(DaytonaMachineFactory(client_factory=daytona_client_factory))
         triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
         qc_judge = QcPanelJudge(chat_client, model_id=llm_model)
 

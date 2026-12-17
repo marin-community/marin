@@ -15,17 +15,11 @@ from types import MappingProxyType
 from typing import Any, TypeVar
 from uuid import UUID
 
+from finestore.rl.status_taxonomy import SourceStatus
+
 _T = TypeVar("_T")
 TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
 OVERLAP_GROUP_PREFIX = "overlap:"
-
-
-class SourceStatus(StrEnum):
-    PENDING = "Pending"
-    AVAILABLE = "Available"
-    EXCLUDED = "Excluded"
-    DEPRECATED = "Deprecated"
-    REMOVED = "Removed"
 
 
 class StageName(StrEnum):
@@ -164,10 +158,11 @@ DOWNSTREAM_CASCADE: Mapping[StageName, tuple[StageName, ...]] = MappingProxyType
         ),
         StageName.BUILD_ENV: (
             StageName.RUNTIME_CHECK,
+            StageName.QC_REVIEW,
             StageName.DECONTAMINATE,
             StageName.COMMIT_DB,
         ),
-        StageName.RUNTIME_CHECK: (StageName.COMMIT_DB,),
+        StageName.RUNTIME_CHECK: (StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
         StageName.QC_REVIEW: (StageName.DECONTAMINATE, StageName.COMMIT_DB),
         StageName.DECONTAMINATE: (StageName.COMMIT_DB,),
         StageName.COMMIT_DB: (),
@@ -661,15 +656,11 @@ class GroupedActionItem:
     evidence_uris: list[str]
 
 
-INFRA_BLOCK_STATUS_LABEL = "Blocked on infra fixes"
-
-
 @dataclass(frozen=True)
-class UnresolvableSourceInfraBlock:
+class SourceInfraBlock:
     source_id: str
     action_items: list[InfraActionItem]
     evidence_uri: str
-    status_label: str = INFRA_BLOCK_STATUS_LABEL
 
 
 @dataclass(frozen=True)

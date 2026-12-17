@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Protocol
 from uuid import UUID
 
+from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
@@ -178,7 +179,7 @@ def run_archive(
                 stage_commit_sha=stage_commit_sha,
                 input_pin=source.upstream.to_dict(),
                 output_ref={"error": str(exc)},
-                exclusion_reason="archive-integrity-failed",
+                exclusion_reason=ExclusionReason.ARCHIVE_INTEGRITY_FAILED,
             )
 
         with db.transaction() as tx:

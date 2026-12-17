@@ -26,6 +26,8 @@ class SourceStatus(StrEnum):
     AVAILABLE = "Available"
     EXCLUDED = "Excluded"
     DEPRECATED = "Deprecated"
+    REMOVED = "Removed"
+    """The source is absent from the current declaration set and omitted from new snapshots."""
 
 
 class DataRestriction(StrEnum):
@@ -117,6 +119,17 @@ class ExclusionReason(StrEnum):
     NO_SUPPORTED_BACKEND = "no-supported-backend"
     GRADER_JUDGE_UNAVAILABLE = "grader-judge-unavailable"
     INVALID_REFERENCE = "invalid-reference"
+    ARCHIVE_INTEGRITY_FAILED = "archive-integrity-failed"
+    CONVERSION_FAILED = "conversion-failed"
+    CONVERTER_FORMAT_MISMATCH = "converter-format-mismatch"
+    ALL_ROWS_REJECTED = "all-rows-rejected"
+    EMPTY_SOURCE = "empty-source"
+    SHELLBOX_ADMISSION_FAILED = "shellbox-admission-failed"
+    ENVIRONMENT_BUILD_FAILED = "environment-build-failed"
+    ENVIRONMENT_TIMEOUT_UNDERSIZED = "environment-timeout-undersized"
+    BACKEND_START_FAILED = "backend-start-failed"
+    GRADER_BROKEN = "grader-broken"
+    POSITIVE_CONTROL_FAILED = "positive-control-failed"
 
 
 class ReasonExplanation(BaseModel):
@@ -273,6 +286,61 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         label="Invalid reference",
         meaning="The population references an expected target that does not exist in its frozen sample.",
         clears="A faithfully repaired private remediation version whose references resolve.",
+    ),
+    ExclusionReason.ARCHIVE_INTEGRITY_FAILED: ReasonExplanation(
+        label="Archive integrity failed",
+        meaning="A file failed verification against the pinned upstream manifest.",
+        clears="A verified archive of the complete pinned source.",
+    ),
+    ExclusionReason.CONVERSION_FAILED: ReasonExplanation(
+        label="Conversion failed",
+        meaning="The archived input could not be read or converted.",
+        clears="A successful conversion at the current source pin.",
+    ),
+    ExclusionReason.CONVERTER_FORMAT_MISMATCH: ReasonExplanation(
+        label="Converter format mismatch",
+        meaning="The archive contains no files in the converter's configured format.",
+        clears="A converter configured for the format of the pinned archive.",
+    ),
+    ExclusionReason.ALL_ROWS_REJECTED: ReasonExplanation(
+        label="All rows rejected",
+        meaning="The converter rejected every input row.",
+        clears="A repaired conversion that retains eligible tasks.",
+    ),
+    ExclusionReason.EMPTY_SOURCE: ReasonExplanation(
+        label="Empty source",
+        meaning="The configured archive yielded no input rows.",
+        clears="A nonempty selection at a pinned upstream revision.",
+    ),
+    ExclusionReason.SHELLBOX_ADMISSION_FAILED: ReasonExplanation(
+        label="Shellbox admission failed",
+        meaning="A task's declared machine contract failed Atlas admission.",
+        clears="A qualifying machine contract for the retained tasks.",
+    ),
+    ExclusionReason.ENVIRONMENT_BUILD_FAILED: ReasonExplanation(
+        label="Environment build failed",
+        meaning="A required task image failed static validation or construction.",
+        clears="An image build that succeeds for the retained task population.",
+    ),
+    ExclusionReason.ENVIRONMENT_TIMEOUT_UNDERSIZED: ReasonExplanation(
+        label="Startup timeout undersized",
+        meaning="The declared startup timeout cannot accommodate the measured environment startup.",
+        clears="A successful startup probe with an adequate timeout.",
+    ),
+    ExclusionReason.BACKEND_START_FAILED: ReasonExplanation(
+        label="Backend start failed",
+        meaning="An admitted backend failed to start the required environment or complete its setup.",
+        clears="A successful backend startup and setup probe.",
+    ),
+    ExclusionReason.GRADER_BROKEN: ReasonExplanation(
+        label="Grader control failed",
+        meaning="Deterministic runtime controls found a source-caused grading failure.",
+        clears="Passing runtime controls for the repaired or pruned population.",
+    ),
+    ExclusionReason.POSITIVE_CONTROL_FAILED: ReasonExplanation(
+        label="Positive control failed",
+        meaning="The grader failed an oracle submission with a known expected reward.",
+        clears="A repaired population whose oracle controls earn their expected reward.",
     ),
 }
 

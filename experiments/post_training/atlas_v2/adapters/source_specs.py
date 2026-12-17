@@ -152,7 +152,7 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     )
 
     intended_use = "eval" if decl.get("is_benchmark") else "train"
-    if source.config is not None or info.intended_use is not None:
+    if isinstance(source.config, CurationRecipe) or (source.config is None and info.intended_use is not None):
         intended_use = source.intended_use.value
     license_receipt = info.license_receipt
     return RLSource(

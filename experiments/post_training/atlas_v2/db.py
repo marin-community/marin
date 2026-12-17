@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
+from finestore.rl.status_taxonomy import ExclusionReason
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -1894,7 +1895,7 @@ def commit_stage_exclusion(
     stage_commit_sha: str,
     input_pin: Mapping[str, Any],
     output_ref: Mapping[str, Any],
-    exclusion_reason: str,
+    exclusion_reason: ExclusionReason,
 ) -> StageReceipt:
     """Atomically record a failed stage receipt, mark the source Excluded, and release its lock."""
     with db.transaction() as tx:

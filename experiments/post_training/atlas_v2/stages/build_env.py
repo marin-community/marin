@@ -13,6 +13,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID
 
+from finestore.rl.status_taxonomy import ExclusionReason
 from pydantic import ValidationError
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.docker.machine import DockerMachineFactory
@@ -31,6 +32,7 @@ from shellbox.machine import (
     matches_execution_requirements,
 )
 from shellbox.requirements import MachineRequirements, MachineRuntimeSpec, machine_spec
+from taskcompendium.models import EnvironmentRequirements
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
@@ -55,10 +57,8 @@ from experiments.post_training.task_curation.environment_fidelity import FROM as
 
 BUILD_ENV_LEASE_TTL = 3600
 STARTUP_TIMEOUT_SAFETY_FACTOR = 1.5
-DAYTONA_MAX_SNAPSHOT_SIZE_GB = 5.0
 
 _PINNED_DIGEST_RE = re.compile(r"[^\s]+@sha256:[0-9a-f]{64}")
-_MACHINE_REQUIREMENT_KEYS = frozenset(MachineRequirements.model_fields)
 _DOCKERFILE_ADD_RE = re.compile(r"^\s*ADD(?:\s|$)", re.IGNORECASE | re.MULTILINE)
 _AGENT_MACHINE_FORBIDDEN_KEYS = frozenset({"environment", "collect", "artifacts"})
 
@@ -141,12 +141,8 @@ class BackendStartTarget:
     backend: str
     platforms: tuple[str, ...]
     machine_role: str  # "task_machine" | "grader_machine"
-    network: str
-    setup_commands: tuple[str, ...] = ()
-    execution_user: str | None = None
-    cpus: int | None = None
-    memory_mb: int | None = None
-    storage_mb: int | None = None
+    requirements: EnvironmentRequirements
+    machine_spec: MachineSpec
     declared_startup_timeout: float = DEFAULT_STARTUP_TIMEOUT
     sample_task_id: str = ""
 
@@ -164,7 +160,6 @@ class BackendStartProbeResult:
     declared_startup_timeout: float
     failure_class: str | None = None
     snapshot_name: str | None = None
-    snapshot_size_gb: float | None = None
     error: str | None = None
 
     def to_row(self) -> dict[str, object]:
@@ -214,7 +209,6 @@ class EnvBuildResult:
     startup_seconds: float
     declared_startup_timeout: float
     snapshot_name: str | None = None
-    ghcr_uri: str | None = None
     error: str | None = None
 
     def to_row(self) -> dict[str, object]:
@@ -222,9 +216,9 @@ class EnvBuildResult:
 
 
 class EnvBuilder(Protocol):
-    """Builds a unique Dockerfile on Daytona (and optionally pushes to GHCR)."""
+    """Builds a unique Dockerfile on Daytona and measures cold startup."""
 
-    def build_and_time(self, env: UniqueEnvSpec, *, push_ghcr: bool = False) -> EnvBuildResult: ...
+    def build_and_time(self, env: UniqueEnvSpec) -> EnvBuildResult: ...
 
 
 def static_check_dockerfile(env: UniqueEnvSpec) -> str | None:
@@ -320,7 +314,9 @@ def _local_matches_on_platform(spec: MachineSpec, platform: TargetPlatform) -> b
             capabilities |= MachineCapability.ISOLATED_LOOPBACK
         if spec.required_command_user in ROOT_IMAGE_USERS:
             capabilities |= MachineCapability.CUSTOM_USER
-        return matches_execution_requirements(spec, capabilities=capabilities, image_reference=reference)
+        return matches_execution_requirements(
+            spec, capabilities=capabilities, image_reference=reference, backend=Backend.LOCAL
+        )
     return LocalMachineFactory().matches(spec)
 
 
@@ -341,8 +337,12 @@ def _daytona_matches(spec: MachineSpec) -> bool:
     reference = source.reference if isinstance(source, RegistryImage) else None
     return matches_execution_requirements(
         spec,
-        capabilities=LINUX_PROCESS_CAPABILITIES | MachineCapability.CUSTOM_USER | MachineCapability.ISOLATED_LOOPBACK,
+        capabilities=LINUX_PROCESS_CAPABILITIES
+        | MachineCapability.CUSTOM_USER
+        | MachineCapability.ISOLATED_LOOPBACK
+        | MachineCapability.NETWORK_CUTOFF,
         image_reference=reference,
+        backend=Backend.DAYTONA,
     )
 
 
@@ -552,6 +552,7 @@ def _classify_admission_failure(
 class _AdmittedEnvironment:
     backend: Backend
     spec: MachineSpec
+    requirements: EnvironmentRequirements
 
 
 def _check_environment_admission(
@@ -576,9 +577,8 @@ def _check_environment_admission(
                 failure_class="backend_admission",
             )
 
-    filtered = {k: v for k, v in env_dict.items() if k in _MACHINE_REQUIREMENT_KEYS}
     try:
-        requirements = MachineRequirements.model_validate(filtered)
+        requirements = EnvironmentRequirements.model_validate(env_dict)
         if requirements.docker_build is not None:
             dockerfile_text = _decode_build_context_dockerfile(requirements.docker_build)
             if dockerfile_text is None:
@@ -636,7 +636,7 @@ def _check_environment_admission(
     )
     for backend in candidate_backends:
         if _backend_matches(backend, spec, profile.platform):
-            return _AdmittedEnvironment(backend=backend, spec=spec), None
+            return _AdmittedEnvironment(backend=backend, spec=spec, requirements=requirements), None
 
     backend_hint = f" (required_backend={required_backend.value})" if required_backend is not None else ""
     failure_class = _classify_admission_failure(spec=spec, required_backend=required_backend, profile=profile)
@@ -715,20 +715,12 @@ def check_shellbox_admission(
                     failures.append(failure)
                     continue
                 assert admitted is not None
-                raw_setup = env_dict.get("setup_commands") or ()
-                setup_cmds = (
-                    tuple(str(c) for c in raw_setup)
-                    if isinstance(raw_setup, Sequence) and not isinstance(raw_setup, str | bytes)
-                    else ()
-                )
                 image = _source_image_identifier(admitted.spec, env_dict)
                 sig_payload = {
-                    "image": image,
                     "backend": admitted.backend.value,
                     "machine_role": machine_role,
-                    "network": admitted.spec.network.value,
-                    "setup_commands": list(setup_cmds),
-                    "execution_user": admitted.spec.required_command_user,
+                    "image": image,
+                    "requirements": admitted.requirements.model_dump(mode="json"),
                     "cpus": admitted.spec.cpus,
                     "memory_mb": admitted.spec.memory_mb,
                     "storage_mb": admitted.spec.storage_mb,
@@ -745,12 +737,8 @@ def check_shellbox_admission(
                         backend=admitted.backend.value,
                         platforms=tuple(plat_list),
                         machine_role=machine_role,
-                        network=admitted.spec.network.value,
-                        setup_commands=setup_cmds,
-                        execution_user=admitted.spec.required_command_user,
-                        cpus=admitted.spec.cpus,
-                        memory_mb=admitted.spec.memory_mb,
-                        storage_mb=admitted.spec.storage_mb,
+                        requirements=admitted.requirements,
+                        machine_spec=admitted.spec,
                         declared_startup_timeout=timeout,
                         sample_task_id=existing_target.sample_task_id if existing_target is not None else task.task_id,
                     )
@@ -805,7 +793,6 @@ def _build_and_partition_envs(
     *,
     builder: EnvBuilder,
     build_mode: ExecutionMode,
-    push_ghcr: bool,
 ) -> _PartitionedEnvBuilds:
     static_ok: list[UniqueEnvSpec] = []
     static_failed: list[EnvBuildResult] = []
@@ -828,7 +815,7 @@ def _build_and_partition_envs(
     build_results: list[EnvBuildResult] = []
     if build_mode == ExecutionMode.PERMISSIVE or not static_failed:
         for env in static_ok:
-            res = builder.build_and_time(env, push_ghcr=push_ghcr)
+            res = builder.build_and_time(env)
             if (
                 res.status == "ready"
                 and res.declared_startup_timeout < res.startup_seconds * STARTUP_TIMEOUT_SAFETY_FACTOR
@@ -839,7 +826,6 @@ def _build_and_partition_envs(
                     build_seconds=res.build_seconds,
                     startup_seconds=res.startup_seconds,
                     declared_startup_timeout=res.declared_startup_timeout,
-                    ghcr_uri=res.ghcr_uri,
                     error=(
                         f"declared_startup_timeout={res.declared_startup_timeout} < "
                         f"{STARTUP_TIMEOUT_SAFETY_FACTOR}x measured startup={res.startup_seconds}"
@@ -857,36 +843,11 @@ def _probe_admitted_targets(
     targets: Sequence[BackendStartTarget],
     *,
     prober: BackendStartProber,
-    max_daytona_snapshot_size_gb: float = DAYTONA_MAX_SNAPSHOT_SIZE_GB,
 ) -> list[BackendStartProbeResult]:
     results: list[BackendStartProbeResult] = []
     for target in targets:
         res = prober.probe_start(target)
-        if (
-            res.status == "ready"
-            and res.backend == Backend.DAYTONA.value
-            and res.snapshot_size_gb is not None
-            and res.snapshot_size_gb > max_daytona_snapshot_size_gb
-        ):
-            res = BackendStartProbeResult(
-                signature_digest=res.signature_digest,
-                image=res.image,
-                backend=res.backend,
-                machine_role=res.machine_role,
-                status="start_failed",
-                startup_seconds=res.startup_seconds,
-                declared_startup_timeout=res.declared_startup_timeout,
-                failure_class="snapshot_size_exceeded",
-                snapshot_name=res.snapshot_name,
-                snapshot_size_gb=res.snapshot_size_gb,
-                error=(
-                    f"Snapshot size ({res.snapshot_size_gb:.2f}GB) exceeds maximum allowed size of "
-                    f"{max_daytona_snapshot_size_gb:g}GB"
-                ),
-            )
-        elif (
-            res.status == "ready" and res.declared_startup_timeout < res.startup_seconds * STARTUP_TIMEOUT_SAFETY_FACTOR
-        ):
+        if res.status == "ready" and res.declared_startup_timeout < res.startup_seconds * STARTUP_TIMEOUT_SAFETY_FACTOR:
             res = BackendStartProbeResult(
                 signature_digest=res.signature_digest,
                 image=res.image,
@@ -897,7 +858,6 @@ def _probe_admitted_targets(
                 declared_startup_timeout=res.declared_startup_timeout,
                 failure_class="startup_timeout",
                 snapshot_name=res.snapshot_name,
-                snapshot_size_gb=res.snapshot_size_gb,
                 error=(
                     f"declared_startup_timeout={res.declared_startup_timeout} < "
                     f"1.5x measured startup={res.startup_seconds}"
@@ -917,7 +877,6 @@ def run_build_env(
     iris_job_id: str | None,
     stage_commit_sha: str,
     build_mode: ExecutionMode = ExecutionMode.PERMISSIVE,
-    push_ghcr: bool = False,
     storage_root: str = DEFAULT_STORAGE_ROOT,
     admission_profiles: Sequence[ShellboxAdmissionProfile] = DEFAULT_ADMISSION_PROFILES,
     start_prober: BackendStartProber | None = None,
@@ -945,7 +904,6 @@ def run_build_env(
         input_pin = {
             "dedup_receipt_id": str(dedup.receipt_id),
             "build_mode": build_mode.value,
-            "push_ghcr": push_ghcr,
             "admission_platforms": [p.platform.value for p in admission_profiles],
         }
 
@@ -974,7 +932,7 @@ def run_build_env(
                     "admission_report_sha256": report_sha256,
                     "retained_tasks": 0,
                 },
-                exclusion_reason="shellbox-admission-failed",
+                exclusion_reason=ExclusionReason.SHELLBOX_ADMISSION_FAILED,
             )
 
         # Gate 5B: Dockerfile static checks, Daytona builds, and cold-start timing.
@@ -991,7 +949,6 @@ def run_build_env(
                 unique_envs,
                 builder=builder,
                 build_mode=build_mode,
-                push_ghcr=push_ghcr,
             )
             all_results, ready_envs, failed_envs = partitioned.all_results, partitioned.ready, partitioned.failed
             ready_digests = {r.env_digest for r in ready_envs}
@@ -1005,7 +962,11 @@ def run_build_env(
 
             if (build_mode == ExecutionMode.STRICT and failed_envs) or (len(tasks) - len(env_dropped_ids)) == 0:
                 only_timeout = bool(failed_envs) and all(r.status == "timeout_undersized" for r in failed_envs)
-                reason = "environment-timeout-undersized" if only_timeout else "environment-build-failed"
+                reason = (
+                    ExclusionReason.ENVIRONMENT_TIMEOUT_UNDERSIZED
+                    if only_timeout
+                    else ExclusionReason.ENVIRONMENT_BUILD_FAILED
+                )
                 return commit_stage_exclusion(
                     db=db,
                     lock=lock,
@@ -1066,7 +1027,9 @@ def run_build_env(
 
         if (build_mode == ExecutionMode.STRICT and failed_probes) or (failed_probes and retained_count == 0):
             only_timeout = all(r.status == "timeout_undersized" for r in failed_probes)
-            reason = "environment-timeout-undersized" if only_timeout else "backend-start-failed"
+            reason = (
+                ExclusionReason.ENVIRONMENT_TIMEOUT_UNDERSIZED if only_timeout else ExclusionReason.BACKEND_START_FAILED
+            )
             return commit_stage_exclusion(
                 db=db,
                 lock=lock,

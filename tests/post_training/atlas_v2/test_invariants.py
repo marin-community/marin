@@ -140,20 +140,19 @@ def test_spec_sync_targeted_cascade_and_revoke_demotes_available(
     # Unchanged spec -> zero revocations (fast path).
     assert run_spec_sync(atlas_db, [source_v1], git_commit_sha="1" * 40, on_main=True) == []
 
-    # Changing only the grader revokes runtime_check + commit_db and demotes Available -> Pending,
-    # while preserving Stages 1..5, qc_review, and decontaminate!
+    # QC and decontamination both consume the retained population from runtime checks.
     source_v2 = make_source(source_id="demo/sync", repo="demo/sync", grader_version="v2")
     events = run_spec_sync(atlas_db, [source_v2], git_commit_sha="2" * 40, on_main=True)
     assert len(events) == 1
-    assert set(events[0].revoked_stages) == {StageName.RUNTIME_CHECK, StageName.COMMIT_DB}
+    rerun_stages = [StageName.RUNTIME_CHECK, StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB]
+    assert set(events[0].revoked_stages) == set(rerun_stages)
     assert events[0].demoted_from_available is True
 
     row_mid = atlas_db.get_registry_row("demo/sync")
     assert row_mid is not None and row_mid.status == SourceStatus.PENDING
     valid_mid = atlas_db.get_valid_receipts("demo/sync")
-    assert StageName.QC_REVIEW in valid_mid
-    assert StageName.DECONTAMINATE in valid_mid
-    assert StageName.RUNTIME_CHECK not in valid_mid
+    assert StageName.BUILD_ENV in valid_mid
+    assert not set(rerun_stages).intersection(valid_mid)
 
     rerun = run_batch_pipeline(
         db=atlas_db,
@@ -162,7 +161,7 @@ def test_spec_sync_targeted_cascade_and_revoke_demotes_available(
         stage_commit_sha="2" * 40,
         main_commit_sha="2" * 40,
     )
-    assert rerun.outcomes[0].executed_stages == [StageName.RUNTIME_CHECK, StageName.COMMIT_DB]
+    assert rerun.outcomes[0].executed_stages == rerun_stages
     assert rerun.outcomes[0].final_status == SourceStatus.AVAILABLE
 
 
