@@ -43,24 +43,45 @@ Outside Iris, `--run` submits a 4-CPU coordinator with 16 GB RAM and 64 GB disk.
 `IrisSkyRLExecution` sets the coordinator deadline for its workload. CoreWeave coordinators route
 through the Marin hub to their target cluster. The coordinator runs the same module and arguments
 inside Iris, where `--run` executes the artifact graph. This preserves one construction and
-validation path. The submitter forwards `DAYTONA_API_KEY`, `DAYTONA_RL_API_KEY`,
-`DAYTONA_EVAL_API_KEY`, and `TOGETHER_API_KEY` when present in its environment.
-The RL and eval keys let rollout and evaluation use separate Daytona credentials.
-Iris forwards available HF/W&B/CoreWeave credentials and the current application-secret
-bundle as read-only files; ordinary child jobs inherit that bundle by default.
+validation path. Use named files for application credentials, including `DAYTONA_RL_API_KEY` for rollouts,
+`DAYTONA_EVAL_API_KEY` for evaluation, and `TOGETHER_API_KEY` for judges that use Together.
+Iris delivers the bundle as read-only files to ordinary jobs and their children.
+The Marin hub issues temporary CoreWeave storage credentials.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
 Use `--sft PRESET` on the RL command to train a starting model and use its export for RL.
-Both stages use the RL layout's storage prefix.
+Both stages run on the RL layout's cluster and use its storage prefix, so the RL preset chooses the
+cluster. CoreWeave clusters read each other's object storage without transfer fees, so an SFT preset
+pinned to one CoreWeave cluster, such as `mixture-262k-32node`, trains on any CoreWeave RL cluster and
+reads its data from the original bucket.
+
+| Cluster | Long loop | Quick loop |
+|---|---|---|
+| cw-us-east-02a | `--preset train-long --sft mixture-262k-32node` | `--preset train-long --sft openthoughts-32k-4node --set trainer.max_steps=10` |
+| cw-rno2a | `--preset train-long-rno2a --sft mixture-262k-32node` | `--preset train-long-rno2a --sft openthoughts-32k-4node --set trainer.max_steps=10` |
 
 ```bash
 MARIN_PREFIX=s3://marin-us-east-02a/marin uv run python -m experiments.post_training.snowball_rl \
   --preset train-long --sft mixture-262k-32node --version 2026.11.19.1 --plan
 ```
 
-The Mochi RL presets default to the completed production Mochi SFT export. The export
-supplies its own tokenizer. Use `--init NAME@VERSION` to start from another published model,
-or select an SFT preset with `--sft`. Mochi writes artifacts under the cluster's
+The Mochi RL presets default to the verified CoreWeave copy of the production Mochi SFT
+step-400407 export. Its SkyRL model manifest binds the weights to the SFT run's tokenizer.
+Use the `train-long` preset to plan the standard one-rack loop with the default initializer.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl \
+  --preset train-long --version YYYY.MM.DD --plan
+```
+
+The one-rack presets use the pinned two-layer DSpark draft with four proposals when
+the resolved initializer matches step 400407. Selecting a different task mix with
+`--tasks` keeps that default. Three-rack presets use plain decoding pending
+measurements with their 262k context and FlashInfer serving configuration.
+
+Use `--init NAME@VERSION`
+to start from another published model or select an SFT preset with `--sft`.
+Mochi writes artifacts under the cluster's
 `tmp/ttl=3d/` prefix. Set `MARIN_PREFIX` to use a durable prefix.
 
 ```bash
@@ -100,6 +121,10 @@ sampled token IDs and log probabilities to the same session for shell, Pi, and T
 The launch recipe binds agent settings, machine resources, and separately scoped training and
 checkpoint evaluation Daytona credentials. See [task rollouts](task-rollouts.md) for execution
 and backend limits.
+
+The policy checkpoint supplies the model for generation. Pi and the optional OpenAI API
+use the runtime ID `policy`. SkyRL leaves `model` out of requests to vLLM so each engine
+uses its default, even when it loads weights from a different path.
 
 The launcher runs the vendored uv version through `uv tool run`, then starts
 SkyRL's frozen CPU environment with `uv run --project vendor/skyrl`. Both uv
@@ -157,15 +182,12 @@ staged local weights and S3 streaming. An actor startup failure recreates the
 whole engine gang with fresh rendezvous ports, within the existing
 `generator.engine_init_timeout_seconds` deadline.
 
-DP rendezvous ports are bound and held on the engine's target node, excluding
-that node's `/proc/sys/net/ipv4/ip_local_port_range`, kernel-reserved service
-ports, and Iris's default named-port range. Kernel reservations also cover
-deployment-specific named-port ranges published by Iris's worker bootstrap.
-The same reserved RPC and process-group port vector is passed explicitly to
-every rank. Rank zero releases the sockets immediately before vLLM binds them;
-excluding the kernel's ephemeral range prevents outbound connections from
-taking those ports during the handoff. The former fixed 20000–29999 pool
-overlapped Iris's widened ephemeral range.
+Rigging allocates DP rendezvous ports from 20000–23999 on the engine's target
+node. The same RPC and process-group ports are passed to every rank. Iris
+reserves this pool from automatic kernel assignment when GCP hosts run the
+updated bootstrap. On older hosts, an outbound connection can still take a
+port before vLLM binds it. A failed actor startup retries with fresh ports
+within the same deadline.
 
 `prepare` only validates the config. Submitting Hub models requires Iris job
 context; run the [experiment entry point](#experiment-entry-point) with `--run`
@@ -192,6 +214,12 @@ resolved launch.yaml +-> configure Ray and staging
 This shape keeps validation mechanical. Adding a launch setting means adding one structured field and
 reading it where the behavior lives; it does not require adding matching CLI flags, argv builders, and
 forwarding tests at every process boundary.
+
+Iris invokes SkyRL's checked-in task setup script with the selected runtime
+profile. The GPU node entry point loads the runtime and runs the transport probe
+before starting the controller. The controller prepares Ray spill storage. Training
+and generation include the vLLM transport check. Checkpoint export runs the
+PyTorch transport check with its export profile.
 
 ## Publish a checkpoint export
 
@@ -291,11 +319,72 @@ parallelism. An omitted or null ETP inherits the role's TP before these checks.
 Context-parallel ranks participate in the expert grid, so EP need not divide dense
 data parallelism.
 
+The rollout window limits outstanding groups, including the current training batch. By default it
+holds `max_staleness_steps + 1` batches. Set `trainer.rollout_buffer.dispatch_batches` between 1 and
+that default to limit how far ahead workers can start prompts. The training pool needs one distinct
+prompt per slot in the window and one spare after dataset preparation.
+
+For example, at 32 groups per batch, `dispatch_batches: 2` allows 64 outstanding groups. With group refill
+and `max_in_flight: 32`, at most 32 of them can generate at once. With rolling admission and
+`max_staleness_steps: 8`, a group can still train up to eight updates after dispatch. Faster groups
+can fill earlier batches while it runs. A one-batch window needs all slots to finish.
+With `full_batch`, groups keep their assigned batch, so the window also limits their age to
+`dispatch_batches - 1` updates.
+
+When resuming, the window must fit all saved groups. With `full_batch`, each saved assignment must fit
+its original batch within the new window and meet the configured staleness limit.
+
+By default, a prompt frees generation capacity when its group commits. Set
+`trainer.rollout_buffer.refill: completion` to pool finished responses across prompts.
+With `max_in_flight: 128` and eight samples per prompt, up to 1,024 responses can run.
+Four completions from each of two prompts free enough capacity to start another prompt
+if the rollout window has room. Retries keep their slots. Only complete groups can train,
+and the same family quotas and staleness limit apply. For refill to start extra prompts,
+set `max_in_flight` below the number of group slots in the window. For example,
+32 prompts per batch and three steps of lookahead leave no extra slots at 128 groups.
+
+At each batch selection, `async/dispatch_wait_generation_seconds` reports how long
+the dispatcher waited for enough generation slots to start another prompt.
+`async/dispatch_wait_window_seconds` counts time waiting for room in the rollout
+window while those slots were available. Both timers reset at selection and exclude
+startup before the first weight publish. With completion refill, `async/partial_groups`
+counts groups with at least one finished response and at least one unfinished response.
+`async/partial_groups_peak` captures the highest count since the previous selection.
+
 Set `trainer.rollout_buffer.groups_per_family` for fixed numbers of prompt groups per task family in
 each training batch. Each Parquet training row supplies its `family`. The counts must sum to
-`trainer.train_batch_size`. Use `batch_policy: full_batch` and leave `data.sampling.kind` unset.
-Each family needs its group count times `max_staleness_steps + 1` usable rows so that every batch in
-the rollout window can use distinct prompts. A rejected group releases a slot in its own family.
+`trainer.train_batch_size`. Leave `data.sampling.kind` unset. Each family needs at least
+`dispatch_batches * groups_per_family[family] + 1` distinct prompts. The dispatch window defaults to
+`max_staleness_steps + 1`.
+
+The default `full_batch` policy waits for the groups leased for each batch. To fill each family’s
+slots in commit order, set `trainer.rollout_buffer.batch_policy` to `rolling`. For example, a
+SkyRL training config with four groups per batch can use this mix.
+
+```yaml
+trainer:
+  train_batch_size: 4
+  rollout_buffer:
+    batch_policy: rolling
+    max_staleness_steps: 1
+    groups_per_family: {math: 2, code: 2}
+```
+
+With three math groups and one code group ready, the batch waits for a second code group.
+The third math group goes to the next batch. A code group leased for that next batch can
+fill the current one. This can shorten the wait, but faster groups within a family can train
+more often. With zero staleness, both policies fill only the current batch.
+
+A late group joins the earliest batch with room in its family. If that batch is more than
+`max_staleness_steps` steps past the group’s policy step, the buffer discards the group.
+The loader retries its prompt up to `trainer.rollout_buffer.max_stale_retries` times in a row.
+After that the prompt waits for its next turn in the prompt order. A rejection frees capacity
+in the same family.
+
+For Mochi’s `train-long-agentic` preset, [pass a setting](../recipes/rl-experiments.md#change-one-input)
+with `--set trainer.rollout_buffer.batch_policy=rolling`. The runner derives the counts from
+the preset’s batch mix and batch size.
+
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
 
@@ -320,6 +409,11 @@ which leaves the Iris default in effect. In-pod sandbox graders need namespace c
 `job_pb2.CONTAINER_PROFILE_PRIVILEGED` and give CPU preflight children the same profile. Iris requires
 admin authorization for this elevated profile. Grader commands still run inside their own sandbox.
 
+On clusters that default to an egress allowlist, SkyRL jobs request access to
+their configured Shellbox backends and remote judge. These destinations are
+added to the [Iris allowlist](https://github.com/marin-community/marin/blob/main/lib/iris/docs/container-profiles.md#allowlist)
+for the job.
+
 Use artifact dependencies for model and data handoffs. A raw checkpoint path hides provenance and
 can point at an incomplete export. Keep resume behavior and terminal export explicit. Use Marin's
 temporary-storage helper for checkpoints and trajectories so paths have a bounded lifetime and do
@@ -340,8 +434,30 @@ finishes its own uploads using the same SDK deadline. These waits can take up to
 60 seconds, plus other cleanup. Upload timeouts produce warnings and preserve
 the workload's success or original exception. W&B may show the run as Crashed
 or Failed after a primary upload timeout even when training succeeds. Some W&B
-records may remain unuploaded. Other cleanup can still exhaust the existing
-120-second teardown watchdog.
+records may remain unuploaded.
+
+The trainer worker arms a 300-second watchdog before draining checkpoint
+uploads. It stays armed until the worker exits, including while Python joins
+the event loop's executor. The Iris task runtime reclaims the training cluster
+after the driver exits. The trainer closes external resources and flushes
+reports before returning.
+
+Each Ray node writes to its own Iris task's stdout and stderr. Use the job
+logs to see output across the gang. Ray's C++ and Python services default to
+warning-level logs. Set `IrisSkyRLExecution.job_timeout_seconds` to bound the
+total runtime in Iris.
+
+Before Ray starts on a multi-node launch, the NCCL preflight prints its JSON
+report to each participating Iris task's log.
+
+SkyRL writes crash receipts and NCCL flight recorder dumps to
+`$IRIS_OUTPUT_DIR/skyrl-debug/` for the
+[Iris attempt archive](https://github.com/marin-community/marin/blob/main/lib/iris/docs/task-outputs.md).
+Check the attempt's archive status when Iris cancels a task.
+Fatal stacks and termination summaries go to the task log. Distributed debug
+mode adds process manifests, on-demand stacks, and collective phase traces.
+Set `trainer.collective_phase_diagnostics: true` to collect the phase traces
+with light debug mode.
 
 Marin sets the run's export root (`trainer.export_path`) to `<run output>/exports`.
 Set `trainer.dump_data_batch: true` to save diagnostic `TrainingInputBatch`
@@ -455,7 +571,7 @@ For live submission, monitoring, or recovery, follow the `launch-rl` and `use-ir
 
 For the current curation, training and evaluation recipe, see the
 [Snowball RL experiments](../recipes/rl-experiments.md) and the
-[selection handoff](task-curation.md#train-on-a-snowball-selection).
+[selection handoff](task-curation.md#define-and-lock-a-task-set).
 
 ### NCCL SIMPLE buffers
 

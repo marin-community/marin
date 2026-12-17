@@ -16,7 +16,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
-from functools import cached_property, partial
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -37,17 +37,10 @@ from marin.execution.lazy import ArtifactStep, StepContext
 from marin.inference.openai_batch import OpenAIBatchClient
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.image import RegistryImage
-from shellbox.machine import (
-    Backend,
-    MachineFactory,
-    MachineSpec,
-    NetworkPolicy,
-    PackageSpec,
-    UnsupportedMachineSpec,
-)
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
-from taskcompendium.pipeline.controls import GradingMachines, controls_identity
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.pipeline.controls import controls_identity
 from taskcompendium.pipeline.fingerprints import callable_identity, recipe_code_identity
 from taskcompendium.pipeline.inputs import ConversionContext, FileParts, SourceFileOverride, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -73,7 +66,7 @@ from taskcompendium.pipeline.source_quality import SOURCE_QUALITY_REVISION, Sour
 from taskcompendium.pipeline.source_verification import SOURCE_VERIFICATION_REVISION, SourceVerificationPolicy
 from taskcompendium.pipeline.sources import conversion_shards, source_files_identity, staged_files
 from taskcompendium.pipeline.stages import AuditExecution, ReviewConfig, ReviewMode
-from taskcompendium.runtime.local import LOCK_FILE, LocalGraderMachines
+from taskcompendium.runtime.local import LOCK_FILE
 from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
@@ -102,7 +95,7 @@ CURATION_VERSION = "2026.10.12.1"
 QUICK_VERSION = "2026.10.14.1"
 URL_CHUNK_BYTES = 1024 * 1024
 URL_TIMEOUT = 60
-IMAGE_MACHINE_CPUS = 4
+WEB_SCHEMES = frozenset({"http", "https"})
 INPUT_OVERRIDES_REVISION = "2"
 
 
@@ -202,7 +195,7 @@ class HarborHubSource:
 
 @dataclass(frozen=True)
 class HarborRepoSource:
-    """Harbor task packages, one top-level directory each, from a pinned Hugging Face dataset repository.
+    """Harbor task packages directly under ``root`` of a pinned Hugging Face dataset repository.
 
     Acquisition stages each package as a reproducible archive in Harbor Hub's layout, so ``read`` sees
     the same files as for a ``HarborHubSource``.
@@ -211,6 +204,7 @@ class HarborRepoSource:
     repo: str
     revision: str
     read: FileReader
+    root: str = field(default="", metadata={"fingerprint_omit_value": ""})
 
     def __post_init__(self) -> None:
         if re.fullmatch(r"[0-9a-f]{40}", self.revision) is None:
@@ -322,7 +316,8 @@ class CurationRecipe:
     Converters record each task's agent requirements. ``grader`` is what the source's grader
     scripts need; the pipeline builds it and passes the requirements to the
     converter as ``context.grader_environment``. A task whose decoded resources exceed
-    ``resource_budget_bytes`` is deferred as ``resources_over_budget``.
+    ``resource_budget_bytes`` is deferred as ``resources_over_budget``. ``web_hosts`` are hosts the source
+    callables and converter fetch from while they run, such as a tokenizer vocabulary's host.
     """
 
     name: str
@@ -335,6 +330,7 @@ class CurationRecipe:
     inputs: Mapping[str, RecipeSource] = field(default_factory=dict)
     grader: Environment | None = None
     resource_budget_bytes: int = RESOURCE_BUDGET_BYTES
+    web_hosts: tuple[str, ...] = ()
 
     @property
     def dataset(self) -> RecipeSource:
@@ -343,68 +339,6 @@ class CurationRecipe:
     @property
     def files(self) -> tuple[str, ...]:
         return self.source.files
-
-
-@dataclass(frozen=True)
-class CampaignMachines:
-    """Bind declared software and semantics to caller-selected Shellbox factories."""
-
-    image_factory: MachineFactory | None = None
-    image_cpus: int = IMAGE_MACHINE_CPUS
-    local: LocalGraderMachines = field(default_factory=LocalGraderMachines)
-    simulator_catalog: str | None = None
-
-    @cached_property
-    def _simulator_factory(self) -> MachineFactory:
-        try:
-            import shellsim  # noqa: PLC0415
-            from shellbox.backends.shellsim.machine import ShellSimMachineFactory  # noqa: PLC0415
-        except ImportError as error:
-            raise UnsupportedMachineSpec("Simulator controls require the Shellbox shellsim extra") from error
-        return ShellSimMachineFactory(
-            context=shellsim.Context(
-                pypi_catalog=self.simulator_catalog,
-                trusted_precompiled=self.simulator_catalog in (None, shellsim.DEFAULT_PYPI_CATALOG),
-            )
-        )
-
-    def identity(self) -> dict[str, Any]:
-        factory = self.image_factory
-        return {
-            "image": (
-                {
-                    "backend": factory.backend.value,
-                    "factory": f"{type(factory).__module__}.{type(factory).__qualname__}",
-                    "cpus": self.image_cpus,
-                }
-                if factory is not None
-                else None
-            ),
-            "local": self.local.identity(),
-            "simulator": {
-                "backend": Backend.SHELLSIM.value,
-                "factory": "shellbox.backends.shellsim.machine.ShellSimMachineFactory",
-                "catalog": self.simulator_catalog,
-            },
-            "network": NetworkPolicy.DENY.value,
-        }
-
-    def machine(self, environment: EnvironmentRequirements, memory_mb: int) -> tuple[MachineFactory, MachineSpec]:
-        if environment.command_semantics == CommandSemantics.SHELL_SIMULATOR:
-            packages = environment.package_spec or PackageSpec()
-            return self._simulator_factory, MachineSpec(packages, network=NetworkPolicy.DENY, memory_mb=memory_mb)
-        if environment.packages_lock is not None or environment.package_spec is not None:
-            return self.local.machine(environment, memory_mb)
-        if environment.docker_image is None:
-            raise UnsupportedMachineSpec("Native campaign execution requires a pinned image or package lock")
-        if self.image_factory is None:
-            raise UnsupportedMachineSpec("Image controls require a supplied image factory or --image-backend")
-        return self.image_factory, MachineSpec(
-            RegistryImage(environment.docker_image),
-            network=NetworkPolicy.DENY,
-            memory_mb=memory_mb,
-            cpus=self.image_cpus,
-        )
 
 
 def _reviewer(
@@ -437,7 +371,7 @@ def _pipeline_config(
     mode: SourceProcessingMode,
     review: ReviewConfig | None,
     reviewer: Reviewer | None,
-    machines: GradingMachines | None,
+    deployment: ShellboxConfig | None,
     *,
     seed: int,
     quality_sample_size: int,
@@ -462,7 +396,7 @@ def _pipeline_config(
         ),
         filter_policy=FilterPolicy(),
         normalized_shards=normalized_shards,
-        machines=machines,
+        deployment=deployment,
     )
 
 
@@ -482,7 +416,7 @@ def _source_config(
         mode,
         review,
         None,
-        settings.machines if controls is not None else None,
+        settings.deployment if controls is not None else None,
         seed=settings.seed,
         quality_sample_size=settings.quality_sample_size,
         verification_sample_size=settings.verification_sample_size,
@@ -528,7 +462,7 @@ def process_rows(source: RlDataSource[CurationRecipe], options: PipelineOptions)
         raise ValueError(f"Source processing requires recipe settings: {source.name}")
     config = _source_config(options.recipe_settings, options.mode, recipe.controls, recipe.rubric)
     if recipe.controls is None:
-        config = replace(config, machines=None)
+        config = replace(config, deployment=None)
     return cast(ArtifactStep[CampaignArtifact], _reviewed_step(recipe, config, options))
 
 
@@ -687,6 +621,7 @@ def download_identity(source: RecipeSource) -> dict[str, Any]:
             "harbor_repository": source.repo,
             "revision": source.revision,
             "archive_revision": PACKAGE_ARCHIVE_REVISION,
+            **({"root": source.root} if source.root else {}),
         }
     if isinstance(source, HarborArchiveSource):
         return {
@@ -701,14 +636,15 @@ def download_identity(source: RecipeSource) -> dict[str, Any]:
 
 
 def download_hosts(recipe: CurationRecipe) -> tuple[str, ...]:
-    """Hosts to grant in addition to Iris's default Hugging Face access."""
-    hosts: set[str] = set()
+    """Web hosts to grant in addition to Iris's default Hugging Face access; object storage needs no egress rule."""
+    hosts: set[str] = set(recipe.web_hosts)
     for source in (recipe.source, *recipe.inputs.values()):
         if isinstance(source, HarborHubSource):
             hosts.add(REGISTRY_HOST)
         elif isinstance(source, UrlSource | HarborArchiveSource):
-            if host := urlsplit(source.url).hostname:
-                hosts.add(host)
+            url = urlsplit(source.url)
+            if url.scheme in WEB_SCHEMES and url.hostname:
+                hosts.add(url.hostname)
     return tuple(sorted(hosts))
 
 
@@ -731,8 +667,10 @@ def pipeline_identity(
         "rubric": pipeline.rubric,
         "review": asdict(config.review) if pipeline.rubric is not None else None,
         "controls": controls_identity(pipeline.controls) if pipeline.controls is not None else None,
-        "machines": (
-            config.machines.identity() if pipeline.controls is not None and config.machines is not None else None
+        "deployment": (
+            config.deployment.model_dump(mode="json")
+            if pipeline.controls is not None and config.deployment is not None
+            else None
         ),
         "mode": config.mode,
         "review_batch_size": execution.review_batch_size,
@@ -779,7 +717,7 @@ def download_source(request: DownloadRequest, *, campaign: CampaignRuntime) -> N
                 source.prepare(task.destination_path, campaign.context)
         return
     if isinstance(source, HarborRepoSource):
-        stage_repository_packages(source.repo, source.revision, StoragePath(request.output_path))
+        stage_repository_packages(source.repo, source.revision, StoragePath(request.output_path), root=source.root)
         return
     if isinstance(source, HarborHubSource):
         acquire_release(f"{source.name}@{source.revision}", StoragePath(request.output_path), ())

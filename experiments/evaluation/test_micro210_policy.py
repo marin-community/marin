@@ -14,7 +14,12 @@ from marin.execution.lazy import ArtifactStep, StepContext, lower, run
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.judge_config import MICRO210_JUDGE
-from experiments.evaluation.micro210 import PREPARED_INPUTS, PREPARED_INPUTS_VERSION, micro210_step, run_micro210
+from experiments.evaluation.micro210 import (
+    PREPARED_INPUTS,
+    PREPARED_INPUTS_VERSION,
+    micro210_step,
+    run_micro210,
+)
 from experiments.evaluation.micro210_policy import (
     LEGACY_POLICY_REFERENCE,
     POLICY_REFERENCE,
@@ -98,11 +103,8 @@ def test_micro210_launch_records_protocol_and_rejects_changed_inputs_before_gpu_
     )
     submitted = []
 
-    def resolve_key(spec):
-        assert spec == ("gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/1",)
-        return SimpleNamespace(value="test-together-key")
-
-    monkeypatch.setattr("experiments.evaluation.micro210.resolve_secret_spec", resolve_key)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "TOGETHER_API_KEY").write_text("test-together-key")
 
     def submit_evaluation(skyrl, *, env_vars):
         assert env_vars == {"JUDGE_API_KEY": "test-together-key", "OPENAI_API_KEY": "test-together-key"}
@@ -116,17 +118,19 @@ def test_micro210_launch_records_protocol_and_rejects_changed_inputs_before_gpu_
     monkeypatch.setattr("experiments.evaluation.micro210.run_skyrl", submit_evaluation)
     run_micro210(config)
     launch = submitted[0]
+    assert launch["skyrl"]["entrypoint"] == "generate"
+    assert launch["skyrl"]["trainer"]["placement"]["colocate_all"] is False
     assert launch["skyrl"]["environment"]["task_sessions"]["remote_judge"]["base_url"] == "https://api.together.ai/v1"
     assert launch["skyrl"]["terminal_bench"]["installed_agent"]["judge_model"] == "zai-org/GLM-5.3-Flash"
     assert all("test-together-key" not in str(value) for value in launch.values())
     record = json.loads((output / "canonical-evaluation.json").read_text())
     assert record["canonical_spec_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert record["run_id"] == "test/micro210@2026.11.18"
     assert (
         submitted[0]["skyrl"]["generator"]["eval_sampling_params"]
         == protocol["evaluation"]["config"]["generator"]["eval_sampling_params"]
     )
     assert "eval_override_storage_mb" not in submitted[0]["skyrl"]["terminal_bench"]["harbor"]
-    assert submitted[0]["skyrl"]["generator"]["trajectory_retention"]["run_id"] == "test/micro210@2026.11.18"
     altered = yaml.safe_load(config.skyrl.launch_config_yaml)
     altered["skyrl"]["terminal_bench"]["harbor"]["eval_override_storage_mb"] = 131072
     submitted.clear()

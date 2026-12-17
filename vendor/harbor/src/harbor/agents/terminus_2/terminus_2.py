@@ -72,7 +72,11 @@ from harbor.models.trajectories import (
     ToolCall,
     Trajectory,
 )
-from harbor.utils.artifact_writer import ArtifactPersistenceError, get_artifact_writer
+from harbor.utils.artifact_writer import (
+    ArtifactPersistenceError,
+    get_artifact_writer,
+    write_required,
+)
 from harbor.utils.trajectory_utils import format_trajectory_json
 from harbor_config.stop_reason import AgentStopReason
 from tenacity import (
@@ -3044,12 +3048,12 @@ so ask everything you need to know."""
                     raise ArtifactPersistenceError(
                         "The initial trajectory segment was not persisted"
                     )
-            final_write = await writer.submit_required(
+            await write_required(
                 trajectory_path,
                 lambda: format_trajectory_json(trajectory.to_json_dict()),
                 description=f"terminus-2 final {trajectory_path.name}",
+                writer=writer,
             )
-            await writer.await_write(final_write)
         except ArtifactPersistenceError:
             raise
         except Exception as exc:

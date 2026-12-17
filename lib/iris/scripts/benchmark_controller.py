@@ -2261,7 +2261,7 @@ def serve_cmd(db_path: Path, state_dir: Path) -> None:
         log_service_address="",
         local_log_dir=config.local_state_dir / "log-server",
         host=config.host,
-        worker_token_provider=None,
+        token_provider=None,
     )
     controller = Controller(config=config, log_stack=log_stack, db=db, threads=threads)
     controller.register_backend(FakeProvider())
@@ -2389,7 +2389,7 @@ def _build_synthetic_reconcile_state(
     db = ControllerDB(db_dir=db_dir)
     db.apply_migrations()
     log_stack = build_log_stack(
-        log_service_address="", local_log_dir=db_dir / "log-server", host="127.0.0.1", worker_token_provider=None
+        log_service_address="", local_log_dir=db_dir / "log-server", host="127.0.0.1", token_provider=None
     )
     db.attach_observability_rows(log_stack.observability_row_tables("benchmark"))
     health = WorkerHealthTracker()
@@ -2425,7 +2425,9 @@ def _build_synthetic_reconcile_state(
             job_id=job_id,
             request=request,
             ts=now,
-            priority_band=ops.job.resolve_priority_band(int(request.priority_band), None),
+            priority_band=ops.job.resolve_priority_band(
+                int(request.priority_band), None, job_pb2.PRIORITY_BAND_INTERACTIVE
+            ),
         )
 
     with db.read_snapshot() as tx:

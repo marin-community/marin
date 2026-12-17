@@ -1,21 +1,19 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from types import MappingProxyType
 from typing import override
 
-from shellbox.machine import MachineFactory
+from shellbox.context import ShellboxContext
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.effects.context import Context
-from taskforge.effects.issues import Hold, OutputBudgetExhausted
+from taskforge.effects.issues import EnvironmentSetupFailed, Hold, OutputBudgetExhausted
 from taskforge.harness.protocol import ToolResult
 from taskforge.harness.tools.base import FILE_ERRORS, ValidatedTool
-from taskforge.lowering import InvalidTaskSpec, LoweringSettings, check_candidates, lower_with_settings
+from taskforge.lowering import InvalidTaskSpec, LoweringSettings, check_candidates, lower
 from taskforge.model.content_hash import pretty_json
 from taskforge.model.controls import Candidate
 from taskforge.model.verdict import grader_checks
@@ -53,14 +51,11 @@ async def read_candidate(ctx: Context, args: CandidateArgs, task: TaskSpec) -> C
 @dataclass(frozen=True, slots=True)
 class GradeTool(ValidatedTool[CandidateArgs]):
     task_path: str
-    factories: Mapping[str, MachineFactory]
+    machines: ShellboxContext
     settings: LoweringSettings
     name = "grade"
     description = "Grade a candidate reply and workspace files against the current task draft."
     args_type = CandidateArgs
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "factories", MappingProxyType(dict(self.factories)))
 
     @override
     async def run(self, ctx: Context, args: CandidateArgs) -> ToolResult:
@@ -71,7 +66,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
         except (ValueError, *FILE_ERRORS) as error:
             return ToolResult(f"Cannot grade draft: {error}")
         try:
-            spec = lower_with_settings(task, self.settings, self.factories)
+            spec = lower(task, self.settings, self.machines)
         except InvalidTaskSpec as error:
             return ToolResult(f"Cannot grade draft: {error}")
         except (ValueError, NotImplementedError) as error:
@@ -83,6 +78,8 @@ class GradeTool(ValidatedTool[CandidateArgs]):
             # The grading machine's budget, not the caller's session: raised, it would read as the caller's own
             # exhausted search. The caller may grade another candidate; reproducing this one stays inconclusive.
             return ToolResult(f"Grading this candidate failed and produced no grade: {error} on the grading machine")
+        except EnvironmentSetupFailed as error:
+            return ToolResult(f"Cannot grade draft: its environment's setup commands failed: {error}")
         try:
             checks = grader_checks(result)
         except ValueError as error:

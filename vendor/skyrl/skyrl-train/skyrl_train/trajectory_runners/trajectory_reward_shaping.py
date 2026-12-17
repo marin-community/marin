@@ -6,9 +6,23 @@ from typing import Any
 import numpy as np
 
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig, ReasoningSpanPenaltyTarget
-from skyrl_train.config.reward_shaping import LoopCreditConfig, OverlongPenaltyConfig, parse_trajectory_reward_shaping_config
+from skyrl_train.config.reward_shaping import (
+    LoopCreditConfig,
+    OverlongPenaltyConfig,
+    parse_trajectory_reward_shaping_config,
+)
 from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.trajectory_runners.loop_detection import (
+    TailLoop,
+    action_identities,
+    detect_tail_loop,
+    has_periodic_cycle,
+    has_periodic_run,
+    near_duplicate_chain,
+    ngram_degeneration_ratio,
+)
 from skyrl_train.trajectory_runners.types import (
+    ERROR_IDENTITIES_KEY,
     REWARD_SHAPING_COMPONENT_NAMES,
     TrajectoryBatch,
     RewardShapingComponents,
@@ -20,12 +34,14 @@ SHAPING_METRIC_PREFIX = "generate/reward_shaping"
 REWARD_SHAPING_ROW_KEYS = (
     "reward_shaping_components",
     "reward_shaping_loop_spans",
+    "reward_shaping_loop_family_hits",
     "loop_advantages",
     "reward_shaping_versions",
     "verifier_tests",
     "verification_results",
     "evidence_messages",
     "exception_types",
+    ERROR_IDENTITIES_KEY,
     "error_treatments",
     "server_errors",
 )
@@ -66,72 +82,19 @@ class NormalizedReward:
         return shaped
 
 
-def _active_segments(token_ids: Sequence[int], loss_mask: Sequence[int]) -> list[tuple[list[int], list[int]]]:
-    if len(token_ids) != len(loss_mask):
-        raise ValueError("response IDs and loss masks must have the same length")
-
-    segments: list[tuple[list[int], list[int]]] = []
-    segment_tokens: list[int] = []
-    segment_positions: list[int] = []
-    for position, (token_id, active) in enumerate(zip(token_ids, loss_mask)):
-        if active:
-            segment_tokens.append(int(token_id))
-            segment_positions.append(position)
-        elif segment_tokens:
-            segments.append((segment_tokens, segment_positions))
-            segment_tokens = []
-            segment_positions = []
-    if segment_tokens:
-        segments.append((segment_tokens, segment_positions))
-    return segments
-
-
-@dataclass(frozen=True)
-class TailLoop:
-    """Token coordinates for a periodic suffix within the last trainable segment."""
-
-    start: int
-    period: int
-    end: int
-
-    @property
-    def repeat_start(self) -> int:
-        return self.start + self.period
-
-
 def tail_loop(
     response_ids: Sequence[int],
     loss_mask: Sequence[int],
     config: LoopCreditConfig,
 ) -> TailLoop | None:
     """Find a repeating trainable suffix and return its original token coordinates."""
-    segments = _active_segments(response_ids, loss_mask)
-    if not segments:
-        return None
-
-    # Only a loop that survives to the final trainable suffix is charged. An
-    # earlier loop followed by more assistant work is a recovery, not a failure.
-    segment_tokens, segment_positions = segments[-1]
-    tail = segment_tokens[-config.tail_tokens :]
-    max_period = min(config.max_period_tokens, len(tail) // config.minimum_occurrences)
-    period = next(
-        (
-            candidate
-            for candidate in range(1, max_period + 1)
-            if all(
-                tail[-offset] == tail[-offset - candidate]
-                for offset in range(1, candidate * (config.minimum_occurrences - 1) + 1)
-            )
-        ),
-        None,
+    return detect_tail_loop(
+        response_ids,
+        loss_mask,
+        max_period_tokens=config.max_period_tokens,
+        tail_tokens=config.tail_tokens,
+        minimum_occurrences=config.minimum_occurrences,
     )
-    if period is None:
-        return None
-
-    periodic_start = len(segment_tokens) - period * config.minimum_occurrences
-    while periodic_start > 0 and segment_tokens[periodic_start - 1] == segment_tokens[periodic_start - 1 + period]:
-        periodic_start -= 1
-    return TailLoop(segment_positions[periodic_start], period, segment_positions[-1] + 1)
 
 
 def _tail_loop_span(
@@ -184,7 +147,51 @@ def _empty_components() -> RewardShapingComponents:
         "overlong": 0.0,
         "successful_length": 0.0,
         "reasoning_span": 0.0,
+        "loop": 0.0,
     }
+
+
+def _loop_family_hit(
+    response_ids: Sequence[int],
+    loss_mask: Sequence[int],
+    identities: Sequence[str] | None,
+    config: LoopCreditConfig,
+) -> bool:
+    """Check action repetition and tokens from the final trainable segment."""
+    if identities is not None:
+        if near_duplicate_chain(
+            identities,
+            window=config.family.near_dup_window,
+            chain=config.family.near_dup_chain,
+            threshold=config.family.near_dup_jaccard,
+        ):
+            return True
+        if has_periodic_cycle(identities, threshold=config.family.near_dup_jaccard):
+            return True
+    if has_periodic_run(response_ids, loss_mask, config.family):
+        return True
+    ratio = ngram_degeneration_ratio(
+        response_ids, loss_mask, n=config.family.ngram, min_tokens=config.family.ngram_min_tokens
+    )
+    return ratio is not None and ratio < config.family.ngram_ratio_threshold
+
+
+def _loop_family_hits(
+    response_ids: Sequence[Sequence[int]],
+    loss_masks: Sequence[Sequence[int]],
+    groups: Sequence[Sequence[int]],
+    excluded: Sequence[bool],
+    identities: Sequence[Sequence[str] | None],
+    config: LoopCreditConfig,
+) -> list[bool]:
+    """Detect the family on each eligible final row, regardless of outcome or penalty magnitude."""
+    hits = [False] * len(response_ids)
+    for group in groups:
+        index = group[-1]
+        if excluded[index]:
+            continue
+        hits[index] = _loop_family_hit(response_ids[index], loss_masks[index], identities[index], config)
+    return hits
 
 
 def aggregate_reward_shaping_components(
@@ -278,6 +285,12 @@ def refresh_trajectory_reward_shaping_metrics(output: TrajectoryBatch) -> None:
         value for sample_advantages in loop_advantages for value in sample_advantages if value < 0
     ]
     loop_incidence = [any(spans[index] for index in group) for group in groups]
+    family_hits = output.get("reward_shaping_loop_family_hits")
+    if family_hits is not None and len(family_hits) != batch_size:
+        raise ValueError("loop family hits must have one entry per generated row")
+    loop_family_incidence = (
+        [bool(family_hits[group[-1]]) for group in groups] if family_hits is not None else None
+    )
     refreshed_metrics = reward_shaping_metrics(
         trajectory_components=trajectory_components,
         shaped_totals=shaped_totals,
@@ -288,6 +301,7 @@ def refresh_trajectory_reward_shaping_metrics(output: TrajectoryBatch) -> None:
         trajectory_loop_token_counts=trajectory_loop_token_counts,
         charged_loop_advantages=charged_loop_advantages,
         loop_incidence=loop_incidence,
+        loop_family_incidence=loop_family_incidence,
         reasoning_span_token_penalties=[sum(token_penalties[index] for index in group) for group in groups],
         reasoning_span_incidence=[any(violations[index] for index in group) for group in groups],
     )
@@ -312,8 +326,16 @@ def reward_shaping_metrics(
     loop_incidence: Sequence[bool],
     reasoning_span_token_penalties: Sequence[float],
     reasoning_span_incidence: Sequence[bool],
+    loop_family_incidence: Sequence[bool] | None = None,
 ) -> dict[str, float]:
-    """Aggregate trajectory-level shaping scalars and charged token values."""
+    """Aggregate trajectory-level shaping scalars and charged token values.
+
+    ``loop_family_incidence`` carries final-row detector hits separately from
+    the penalties. Pass ``None`` when the batch has no detector evidence. The
+    ``*_pass_fp`` rates are tripwires for the outcome gate: they stay zero in
+    the shaping path (which raises on the same condition) but this aggregation
+    also replays components built elsewhere, where no raise protects the gate.
+    """
     penalties = [sum(values.values()) for values in trajectory_components]
     reasoning_span_penalties = [
         values.get("reasoning_span", 0.0) + penalty
@@ -334,6 +356,43 @@ def reward_shaping_metrics(
         ),
         f"{SHAPING_METRIC_PREFIX}/non_termination_penalty_mean": float(
             np.mean([values["non_termination"] for values in trajectory_components])
+        ),
+        f"{SHAPING_METRIC_PREFIX}/loop_penalty_mean": float(
+            np.mean([values["loop"] for values in trajectory_components])
+        ),
+        f"{SHAPING_METRIC_PREFIX}/loop_penalty_incidence": float(
+            np.mean([values["loop"] < 0 for values in trajectory_components])
+        ),
+        f"{SHAPING_METRIC_PREFIX}/non_termination_pass_fp": float(
+            np.mean(
+                [
+                    values["non_termination"] < 0 and outcome > 0
+                    for values, outcome in zip(trajectory_components, trajectory_outcomes)
+                ]
+            )
+        ),
+        f"{SHAPING_METRIC_PREFIX}/loop_penalty_pass_fp": float(
+            np.mean(
+                [
+                    values["loop"] < 0 and outcome > 0
+                    for values, outcome in zip(trajectory_components, trajectory_outcomes)
+                ]
+            )
+        ),
+        **(
+            {
+                f"{SHAPING_METRIC_PREFIX}/loop_family_incidence": float(np.mean(loop_family_incidence)),
+                f"{SHAPING_METRIC_PREFIX}/loop_family_incidence_failed": float(
+                    np.mean(
+                        [
+                            family and outcome <= 0
+                            for family, outcome in zip(loop_family_incidence, trajectory_outcomes)
+                        ]
+                    )
+                ),
+            }
+            if loop_family_incidence is not None
+            else {}
         ),
         f"{SHAPING_METRIC_PREFIX}/successful_length_penalty_mean": float(
             np.mean([values["successful_length"] for values in trajectory_components])
@@ -402,8 +461,11 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     penalties remain additive to the optimization reward. Loop detection
     instead emits ``loop_advantages``; the trainer adds that channel after
     advantage normalization. A malformed reasoning span is charged to the
-    reward or to its marker token in ``loop_advantages``. Neither path
-    alters pass-rate or verifier-accuracy metrics that consume the raw channel.
+    reward or to its marker token in ``loop_advantages``. The outcome-gated
+    ``non_termination`` and ``loop.penalty`` components charge only failed
+    trajectories, cap jointly at the larger magnitude, and raise if a passing
+    row is ever charged. Neither path alters pass-rate or verifier-accuracy
+    metrics that consume the raw channel.
     """
     config = parse_trajectory_reward_shaping_config(raw_config)
     if not config.enabled:
@@ -447,6 +509,22 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
 
     reasoning_violations, violation_tokens, _ = _reasoning_span_evidence(output, batch_size)
 
+    evidence_messages = output.get("evidence_messages")
+    if evidence_messages is not None and len(evidence_messages) != batch_size:
+        raise ValueError("evidence_messages must have one entry per generated row")
+    if config.loop.penalty > 0 and (
+        evidence_messages is None or any(messages is None for messages in evidence_messages)
+    ):
+        raise ValueError(
+            "loop.penalty requires evidence_messages with one message list per generated row; "
+            "the shaping path derives each row's acting assistant turns from them"
+        )
+    identities = (
+        [None] * batch_size
+        if evidence_messages is None
+        else [None if messages is None else action_identities(messages) for messages in evidence_messages]
+    )
+
     token_penalties = [0.0] * batch_size
     components = [_empty_components() for _ in range(batch_size)]
     shaped_rewards = [reward.to_output() for reward in normalized_rewards]
@@ -459,6 +537,11 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
         groups,
         excluded,
         config.loop,
+    )
+
+    # Record hits for eligible final rows regardless of outcome or penalty magnitude.
+    loop_family_hits = _loop_family_hits(
+        response_ids, loss_masks, groups, excluded, identities, config.loop
     )
 
     for group in groups:
@@ -476,8 +559,18 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
             normalized_stop = (
                 None if stop_reasons[final_index] is None else str(stop_reasons[final_index]).strip().lower()
             )
-            if normalized_stop not in accepted_stops:
+            # Non-termination and loop charges never touch passing trajectories: a
+            # timeout- or stall-stopped episode can still pass final-state grading.
+            if normalized_stop not in accepted_stops and outcomes[final_index] <= 0:
                 final_components["non_termination"] = -config.non_termination.penalty
+            if config.loop.penalty > 0 and outcomes[final_index] <= 0 and loop_family_hits[final_index]:
+                final_components["loop"] = -config.loop.penalty
+            # The overrun signals cap jointly: a timeout that also fired the loop
+            # family charges once, at the larger configured magnitude.
+            cap = max(config.non_termination.penalty, config.loop.penalty)
+            charged = -(final_components["non_termination"] + final_components["loop"])
+            if charged > cap:
+                final_components["loop"] = -(cap + final_components["non_termination"])
             if outcomes[final_index] > 0:
                 charged_tokens = max(0, trajectory_length - config.successful_length.free_tokens)
                 final_components["successful_length"] = -min(
@@ -491,9 +584,21 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
         penalty = sum(sum(components[index].values()) for index in group)
         shaped_rewards[final_index] = normalized_rewards[final_index].with_penalty(loss_masks[final_index], penalty)
 
+    for group in groups:
+        final_index = group[-1]
+        if outcomes[final_index] > 0 and not excluded[final_index]:
+            charged = [
+                name
+                for name in ("non_termination", "loop")
+                if components[final_index][name] < 0
+            ]
+            if charged:
+                raise ValueError(f"reward shaping charged a passing trajectory: {', '.join(charged)}")
+
     output["rewards"] = shaped_rewards
     output["reward_shaping_components"] = components
     output["reward_shaping_loop_spans"] = all_loop_spans
+    output["reward_shaping_loop_family_hits"] = loop_family_hits
     output["loop_advantages"] = loop_advantages
     output["reasoning_span_violations"] = list(reasoning_violations)
     output["reasoning_span_violation_tokens"] = [list(tokens) for tokens in violation_tokens]

@@ -12,7 +12,7 @@ from taskforge.harness.tools.validate import ValidateRequest
 from taskforge.model.llm import Message, Role, ToolCall
 from taskforge.model.review import Abandon, Accept, BandOutcome, Budget, Incomplete, Modify, Reject, Retry
 from taskforge.model.stage import Stage
-from taskforge.model.workpiece import Conversation, Terminal, Workpiece
+from taskforge.model.workpiece import Conversation, Generated, Repaired, Terminal, Workpiece
 from taskforge.policy import Policy
 from taskforge.stages.exits import Decided, Validated
 from taskforge.stages.summary import validation_path, validation_summary
@@ -47,8 +47,10 @@ def after_validation(wp: Workpiece) -> Stage:
 
 def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -> Workpiece:
     decision = result.decision
-    if isinstance(decision, Modify) and wp.round >= budget.max_modify_rounds:
-        decision = Abandon((f"budget.max_modify_rounds exhausted after {wp.round} modify rounds", *decision.findings))
+    if isinstance(decision, Modify) and wp.modify_rounds >= budget.max_modify_rounds:
+        decision = Abandon(
+            (f"budget.max_modify_rounds exhausted after {wp.modify_rounds} modify rounds", *decision.findings)
+        )
     wp = wp.with_(decisions=(*wp.decisions, decision))
     match decision:
         case Accept():
@@ -65,13 +67,23 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
             return wp.with_(terminal=Terminal.ABANDONED)
         case Modify(findings):
             previous = wp.session
+            match wp.origin:
+                case Generated():
+                    if previous is None:
+                        raise ValueError("Cannot revise without an author session")
+                    key = "author.revision"
+                case Repaired():
+                    key = "author.repair"
             if previous is None:
-                raise ValueError("Cannot revise without an author session")
-            system = tuple(message for message in previous.messages if message.role == "system")
-            prompt = policy.prompt("author.revision").render(kind="review", detail="\n".join(findings))
+                # A task from another source has had no author yet; the author stage opens one from these findings.
+                session = None
+            else:
+                system = tuple(message for message in previous.messages if message.role == "system")
+                prompt = policy.prompt(key).render(kind="review", detail="\n".join(findings))
+                session = Conversation((*system, Message(Role.USER, prompt)), previous.tool_schemas)
             return wp.with_(
                 round=wp.round + 1,
-                session=Conversation((*system, Message(Role.USER, prompt)), previous.tool_schemas),
+                session=session,
                 too_easy_baseline=(
                     wp.submission if decision.placement is BandOutcome.TOO_EASY else wp.too_easy_baseline
                 ),

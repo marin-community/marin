@@ -130,16 +130,21 @@ _CHECKPOINT_DISPATCH_INPUT = "grug_moe_dispatch_input"
 _CHECKPOINT_EXPERT_HIDDEN = "grug_moe_expert_hidden"
 _CHECKPOINT_DISPATCH_OUTPUT = "grug_moe_dispatch_output"
 _CHECKPOINT_MOE_OUTPUT = "grug_moe_output"
+_CHECKPOINT_SELECTED_EXPERTS = "grug_moe_selected_experts"
+# Integer routing maps (send slots, expert rows, group sizes); only ring_filtered tags them.
+_CHECKPOINT_ROUTING = "grug_moe_routing"
 
-# Checkpoint names every MoE backend tags on its dispatch tensors. A remat
-# policy of jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES)
-# keeps these alive for backward instead of re-running expert dispatch —
-# including the EP collectives — during the recompute.
+# Save the forward's top-k choice with the dispatch tensors so remat can reuse
+# both without repeating EP collectives. A near-tie can flip during recompute
+# and send the saved rows' gradients to other tokens and experts. The routing
+# maps are saved too, so the recompute skips the routing sorts as well.
 MOE_REMAT_SAVE_NAMES = (
+    _CHECKPOINT_SELECTED_EXPERTS,
     _CHECKPOINT_DISPATCH_INPUT,
     _CHECKPOINT_EXPERT_HIDDEN,
     _CHECKPOINT_DISPATCH_OUTPUT,
     _CHECKPOINT_MOE_OUTPUT,
+    _CHECKPOINT_ROUTING,
 )
 
 

@@ -13,6 +13,7 @@ DOTENV_SECRET_ID="$(meta instance/attributes/dotenv-secret-id)"
 LOOM_PORT="$(meta instance/attributes/loom-port)"
 RUNTIME_DIR=/opt/loom
 COMPOSE_FILE="${RUNTIME_DIR}/docker-compose.yml"
+SESSION_SLICE="$(meta instance/attributes/loom-session-slice-name)"
 DOCKER_CONFIG=/etc/docker/daemon.json
 MPTCP_SYSCTL_CONFIG=/etc/sysctl.d/99-loom-mptcp.conf
 HEALTH_URL="http://127.0.0.1:${LOOM_PORT}/api/health"
@@ -83,6 +84,10 @@ fi
 install -d -m 0755 "$RUNTIME_DIR"
 meta instance/attributes/loom-compose >"$COMPOSE_FILE"
 meta instance/attributes/loom-caddyfile >"${RUNTIME_DIR}/Caddyfile"
+meta instance/attributes/loom-session-slice >"${RUNTIME_DIR}/${SESSION_SLICE}"
+install -o root -g root -m 0644 "${RUNTIME_DIR}/${SESSION_SLICE}" "/etc/systemd/system/${SESSION_SLICE}"
+systemctl daemon-reload
+systemctl start "$SESSION_SLICE"
 
 ENV_FILE="${RUNTIME_DIR}/.env"
 umask 077

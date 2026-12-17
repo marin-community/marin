@@ -8,6 +8,7 @@ import math
 import re
 from typing import Any
 
+from .queries import CAPACITY_EVENT, CONFIG_EVENT, GPU_METRICS, GRADING_METRICS
 from .query_contract import (
     ATTRIBUTE_FIELDS,
     BODY_FIELDS,
@@ -52,8 +53,33 @@ def _scalars(values: dict[str, Any], fields: tuple[str, ...]) -> dict[str, str |
     }
 
 
-def run_configuration(raw: str | None) -> dict[str, str | int | float | bool]:
-    return _scalars(_object(raw) or {}, _CONFIG_FIELDS)
+def _stable_count(row: dict[str, Any]) -> int | None:
+    value = row["min_value"]
+    if value is None or value != row["max_value"]:
+        return None
+    return int(value) if 0 < value < 2**53 and int(value) == value else None
+
+
+def run_facts(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Collect run settings from the scoped overview read."""
+    configuration = None
+    counts: dict[str, int | None] = dict.fromkeys((*GPU_METRICS.values(), "bufferCapacity"))
+    separate_grading = False
+    for row in rows:
+        name, metric = row["name"], row["metric"]
+        if name == CONFIG_EVENT:
+            if row["configurations"] == 1:
+                configuration = _scalars(_object(row["configuration"]) or {}, _CONFIG_FIELDS)
+        elif name == CAPACITY_EVENT:
+            counts["bufferCapacity"] = _stable_count(row)
+        elif metric in GPU_METRICS:
+            counts[GPU_METRICS[metric]] = _stable_count(row)
+        elif metric in GRADING_METRICS:
+            separate_grading = True
+    return {
+        "configuration": configuration,
+        "runSettings": {**counts, "separateGrading": separate_grading},
+    }
 
 
 def telemetry_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
