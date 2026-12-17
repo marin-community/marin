@@ -524,6 +524,7 @@ trajectory_runner:
   # One worker pool executes all task families.
   rollout_workers:
     # Pin workers to the driver or spread their working sets across Ray nodes.
+    # Spread requires a trainer.export_path shared by the driver and all rollout workers.
     placement: driver
     num_workers: 4
     cpus_per_worker: 8

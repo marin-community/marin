@@ -7,12 +7,15 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
+from uuid import uuid4
 
 import ray
+from finestore.rl.run_records import run_records_root
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
+from rigging.filesystem.storage_path import StoragePath
 from transformers import PreTrainedTokenizerBase
 
 from skyrl_train.config.rollout_validation import RolloutWorkerPlacement
@@ -111,6 +114,18 @@ class RolloutWorker:
         )
         await self._runner.startup()
 
+    async def write_export_probe(self, path: StoragePath, token: str) -> str:
+        """Write a startup probe and return the node that wrote it."""
+        node = ray.get_runtime_context().get_node_id()
+        try:
+            await asyncio.to_thread(path.write_text, token)
+        except Exception as error:
+            raise RuntimeError(f"Rollout worker on Ray node {node} could not write export probe {path}") from error
+        return node
+
+    async def remove_export_probe(self, path: StoragePath) -> None:
+        await asyncio.to_thread(path.rm)
+
     async def shutdown(self) -> None:
         await self._runner.shutdown()
 
@@ -175,7 +190,7 @@ class RolloutWorkerPool:
         if interval == 0:
             actors = [self._launch_worker(index) for index in range(count)]
             self._actors = actors
-            await asyncio.gather(*(actor.startup.remote() for actor in actors))
+            await asyncio.gather(*(self._start_worker(actor) for actor in actors))
             logger.info("Rollout workers started: count={}", count)
             return
         for index in range(count):
@@ -183,8 +198,30 @@ class RolloutWorkerPool:
                 await asyncio.sleep(interval)
             actor = self._launch_worker(index)
             self._actors.append(actor)
-            await actor.startup.remote()
+            await self._start_worker(actor)
             logger.info("Rollout worker {}/{} started", index + 1, count)
+
+    async def _start_worker(self, actor: ActorHandle) -> None:
+        if self._resources.placement is RolloutWorkerPlacement.SPREAD:
+            export_path = str(self._spec.config.trainer.export_path)
+            token = uuid4().hex
+            probe = StoragePath(run_records_root(export_path)) / f".rollout-worker-probe-{token}"
+            node = await actor.write_export_probe.remote(probe, token)
+            try:
+                contents = await asyncio.to_thread(probe.read_text)
+                if contents != token:
+                    raise ValueError("Export probe contents differ from what the worker wrote")
+            except Exception as error:
+                raise RuntimeError(
+                    f"The driver could not verify the rollout export probe from Ray node {node} at {probe}. "
+                    "Spread placement requires trainer.export_path to be shared by the driver and all rollout workers."
+                ) from error
+            finally:
+                try:
+                    await actor.remove_export_probe.remote(probe)
+                except Exception as error:
+                    logger.warning("Could not remove rollout export probe {} from Ray node {}: {}", probe, node, error)
+        await actor.startup.remote()
 
     def _launch_worker(self, index: int) -> ActorHandle:
         strategy = (

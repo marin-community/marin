@@ -827,7 +827,7 @@ class Environment(Section):
 
 class RolloutWorkers(Section):
     placement: Literal["driver", "spread"] = field("driver")
-    "Pin workers to the driver or spread their working sets across Ray nodes."
+    "Pin workers to the driver or spread them across Ray nodes with a shared trainer.export_path."
     num_workers: int = field(4)
     cpus_per_worker: int = field(8)
     executor_threads: int = field(256)
