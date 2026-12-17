@@ -12,7 +12,7 @@ image, and the pipeline places each one:
   `task` stage of `lib/iris/Dockerfile`), runs in a sandbox of an image built
   for the environment;
 - every other environment runs in the Zephyr worker, in a uv environment built
-  from its lock ([`../environment_runtime.py`](../environment_runtime.py)).
+  from its lock ([local grader runtime](../../../../lib/taskcompendium/src/taskcompendium/runtime/local.py)).
 
 Agent environments name their image. Iris workers and training pull images
 anonymously, so new agent images use the public
@@ -53,6 +53,12 @@ prebuilt oleans under `/opt/lean/mathlib`, and Prime Intellect's `lean-export` a
 [`../datasets/lean/lean_grade.py`](../datasets/lean/lean_grade.py) runs `lean` directly with the `LEAN_PATH` the
 build records, so grading needs neither the network nor Lake.
 
+`CURRICULUM_EASY_GRADER_PACKAGES` extends the `requirements` with the packages
+the curriculum-easy (TaskTrove) hidden tests import: torch, tensorflow, pyarrow,
+boto3, vcrpy, shapely and pytest-asyncio. Only
+`tasktrove-curriculum_easy` uses it, and it runs in the Zephyr worker like
+`GRADER_PACKAGES`.
+
 A `dockerfile` fragment is self-contained: it downloads what it installs inside
 its own `RUN` steps, so the build context carries only the lock, the placed
 files and the generated Dockerfile. Its lines follow the apt and files steps and
@@ -92,8 +98,8 @@ declaration in the dataset's config. Prebuilt images need no registration.
 `--all` builds every registered environment; `--identity` selects
 registered environments by a prefix of their identity, as printed by
 `MissingEnvironmentArtifact`. Run the build with the `MARIN_PREFIX` the
-campaign uses; it writes the artifacts there. A CoreWeave prefix needs the
-`CW_KEY_ID` and `CW_KEY_SECRET` pair in the environment.
+campaign uses; it writes the artifacts there. For a local build with a CoreWeave prefix, use
+[temporary S3 access](../../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
 
 An environment's identity is the SHA-256 of its `requirements`, `apt`, `files`
 (each path with its archive's URL, SHA-256 and member), `env`, the `dockerfile`
@@ -140,3 +146,16 @@ Existing digest references remain valid in their original packages. Iris workers
 pull anonymously, so any replacement repository must be public. Built images are
 separate from the Zephyr worker image, which carries the grading code that starts
 each grader machine.
+
+## Publishing digest-pinned grader images via CI
+
+Named recipes in `IMAGE_RECIPES` (`images/__main__.py`, such as
+`eval-mini-grader`) can be built, secret-scanned, and pushed to GHCR through
+GitHub Actions without writing `MARIN_PREFIX` artifacts:
+
+```bash
+gh workflow run ops-grader-images.yaml -f recipe=eval-mini-grader
+```
+
+The job summary prints the immutable digest reference to pin in
+`Environment(image=...)`.

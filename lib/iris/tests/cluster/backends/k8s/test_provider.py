@@ -5,8 +5,10 @@
 
 import base64
 import json
+import shlex
 from configparser import ConfigParser
 from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
 
 import pytest
 from iris.cluster.backends.k8s.output_contract import OUTPUT_RELEASE_PATH
@@ -23,9 +25,9 @@ from iris.cluster.backends.k8s.tasks import (
     _LABEL_TASK_HASH,
     _LABEL_TASK_ID,
     _MANAGED_POD_LABELS,
-    _POD_DELETED_TERMINAL_REASON,
     _POD_UNRESOLVED_GRACE_CYCLES,
     _RUNTIME_LABEL_VALUE,
+    POD_DELETED_TERMINAL_REASON,
     K8sTaskProvider,
     PeriodicProfiler,
     _lookup_pod,
@@ -41,7 +43,7 @@ from iris.cluster.platforms.k8s.coreweave_topology import RACK_SIZE
 from iris.cluster.platforms.k8s.types import ExecResult, K8sResource, KubectlError
 from iris.cluster.stats.tables import ProfileTrigger
 from iris.cluster.types import JobName
-from iris.rpc import job_pb2
+from iris.rpc import job_pb2, worker_pb2
 from iris.test_util import FakeStatsTable, wait_for_condition
 from iris.testing.k8s import (
     k8s_backend_descriptor,
@@ -100,19 +102,27 @@ def test_sync_applies_pods_for_tasks_to_run(provider, k8s):
     assert result == []
 
 
-@pytest.mark.parametrize("profile", [job_pb2.CONTAINER_PROFILE_DEFAULT, job_pb2.CONTAINER_PROFILE_SANDBOX])
-def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile):
+@pytest.mark.parametrize(
+    ("profile", "egress", "broker"),
+    [
+        (job_pb2.CONTAINER_PROFILE_DEFAULT, job_pb2.EGRESS_POLICY_CLUSTER, False),
+        (job_pb2.CONTAINER_PROFILE_DEFAULT, job_pb2.EGRESS_POLICY_INTERNET, True),
+        (job_pb2.CONTAINER_PROFILE_SANDBOX, job_pb2.EGRESS_POLICY_NONE, True),
+    ],
+)
+def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile, egress, broker):
     provider = K8sTaskProvider(
         descriptor=k8s_backend_descriptor(),
         kubectl=k8s,
-        pods=pod_config(require_coreweave_credentials=True, task_outputs=TaskOutputPolicy()),
+        pods=pod_config(
+            task_outputs=TaskOutputPolicy(), controller_address="http://controller", storage_broker_enabled=broker
+        ),
         cluster_scan_interval=0.0,
     )
     req = make_run_req("/test-user/job/0", attempt_uid="abcdef0123456789")
     req.container_profile = profile
-    req.egress_policy = (
-        job_pb2.EGRESS_POLICY_NONE if profile == job_pb2.CONTAINER_PROFILE_SANDBOX else job_pb2.EGRESS_POLICY_UNSPECIFIED
-    )
+    req.egress_policy = egress
+    req.task_token = "task-token"
     req.environment.secrets.update({"custom": "submitted-hf-value", "another": "submitted-api-value"})
     req.environment.secrets.update({"CW_KEY_ID": "personal-key", "CW_KEY_SECRET": "personal-secret"})
     req.environment.env_vars.update({"FLAG": "keep", "HF_TOKEN": "explicit-env"})
@@ -126,22 +136,40 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
         assert env["FLAG"] == "keep"
         assert env["RIGGING_SECRETS_DIR"] == "/run/rigging/secrets"
         assert env["HF_TOKEN"] == "explicit-env"
+        assert env["AWS_CONFIG_FILE"] == env["AWS_SHARED_CREDENTIALS_FILE"] == "/run/rigging/secrets/.aws-credentials"
         volume = next(v for v in pod["spec"]["volumes"] if v["name"] == "job-secrets")
         secret_name = volume["secret"]["secretName"]
         assert not any(v.get("secret", {}).get("secretName") == "iris-storage-secrets" for v in pod["spec"]["volumes"])
         secret = k8s.get_json(K8sResource.SECRETS, secret_name)
         assert base64.b64decode(secret["data"]["custom"]).decode() == "submitted-hf-value"
+        assert ".aws-credential-refresh.py" not in secret["data"]
         assert secret["metadata"]["ownerReferences"][0]["uid"] == pod["metadata"]["uid"]
-        if profile != job_pb2.CONTAINER_PROFILE_SANDBOX:
+        if egress == job_pb2.EGRESS_POLICY_CLUSTER:
             uploader = next(c for c in pod["spec"]["containers"] if c["name"] == "output-uploader")
             mount = next(m for m in uploader["volumeMounts"] if m["name"] == "job-storage-secrets")
             projection = next(v["secret"] for v in pod["spec"]["volumes"] if v["name"] == mount["name"])
-            assert projection["items"] == [{"key": ".aws-credentials", "path": ".aws-credentials"}]
+            assert projection["items"] == [
+                {"key": ".aws-storage-credentials", "path": ".aws-credentials"},
+                {"key": ".aws-credential-process.json", "path": ".aws-credential-process.json"},
+            ]
             assert projection["secretName"] == secret_name
             credentials = ConfigParser(interpolation=None)
             credentials.read_string(base64.b64decode(secret["data"][".aws-credentials"]).decode())
-            assert credentials["default"]["aws_access_key_id"] == "personal-key"
-            assert credentials["default"]["aws_secret_access_key"] == "personal-secret"
+            assert (
+                credentials["default"]["credential_process"] == "cat /run/rigging/secrets/.aws-credential-process.json"
+            )
+            storage_credentials = ConfigParser(interpolation=None)
+            storage_credentials.read_string(base64.b64decode(secret["data"][".aws-storage-credentials"]).decode())
+            assert (
+                storage_credentials["default"]["credential_process"]
+                == "cat /run/rigging/storage-secrets/.aws-credential-process.json"
+            )
+            payload = json.loads(base64.b64decode(secret["data"][".aws-credential-process.json"]).decode())
+            assert payload == {
+                "Version": 1,
+                "AccessKeyId": "personal-key",
+                "SecretAccessKey": "personal-secret",
+            }
             assert "personal-secret" not in json.dumps(pod)
         assert not any(
             mount["name"] == "job-secrets"
@@ -153,6 +181,63 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
         assert k8s.get_json(K8sResource.SECRETS, secret_name) is None
     finally:
         provider.close()
+
+
+@pytest.mark.parametrize("openbao", [False, True])
+def test_task_and_output_uploader_share_the_key_and_read_only_profile(k8s, openbao):
+    provider = K8sTaskProvider(
+        descriptor=k8s_backend_descriptor(),
+        kubectl=k8s,
+        pods=pod_config(
+            task_outputs=TaskOutputPolicy(),
+            controller_address="http://controller",
+            storage_broker_enabled=True,
+            logship_image="iris:latest",
+        ),
+        cluster_scan_interval=0.0,
+    )
+    req = make_run_req("/alice/train/0", attempt_uid="abcdef0123456789")
+    req.task_token = "task-token"
+    req.environment.secrets.update({"CW_KEY_ID": "launch-key", "CW_KEY_SECRET": "secret"})
+    if openbao:
+        req.environment.secret_refs.append("secret/tasks/users/alice/hf")
+    try:
+        assert provider.sync(make_batch(tasks_to_run=[req])) == []
+        spec = k8s.list_json(K8sResource.PODS)[0]["spec"]
+        secret = k8s.list_json(K8sResource.SECRETS)[0]["data"]
+    finally:
+        provider.close()
+
+    def storage_files(container):
+        mount = next(m for m in container["volumeMounts"] if m["mountPath"] == "/run/rigging/storage-secrets")
+        volume = next(v for v in spec["volumes"] if v["name"] == mount["name"])
+        return {item["path"]: base64.b64decode(secret[item["key"]]).decode() for item in volume["secret"]["items"]}
+
+    task = spec["containers"][0]
+    env = {entry["name"]: entry.get("value") for entry in task["env"]}
+    assert (
+        env["AWS_CONFIG_FILE"] == env["AWS_SHARED_CREDENTIALS_FILE"] == "/run/rigging/storage-secrets/.aws-credentials"
+    )
+    files = storage_files(task)
+    profile = ConfigParser(interpolation=None)
+    profile.read_string(files[".aws-credentials"])
+    command, payload = shlex.split(profile["default"]["credential_process"])
+    assert command == "cat"
+    key_dir = str(PurePosixPath(payload).parent)
+    writer = next(m for m in task["volumeMounts"] if m["mountPath"] == key_dir)
+    assert not writer.get("readOnly")
+    volume = next(v for v in spec["volumes"] if v["name"] == writer["name"])
+    assert volume["emptyDir"]["medium"] == "Memory"
+
+    uploader = next(c for c in spec["containers"] if c["name"] == "output-uploader")
+    uploader_env = {entry["name"]: entry.get("value") for entry in uploader["env"]}
+    assert "IRIS_TASK_TOKEN" not in uploader_env
+    assert uploader_env["AWS_SHARED_CREDENTIALS_FILE"] == env["AWS_SHARED_CREDENTIALS_FILE"]
+    assert storage_files(uploader) == {".aws-credentials": files[".aws-credentials"]}
+    reader = next(m for m in uploader["volumeMounts"] if m["mountPath"] == key_dir)
+    assert reader["name"] == writer["name"]
+    assert reader["readOnly"]
+    assert all(m["readOnly"] for m in uploader["volumeMounts"] if m["mountPath"] == "/run/rigging/storage-secrets")
 
 
 def test_redispatch_finishes_credential_delivery_after_pod_creation(provider, k8s):
@@ -507,8 +592,8 @@ def test_sync_pod_not_found_marks_worker_failed(provider, k8s):
     result = provider.sync(batch)
     assert len(result) == 1
     assert result[0].new_state == job_pb2.TASK_STATE_WORKER_FAILED
-    assert result[0].terminal_reason == _POD_DELETED_TERMINAL_REASON
-    assert result[0].error == _POD_DELETED_TERMINAL_REASON
+    assert result[0].terminal_reason == POD_DELETED_TERMINAL_REASON
+    assert result[0].error == POD_DELETED_TERMINAL_REASON
 
 
 @pytest.mark.parametrize("phase", ["", "Unknown"])
@@ -685,7 +770,7 @@ def test_sync_ignores_legacy_pod_for_an_attempt_this_process_dispatched(provider
 
     result = provider.sync(batch)
     assert result[0].new_state == job_pb2.TASK_STATE_WORKER_FAILED
-    assert result[0].error == _POD_DELETED_TERMINAL_REASON
+    assert result[0].error == POD_DELETED_TERMINAL_REASON
 
 
 _EVICTION_REASON = "WorkloadEvictedDueToPreempted: Preempted to accommodate a higher priority Workload"
@@ -757,7 +842,7 @@ def test_sync_does_not_charge_a_new_incarnation_with_the_previous_eviction(provi
 
     result = provider.sync(batch)
     assert result[0].new_state == job_pb2.TASK_STATE_WORKER_FAILED
-    assert result[0].terminal_reason == _POD_DELETED_TERMINAL_REASON
+    assert result[0].terminal_reason == POD_DELETED_TERMINAL_REASON
 
 
 def test_pod_not_found_grace_period(provider, k8s):
@@ -969,6 +1054,48 @@ def _success_cp(stdout: str = "", stderr: str = "") -> ExecResult:
 
 def _failure_cp(stderr: str = "", stdout: str = "") -> ExecResult:
     return ExecResult(returncode=1, stdout=stdout, stderr=stderr)
+
+
+@pytest.mark.parametrize("phase", [None, "Pending", "Succeeded"])
+def test_exec_without_running_pod_reports_attempt_and_pod_state(provider, k8s, phase):
+    pod_name = _pod_name(JobName.from_wire("/job/0"), 0)
+    if phase is not None:
+        populate_pod(k8s, pod_name, phase)
+
+    resp = provider.exec_in_container(
+        TaskTarget(task_id="/job/0", attempt_id=0, worker_id=None, address=None),
+        worker_pb2.Worker.ExecInContainerRequest(task_id="/job/0", command=["echo", "hello"]),
+    )
+
+    assert "/job/0" in resp.error
+    assert "attempt 0" in resp.error
+    assert (phase or "missing") in resp.error
+
+
+def test_exec_with_running_pod_returns_command_output(provider, k8s):
+    pod_name = _pod_name(JobName.from_wire("/job/0"), 0)
+    populate_pod(k8s, pod_name, "Running")
+    k8s.set_exec_response(pod_name, _success_cp(stdout="hello"))
+
+    resp = provider.exec_in_container(
+        TaskTarget(task_id="/job/0", attempt_id=0, worker_id=None, address=None),
+        worker_pb2.Worker.ExecInContainerRequest(task_id="/job/0", command=["echo", "hello"]),
+    )
+
+    assert resp.exit_code == 0
+    assert resp.stdout == "hello"
+    assert not resp.error
+
+
+def test_exec_pod_lookup_failure_returns_exec_error(provider, k8s):
+    k8s.inject_failure("get_json", KubectlError("api unavailable"))
+
+    resp = provider.exec_in_container(
+        TaskTarget(task_id="/job/0", attempt_id=0, worker_id=None, address=None),
+        worker_pb2.Worker.ExecInContainerRequest(task_id="/job/0", command=["echo", "hello"]),
+    )
+
+    assert "api unavailable" in resp.error
 
 
 def test_profile_threads_via_kubectl_exec(provider, k8s):

@@ -11,10 +11,11 @@ from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import ValidationError
+from shellbox.image import TaskResource
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import ConversationInput, TaskResource, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.adapters.open_instruct_ifeval import constraints_from_descriptors, normalize_ground_truth
@@ -227,7 +228,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_rlvr_ifeval,
-                version="3",
+                version="4",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=CONTROLS,

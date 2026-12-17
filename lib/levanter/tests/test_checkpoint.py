@@ -33,7 +33,7 @@ from jax import ShapeDtypeStruct
 from jax import numpy as jnp
 from rigging import telemetry
 from rigging.filesystem.storage_path import StoragePath
-from rigging.testing import RecordingTelemetryTransport
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 from levanter.testing.helpers import MLP, arrays_only, assert_trees_not_close, use_test_mesh
 
 from levanter.callbacks import StepInfo
@@ -551,7 +551,7 @@ def test_checkpointer_config_propagates_debug_settings():
 def test_debug_checkpoint_exports_phase_and_staging_telemetry(tmp_path, monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     monkeypatch.setattr(
         tensorstore_serialization,
         "flush_debug_output",
@@ -600,7 +600,7 @@ def test_debug_checkpoint_exports_phase_and_staging_telemetry(tmp_path, monkeypa
 def test_debug_checkpoint_nonprimary_process_finishes_local_telemetry(tmp_path, monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     monkeypatch.setattr(jax, "process_index", lambda: 1)
     telemetry.configure(endpoint="http://finelog/v1/telemetry", service="levanter", attributes={"run_id": "run-42"})
 
@@ -633,7 +633,7 @@ def test_debug_checkpoint_nonprimary_process_finishes_local_telemetry(tmp_path, 
 def test_debug_checkpoint_nonprimary_serialization_failure_omits_total_telemetry(tmp_path, monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     monkeypatch.setattr(jax, "process_index", lambda: 1)
 
     def fail_serialization(*args, **kwargs):

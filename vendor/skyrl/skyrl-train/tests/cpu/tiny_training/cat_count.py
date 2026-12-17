@@ -109,7 +109,6 @@ def cat_count_config(
                 "enable_http_endpoint": False,
                 "sampling_params": {"max_generate_length": 64, "logprobs": 0},
                 "eval_sampling_params": {"temperature": 0.0, "max_generate_length": 64},
-                "trajectory_retention": {"enabled": False},
             },
             "trajectory_runner": {
                 "rollout_workers": {"num_workers": 2, "cpus_per_worker": 1, "start_interval_seconds": 0}
