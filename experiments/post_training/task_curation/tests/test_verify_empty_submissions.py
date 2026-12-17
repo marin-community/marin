@@ -144,3 +144,19 @@ def test_run_one_executes_the_verifier_for_an_empty_text_submission():
     result = asyncio.run(run_one(spec, "ubuntu:24.04", machines))
     assert result.outcome == LivenessOutcome.NEGATIVE_VERDICT
     assert result.passed and result.tests_executed == 2
+
+
+def test_a_verifier_resource_does_not_overwrite_the_task_file_at_the_same_path():
+    """Setup sees the task's own file; a same-path verifier resource is staged under /tests instead."""
+    machines = ShellboxContext((_ShellSimDockerFactory(),))
+    spec = _agent_machine_lowered_spec(
+        setup_command='test "$(cat /setup_files/flag.txt)" = yes && mkdir -p /etc && echo yes > /etc/task-ready'
+    )
+    shadow = inline_resource("setup_files/flag.txt", b"verifier")
+    verifier = (*spec.task.resources.verifier, shadow)
+    task = spec.task.model_copy(update={"resources": spec.task.resources.model_copy(update={"verifier": verifier})})
+    lowered = LoweredSpec(task=task, task_machine=spec.task_machine, verifier_machine=spec.verifier_machine)
+
+    result = asyncio.run(run_one(lowered, "ubuntu:24.04", machines))
+
+    assert result.outcome == LivenessOutcome.NEGATIVE_VERDICT, result.detail

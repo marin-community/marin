@@ -41,6 +41,7 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 from rolloutengine.machines import prepare_machine
+from rolloutengine.validation import agent_verifier_capabilities
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, MachineSpec, NetworkPolicy
@@ -159,12 +160,18 @@ async def _grade_empty_in_agent_machine(
     task: TaskSpec, shape: MachineShape, machines: ShellboxContext, network: NetworkPolicy
 ) -> GradeResult:
     """Prepare the task machine with the rollout runtime and grade the empty workspace."""
-    # Verifier resources join the staged set so their capabilities reach the request;
-    # grading stages them again under its own archive.
-    resources = (*task.resources.all, *task.resources.worker, *task.resources.verifier)
+    # The rollout engine installs only the task and worker resources on the task machine;
+    # verifier resources are staged under /tests at grading time. Uploading them here would
+    # overwrite a task file that shares their path before setup runs.
+    resources = (*task.resources.all, *task.resources.worker)
     runtime = _qualification_runtime(shape, network)
     async with prepare_machine(
-        task.environment_requirements, resources, machines, runtime, cleanup_timeout=PREPARATION_TIMEOUT
+        task.environment_requirements,
+        resources,
+        machines,
+        runtime,
+        cleanup_timeout=PREPARATION_TIMEOUT,
+        required_capabilities=agent_verifier_capabilities(task),
     ) as machine:
         return await grade_empty_in_agent_machine(task, machine, timeout=None)
 
