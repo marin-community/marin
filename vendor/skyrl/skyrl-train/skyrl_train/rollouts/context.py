@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import collections
 import dataclasses
+import json
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, TypeVar
 
 import ray
@@ -17,6 +18,7 @@ from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from marinskyrl.environment_contract import TrainingType
+from rigging.telemetry.serialization import MAX_STRING_LENGTH
 from skyrl_train.config.rollout_validation import (
     FAMILY_COLUMN,
     GROUPS_PER_FAMILY_KEY,
@@ -41,6 +43,7 @@ from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.rollouts.buffer import (
     Admission,
     AdmittedRollout,
+    BufferReading,
     BufferSnapshot,
     ReadyRollout,
     RolloutBuffer,
@@ -55,13 +58,25 @@ from skyrl_train.rollouts.payloads import MemoryPayloads, ObjectStorePayloads, P
 from skyrl_train.rollouts.payloads import RolloutReader, PAYLOAD_IO_THREADS
 from skyrl_train.rollout_observability import dispatch_wait, observe_rollout_call, record_group_disposition
 from skyrl_train.rollouts.workers import RolloutWorkers
-from skyrl_train.telemetry import record_generated_work, record_rollout_buffer
+from skyrl_train.telemetry import TRAINER_ROLE, record_event, record_generated_work, record_rollout_buffer, telemetry
 from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
 from skyrl_train.config.objective_spec import rollout_logprobs_required
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 
 _T = TypeVar("_T")
 CANDIDATE_FIELDS = frozenset({"student_topk_indices", "behavior_topk_logprobs"})
+_BUFFER_INTERVAL = 15
+_buffer_read_failures = telemetry.counter("rollout_buffer_read_failures", unit="{read}")
+
+
+def _report_buffer(reading: BufferReading) -> None:
+    fields = asdict(reading)
+    if reading.families is not None:
+        encoded = json.dumps(reading.families, separators=(",", ":"))
+        fields["families"] = encoded if len(encoded) <= MAX_STRING_LENGTH else None
+    if fields["families"] is None:
+        fields["omitted"] = "size"
+    record_event("rollout_buffer_snapshot", fields, attributes={"role": TRAINER_ROLE})
 
 
 @dataclass(frozen=True)
@@ -159,6 +174,7 @@ class TrainingContext:
         self._uids_released = asyncio.Condition()
         self._running: set[asyncio.Task] = set()
         self._dispatcher: asyncio.Task | None = None
+        self._monitor: asyncio.Task | None = None
         self._failure: asyncio.Future | None = None
         self._submission_allowed = asyncio.Event()
         self._submission_allowed.set()
@@ -243,10 +259,26 @@ class TrainingContext:
         """Start dispatching; the buffer grants no lease before the first ``publish``."""
         self._failure = asyncio.get_running_loop().create_future()
         self._dispatcher = asyncio.create_task(self._dispatch())
+        if self._rollout_spans and telemetry.runtime_status().configured:
+            self._monitor = asyncio.create_task(self._monitor_buffer())
+
+    @logger.catch(reraise=True, message="Periodic buffer sampling stopped")
+    async def _monitor_buffer(self) -> None:
+        # A single outstanding read bounds the load if the actor stalls.
+        while True:
+            await asyncio.sleep(_BUFFER_INTERVAL)
+            try:
+                reading = await self._buffer.sample.remote()
+            except ray.exceptions.RayError as error:
+                _buffer_read_failures.add(1, attributes={"role": TRAINER_ROLE})
+                logger.warning("Buffer sample unavailable: {}", type(error).__name__)
+                continue
+            if reading is not None:
+                _report_buffer(reading)
 
     async def close(self) -> dict[str, float]:
         """Stop dispatch and return any expiry counts since the last batch."""
-        tasks = [task for task in (self._dispatcher, *self._running) if task is not None]
+        tasks = [task for task in (self._dispatcher, self._monitor, *self._running) if task is not None]
         for task in tasks:
             task.cancel()
         try:
@@ -342,7 +374,9 @@ class TrainingContext:
         deadline = loop.time() + stall_timeout
         while True:
             timeout = max(deadline - loop.time(), 0.0)
-            admission = await self.wait(self._buffer.admit.remote(timeout))
+            admission = await self.wait(self._buffer.admit.remote(timeout, observe=self._monitor is not None))
+            for reading in admission.readings:
+                _report_buffer(reading)
             await self._release(admission)
             for policy_step, work in admission.generated:
                 record_generated_work(work, policy_step)
