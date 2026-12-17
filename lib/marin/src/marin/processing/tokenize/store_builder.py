@@ -140,7 +140,10 @@ def build_from_datasets(
     caches written under ``{output_path}/part-NNNNN-of-MMMMM``. Those shard
     directories *are* the cache and must remain in place; the consolidation
     step only writes a top-level ``shard_ledger.json`` that references them by
-    relative path (sharded layout, see Levanter ``#5430``).
+    relative path (sharded layout, see Levanter ``#5430``). Empty shards create
+    no cache part. For range-based filters, use the ranges as the items in
+    ``Dataset.from_list`` and ``flat_map`` each range to its kept rows. Passing
+    the rows directly makes a separate shard for every row.
 
     Args:
         ctx: Zephyr context. The caller is responsible for setting any tokenizer
@@ -165,11 +168,7 @@ def build_from_datasets(
         write_kwargs["batch_size"] = batch_size
 
     def _write_shard(records, shard_info):
-        """Write one shard and emit ``(path, exemplar)``.
-
-        ``exemplar`` is ``None`` for empty shards and for skipped (already-written)
-        shards; the coordinator picks the first non-``None`` one for consolidation.
-        """
+        """Emit the path and exemplar for a shard with a cache part."""
         shard_path = format_shard_path(output_pattern, shard_info.shard_idx, shard_info.total_shards)
         if skip_existing:
             if StoragePath(prefix_join(shard_path, ".success")).exists():
@@ -178,7 +177,8 @@ def build_from_datasets(
                 return
         result = write_levanter_cache(records, shard_path, **write_kwargs)
         exemplar = result["exemplar"]
-        yield (shard_path, _structural_exemplar(exemplar) if exemplar is not None else None)
+        if exemplar is not None:
+            yield (shard_path, _structural_exemplar(exemplar))
 
     temp_shards = dataset.map(_strip_join_columns).map_shard(_write_shard)
 
