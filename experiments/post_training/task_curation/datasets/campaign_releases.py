@@ -45,7 +45,12 @@ from rigging.filesystem.storage_path import prefix_join
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
-from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS, ULTRA_REPO, ULTRA_REVISION
+from experiments.post_training.task_curation.datasets.nemotron_ultra.components import (
+    BLENDS,
+    MATHTIR_QC_COHORT,
+    ULTRA_REPO,
+    ULTRA_REVISION,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
@@ -66,6 +71,7 @@ CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
 MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
+MATHTIR_CAMPAIGN_SOURCE = "nemotron-ultra-math-tir-boxed-v11-dedup"
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
 ATLAS_QC_EVIDENCE_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas/qc"
 
@@ -203,11 +209,7 @@ def sources() -> list[RlDataSource]:
     swesmith = _public_release("smartie-continuation-20261016/swesmith", "0e8137a6a1eca1e2c8c12eeb90a16c5d7f1f750c")
     staged_v1 = _public_release("smartie-swesmith-staged-v1", PUBLIC_STAGED_REVISION)
     staged_v2 = _public_release("smartie-swesmith-staged-v2", PUBLIC_STAGED_REVISION)
-    mathtir_dedup = SourceReference(
-        MATHTIR_DEDUP_REPO,
-        MATHTIR_DEDUP_REVISION,
-        huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
-    )
+    mathtir_qc = replace(MATHTIR_QC_COHORT, name=MATHTIR_CAMPAIGN_SOURCE)
     return [
         _canonical_cohort(
             config=PrebuiltCohort(
@@ -1161,40 +1163,48 @@ def sources() -> list[RlDataSource]:
                 ),
             )
         ),
-        RlDataSource(
+        _canonical_cohort(
+            config=mathtir_qc,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="nemotron-ultra-math-tir-boxed-v11-dedup",
+                upstream_dataset=MATHTIR_CAMPAIGN_SOURCE,
                 upstream_name="Nemotron Ultra math_tir v11 de-duplicated campaign release",
                 subset=None,
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.NEMOTRON,
                 family="math-answer",
-                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
-                    "1,501 first-of-group survivors of the math_tir Boxed v11 release "
-                    "(open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1 @ "
-                    "932028430a8a3c8319858a4d0ca313b0da33c7fd, 5,591 rows), dropping 4,090 exact "
-                    "upstream repeats Nemotron-RL-Ultra-Training-Blends publishes under different "
-                    "provenance. Rows are grouped by the taskcompendium deduplication_key and the "
-                    "first row of each group in source order is kept, with every survivor's bytes "
-                    "unchanged. Selection-time dedup previously collapsed the release to the same "
-                    "1,501 tasks, so the training population is unchanged. Nine of the 40 parent "
-                    "rows that fail closed on their own reference (reward 0 against their positive "
-                    "control) survive deduplication. The release manifest and "
-                    "per-group lineage receipts record the kept and dropped rows."
+                    "1,401 of the 1,501 de-duplicated math_tir tasks, rebuilt from the build-recipe release "
+                    "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-build-recipe-20261211-v1 "
+                    "(rows carry the docker_build recipe from datasets/nemotron_ultra/math_tir_image/ instead of "
+                    "the private ghcr.io/marin-community/rl-data-math-tir-slim image, so Daytona builds snapshots "
+                    "from public bases). A read-every-zero QC pass over all 1,501 rows appended the boxed-only "
+                    "answer instruction to every task, rewrote 31 AMC option-letter references so the letter and "
+                    "the value both grade, corrected 15 wrong or unparsable references, and dropped 89 "
+                    "open-ended or unverifiable rows. Rollout checks on #13028 drove the rest: one wrong "
+                    "reference corrected (the floor-product count that ignores negative x, to 28), one fixed by "
+                    "exhaustive brute force (the Bobo board stabilization, to 2n+1), and eleven rows dropped - two "
+                    "rounded-percentage references, the 9x2004 first-row sum whose reference rewards a "
+                    "non-minimal answer, and eight further wrong, unsolvable, ambiguous, two-part or open-ended "
+                    "rows; the last three are the reciprocal-sum product minimum beaten by an exact "
+                    "smaller-product construction, the integer-function row whose range cardinality exceeds the "
+                    "reference, and a bound-improvement question whose reference is an inequality statement. Every "
+                    "row change and its reason is in the release manifest, and every kept row grades its "
+                    "reference 1.0 while crafted wrong answers grade 0. Replaces the prior amd64-only math_tir "
+                    f"Boxed v11 dedup release ({MATHTIR_DEDUP_REPO} @ {MATHTIR_DEDUP_REVISION})."
                 ),
-                dataset=mathtir_dedup,
                 independent_qc=IndependentQC(
                     verdict=Verdict.SOME_ISSUES,
-                    method="read-back verification of the pinned release (sha256, row count, TaskSpec parse, "
-                    "row checksums) plus the parent v11 conversion checks and positive-control sweep; "
-                    "no independent model review of the task text",
+                    method="Offline verification of every kept row (reference grades 1.0, crafted wrong answers "
+                    "grade 0) plus a GLM-5.3 rollout sample on Daytona with every graded zero read; "
+                    "the task text is unchanged apart from the appended boxed-only instruction",
                     reviewed=MATHTIR_DEDUP_ROWS,
-                    admitted=MATHTIR_DEDUP_ROWS,
-                    evidence_url=_pinned_blob(mathtir_dedup, "manifest.json"),
+                    admitted=mathtir_qc.expected_rows,
+                    evidence_url=_pinned_blob(mathtir_qc.dataset, "manifest.json"),
                 ),
-            )
+            ),
         ),
         _rebuilt_cohort(
             config=PrebuiltCohort(
