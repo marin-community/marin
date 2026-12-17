@@ -11,81 +11,34 @@ import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import unsupported
-from taskcompendium.convert.script_grader import script_package
-from taskcompendium.models import (
-    AnswerType,
-    EnvironmentRequirements,
-    GraderMachine,
-    PlainText,
-    ScriptGrader,
-    StdoutReward,
-    TaskSpec,
-    TextMessage,
-)
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
-from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3_release as release
+from experiments.post_training.task_curation.datasets.lean.lean_grade import Contract
+from experiments.post_training.task_curation.datasets.lean.proofs import proof_task
 
-FIXTURE_IMAGE = (
-    "ghcr.io/marin-community/rollout-images@sha256:" "0000000000000000000000000000000000000000000000000000000000000000"
-)
-ANSWER_PATH = "/app/answer.txt"
-GRADER_TIMEOUT = 450.0
-Contract = tuple[str, str]
-
-
-def _task(row: RawRow, prefix: str, statement: str) -> TaskSpec:
-    environment = EnvironmentRequirements.model_validate(
-        {"docker_image": FIXTURE_IMAGE, "command_semantics": "linux_process"}
-    )
-    package = script_package(
-        (inline_resource("grade.py", b"print(0.0)"),),
-        {"prefix": prefix, "statement": statement, "target": "goal"},
-        environment=environment,
-        timeout=GRADER_TIMEOUT,
-        answer_path=ANSWER_PATH,
-    )
-    grader = ScriptGrader(
-        argv=("python3", "/tests/grade.py"),
-        cwd="/",
-        placement=GraderMachine(environment=environment),
-        answer_path=ANSWER_PATH,
-        reward=StdoutReward(),
-        timeout=GRADER_TIMEOUT,
-    )
-    task = TaskSpec.model_validate(
-        {
-            "id": row.id,
-            "context": {"events": [TextMessage(role="user", content="Prove `goal`.").model_dump()]},
-            "environment_requirements": EnvironmentRequirements(),
-            "answer_type": AnswerType.TEXT,
-            "answer_format": PlainText(),
-            "grader": grader,
-            "source": row.source,
-        }
-    )
-    return task.model_copy(
-        update={"resources": task.resources.model_copy(update={"verifier": tuple(package.resources)})}
-    )
+Fields = tuple[str, str]
+STATEMENT = "theorem goal : True :="
+TARGET = "goal"
 
 
-def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    """A stand-in converter whose rows already carry their frozen contract."""
-    contract = row.data["contract"]
-    if isinstance(contract, str):
-        contract = json.loads(contract)
-    if contract is None:
+def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+    """A stand-in converter whose rows already carry their frozen contract, or ``None`` if rejected."""
+    fields = row.data["contract"]
+    if isinstance(fields, str):
+        fields = json.loads(fields)
+    if fields is None:
         return unsupported("missing_main_lean", "no whole-file read")
-    return _task(row, *contract)
+    return proof_task(row, context, Contract(*fields, TARGET), "Prove `goal`.", {})
 
 
 def test_one_task_per_contract_in_upstream_order():
     contracts = [
-        ("import Mathlib", "theorem goal : True :="),
-        ("import Mathlib\ntheorem helper : True := trivial", "theorem goal : True :="),
-        ("import Mathlib", "theorem goal : True :="),
+        ("import Mathlib", STATEMENT),
+        ("import Mathlib\ntheorem helper : True := trivial", STATEMENT),
+        ("import Mathlib", STATEMENT),
     ]
     records = [(index, {"segment": 0, "contract": contract}) for index, contract in enumerate(contracts)]
     rows = release.cohort_rows("iter1", records, release.conversion_context(), convert)
@@ -93,15 +46,12 @@ def test_one_task_per_contract_in_upstream_order():
 
 
 def test_a_rejected_row_and_a_continuation_segment_add_nothing():
-    records = [
-        (0, {"segment": 0, "contract": None}),
-        (1, {"segment": 3, "contract": ("import Mathlib", "theorem goal : True :=")}),
-    ]
+    records = [(0, {"segment": 0, "contract": None}), (1, {"segment": 3, "contract": ("import Mathlib", STATEMENT)})]
     assert release.cohort_rows("iter2", records, release.conversion_context(), convert) == []
 
 
 def test_a_release_row_records_its_task_hash_and_source_row():
-    records = [(0, {"segment": 0, "contract": ("import Mathlib", "theorem goal : True :=")})]
+    records = [(0, {"segment": 0, "contract": ("import Mathlib", STATEMENT)})]
     rows = release.cohort_rows("iter1", records, release.conversion_context(), convert)
     (row,) = rows
     assert (row.id, row.path, row.runtime) == ("goedel-iter1-0", "goedel-iter1-0", "{}")
@@ -109,7 +59,7 @@ def test_a_release_row_records_its_task_hash_and_source_row():
     assert json.loads(row.task_spec)["source"]["row"] == "iter1/train.parquet:0"
 
 
-def _write_source(path, contracts: list[Contract | None]) -> None:
+def _write_source(path, contracts: list[Fields | None]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     table = pa.table(
         {
@@ -120,7 +70,7 @@ def _write_source(path, contracts: list[Contract | None]) -> None:
     pq.write_table(table, path)
 
 
-def _pinned(tmp_path, contracts: list[Contract | None]):
+def _pinned(tmp_path, contracts: list[Fields | None]) -> dict[str, object]:
     paths = {}
     for iteration in release.ITERATIONS:
         path = tmp_path / iteration / "train.parquet"
@@ -129,20 +79,24 @@ def _pinned(tmp_path, contracts: list[Contract | None]):
     return paths
 
 
+def _pin_sources(paths, monkeypatch) -> None:
+    monkeypatch.setattr(
+        release,
+        "SOURCE_SHA256",
+        tuple((name, release.file_sha256(StoragePath(str(path)))) for name, path in paths.items()),
+    )
+
+
 def test_a_file_that_is_not_the_pinned_source_is_refused(tmp_path, monkeypatch):
-    paths = _pinned(tmp_path, [("import Mathlib", "theorem goal : True :=")])
+    paths = _pinned(tmp_path, [("import Mathlib", STATEMENT)])
     monkeypatch.setattr(release, "SOURCE_SHA256", tuple((name, "0" * 64) for name in paths))
     with pytest.raises(ValueError):
         release.cohort_rows_for(paths, convert=convert)
 
 
 def test_the_same_rows_convert_to_the_same_cohort(tmp_path, monkeypatch):
-    paths = _pinned(tmp_path, [("import Mathlib", "theorem goal : True :=")])
-    monkeypatch.setattr(
-        release,
-        "SOURCE_SHA256",
-        tuple((name, release.file_sha256(StoragePath(str(path)))) for name, path in paths.items()),
-    )
+    paths = _pinned(tmp_path, [("import Mathlib", STATEMENT)])
+    _pin_sources(paths, monkeypatch)
     first = release.cohort_rows_for(paths, convert=convert)
     second = release.cohort_rows_for(paths, convert=convert)
     assert first == second

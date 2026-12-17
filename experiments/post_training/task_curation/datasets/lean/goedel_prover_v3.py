@@ -96,7 +96,10 @@ SORRY_END = re.compile(r":=\s*(?:by\s+)?sorry\b")
 
 
 def _tool_output(content: Any) -> str | None:
-    """A tool call's whole output, or ``None`` if the sandbox kept only its head and tail or cut it."""
+    """A tool call's whole output, or ``None`` if the sandbox kept only its head and tail or cut it.
+
+    A payload that is not JSON is the sandbox's raw output; the listed size, not the payload's
+    shape, is what admits a view."""
     if not isinstance(content, str):
         return None
     try:
@@ -133,8 +136,11 @@ def _numbered_lines(output: str) -> str | None:
 
 
 def _whole_file(command: str, output: str, sizes: list[int]) -> str | None:
-    """The text of ``Main.lean`` if ``command`` showed all of it in ``output``; ``None`` for a partial view.
-    ``sizes`` are the sizes ``ls -l`` listed for it so far; the last one is its size."""
+    """The text of ``Main.lean`` if ``command`` showed all of it in ``output``, else ``None``.
+
+    The listed size decides when there is one: ``sizes`` are the sizes ``ls -l`` printed for the file
+    so far, and the last is its size. Without one, only a command that prints the file and nothing
+    else counts, and a numbered view must start at line 1 and stay contiguous."""
     command = command.strip()
     if NUMBERED_VIEW.search(command):
         text = _numbered_lines(output)
@@ -200,7 +206,8 @@ def _extract_main_lean(messages: list[dict[str, Any]], target: str) -> tuple[str
     return None
 
 
-def _is_initial_segment(data: dict[str, Any], _context: ConversionContext | None) -> bool:
+def is_initial_segment(data: dict[str, Any], _context: ConversionContext | None) -> bool:
+    """Whether the row is the trajectory's initial segment, the only one with a pre-edit file."""
     return data.get("segment") == 0
 
 
@@ -269,7 +276,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     REVISION,
                     (source_file(iteration),),
                     SourceFormat.PARQUET,
-                    select=_is_initial_segment,
+                    select=is_initial_segment,
                 ),
                 convert=convert_goedel_prover_v3,
                 version=RECIPE_VERSION,

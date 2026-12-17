@@ -37,6 +37,7 @@ from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 impo
     REVISION,
     convert_goedel_prover_v3,
     input_sha256,
+    is_initial_segment,
     source_file,
 )
 from experiments.post_training.task_curation.datasets.lean.lean_grade import Contract
@@ -112,19 +113,18 @@ def cohort_rows(
     A row whose initial segment another row already froze under the same contract adds nothing:
     both would ask for the same proof under the same grader. Rows the converter rejects stay out.
     """
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[Contract] = set()
     rows: list[CohortRow] = []
     for index, data in records:
-        if data.get("segment") != 0:
+        if not is_initial_segment(data, context):
             continue
         converted = convert(raw_row(iteration, index, data), context)
         if isinstance(converted, ImportRejection):
             continue
         contract = contract_of(converted)
-        key = (contract.prefix, contract.statement, contract.target)
-        if key in seen:
+        if contract in seen:
             continue
-        seen.add(key)
+        seen.add(contract)
         spec = converted.model_dump_json()
         rows.append(CohortRow(converted.id, converted.id, spec, hashlib.sha256(spec.encode()).hexdigest()))
     return rows
