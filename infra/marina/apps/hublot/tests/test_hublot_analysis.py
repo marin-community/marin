@@ -1,0 +1,320 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+from contextlib import closing
+from json import dumps
+
+import pyarrow as pa
+import pytest
+from fastapi.testclient import TestClient
+from finestore.rl.rollouts import RolloutLog, RolloutMetric
+from finestore.rl.run_records import AttemptRecord, update_attempt
+from finestore.store import DataStore
+from finestore.testing.simulated_s3 import simulated_s3
+from rigging.filesystem.storage_path import StoragePath
+
+from infra.marina.apps.hublot.backend.analysis_records import FATE_TABLE, TRACE_TABLE, UPDATE_TABLE
+from infra.marina.apps.hublot.backend.app import RunArchive, hublot_api
+from infra.marina.apps.hublot.backend.queries import Execution
+from infra.marina.apps.hublot.tests.test_hublot_app import rollout_fixture
+
+ROOT = "s3://analysis-test/run-records"
+EXECUTION = Execution("fixture", "iris:x37", "/fixtures/analysis")
+KEY = {"run": EXECUTION.link_id}
+
+
+def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
+    class Finelog:
+        def query(self, query, *, max_rows):
+            assert EXECUTION.predicate in query
+            return pa.Table.from_pylist([])
+
+    with simulated_s3(latency=0), DataStore.open(ROOT) as store:
+        fate = store.table(FATE_TABLE, primary_key=("attempt_id", "rollout_id"))
+        shared = {
+            "attempt_id": "native",
+            "task_id": "task",
+            "family": "code",
+            "source": "tools",
+            "lease_policy_step": 5,
+            "response_tokens": 20,
+            "run_id": "run",
+            "execution_uid": EXECUTION.uid,
+            "prompt_uid": "prompt",
+            "loop_hits": ["repeat"],
+        }
+        fate.extend(
+            [
+                shared
+                | {
+                    "rollout_id": "kept",
+                    "fate": "trained",
+                    "consume_step": 7,
+                    "lag": 2,
+                    "loss_tokens": 10,
+                    "reward_raw": 1.0,
+                    "log_ratio_abs_max": 2.0,
+                    "stop_reason": "done",
+                    "response_tokens": 21,
+                    "tis_cap": 2.0,
+                    "first_nonfinite_token": 19,
+                    "first_nonfinite_field": "trainer_logprob",
+                },
+                shared
+                | {
+                    "rollout_id": "timed-out",
+                    "fate": "dropped",
+                    "fate_reason": "timeout",
+                    "stop_reason": "total_turn_timeout",
+                    "timeout_kind": "total_turn",
+                    "reward_raw": 0.0,
+                },
+                shared
+                | {
+                    "rollout_id": "equal",
+                    "fate": "no_signal",
+                    "fate_reason": "all_fail",
+                    "reward_raw": 0.0,
+                    "consume_step": 7,
+                    "lag": 2,
+                    "stop_reason": "done",
+                },
+                shared
+                | {
+                    "rollout_id": "other",
+                    "family": "math",
+                    "lease_policy_step": 5,
+                    "consume_step": 8,
+                    "lag": 3,
+                    "fate": "trained",
+                    "loss_tokens": 8,
+                    "log_ratio_abs_max": 1.0,
+                    "stop_reason": "done",
+                    "reward_raw": 0.5,
+                },
+            ]
+        )
+        tokens = store.table(TRACE_TABLE, primary_key=("attempt_id", "rollout_id"))
+        token = {
+            "attempt_id": "native",
+            "turn_index": [1] * 21,
+            "token_ids": list(range(21)),
+            "consume_step": 7,
+            "behavior_logprob": [-2.0] * 21,
+            "advantage": [0.25] * 21,
+            "loss_mask": [1.0] * 21,
+        }
+        tokens.extend(
+            [
+                token
+                | {
+                    "rollout_id": "kept",
+                    "trainer_logprob": [-2.0] * 18 + [-1.0, float("inf"), float("nan")],
+                    "nonfinite_field": [None] * 19 + ["trainer_logprob"] * 2,
+                    "flags": ["nonfinite"],
+                },
+                token | {"rollout_id": "equal", "trainer_logprob": [-1.0] * 21, "nonfinite_field": None},
+            ]
+        )
+        updates = store.table(UPDATE_TABLE, primary_key=("attempt_id", "step"))
+        updates.extend(
+            {
+                "attempt_id": "native",
+                "step": step,
+                "raw_grad_norm": norm,
+                "grad_norm_z": 0.0,
+                "grad_norm_median_window": 8.0,
+                "grad_norm_mad_window": 4.0,
+                "loss": 0.1,
+                "tis_truncated_fraction": 0.04,
+                "nonfinite": {"grad": 0},
+                "trained_rollouts": 1,
+                "trained_loss_tokens": 10,
+            }
+            for step, norm in enumerate([0.9, 1.0, 1.1, 1.2, 1.05, 1.0, 1.1, 3.0])
+        )
+        store.flush()
+        update_attempt(
+            store,
+            AttemptRecord(
+                run_id="run",
+                attempt_id="native",
+                config={
+                    "environment": {
+                        "task_sessions": {
+                            "session": {"total_turn_timeout": 90},
+                            "task_spec": {"by_dataset": {"tools": {"total_turn_timeout": 45}}},
+                        }
+                    },
+                },
+            ),
+        )
+        archive_rows = [
+            rollout_fixture("native", key, size=18, task="task")
+            for key in ("kept", "timed-out", "equal", "other", "old")
+        ]
+        for record in archive_rows:
+            record.attempt.group_id = "lease" if record.attempt.rollout_id in {"kept", "equal"} else "other-lease"
+            record.attempt.policy_step = 6 if record.attempt.rollout_id == "old" else 5
+            if record.attempt.rollout_id == "timed-out":
+                record.attempt.metrics = [
+                    RolloutMetric(name="timing/conversation", value=44.0),
+                    RolloutMetric(name="timing/attempt", value=68.0),
+                ]
+        with closing(RolloutLog(ROOT)) as log:
+            log.write(archive_rows, {})
+        api = TestClient(
+            hublot_api(
+                lambda _: Finelog(),
+                finelog_key="analysis-native",
+                run_archive=RunArchive(EXECUTION, StoragePath(ROOT), 0, attempt_id="native"),
+            )
+        )
+        response = api.get("/analysis", params=KEY | {"group_by": "family"})
+        assert response.status_code == 200, response.text
+        report = response.json()
+        assert report["coverage"] == {"rollouts": 5, "classified": 4}
+        code, math, unknown = report["slices"]["rows"]
+        assert code["label"] == "code" and code["count"] == 3
+        assert code["share"] == 0.6
+        assert code["interval"] == pytest.approx([0.23072, 0.88238], abs=0.00002)
+        assert code["yield"] == pytest.approx(10 / 61)
+        assert code["elapsed"]["median"] == 68.0
+        assert report["stops"]["limits"] == [["tools", "total_turn", 45]]
+        assert report["stops"]["rows"][0]["elapsed"]["median"] == 44.0
+        assert math["yield"] == pytest.approx(8 / 20)
+        assert unknown["label"] is None and unknown["yield"] is None
+        assert [point["step"] for point in report["updates"] if (point["grad_norm_z"] or 0) > 6] == [7]
+        assert report["updates"][-1]["nonfinite_counts"] == {"grad": 0}
+        pin = {"commit_id": report["commit_id"], "revision": report["revision"]}
+        task_slice = api.get("/analysis/slices", params=KEY | pin | {"group_by": "task", "offset": 0}).json()
+        assert [(row["label"], row["count"]) for row in task_slice["rows"]] == [("task", 5)]
+        assert api.get("/analysis", params=KEY | {"first": 7, "last": 5}).status_code == 422
+
+        report = api.get("/analysis", params=KEY | {"first": 5, "last": 5, "family": "code"}).json()
+        assert report["fate_steps"][0]["generated_tokens"] == 61
+        assert report["fate_steps"][0]["yield"] == pytest.approx(10 / 61)
+        chosen = api.get("/analysis/rollouts", params=KEY | pin | {"step": 5, "scatter": True, "family": "code"}).json()
+        assert [row["rollout_id"] for row in chosen["rows"]] == ["kept"]
+        consumed = api.get("/analysis/rollouts", params=KEY | pin | {"step": 7, "consumed": True}).json()
+        assert sorted(row["rollout_id"] for row in consumed["rows"]) == ["equal", "kept"]
+        assert consumed["families"] == [{"family": "code", "groups": 1}]
+
+        query = KEY | pin | {"rollout": "kept", "attempt": "native", "limit": 8}
+        response = api.get("/analysis/trace", params=query)
+        assert response.status_code == 200, response.text
+        trace = response.json()
+        assert trace["status"] == "available" and trace["flags"] == ["nonfinite"]
+        assert [row["token_index"] for row in trace["tokens"]] == list(range(11, 19))
+        assert trace["tokens"][-1]["tis_weight"] == 2.0
+        assert trace["tokens"][-1]["clipped"] is None
+        assert trace["next"] == 19
+        final = api.get("/analysis/trace", params=query | {"offset": 19}).json()
+        before, observed = final["tokens"]
+        assert before["ratio"] == "+Inf"
+        assert observed["trainer_logprob"] == "NaN" and observed["ratio"] == "NaN"
+        assert final["rollout"]["first_nonfinite_token"] == before["token_index"] == 19
+
+        wrong = api.get("/analysis/trace", params=KEY | {"rollout": "kept", "attempt": "foreign"})
+        assert wrong.status_code == 404
+
+
+def test_analysis_joins_legacy_rollouts_by_prompt_and_lease():
+    with simulated_s3(latency=0):
+        a = rollout_fixture("native", "old-lease", size=4, task="task-a")
+        b = rollout_fixture("native", "new-lease", size=9, task="task-b")
+        missing = rollout_fixture("native", "unjoined", size=1, task="task-c")
+        dynamic = rollout_fixture("native", "dynamic", size=1, task="task-d")
+        duplicate = rollout_fixture("native", "duplicate", size=1, task="task-e")
+        short = rollout_fixture("native", "short", size=1, task="task-f")
+        for index, record in enumerate((a, b, missing, dynamic, duplicate, short)):
+            record.attempt.native_uid = "same-prompt"
+            record.attempt.group_id = f"lease-{index}"
+            record.attempt.policy_step = 3 + index
+            record.attempt.outcome.reward = 1.0
+        b.attempt.stop_reason = "total_turn_timeout"
+        with closing(RolloutLog(ROOT)) as log:
+            log.write([a, b, missing, dynamic, duplicate, short], {})
+
+        class Finelog:
+            def query(self, _query, *, max_rows):
+                return pa.Table.from_pylist(
+                    [
+                        {
+                            "name": "rollout_group_disposition",
+                            "timestamp_ms": 100,
+                            "body_json": dumps(
+                                {
+                                    "uid": "same-prompt",
+                                    "rollout_policy_step": lease,
+                                    "trajectory_count": 1,
+                                    "primary_rejection": reason,
+                                }
+                            ),
+                            "attributes_json": {"step": str(consume), "disposition": disposition, "source": "train"},
+                        }
+                        for lease, consume, disposition, reason in [
+                            (3, 4, "consumed", None),
+                            (4, 6, "fully_masked", "fully_masked"),
+                            (6, 8, "dynamic_sampling", "dynamic_sampling"),
+                            (7, 9, "duplicate_uid", "duplicate_uid"),
+                            (8, 10, "below_minimum_group_size", "below_minimum_group_size"),
+                        ]
+                    ]
+                )
+
+        api = TestClient(
+            hublot_api(
+                lambda _: Finelog(),
+                finelog_key="analysis-legacy",
+                run_archive=RunArchive(EXECUTION, StoragePath(ROOT), 0, attempt_id="native"),
+            )
+        )
+        report = api.get("/analysis", params=KEY).json()
+        assert report["coverage"] == {"rollouts": 6, "classified": 5}
+        assert report["fate_totals"]["drops"] == {
+            "timeout": 1,
+            "dynamic_sampling": 1,
+            "duplicate_uid": 1,
+            "below_minimum_group_size": 1,
+        }
+        assert report["trace_available"] is False
+        assert report["fate_steps"][0]["fates"]["all_pass"]["count"] == 1
+        chosen = api.get("/analysis/rollouts", params=KEY | {"fate": "timeout"}).json()["rows"]
+        assert [(row["step"], row["rollout_id"], row["response_tokens"]) for row in chosen] == [(4, "new-lease", 11)]
+        assert api.get("/analysis/rollouts", params=KEY | {"fate": "unclassified"}).json()["total"] == 1
+        assert (
+            api.get("/analysis/trace", params=KEY | {"attempt": "native", "rollout": "old-lease"}).json()["tokens"] == []
+        )
+
+
+def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path, monkeypatch):
+    path = tmp_path / "lineage.json"
+    path.write_text(
+        dumps(
+            {
+                "run_ids": [EXECUTION.link_id],
+                "cached_only": True,
+                "verified_continuation": True,
+                "boundaries": [6],
+                "attempts": [
+                    {
+                        "id": "parent",
+                        "rows": [
+                            {"policy/step": step, "policy/raw_grad_norm": norm}
+                            for step, norm in enumerate([0.9, 1.0, 1.1, 1.2, 1.0, 1.1])
+                        ],
+                    },
+                    {"id": "resume", "rows": [{"policy/step": 6, "policy/raw_grad_norm": 3.0}]},
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("HUBLOT_ANALYSIS_SNAPSHOT", str(path))
+    api = TestClient(hublot_api(lambda _: None, finelog_key="analysis-lineage"))
+    response = api.get("/analysis", params=KEY | {"first": 6, "last": 6})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["boundaries"] == [6]
+    assert [row["attempt_id"] for row in data["updates"]] == ["resume"]
+    assert data["updates"][0]["grad_norm_z"] == pytest.approx(26.3050993)

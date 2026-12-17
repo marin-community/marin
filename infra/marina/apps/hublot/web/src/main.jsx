@@ -2,8 +2,6 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { hasRolloutDetail } from './rolloutLinks.js';
 import { LiveStatus, usePoll } from './Live.jsx';
-import { Flow } from './Flow.jsx';
-import { InspectorCard, MetricsProgress } from './Inspector.jsx';
 import { NodeInfo } from './NodeInfo.jsx';
 import { ChartLegend, FlowLegend, TimeLegend } from './Legends.jsx';
 import {
@@ -21,6 +19,10 @@ import './style.css';
 const minRange = MIN_WINDOW_MS;
 const appBase = import.meta.env.BASE_URL;
 const Rollouts = lazy(() => import('./Rollouts.jsx'));
+const Analysis = lazy(() => import('./analysis/Analysis.jsx'));
+const Flow = lazy(() => import('./Flow.jsx').then((module) => ({ default: module.Flow })));
+const InspectorCard = lazy(() => import('./Inspector.jsx').then((module) => ({ default: module.InspectorCard })));
+const MetricsProgress = lazy(() => import('./Inspector.jsx').then((module) => ({ default: module.MetricsProgress })));
 const metricSettleMs = 350;
 const busyRetryLimitMs = 30_000;
 const metricCacheSize = 3;
@@ -224,19 +226,20 @@ function OpeningRun() {
 function runLocation() {
   const search = window.location.search;
   const params = new URLSearchParams(search);
+  const view = params.get('view');
   return {
     id: params.get('run') ?? '',
     date: params.get('date') ?? '',
     commitId: params.get('commit_id'),
     detail: hasRolloutDetail(params),
-    view: params.get('view') === 'rollouts' ? 'rollouts' : 'overview',
+    view: ['rollouts', 'analysis'].includes(view) ? view : 'overview',
     search,
   };
 }
 
 function runViewLink(run, date, view, commitId) {
   const params = lookupParams(run, date);
-  if (view === 'rollouts') params.set('view', view);
+  if (view !== 'overview') params.set('view', view);
   if (commitId) params.set('commit_id', commitId);
   return '?' + params;
 }
@@ -568,7 +571,7 @@ function App() {
         locating = false;
         const execution = result.run;
         setResolution({ id, date, runView, result });
-        if (runView === 'rollouts') {
+        if (runView !== 'overview') {
           setLoad({ state: 'ready' });
           return;
         }
@@ -853,7 +856,7 @@ function App() {
       {resolved && <div className="run-banner">
         <RunHeading model={model ?? resolved} />
         <nav className="run-navigation" aria-label="Run views">
-          {[['overview', 'Overview'], ['rollouts', 'Rollouts']].map(([key, label]) =>
+          {[['overview', 'Overview'], ['rollouts', 'Rollouts'], ['analysis', 'Analysis']].map(([key, label]) =>
             <a key={key} href={key === runView ? navigation.search
               : key === 'rollouts' && rolloutLocation?.run === resolved.run.id
                 ? rolloutLocation.search : runViewLink(resolved.run.id, date, key, navigation.commitId)} onClick={followLink}
@@ -892,6 +895,10 @@ function App() {
             read={readForeground} navigate={navigate} followLink={followLink} />
         </Suspense>
       </main>}
+      {runView === 'analysis' && resolved && <Suspense fallback={<p role="status">Opening Analysis…</p>}>
+        <Analysis key={resolved.run.id} run={resolved.run} window={resolved.window} date={date}
+          search={navigation.search} navigate={navigate} followLink={followLink} read={readForeground} TimeBar={TimeBar} />
+      </Suspense>}
       {runView === 'overview' && model && range && <main className="dashboard">
         <LiveStatus ended={ended} paused={paused} checked={refresh.checked ?? checked} latest={model.window.to - 1}
           refreshing={refresh.busy} error={refresh.error}
@@ -979,4 +986,6 @@ function App() {
   );
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(<Suspense fallback={<main className="empty"><OpeningRun /></main>}>
+  <App />
+</Suspense>);

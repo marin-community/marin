@@ -35,7 +35,7 @@ from rigging.credentials import iap_provider_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
-from . import archive, queries, rollouts
+from . import analysis, archive, queries, rollouts
 from .project import driver_facts, run_facts, telemetry_rows
 from .queries import Execution, Window
 from .query_contract import (
@@ -717,6 +717,15 @@ def hublot_api(
         with finelog_reader() as read:
             root = _rollout_archive_path(read, match, int(time.time() * 1000))
         return archive.open_archive(root, commit_id=commit_id) if root is not None else None
+
+    api.include_router(
+        analysis.analysis_router(
+            resolve_archive_view,
+            _rollout_lookup,
+            finelog_reader,
+            attempt_id=run_archive.attempt_id if run_archive is not None else None,
+        )
+    )
 
     def prepare_rollouts(lookup: rollouts.RunLookup) -> rollouts.RolloutSummary | JSONResponse:
         def build(previous: rollouts.RolloutSummary | None) -> rollouts.RolloutSummary | None:
