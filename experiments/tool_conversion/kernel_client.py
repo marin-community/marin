@@ -3,10 +3,12 @@
 
 """Example client written into the workspace by a visible Bash setup call.
 
-This executes stdin in a local IPython kernel when the setup call could start one,
-and otherwise runs the cell directly in this interpreter. It is not a model-facing
-tool and is not silently installed: a converted demonstration must include its
-file creation and kernel startup before invoking it through Bash.
+This executes stdin in a local IPython kernel when the setup call could start one.
+When setup launched no kernel, or the connection file does not appear before the
+startup deadline, it runs the cell directly in this interpreter instead. A kernel
+that writes the file and then fails to become ready surfaces that failure. It is not a
+model-facing tool and is not silently installed: a converted demonstration must
+include the setup call that writes this file before invoking it through Bash.
 Read README.md, "Scope and limits — read before reuse", before using this entry point.
 """
 
@@ -23,6 +25,9 @@ except ImportError:
     BlockingKernelClient = None
 
 KERNEL_STARTUP_SECONDS = 30
+CONNECTION_FILE = "kernel.json"
+CELL_FILENAME = "<cell>"
+PID_FILE = "kernel.pid"
 DIRECT_NOTICE = "kernel unavailable; executing the cell directly — state does not persist between cells"
 
 
@@ -42,12 +47,12 @@ def run_cell_direct() -> None:
         workspace = os.getcwd()
         if workspace not in sys.path:
             sys.path.insert(0, workspace)
-        module = ast.parse(sys.stdin.read(), "<cell>", "exec")
+        module = ast.parse(sys.stdin.read(), CELL_FILENAME, "exec")
         last_expression = module.body.pop() if module.body and isinstance(module.body[-1], ast.Expr) else None
         scope = {"__name__": "__main__"}
-        exec(compile(module, "<cell>", "exec"), scope)
+        exec(compile(module, CELL_FILENAME, "exec"), scope)
         if last_expression is not None:
-            value = eval(compile(ast.Expression(last_expression.value), "<cell>", "eval"), scope)
+            value = eval(compile(ast.Expression(last_expression.value), CELL_FILENAME, "eval"), scope)
             if value is not None:
                 print(repr(value), flush=True)
     except SystemExit:
@@ -59,14 +64,14 @@ def run_cell_direct() -> None:
         raise SystemExit(1)
 
 
-def kernel_exited(connection_file: Path) -> bool:
-    """Whether the kernel launched by the setup call is no longer running."""
+def kernel_unavailable(pid_file: Path) -> bool:
+    """Whether the recorded kernel process is gone, or its process record is unusable."""
     try:
-        pid = int(connection_file.with_name("kernel.pid").read_text())
-    except FileNotFoundError:
-        return False
+        pid = int(pid_file.read_text())
     except ValueError:
-        return False
+        return True
+    if pid <= 0:
+        return True
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -78,14 +83,15 @@ def kernel_exited(connection_file: Path) -> bool:
 
 def main() -> None:
     connection_file = Path(sys.argv[1])
-    if BlockingKernelClient is None or connection_file.with_name("no-kernel").exists():
+    pid_file = connection_file.with_name(PID_FILE)
+    if BlockingKernelClient is None or not pid_file.exists():
         run_cell_direct()
         return
     deadline = time.monotonic() + KERNEL_STARTUP_SECONDS
     while not connection_file.exists():
-        if time.monotonic() >= deadline or kernel_exited(connection_file):
-            # The kernel never started (no deps or a failed launch): degrade to direct
-            # execution rather than failing every cell of the conversation.
+        if time.monotonic() >= deadline or kernel_unavailable(pid_file):
+            # The kernel exited or never wrote its connection file, so degrade to
+            # direct execution rather than failing every cell of the conversation.
             run_cell_direct()
             return
         time.sleep(0.01)

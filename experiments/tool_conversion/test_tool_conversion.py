@@ -15,10 +15,11 @@ from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from transformers.utils.chat_template_utils import render_jinja_template
 
-from experiments.tool_conversion import kernel
+from experiments.tool_conversion import kernel_client
 from experiments.tool_conversion.archive import archive_bytes, commit_batch, read_json, write_immutable
 from experiments.tool_conversion.convert import CampaignScopeError, Disposition, convert_trace, parse_trace
 from experiments.tool_conversion.export import digest, export_conversion
+from experiments.tool_conversion.kernel_client import CONNECTION_FILE, PID_FILE
 from experiments.tool_conversion.run import run
 
 
@@ -149,6 +150,19 @@ def test_unreviewed_selection_is_rejected_before_creating_outputs(tmp_path):
     assert not (tmp_path / "output").exists()
 
 
+def run_isolated_client(tmp_path, code, *, cwd=None):
+    client = Path(kernel_client.__file__)
+    # Skip site initialization so these cases do not depend on installed Jupyter packages.
+    return subprocess.run(
+        [sys.executable, "-I", "-S", str(client), str(tmp_path / CONNECTION_FILE)],
+        input=code,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
 @pytest.mark.parametrize(
     "code,expected_stdout,expected_exit_code",
     [
@@ -161,15 +175,7 @@ def test_unreviewed_selection_is_rejected_before_creating_outputs(tmp_path):
     ids=["success", "error", "final-expression", "assignment-only", "bare-expression"],
 )
 def test_kernel_client_runs_cells_without_jupyter(tmp_path, code, expected_stdout, expected_exit_code):
-    client = Path(kernel.__file__).with_name("kernel_client.py")
-    # Skip site initialization so the test does not depend on installed Jupyter packages.
-    result = subprocess.run(
-        [sys.executable, "-I", "-S", str(client), str(tmp_path / "kernel.json")],
-        input=code,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    result = run_isolated_client(tmp_path, code)
     assert result.returncode == expected_exit_code
     assert result.stdout == expected_stdout
     assert result.stderr
@@ -177,29 +183,54 @@ def test_kernel_client_runs_cells_without_jupyter(tmp_path, code, expected_stdou
 
 def test_kernel_client_fallback_imports_workspace_modules(tmp_path):
     (tmp_path / "solution.py").write_text("def answer():\n    return 42\n")
-    client = Path(kernel.__file__).with_name("kernel_client.py")
-    result = subprocess.run(
-        [sys.executable, "-I", "-S", str(client), str(tmp_path / "kernel.json")],
-        input="from solution import answer\nanswer()",
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
+    result = run_isolated_client(tmp_path, "from solution import answer\nanswer()", cwd=tmp_path)
     assert (result.returncode, result.stdout) == (0, "42\n")
 
 
-def test_kernel_client_skips_the_startup_wait_when_setup_skipped_the_launch(tmp_path):
-    (tmp_path / "no-kernel").write_text("")
-    client = Path(kernel.__file__).with_name("kernel_client.py")
-    result = subprocess.run(
-        [sys.executable, "-I", "-S", str(client), str(tmp_path / "kernel.json")],
-        input="print('no wait')",
-        capture_output=True,
-        text=True,
-        timeout=2,
+def run_client_without_a_running_kernel(
+    monkeypatch, capsys, connection_file: Path, code: str, expected_stdout: str
+) -> list[float]:
+    """Run the client with a kernel client that must not be used, returning the delays it took."""
+
+    class UnusedKernel:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("connected to a kernel that is not running")
+
+    sleeps: list[float] = []
+    clock = iter(range(10_000))
+    monkeypatch.setattr(kernel_client.time, "sleep", sleeps.append)
+    monkeypatch.setattr(kernel_client.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(kernel_client, "BlockingKernelClient", UnusedKernel)
+    monkeypatch.setattr(sys, "argv", ["cell.py", str(connection_file)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(code))
+    kernel_client.main()
+    assert capsys.readouterr().out == expected_stdout
+    return sleeps
+
+
+def test_kernel_client_skips_the_startup_wait_when_setup_did_not_launch_a_kernel(tmp_path, monkeypatch, capsys):
+    sleeps = run_client_without_a_running_kernel(
+        monkeypatch, capsys, tmp_path / CONNECTION_FILE, "print('no wait')", "no wait\n"
     )
-    assert (result.returncode, result.stdout) == (0, "no wait\n")
+    assert sleeps == []
+
+
+def test_kernel_client_falls_back_when_the_launched_kernel_exited(tmp_path, monkeypatch, capsys):
+    exited = subprocess.Popen([sys.executable, "-c", "pass"])
+    exited.wait()
+    (tmp_path / PID_FILE).write_text(str(exited.pid))
+    sleeps = run_client_without_a_running_kernel(
+        monkeypatch, capsys, tmp_path / CONNECTION_FILE, "print('exited')", "exited\n"
+    )
+    assert sleeps == []
+
+
+def test_kernel_client_falls_back_when_the_kernel_process_record_is_unusable(tmp_path, monkeypatch, capsys):
+    (tmp_path / PID_FILE).write_text("not a pid")
+    sleeps = run_client_without_a_running_kernel(
+        monkeypatch, capsys, tmp_path / CONNECTION_FILE, "print('record unusable')", "record unusable\n"
+    )
+    assert sleeps == []
 
 
 def test_parallel_notebook_calls_do_not_imply_cell_execution_order():
