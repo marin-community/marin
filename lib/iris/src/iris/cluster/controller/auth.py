@@ -750,7 +750,7 @@ def create_controller_auth(
     )
     finelog_token_provider = build_finelog_token_provider(
         jwt_mgr.signer,
-        cluster_name,
+        jwt_mgr.signer.issuer,
         ttl_seconds=FINELOG_TOKEN_TTL_SECONDS,
         refresh_margin=FINELOG_TOKEN_REFRESH_MARGIN_SECONDS,
     )
