@@ -1,16 +1,13 @@
 """Task backend admission must use the composed launch configuration."""
 
-import base64
-import json
-import tempfile
 from pathlib import Path
 
 import pytest
 import yaml
 from omegaconf import OmegaConf
 from shellbox.backends.local.machine import SandboxUnavailable
-from shellbox.machine import Backend
-from marinskyrl.task_machine_factories import task_machine_factories
+from shellbox.machine import HostImage, MachineSpec, MachineStartupRefused, UnsupportedMachineSpec
+from skyrl_train.rollouts.task_worker import machine_contexts
 from skyrl_gym.rollout_specs import shell_harness
 from skyrl_train.dataset.tasks import source_row_task
 
@@ -27,86 +24,28 @@ def composed_config(settings: dict):
     ).config
 
 
-def test_explicit_empty_local_settings_reach_the_host_capability_check(monkeypatch):
-    config = composed_config({"local": {}})
-    assert OmegaConf.to_container(config.environment.task_sessions.local) == {}
-    # A host without the supported local sandbox must reject admission. A dropped
-    # empty mapping previously silently omitted this backend instead.
+@pytest.mark.asyncio
+async def test_listed_local_backend_reaches_the_host_capability_check(monkeypatch):
+    config = composed_config({"factory_order": ["local"]})
     monkeypatch.setattr("shellbox.backends.local.machine.sys.platform", "darwin")
-    with pytest.raises(SandboxUnavailable):
-        task_machine_factories(config.environment.task_sessions)
+    machines, _ = machine_contexts(config.environment.task_sessions)
+    with pytest.raises(MachineStartupRefused) as refused:
+        async with machines.allocate_machine(MachineSpec(HostImage())):
+            pytest.fail("The host does not support Local")
+    assert isinstance(refused.value.__cause__, SandboxUnavailable)
 
 
-def test_local_settings_without_a_pull_token_stay_anonymous(monkeypatch):
-    config = composed_config({"local": {}})
-
-    built = {}
-
-    def factory(**kwargs):
-        built.update(kwargs)
-        return object()
-
-    monkeypatch.setattr("marinskyrl.task_machine_factories.LocalMachineFactory", factory)
-    task_machine_factories(config.environment.task_sessions)
-    assert built["authfile"] is None
-    # The production wiring: a temp-filesystem cache (same device as clone
-    # bundles). Bare local runs carry no registry images, so they never clone
-    # a rootfs and stay constructible on any host.
-    assert built["image_cache"] == Path(tempfile.gettempdir()) / ".cache/shellbox/images"
-    assert built["reflink_required"] is False
+def test_local_options_alone_cannot_enable_the_backend():
+    config = composed_config({"local": {"image_mode": "host_only"}})
+    machines, _ = machine_contexts(config.environment.task_sessions)
+    with pytest.raises(UnsupportedMachineSpec):
+        machines.check(MachineSpec(HostImage()))
 
 
-def test_local_settings_with_registry_images_require_reflink_clones(monkeypatch):
-    config = composed_config({"local": {"registry_images": ["ghcr.io/marin-community/rl-data-nemo-skills-sandbox:latest"]}})
-
-    built = {}
-
-    def factory(**kwargs):
-        built.update(kwargs)
-        return object()
-
-    monkeypatch.setattr("marinskyrl.task_machine_factories.LocalMachineFactory", factory)
-    task_machine_factories(config.environment.task_sessions)
-    # Prepared-image runs fail closed at construction when clones can neither
-    # overlay nor reflink (#12489): a full multi-GiB copy per start is the
-    # failure the repro caught.
-    assert built["reflink_required"] is True
-
-
-def test_local_settings_write_a_private_registry_authfile(monkeypatch):
-    """A pinned private-image task needs its pull credential as a skopeo authfile."""
-    config = composed_config({"local": {"registry_pull_token_env": "GH_TEST_PULL"}})
-    monkeypatch.setenv("GH_TEST_PULL", "ghp_testtoken")
-    built = {}
-
-    def factory(**kwargs):
-        built.update(kwargs)
-        return object()
-
-    monkeypatch.setattr("marinskyrl.task_machine_factories.LocalMachineFactory", factory)
-    task_machine_factories(config.environment.task_sessions)
-    authfile = built["authfile"]
-    credentials = json.loads(authfile.read_text())
-    pair = base64.b64decode(credentials["auths"]["ghcr.io"]["auth"]).decode()
-    assert pair == "pull:ghp_testtoken"
-    assert credentials["credsStore"] == ""
-    assert authfile.stat().st_mode & 0o777 == 0o600
-
-
-def test_a_missing_pull_token_fails_admission_with_the_variable_named(monkeypatch):
-    config = composed_config({"local": {"registry_pull_token_env": "GH_MISSING_PULL"}})
-    monkeypatch.delenv("GH_MISSING_PULL", raising=False)
-    with pytest.raises(ValueError, match="GH_MISSING_PULL"):
-        task_machine_factories(config.environment.task_sessions)
-
-
-@pytest.mark.parametrize("settings", [{}, {"local": None}])
-def test_omitted_or_null_local_settings_keep_the_backend_disabled(monkeypatch, settings):
-    config = composed_config(settings)
-    monkeypatch.setattr("marinskyrl.task_machine_factories.shutil.which", lambda name: None)
-    factories = task_machine_factories(config.environment.task_sessions)
-    assert Backend.LOCAL not in factories
-    assert "shellsim" in factories
+def test_evaluation_overrides_require_an_enabled_backend():
+    config = composed_config({"factory_order": ["local"], "evaluation_backend_options": {"daytona": {}}})
+    with pytest.raises(ValueError, match="no backend in the deployment order"):
+        machine_contexts(config.environment.task_sessions)
 
 
 @pytest.mark.parametrize(

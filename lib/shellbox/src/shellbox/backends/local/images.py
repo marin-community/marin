@@ -21,7 +21,10 @@ import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
-from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config
+from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
+from shellbox.machine import UnsupportedMachineSpec
+
+ROOT_IMAGE_USERS = ("0", "0:0", "root", "root:root")
 
 IMAGE_CACHE_HOME_SUBDIR = ".cache/shellbox/images"
 UNPACK_CACHE_SUBDIR = "rootfs-cache"
@@ -48,7 +51,6 @@ class PreparedLocalImage:
     workdir: str
     entrypoint: tuple[str, ...]
     arguments: tuple[str, ...]
-    user: str | None
     root_marker: str | None = None
     """A guest path that exists in ``root``; bwrap mount-identity checks read it."""
 
@@ -60,9 +62,10 @@ def image_process_defaults(image: PreparedImage) -> PreparedLocalImage:
     fails before any tree is written.
     """
     config = prepared_image_config(image)
-    if config["os"] != "linux" or config["architecture"] != "amd64":
-        raise ValueError("Only Linux amd64 images are supported")
+    validate_image_platform(config)
     process = config.get("config") or {}
+    if process.get("User") not in (None, "", *ROOT_IMAGE_USERS):
+        raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
     environment = {}
     for entry in process.get("Env") or ():
         name, separator, value = entry.partition("=")
@@ -78,7 +81,6 @@ def image_process_defaults(image: PreparedImage) -> PreparedLocalImage:
         workdir=workdir,
         entrypoint=tuple(process.get("Entrypoint") or ()),
         arguments=tuple(process.get("Cmd") or ()),
-        user=process.get("User") or None,
     )
 
 
@@ -230,22 +232,6 @@ def reflink_supported(source: Path, target: Path) -> bool:
     finally:
         probe_source.unlink(missing_ok=True)
         probe_target.unlink(missing_ok=True)
-
-
-def require_rootfs_reflink(source: Path, target: Path) -> None:
-    """Fail closed when a rootfs clone from the ``source`` tree to the ``target`` directory cannot reflink.
-
-    ``cp -a --reflink=auto`` silently falls back to a full copy when the two ends
-    sit on filesystems that cannot share extents, which turns every machine
-    start into a multi-GiB write storm and defeats unpack-once. Production
-    callers probe the real cache-to-target direction before rollout dispatch
-    and reject the layout instead of paying it per start.
-    """
-    if not reflink_supported(source, target):
-        raise RuntimeError(
-            "The local image cache and its machine clone targets must share a filesystem that"
-            f" supports reflinks: cloning {source} to {target} would be a full copy"
-        )
 
 
 def clone_rootfs(source: Path, target: Path) -> Path:

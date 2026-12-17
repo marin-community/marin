@@ -7,17 +7,18 @@ The population is the 167 test inputs of the 120 tasks in ``data/evaluation`` of
 (Apache-2.0) at f3283f727488ad98fe575ea6a5ac981e4a188e49, read from that commit's archive. The prompt and
 grid extraction follow ARC Prize's arc-agi-benchmarking runner (MIT) at
 78f2d3eacb86587d1438ab14f08fb56811eb1f1c, with the served model's sampling defaults. Each test input is
-weighted by one over its task's test-input count, so ``accuracy`` is the task-averaged pass@1 over two
-attempts. ARC Prize's headline is pass@2 (a test input counts if either attempt is correct), which the
-trial records support but the shared reducer does not compute.
+weighted by one over its task's test-input count. ``accuracy`` takes the best of a test input's two attempts,
+so it is ARC Prize's headline pass@2: a test input passes if either attempt is correct.
 """
 
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
-    Metrics,
+    Metric,
+    MetricKind,
     OperationKind,
     Sampling,
     SummaryKind,
+    TrialAggregation,
     TrialPolicy,
 )
 from taskcompendium.importers.evalchemy.arc_agi import arc_agi_2_item, convert_arc_agi_2, read_arc_agi_2
@@ -50,7 +51,14 @@ def benchmarks() -> list[EvaluationBenchmark]:
             chat_template_kwargs={},
         ),
         trials=TrialPolicy(count=ARC_AGI_2_ATTEMPTS, seed=None),
-        metrics=(Metrics.ACCURACY,),
+        metrics=(
+            Metric(
+                name="accuracy",
+                kind=MetricKind.BINARY,
+                higher_is_better=True,
+                trial_aggregation=TrialAggregation.MAX,
+            ),
+        ),
         primary_metric="accuracy",
         summary=SummaryKind.WEIGHTED_MEAN,
     )

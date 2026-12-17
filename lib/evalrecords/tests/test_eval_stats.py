@@ -34,6 +34,8 @@ from evalrecords.eval_stats import (
 from evalrecords.records import (
     BenchmarkMetadataRef,
     BenchmarkMetricRef,
+    CuratedRef,
+    CuratedSettings,
     EvalchemyRef,
     EvalRef,
     EvalRunRecord,
@@ -832,6 +834,28 @@ def test_record_adapter_flags_a_declared_item_cap():
     assert measurement is not None
     assert measurement.item_cap == 128
     assert ResultFlag.CAPPED in measurement.flags
+
+
+@pytest.mark.parametrize(
+    ("source_limit", "source_rows", "item_cap"),
+    [(None, ("a:0", "a:1"), 2), (100, (), 100), (100, ("a:0", "a:1"), 2), (1, ("a:0", "a:1"), 1)],
+    ids=["rows", "limit", "rows-under-limit", "limit-under-rows"],
+)
+def test_a_curated_runs_item_cap_is_the_most_items_it_can_admit(source_limit, source_rows, item_cap):
+    record = _record(metrics={"gsm8k": {"accuracy": 0.5}}, mechanism="curated")
+    settings = CuratedSettings(source_limit=source_limit, source_rows=source_rows)
+    record = record.model_copy(
+        update={
+            "evaluation": record.evaluation.model_copy(
+                update={"curated": CuratedRef(datasets=("d",), settings=settings)}
+            )
+        }
+    )
+
+    measurement = measurement_from_record(record)
+
+    assert measurement is not None
+    assert measurement.item_cap == item_cap
 
 
 def test_record_adapter_falls_back_to_dispersion_when_a_value_is_not_a_count():

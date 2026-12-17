@@ -10,6 +10,8 @@ hash lock, so changing a pin here changes the environment's identity and rebuild
 from dataclasses import replace
 from pathlib import Path
 
+from taskcompendium.importers.evalchemy.scorers.nltk_data import PUNKT_TAB_ENGLISH, PUNKT_TAB_SHA256, PUNKT_TAB_URL
+
 from experiments.post_training.task_curation.environment import Archive, Environment
 
 HERE = Path(__file__).resolve().parent
@@ -94,11 +96,7 @@ STACK_PYTEST_TASKS = (
     "xarray==2026.9.0",
 )
 
-PUNKT_TAB = Archive(
-    "https://raw.githubusercontent.com/nltk/nltk_data/4f15a3d89eefe9748ec1c05be495d91289197155/packages/tokenizers/punkt_tab.zip",
-    "e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106",
-    "punkt_tab/english",
-)
+PUNKT_TAB = Archive(PUNKT_TAB_URL, PUNKT_TAB_SHA256, PUNKT_TAB_ENGLISH)
 """The English Punkt sentence tokenizer the instruction-following scorers load through NLTK."""
 
 GRADER_PACKAGES = Environment(
@@ -131,12 +129,9 @@ LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/l
 """The grader packages with Lean, Mathlib and Prime Intellect's proof checker, for the Lean proof grader in
 ``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
 
-CURRICULUM_EASY_PYTEST_TASKS = (
-    # curriculum-easy (TaskTrove:DCAgent__exp_rpt_curriculum-easy) hidden tests import these at
-    # collection or run time; v1's shared lock lacked them, so the grader raised InvalidTask.
-    # Pins resolve to releases before the build's EXCLUDE_NEWER; the lock's hashes cover both
-    # linux platforms (verified aarch64 + x86_64 resolve to identical pins), so one lock serves
-    # the GB200 workers and x86 sandboxes.
+CURRICULUM_EASY_TEST_IMPORTS = (
+    # TaskTrove curriculum-easy tests need these imports. The pins predate EXCLUDE_NEWER
+    # and resolve to the same versions on Linux aarch64 and x86_64, so both use one lock.
     "boto3==1.43.108",
     "pyarrow==26.0.0",
     "pytest-asyncio==1.4.0",
@@ -145,21 +140,15 @@ CURRICULUM_EASY_PYTEST_TASKS = (
     "torch==2.14.1",
     "vcrpy==8.3.0",
 )
-"""The packages curriculum-easy v2 tests import that the grader lock lacked. Tasks whose imports
-stay outside this set drop instead: 0151 spacy+medspacy (a source-only C chain on top of an
-already-dropped task's only spacy import), 0276 rasterio+rio-cogeo (never approved), 0111
-pscript (an F3 drop regardless)."""
 
 CURRICULUM_EASY_GRADER_PACKAGES = replace(
     GRADER_PACKAGES,
     requirements=(
         *GRADER_PACKAGES.requirements,
-        *CURRICULUM_EASY_PYTEST_TASKS,
+        *CURRICULUM_EASY_TEST_IMPORTS,
     ),
 )
-"""The grader packages for the curriculum-easy v2 release: the catalog's packages plus the
-imports its hidden tests need. Kept separate from GRADER_PACKAGES so other sources' grader
-environments keep their validated identity."""
+"""A separate grader lock preserves the environment identity of the other sources."""
 
 BUILDABLE_ENVIRONMENTS = (
     GRADER_PACKAGES,

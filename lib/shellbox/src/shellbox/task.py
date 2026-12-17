@@ -10,10 +10,10 @@ from types import MappingProxyType
 from typing import Protocol
 
 from shellbox.machine import (
+    Backend,
     Command,
     ExitReason,
     Machine,
-    MachineFactory,
     MachineSpec,
     NetworkPolicy,
     UnsupportedMachineSpec,
@@ -146,10 +146,32 @@ class Task:
         await asyncio.shield(self._closing)
 
 
-class TaskFactory(MachineFactory, Protocol):
-    """A factory accepting singleton and multi-container task descriptions."""
+class MachineFactory(Protocol):
+    """Match machine and task requirements and create their resources."""
 
-    async def create_task(self, spec: TaskSpec) -> Task: ...
+    @property
+    def backend(self) -> Backend: ...
+
+    def matches(self, spec: MachineSpec) -> bool: ...
+
+    async def create(self, spec: MachineSpec) -> Machine: ...
+
+    async def create_queued(self, spec: MachineSpec, admitted: asyncio.Event) -> Machine:
+        """Create a machine and set ``admitted`` when its start leaves any admission queue.
+
+        A factory that queues starts behind a node-level cap sets the event once its
+        start is admitted, so a caller bounds only the startup work that follows and
+        a start waiting in the queue keeps its whole budget. A factory without a
+        queue sets the event before it starts, because all of its work is startup.
+        """
+        admitted.set()
+        return await self.create(spec)
+
+    def matches_task(self, _spec: TaskSpec, /) -> bool:
+        return False
+
+    async def create_task(self, _spec: TaskSpec, /) -> Task:
+        raise UnsupportedMachineSpec("This factory does not start grouped tasks")
 
 
 async def wait_service_ready(machine: Machine, probe: ReadinessProbe) -> None:

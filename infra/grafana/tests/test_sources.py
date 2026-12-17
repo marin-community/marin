@@ -6,13 +6,18 @@
 import json
 from datetime import UTC, datetime, timedelta
 
+import finelog_source as finelog_source_mod
 import httpx
+import iris_source as iris_source_mod
+import jwt
 import pyarrow as pa
 import pytest
-from config import ClusterTarget
+from config import CloudflareAccessCredentials, ClusterTarget, Ed25519FinelogAuth, StaticFinelogAuth
 from conftest import bridge_config
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from errors import FinelogUnavailableError, UpstreamError
 from finelog.errors import StatsError
 from finelog_health import FinelogRole
@@ -137,77 +142,85 @@ def test_finelog_relay_status_calls_connect_json_without_a_new_client_release():
     assert source.relay_status()[0].cluster == "cw-a"
 
 
+def test_finelog_direct_url_skips_gce_discovery_and_sends_bearer_token(monkeypatch):
+    monkeypatch.setattr(
+        finelog_source_mod,
+        "resolve_internal_ip",
+        lambda *_args, **_kwargs: pytest.fail("GCE discovery should not run when finelog_url is set"),
+    )
+    direct = ClusterTarget(
+        name="marin",
+        project="p",
+        zone="z",
+        instance_filter="f",
+        controller_filter="c",
+        finelog_url="https://finelog.oa.dev/",
+    )
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://finelog.oa.dev/finelog.stats.StatsService/ListRelayStatus"
+        seen_auth.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"senders": []})
+
+    source = FinelogSource(direct, timeout_ms=5_000, auth=StaticFinelogAuth("tok-123"))
+    source._relay_http = httpx.Client(transport=httpx.MockTransport(handler))
+
+    assert source._resolve_address("finelog-marin") == "https://finelog.oa.dev"
+    assert source.relay_status() == ()
+    assert seen_auth == ["Bearer tok-123"]
+
+    # Verify the Connect interceptor on LogClient injects the same bearer header.
+    class _FakeCtx:
+        def __init__(self) -> None:
+            self._headers: dict[str, str] = {}
+
+        def request_headers(self) -> dict[str, str]:
+            return self._headers
+
+    ctx = _FakeCtx()
+    (interceptor,) = source._client._interceptors
+    interceptor.on_start_sync(ctx)
+    assert ctx.request_headers()["authorization"] == "Bearer tok-123"
+
+
+def test_finelog_ed25519_auth_mints_verifiable_jwt_and_rejects_bad_pem():
+    private_key = Ed25519PrivateKey.generate()
+    private_pem = private_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("utf-8")
+    direct = ClusterTarget(
+        name="marin",
+        project="p",
+        zone="z",
+        instance_filter="f",
+        controller_filter="c",
+        finelog_url="https://finelog.oa.dev",
+    )
+    tokens: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        header = request.headers["authorization"]
+        assert header.startswith("Bearer ")
+        tokens.append(header.removeprefix("Bearer "))
+        return httpx.Response(200, json={"senders": []})
+
+    source = FinelogSource(direct, timeout_ms=5_000, auth=Ed25519FinelogAuth(private_pem, issuer="grafana"))
+    source._relay_http = httpx.Client(transport=httpx.MockTransport(handler))
+    source.relay_status()
+
+    claims = jwt.decode(tokens[0], private_key.public_key(), algorithms=["EdDSA"], audience="finelog")
+    assert claims["iss"] == "grafana"
+    assert claims["sub"] == "grafana"
+    assert claims["exp"] > claims["iat"]
+
+    with pytest.raises(ValueError, match="FINELOG_SIGNING_KEY"):
+        FinelogSource(direct, timeout_ms=5_000, auth=Ed25519FinelogAuth("not-a-pem"))
+
+
 # --- IrisSource ------------------------------------------------------------
-
-
-def test_job_counts_splits_inflight_from_terminal_and_names_states():
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path.endswith("/ExecuteRawQuery")
-        return httpx.Response(
-            200,
-            json={
-                "columns": [{"name": "state", "type": "integer"}, {"name": "n", "type": "integer"}],
-                "rows": ["[3, 5]", "[4, 10]", "[6, 2]", "[99, 1]"],
-            },
-        )
-
-    assert _iris(handler).job_counts() == [
-        {"bucket": "inflight", "state": "running", "count": 5},
-        {"bucket": "last24h", "state": "succeeded", "count": 10},
-        {"bucket": "last24h", "state": "killed", "count": 2},
-        {"bucket": "last24h", "state": "state_99", "count": 1},
-    ]
-
-
-def test_workers_aggregates_healthy_only_per_region():
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "hasMore": False,
-                "workers": [
-                    {
-                        "healthy": True,
-                        "metadata": {
-                            "cpuCount": 4,
-                            "memoryBytes": "100",
-                            "device": {"tpu": {"count": 8}},
-                            "attributes": {"region": {"stringValue": "us-east5"}},
-                        },
-                    },
-                    {
-                        "healthy": True,
-                        "metadata": {"cpuCount": 2, "attributes": {"region": {"stringValue": "us-east5"}}},
-                    },
-                    {"healthy": False, "metadata": {"attributes": {"region": {"stringValue": "us-east5"}}}},
-                    {"healthy": True, "metadata": {"cpuCount": 1}},  # no region -> unknown
-                ],
-            },
-        )
-
-    assert _iris(handler).workers() == [
-        {"region": "unknown", "healthy": 1, "cpu_millicores": 1000, "memory_bytes": 0, "tpu_chips": 0},
-        {"region": "us-east5", "healthy": 2, "cpu_millicores": 6000, "memory_bytes": 100, "tpu_chips": 8},
-    ]
-
-
-def test_workers_follows_pagination():
-    pages = [
-        {"hasMore": True, "workers": [{"healthy": True, "metadata": {"attributes": {"region": {"stringValue": "a"}}}}]},
-        {
-            "hasMore": False,
-            "workers": [{"healthy": True, "metadata": {"attributes": {"region": {"stringValue": "b"}}}}],
-        },
-    ]
-    seen_offsets = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_offsets.append(json.loads(request.content)["query"]["offset"])
-        return httpx.Response(200, json=pages[len(seen_offsets) - 1])
-
-    regions = {row["region"] for row in _iris(handler).workers()}
-    assert regions == {"a", "b"}
-    assert seen_offsets == [0, 1]
 
 
 def test_health_reports_reachable_with_latency():
@@ -257,9 +270,139 @@ def test_peers_reports_controller_heartbeat_reachability():
 
 def test_controller_non_200_raises_upstream_error():
     with pytest.raises(UpstreamError) as excinfo:
-        _iris(lambda request: httpx.Response(503)).job_counts()
+        _iris(lambda request: httpx.Response(503)).peers()
     assert excinfo.value.source == "iris"
     assert excinfo.value.status_code == 502
+
+
+def test_iris_direct_url_skips_gce_discovery_and_sends_cf_access_headers(monkeypatch):
+    monkeypatch.setattr(
+        iris_source_mod,
+        "resolve_internal_ip",
+        lambda *_args, **_kwargs: pytest.fail("GCE discovery should not run when iris_url is set"),
+    )
+    direct = ClusterTarget(
+        name="marin",
+        project="p",
+        zone="z",
+        instance_filter="f",
+        controller_filter="c",
+        iris_url="https://iris.oa.dev/",
+    )
+    seen: list[tuple[str, str | None, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                str(request.url),
+                request.headers.get("cf-access-client-id"),
+                request.headers.get("cf-access-client-secret"),
+            )
+        )
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, json={"peers": []})
+
+    source = IrisSource(
+        direct,
+        timeout=5.0,
+        cf_access=CloudflareAccessCredentials("852955793d8c6ddb3704dde1aff513eb.access", "cf-secret"),
+    )
+    source._client = httpx.Client(transport=httpx.MockTransport(handler), headers=source._client.headers)
+
+    assert source.peers() == []
+    assert source.health()[0]["reachable"] is True
+    assert seen == [
+        (
+            "https://iris.oa.dev/iris.cluster.ControllerService/ListPeers",
+            "852955793d8c6ddb3704dde1aff513eb.access",
+            "cf-secret",
+        ),
+        (
+            "https://iris.oa.dev/health",
+            "852955793d8c6ddb3704dde1aff513eb.access",
+            "cf-secret",
+        ),
+    ]
+
+    # Transport error on a static URL fails with 504 without falling back to GCE discovery.
+    def fail_transport(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    source._client = httpx.Client(transport=httpx.MockTransport(fail_transport), headers=source._client.headers)
+    with pytest.raises(UpstreamError) as excinfo:
+        source.peers()
+    assert excinfo.value.status_code == 504
+    assert source.health()[0]["reachable"] is False
+
+
+@pytest.mark.parametrize(
+    ("cluster", "chip_type", "expected_percent"),
+    [("cw-rno2a", "h100", 20.0), ("cw-us-east-02a", "h100", 20.0), ("cw-us-east-08a", "gb200", 45.0)],
+)
+def test_preemptible_capacity_counts_priority_bands_by_cluster(cluster, chip_type, expected_percent):
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    availability = {
+        "version": 3,
+        "observationEpochMs": str(now_ms),
+        "amounts": {chip_type: "10"},
+        "totalAmounts": {chip_type: "100"},
+        "heldByBand": [
+            {"band": "PRIORITY_BAND_BATCH", "amounts": {chip_type: "25"}},
+            {"band": "PRIORITY_BAND_SCAVENGER", "amounts": {chip_type: "10"}},
+            {"band": "PRIORITY_BAND_INTERACTIVE", "amounts": {chip_type: "55"}},
+        ],
+    }
+    peers = [
+        {
+            "peerId": peer_id,
+            "reachable": True,
+            "backends": [{"kind": "kubernetes", "availability": snapshot}],
+        }
+        for peer_id, snapshot in [
+            (cluster, availability),
+            ("cw-stale", {**availability, "observationEpochMs": str(now_ms - 600_000)}),
+        ]
+    ]
+
+    source = _iris(lambda request: httpx.Response(200, json={"peers": peers}))
+    with _app(source) as client:
+        response = client.get("/iris/marin/alerts/preemptible_capacity")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "cluster": cluster,
+            "chip_type": chip_type,
+            "idle": 10,
+            "batch": 25,
+            "scavenger": 10,
+            "total": 100,
+            "alert_capacity_percent": expected_percent,
+        }
+    ]
+
+
+def test_preemptible_capacity_surfaces_unsupported_snapshot_schema():
+    peer = {
+        "peerId": "cw-new",
+        "reachable": True,
+        "backends": [
+            {
+                "kind": "kubernetes",
+                "availability": {
+                    "version": 4,
+                    "observationEpochMs": str(int(datetime.now(UTC).timestamp() * 1000)),
+                },
+            }
+        ],
+    }
+    source = _iris(lambda request: httpx.Response(200, json={"peers": [peer]}))
+    with _app(source) as client:
+        response = client.get("/iris/marin/alerts/preemptible_capacity")
+
+    assert response.status_code == 502
+    assert response.json()["source"] == "iris"
 
 
 # --- GithubSource ----------------------------------------------------------
@@ -781,11 +924,6 @@ class _FakeIris:
     def target(self):
         return self._target
 
-    def job_counts(self):
-        if self._raises:
-            raise self._raises
-        return self._rows
-
     def peers(self):
         if self._raises:
             raise self._raises
@@ -799,11 +937,6 @@ def _app(iris_source, github_source: GithubSource | None = None) -> TestClient:
     )
 
 
-def test_iris_endpoint_returns_rows():
-    client = _app(_FakeIris(TARGET, rows=[{"bucket": "inflight", "state": "running", "count": 3}]))
-    assert client.get("/iris/marin/job_counts").json() == [{"bucket": "inflight", "state": "running", "count": 3}]
-
-
 def test_iris_peers_endpoint_returns_heartbeat_rows():
     rows = [{"peer": "cw-a", "state": "unreachable", "value": 1}]
     assert _app(_FakeIris(TARGET, rows=rows)).get("/iris/marin/peers").json() == rows
@@ -811,13 +944,13 @@ def test_iris_peers_endpoint_returns_heartbeat_rows():
 
 def test_dead_controller_fails_loud_not_empty():
     client = _app(_FakeIris(TARGET, raises=UpstreamError("iris", "controller unreachable", status_code=504)))
-    resp = client.get("/iris/marin/job_counts")
+    resp = client.get("/iris/marin/peers")
     assert resp.status_code == 504
     assert resp.json()["source"] == "iris"
 
 
 def test_unknown_cluster_on_iris_route_is_400():
-    assert _app(_FakeIris(TARGET)).get("/iris/nope/job_counts").status_code == 400
+    assert _app(_FakeIris(TARGET)).get("/iris/nope/peers").status_code == 400
 
 
 def test_nightlies_endpoint_returns_linked_long_cells():

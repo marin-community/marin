@@ -39,7 +39,7 @@ from pathlib import Path
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
 from shellbox.backends.local.images import IMAGE_CACHE_HOME_SUBDIR, UNPACK_CACHE_SUBDIR, unpack_cached_rootfs
-from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory
+from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory, admission_limit
 from shellbox.image import ImageCache, RegistryImage
 from shellbox.machine import Command, MachineSpec, NetworkPolicy
 
@@ -55,6 +55,21 @@ STARTUP_BUDGET_SECONDS = 600
 Mirrors the task-machine default in the skyrl-train session config; the repro's
 goal is showing starts complete well under it.
 """
+
+
+MACHINE_RESERVATION_MB = 8192
+"""One local machine's declared memory, the reservation the admission cap divides the node by."""
+
+
+def _cgroup_memory_mb() -> int | None:
+    """This process's cgroup memory limit in MiB, or None when it is unset or unreadable."""
+    try:
+        text = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+    except OSError:
+        return None
+    if text == "max":
+        return None
+    return int(text) // (1024 * 1024)
 
 
 def percentiles(samples: list[float]) -> dict[str, float]:
@@ -158,24 +173,14 @@ async def main() -> int:
         "cached_rootfs": str(cached.root),
     }
 
-    # The admission cap mirrors production's local_admission_limit exactly:
-    # half the node's cgroup memory limit over one machine's 8192 MiB
-    # reservation (the skyrl task_session_config default). Starts queue at the
-    # same boundary production's do; 200-at-once is the storm the cap prevents.
-    def admission_limit() -> int:
-        """The concurrent-machine cap, from the node's cgroup memory limit and the 8192 MiB reservation."""
-        if args.max_concurrent is not None:
-            return args.max_concurrent
-        try:
-            text = Path("/sys/fs/cgroup/memory.max").read_text().strip()
-        except OSError:
-            text = "max"
-        if text == "max":
-            return 8
-        memory_mb = int(text) // (1024 * 1024)
-        return max(1, memory_mb // 2 // 8192)
-
-    admission_cap = admission_limit()
+    # The admission cap comes from the same function the local deployment uses,
+    # so the queue boundary the repro measures is the one production applies.
+    node_memory_mb = _cgroup_memory_mb()
+    admission_cap = (
+        args.max_concurrent
+        if args.max_concurrent is not None
+        else admission_limit(node_memory_mb, MACHINE_RESERVATION_MB) or args.concurrency
+    )
 
     factory = LocalMachineFactory(
         max_concurrent_machines=admission_cap,
@@ -184,7 +189,11 @@ async def main() -> int:
         reflink_required=True,
     )
     report["bwrap_overlay_supported"] = factory.overlay_supported
-    report["admission_cap"] = admission_cap
+    report["admission"] = {
+        "cap": admission_cap,
+        "node_memory_mb": node_memory_mb,
+        "machine_reservation_mb": MACHINE_RESERVATION_MB,
+    }
 
     # Disk guard: the cache and the clone bundles share the pod's temp
     # filesystem and clones reflink there (the factory failed closed otherwise),
@@ -210,9 +219,11 @@ async def main() -> int:
     cached_bytes = sum(
         entry.stat().st_size for entry in cached.root.rglob("*") if entry.is_file() and not entry.is_symlink()
     )
-    # Reflinked clones share the cache's extents (no new blocks), so each live
-    # machine's disk cost is its overlay/work files, not its whole rootfs.
-    per_start = 0 if (factory.overlay_supported or fast_clones) else cached_bytes
+    # Kubelet sums each file's blocks and dedups only hardlinks, so it charges a
+    # reflinked clone its whole rootfs: only an overlay's upper directory is new
+    # disk. The guard therefore sizes an overlay layout, and a clone layout needs
+    # the pod's disk request to cover one rootfs per admitted machine.
+    per_start = 0 if factory.overlay_supported else cached_bytes
     needed_bytes = cached_bytes + admission_cap * per_start
     limit_bytes = task_disk_limit()
     free_bytes = shutil.disk_usage(temp_root).free
@@ -234,7 +245,8 @@ async def main() -> int:
     if budget_bytes is not None and needed_bytes > budget_bytes:
         raise RuntimeError(
             f"Insufficient disk for {admission_cap} concurrent machines: need {needed_bytes / 2**30:.1f} GiB,"
-            f" have {budget_bytes / 2**30:.1f} GiB"
+            f" have {budget_bytes / 2**30:.1f} GiB; a host without bwrap overlay support needs a disk"
+            " request of one cached rootfs per admitted machine"
         )
 
     spec = MachineSpec(
@@ -259,21 +271,19 @@ async def main() -> int:
     async def start_one(index: int) -> None:
         started = time.monotonic()
         machine = None
-        # The same two-phase contract the rollout applies (rolloutengine's
-        # _start_within_budget): the admission-queue wait is untimed, and the
-        # startup work after the queue releases runs under the budget. Both
-        # phases are recorded so the report shows the split the contract pays.
-        queue_released = asyncio.get_running_loop().create_future()
-        creation = asyncio.create_task(factory.create(spec))
-        creation.queue_released = queue_released  # type: ignore[attr-defined]
+        # The same two-phase contract Shellbox applies: the admission-queue wait is
+        # untimed, and the startup work after the queue releases runs under the
+        # budget. Both phases are recorded so the report shows the split paid.
+        admitted = asyncio.Event()
+        creation = asyncio.create_task(factory.create_queued(spec, admitted))
+        waiting = asyncio.create_task(admitted.wait())
         try:
-            await asyncio.wait({creation, queue_released}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait((creation, waiting), return_when=asyncio.FIRST_COMPLETED)
             queued_at = time.monotonic()
+            queue_seconds = queued_at - started
             if creation.done():
                 machine = creation.result()
-                queue_seconds = queued_at - started
             else:
-                queue_seconds = queued_at - started
                 async with asyncio.timeout(STARTUP_BUDGET_SECONDS):
                     machine = await asyncio.shield(creation)
             # create resolves only once the keeper is up and the root pivoted:
@@ -296,6 +306,7 @@ async def main() -> int:
                 except (asyncio.CancelledError, Exception):
                     pass
         finally:
+            waiting.cancel()
             if machine is not None:
                 await close_quietly(machine)
 

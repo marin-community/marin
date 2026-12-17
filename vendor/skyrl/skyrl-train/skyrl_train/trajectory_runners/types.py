@@ -27,6 +27,7 @@ ROUTED_EXPERTS_KEY = "routed_experts"
 RESPONSE_POLICY_STEPS_KEY = "response_policy_steps"
 RESPONSE_SPAN_TAGS_KEY = "response_span_tags"
 ERROR_IDENTITIES_KEY = "error_identities"
+JUDGE_TIMEOUT_LOSS_MASKS_KEY = "judge_timeout_loss_masks"
 
 
 class TokenProvenance(StrEnum):
@@ -67,23 +68,6 @@ class TaskRequestBatch:
     @property
     def public_prompts(self) -> tuple[ConversationType, ...]:
         return tuple(task_messages(row.spec) for row in self.rows)
-
-
-@dataclass(frozen=True)
-class PreferenceRequestBatch:
-    prompts: tuple[ConversationType | list[int], ...]
-    preferences: tuple[dict[str, Any], ...]
-    metadata: tuple[TrajectoryMetadata, ...]
-    sampling_params: dict[str, Any] | None = None
-    trajectory_ids: tuple[TrajectoryID, ...] | None = None
-    batch_metadata: BatchMetadata | None = None
-
-    @property
-    def public_prompts(self) -> tuple[ConversationType | list[int], ...]:
-        return self.prompts
-
-
-TrajectoryRequestBatch = TaskRequestBatch | PreferenceRequestBatch
 
 
 class RewardShapingComponents(TypedDict):
@@ -145,13 +129,18 @@ class TrajectoryBatch(TypedDict):
     evidence_messages: List[Optional[list[dict[str, Any]]]]
     verifier_tests: Optional[List[Optional[VerifierTestCollection]]]
     loss_masks: List[List[int]]
+    # Per row, the trainable mask a loop verdict may restore on a masked wall-clock
+    # timeout; every other row is None.
+    judge_timeout_loss_masks: NotRequired[List[List[int] | None]]
     stop_reasons: Optional[List[str]]
     error_identities: NotRequired[list[ErrorIdentity | None]]
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]
     server_errors: Optional[List[Optional[Dict[str, Any]]]]
-    # Per row, the canonical loop-detector identity of each assistant turn (rollout projection).
-    action_identities: NotRequired[List[List[str]]]
+    # Per row, the [start, end) response-token span of each model turn's own sampled
+    # tokens, aligned with that row's trailing assistant messages. Observation tokens
+    # between turns sit outside every span.
+    response_turn_spans: NotRequired[List[List[tuple[int, int]]]]
     rollout_metrics: Optional[Dict[str, Any]]
     env_metrics: NotRequired[List[Dict[str, Any]]]
     env_classes: NotRequired[List[str]]
@@ -168,8 +157,6 @@ class TrajectoryBatch(TypedDict):
     teacher_route_keys: Optional[List[str]]
     is_last_step: Optional[List[bool]]
     exclude_from_baseline: Optional[List[bool]]
-    # DPO pairing evidence: +1 chosen / -1 rejected per row, emitted as adjacent pairs.
-    pair_roles: NotRequired[List[int]]
     task_ids: NotRequired[List[str]]
     task_outcomes: NotRequired[List[Outcome]]
     rollout_ids: NotRequired[list[str | None]]

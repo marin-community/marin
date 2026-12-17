@@ -23,6 +23,7 @@ from shellbox.backends.local.images import (
 )
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
 from shellbox.image import DockerfileSource, ImageCache, PreparedImage, RegistryImage, prepared_image_workdir
+from shellbox.machine import UnsupportedMachineSpec
 
 
 @pytest.mark.parametrize("working_directory,expected", [("/task workspace", "/task workspace"), ("", "/")])
@@ -92,7 +93,14 @@ def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_pat
     assert first.environment == {"PATH": "/bin", "FIXTURE": "from=image"}
     assert first.workdir == "/data"
     assert first.entrypoint + first.arguments == ("/bin/service", "--foreground", "--port", "8000")
-    assert first.user == "0:0"
+
+
+def test_local_image_refuses_nonroot_default_user_before_unpack(tmp_path, oci_image):
+    image = oci_image((), {"User": "1000:1000"})
+    cache = tmp_path / "rootfs-cache"
+    with pytest.raises(UnsupportedMachineSpec):
+        unpack_cached_rootfs(image, cache, umoci=tmp_path / "must-not-run")
+    assert not (cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}").exists()
 
 
 def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(tmp_path, layered_oci_image, monkeypatch):
@@ -168,21 +176,6 @@ def test_clone_rootfs_makes_a_private_writable_copy(tmp_path, layered_oci_image)
     assert (cached.root / "data/payload").read_bytes() == b"original"
     with pytest.raises(FileExistsError):
         clone_rootfs(cached.root, tmp_path / "clone")
-
-
-def test_image_bundle_parent_sits_beside_the_cached_rootfs_when_clones_reflink(tmp_path, monkeypatch):
-    """The bundle parent shares the cache's device when the probe passes.
-
-    A clone that starts on another filesystem cannot reflink and silently
-    becomes a full copy of the multi-GiB rootfs, so the placement — not the
-    caller — keeps the two ends on one filesystem.
-    """
-    cache = tmp_path / "cache"
-    bundles = cache / "bundles"
-    bundles.mkdir(parents=True)  # The stubbed probe skips the real probe's directory creation.
-    monkeypatch.setattr(images_module, "reflink_supported", lambda source, target: True)
-    assert image_bundle_parent(cache) == bundles
-    assert bundles.stat().st_dev == cache.stat().st_dev
 
 
 def test_image_bundle_parent_falls_back_to_the_temp_root_without_reflink(tmp_path, monkeypatch):
@@ -288,6 +281,33 @@ def test_registry_index_pin_can_resolve_platform_manifest_online(tmp_path, layer
     prepared = ImageCache(tmp_path / "cache").prepare(RegistryImage(f"registry.invalid/task@sha256:{'0' * 64}"))
     assert prepared.manifest_digest == image.manifest_digest
     assert prepared_image_workdir(prepared) == "/data"
+
+
+@pytest.mark.parametrize(
+    "reference,copied",
+    [
+        (f"python:3.10-slim@sha256:{'1' * 64}", f"docker://python@sha256:{'1' * 64}"),
+        (
+            f"registry.invalid:5000/team/task:v1@sha256:{'1' * 64}",
+            f"docker://registry.invalid:5000/team/task@sha256:{'1' * 64}",
+        ),
+        ("registry.invalid:5000/team/task:v1", "docker://registry.invalid:5000/team/task:v1"),
+    ],
+)
+def test_registry_copy_drops_the_tag_of_a_digest_pinned_reference(
+    tmp_path, layered_oci_image, monkeypatch, reference, copied
+):
+    sources = []
+
+    def copy(args, **_kwargs):
+        sources.append(args[-2])
+        destination = Path(args[-1].removeprefix("oci:").removesuffix(":image"))
+        shutil.copytree(layered_oci_image.layout, destination)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", copy)
+    ImageCache(tmp_path / "cache").prepare(RegistryImage(reference))
+    assert sources == [copied]
 
 
 def test_identical_contexts_share_a_build_and_content_changes_rebuild(tmp_path, monkeypatch):

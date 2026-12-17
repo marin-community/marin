@@ -3,6 +3,8 @@
 
 """Resolve registry images and Dockerfiles into local, pinned OCI layouts."""
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -11,10 +13,15 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
 
 OCI_TAG = "image"
 
@@ -34,6 +41,91 @@ class DockerfileSource:
     dockerfile: Path
 
 
+class InlineFile(BaseModel):
+    """File bytes encoded as canonical base64, including UTF-8 text files."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["inline_file"] = "inline_file"
+    content_base64: str
+
+    @field_validator("content_base64")
+    @classmethod
+    def validate_base64(cls, value: str) -> str:
+        try:
+            payload = base64.b64decode(value, validate=True)
+        except (ValueError, binascii.Error) as error:
+            raise ValueError("Invalid base64 resource content") from error
+        if base64.b64encode(payload).decode("ascii") != value:
+            raise ValueError("Base64 resource content must be canonical")
+        return value
+
+
+class TaskResource(BaseModel):
+    """One inline regular file in a workspace or build context."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: str
+    source: InlineFile
+    mode: str | None = Field(default=None, pattern=r"^[0-7]{3,4}$")
+    mtime_ns: int | None = Field(default=None, strict=True)
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        validate_relative_file_path(value)
+        return value
+
+
+def write_resource(resource: TaskResource, target: Path) -> None:
+    """Materialize an inline file with its declared metadata."""
+    target.write_bytes(base64.b64decode(resource.source.content_base64))
+    target.chmod(0o644 if resource.mode is None else int(resource.mode, 8))
+    if resource.mtime_ns is not None:
+        os.utime(target, ns=(resource.mtime_ns, resource.mtime_ns))
+
+
+DOCKERFILE = "Dockerfile"
+"""The path of a Docker build context's Dockerfile."""
+
+
+class DockerBuildContext(BaseModel):
+    """Unresolved Docker build inputs, preserved as data without executing the recipe.
+
+    Paths are relative to the context root, including ``Dockerfile``. Retaining the
+    recipe does not pin mutable base images or downloads made during a build.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    files: tuple[TaskResource, ...]
+
+    @model_validator(mode="after")
+    def validate_files(self) -> "DockerBuildContext":
+        validate_relative_file_paths(resource.path for resource in self.files)
+        if not any(resource.path == DOCKERFILE for resource in self.files):
+            raise ValueError("A Docker build context requires Dockerfile")
+        return self
+
+
+@contextmanager
+def stage_image(
+    source: RegistryImage | DockerfileSource | DockerBuildContext,
+) -> Iterator[RegistryImage | DockerfileSource]:
+    """Keep inline build inputs on disk for the duration of a build."""
+    if not isinstance(source, DockerBuildContext):
+        yield source
+        return
+    with tempfile.TemporaryDirectory(prefix="task-build-") as directory:
+        root = Path(directory)
+        for resource in source.files:
+            target = root / resource.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_resource(resource, target)
+        yield DockerfileSource(root, root / DOCKERFILE)
+
+
 @dataclass(frozen=True)
 class PreparedImage:
     """One Linux amd64 image resolved to a content-addressed OCI layout."""
@@ -41,6 +133,32 @@ class PreparedImage:
     layout: Path
     manifest_digest: str
     source: RegistryImage | DockerfileSource
+
+
+class UnsupportedImagePlatform(ValueError):
+    """The verified image configuration declares a platform the runtime cannot use."""
+
+
+OCI_OS = "linux"
+OCI_ARCHITECTURE = "amd64"
+
+
+def validate_image_platform(config: dict[str, Any]) -> None:
+    """Validate the platform selected for Shellbox OCI preparation."""
+    if config["os"] != OCI_OS or config["architecture"] != OCI_ARCHITECTURE:
+        raise UnsupportedImagePlatform(f"Only {OCI_OS}/{OCI_ARCHITECTURE} images are supported")
+
+
+def _skopeo_reference(reference: str) -> str:
+    """Drop the tag from a digest-pinned reference: Skopeo rejects a tag and a digest together.
+
+    The digest alone selects the same image, so ``python:3.10-slim@sha256:...`` becomes ``python@sha256:...``.
+    """
+    name, separator, digest = reference.partition("@")
+    if not separator:
+        return reference
+    repository, slash, last = name.rpartition("/")
+    return f"{repository}{slash}{last.partition(':')[0]}@{digest}"
 
 
 def _oci_blob(layout: Path, digest: str) -> Path:
@@ -159,8 +277,7 @@ def _manifest_digest(layout: Path, *, expected: str | None = None) -> str:
         raise ValueError("Prepared image tag no longer selects its pinned manifest")
     manifest = _oci_json_blob(layout, digest)
     config = _oci_json_blob(layout, manifest["config"]["digest"])
-    if config["os"] != "linux" or config["architecture"] != "amd64":
-        raise ValueError("Only Linux amd64 images are supported")
+    validate_image_platform(config)
     for layer in manifest["layers"]:
         _oci_blob(layout, layer["digest"])
     return digest
@@ -196,11 +313,11 @@ def prepare_image(
         layout = Path(temporary) / "oci"
         skopeo_args = ["skopeo"]
         skopeo_args.extend(("--policy", str(policy)) if policy is not None else ("--insecure-policy",))
-        skopeo_args.extend(("--override-os", "linux", "--override-arch", "amd64", "copy"))
+        skopeo_args.extend(("--override-os", OCI_OS, "--override-arch", OCI_ARCHITECTURE, "copy"))
         if authfile is not None:
             skopeo_args.extend(("--src-authfile", str(authfile)))
         if isinstance(source, RegistryImage):
-            source_ref = f"docker://{source.reference}"
+            source_ref = f"docker://{_skopeo_reference(source.reference)}"
         else:
             tag = f"harbor-image-build:{uuid.uuid4().hex}"
             try:
@@ -208,7 +325,7 @@ def prepare_image(
                     "docker",
                     "build",
                     "--platform",
-                    "linux/amd64",
+                    f"{OCI_OS}/{OCI_ARCHITECTURE}",
                     "-f",
                     str(source.dockerfile),
                     "-t",

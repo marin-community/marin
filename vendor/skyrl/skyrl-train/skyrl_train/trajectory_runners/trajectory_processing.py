@@ -4,25 +4,24 @@ from math import fsum
 from enum import StrEnum
 import numpy as np
 from skyrl_train.group_admission import group_is_fully_excluded_from_training
-from skyrl_train.task_inputs import TaskInput, PreferenceInput
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
     TrajectoryBatch,
-    TrajectoryRequestBatch,
+    TaskRequestBatch,
     TrajectoryID,
     BatchMetadata,
     TrainingPhase,
-    TaskRequestBatch,
-    PreferenceRequestBatch,
 )
-from skyrl_train.trajectory_runners.trajectory_retention import RETENTION_METRIC_PREFIX
 from skyrl_train.metric_names import (
     ENVIRONMENT_METRIC_PREFIX,
     LOOP_JUDGE_METRIC_PREFIX,
     GENERATE_OUTCOME_METRIC_PREFIX,
     IDENTITY_AWARE_REWARD_METRIC_PREFIX,
+    MASKED_TIMEOUTS_METRIC,
+    MASKED_TIMEOUT_FRACTION_METRIC,
     TASK_ROLLOUT_METRIC_PREFIX,
     TASK_TIMING_KEYS,
+    TIMEOUTS_METRIC,
     TIS_ALIGNED_TOKENS_METRIC,
     TIS_ALIGNMENT_ALERT_METRIC,
     TIS_EXACT_MATCH_FRACTION_METRIC,
@@ -517,13 +516,20 @@ def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[s
             if name.startswith(
                 (
                     LOOP_JUDGE_METRIC_PREFIX,
-                    RETENTION_METRIC_PREFIX,
                     IDENTITY_AWARE_REWARD_METRIC_PREFIX,
                     TASK_ROLLOUT_METRIC_PREFIX,
                     GENERATE_OUTCOME_METRIC_PREFIX,
                 )
             ):
                 rollout_metrics[name] = rollout_metrics.get(name, 0.0) + value
+
+    # The masked-timeout fraction is derived from the summed counts here;
+    # summing the per-batch fractions would weight batches wrongly.
+    total_timeouts = rollout_metrics.get(TIMEOUTS_METRIC, 0.0)
+    if total_timeouts:
+        rollout_metrics[MASKED_TIMEOUT_FRACTION_METRIC] = (
+            rollout_metrics.get(MASKED_TIMEOUTS_METRIC, 0.0) / total_timeouts
+        )
 
     return rollout_metrics
 
@@ -596,6 +602,11 @@ def validate_trajectory_batch(num_prompts: int, trajectory_batch: TrajectoryBatc
         )
 
 
+def is_truncated_response(response_ids: Sequence[int], eos_token_id: int) -> bool:
+    """Return whether DAPO overlong filtering treats a response as truncated."""
+    return not response_ids or response_ids[-1] != eos_token_id
+
+
 def apply_overlong_filtering(
     loss_masks: List[List[int]],
     response_ids: List[List[int]],
@@ -610,7 +621,7 @@ def apply_overlong_filtering(
     """
     assert len(loss_masks) == len(response_ids), "loss_masks and response_ids must have the same length"
     return [
-        [0] * len(mask) if not response or response[-1] != eos_token_id else mask
+        [0] * len(mask) if is_truncated_response(response, eos_token_id) else mask
         for mask, response in zip(loss_masks, response_ids)
     ]
 
@@ -776,7 +787,7 @@ def prepare_trajectory_request(
     sampling_params: Dict[str, Any],
     training_phase: TrainingPhase,
     global_step: int,
-) -> Tuple[TrajectoryRequestBatch, List[str]]:
+) -> Tuple[TaskRequestBatch, List[str]]:
     """Return repeated typed inputs with attempt IDs and one UID per repeated input."""
     inputs = tuple(row["input"] for row in rows for _ in range(n_samples_per_prompt))
     trajectory_ids = tuple(
@@ -785,24 +796,12 @@ def prepare_trajectory_request(
         for repetition in range(n_samples_per_prompt)
     )
     metadata = BatchMetadata(global_step=global_step, training_phase=training_phase)
-    if all(isinstance(row, TaskInput) for row in inputs):
-        request = TaskRequestBatch(
-            rows=inputs,
-            sampling_params=sampling_params,
-            trajectory_ids=trajectory_ids,
-            batch_metadata=metadata,
-        )
-    elif all(isinstance(row, PreferenceInput) for row in inputs):
-        request = PreferenceRequestBatch(
-            prompts=tuple(row.prompt for row in inputs),
-            preferences=tuple(row.preference for row in inputs),
-            metadata=tuple(row.metadata for row in inputs),
-            sampling_params=sampling_params,
-            trajectory_ids=trajectory_ids,
-            batch_metadata=metadata,
-        )
-    else:
-        raise TypeError("A request must contain TaskInput rows or static PreferenceInput rows, not a mixture")
+    request = TaskRequestBatch(
+        rows=inputs,
+        sampling_params=sampling_params,
+        trajectory_ids=trajectory_ids,
+        batch_metadata=metadata,
+    )
     return request, [item.instance_id for item in trajectory_ids]
 
 

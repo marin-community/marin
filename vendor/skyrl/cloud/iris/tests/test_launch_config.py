@@ -23,11 +23,6 @@ from skyrl_gym.answer_tasks import grade_gsm8k
 from skyrl_gym.task_sessions import AnswerTaskSession
 
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
-
-
-MATH_TIR_ROW = (
-    Path(__file__).resolve().parents[3] / "skyrl-train" / "tests" / "fixtures" / "retained_math_tir_row.json"
-)
 from finestore.rl.run_records import read_attempt, read_attempt_metrics, read_evaluations
 from cloud.iris import launch, skyrl_entrypoint, task_runtime, training_driver
 from cloud.iris.launch_config import LaunchTopology, load_launch_config, validate_launch_config
@@ -50,7 +45,7 @@ from marinskyrl.runtime_options import reference_model_required
 from marinskyrl.inference_placement import validate_expert_block_transport
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.utils.tracking import Tracking
-from skyrl_train.config.rollout_validation import EntrypointOperation, TASK_SPEC_COLUMN, validate_rollout_launch
+from skyrl_train.config.rollout_validation import EntrypointOperation, validate_rollout_launch
 from skyrl_train.inference_engines import placement as inference_placement
 from skyrl_train.inference_engines.ray_wrapped_inference_engine import (
     _build_inference_engine_runtime_env,
@@ -467,17 +462,6 @@ def test_composed_launch_records_whether_training_runs_ahead_of_its_updates(
     path.write_text(yaml.safe_dump(raw, sort_keys=False))
 
     assert load_launch_config(path).runtime.training_type == expected
-
-
-def test_object_store_uris_in_skyrl_config_reach_the_task_unchanged(tmp_path: Path) -> None:
-    raw = raw_launch_config()
-    raw["skyrl"]["trainer"]["rollout_buffer"] = {"object_store_root": "s3://runs/smoke/rollouts"}
-    path = tmp_path / "launch.yaml"
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
-
-    config = load_launch_config(path)
-
-    assert config.skyrl.trainer.rollout_buffer.object_store_root == "s3://runs/smoke/rollouts"
 
 
 @pytest.mark.parametrize("model", ["", " policy "])
@@ -943,7 +927,6 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
 @pytest.mark.parametrize(
     ("overrides", "error"),
     [
-        ({"algorithm.batch_invariant": True}, "cannot configure a remote inference server"),
         (
             {
                 "policy.megatron_config.moe_router_replay": True,
@@ -1023,10 +1006,6 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
         ),
         ({"algorithm.dynamic_sampling.max_mean_reward": 0.9}, "requires dynamic_sampling.type=filter"),
         ({"algorithm.dynamic_sampling.max_mean_reward": 0.9, "algorithm.dynamic_sampling.type": "filter"}, None),
-        (
-            {"rollout_buffer.groups_per_family": {"math": 8}, "rollout_buffer.batch_policy": "rolling"},
-            "requires batch_policy=full_batch",
-        ),
         ({"rollout_buffer.groups_per_family": {"math": 7}}, "sums to 7, expected train_batch_size=8"),
         (
             {"rollout_buffer.groups_per_family": {"math": 8}, "data.sampling.kind": "domain-weighted"},
@@ -1041,9 +1020,6 @@ def test_launch_validates_correction_and_selection_contract(tmp_path: Path, over
         OmegaConf.update(raw.skyrl, path, value, force_add=True)
     if overrides.get("placement.colocate_all") is False:
         raw.iris.allocation.num_nodes = 2
-    if overrides.get("algorithm.batch_invariant"):
-        raw.skyrl.generator.run_engines_locally = False
-        raw.skyrl.generator.remote_inference_engine_urls = ["http://inference.test:8000"]
     path = tmp_path / "launch.yaml"
     OmegaConf.save(raw, path)
     if error is not None:
@@ -1074,7 +1050,9 @@ def test_source_launch_preserves_nested_open_mappings(tmp_path):
     ],
     ids=["no-spare", "unlisted-family", "pool-with-spare"],
 )
-def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error):
+@pytest.mark.parametrize("batch_policy", ["full_batch", "rolling"])
+@pytest.mark.parametrize("window", [{}, {"max_staleness_steps": 8, "dispatch_batches": 2}])
+def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error, batch_policy, window):
     data_path = tmp_path / "tasks.parquet"
     pq.write_table(pa.table({"family": ["math"] * 9 + remaining_families}), data_path)
     raw = raw_launch_config()
@@ -1086,8 +1064,10 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
     raw["skyrl"]["data"] = {"kind": "parquet"}
     trainer = raw["skyrl"]["trainer"]
     trainer["rollout_buffer"] = {
+        "batch_policy": batch_policy,
         "groups_per_family": {"math": 4, "code": 4},
         "max_staleness_steps": 1,
+        **window,
     }
     trainer["placement"]["colocate_all"] = False
     trainer["algorithm"]["off_policy_correction"] = "none"
@@ -1105,99 +1085,6 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
     OmegaConf.save(resolved, path)
     data_path.unlink()
     assert load_launch_config(path) == resolved
-
-
-def _provider_row(interface: str, tool: dict | None) -> str:
-    task = {
-        "id": "fixture/math-tir",
-        "environment_requirements": {
-            "tool_providers": {"nemotron_agent": {"action_interface": interface, "initial_state": {}}}
-        },
-        "interaction_tools": [tool] if tool is not None else [],
-    }
-    return json.dumps(task)
-
-
-_MATH_TIR_ROW_TOOL = {
-    "name": "stateful_python_code_exec",
-    "parameters": {
-        "properties": {"code": {"description": "Code to execute", "type": "string"}},
-        "required": ["code"],
-        "type": "object",
-    },
-    "description": "Call this function to execute Python code in a stateful Jupyter notebook environment. "
-    "Python will respond with the output of the execution or time out after 10.0 seconds.",
-    "strict": True,
-}
-
-
-@pytest.mark.parametrize(
-    ("interface", "tool", "error"),
-    [
-        pytest.param("nemotron-agent:ns_tools_simple_agent", None, None, id="no-task-level-tool"),
-        pytest.param("nemotron-agent:ns_tools_simple_agent", _MATH_TIR_ROW_TOOL, None, id="retained-row-tool"),
-        pytest.param(
-            "nemotron-agent:ns_tools_simple_agent",
-            {**_MATH_TIR_ROW_TOOL, "description": "A different description"},
-            "does not serve exactly",
-            id="changed-description",
-        ),
-        pytest.param(
-            "nemotron-agent:ns_tools_simple_agent",
-            {**_MATH_TIR_ROW_TOOL, "name": "another_tool"},
-            "does not serve exactly",
-            id="changed-name",
-        ),
-        pytest.param(
-            "nemotron-agent:unknown_agent",
-            None,
-            "with no registered provider: nemotron-agent:unknown_agent",
-            id="unregistered",
-        ),
-        pytest.param("fetch-v1", None, None, id="fetch"),
-    ],
-)
-def test_launch_preflights_task_providers(tmp_path, interface, tool, error):
-    data_path = tmp_path / "tasks.parquet"
-    pq.write_table(
-        pa.table(
-            {
-                "family": ["math"] * 9 + ["code"] * 9,
-                TASK_SPEC_COLUMN: [_provider_row(interface, tool)] * 18,
-            }
-        ),
-        data_path,
-    )
-    raw = raw_launch_config()
-    raw["inputs"]["data_kind"] = "parquet"
-    raw["inputs"]["train_data"] = [
-        {
-            "kind": "directory",
-            "uri": str(tmp_path),
-            "identity": "fixture",
-            "local_path": str(tmp_path),
-            "relative_path": data_path.name,
-        }
-    ]
-    raw["skyrl"]["data"] = {"kind": "parquet"}
-    raw["skyrl"]["entrypoint"] = "taskcompendium"
-    trainer = raw["skyrl"]["trainer"]
-    trainer["rollout_buffer"] = {
-        "groups_per_family": {"math": 4, "code": 4},
-        "max_staleness_steps": 1,
-    }
-    trainer["placement"]["colocate_all"] = False
-    trainer["algorithm"]["off_policy_correction"] = "none"
-    raw["iris"]["allocation"]["num_nodes"] = 2
-    path = tmp_path / "launch.yaml"
-    path.write_text(yaml.safe_dump(raw))
-
-    if error:
-        with pytest.raises(ValueError, match=error):
-            load_launch_config(path)
-        return
-    resolved = load_launch_config(path)
-    assert resolved.skyrl.trainer.rollout_buffer.groups_per_family == {"math": 4, "code": 4}
 
 
 def test_first_train_submission_validates_recipe_and_resolved_reload(tmp_path):
@@ -1391,119 +1278,11 @@ def test_resolved_nccl_buffers_override_inherited_small_buffer(
     assert runtime_env["env_vars"]["NCCL_BUFFSIZE"] == "8388608"
 
 
-def _distinct_math_tir_rows(count: int = 18) -> list[str]:
-    """Serialized fixture rows with distinct task ids, for family-pool validation."""
-    row = json.loads(MATH_TIR_ROW.read_text())
-    return [json.dumps({**row, "id": f"math-tir-{index}"}) for index in range(count)]
-
-
-@pytest.mark.parametrize(
-    ("memory", "reservation", "error"),
-    [
-        ("700GB", 8192, None),
-        ("700GB", None, None),
-        ("4GiB", 8192, "even one concurrent machine cannot fit"),
-    ],
-    ids=["roomy", "no-reservation", "cannot-fit"],
-)
-def test_launch_records_local_backend_registry_images_and_checks_fit(tmp_path, memory, reservation, error):
-    """The plan-time derivation records the image set and rejects an unfittable local machine."""
-    rows = _distinct_math_tir_rows()
-    data_path = tmp_path / "tasks.parquet"
-    pq.write_table(
-        pa.table({"family": ["math_tir"] * len(rows), TASK_SPEC_COLUMN: rows}),
-        data_path,
-    )
+def test_launch_document_without_trace_jobs_root_still_loads(tmp_path: Path) -> None:
+    """Documents written before judge traces existed must keep loading."""
     raw = raw_launch_config()
-    raw["inputs"]["data_kind"] = "parquet"
-    raw["inputs"]["train_data"] = [
-        {"kind": "directory", "uri": str(tmp_path), "identity": "fixture", "local_path": str(tmp_path),
-         "relative_path": "tasks.parquet"}
-    ]
-    raw["skyrl"]["data"] = {"kind": "parquet"}
-    raw["skyrl"]["entrypoint"] = "taskcompendium"
-    trainer = raw["skyrl"]["trainer"]
-    trainer["rollout_buffer"] = {"groups_per_family": {"math_tir": 8}, "max_staleness_steps": 1}
-    trainer["placement"]["colocate_all"] = False
-    trainer["algorithm"]["off_policy_correction"] = "none"
-    raw["iris"]["allocation"]["num_nodes"] = 2
-    raw["iris"]["allocation"]["memory"] = memory
-    local: dict = {"registry_pull_token_env": "GH_GHCR_PULL"}
-    if reservation is not None:
-        local["task_spec"] = {
-            "task_machine_by_backend": {"local": {"backend": "local", "memory_mb": reservation}}
-        }
-    raw["skyrl"]["environment"] = {"task_sessions": {"local": local}}
+    del raw["artifacts"]["trace_jobs_root"]
     path = tmp_path / "launch.yaml"
     path.write_text(yaml.safe_dump(raw))
-
-    if error:
-        with pytest.raises(ValueError, match=error):
-            load_launch_config(path)
-        return
     resolved = load_launch_config(path)
-    recorded = OmegaConf.select(resolved, "skyrl.environment.task_sessions.local.registry_images")
-    assert recorded == [json.loads(rows[0])["environment_requirements"]["docker_image"]]
-
-
-def test_launch_requires_a_local_session_for_local_backend_rows(tmp_path):
-    """Local-backend rows with no local task session configured fail at plan time."""
-    rows = _distinct_math_tir_rows()
-    data_path = tmp_path / "tasks.parquet"
-    pq.write_table(
-        pa.table({"family": ["math_tir"] * len(rows), TASK_SPEC_COLUMN: rows}),
-        data_path,
-    )
-    raw = raw_launch_config()
-    raw["inputs"]["data_kind"] = "parquet"
-    raw["inputs"]["train_data"] = [
-        {"kind": "directory", "uri": str(tmp_path), "identity": "fixture", "local_path": str(tmp_path),
-         "relative_path": "tasks.parquet"}
-    ]
-    raw["skyrl"]["data"] = {"kind": "parquet"}
-    raw["skyrl"]["entrypoint"] = "taskcompendium"
-    trainer = raw["skyrl"]["trainer"]
-    trainer["rollout_buffer"] = {"groups_per_family": {"math_tir": 8}, "max_staleness_steps": 1}
-    trainer["placement"]["colocate_all"] = False
-    trainer["algorithm"]["off_policy_correction"] = "none"
-    raw["iris"]["allocation"]["num_nodes"] = 2
-    path = tmp_path / "launch.yaml"
-    path.write_text(yaml.safe_dump(raw))
-
-    with pytest.raises(ValueError, match="no local task session"):
-        load_launch_config(path)
-
-
-def test_local_backend_registry_images_derivation_reads_the_selection(tmp_path):
-    """The plan-time derivation returns the distinct digest-pinned local-backend image set."""
-    from cloud.iris.launch_config import local_backend_registry_images
-
-    row = json.loads(MATH_TIR_ROW.read_text())
-    other = json.loads(json.dumps(row))
-    other["environment_requirements"]["required_backend"] = "daytona"
-    unpinned = json.loads(json.dumps(row))
-    unpinned["environment_requirements"]["docker_image"] = "ghcr.io/example/img:latest"
-
-    data_path = tmp_path / "tasks.parquet"
-    pq.write_table(
-        pa.table(
-            {
-                "family": ["math_tir"] * 3,
-                TASK_SPEC_COLUMN: [json.dumps(row), json.dumps(other), json.dumps(unpinned)],
-            }
-        ),
-        data_path,
-    )
-    inputs = {
-        "data_kind": "parquet",
-        "train_data": [
-            {
-                "kind": "directory",
-                "uri": str(tmp_path),
-                "identity": "fixture",
-                "local_path": str(tmp_path),
-                "relative_path": "tasks.parquet",
-            }
-        ],
-    }
-    assert local_backend_registry_images(inputs) == [row["environment_requirements"]["docker_image"]]
+    assert resolved.artifacts.trace_jobs_root is None

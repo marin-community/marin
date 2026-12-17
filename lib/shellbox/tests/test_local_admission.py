@@ -151,17 +151,12 @@ def test_admission_limit_sizes_from_node_memory_and_reservation():
     assert admission_limit(704 * 1024, None) is None  # No declared reservation disables the cap.
 
 
-def test_admission_limit_must_be_positive(tmp_path):
-    with pytest.raises(ValueError, match="positive"):
-        MachineAdmission(0, tmp_path)
-
-
 @pytest.mark.skipif(sys.platform != "linux", reason="Machine creation requires the Linux local backend")
 def test_machine_creation_failure_releases_the_admission_slot(tmp_path, monkeypatch):
     """A machine whose creation fails must release its slot so the next start is not starved."""
     factory = LocalMachineFactory(max_concurrent_machines=1, image_cache=tmp_path / "cache")
 
-    async def failing_create(self, spec, peer=None, aliases=None):
+    async def failing_create(self, spec, bwrap, peer=None, aliases=None):
         raise RuntimeError("simulated creation failure")
 
     monkeypatch.setattr(LocalMachineFactory, "_create", failing_create)
