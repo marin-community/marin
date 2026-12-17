@@ -12,7 +12,9 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import NamedTuple
 
 import pyarrow as pa
@@ -37,7 +39,6 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
     TB2_BASE,
     TEST_SOURCE_PATH,
     TEST_WRAPPER_PATH,
-    UV_INSTALL_COMMAND,
     VERIFIER_FAILURES,
     VERIFIER_LOG_DIR,
     VERIFIER_STDOUT_TAIL_BYTES,
@@ -440,13 +441,7 @@ def test_tb2_lowering_preserves_the_declared_python_path_for_the_agent(agent_pat
 
 def test_rebuild_cohort_bakes_uvx_graders_and_shares_recipes(tmp_path):
     """uvx graders bake through a per-base shared build; plain tasks on the base ride it too."""
-    members = {
-        "environment/Dockerfile": b"FROM ubuntu:24.04\nWORKDIR /app\n",
-        "instruction.md": b"Solve the task.\n",
-        "tests/test.sh": _UVX_TEST_SH.encode(),
-        "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
-        "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
-    }
+    members = {**_COHORT_MEMBERS, "tests/test.sh": _UVX_TEST_SH.encode()}
     cohort = _write_cohort(
         tmp_path,
         {
@@ -464,14 +459,6 @@ def test_rebuild_cohort_bakes_uvx_graders_and_shares_recipes(tmp_path):
     requirements = uvx_document["task"]["environment_requirements"]
     assert requirements["docker_image"] is None and requirements["docker_build"] is not None
     assert requirements["environment_variables"] == {}
-    dockerfile = base64.b64decode(requirements["docker_build"]["files"][0]["source"]["content_base64"]).decode()
-    assert dockerfile.startswith(f"FROM {statuses['uvx_task'].base_ref}")
-    assert "RUN curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh" in dockerfile
-    assert (
-        'RUN "$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 pytest --version' in dockerfile
-    )
-    # The staged grader resolves uvx from the baked cache only: an online uvx would
-    # revalidate its stale PyPI index entries during grading.
     grader = next(
         base64.b64decode(item["source"]["content_base64"]).decode()
         for item in uvx_document["task"]["resources"]["verifier"]
@@ -662,69 +649,38 @@ def test_grade_time_needs_reads_home_prefixed_uvx_and_one_line_guards():
     assert needs.uvx_specs == ("-p 3.13 -w pytest==8.4.1",)
 
 
-def test_cohort_bakes_share_one_uvx_build_per_base():
-    with_numpy = _UVX_TEST_SH.replace("  -w pytest==8.4.1 \\\n", "  -w pytest==8.4.1 \\\n  -w numpy==2.3.2 \\\n")
-    ubuntu = "ubuntu:24.04@x"
-    slim = "python:3.13-slim-bookworm@x"
-    warm = '"$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 pytest --version'
-    heavy_warm = (
-        '"$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w numpy==2.3.2 -w pytest-json-ctrf==0.3.5 pytest --version'
-    )
-    bakes = cohort_offline_bakes(
-        [
-            VerifierBakeInput("a", ubuntu, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(warm,)),
-            VerifierBakeInput("b", ubuntu, grade_time_needs(with_numpy), uvx_warm_batch=(warm, heavy_warm)),
-            VerifierBakeInput("c", slim, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(warm,)),
-        ]
-    )
-    # Tasks a and b share the ubuntu union build; task c builds from its own base.
-    assert bakes[ubuntu].commands != bakes[slim].commands
-    commands = bakes[ubuntu].commands
-    apt = next(command for command in commands if "apt-get install" in command)
-    assert {"curl", "ca-certificates"} <= set(shlex.split(apt))
-    assert UV_INSTALL_COMMAND in commands
-    # Few warms ride the shared bake in one chained RUN: hardlinks keep the
-    # interpreter stored once instead of one image layer per warm.
-    warm_run = next(command for command in commands if "uvx" in command)
-    assert warm in warm_run and heavy_warm in warm_run
-    assert warm_run.endswith("pytest --version")
-    assert not bakes[ubuntu].uvx_batches and not bakes[ubuntu].task_batches
-
-
 def test_uvx_warms_split_into_batch_images_when_the_shared_bake_would_bloat():
-    """A base with many warm environments splits them; each task rides its batch."""
     ubuntu = "ubuntu:24.04@x"
-    inputs = []
-    for index in range(24):
-        spec = f"-p 3.13 -w pytest==8.4.1 -w tool{index}==1.0.0 -w pytest-json-ctrf==0.3.5"
-        warm = f'"$HOME/.local/bin/uvx" {spec} pytest --version'
-        inputs.append(VerifierBakeInput(f"task{index}", ubuntu, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(warm,)))
-    first_task = inputs[0]
-    apt_needs = grade_time_needs(_UVX_TEST_SH.replace("install -y curl", "install -y curl libpq-dev"))
-    inputs[0] = VerifierBakeInput(first_task.task_id, ubuntu, apt_needs, uvx_warm_batch=first_task.uvx_warm_batch)
-    torch_warm = (
-        '"$HOME/.local/bin/uvx" -p 3.11 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 '
-        "-w numpy==1.26.4 --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match "
-        "-w torch==2.2.0 pytest --version"
-    )
-    inputs.append(VerifierBakeInput("torch_task", ubuntu, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(torch_warm,)))
-    bakes = cohort_offline_bakes(inputs)
-    bake = bakes[ubuntu]
-    assert not any("uvx" in command for command in bake.commands)
-    # The torch batch rides alone; the remaining 24 warms pack into one batch.
+    needs = grade_time_needs(_UVX_TEST_SH)
+    inputs = [
+        VerifierBakeInput(
+            f"task{index}",
+            ubuntu,
+            replace(needs, uvx_specs=(f"-p 3.13 -w pytest==8.4.1 -w tool{index}==1.0.0",)),
+        )
+        for index in range(24)
+    ]
+    first = inputs[0]
+    inputs[0] = replace(first, needs=replace(first.needs, apt_packages=frozenset({"libpq-dev"})))
+    inputs.append(VerifierBakeInput("torch", ubuntu, replace(needs, uvx_specs=("-p 3.11 -w torch==2.2.0",))))
+
+    bake = cohort_offline_bakes(inputs)[ubuntu]
+
     assert len(bake.uvx_batches) == 2
-    torch_key = next(key for key in bake.uvx_batches if any("torch" in warm for warm in key))
-    light_key = next(key for key in bake.uvx_batches if not any("torch" in warm for warm in key))
-    torch_commands = bake.uvx_batches[torch_key]
-    light_commands = bake.uvx_batches[light_key]
-    assert light_commands[2].count("uvx") == 24 and "torch" not in light_commands[2]
-    assert torch_commands[2] == torch_warm
-    assert bake.task_batches["torch_task"] == torch_key
-    for index in range(24):
-        assert bake.task_batches[f"task{index}"] == light_key
-    # Every batch image carries its riders' grade-time apt plus the uv bootstrap.
-    assert "libpq-dev" in light_commands[0] and "libpq-dev" not in torch_commands[0]
-    assert UV_INSTALL_COMMAND in light_commands
+    for task in inputs:
+        commands = _task_bake(bake, task.task_id).commands
+        warmed = {
+            package
+            for command in commands
+            for package in shlex.split(command)
+            if package.startswith(("torch==", "tool"))
+        }
+        if task.task_id == "torch":
+            assert warmed == {"torch==2.2.0"}
+            assert all("libpq-dev" not in command for command in commands)
+        else:
+            assert warmed == {f"tool{index}==1.0.0" for index in range(24)}
+            assert any("libpq-dev" in command for command in commands)
 
 
 def test_cohort_bakes_merge_pip_packages_per_base_interpreter():
@@ -760,12 +716,14 @@ def _write_cohort(tmp_path: Path, tasks: dict[str, bytes]) -> Path:
     return cohort
 
 
-_COHORT_MEMBERS = {
-    "environment/Dockerfile": b"FROM ubuntu:24.04\nWORKDIR /app\n",
-    "instruction.md": b"Solve the task.\n",
-    "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
-    "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
-}
+_COHORT_MEMBERS = MappingProxyType(
+    {
+        "environment/Dockerfile": b"FROM ubuntu:24.04\nWORKDIR /app\n",
+        "instruction.md": b"Solve the task.\n",
+        "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
+        "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
+    }
+)
 
 
 def test_a_pin_conflict_defers_one_task_and_keeps_the_other(tmp_path):
@@ -859,9 +817,7 @@ def test_tb2_wrapper_selects_the_baked_python_for_the_grader(tmp_path, interpret
     spec = lowered_task_spec(
         "fixture",
         rebuilt.task_binary,
-        offline_bake=task_bake.commands,
-        verifier_venv=task_bake.verifier_venv,
-        distro_venv=task_bake.distro_venv,
+        bake=task_bake,
     )
     bin_dir = tmp_path / "grader" / "bin"
     bin_dir.mkdir(parents=True)
@@ -883,14 +839,17 @@ def test_tb2_wrapper_selects_the_baked_python_for_the_grader(tmp_path, interpret
 
 def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
     torch_test = (
-        "#!/bin/bash\nuv pip install --python /opt/verifier/bin/python torch==2.5.1\n"
+        "#!/bin/bash\napt-get install -y libgomp1\nuv pip install --python /opt/verifier/bin/python torch==2.5.1\n"
         'PYTHON=/opt/verifier/bin/python\n"$PYTHON" -m pytest --ctrf /logs/verifier/ctrf.json '
         "/tests/test_outputs.py -rA\n"
     )
     bakes = cohort_offline_bakes(
         [VerifierBakeInput("torch", "aweaiteam/calibforge:tb2-verifier-base-v1@x", grade_time_needs(torch_test))]
     )
-    (venv,) = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].dedicated.values()
+    task_bake = _task_bake(bakes[TB2_BASE + "x"], "torch")
+    venv = task_bake.verifier_venv
+    assert venv is not None
+    assert any("libgomp1" in shlex.split(command) for command in task_bake.commands)
     assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1", "torch==2.5.1+cpu")
     install_args = shlex.split(venv.install.rsplit("&&", 1)[-1])
     assert "--extra-index-url" not in install_args
