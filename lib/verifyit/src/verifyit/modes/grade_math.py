@@ -116,6 +116,7 @@ _CHOICE_REFERENCE = re.compile(
     rf"{_CHOICE_FORMATTED_MARKER}|{_CHOICE_PARENTHESIZED}(?={_CHOICE_GAP}|\.?[0-9]|{_UNARY_SIGN})"
     rf"|{_CHOICE_PUNCTUATED}(?={_CHOICE_GAP})"
 )
+_CHOICE_TEXT_LABEL = re.compile(_CHOICE_FORMATTED_MARKER)
 _CHOICE_CANDIDATE = re.compile(
     rf"{_CHOICE_FORMATTED_MARKER}|{_CHOICE_FORMATTED_LETTER}|{_CHOICE_MARKER}|{_CHOICE_LETTER}(?={_CHOICE_GAP}|$)"
 )
@@ -855,8 +856,22 @@ def _grade_math_candidate(spec: MathSpec, candidate: str, parse_candidate: Calla
     choice = math_reference_choice(spec.expected)
     if choice is not None:
         return _grade_math_choice(spec, candidate, choice, parse_candidate)
+    return _grade_unlabelled_reference(spec, candidate, parse_candidate)
+
+
+def _grade_unlabelled_reference(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+    """Grade against a reference without a choice label, retrying the value of a text-labelled reply.
+
+    A reply can name the option that it picked in text, as in ``\\text{(B)}\\ 320``. The reference has no
+    options to compare the label with, so only the value is graded. A bare ``(B) 320`` stays one expression,
+    because ``(B)`` can be a factor.
+    """
     references = _parse_anchored_reference(spec, spec.expected)
-    return _grade_parsed_math(spec, candidate, references, parse_candidate, extracted=candidate)
+    reward = _grade_parsed_math(spec, candidate, references, parse_candidate, extracted=candidate)
+    selection = _split_choice(_unwrap_choice_text(candidate), _CHOICE_TEXT_LABEL)
+    if reward.reward != 0.0 or selection is None or not selection[1]:
+        return reward
+    return _grade_parsed_math(spec, _unwrap_choice_text(selection[1]), references, parse_candidate, extracted=candidate)
 
 
 def _parse_anchored_reference(spec: MathSpec, reference: str) -> list[tuple[list, bool]]:
