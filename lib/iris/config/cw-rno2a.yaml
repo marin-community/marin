@@ -56,7 +56,7 @@ provisioning:
       target: iris-cw-rno2a.208261-marin-rn02a.coreweave.app
     rbac: { service_account: iris-controller }
     grafana_observer_rbac:
-      usernames: [cwtoken-uhBSRqWXRtyV7WWciRtYr-readonly-ops-token]
+      usernames: [cwtoken-uZbfixHPkuYKb8ForkULq-grafana-k8s-read]
 
 platform:
   label_prefix: cw-rno2a

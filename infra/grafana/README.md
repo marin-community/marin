@@ -819,8 +819,13 @@ running pod keeps its old environment, so restart Grafana after the sync:
 `kubectl --context marin-gpu_US-EAST-02A -n grafana rollout restart deploy/grafana`.
 A restart removes silences and notification state.
 
-`CW_READ_TOKEN` is an org-wide CoreWeave API token minted with only the `read`
-role (CKS binds it to the built-in `view` ClusterRole). Because the built-in
+A CoreWeave API token gets all IAM roles of the user that makes it. The Create
+Token dialog has no role field. Thus make `CW_READ_TOKEN` and
+`COREWEAVE_OBSERVE_TOKEN` from the dedicated CoreWeave user
+`coreweave-observer@openathena.ai`, whose IAM policy has only viewer roles. Do
+not make them from the account of a person. The Managed Auth username of a token
+is `cwtoken-<user id>-<token name>`, in the group `read` (CKS binds it to the
+built-in `view` ClusterRole). Because the built-in
 role omits Nodes and the NodePool CRD, the CoreWeave Pulumi stacks bind each
 Managed Auth username in `provisioning.coreweave.grafana_observer_rbac` to
 `marin-grafana-node-reader`. Keep both the old and new `cwtoken-…` usernames in
@@ -869,12 +874,17 @@ commits on `main` thus have no Grafana image.
 
 To deploy:
 
-1. Make sure that OpenBao has the 2 required secrets. Without them, the new pod
-   cannot start, and `strategy: Recreate` stops the old pod first.
+1. Make sure that OpenBao has the 2 required secrets, and that the Grafana
+   database `marin-postgres` ([`infra/postgres`](../postgres/README.md)) runs.
+   Without them, the new pod cannot start, and `strategy: Recreate` stops the
+   old pod first. If `secret/grafana/slack-alerts` exists, the deploy also
+   starts Slack delivery.
 
    ```bash
    bao kv metadata get secret/grafana/cw-read-token >/dev/null
    bao kv metadata get secret/grafana/coreweave-observe >/dev/null
+   kubectl --context marin-gpu_US-EAST-02A -n postgres \
+     get clusters.postgresql.cnpg.io marin-postgres
    ```
 
 2. Pin the image from the last successful `grafana-image` run on `main`, and
