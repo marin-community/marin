@@ -26,6 +26,7 @@ from levanter.grug.attention._fa4_cute import _simple_causal_lower_bounds, fa4_c
 from levanter.grug.attention._fa4_cute_config import SM100_GQA_RATIOS, SM100_HEAD_DIM
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
+from levanter.testing.fa4 import dense_fa4_forward
 
 
 class _reset_abstract_mesh:
@@ -473,14 +474,7 @@ def test_context_sharded_query_blocks_keep_their_sequence_positions(monkeypatch)
 def test_fa4_packed_halo_and_full_fallback_match_outputs_and_gradients(monkeypatch, window):
     # Keep the real shard_map, branch, halo exchange and their transposes. Only
     # replace the GPU call with dense attention in the kernel's coordinate frame.
-    def dense_kernel(q, k, v, lower, valid, *, sm_scale, kernel_config, q_offset):
-        query = jnp.arange(q.shape[1]) + q_offset[0]
-        key = jnp.arange(k.shape[1])
-        visible = (key >= lower[..., None]) & (key <= query[:, None])
-        result = jax.nn.dot_product_attention(q, k, v, mask=visible[:, None], scale=sm_scale, implementation="xla")
-        return jnp.where(valid[..., None, None], result, 0)
-
-    monkeypatch.setattr(fa4_cute, "fa4_cute_attention_forward", dense_kernel)
+    monkeypatch.setattr(fa4_cute, "fa4_cute_attention_forward", dense_fa4_forward)
     with use_test_devices(4) as devices:
         q, k, v = _make_qkv(batch=2, q_len=32, k_len=32)
         dout = jax.random.normal(jax.random.key(19), q.shape)

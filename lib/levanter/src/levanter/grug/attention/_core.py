@@ -62,8 +62,18 @@ def _replicate_metadata(x: jax.Array) -> jax.Array:
     return reshard(x, PartitionSpec(None, None))
 
 
+def reshard_sequence_axis(x: Float[Array, "B S ..."], axis: str | None) -> jax.Array:
+    """Move ``x``'s sequence axis onto ``axis`` (None replicates it), keeping its other axes."""
+    spec = partition_spec_of(x)
+    if spec is None:
+        return x
+    return reshard(x, PartitionSpec(spec[0] if spec else None, axis, *spec[2:]))
+
+
 def _replicate_sequence_axis(x: jax.Array) -> jax.Array:
     """Replicate a ``[B, S]`` metadata array over sequence, preserving batch sharding."""
+    if x.ndim != 2:
+        raise ValueError(f"Expected [batch, sequence] metadata, got {x.shape}")
     # A singleton batch cannot be physically partitioned. Remove its unit-mesh
     # labels before slicing: JAX drops them on [1, 1] slices but retains them on
     # [1, S] slices, otherwise making adjacent-position concatenation ill-typed.
@@ -101,6 +111,8 @@ class ContextHalo(eqx.Module):
     """
 
     length: int = eqx.field(static=True)
+    # True when the batch is ordered and every document has at most length
+    # tokens, so global attention can safely use the configured history.
     fits: jax.Array
     # True when each row has at most one contiguous span of valid tokens and
     # IDs never decrease within it. This allows padding on either end and
@@ -683,7 +695,20 @@ def attention(
     *,
     implementation: GrugAttentionImplementation | None = None,
     context_layout: ContextAttentionLayout = DEFAULT_CONTEXT_ATTENTION_LAYOUT,
+    context_axis: str | None = None,
 ) -> Float[Array, "B Q Hq D"]:
+    """Shard queries over context_axis when supplied and select the backend's K/V layout."""
+    if context_axis is not None:
+        use_halo = (
+            isinstance(mask, AttentionMask)
+            and mask.context_halo is not None
+            and implementation in ("gpu_fa4_cute", "gpu_fa4_cute_sm100")
+        )
+        kv_axis = context_axis if use_halo else None
+        q = reshard_sequence_axis(q, context_axis)
+        k = reshard_sequence_axis(k, kv_axis)
+        v = reshard_sequence_axis(v, kv_axis)
+
     if implementation == "reference":
         return reference_attention(q, k, v, mask, logits_dtype=jnp.float32)
     if implementation == "torch_order":
@@ -736,5 +761,6 @@ __all__ = [
     "apply_rotary_embedding",
     "attention",
     "reference_attention",
+    "reshard_sequence_axis",
     "token_validity_from_attention_mask",
 ]

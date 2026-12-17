@@ -47,6 +47,7 @@ from levanter.grug.attention import (
     apply_rotary_embedding,
     attention,
     fa4_cute_segment_bounds,
+    reshard_sequence_axis,
     token_validity_from_attention_mask,
 )
 from levanter.grug.grug_moe import (
@@ -274,14 +275,6 @@ def _global_query_scale(
     assert cfg.log_scaling_alpha is not None and cfg.log_scaling_power is not None
     visible_keys = _visible_full_causal_keys(long_lower_bounds, valid)
     return log_scaling_factor(visible_keys, cfg.log_scaling_n_floor, cfg.log_scaling_alpha, cfg.log_scaling_power)
-
-
-def _reshard_sequence_axis(x: Float[Array, "B S ..."], axis: str | None) -> jax.Array:
-    """Move ``x``'s sequence axis onto ``axis`` (None replicates it), keeping its other axes."""
-    spec = _partition_spec_of(x)
-    if spec is None:
-        return x
-    return reshard(x, P(spec[0], axis, *spec[2:]))
 
 
 class GrugMoeHfConfig(HfConfig):
@@ -784,21 +777,7 @@ class CausalSelfAttention(eqx.Module):
         # Q holds this row's position-dependent scale from here on, so FA4's zigzag query swap carries it.
         if global_query_scale is not None:
             q = q * jnp.where(is_global, global_query_scale, 1.0)[..., None, None].astype(q.dtype)
-        # Exchange K/V only after RoPE and Q scaling in the original positional
-        # coordinates. With a packed halo FA4 does the exchange inside shard_map.
         seq_axis = _seq_axis(get_abstract_mesh())
-        # XSA needs v row-aligned with the local attention output, so keep the pre-gather v.
-        v_local = v
-        if seq_axis is not None:
-            q = _reshard_sequence_axis(q, seq_axis)
-            use_halo = (
-                isinstance(mask, AttentionMask)
-                and mask.context_halo is not None
-                and self.cfg.attention_implementation in ("gpu_fa4_cute", "gpu_fa4_cute_sm100")
-            )
-            kv_axis = seq_axis if use_halo else None
-            k = _reshard_sequence_axis(k, kv_axis)
-            v = _reshard_sequence_axis(v, kv_axis)
         attn_out = attention(
             q,
             k,
@@ -806,12 +785,13 @@ class CausalSelfAttention(eqx.Module):
             mask,
             implementation=self.cfg.attention_implementation,
             context_layout=self.cfg.attention_context_layout,
+            context_axis=seq_axis,
         )
         if seq_axis is not None:
-            attn_out = _reshard_sequence_axis(attn_out, residual_seq_axis)
+            attn_out = reshard_sequence_axis(attn_out, residual_seq_axis)
         # Exclusive Self Attention (XSA): subtract the component of yᵢ parallel to vᵢ, per head.
         # zᵢ = yᵢ - (yᵢᵀvᵢ / ‖vᵢ‖²) vᵢ.
-        aligned_v = align_kv_heads(v_local, num_q_heads=attn_out.shape[2])
+        aligned_v = align_kv_heads(v, num_q_heads=attn_out.shape[2])
         # GPU XSA with GQA can give attn_out a backend-specific head sharding;
         # match v to that dynamic sharding before the per-head projection math.
         aligned_v = reshard(aligned_v, _partition_spec_of(attn_out) or P(_BATCH_AXES, None, None, "model"))
