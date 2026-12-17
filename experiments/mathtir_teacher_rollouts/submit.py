@@ -51,6 +51,7 @@ def submit(
         "16GB",
         "--disk",
         "64GB",
+        "--enable-extra-resources",
         "--extra",
         "daytona",
         "--secret-behavior",
