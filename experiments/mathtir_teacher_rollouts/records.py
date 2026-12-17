@@ -196,6 +196,7 @@ class AttemptState:
 
     kept: bool
     tries: int
+    kept_url: str | None = None
 
 
 def completed_attempts(root: str) -> dict[AttemptKey, AttemptState]:
@@ -205,8 +206,17 @@ def completed_attempts(root: str) -> dict[AttemptKey, AttemptState]:
         task_id, attempt, try_index, kept = _parse_part_url(str(url))
         key = AttemptKey(task_id, attempt)
         previous = state.get(key, AttemptState(False, 0))
-        state[key] = AttemptState(previous.kept or kept, max(previous.tries, try_index))
+        state[key] = AttemptState(
+            previous.kept or kept,
+            max(previous.tries, try_index),
+            str(url) if kept else previous.kept_url,
+        )
     return state
+
+
+def failed_record_urls(state: dict[AttemptKey, AttemptState]) -> list[str]:
+    """The kept records of attempts that ended on infrastructure, which a later pass may reopen."""
+    return [attempt.kept_url for attempt in state.values() if attempt.kept and attempt.kept_url is not None]
 
 
 def _parse_part_url(url: str) -> tuple[str, int, int, bool]:

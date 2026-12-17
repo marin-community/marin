@@ -40,6 +40,7 @@ REQUEST_TIMEOUT = 7200.0
 MAX_TRIES = 3
 COMMIT_ENV = "MATHTIR_ROLLOUT_COMMIT"
 KEPT_OUTCOMES = frozenset({Outcome.GRADED, Outcome.SUBMISSION_FAILURE})
+KEPT_OUTCOME_VALUES = frozenset(outcome.value for outcome in KEPT_OUTCOMES)
 
 
 def machine_context() -> ShellboxContext:
@@ -236,6 +237,20 @@ async def served_model(client: openai.AsyncOpenAI, endpoint: common.Endpoint) ->
     raise RuntimeError(f"{endpoint.base_url} serves {served}, not {endpoint.model}")
 
 
+def reopen_infrastructure_failures(
+    state: dict[records.AttemptKey, records.AttemptState],
+) -> dict[records.AttemptKey, records.AttemptState]:
+    """Reopen attempts whose kept record is an infrastructure failure, keeping every recorded try."""
+    reopened = dict(state)
+    for key, attempt in state.items():
+        if not attempt.kept or attempt.kept_url is None:
+            continue
+        record = records.read_record(attempt.kept_url)
+        if record.grade_status not in KEPT_OUTCOME_VALUES:
+            reopened[key] = records.AttemptState(False, attempt.tries, attempt.kept_url)
+    return reopened
+
+
 async def run_shard(arguments: argparse.Namespace) -> None:
     endpoint = common.read_endpoint(arguments.endpoint_prefix)
     tasks = common.load_source_tasks()
@@ -244,6 +259,8 @@ async def run_shard(arguments: argparse.Namespace) -> None:
         mine = mine[: arguments.limit]
     records.configure_tries(arguments.tries_root)
     state = records.completed_attempts(arguments.tries_root)
+    if arguments.retry_infra:
+        state = reopen_infrastructure_failures(state)
     kept = {
         records.AttemptKey(task.task.id, attempt)
         for task in mine
@@ -304,6 +321,7 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=16)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--tries-root", default=common.TRIES)
+    parser.add_argument("--retry-infra", action="store_true")
     parser.add_argument("--endpoint-prefix", default=common.SHARED_SERVING_PREFIX)
     args = parser.parse_args()
     if not 0 <= args.shard_index < args.shard_count:
