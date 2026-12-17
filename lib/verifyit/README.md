@@ -80,6 +80,9 @@ An answer label inside the explanation makes the earlier claim ambiguous and yie
 it begins a separate claim at a supported boundary.
 An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
 
+To compare two equations, the grader subtracts the right side from the left side of each equation.
+It accepts matching differences up to sign and a nonzero rational factor for symbolic equations.
+
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.
 A single uppercase letter from A through E is read as a label.

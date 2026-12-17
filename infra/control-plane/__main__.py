@@ -62,6 +62,7 @@ class ControlPlaneConfig:
     r2_snapshot_prefix: str
     enable_dns_cutover: bool
     enable_grafana_cutover: bool
+    enable_marina_cutover: bool
     iris_hub_image: str
     iris_allowed_email_domain: str
     iris_allowed_principals: tuple[str, ...]
@@ -87,6 +88,7 @@ class ControlPlaneConfig:
             r2_snapshot_prefix=cfg.get("r2SnapshotPrefix") or "openbao-snapshots",
             enable_dns_cutover=cfg.get_bool("enableDnsCutover") or False,
             enable_grafana_cutover=cfg.get_bool("enableGrafanaCutover") or False,
+            enable_marina_cutover=cfg.get_bool("enableMarinaCutover") or False,
             iris_hub_image=cfg.get("irisHubImage") or DEFAULT_IRIS_HUB_IMAGE,
             iris_allowed_email_domain=cfg.get("irisAllowedEmailDomain") or "openathena.ai",
             iris_allowed_principals=tuple(cfg.require_object("irisAllowedPrincipals")),
@@ -164,6 +166,7 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
             iris_allowed_idps=config.iris_allowed_idps,
             enable_dns_cutover=config.enable_dns_cutover,
             enable_grafana_cutover=config.enable_grafana_cutover,
+            enable_marina_cutover=config.enable_marina_cutover,
         ),
     )
 
@@ -179,10 +182,12 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
     pulumi.export("irisHubImage", iris_hub_args.image)
     pulumi.export("irisAccessAud", cf_access.iris_aud)
     pulumi.export("grafanaAccessAud", cf_access.grafana_aud)
+    pulumi.export("marinaAccessAud", cf_access.marina_aud)
     pulumi.export("serviceTokenClientIds", cf_access.service_token_client_ids)
     pulumi.export("serviceTokenClientSecrets", cf_access.service_token_client_secrets)
     pulumi.export("dnsCutoverEnabled", config.enable_dns_cutover)
     pulumi.export("grafanaCutoverEnabled", config.enable_grafana_cutover)
+    pulumi.export("marinaCutoverEnabled", config.enable_marina_cutover)
     pulumi.export("dnsRecords", sorted(cf_access.dns_records.keys()))
     pulumi.export("certClusterIssuers", list(cert_issuers.cluster_issuer_names))
     pulumi.export("certNamespacedIssuers", list(cert_issuers.namespaced_issuer_names))
