@@ -16,9 +16,11 @@ from uuid import UUID, uuid4
 
 from finestore.rl.status_taxonomy import ExclusionReason
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     Column,
+    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -32,10 +34,12 @@ from sqlalchemy import (
     delete,
     func,
     insert,
+    inspect,
     select,
     text,
     update,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection, Engine, RowMapping
@@ -310,6 +314,30 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
 
 
 METADATA, TABLES = _build_metadata()
+
+DIFFICULTY_SEAL_METADATA = MetaData()
+SEALS = Table(
+    "atlas_difficulty_seals",
+    DIFFICULTY_SEAL_METADATA,
+    Column("snapshot_id", Text, primary_key=True),
+    Column("manifest_uri", Text, nullable=False),
+    Column("manifest_sha256", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+SEAL_LOADS = Table(
+    "atlas_difficulty_seal_loads",
+    DIFFICULTY_SEAL_METADATA,
+    Column("load_id", Text, primary_key=True),
+    Column("snapshot_id", Text, ForeignKey(SEALS.c.snapshot_id), nullable=False),
+)
+SEAL_CELLS = Table(
+    "atlas_difficulty_seal_cells",
+    DIFFICULTY_SEAL_METADATA,
+    Column("snapshot_id", Text, ForeignKey(SEALS.c.snapshot_id), primary_key=True),
+    Column("source_id", Text, primary_key=True),
+    Column("solver", Text, primary_key=True),
+    Column("cell", JSON().with_variant(JSONB(), "postgresql"), nullable=False),
+)
 
 
 def _utc_now() -> datetime:
@@ -664,6 +692,8 @@ class AtlasDb(Protocol):
     def list_duplicate_groups(self) -> list[DuplicateGroupMember]: ...
 
     def get_load_metadata(self, load_id: str) -> LoadMetadata | None: ...
+
+    def get_difficulty_seal(self, load_id: str) -> dict[str, Any] | None: ...
 
     def list_load_sources(self, load_id: str) -> list[LoadSourceRecord]: ...
 
@@ -1785,6 +1815,33 @@ class SqlAtlasDb:
                     ],
                     created_at=_from_iso(row["created_at"]),
                 )
+
+    def get_difficulty_seal(self, load_id: str) -> dict[str, Any] | None:
+        """Read the binding and all its cells in one statement."""
+        with self._mutex, self._engine.connect() as conn:
+            if not inspect(conn).has_table(SEAL_LOADS.name):
+                return None
+            loads = TABLES["loads"]
+            binding = SEAL_LOADS.join(loads, SEAL_LOADS.c.load_id == loads.c.load_id).join(SEALS)
+            rows = (
+                conn.execute(
+                    select(SEALS.c.snapshot_id, SEALS.c.manifest_uri, SEALS.c.manifest_sha256, SEAL_CELLS.c.cell)
+                    .select_from(binding.outerjoin(SEAL_CELLS, SEAL_CELLS.c.snapshot_id == SEALS.c.snapshot_id))
+                    .where(SEAL_LOADS.c.load_id == load_id)
+                    .order_by(SEAL_CELLS.c.source_id, SEAL_CELLS.c.solver)
+                )
+                .mappings()
+                .all()
+            )
+        if not rows:
+            return None
+        first = rows[0]
+        return {
+            "snapshot_id": first["snapshot_id"],
+            "manifest_uri": first["manifest_uri"],
+            "manifest_sha256": first["manifest_sha256"],
+            "cells": [row["cell"] for row in rows if row["cell"] is not None],
+        }
 
     def list_load_sources(self, load_id: str) -> list[LoadSourceRecord]:
         t = TABLES["load_sources"]
