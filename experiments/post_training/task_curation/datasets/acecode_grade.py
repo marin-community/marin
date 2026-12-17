@@ -8,6 +8,7 @@ child process with the row's assert cases.
 Candidate failures and timeouts score 0. Invalid grader inputs exit nonzero.
 """
 
+import ast
 import json
 import multiprocessing
 import os
@@ -55,6 +56,7 @@ def candidate_passes(code: str, cases: tuple[CodeType, ...], timeout: float) -> 
                     return False
                 result = receiver.recv_bytes()
             except EOFError:
+                # The child ended without a verdict, so the candidate's own code exited it.
                 return False
             finally:
                 if child.is_alive():
@@ -69,6 +71,9 @@ def main(timeout: float = CANDIDATE_TIMEOUT) -> None:
     config = json.loads(Path("/tests/config.json").read_text())
     cases = config["test_cases"]
     assert isinstance(cases, list) and cases, "the shipped case list must be nonempty"
+    for case in cases:
+        if not any(isinstance(node, ast.Assert) for node in ast.walk(ast.parse(case))):
+            raise ValueError("Every shipped test case must assert something")
     compiled_cases = tuple(compile(case, f"<AceCode case {index}>", "exec") for index, case in enumerate(cases, 1))
 
     answer = Path(config["answer_path"]).read_text()

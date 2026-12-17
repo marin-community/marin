@@ -6,6 +6,7 @@
 import ast
 from pathlib import Path
 
+from finestore.rl.curation import source_identifier
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
@@ -25,7 +26,7 @@ REPO = f"TIGER-Lab/{DATASET}"
 SHARD_COUNT = 11
 FILES = tuple(f"data/train-{index:05d}-of-{SHARD_COUNT:05d}.parquet" for index in range(SHARD_COUNT))
 REVISION = "13216309a9f6cb40b60cb1a9750071efeac414ad"
-SOURCE_ID = "Tiger-lab:AceCode-89K"
+SOURCE_ID = source_identifier(SourceOrigin.TIGER_LAB, DATASET, None, None)
 VERSION = "acecode-assert-grader-v4"
 GRADER_IMAGE = (
     "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab"
@@ -65,14 +66,13 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
     cases = native["test_cases"]
     if not isinstance(cases, list) or not cases or not all(isinstance(case, str) and case.strip() for case in cases):
         return source_defect("invalid_test_cases", "test_cases must be a nonempty list of assert strings")
-    for case in cases:
-        if not case.lstrip().startswith("assert"):
-            return source_defect("non_assert_test_case", "Every test case must be an assert statement")
     modules = []
     for case in cases:
         module = parsed_case(case)
         if module is None:
             return source_defect("unparseable_test_case", "Every test case must parse as Python")
+        if not any(isinstance(node, ast.Assert) for node in ast.walk(module)):
+            return source_defect("non_assert_test_case", "Every test case must assert something")
         modules.append(module)
     if not isinstance(native["id"], str) or not native["id"].strip():
         return source_defect("invalid_acecode_metadata", "The id must be a nonempty string")

@@ -16,6 +16,7 @@ from taskcompendium.runtime.resources import resource_bytes
 from experiments.post_training.task_curation.datasets import acecode_89k
 
 SUBPROCESS_TIMEOUT = 5
+ANSWER_FILE = "answer.txt"
 NATIVE = {
     "id": "acecode-0001",
     "source": "bigcode_python_fns",
@@ -88,15 +89,11 @@ def staged_grader(tmp_path: Path) -> Path:
     entrypoint = PurePosixPath(grader.argv[1])
     script = tmp_path / entrypoint.name
     config = entrypoint.with_name("config.json")
-    # Map the sandbox's absolute input paths into the test directory.
-    script.write_text(
-        script.read_text()
-        .replace(json.dumps(str(config)), repr(str(tmp_path / config.name)))
-        .replace(json.dumps(grader.answer_path), repr(str(tmp_path / "answer.txt")))
-    )
+    # Map the sandbox's absolute config path into the test directory.
+    script.write_text(script.read_text().replace(json.dumps(str(config)), repr(str(tmp_path / config.name))))
     config_file = tmp_path / "config.json"
     config_data = json.loads(config_file.read_text())
-    config_data["answer_path"] = str(tmp_path / "answer.txt")
+    config_data["answer_path"] = str(tmp_path / ANSWER_FILE)
     config_file.write_text(json.dumps(config_data))
     return script
 
@@ -104,7 +101,11 @@ def staged_grader(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     ("answer", "reward"),
     [
-        ("```python\ndef staking_simulation(xs: List[int], ys, t):\n    return [0]\n```", 0),
+        (
+            "```python\ndef staking_simulation(xs: List[int], ys, t):\n"
+            "    return [amount if duration <= t else 0 for amount, duration in xs]\n```",
+            0,
+        ),
         ("import unavailable_acecode_dependency", 0),
         ("This is a prose reply.", 0),
         ("print(1)\nraise SystemExit(0)", 0),
@@ -121,7 +122,7 @@ def staged_grader(tmp_path: Path) -> Path:
     ids=("missing_annotation_import", "missing_package", "prose", "early_exit", "failed_case", "pass"),
 )
 def test_shipped_grader_emits_only_its_reward(staged_grader: Path, answer: str, reward: int):
-    (staged_grader.parent / "answer.txt").write_text(answer)
+    (staged_grader.parent / ANSWER_FILE).write_text(answer)
     result = subprocess.run(
         [sys.executable, str(staged_grader)], capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT
     )
@@ -130,7 +131,7 @@ def test_shipped_grader_emits_only_its_reward(staged_grader: Path, answer: str, 
 
 
 def test_shipped_grader_scores_a_timed_out_case_zero(staged_grader: Path):
-    (staged_grader.parent / "answer.txt").write_text(
+    (staged_grader.parent / ANSWER_FILE).write_text(
         "def staking_simulation(xs, ys, t):\n    while True:\n        pass\n"
     )
     result = subprocess.run(
@@ -148,12 +149,12 @@ def test_shipped_grader_scores_a_timed_out_case_zero(staged_grader: Path):
     assert result.stdout == "0\n"
 
 
-@pytest.mark.parametrize("cases", [[], ["assert ("]], ids=("empty", "invalid_python"))
+@pytest.mark.parametrize("cases", [[], ["assert ("], ["assertion = 1"]], ids=("empty", "invalid_python", "no_assert"))
 def test_shipped_grader_exits_nonzero_for_invalid_cases(staged_grader: Path, cases: list[str]):
     (staged_grader.parent / "config.json").write_text(
-        json.dumps({"test_cases": cases, "answer_path": str(staged_grader.parent / "answer.txt")})
+        json.dumps({"test_cases": cases, "answer_path": str(staged_grader.parent / ANSWER_FILE)})
     )
-    (staged_grader.parent / "answer.txt").write_text("def staking_simulation(xs, ys, t):\n    return [0]\n")
+    (staged_grader.parent / ANSWER_FILE).write_text("def staking_simulation(xs, ys, t):\n    return [0]\n")
     result = subprocess.run(
         [sys.executable, str(staged_grader)], capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT
     )
@@ -165,6 +166,7 @@ def test_contract_defects_fail_closed():
     assert rejected({**NATIVE, "question": ""}).reason.startswith("incomplete_acecode_contract")
     assert rejected({**NATIVE, "test_cases": []}).reason.startswith("invalid_test_cases")
     assert rejected({**NATIVE, "test_cases": ["x = 1"]}).reason.startswith("non_assert_test_case")
+    assert rejected({**NATIVE, "test_cases": ["assertion = 1"]}).reason.startswith("non_assert_test_case")
     assert rejected({**NATIVE, "test_cases": ["assert ("]}).reason.startswith("unparseable_test_case")
     assert rejected({**NATIVE, "id": ""}).reason.startswith("invalid_acecode_metadata")
     assert rejected({"question": NATIVE["question"]}).reason.startswith("incomplete_acecode_contract")
