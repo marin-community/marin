@@ -155,7 +155,8 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert bodies[1]["stop_reason"] == ("error" if fully_masked else "total_turn_timeout")
     assert all(body["batch_id"] == assigned_batch and body["primary_rejection"] == rejection for body in bodies)
 
-    run = RecordsTarget(str(tmp_path), "run", "attempt", None)
+    # Fates read only the run identity; no store is written here.
+    run = RecordsTarget(None, "run", "attempt", None)
     fates = rejected_fates(metadata.dispositions, run=run)
     # A consumed group's summaries are the trainer's to record.
     consumed = [dataclasses.replace(outcome, disposition=CONSUMED_DISPOSITION) for outcome in metadata.dispositions]
@@ -169,7 +170,7 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     if fully_masked:
         assert (fates[1].fate_reason, fates[1].timeout_kind) == (FateReason.TIMEOUT, TimeoutKind.SANDBOX_START)
     else:
-        assert (fates[1].fate_reason, fates[1].timeout_kind) == (FateReason.BELOW_MIN_GROUP, TimeoutKind.TOTAL_TURN)
+        assert (fates[1].fate_reason, fates[1].timeout_kind) == (FateReason(rejection), TimeoutKind.TOTAL_TURN)
 
 
 @pytest.mark.asyncio

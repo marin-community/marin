@@ -16,8 +16,11 @@ from finestore.rl.run_diagnostics import (
     iter_token_traces,
     read_rollout_fates,
     read_update_health,
+    register_diagnostic_tables,
     write_run_diagnostics,
 )
+from finestore.rl.run_records import run_records_root
+from finestore.store import DataStore
 
 
 def _fate(rollout_id: str, **fields) -> RolloutFateRow:
@@ -83,7 +86,7 @@ def test_diagnostics_round_trip_and_supersede_by_key(tmp_path):
         attempt_id="attempt",
         rollout_id="r0",
         consume_step=5,
-        flags=[TraceFlag.NONFINITE, TraceFlag.TOP_RATIO],
+        flags=[TraceFlag.NONFINITE, TraceFlag.SAMPLE],
         token_ids=[4, 5, 6],
         turn_index=[0, 0, 1],
         behavior_logprob=[-1.0, 0.0, -2.0],
@@ -97,9 +100,6 @@ def test_diagnostics_round_trip_and_supersede_by_key(tmp_path):
         step=5,
         loss=math.nan,
         raw_grad_norm=0.7,
-        grad_norm_median_window=None,
-        grad_norm_mad_window=None,
-        grad_norm_z=None,
         skipped=False,
         skip_reason=None,
         grad_clip_threshold=None,
@@ -108,7 +108,7 @@ def test_diagnostics_round_trip_and_supersede_by_key(tmp_path):
         clip_low_fraction=0.0,
         clip_high_fraction=0.0,
         entropy=2.3,
-        nonfinite=NonfiniteCounts(trainer_logprob=1, log_ratio=1, loss=1, grad=7),
+        nonfinite=NonfiniteCounts(trainer_logprob=1, loss=1, grad=7),
         trained_rollouts=0,
         trained_loss_tokens=0,
     )
@@ -116,10 +116,13 @@ def test_diagnostics_round_trip_and_supersede_by_key(tmp_path):
     assert list(iter_token_traces(export, attempt_id="attempt")) == []
     assert read_update_health(export, attempt_id="attempt") == []
 
-    write_run_diagnostics(export, fates=[nonfinite], traces=[trace], health=health)
-    write_run_diagnostics(export, fates=[rejected])
-    # A rewrite of the same attempt and rollout replaces the earlier row.
-    write_run_diagnostics(export, fates=[nonfinite.model_copy(update={"family": "code"})])
+    with DataStore.open(run_records_root(export)) as store:
+        register_diagnostic_tables(store)
+        write_run_diagnostics(store, fates=[nonfinite], traces=[trace], health=health)
+        # A rewrite of the same attempt and rollout or step replaces the earlier row.
+        write_run_diagnostics(
+            store, fates=[rejected, nonfinite.model_copy(update={"family": "code"})], traces=[], health=health
+        )
 
     fates = {row.rollout_id: row for row in read_rollout_fates(export, attempt_id="attempt")}
     assert fates["r0"] == nonfinite.model_copy(update={"family": "code"})

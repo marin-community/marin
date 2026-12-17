@@ -144,8 +144,8 @@ def _update_report(
         report.update(continuation_verified=1, recovery_seconds=recovery_seconds)
     if report["loss_tokens"] != counts.trained_tokens:
         raise RuntimeError(f"Native PPO action count differs from the host count: {report}")
-    # Constant rewards can give every RLOO action zero advantage. The driver records
-    # nonfinite losses and gradients before it rejects the update.
+    # Constant rewards can give every RLOO action zero advantage. The policy group rejects
+    # nonfinite losses and gradients after it gathers every rank's flags.
     if report["dropped"] or report["grad_norm"] < 0:
         raise RuntimeError(f"Invalid PPO update at step {report['step']}: {report}")
     return report

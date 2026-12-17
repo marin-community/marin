@@ -26,6 +26,32 @@ def ordered_actions(ranks: Sequence[tuple[np.ndarray, ...]]) -> np.ndarray:
     return np.concatenate([shard for microbatch in zip(*ranks, strict=True) for shard in microbatch])
 
 
+class RejectedUpdate(RuntimeError):
+    """A learner update with a nonfinite loss or gradient, with the per-action outputs that describe it.
+
+    The learners keep the rejected update while the group keeps its previous step. The next update and every save
+    then fail their step checks.
+    """
+
+    def __init__(self, metrics: dict[str, float], actions: np.ndarray, nonfinite_loss: np.ndarray | None):
+        super().__init__(f"Invalid PPO update at step {metrics['step']}: {metrics}")
+        self.metrics = metrics
+        self.actions = actions
+        self.nonfinite_loss = nonfinite_loss
+
+
+def collected_update(rows: Sequence[dict]) -> tuple[dict[str, float], np.ndarray]:
+    """Return the global metrics and each action's score in admission order, or raise RejectedUpdate."""
+    metrics = rows[0]["metrics"]
+    actions = ordered_actions([row["action_log_probs"] for row in rows])
+    if not np.isfinite(list(metrics.values())).all():
+        flagged = metrics["nonfinite_loss_tokens"] > 0
+        raise RejectedUpdate(
+            metrics, actions, ordered_actions([row["nonfinite_loss"] for row in rows]) if flagged else None
+        )
+    return metrics, actions
+
+
 class LevanterPolicyGroup(NativePolicy):
     """Own the learner actors inside SkyRL's dedicated policy placement group.
 
@@ -117,11 +143,8 @@ class LevanterPolicyGroup(NativePolicy):
             raise RuntimeError(f"Learner acknowledged steps {steps}, expected {expected_step}")
         return rows
 
-    def train_batch(self, batch: OnlineBatch, step: int) -> tuple[dict[str, float], np.ndarray, np.ndarray | None]:
-        """Return global metrics and, per trainable action in admission order, its FP32 log probability.
-
-        The third value flags each action's nonfinite loss term, and is None when every term is finite.
-        """
+    def train_batch(self, batch: OnlineBatch, step: int) -> tuple[dict[str, float], np.ndarray]:
+        """Return global metrics and one FP32 log probability per trainable action in admission order."""
         if self.step is None or step != self.step + 1:
             raise ValueError(f"Unexpected update {step} after step {self.step}")
         started = time.perf_counter()
@@ -138,27 +161,18 @@ class LevanterPolicyGroup(NativePolicy):
             for host, shard in zip(self.hosts, shards, strict=True):
                 request = host.request.options(num_returns=GPUS_PER_HOST)
                 refs.extend(request.remote("train_batch", {"step": step, "shards": shard}))
-            rows = self._reports(refs, expected_step=step)
-            actions = ordered_actions([row["action_log_probs"] for row in rows])
-            nonfinite = None
-            if rows[0]["metrics"]["nonfinite_loss_tokens"]:
-                nonfinite = ordered_actions([row["nonfinite_loss"] for row in rows])
+            metrics, actions = collected_update(self._reports(refs, expected_step=step))
             self.step = step
             elapsed = time.perf_counter() - started
-            metrics = rows[0]["metrics"]
-            return (
-                {
-                    **metrics,
-                    "policy_lr": self.optimizer.learning_rate,
-                    "adam_lr": self.optimizer.adam_lr,
-                    "partition_seconds": partition_seconds,
-                    "learner_wall_seconds": elapsed,
-                    "wall_tokens_per_second": metrics["nonpadding"] / elapsed,
-                    "wall_trained_tokens_per_second": metrics["trained_tokens"] / elapsed,
-                },
-                actions,
-                nonfinite,
-            )
+            return {
+                **metrics,
+                "policy_lr": self.optimizer.learning_rate,
+                "adam_lr": self.optimizer.adam_lr,
+                "partition_seconds": partition_seconds,
+                "learner_wall_seconds": elapsed,
+                "wall_tokens_per_second": metrics["nonpadding"] / elapsed,
+                "wall_trained_tokens_per_second": metrics["trained_tokens"] / elapsed,
+            }, actions
 
     def save(self, path: str) -> str:
         """Return the concrete checkpoint directory after every rank has finished writing."""

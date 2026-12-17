@@ -57,9 +57,9 @@ _WANDB_LOGGER_SHUTDOWN_TIMEOUT = 30
 
 @dataclasses.dataclass(frozen=True)
 class RecordsTarget:
-    """The run-records store and identity under which one execution writes."""
+    """The tracker's long-lived run-records store and the identity under which one execution writes."""
 
-    export_root: str
+    store: DataStore
     run_id: str
     attempt_id: str
     execution_uid: str | None
@@ -284,7 +284,7 @@ class Tracking:
         if records is None:
             return None
         execution_uid = TelemetryConfig.from_environment().execution_uid
-        return RecordsTarget(records.export_root, records.run_id, records.attempt_id, execution_uid)
+        return RecordsTarget(records.store, records.run_id, records.attempt_id, execution_uid)
 
     def log(self, data, step, commit=True):
         for logger_name, logger_instance in self.logger.items():

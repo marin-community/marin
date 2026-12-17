@@ -20,8 +20,12 @@ from skyrl_train.metric_reduction import LocalReduction, MetricReduction
 
 @dataclass(frozen=True)
 class CorrectionResult:
+    """Numerator weights, metrics, and which valid tokens each rule truncated or masked."""
+
     weights: torch.Tensor
     metrics: dict[str, float]
+    truncated: torch.Tensor
+    masked: torch.Tensor
 
 
 @torch.no_grad()
@@ -78,4 +82,4 @@ def compute_correction(
         if correction.rules
         else {}
     )
-    return CorrectionResult(weights, metrics)
+    return CorrectionResult(weights, metrics, truncated & valid, masked & valid)

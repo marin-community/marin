@@ -32,8 +32,11 @@ class PolicyLossInputs:
 
 @dataclass(frozen=True)
 class TokenLoss:
+    """Per-token loss values and metrics; ``clipped`` marks the tokens a PPO clip bound selected."""
+
     values: torch.Tensor
     metrics: dict[str, float]
+    clipped: torch.Tensor | None = None
 
 
 class PolicyLoss(Protocol):
@@ -86,37 +89,44 @@ def complete_clip_metrics(metrics: dict[str, float]) -> dict[str, float]:
     return PolicyClipMetrics().as_dict() | metrics
 
 
-def _token_loss(values: torch.Tensor, inputs: PolicyLossInputs, metrics: dict[str, float]) -> TokenLoss:
-    return TokenLoss(torch.where(inputs.loss_mask > 0, values, 0), metrics)
+def _token_loss(
+    values: torch.Tensor, inputs: PolicyLossInputs, metrics: dict[str, float], clipped: torch.Tensor | None = None
+) -> TokenLoss:
+    return TokenLoss(torch.where(inputs.loss_mask > 0, values, 0), metrics, clipped)
 
 
-def _ppo_terms(inputs: PolicyLossInputs, config: DictConfig) -> tuple[torch.Tensor, dict[str, float]]:
+def _ppo_terms(inputs: PolicyLossInputs, config: DictConfig) -> tuple[torch.Tensor, dict[str, float], torch.Tensor]:
     ratio = safe_exp_delta(inputs.log_probs - inputs.old_log_probs)
     unclipped = -ratio * inputs.advantages
     clipped = -ratio.clamp(1 - config.eps_clip_low, 1 + config.eps_clip_high) * inputs.advantages
-    return torch.maximum(unclipped, clipped), clipping_metrics(
-        ratio,
-        clipped > unclipped,
-        inputs.loss_mask,
-        eps_clip_low=config.eps_clip_low,
-        eps_clip_high=config.eps_clip_high,
+    selected = clipped > unclipped
+    return (
+        torch.maximum(unclipped, clipped),
+        clipping_metrics(
+            ratio,
+            selected,
+            inputs.loss_mask,
+            eps_clip_low=config.eps_clip_low,
+            eps_clip_high=config.eps_clip_high,
+        ),
+        selected,
     )
 
 
 @register_policy_loss(PolicyLossType.REGULAR)
 def ppo_policy_loss(inputs: PolicyLossInputs, config: DictConfig) -> TokenLoss:
     """Return the pessimistic clipped policy surrogate against the old policy."""
-    values, metrics = _ppo_terms(inputs, config)
-    return _token_loss(values, inputs, metrics)
+    values, metrics, selected = _ppo_terms(inputs, config)
+    return _token_loss(values, inputs, metrics, selected)
 
 
 @register_policy_loss(PolicyLossType.DUAL_CLIP)
 def dual_clip_policy_loss(inputs: PolicyLossInputs, config: DictConfig) -> TokenLoss:
     """Bound the clipped surrogate for negative advantages by the dual-clip ratio."""
-    values, metrics = _ppo_terms(inputs, config)
+    values, metrics, selected = _ppo_terms(inputs, config)
     bound = torch.minimum(-inputs.advantages * config.clip_ratio_c, values)
     values = torch.where(inputs.advantages < 0, bound, values)
-    return _token_loss(values, inputs, metrics)
+    return _token_loss(values, inputs, metrics, selected)
 
 
 @register_policy_loss(PolicyLossType.IMPORTANCE_SAMPLING)

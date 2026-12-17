@@ -2,13 +2,21 @@
 
 from dataclasses import dataclass
 
-from rigging.task_errors import ErrorIdentity
 from rigging.telemetry.serialization import MAX_STRING_LENGTH
 from skyrl_train.group_admission import AdmissionRejection
 from skyrl_train.trajectory_runners.types import ERROR_IDENTITIES_KEY, TrajectoryBatch
 
 
 CONSUMED_DISPOSITION = "consumed"
+
+
+@dataclass(frozen=True)
+class RowFailure:
+    """A row's recorded exception type, with the category and operation of an error identity for that exception."""
+
+    exception_type: str
+    category: str | None
+    operation: str | None
 
 
 @dataclass(frozen=True)
@@ -64,15 +72,17 @@ def _optional(value: str | None) -> str | None:
     return value or None
 
 
-def row_failure(batch: TrajectoryBatch, index: int) -> tuple[str | None, ErrorIdentity | None]:
-    """Return a row's recorded exception type and the error identity of that same exception."""
+def row_failure(batch: TrajectoryBatch, index: int) -> RowFailure | None:
+    """Return a row's recorded failure, or None when the row recorded no exception."""
     exceptions = batch.get("exception_types")
     exception_type = _optional(exceptions[index]) if exceptions is not None else None
+    if exception_type is None:
+        return None
     identities = batch.get(ERROR_IDENTITIES_KEY)
     identity = identities[index] if identities is not None else None
     if identity is None or identity.exception_type != exception_type:
-        return exception_type, None
-    return exception_type, identity
+        return RowFailure(exception_type, None, None)
+    return RowFailure(exception_type, identity.category.value, identity.operation)
 
 
 def summarize_trajectories(batch: TrajectoryBatch, *, uid: str, source: str | None) -> tuple[TrajectorySummary, ...]:
@@ -87,7 +97,7 @@ def summarize_trajectories(batch: TrajectoryBatch, *, uid: str, source: str | No
     summaries = []
     for index, (response, mask) in enumerate(zip(batch["response_ids"], batch["loss_masks"], strict=True)):
         verification = verifications[index] if verifications is not None else None
-        exception_type, failure = row_failure(batch, index)
+        failure = row_failure(batch, index)
         reason = verification.reason if verification is not None else None
         # Bound summaries before the buffer RPC; they outlive the token payload.
         reason_bytes = reason.encode() if reason else b""
@@ -98,8 +108,8 @@ def summarize_trajectories(batch: TrajectoryBatch, *, uid: str, source: str | No
                 rollout_id=rollout_ids[index] if rollout_ids is not None else None,
                 task_id=_optional(task_ids[index]) if task_ids is not None else None,
                 source=source,
-                exception_type=exception_type,
-                failure_category=failure.category.value if failure is not None else None,
+                exception_type=failure.exception_type if failure is not None else None,
+                failure_category=failure.category if failure is not None else None,
                 failure_operation=failure.operation if failure is not None else None,
                 grade_reason=reason_bytes[:MAX_STRING_LENGTH].decode(errors="ignore") or None,
                 grade_reason_truncated=len(reason_bytes) > MAX_STRING_LENGTH,

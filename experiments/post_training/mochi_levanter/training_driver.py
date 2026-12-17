@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import ray
-from finestore.rl.run_diagnostics import RolloutFateRow, write_run_diagnostics
+from finestore.rl.run_diagnostics import RolloutFateRow
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, learner_checkpoint_path
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
@@ -19,11 +19,14 @@ from skyrl_train.checkpoint_listing import cleanup_old_checkpoints, committed_ch
 from skyrl_train.entrypoints.main_base import TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT, BasePPOExp, run_ray_driver
 from skyrl_train.io import io
 from skyrl_train.run_diagnostics import (
-    GradNormWindow,
+    DiagnosticsWriter,
     RatioBounds,
     ScoredRollout,
+    TokenDecisions,
+    UpdateTotals,
     best_effort,
     consumed_fates,
+    rejected_fates,
     step_records,
 )
 from skyrl_train.telemetry import critical_phase
@@ -39,11 +42,13 @@ from experiments.post_training.mochi_levanter.replay_online import (
     skyrl_replay,
 )
 from experiments.post_training.mochi_levanter.sync_driver import LEARNER_PYTHON
-from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup
+from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup, RejectedUpdate
 from experiments.post_training.mochi_levanter.validation import validate_learner
 
 # Training-input metadata key for the admitted rollouts' fates, in row order.
 _ROLLOUT_FATES = "rollout_fates"
+# How long a rejected update or shutdown waits for a diagnostics write.
+_DIAGNOSTICS_WAIT = 120.0
 
 
 def _identity(section: DictConfig) -> str:
@@ -91,23 +96,31 @@ def _multi_turn_metrics(batch: OnlineBatch, histories: list[list[tuple[int, int]
 
 
 def _scored_rollouts(
-    data: TrainingInputBatch, batch: OnlineBatch, actions: np.ndarray, nonfinite: np.ndarray | None
+    data: TrainingInputBatch,
+    batch: OnlineBatch,
+    groups: list[str],
+    actions: np.ndarray,
+    nonfinite: np.ndarray | None,
+    decisions: TokenDecisions | None,
 ) -> list[ScoredRollout]:
     """Split the learner's per-action outputs back into each admitted row's response."""
     spans = data.metadata.get("response_turn_spans")
     ends = np.cumsum([np.count_nonzero(row.loss_mask > 0) for row in batch.rows])
     rollouts = []
-    for index, (row, start, end) in enumerate(zip(batch.rows, np.r_[0, ends[:-1]], ends, strict=True)):
+    rows = zip(batch.rows, groups, np.r_[0, ends[:-1]], ends, strict=True)
+    for index, (row, uid, start, end) in enumerate(rows):
         assert row.advantages is not None and row.rollout_logprobs is not None
+        part = slice(start, end)
         rollouts.append(
             ScoredRollout(
+                group=uid,
                 token_ids=row.tokens[len(row.tokens) - len(row.loss_mask) :],
                 loss_mask=row.loss_mask,
                 behavior_logprobs=row.rollout_logprobs,
                 advantages=row.advantages,
-                trainer_logprobs=actions[start:end],
-                old_logprobs=row.old_logprobs,
-                nonfinite_loss=None if nonfinite is None else nonfinite[start:end],
+                trainer_logprobs=actions[part],
+                nonfinite_loss=None if nonfinite is None else nonfinite[part],
+                decisions=None if decisions is None else TokenDecisions(*(mask[part] for mask in decisions)),
                 turn_spans=() if spans is None else spans[index],
             )
         )
@@ -148,8 +161,9 @@ class MochiTrainer(RayPPOTrainer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.records = None if self.tracker is None else self.tracker.records_target()
-        self._grad_norms = GradNormWindow()
+        records = None if self.tracker is None else self.tracker.records_target()
+        self.diagnostics = None if records is None else DiagnosticsWriter(records)
+        self._rejected_fates: list[RolloutFateRow] = []
 
     def _policy_parallelism(self) -> dict[str, int | None]:
         placement = self.cfg.trainer.placement
@@ -191,40 +205,62 @@ class MochiTrainer(RayPPOTrainer):
             training_input.metadata["response_turn_spans"] = spans
         return training_input
 
+    def _observe_dispositions(self, dispositions):
+        self._rejected_fates = []
+        if self.diagnostics is not None:
+            with best_effort("rejected rollout fates", self.global_step):
+                self._rejected_fates = rejected_fates(dispositions, run=self.diagnostics.run)
+
     def convert_rollout_groups_to_training_input(self, groups, *, facts):
         training_input = super().convert_rollout_groups_to_training_input(groups, facts=facts)
-        if self.records is not None:
+        if self.diagnostics is not None:
             with best_effort("consumed rollout fates", self.global_step):
                 training_input.metadata[_ROLLOUT_FATES] = consumed_fates(
-                    groups, facts, run=self.records, consume_step=self.global_step
+                    groups, facts, run=self.diagnostics.run, consume_step=self.global_step
                 )
         return training_input
 
     def _record_update(
         self,
-        fates: tuple[RolloutFateRow, ...],
         data: TrainingInputBatch,
         batch: OnlineBatch,
+        groups: list[str],
         status: dict[str, float],
         actions: np.ndarray,
-        nonfinite: np.ndarray | None,
         *,
-        rejected: bool,
+        nonfinite: np.ndarray | None,
+        decisions: TokenDecisions | None,
     ) -> None:
-        assert self.records is not None
-        with best_effort("update diagnostics", self.global_step):
-            fates, traces, health = step_records(
-                fates,
-                _scored_rollouts(data, batch, actions, nonfinite),
-                bounds=RatioBounds.from_algorithm(self.cfg.trainer.algorithm),
-                window=self._grad_norms,
-                loss=status["loss"],
-                grad_norm=status["grad_norm"],
-                entropy=status["policy_entropy"],
-                nonfinite_grad=int(status["nonfinite_grad"]),
-                rejected=rejected,
-            )
-            write_run_diagnostics(self.records.export_root, fates=fates, traces=traces, health=health)
+        """Hand one update's diagnostics to the background writer."""
+        assert self.diagnostics is not None
+        run, consumed, rejected = self.diagnostics.run, data.metadata.get(_ROLLOUT_FATES), self._rejected_fates
+        bounds = RatioBounds.from_algorithm(self.cfg.trainer.algorithm)
+        totals = UpdateTotals(
+            step=self.global_step,
+            loss=status["loss"],
+            grad_norm=status["grad_norm"],
+            entropy=status["policy_entropy"],
+            nonfinite_grad=int(status["nonfinite_grad"]),
+            grad_clip_threshold=self.cfg.trainer.policy.optimizer_config.max_grad_norm or None,
+            rejected=decisions is None,
+        )
+
+        def build():
+            rollouts = _scored_rollouts(data, batch, groups, actions, nonfinite, decisions)
+            return step_records(consumed, rejected, rollouts, run=run, bounds=bounds, totals=totals)
+
+        self.diagnostics.submit(self.global_step, build)
+
+    async def _record_rejected_update(
+        self, data: TrainingInputBatch, batch: OnlineBatch, groups: list[str], update: RejectedUpdate
+    ) -> None:
+        """Record a rejected update before its step fails, waiting a bounded time for earlier and own writes."""
+        if self.diagnostics is None:
+            return
+        await asyncio.to_thread(self.diagnostics.wait, _DIAGNOSTICS_WAIT)
+        metrics, actions = update.metrics, update.actions
+        self._record_update(data, batch, groups, metrics, actions, nonfinite=update.nonfinite_loss, decisions=None)
+        await asyncio.to_thread(self.diagnostics.wait, _DIAGNOSTICS_WAIT)
 
     def pad_batch(self, training_input):
         # The native group pads packed rows across hosts after advantage computation.
@@ -254,6 +290,8 @@ class MochiTrainer(RayPPOTrainer):
             raise ValueError("The native Mochi update requires environment rewards only")
         if step_wall is not None:
             step_wall.start("advantages")
+        # Finalizing advantages drops the group IDs that diagnostics group rollouts by.
+        groups = training_input.metadata["uids"]
         with Timer("compute_advantages_and_returns", self.all_timings):
             data = self.finalize_advantages_for_training(self.compute_advantages(training_input))
             batch = await asyncio.to_thread(
@@ -265,20 +303,15 @@ class MochiTrainer(RayPPOTrainer):
         if step_wall is not None:
             step_wall.start("policy_training")
         with Timer("train_critic_and_policy", self.all_timings), critical_phase("train_step", self.global_step):
-            status, actions, nonfinite = await asyncio.to_thread(self.policy_model.train_batch, batch, self.global_step)
-        rejected = not np.isfinite(list(status.values())).all()
-        fates = data.metadata.get(_ROLLOUT_FATES)
-        if fates is not None:
-            with Timer("run_diagnostics", self.all_timings):
-                await asyncio.to_thread(
-                    self._record_update, fates, data, batch, status, actions, nonfinite, rejected=rejected
-                )
-        if rejected:
-            raise RuntimeError(f"Invalid PPO update at step {self.global_step}: {status}")
+            try:
+                status, actions = await asyncio.to_thread(self.policy_model.train_batch, batch, self.global_step)
+            except RejectedUpdate as update:
+                await self._record_rejected_update(data, batch, groups, update)
+                raise
         self._acknowledge_update(status, batch, rollout)
         self.all_metrics.update(rollout.metrics)
         with Timer("policy_metrics", self.all_timings):
-            diagnostics = await asyncio.to_thread(
+            diagnostics, decisions = await asyncio.to_thread(
                 policy_metrics,
                 data,
                 actions,
@@ -287,6 +320,8 @@ class MochiTrainer(RayPPOTrainer):
                 rollout_logprobs_enabled=self.cfg.generator.sampling_params.logprobs is not None,
             )
         self.all_metrics.update(diagnostics)
+        if self.diagnostics is not None:
+            self._record_update(data, batch, groups, status, actions, nonfinite=None, decisions=decisions)
         status.update(
             raw_grad_norm=status["grad_norm"],
             policy_loss=status["loss"],
@@ -335,6 +370,8 @@ class MochiTrainer(RayPPOTrainer):
 
     async def _teardown_model_workers(self) -> None:
         try:
+            if self.diagnostics is not None:
+                await asyncio.to_thread(self.diagnostics.wait, _DIAGNOSTICS_WAIT)
             if self.policy_model is not None:
                 if self._ray_teardown_owner == RayTeardownOwner.CLUSTER_RUNTIME and self._expert_block_sync is not None:
                     await self._expert_block_sync.close()

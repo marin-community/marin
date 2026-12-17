@@ -456,8 +456,8 @@ for the reader entry points.
 records each rollout's outcome (trained, dropped or no signal, and why) with its policy
 lag, rewards and trainer-versus-sampler log-ratio summary, keyed by `(attempt_id, rollout_id)`.
 `token_traces` keeps per-token scores for a bounded set of flagged rollouts under the same key.
-`update_health` records each optimizer step's loss, gradient-norm z-score and nonfinite
-counts, keyed by `(attempt_id, step)`.
+`update_health` records each optimizer step's loss, gradient norm and nonfinite counts,
+keyed by `(attempt_id, step)`.
 
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,

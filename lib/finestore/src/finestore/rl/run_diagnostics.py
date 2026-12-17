@@ -40,8 +40,9 @@ class FateReason(StrEnum):
     TIMEOUT = "timeout"
     STALE = "stale"
     FULLY_MASKED = "fully_masked"
-    BELOW_MIN_GROUP = "below_min_group"
-    DUPLICATE = "duplicate"
+    BELOW_MINIMUM_GROUP_SIZE = "below_minimum_group_size"
+    DUPLICATE_UID = "duplicate_uid"
+    DYNAMIC_SAMPLING = "dynamic_sampling"
     PROMPT_TOO_LONG = "prompt_too_long"
     CANCELLED = "cancelled"
     NONFINITE = "nonfinite"
@@ -61,12 +62,11 @@ class TimeoutKind(StrEnum):
 
 
 class NonfiniteField(StrEnum):
-    """Token values in the order the update computes them, then the whole-model gradient."""
+    """Token values in the order the update computes them, then the gradient."""
 
     BEHAVIOR_LOGPROB = "behavior_logprob"
     ADVANTAGE = "advantage"
     TRAINER_LOGPROB = "trainer_logprob"
-    LOG_RATIO = "log_ratio"
     LOSS = "loss"
     GRAD = "grad"
 
@@ -74,12 +74,35 @@ class NonfiniteField(StrEnum):
 class TraceFlag(StrEnum):
     NONFINITE = "nonfinite"
     OUTSIDE_CAP = "outside_cap"
-    TOP_RATIO = "top_ratio"
     SAMPLE = "sample"
 
 
-class RolloutFateRow(BaseModel):
-    """One rollout's terminal outcome. Learner fields are null for rejected rollouts."""
+class RolloutScores(BaseModel):
+    """A consumed rollout's learner-side summary over its finite loss tokens; null for rejected rollouts.
+
+    The truncation and clip counts are also null for every rollout of an update rejected as nonfinite.
+    """
+
+    advantage: float | None = None
+    logp_behavior_sum: float | None = None
+    logp_trainer_sum: float | None = None
+    log_ratio_mean: float | None = None
+    log_ratio_abs_max: float | None = None
+    log_ratio_abs_p99: float | None = None
+    tis_cap: float | None = None
+    tis_truncated_tokens: int | None = None
+    band_masked_tokens: int | None = None
+    clip_low: float | None = None
+    clip_high: float | None = None
+    clipped_low_tokens: int | None = None
+    clipped_high_tokens: int | None = None
+    nonfinite_tokens: int | None = None
+    first_nonfinite_token: int | None = None
+    first_nonfinite_field: NonfiniteField | None = None
+
+
+class RolloutFateRow(RolloutScores):
+    """One rollout's terminal outcome. Fields that only a consumed rollout has default to null."""
 
     attempt_id: str
     run_id: str
@@ -90,10 +113,10 @@ class RolloutFateRow(BaseModel):
     source: str | None
     family: str | None
     lease_policy_step: int
-    consume_step: int | None
-    lag: int | None
-    response_policy_step_min: int | None
-    response_policy_step_max: int | None
+    consume_step: int | None = None
+    lag: int | None = None
+    response_policy_step_min: int | None = None
+    response_policy_step_max: int | None = None
     fate: Fate
     fate_reason: FateReason | None
     stop_reason: str | None
@@ -101,35 +124,18 @@ class RolloutFateRow(BaseModel):
     failure_category: str | None
     failure_exception_type: str | None
     failure_operation: str | None
-    reward_raw: float | None
-    reward_shaped: float | None
+    reward_raw: float | None = None
+    reward_shaped: float | None = None
     group_size: int
-    group_reward_min: float | None
-    group_reward_max: float | None
-    group_reward_std: float | None
-    advantage: float | None = None
+    group_reward_min: float | None = None
+    group_reward_max: float | None = None
+    # Population standard deviation (ddof 0) of the group's baseline-eligible rewards.
+    group_reward_std: float | None = None
     response_tokens: int
-    loss_tokens: int | None
-    masked_tokens: int | None
-    turns: int | None
+    loss_tokens: int | None = None
+    masked_tokens: int | None = None
+    turns: int | None = None
     loop_hits: list[str]
-    logp_behavior_sum: float | None = None
-    logp_trainer_sum: float | None = None
-    log_ratio_mean: float | None = None
-    log_ratio_abs_max: float | None = None
-    log_ratio_abs_p99: float | None = None
-    tis_cap: float | None = None
-    tis_truncated_tokens: int | None = None
-    clip_low: float | None = None
-    clip_high: float | None = None
-    clipped_low_tokens: int | None = None
-    clipped_high_tokens: int | None = None
-    mask_band_low: float | None = None
-    mask_band_high: float | None = None
-    band_masked_tokens: int | None = None
-    nonfinite_tokens: int | None = None
-    first_nonfinite_token: int | None = None
-    first_nonfinite_field: NonfiniteField | None = None
 
 
 class TokenTraceRow(BaseModel):
@@ -149,12 +155,11 @@ class TokenTraceRow(BaseModel):
 
 
 class NonfiniteCounts(BaseModel):
-    """Nonfinite loss-token values per field of one update, and nonfinite gradient elements."""
+    """One update's nonfinite loss-token values per field, and parameter arrays with a nonfinite gradient norm."""
 
     behavior_logprob: int = 0
     advantage: int = 0
     trainer_logprob: int = 0
-    log_ratio: int = 0
     loss: int = 0
     grad: int = 0
 
@@ -166,9 +171,6 @@ class UpdateHealthRow(BaseModel):
     step: int
     loss: float
     raw_grad_norm: float
-    grad_norm_median_window: float | None
-    grad_norm_mad_window: float | None
-    grad_norm_z: float | None
     skipped: bool
     skip_reason: str | None
     grad_clip_threshold: float | None
@@ -213,20 +215,18 @@ def register_diagnostic_tables(store: DataStore) -> None:
 
 
 def write_run_diagnostics(
-    export_root: str,
+    store: DataStore,
     *,
-    fates: Sequence[RolloutFateRow] = (),
-    traces: Sequence[TokenTraceRow] = (),
-    health: UpdateHealthRow | None = None,
+    fates: Sequence[RolloutFateRow],
+    traces: Sequence[TokenTraceRow],
+    health: UpdateHealthRow,
 ) -> None:
-    """Commit one step's fates, traces and update health together."""
-    with DataStore.open(run_records_root(export_root)) as store:
-        register_diagnostic_tables(store)
-        with store.unbounded_transaction() as transaction:
-            transaction.table(ROLLOUT_FATES_TABLE).extend(row.model_dump() for row in fates)
-            transaction.table(TOKEN_TRACES_TABLE).extend(row.model_dump() for row in traces)
-            if health is not None:
-                transaction.table(UPDATE_HEALTH_TABLE).extend([health.model_dump()])
+    """Commit one step's fates, traces and update health together to a store with the tables registered."""
+    with store.unbounded_transaction() as transaction:
+        transaction.table(ROLLOUT_FATES_TABLE).extend(row.model_dump() for row in fates)
+        # A trace holds only flat lists; a shallow dict skips copying its long token lists again.
+        transaction.table(TOKEN_TRACES_TABLE).extend(dict(row) for row in traces)
+        transaction.table(UPDATE_HEALTH_TABLE).extend([health.model_dump()])
 
 
 def _rows(export_root: str, table: str, attempt_id: str, step: tuple[str, int] | None) -> Iterator[dict]:
