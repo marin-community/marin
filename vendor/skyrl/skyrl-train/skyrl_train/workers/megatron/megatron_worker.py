@@ -401,14 +401,14 @@ class MegatronWorker:
             recompute_enabled=recompute_router,
         )
 
-    def save_hf_model(self, export_dir: str, tokenizer, *, writer_options=None):
+    def save_hf_model(self, export_dir: str, tokenizer, *, parallel_writers: bool = False):
         # Save model in HuggingFace safetensors format
         return self.strategy.save_hf_model(
             self.bridge,
             self.model,
             export_dir,
             tokenizer=tokenizer,
-            writer_options=writer_options,
+            parallel_writers=parallel_writers,
         )
 
 

@@ -4,24 +4,11 @@ from shutil import copyfile
 import numpy as np
 import pytest
 import torch
-from omegaconf import OmegaConf
 from safetensors.numpy import save_file
 
-from cloud.iris.benchmark_checkpoint_export import load_benchmark_training, verify_export
-from cloud.iris.tests.launch_config_fixtures import raw_launch_config
+from cloud.iris.benchmark_checkpoint_export import verify_export
 from marinskyrl.model_manifest import write_local_model_manifest
 from skyrl_train.hf_model_io import finish_hf_export_fragments, save_hf_export_fragment
-
-
-def test_benchmark_reads_the_saved_training_receipt(tmp_path):
-    launch = raw_launch_config()
-    path = tmp_path / "resolved.yaml"
-    OmegaConf.save({"config": launch}, path)
-
-    config = load_benchmark_training(str(path))
-
-    assert config.iris.allocation.gpu_variant == "H100"
-    assert config.artifacts.checkpoint_root == "s3://runs/smoke/checkpoints"
 
 
 def _write_export(path: Path, *, separate_shards: bool, first_value: int, generation_config: str) -> None:
@@ -56,8 +43,7 @@ def test_export_gate_checks_values_and_config_bytes_across_shard_layouts(
             verify_export(str(baseline), str(candidate))
 
 
-@pytest.mark.parametrize(("writers", "stream"), [(2, False), (1, True), (2, True)])
-def test_experimental_writers_preserve_tensors_and_config(tmp_path, monkeypatch, writers, stream):
+def test_per_rank_disk_export_preserves_tensors_and_config(tmp_path, monkeypatch):
     baseline, candidate = tmp_path / "baseline", tmp_path / "candidate"
     _write_export(baseline, separate_shards=False, first_value=1, generation_config="{}")
     candidate.mkdir()
@@ -74,27 +60,17 @@ def test_experimental_writers_preserve_tensors_and_config(tmp_path, monkeypatch,
             if path.name in {"config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json"}:
                 copyfile(path, Path(root) / path.name)
 
-    local_shards = []
-
-    def upload_file(source, destination, *, max_concurrency=None):
-        if Path(source).suffix == ".safetensors":
-            local_shards.append(source)
-        copyfile(source, destination)
-
-    monkeypatch.setattr("skyrl_train.hf_model_io.io.upload_file", upload_file)
+    monkeypatch.setattr("skyrl_train.hf_model_io.io.upload_file", copyfile)
     fragments = [
         save_hf_export_fragment(
             weights,
             str(candidate),
             rank=rank,
-            writer_count=writers,
-            stream_weights=stream,
+            writer_count=2,
             save_configs=save_configs,
-            upload_max_concurrency=None,
         )
-        for rank in range(writers)
+        for rank in range(2)
     ]
     finish_hf_export_fragments(fragments, str(candidate))
 
     assert verify_export(str(baseline), str(candidate)) == 2
-    assert len(local_shards) == (0 if stream else writers)
