@@ -390,7 +390,10 @@ def test_recipe_agent_pins_stay_out_of_the_bake_and_in_setup():
     assert {"pytest==8.4.1", "pytest-json-ctrf==0.3.5"} <= set(pip_command)
     assert "pybind11" not in pip_command
     initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode().splitlines()
-    recipe_install = shlex.split(next(line for line in initialize if "pip3 install" in line))
+    recipe_install = shlex.shlex(
+        next(line for line in initialize if "pip3 install" in line), posix=True, punctuation_chars=True
+    )
+    recipe_install.whitespace_split = True
     assert {"pybind11", "numpy"} <= set(recipe_install)
     assert rebuilt.setup_uses_network
 
