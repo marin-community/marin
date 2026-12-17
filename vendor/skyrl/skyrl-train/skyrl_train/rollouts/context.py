@@ -285,12 +285,10 @@ class TrainingContext:
         """Training step currently open for rollout leases."""
         return self._policy_step
 
-    async def prepare_for_evaluation(self, *, overlap: bool, next_step: int) -> int:
-        """Allow refill only when the trainer has opened the next batch."""
-        active = len(self._running)
-        if overlap and self._policy_step == next_step:
-            return active
+    async def pause_for_evaluation(self, *, overlap: bool) -> int:
+        """Pause new dispatch and report how many groups were running at the boundary."""
         self._submission_allowed.clear()
+        active = len(self._running)
         if active and not overlap:
             await self.wait(asyncio.gather(*self._running))
         return active

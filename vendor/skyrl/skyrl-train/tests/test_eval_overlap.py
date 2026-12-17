@@ -53,7 +53,6 @@ async def test_evaluation_overlaps_both_active_and_new_requests_or_drains_first(
         if not overlap:
             asyncio.get_running_loop().call_soon(finish.set)
         await pool.start_eval_session(run_name="test", eval_step=3)
-        started.clear()
         queued = asyncio.create_task(pool.run(train))
         # Give the queued request a chance to reach the routing gate in both modes.
         await asyncio.sleep(0)
@@ -93,7 +92,10 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
             acquire_lease=SimpleNamespace(remote=buffer.acquire_lease),
         )
 
-    async def session(**kwargs):
+    async def start_session(**kwargs):
+        events.append(("session", context.policy_step))
+
+    async def stop_session():
         pass
 
     started = asyncio.Queue()
@@ -105,10 +107,11 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
 
     monkeypatch.setattr("skyrl_train.rollouts.context.start_rollout_buffer", local_buffer)
     monkeypatch.setattr("skyrl_train.rollouts.context.ray.kill", lambda actor: None)
-    workers = SimpleNamespace(run_task=run_task, start_eval_session=session, stop_eval_session=session)
+    workers = SimpleNamespace(run_task=run_task, start_eval_session=start_session, stop_eval_session=stop_session)
     dataset = Dataset(20)
     context = TrainingContext.from_config(cfg, dataset, workers)
-    trainer = RayPPOTrainer(cfg, None, None, dataset, None, workers, context)
+    tracker = SimpleNamespace(log=lambda *args, **kwargs: None)
+    trainer = RayPPOTrainer(cfg, tracker, None, dataset, None, workers, context)
     trainer.global_step = trainer._inference_policy_step = step
     trainer.eval_dataset = [1]
     events = []
@@ -116,14 +119,14 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
     async def snapshot(state):
         events.append(("snapshot", context.policy_step))
 
-    async def evaluate(state, timer, *, commit):
-        async with trainer._evaluation_session():
-            events.append(("evaluation", context.policy_step))
-            if refill:
-                assert await context.wait(started.get()) == (step + 1, step + 8)
+    async def evaluate(*, evaluation_pool):
+        events.append(("evaluation", context.policy_step))
+        if refill:
+            assert await context.wait(started.get()) == (step + 1, step + 8)
+        return {}
 
     trainer._save_intermediate_checkpoint = snapshot
-    trainer._evaluate_and_log = evaluate
+    trainer.eval = evaluate
     buffer = context._buffer.local
     async with asyncio.timeout(5):
         context.start()
@@ -135,5 +138,6 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
             await trainer._run_step_end_callbacks(trainer._create_trainer_state(epoch=0))
         finally:
             await context.close()
-    assert events == [("snapshot", step), ("evaluation", step + int(refill))]
+    assert events == [("snapshot", step), ("session", step), ("evaluation", step + int(refill))]
+    assert trainer.all_metrics["rollout/in_flight_groups_at_eval"] == 0
     assert trainer.all_metrics["rollout/groups_dispatched_during_eval"] == int(refill)

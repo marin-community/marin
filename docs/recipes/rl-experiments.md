@@ -487,8 +487,9 @@ With separate inference workers, set `--set trainer.overlap_eval_with_rollouts=t
 requests run alongside evaluation. After a weight sync and any scheduled checkpoint snapshot, the trainer
 opens the next batch before evaluation. Dispatch stays within the configured window and concurrency limits.
 Startup, final evaluation and online draft training defer new requests. The default drains active requests
-first. Compare `rollout/in_flight_groups_at_eval`, `rollout/groups_dispatched_during_eval` and
-`timing/eval_drain` across runs.
+first. Compare `timing/eval` across runs for total evaluation time, including `timing/eval_drain`.
+Use `rollout/in_flight_groups_at_eval` for groups already active and `rollout/groups_dispatched_during_eval`
+for groups dispatched during the session.
 
 Speed-short measures 512 training tasks with four 4,096-token answers before its separate EvalLite pass.
 Learning/data medium evaluate at update 0 and 25; train-long evaluates before training and every ten updates.
