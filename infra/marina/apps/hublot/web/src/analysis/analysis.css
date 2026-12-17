@@ -95,6 +95,7 @@
 .analysis-mini-bar .is-unclassified { background-image: repeating-linear-gradient(135deg, transparent 0 2px, #8a98a6 2px 3px); }
 #analysis-mismatch, #analysis-stops { content-visibility: auto; contain-intrinsic-size: auto 560px; }
 #analysis-slices .analysis-table { min-width: 68rem; }
+#analysis-slices td:nth-child(2) { white-space: nowrap; }
 .analysis-stop-matrix { min-width: 45rem; }
 .analysis-stop-matrix tbody th { min-width: 11rem; white-space: normal; }
 .analysis-stop-matrix td { white-space: nowrap; }
@@ -103,6 +104,7 @@
   .analysis-subgrid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .analysis-answer { padding: 8px 9px; }
   .analysis-panel .analysis-scroll-hint { display: block; }
+  #analysis-slices tbody td:first-child { min-width: 9.5rem; }
   .analysis-stop-matrix { table-layout: fixed; }
   .analysis-stop-matrix thead th { white-space: normal; line-height: 1.2; }
   .analysis-stop-matrix tr > :first-child { width: 8.5rem; min-width: 0; overflow-wrap: anywhere; }

@@ -152,6 +152,7 @@ export function Slices({ slices, pending, error, filter, change, inspect }) {
     {pending && <p className="analysis-note" role="status">Loading slices…</p>}
     {slices?.total ? <>
       <Keys names={MINI_KEYS.map(label)} colors={MINI_COLORS} hatches={[null, null, null, HATCH]} />
+      <p className="analysis-note analysis-scroll-hint">Scroll the table for more slice statistics.</p>
       <div className="analysis-table-scroll"><table className="analysis-table">
         <thead><tr>{COLUMNS.map(([key, title]) => <th key={key}
           aria-sort={filter.sort === key ? (filter.descending ? 'descending' : 'ascending') : undefined}>
