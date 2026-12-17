@@ -353,41 +353,47 @@ def test_levanter_driver_preserves_behavior_heads_through_rloo_and_replay(driver
     assert "score_topk_indices" not in uncentered
 
 
-def test_levanter_driver_records_nonfinite_token_before_rejecting_update(driver, tmp_path):
-    driver.cfg.generator.sampling_params.logprobs = 0
-    driver.context = SimpleNamespace(config=SimpleNamespace(batch_size=1, max_staleness_steps=2))
-    driver.records = RecordsTarget(str(tmp_path), "run", "attempt", None)
-    driver.tokenizer = SimpleNamespace(pad_token_id=0, decode=str)
-    # Equal rewards give every action zero advantage, which leaves a NaN score as the only fault.
+def _two_row_group(uid: str, rollout_ids: list[str], rewards: tuple[float, float]):
     trajectory = dict(
         prompt_token_ids=[[2, 3], [2, 3]],
         response_ids=[[4, 5, 6], [7]],
         loss_masks=[[1, 0, 1], [1]],
-        rewards=[[0.0, 0.0, 1.0], [1.0]],
+        rewards=[[0.0, 0.0, rewards[0]], [rewards[1]]],
         rollout_logprobs=[np.array([-1.0, 0.0, -2.0]), np.array([-4.0])],
         rollout_routed_experts=[np.tile(np.array([[1, 2]], dtype=np.uint16), (n, 1, 1)) for n in [3, 1]],
         rollout_policy_steps=[np.array([2, UNSTAMPED_POLICY_STEP, 2]), np.array([2])],
-        rollout_ids=["r0", "r1"],
+        rollout_ids=rollout_ids,
         task_ids=["task", "task"],
     )
-    group = RolloutGroup(trajectory, "a", 2, {"family": "math"})
-    data = driver.convert_rollout_groups_to_training_input([group], facts=(RowFacts.from_batch(trajectory),))
+    return RolloutGroup(trajectory, uid, 2, {"family": "math"}), RowFacts.from_batch(trajectory)
+
+
+def test_levanter_driver_records_nonfinite_token_before_rejecting_update(driver, tmp_path):
+    driver.cfg.generator.sampling_params.logprobs = 0
+    driver.context = SimpleNamespace(config=SimpleNamespace(batch_size=2, max_staleness_steps=2))
+    driver.records = RecordsTarget(str(tmp_path), "run", "attempt", None)
+    driver.tokenizer = SimpleNamespace(pad_token_id=0, decode=str)
+    # Equal rewards give group a zero advantage, which leaves a NaN score as its only fault.
+    groups, facts = zip(
+        _two_row_group("a", ["r0", "r1"], (1.0, 1.0)), _two_row_group("b", ["s0", "s1"], (1.0, 0.0)), strict=True
+    )
+    data = driver.convert_rollout_groups_to_training_input(list(groups), facts=facts)
 
     def train_batch(batch, step):
         return (
             {
                 "step": step,
-                "nonpadding": 6,
-                "replayed_tokens": 3,
-                "trained_tokens": 3,
+                "nonpadding": 12,
+                "replayed_tokens": 6,
+                "trained_tokens": 6,
                 "grad_norm": float("nan"),
                 "loss": float("nan"),
                 "policy_entropy": 2.3,
                 "nonfinite_loss_tokens": 1,
                 "nonfinite_grad": 5,
             },
-            np.array([-1.0, np.nan, -4.0], np.float32),
-            np.array([False, True, False]),
+            np.array([-1.0, np.nan, -4.0, -1.0, -1.0, -4.0], np.float32),
+            np.array([False, True, False, False, False, False]),
         )
 
     driver.policy_model = SimpleNamespace(train_batch=train_batch)
@@ -398,14 +404,18 @@ def test_levanter_driver_records_nonfinite_token_before_rejecting_update(driver,
 
     export = str(tmp_path)
     fates = {row.rollout_id: row for row in read_rollout_fates(export, attempt_id="attempt", consume_step=3)}
-    assert (fates["r0"].fate, fates["r0"].fate_reason) == (Fate.DROPPED, FateReason.NONFINITE)
     assert (fates["r0"].first_nonfinite_token, fates["r0"].first_nonfinite_field) == (2, NonfiniteField.TRAINER_LOGPROB)
     assert (fates["r0"].lease_policy_step, fates["r0"].lag, fates["r0"].family) == (2, 1, "math")
     assert (fates["r1"].fate, fates["r1"].fate_reason) == (Fate.NO_SIGNAL, FateReason.ALL_PASS)
-    assert fates["r1"].nonfinite_tokens == 0 and fates["r1"].log_ratio_mean == 0
+    # The rejected update trained nothing: its nonfinite rollout and its trained rollouts are dropped.
+    for rollout_id in ("r0", "s0", "s1"):
+        assert (fates[rollout_id].fate, fates[rollout_id].fate_reason) == (Fate.DROPPED, FateReason.NONFINITE)
+    # s0 scores its last action one nat above the sampler, beyond the TIS cap of 2.
+    assert (fates["s0"].tis_cap, fates["s0"].clip_low, fates["s0"].clip_high) == (2.0, 0.8, 1.2)
+    assert (fates["s0"].tis_truncated_tokens, fates["s0"].log_ratio_abs_max) == (1, 1.0)
     traces = {trace.rollout_id: trace for trace in iter_token_traces(export, attempt_id="attempt")}
-    assert TraceFlag.NONFINITE in traces["r0"].flags
     assert traces["r0"].nonfinite_field == [None, None, NonfiniteField.TRAINER_LOGPROB]
+    assert TraceFlag.OUTSIDE_CAP in traces["s0"].flags
     (health,) = read_update_health(export, attempt_id="attempt")
     assert health.nonfinite == NonfiniteCounts(trainer_logprob=1, log_ratio=1, loss=1, grad=5)
     assert health.trained_rollouts == 0

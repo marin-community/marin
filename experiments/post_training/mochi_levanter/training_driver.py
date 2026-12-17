@@ -148,6 +148,7 @@ class MochiTrainer(RayPPOTrainer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.records = None if self.tracker is None else self.tracker.records_target()
         self._grad_norms = GradNormWindow()
 
     def _policy_parallelism(self) -> dict[str, int | None]:
@@ -220,8 +221,6 @@ class MochiTrainer(RayPPOTrainer):
                 loss=status["loss"],
                 grad_norm=status["grad_norm"],
                 entropy=status["policy_entropy"],
-                # learner_optimizer admits only unclipped updates.
-                grad_clip_threshold=None,
                 nonfinite_grad=int(status["nonfinite_grad"]),
                 rejected=rejected,
             )

@@ -112,6 +112,10 @@ def test_diagnostics_round_trip_and_supersede_by_key(tmp_path):
         trained_rollouts=0,
         trained_loss_tokens=0,
     )
+    assert read_rollout_fates(export, attempt_id="attempt") == []
+    assert list(iter_token_traces(export, attempt_id="attempt")) == []
+    assert read_update_health(export, attempt_id="attempt") == []
+
     write_run_diagnostics(export, fates=[nonfinite], traces=[trace], health=health)
     write_run_diagnostics(export, fates=[rejected])
     # A rewrite of the same attempt and rollout replaces the earlier row.
@@ -130,9 +134,3 @@ def test_diagnostics_round_trip_and_supersede_by_key(tmp_path):
     (stored_health,) = read_update_health(export, attempt_id="attempt")
     assert math.isnan(stored_health.loss)
     assert stored_health.model_dump(exclude={"loss"}) == health.model_dump(exclude={"loss"})
-
-
-def test_readers_return_nothing_before_any_diagnostics(tmp_path):
-    assert read_rollout_fates(str(tmp_path), attempt_id="attempt") == []
-    assert list(iter_token_traces(str(tmp_path), attempt_id="attempt")) == []
-    assert read_update_health(str(tmp_path), attempt_id="attempt") == []

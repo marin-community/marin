@@ -91,7 +91,7 @@ class RolloutBatchMetadata:
     batch_id: int
     groups: tuple[AdmittedRollout, ...]
     metrics: dict[str, float]
-    dispositions: tuple[GroupDisposition, ...] = ()
+    dispositions: tuple[GroupDisposition, ...]
 
 
 def prompt_order_from_config(config: DictConfig, dataset: PromptGroupDataset) -> PromptOrder:

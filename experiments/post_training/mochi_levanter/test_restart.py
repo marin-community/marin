@@ -214,6 +214,8 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 
             context=context,
             callbacks=[CheckpointCallback(save_steps=1), LoggingCallback()],
         )
+        assert trainer.records is not None
+        assert (trainer.records.export_root, trainer.records.attempt_id) == (cfg.trainer.export_path, attempt)
         trainer.policy_model = cast(PPORayActorGroup, policy)
         trainer.buffer = buffer
         trainer.in_flight = in_flight

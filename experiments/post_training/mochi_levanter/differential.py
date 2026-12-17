@@ -45,7 +45,7 @@ from experiments.post_training.mochi_levanter.hero_optimizer import hero_optimiz
 from experiments.post_training.mochi_levanter.objective import (
     HeadScores,
     PolicyConfig,
-    policy_token_losses,
+    policy_loss_sum,
     selected_logprobs,
 )
 from experiments.post_training.mochi_levanter.optimizer import MuonHSettings
@@ -139,17 +139,15 @@ def hero_steps(
             scores = selected_logprobs(
                 routed, weights["output_proj"], targets, loss_mask=batch.loss_mask, temperature=policy.temperature
             )
-            total = jnp.sum(
-                policy_token_losses(
-                    scores[..., 0],
-                    advantages=batch.advantages,
-                    loss_mask=batch.loss_mask,
-                    rollout_logprobs=batch.rollout_logprobs,
-                    old_logprobs=None,
-                    correction_weights=None,
-                    config=policy,
-                    head=HeadScores(scores[..., 1:], batch.score_behavior_logprobs) if centered else None,
-                )
+            total = policy_loss_sum(
+                scores[..., 0],
+                advantages=batch.advantages,
+                loss_mask=batch.loss_mask,
+                rollout_logprobs=batch.rollout_logprobs,
+                old_logprobs=None,
+                correction_weights=None,
+                config=policy,
+                head=HeadScores(scores[..., 1:], batch.score_behavior_logprobs) if centered else None,
             )
             return total / batch.loss_mask.sum(), (scores, routed, stats["capacity_overflow"])
 

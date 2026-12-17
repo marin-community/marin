@@ -12,7 +12,7 @@ from levanter.testing.devices import use_test_devices
 from experiments.post_training.mochi_levanter.objective import (
     HeadScores,
     PolicyConfig,
-    policy_token_losses,
+    policy_loss_sum,
     selected_logprobs,
 )
 
@@ -26,16 +26,14 @@ def test_tis_uses_global_token_count_and_detaches_old_policy():
 
     def loss(scores, old, correction):
         return (
-            jnp.sum(
-                policy_token_losses(
-                    scores,
-                    advantages=advantages,
-                    loss_mask=mask,
-                    rollout_logprobs=behavior,
-                    old_logprobs=old,
-                    correction_weights=correction,
-                    config=config,
-                )
+            policy_loss_sum(
+                scores,
+                advantages=advantages,
+                loss_mask=mask,
+                rollout_logprobs=behavior,
+                old_logprobs=old,
+                correction_weights=correction,
+                config=config,
             )
             / mask.sum()
         )
@@ -67,17 +65,15 @@ def test_centering_cancels_expected_gradient_with_exact_tail(advantage):
 
         def sampled(i):
             head = HeadScores(lp[None, None, :3], behavior[None, None, :3], old[None, None, :3])
-            return jnp.sum(
-                policy_token_losses(
-                    lp[i, None, None],
-                    advantages=jnp.full((1, 1), advantage),
-                    loss_mask=jnp.ones((1, 1)),
-                    rollout_logprobs=behavior[i, None, None],
-                    old_logprobs=old[i, None, None],
-                    correction_weights=None,
-                    config=PolicyConfig(temperature=1),
-                    head=head if centered else None,
-                )
+            return policy_loss_sum(
+                lp[i, None, None],
+                advantages=jnp.full((1, 1), advantage),
+                loss_mask=jnp.ones((1, 1)),
+                rollout_logprobs=behavior[i, None, None],
+                old_logprobs=old[i, None, None],
+                correction_weights=None,
+                config=PolicyConfig(temperature=1),
+                head=head if centered else None,
             )
 
         return jnp.dot(jnp.exp(behavior), jax.vmap(sampled)(jnp.arange(4)))
@@ -94,17 +90,15 @@ def test_masked_candidate_sentinels_leave_loss_and_gradients_unchanged():
     candidates = jnp.log(jnp.array([[[0.25, 0.3], [0.1, 0.1], [0.4, 0.2]]]))
 
     def loss(head):
-        return jnp.sum(
-            policy_token_losses(
-                sampled,
-                advantages=jnp.array([[1.0, 0, -1.0]]),
-                loss_mask=mask,
-                rollout_logprobs=sampled - 1,
-                old_logprobs=sampled,
-                correction_weights=None,
-                config=PolicyConfig(temperature=1),
-                head=HeadScores(head, head - 1, head),
-            )
+        return policy_loss_sum(
+            sampled,
+            advantages=jnp.array([[1.0, 0, -1.0]]),
+            loss_mask=mask,
+            rollout_logprobs=sampled - 1,
+            old_logprobs=sampled,
+            correction_weights=None,
+            config=PolicyConfig(temperature=1),
+            head=HeadScores(head, head - 1, head),
         )
 
     clean, grad = jax.value_and_grad(loss)(candidates)
@@ -140,17 +134,15 @@ def test_centering_gradient_at_log_ratio_bound(advantage, current, old, expected
     old = jnp.array([[old]])
 
     def loss(candidate):
-        return jnp.sum(
-            policy_token_losses(
-                scores,
-                advantages=jnp.full_like(scores, advantage),
-                loss_mask=jnp.ones_like(scores),
-                rollout_logprobs=behavior,
-                old_logprobs=old,
-                correction_weights=None,
-                config=PolicyConfig(temperature=1),
-                head=HeadScores(candidate[..., None], behavior[..., None], old[..., None]),
-            )
+        return policy_loss_sum(
+            scores,
+            advantages=jnp.full_like(scores, advantage),
+            loss_mask=jnp.ones_like(scores),
+            rollout_logprobs=behavior,
+            old_logprobs=old,
+            correction_weights=None,
+            config=PolicyConfig(temperature=1),
+            head=HeadScores(candidate[..., None], behavior[..., None], old[..., None]),
         )
 
     np.testing.assert_allclose(jax.grad(loss)(scores), [[expected]], atol=1e-17, rtol=3e-6)
@@ -166,16 +158,14 @@ def test_uneven_partitions_keep_global_normalization_and_directional_clipping():
 
     def loss(current):
         numerator = sum(
-            jnp.sum(
-                policy_token_losses(
-                    current[part],
-                    advantages=advantages[part],
-                    loss_mask=jnp.ones_like(current[part]),
-                    rollout_logprobs=behavior[part],
-                    old_logprobs=old[part],
-                    correction_weights=None,
-                    config=PolicyConfig(temperature=1.0),
-                )
+            policy_loss_sum(
+                current[part],
+                advantages=advantages[part],
+                loss_mask=jnp.ones_like(current[part]),
+                rollout_logprobs=behavior[part],
+                old_logprobs=old[part],
+                correction_weights=None,
+                config=PolicyConfig(temperature=1.0),
             )
             for part in (slice(2), slice(2, None))
         )

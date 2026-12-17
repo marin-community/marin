@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ from rigging.task_errors import ENVIRONMENT_START_TIMEOUT_ERROR
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
+from skyrl_train.rollout_diagnostics import CONSUMED_DISPOSITION
 from skyrl_train.rollouts.buffer import (
     BatchPolicy,
     GroupRewards,
@@ -153,7 +155,11 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert bodies[1]["stop_reason"] == ("error" if fully_masked else "total_turn_timeout")
     assert all(body["batch_id"] == assigned_batch and body["primary_rejection"] == rejection for body in bodies)
 
-    fates = rejected_fates(metadata.dispositions, run=RecordsTarget(str(tmp_path), "run", "attempt", None))
+    run = RecordsTarget(str(tmp_path), "run", "attempt", None)
+    fates = rejected_fates(metadata.dispositions, run=run)
+    # A consumed group's summaries are the trainer's to record.
+    consumed = [dataclasses.replace(outcome, disposition=CONSUMED_DISPOSITION) for outcome in metadata.dispositions]
+    assert rejected_fates(consumed, run=run) == []
     assert [(row.rollout_id, row.fate, row.lease_policy_step, row.consume_step) for row in fates] == [
         ("r0", Fate.DROPPED, 1, None),
         ("r1", Fate.DROPPED, 1, None),

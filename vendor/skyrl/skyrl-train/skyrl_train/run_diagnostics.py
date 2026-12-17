@@ -9,6 +9,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
+from typing import NamedTuple
 
 import numpy as np
 from finestore.rl.run_diagnostics import (
@@ -48,6 +49,7 @@ from skyrl_train.rollout_diagnostics import (
     GroupDisposition,
     TrajectorySummary,
     prompt_data_source,
+    row_failure,
 )
 from skyrl_train.rollouts.buffer import RolloutGroup, RowFacts
 from skyrl_train.utils.advantage_estimators import has_no_reward_variance
@@ -100,10 +102,12 @@ class Failure:
     operation: str | None
 
     @classmethod
-    def from_identity(cls, identity: ErrorIdentity | None) -> Failure | None:
-        if identity is None:
+    def from_row(cls, exception_type: str | None, identity: ErrorIdentity | None) -> Failure | None:
+        if exception_type is None:
             return None
-        return cls(identity.exception_type, identity.category.value, identity.operation)
+        if identity is None:
+            return cls(exception_type, None, None)
+        return cls(exception_type, identity.category.value, identity.operation)
 
     @classmethod
     def from_summary(cls, summary: TrajectorySummary) -> Failure | None:
@@ -169,14 +173,13 @@ def consumed_fates(
         rollout_ids = batch.get("rollout_ids")
         if rollout_ids is None or None in rollout_ids:
             raise ValueError(f"Rollout fates require archived rollout IDs in group {group.uid}")
-        failures = batch.get("error_identities") or [None] * len(rollout_ids)
         steps = batch.get("rollout_policy_steps")
         spans = batch.get("response_turn_spans")
         eligible = np.asarray(group_facts.rewards.optimization)[~group_facts.exclude_from_baseline]
         no_signal = no_signal_reason(group_facts)
         for index, rollout_id in enumerate(rollout_ids):
             stop_reason = group_facts.stop_reasons[index] if group_facts.stop_reasons is not None else None
-            failure = Failure.from_identity(failures[index])
+            failure = Failure.from_row(*row_failure(batch, index))
             loss_tokens = int(group_facts.loss_tokens[index])
             response_tokens = int(group_facts.response_len[index])
             fate, reason = rollout_fate(
@@ -218,7 +221,7 @@ def consumed_fates(
                     response_tokens=response_tokens,
                     loss_tokens=loss_tokens,
                     masked_tokens=response_tokens - loss_tokens,
-                    turns=len(spans[index]) if spans is not None else 1,
+                    turns=len(spans[index]) if spans is not None else None,
                     loop_hits=[LOOP_FAMILY_DETECTOR] if group_facts.loop_family_hits[index] else [],
                 )
             )
@@ -234,7 +237,7 @@ def rejected_fates(dispositions: Sequence[GroupDisposition], *, run: RecordsTarg
         rejection = _REJECTION_REASONS.get(disposition.primary_rejection, FateReason.OTHER)
         for summary in disposition.trajectories:
             if summary.rollout_id is None:
-                continue
+                raise ValueError(f"Rollout fates require archived rollout IDs in group {disposition.uid}")
             failure = Failure.from_summary(summary)
             fate, reason = rollout_fate(
                 has_loss_tokens=summary.has_loss_tokens,
@@ -384,9 +387,10 @@ def ratio_fields(rollout: ScoredRollout, bounds: RatioBounds) -> dict:
     )
     if bounds.tis_cap is not None:
         fields["tis_truncated_tokens"] = int(np.count_nonzero(old_ratio > math.log(bounds.tis_cap)))
-    if bounds.mask_band_low is not None and bounds.mask_band_high is not None:
-        outside = (old_ratio < math.log(bounds.mask_band_low)) | (old_ratio > math.log(bounds.mask_band_high))
-        fields["band_masked_tokens"] = int(np.count_nonzero(outside))
+    if bounds.mask_band_low is not None or bounds.mask_band_high is not None:
+        low = -math.inf if bounds.mask_band_low is None else math.log(bounds.mask_band_low)
+        high = math.inf if bounds.mask_band_high is None else math.log(bounds.mask_band_high)
+        fields["band_masked_tokens"] = int(np.count_nonzero((old_ratio < low) | (old_ratio > high)))
     if log_ratio.size:
         absolute = np.abs(log_ratio)
         fields.update(
@@ -411,7 +415,7 @@ def trace_flags(rows: Sequence[RolloutFateRow]) -> dict[str, list[TraceFlag]]:
     """Select one step's rollouts for token traces, at most 40 plus every nonfinite and sampled rollout."""
     flags: dict[str, list[TraceFlag]] = defaultdict(list)
     ranked = sorted(
-        (row for row in rows if row.log_ratio_abs_max is not None), key=lambda row: -(row.log_ratio_abs_max or 0)
+        (row for row in rows if row.log_ratio_abs_max is not None), key=lambda row: -row.log_ratio_abs_max
     )
     for row in rows:
         if row.nonfinite_tokens:
@@ -455,13 +459,19 @@ def token_trace(row: RolloutFateRow, rollout: ScoredRollout, flags: list[TraceFl
     )
 
 
+class GradNormStats(NamedTuple):
+    median: float | None
+    mad: float | None
+    z: float | None
+
+
 @dataclass
 class GradNormWindow:
     """Robust statistics of the trailing finite raw gradient norms of one execution."""
 
     history: deque[float] = field(default_factory=lambda: deque(maxlen=GRAD_NORM_WINDOW))
 
-    def observe(self, value: float) -> tuple[float | None, float | None, float | None]:
+    def observe(self, value: float) -> GradNormStats:
         """Return the trailing median, MAD and robust z-score of ``value``, then add it to the window."""
         median = mad = z = None
         if len(self.history) >= GRAD_NORM_MIN_HISTORY:
@@ -472,7 +482,7 @@ class GradNormWindow:
                 z = (value - median) / (MAD_TO_STD * mad)
         if math.isfinite(value):
             self.history.append(value)
-        return median, mad, z
+        return GradNormStats(median, mad, z)
 
 
 def step_records(
@@ -483,8 +493,7 @@ def step_records(
     window: GradNormWindow,
     loss: float,
     grad_norm: float,
-    entropy: float | None,
-    grad_clip_threshold: float | None,
+    entropy: float,
     nonfinite_grad: int,
     rejected: bool,
 ) -> tuple[list[RolloutFateRow], list[TokenTraceRow], UpdateHealthRow]:
@@ -506,7 +515,8 @@ def step_records(
             update["advantage"] = float(advantages.mean())
         if update.get("nonfinite_tokens") or (rejected and fate.fate is Fate.TRAINED):
             update.update(fate=Fate.DROPPED, fate_reason=FateReason.NONFINITE)
-        rows.append(fate.model_copy(update=update))
+        assert update.keys() <= RolloutFateRow.model_fields.keys(), update.keys() - RolloutFateRow.model_fields.keys()
+        rows.append(RolloutFateRow.model_validate(fate.model_dump() | update))
     flags = trace_flags(rows)
     traces = [token_trace(row, rollout, flags[row.rollout_id]) for row, rollout in zip(rows, rollouts, strict=True) if row.rollout_id in flags]
     health = _update_health(
@@ -515,7 +525,6 @@ def step_records(
         loss=loss,
         grad_norm=grad_norm,
         entropy=entropy,
-        grad_clip_threshold=grad_clip_threshold,
         window=window,
         nonfinite=NonfiniteCounts(**counts, grad=nonfinite_grad),
     )
@@ -528,12 +537,11 @@ def _update_health(
     step: int,
     loss: float,
     grad_norm: float,
-    entropy: float | None,
-    grad_clip_threshold: float | None,
+    entropy: float,
     window: GradNormWindow,
     nonfinite: NonfiniteCounts,
 ) -> UpdateHealthRow:
-    scored = [row for row in rows if row.loss_tokens and row.clip_low is not None]
+    scored = [row for row in rows if row.loss_tokens]
     tokens = sum(row.loss_tokens for row in scored)
 
     def fraction(name: str) -> float | None:
@@ -543,19 +551,20 @@ def _update_health(
         return sum(counts) / tokens
 
     trained = [row for row in rows if row.fate is Fate.TRAINED]
-    median, mad, z = window.observe(grad_norm)
+    stats = window.observe(grad_norm)
     return UpdateHealthRow(
         attempt_id=rows[0].attempt_id,
         step=step,
         loss=loss,
         raw_grad_norm=grad_norm,
-        grad_norm_median_window=median,
-        grad_norm_mad_window=mad,
-        grad_norm_z=z,
+        grad_norm_median_window=stats.median,
+        grad_norm_mad_window=stats.mad,
+        grad_norm_z=stats.z,
         skipped=False,
         skip_reason=None,
-        grad_clip_threshold=grad_clip_threshold,
-        grad_clipped=grad_clip_threshold is not None and grad_norm > grad_clip_threshold,
+        # learner_optimizer admits only unclipped Mochi updates.
+        grad_clip_threshold=None,
+        grad_clipped=False,
         tis_truncated_fraction=fraction("tis_truncated_tokens"),
         clip_low_fraction=fraction("clipped_low_tokens"),
         clip_high_fraction=fraction("clipped_high_tokens"),

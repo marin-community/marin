@@ -29,7 +29,7 @@ from collections import defaultdict, deque
 
 import numpy as np
 from skyrl_train.dataset import PromptDataset
-from skyrl_train.utils.tracking import Tracking
+from skyrl_train.utils.tracking import RecordsTarget, Tracking
 from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
 from skyrl_train.rollouts.buffer import RolloutGroup
 from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
@@ -343,7 +343,8 @@ class RayPPOTrainer:
         )
         self.colocate_all = cfg.trainer.placement.colocate_all
         self.tracker = tracker
-        self.records = None if tracker is None else tracker.records_target()
+        # A trainer that records consumed rollout fates sets this to also record rejected ones.
+        self.records: RecordsTarget | None = None
         self.tokenizer = tokenizer
         self.train_dataset = train_dataset
         self.eval_dataset = eval_dataset

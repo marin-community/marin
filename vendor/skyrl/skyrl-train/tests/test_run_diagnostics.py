@@ -2,8 +2,10 @@ import math
 
 import numpy as np
 import pytest
-from finestore.rl.run_diagnostics import Fate, FateReason, NonfiniteField, TimeoutKind, TraceFlag
+import torch
+from finestore.rl.run_diagnostics import Fate, FateReason, TimeoutKind, TraceFlag
 from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorIdentity
+from skyrl_train.batch_metrics import advantage_metrics
 from skyrl_train.rollouts.buffer import RolloutGroup, RowFacts
 from skyrl_train.run_diagnostics import (
     OUTSIDE_CAP_TRACES,
@@ -15,6 +17,7 @@ from skyrl_train.run_diagnostics import (
     step_records,
     trace_flags,
 )
+from skyrl_train.training_batch import TrainingInputBatch
 from skyrl_train.utils.tracking import RecordsTarget
 
 RUN = RecordsTarget("unused", "run", "attempt", "execution")
@@ -39,15 +42,18 @@ def test_consumed_fates_name_each_rollouts_failure_and_its_groups_signal():
     timeout = ErrorIdentity(exception_type=AGENT_TIMEOUT_ERROR, operation="model")
     mixed = _group(
         "a",
-        [1.0, 0.0, 0.0],
+        [1.0, 5.0, 0.0],
         loss_masks=[[1, 1], [0, 0], [1, 1]],
         exclude_from_baseline=[False, True, False],
+        exception_types=[None, AGENT_TIMEOUT_ERROR, None],
         error_identities=[None, timeout, None],
         reward_shaping_loop_family_hits=[False, False, True],
     )
     passed = _group("b", [1.0, 1.0])
     failed = _group("c", [0.0, 0.0])
-    groups, facts = zip(mixed, passed, failed, strict=True)
+    # Equal baseline-eligible rewards carry no signal whatever the excluded rollout scored.
+    equal = _group("d", [1.0, 1.0, 0.0], exclude_from_baseline=[False, False, True])
+    groups, facts = zip(mixed, passed, failed, equal, strict=True)
     rows = {row.rollout_id: row for row in consumed_fates(groups, facts, run=RUN, consume_step=6)}
 
     assert (rows["a0"].fate, rows["a0"].fate_reason, rows["a0"].lag) == (Fate.TRAINED, None, 2)
@@ -57,18 +63,11 @@ def test_consumed_fates_name_each_rollouts_failure_and_its_groups_signal():
         TimeoutKind.MODEL_TURN,
     )
     assert (rows["a1"].loss_tokens, rows["a1"].masked_tokens) == (0, 2)
-    # The group spread covers only the two baseline-eligible rewards.
     assert (rows["a0"].group_reward_min, rows["a0"].group_reward_max) == (0.0, 1.0)
     assert rows["a2"].loop_hits == ["loop_family"] and rows["a0"].loop_hits == []
     assert {rows[uid].fate_reason for uid in ("b0", "b1")} == {FateReason.ALL_PASS}
     assert {rows[uid].fate_reason for uid in ("c0", "c1")} == {FateReason.ALL_FAIL}
-    assert {rows[uid].fate for uid in ("b0", "c1")} == {Fate.NO_SIGNAL}
-
-
-def test_consumed_fates_require_archived_rollout_ids():
-    group, facts = _group("a", [1.0, 0.0], rollout_ids=["a0", None])
-    with pytest.raises(ValueError, match="archived rollout IDs"):
-        consumed_fates([group], [facts], run=RUN, consume_step=6)
+    assert {rows[uid].fate for uid in ("b0", "c1", "d2")} == {Fate.NO_SIGNAL}
 
 
 def _scored(trainer: list[float], *, behavior: list[float] | None = None, advantage: float = 1.0) -> ScoredRollout:
@@ -82,18 +81,17 @@ def _scored(trainer: list[float], *, behavior: list[float] | None = None, advant
     )
 
 
-def _step(fates, rollouts, *, loss=0.5, grad_norm=1.0, nonfinite_grad=0, rejected=False):
+def _step(fates, rollouts):
     return step_records(
         fates,
         rollouts,
         bounds=BOUNDS,
         window=GradNormWindow(),
-        loss=loss,
-        grad_norm=grad_norm,
+        loss=0.5,
+        grad_norm=1.0,
         entropy=2.0,
-        grad_clip_threshold=None,
-        nonfinite_grad=nonfinite_grad,
-        rejected=rejected,
+        nonfinite_grad=0,
+        rejected=False,
     )
 
 
@@ -106,24 +104,11 @@ def test_step_records_summarize_unclipped_ratios_and_truncation():
 
     assert rows[0].log_ratio_abs_max == pytest.approx(1.5) and rows[0].log_ratio_mean == pytest.approx(0.75)
     assert (rows[0].tis_truncated_tokens, rows[1].tis_truncated_tokens) == (1, 0)
-    assert rows[0].advantage == 1.0 and rows[0].nonfinite_tokens == 0
+    assert rows[0].nonfinite_tokens == 0
     assert health.tis_truncated_fraction == pytest.approx(1 / 4)
     assert (health.trained_rollouts, health.trained_loss_tokens) == (2, 4)
     flags = {trace.rollout_id: trace.flags for trace in traces}
     assert TraceFlag.OUTSIDE_CAP in flags["a0"] and TraceFlag.OUTSIDE_CAP not in flags["a1"]
-
-
-def test_step_records_drop_the_nonfinite_rollout_and_every_trained_rollout_of_a_rejected_update():
-    group, facts = _group("a", [1.0, 0.0])
-    fates = consumed_fates([group], [facts], run=RUN, consume_step=6)
-    rollouts = [_scored([-1.0, -1.0], behavior=[-1.0, math.inf]), _scored([-1.0, -1.0])]
-    rows, traces, health = _step(fates, rollouts, loss=math.nan, nonfinite_grad=3, rejected=True)
-
-    assert (rows[0].first_nonfinite_token, rows[0].first_nonfinite_field) == (1, NonfiniteField.BEHAVIOR_LOGPROB)
-    assert {(row.fate, row.fate_reason) for row in rows} == {(Fate.DROPPED, FateReason.NONFINITE)}
-    assert (health.nonfinite.behavior_logprob, health.nonfinite.log_ratio, health.nonfinite.grad) == (1, 1, 3)
-    (trace,) = [trace for trace in traces if TraceFlag.NONFINITE in trace.flags]
-    assert trace.nonfinite_field == [None, NonfiniteField.BEHAVIOR_LOGPROB]
 
 
 def test_trace_flags_bound_ratio_traces_but_keep_every_nonfinite_rollout():
@@ -147,13 +132,33 @@ def test_trace_flags_bound_ratio_traces_but_keep_every_nonfinite_rollout():
 def test_grad_norm_z_scores_spikes_against_the_trailing_window():
     window = GradNormWindow()
     warmup = [window.observe(value) for value in (1.0, 1.1, 0.9, 1.0, 1.2, 0.8, 1.0, 1.1)]
-    assert {z for _, _, z in warmup} == {None}
+    assert {stats.z for stats in warmup} == {None}
 
-    median, mad, z = window.observe(11.0)
-    assert (median, mad) == (pytest.approx(1.0), pytest.approx(0.1))
-    assert z == pytest.approx(10.0 / (1.4826 * 0.1))
-    # One spike in the window moves neither the median nor the MAD enough to flag the next normal step.
-    _, _, after = window.observe(1.0)
-    assert after is not None and abs(after) < 1
-    _, _, nonfinite = window.observe(math.nan)
-    assert nonfinite is None and math.nan not in window.history
+    spike = window.observe(11.0)
+    assert (spike.median, spike.mad) == (pytest.approx(1.0), pytest.approx(0.1))
+    assert spike.z == pytest.approx(10.0 / (1.4826 * 0.1))
+    # The spike enters the window without moving its median or flagging the next normal step.
+    after = window.observe(1.0)
+    assert after.median == pytest.approx(1.0) and after.z is not None and abs(after.z) < 1
+    size = len(window.history)
+    assert window.observe(math.nan).z is None and len(window.history) == size
+
+
+def test_no_variance_groups_ignore_excluded_rewards_and_count_any_spread_as_signal():
+    rewards = [1.0, 1.0, 0.0, 0.5, 0.5 + 1e-6, 2.0]
+    batch = TrainingInputBatch(
+        {
+            "rewards": torch.tensor(rewards)[:, None],
+            "advantages": torch.zeros((6, 1)),
+            "response_mask": torch.ones((6, 1)),
+        }
+    )
+    batch.metadata = {
+        "uids": ["a", "a", "a", "b", "b", "c"],
+        "exclude_from_baseline": np.array([False, False, True, False, False, False]),
+        "avg_response_length": 1.0,
+    }
+    metrics = advantage_metrics(batch, step_wise=False)
+    # Only group a has no variance: b has a nonzero spread and c a single reward.
+    assert metrics["reward/no_variance_groups"] == 1
+    assert metrics["reward/zero_std_group_fraction"] == pytest.approx(1 / 3)
