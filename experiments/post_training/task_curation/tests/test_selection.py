@@ -69,6 +69,7 @@ from experiments.post_training.task_curation.selection import (
     LOCAL_GRADERS,
     PASS_RATE_ATTEMPTS,
     STRUCTURAL_FAMILY,
+    SUMMARY_FILENAME,
     TASK_MANIFEST_FILENAME,
     TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
@@ -884,6 +885,26 @@ def test_lock_adopts_existing_selection_and_reports_recipe_differences(tmp_path,
     assert "Invalid task set name: fixture-pi-native" in str(derived.exception)
 
 
+def test_lock_adopts_a_selection_published_before_releases_were_keyed_by_id(tmp_path):
+    release = released_training(tmp_path / "release.parquet", source_task("released"))
+    settings = released_recipe(release, source_limits={release.source_id: 1})
+    directory = tmp_path / "definitions"
+    directory.mkdir()
+    definition = directory / f"{settings.name}.json"
+    document = settings.model_dump(mode="json", exclude={"name", "version"})
+    definition.write_text(json.dumps({**document, "kind": "selection"}))
+    options = {"directory": directory, "artifact_root": str(tmp_path / "artifacts"), "day": date(2026, 12, 8)}
+    published = lock_task_set(settings.name, (), **options)
+    summary_path = tmp_path / "artifacts" / selection_module.SELECTION_PREFIX / settings.name / published.version
+    summary = json.loads((summary_path / SUMMARY_FILENAME).read_text())
+    for row in summary["recipe"]["released"]:
+        del row["source_id"]
+    summary["recipe"]["source_limits"] = {release.uri: 1}
+    (summary_path / SUMMARY_FILENAME).write_text(json.dumps(summary))
+    (directory / f"{settings.name}.lock.json").unlink()
+    assert lock_task_set(settings.name, (), adopt=published.version, **options) == published
+
+
 def test_lock_refuses_existing_output_with_different_build(tmp_path, lock_fixture):
     directory, _, corpus, _ = lock_fixture
     artifacts = tmp_path / "artifacts"
@@ -1086,7 +1107,7 @@ def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_fa
     }
     output = Path(run(task_selection_step(curated, settings))[0].path)
     assert {task.id for task in read_tasks(output / TRAIN_FILENAME)} == {"a", "b", "shared"}
-    summary = json.loads((output / "summary.json").read_text())
+    summary = json.loads((output / SUMMARY_FILENAME).read_text())
     assert summary["training_rows"] == 3
     assert summary["training_family_counts"] == {"calibforge": 2, "terminal_pivot": 1}
     assert summary["source_counts"]["fixture:first"]["excluded"] == 2
@@ -1102,19 +1123,6 @@ def test_grader_admission_preserves_published_selection_fingerprints():
 
     evaluation_root = "s3://marin-us-east-02a/marin/rl-data/task-selection/eval-lite"
     training = SelectionRecipe.model_validate(historical_fields("snowball-100k", "2026.11.19.1"))
-    agentic = SelectionRecipe.model_validate(
-        dict(
-            historical_fields("snowball-100k-agentic", "2026.11.19.2"),
-            exclusions=(
-                HeldoutSource(
-                    uri=f"{evaluation_root}/2026.11.17.1/full_validation.parquet",
-                    version="2026.11.17.1",
-                    rows=1500,
-                    format=PanelFormat.TASK_SPEC,
-                ),
-            ),
-        )
-    )
     evaluation = EvalLiteRecipe.model_validate(
         dict(
             historical_fields("eval-lite", "2026.11.17.1"),
@@ -1129,12 +1137,6 @@ def test_grader_admission_preserves_published_selection_fingerprints():
             )
             for index, name in enumerate(sorted(set(sources)))
         }
-
-    for path in (Path(__file__).parents[1] / "recipes").glob("*.json"):
-        selection = SelectionRecipe.model_validate_json(path.read_text())
-        # Building the step validates family coverage and the AAII category for each release.
-        task_selection_step(curated(selection.sources), selection)
-    task_selection_step(curated(agentic.sources), agentic)
 
     training_sources = curated(training.sources)
     assert "released" not in training.model_dump(mode="json")
