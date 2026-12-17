@@ -34,6 +34,7 @@ def submit(
     limit: int | None,
     tries_root: str | None,
     retry_infra: bool,
+    endpoint_prefix: str | None,
 ) -> str:
     name = f"mathtir-rollouts-{tag}-s{shard_index}"
     command = [
@@ -93,6 +94,8 @@ def submit(
         command.extend(["--tries-root", tries_root])
     if retry_infra:
         command.append("--retry-infra")
+    if endpoint_prefix:
+        command.extend(["--endpoint-prefix", endpoint_prefix])
     subprocess.run(command, check=True)
     return name
 
@@ -106,6 +109,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--tries-root", default=None)
     parser.add_argument("--retry-infra", action="store_true")
+    parser.add_argument("--endpoint-prefix", default=None)
     args = parser.parse_args()
     indices = [args.only_shard] if args.only_shard is not None else list(range(args.shards))
     for index in indices:
@@ -117,6 +121,7 @@ def main() -> None:
             limit=args.limit,
             tries_root=args.tries_root,
             retry_infra=args.retry_infra,
+            endpoint_prefix=args.endpoint_prefix,
         )
         print(f"submitted {name}", flush=True)
 
