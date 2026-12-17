@@ -267,6 +267,8 @@ def test_vllm_serialization_error_is_retried_even_when_the_endpoint_returns_400(
 
 @pytest.fixture
 def iris_submission(monkeypatch):
+    # Standalone root task_driver passes per-run SOLVER_ENDPOINT/SOLVER_API_KEY via EnvironmentSpec.secrets.
+    monkeypatch.setenv("IRIS_ENABLE_INSECURE_SECRET", "1")
     requests = []
 
     def launch(request, **_kwargs):
@@ -448,6 +450,7 @@ def test_served_cli_submits_through_task_client_with_private_judge_connection(
         task_driver.JUDGE_ENDPOINT: "http://judge.invalid/private-token",
         task_driver.JUDGE_API_KEY: "private-judge-key",
     }
+    assert {rule.domain for rule in request.egress_allow} == {"solver.invalid", "judge.invalid"}
     for name, secret in expected_secrets.items():
         assert request.environment.secrets[name] == secret
         assert secret.encode() not in request.entrypoint.SerializeToString()

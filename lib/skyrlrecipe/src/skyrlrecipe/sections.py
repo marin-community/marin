@@ -56,8 +56,6 @@ class Data(Section):
     train_data: tuple[str, ...] | None = field(["${oc.env:HOME}/data/gsm8k/train.parquet"])
     val_data: tuple[str, ...] | None = field(["${oc.env:HOME}/data/gsm8k/validation.parquet"])
     shuffle: bool = field(True)
-    preference_pair_format: Literal["text", "tokenized"] = field("text")
-    "text completions or tokenized conversations with assistant masks"
     sampling: Sampling = Field(default_factory=Sampling)
     kind: Literal["tasks", "parquet"] = field("tasks")
 
@@ -310,11 +308,6 @@ class Ftpo(Section):
     auxiliary_weight: int | float | None = unset_field()
 
 
-class Dpo(Section):
-    beta: int | float = field(0.1)
-    label_smoothing: int | float = field(0.0)
-
-
 class Sapo(Section):
     tau_pos: int | float = field(1.0)
     tau_neg: int | float = field(1.05)
@@ -404,17 +397,13 @@ class Algorithm(Section):
         "sapo",
         "sft",
         "ftpo",
-        "dpo",
         "importance_sampling",
     ] = field("regular")
     ftpo: Ftpo = Field(default_factory=Ftpo)
     """FTPOConfig owns the defaults. policy_loss_type=ftpo selects standalone supervision; ftpo.auxiliary_weight adds
     it to a task-reward policy loss."""
-    dpo: Dpo = Field(default_factory=Dpo)
-    """DPO pairing parameters; set policy_loss_type=dpo (and loss_reduction=pair_mean,
-    environment.env_class=preference_pair) to activate."""
     loss_reduction: Literal[
-        "token_mean", "sequence_mean", "pair_mean", "seq_mean_token_sum_norm", "seq_mean_token_sum_norm_global"
+        "token_mean", "sequence_mean", "seq_mean_token_sum_norm", "seq_mean_token_sum_norm_global"
     ] = field("token_mean")
     grpo_norm_by_std: bool = field(True)
     rloo_n_filter_zero_reward_groups: bool = field(True)
@@ -523,8 +512,6 @@ class Trainer(Section):
     HF export"""
     batch_builder: Literal["driver", "worker"] = field("driver")
     "driver, worker"
-    evaluation_runner: Literal["training", "task"] = field("training")
-    "task selects generated validation for offline preference training"
     trajectory_selector: TrajectorySelector = Field(default_factory=TrajectorySelector)
     debug_mode: Literal["off", "light", "distributed"] = field("light")
     """light is the shared default: fatal Python stacks, bounded NCCL flight recording, process receipts, and per-
@@ -640,12 +627,12 @@ class ChatTemplate(Section):
     name_or_path: str | None = field(None)
 
 
-class SpeculatorModel(Section):
+class DraftModel(Section):
     source_uri: str = unset_field()
     source_identity: str = unset_field()
 
 
-class SpeculatorTraining(Section):
+class DraftTraining(Section):
     interval_steps: PositiveInt = unset_field()
     max_tokens_per_update: PositiveInt = unset_field()
     max_window_tokens: PositiveInt = unset_field()
@@ -663,9 +650,9 @@ class SpeculatorTraining(Section):
 
 class SpeculativeDecoding(Section):
     method: Literal["eagle3", "dspark"] = unset_field()
-    model: SpeculatorModel = unset_field()
+    model: DraftModel = unset_field()
     num_speculative_tokens: PositiveInt = unset_field()
-    training: SpeculatorTraining | None = field(None)
+    training: DraftTraining | None = field(None)
 
 
 class SamplingParams(Section):
@@ -755,45 +742,13 @@ class TrajectoryRewardShaping(Section):
     reasoning_span: ReasoningSpan = Field(default_factory=ReasoningSpan)
 
 
-class TrajectoryRetention(Section):
-    enabled: bool = field(True)
-    run_id: str = field("${oc.env:SKYRL_RUN_ID,${trainer.run_name}}")
-    "The initiator names the run so retained trajectories and telemetry share an identity."
-    phases: tuple[Literal["train", "eval"], ...] = field(["train"])
-    sample_count_per_step: int = field(1)
-    sample_fraction: int | float = field(0.0)
-    eval_sample_fraction: Annotated[int | float, Field(ge=0, le=1)] | None = field(None)
-    "null uses sample_fraction for evaluation as well."
-    always_retain_failures: bool = field(True)
-    always_retain_non_terminating: bool = field(True)
-    always_retain_loops: bool = field(True)
-    accepted_stop_reasons: tuple[str, ...] = unset_field()
-    reward_below: int | float | None = field(None)
-    reward_above: int | float | None = field(None)
-    max_bytes_per_step: int | None = field(838860800)
-    "Set either bound to null to make that dimension unlimited."
-    max_bytes_per_run: int | None = field(26843545600)
-    required: bool = field(False)
-    publish_timeout_seconds: int = field(120)
-    shutdown_timeout_seconds: int = field(30)
-    model_path: str = unset_field()
-    model_source_identity: str = unset_field()
-    model_checkpoint_step: NonNegativeInt | None = field(None)
-    "Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance."
-    resume_path: str = unset_field()
-    inference_backend: Literal["vllm"] = unset_field()
-
-
 class Generator(Section):
     model_loading: Literal["stream", "stage_local"] = field("stream")
     "stage_local copies immutable model weights before Ray starts on each node"
-    model_name: str = unset_field()
     model_dtype: str = field("bfloat16")
     timeout_multiplier: int | float = field(1.0)
     engine_init_timeout_seconds: int = field(1800)
-    run_engines_locally: bool = field(True)
-    """TOPOLOGY-SENSITIVE: switching between local and remote engines adds or removes the local rollout resource
-    pool. Wrappers must update endpoint configuration and the compiled physical plan at the same time."""
+    run_engines_locally: Literal[True] = field(True)
     num_inference_engines: PositiveInt | None = field(1)
     """TOPOLOGY-SENSITIVE: this is a replica count; local disaggregated launchers compile replica geometry into a
     packed whole-node rollout pool. Wrappers must not assume that changing replicas leaves the requested gang
@@ -840,7 +795,6 @@ class Generator(Section):
     inference_stats_interval: int = field(1)
     gpu_memory_utilization: int | float = field(0.8)
     max_num_seqs: int = field(1024)
-    remote_inference_engine_urls: tuple[str, ...] = field(["127.0.0.1:8001"])
     enable_http_endpoint: bool = field(False)
     http_endpoint_host: str = field("127.0.0.1")
     http_endpoint_port: int = field(8000)
@@ -854,7 +808,6 @@ class Generator(Section):
     speculative_decoding: SpeculativeDecoding | None = field(None)
     """Managed speculative decoding with optional online training for EAGLE3. SkyRL mirrors pinned Hugging Face
     drafts and streams object-store checkpoints into vLLM through Run:ai."""
-    override_existing_update_group: Literal["auto", "enable", "disable"] = field("auto")
     sampling_params: SamplingParams = Field(default_factory=SamplingParams)
     """Objectives that consume rollout logprobs use processed probabilities and require full-distribution,
     temperature-only sampling."""
@@ -862,8 +815,6 @@ class Generator(Section):
     eval_n_samples_per_prompt: int = field(1)
     loop_judge: LoopJudge = Field(default_factory=LoopJudge)
     trajectory_reward_shaping: TrajectoryRewardShaping = Field(default_factory=TrajectoryRewardShaping)
-    trajectory_retention: TrajectoryRetention = Field(default_factory=TrajectoryRetention)
-    "Sampled export for static preference pairs."
     apply_overlong_filtering: bool = field(False)
     rope_scaling: OpenMap = unset_field()
     rope_theta: int | float = unset_field()
@@ -908,4 +859,4 @@ class RecipeSections(Section):
 
 
 class ConfigGroups(Section):
-    algorithm_recipe: Literal["cispo", "dapo", "dpo", "dr_grpo", "ftpo", "grpo", "gspo", "mopd", "opd"] = unset_field()
+    algorithm_recipe: Literal["cispo", "dapo", "dr_grpo", "ftpo", "grpo", "gspo", "mopd", "opd"] = unset_field()

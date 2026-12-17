@@ -17,7 +17,6 @@ from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from marinskyrl.environment_contract import TrainingType
-from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 from marinskyrl.runtime_options import PolicyLossType
 from marinskyrl.distillation import DistillationObjectiveKind, compile_distillation_plan_from_config
 from skyrl_train.config.rollout_validation import (
@@ -180,8 +179,6 @@ class TrainingContext:
         max_sample_batches = int(dynamic_sampling.max_sample_batches)
         groups_per_family = validate_groups_per_family(config)
         refill = Refill(config.trainer.rollout_buffer.refill)
-        if refill is Refill.COMPLETION and config.environment.env_class == PREFERENCE_PAIR_ENV_CLASS:
-            raise ValueError("Completion refill requires generated task responses")
         buffer_config = RolloutBufferConfig(
             refill=refill,
             samples_per_prompt=config.generator.n_samples_per_prompt,
@@ -252,13 +249,17 @@ class TrainingContext:
         self._failure = asyncio.get_running_loop().create_future()
         self._dispatcher = asyncio.create_task(self._dispatch())
 
-    async def close(self) -> None:
+    async def close(self) -> dict[str, float]:
+        """Stop dispatch and return any expiry counts since the last batch."""
         tasks = [task for task in (self._dispatcher, *self._running) if task is not None]
         for task in tasks:
             task.cancel()
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
             await self._write_grader_report()
+            if self.config.groups_per_family and self.config.batch_policy is BatchPolicy.ROLLING:
+                return await self._buffer.take_expiry_metrics.remote()
+            return {}
         finally:
             ray.kill(self._buffer)
 
@@ -287,9 +288,9 @@ class TrainingContext:
     def resume(self) -> None:
         self._submission_allowed.set()
 
-    async def publish(self, policy_step: int) -> None:
+    async def publish(self, policy_step: int, *, last_step: int | None = None) -> None:
         """Acknowledge the previous batch and lease rollouts at ``policy_step``, whose weights are now live."""
-        await self.wait(self._buffer.publish.remote(policy_step))
+        await self.wait(self._buffer.publish.remote(policy_step, last_step=last_step))
         self._policy_step = policy_step
 
     async def next_batch(

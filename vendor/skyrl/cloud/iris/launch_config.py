@@ -94,7 +94,7 @@ class RunConfig:
     mode: str = RunMode.TRAIN.value
     submission: str = SubmissionMode.WAIT.value
     export_hf: bool = False
-    model: str | None = None
+    model: str | None = None  # Preset family used in run reporting.
 
 
 @dataclass
@@ -280,7 +280,6 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
                 str(config.artifacts.export_root), GRADER_REPORTS_DIR, str(config.run.attempt_id)
             ),
             "resume_checkpoint_count": int(config.artifacts.resume_checkpoint_count),
-            "trajectory_root": join_resource_path(str(config.artifacts.attempts_root), "trajectories"),
             **(
                 {"trace_jobs_root": str(config.artifacts.trace_jobs_root)}
                 if config.artifacts.trace_jobs_root is not None

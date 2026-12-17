@@ -1,11 +1,9 @@
-import json
 from multiprocessing.context import BaseContext
 from pathlib import Path
 
 import pytest
 import torch
 from finestore.rl.run_records import METRIC_METADATA_KEYS
-from skyrl_train.entrypoints.main_base import BasePPOExp
 
 from tests.batch_assertions import WORKER_OMITTED_METRICS, assert_metric_parity
 from tests.cpu.tiny_training import experiment
@@ -31,7 +29,7 @@ def _trained_steps(root: Path) -> list[dict]:
     ]
 
 
-def _worker_batch_config(root: Path, tiny_policy: Path, builder: str, estimator: str = "grpo"):
+def _worker_batch_config(root: Path, tiny_policy: Path, builder: str):
     cfg = experiment.tiny_training_config(
         root,
         tiny_policy,
@@ -49,51 +47,15 @@ def _worker_batch_config(root: Path, tiny_policy: Path, builder: str, estimator:
     cfg.trainer.rollout_buffer.max_in_flight = 1
     cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = 3
     cfg.trainer.training_metrics = True
-    cfg.trainer.algorithm.advantage_estimator = estimator
+    cfg.trainer.algorithm.advantage_estimator = "grpo"
     cfg.trainer.algorithm.group_advantage_min_size = None
     cfg.generator.trajectory_reward_shaping.enabled = True
     cfg.generator.trajectory_reward_shaping.overlong.penalty_scale = 0.0
     return cfg
 
 
-class PreferenceTrainingExp(experiment.TinyTrainingExp):
-    get_train_dataset = BasePPOExp.get_train_dataset
-    create_inference_engine_client = BasePPOExp.create_inference_engine_client
-
-
-def run_preference_training(cfg):
-    experiment.run_with_exp(cfg, PreferenceTrainingExp)
-
-
-def preference_config(root: Path, model: Path, builder: str):
-    cfg = _worker_batch_config(root, model, builder, "uniform")
-    path = root / "pairs.jsonl"
-    rows = []
-    for index in range(8):
-        rows.append(
-            {
-                "chosen_input_ids": [10, 11, 20 + index, 30, 31, 40],
-                "chosen_assistant_masks": [0, 0, 1, 0, 1, 1],
-                "rejected_input_ids": [10, 11, 45 + index, 32, 33],
-                "rejected_assistant_masks": [0, 0, 1, 0, 1],
-            }
-        )
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    cfg.data.train_data = [str(path)]
-    cfg.data.val_data = []
-    cfg.data.preference_pair_format = "tokenized"
-    cfg.environment.env_class = "preference_pair"
-    cfg.generator.n_samples_per_prompt = 2
-    cfg.trainer.micro_train_batch_size_per_gpu = 1
-    cfg.trainer.micro_forward_batch_size_per_gpu = 1
-    cfg.trainer.algorithm.policy_loss_type = "sft"
-    cfg.trainer.algorithm.off_policy_correction = "none"
-    cfg.generator.trajectory_reward_shaping.enabled = False
-    return cfg
-
-
-def _run_worker_batch_case(runs: BaseContext, cfg, target=experiment.run_tiny_training):
-    run = runs.Process(target=target, args=(cfg,))
+def _run_worker_batch_case(runs: BaseContext, cfg):
+    run = runs.Process(target=experiment.run_tiny_training, args=(cfg,))
     run.start()
     run.join(RUN_TIMEOUT_SECONDS)
     if run.exitcode is None:
@@ -103,30 +65,19 @@ def _run_worker_batch_case(runs: BaseContext, cfg, target=experiment.run_tiny_tr
     assert run.exitcode == 0
 
 
-@pytest.mark.parametrize(
-    ("case", "config_builder", "target"),
-    [
-        ("grpo", _worker_batch_config, experiment.run_tiny_training),
-        ("sft", preference_config, run_preference_training),
-    ],
-    ids=["grpo", "sft"],
-)
-def test_worker_batches_match_two_driver_updates(
-    forkserver_context: BaseContext, tmp_path: Path, tiny_policy: Path, case, config_builder, target
-):
+def test_worker_batches_match_two_driver_updates(forkserver_context: BaseContext, tmp_path: Path, tiny_policy: Path):
     results = {}
     for builder in ("driver", "worker"):
         root = tmp_path / builder
         root.mkdir()
-        _run_worker_batch_case(forkserver_context, config_builder(root, tiny_policy, builder), target=target)
+        _run_worker_batch_case(forkserver_context, _worker_batch_config(root, tiny_policy, builder))
         results[builder] = _trained_steps(root)
     steps, baseline = results["worker"], results["driver"]
     assert [row["trainer/global_step"] for row in steps] == [1, 2]
     assert all(row["policy/raw_grad_norm"] > 0 for row in steps)
     required = {"policy/policy_loss", "policy/raw_grad_norm"}
-    absent = set() if case == "sft" else WORKER_OMITTED_METRICS
     for actual, expected in zip(steps, baseline, strict=True):
-        assert_metric_parity(actual, expected, required=required, absent=absent)
+        assert_metric_parity(actual, expected, required=required, absent=WORKER_OMITTED_METRICS)
     assert all(row["generate/avg_num_tokens"] > 0 for row in steps)
 
 

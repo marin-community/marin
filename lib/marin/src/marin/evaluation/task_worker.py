@@ -6,8 +6,9 @@
 import asyncio
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from types import MappingProxyType
+from urllib.parse import urlsplit
 
 from iris.cluster.setup_scripts import default_setup_script
 from iris.rpc import job_pb2
@@ -59,11 +60,13 @@ Harbor's agents retry such a request up to nine times, and the inference proxy a
 429 and ``Retry-After``; without retries, one rejected request ends an agent attempt. The client
 backs off between retries, and the session's model-turn timeout bounds them all.
 """
-# Records carry these as agent provenance, keyed by agent kind. Bump a harness's revision when its prompts,
-# parsing, tools or options change, and every revision when episode scoring changes, so runs get new identities
-# instead of resuming older episodes; chat runs do not carry them.
+# Our own revisions of each harness's behavior, keyed by agent kind. They track no upstream release: the agent
+# version a harness installs, such as Pi's, is set in its options. Records carry them as agent provenance, and they are
+# part of a run's identity. Bump a harness's revision when its prompts, parsing, tools or options change, and every
+# revision when episode scoring changes, so runs get new identities instead of resuming older episodes; chat runs do
+# not carry them.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
-    {"shell": "2026.12.04.4", "terminus-2": "2026.12.14.1", PI_HARNESS: "2026.12.04.2", "mini-swe-agent": "2026.12.04.2"}
+    {"shell": "2026.12.04.4", "terminus-2": "2026.12.14.1", PI_HARNESS: "2026.12.10.1", "mini-swe-agent": "2026.12.04.2"}
 )
 
 logger = logging.getLogger(__name__)
@@ -138,6 +141,12 @@ def execution_config(config: EvaluationRunConfig) -> EvaluationRunConfig:
     )
     config = config.model_copy(update={"verifier_machine": verifier})
     return config
+
+
+def evaluation_worker_egress(deployment: ShellboxConfig, endpoints: Iterable[str | None]) -> tuple[str, ...]:
+    """Hosts an evaluation worker connects to: its model endpoints, skipping absent ones, and its machine providers."""
+    hosts = (urlsplit(endpoint).hostname for endpoint in endpoints if endpoint)
+    return tuple(dict.fromkeys((*(host for host in hosts if host), *deployment.egress())))
 
 
 def worker_setup_script(config: EvaluationRunConfig) -> str:

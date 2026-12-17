@@ -32,6 +32,7 @@ from skyrl_train.config.rollout_validation import EntrypointOperation, validate_
 from skyrl_train.config.trajectory_selection import best_of_n_sample_count, optimization_samples_per_prompt
 from skyrl_train.config.utils import (
     DATASET_ROLLOUT_OVERRIDES,
+    FAMILY_ROLLOUT_OVERRIDES,
     generation_context_limit,
     model_expert_count,
     normalize_logging_backends,
@@ -48,7 +49,6 @@ from skyrl_train.group_admission import (
     NoGroupAdvantage,
     resolve_group_advantage_invariant,
 )
-from skyrl_train.trajectory_runners.trajectory_retention_config import parse_trajectory_retention_config
 
 
 def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
@@ -179,7 +179,7 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
         algorithm.policy_loss_type == PolicyLossType.SFT and algorithm.advantage_estimator == AdvantageEstimator.UNIFORM
     )
     restrictions = [
-        ("DPO and reference-model objectives", reference_model_required(algorithm)),
+        ("reference-model objectives", reference_model_required(algorithm)),
         ("the configured loss and estimator", not supported_loss),
         ("colocated placement", cfg.trainer.placement.colocate_all),
         ("distillation", algorithm.get("distillation") is not None),
@@ -311,7 +311,6 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
         raise ValueError(f"generator.backend must be 'vllm', got {cfg.generator.backend!r}")
 
     parse_trajectory_reward_shaping_config(cfg.generator.get("trajectory_reward_shaping"))
-    parse_trajectory_retention_config(cfg.generator.get("trajectory_retention"))
     overrides = OmegaConf.select(cfg, DATASET_ROLLOUT_OVERRIDES, default={})
     if not isinstance(overrides, Mapping):
         raise ValueError(f"{DATASET_ROLLOUT_OVERRIDES} must map dataset names to rollout limits")
@@ -326,6 +325,13 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
                 raise ValueError(f"{path}.{field} must be a supported positive rollout limit")
             if field == "max_tokens" and value >= context_limit:
                 raise ValueError(f"{path}.{field} must be below {context_limit}")
+    family_overrides = OmegaConf.select(cfg, FAMILY_ROLLOUT_OVERRIDES, default={})
+    for family, settings in family_overrides.items():
+        path = f"{FAMILY_ROLLOUT_OVERRIDES}[{family!r}]"
+        if not isinstance(family, str) or not family or not isinstance(settings, Mapping):
+            raise ValueError(f"{path} must name a selection family and map its settings")
+        if unknown := set(settings) - {"session", "task_machine"}:
+            raise ValueError(f"{path} sets unknown sections: {', '.join(sorted(unknown))}")
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (
@@ -336,22 +342,9 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
             "generator.max_input_length should be set greater than or equal to trainer.max_prompt_length for multi-turn generation"
         )
 
-    if not cfg.generator.run_engines_locally:
-        assert cfg.generator.num_inference_engines == len(cfg.generator.remote_inference_engine_urls), (
-            "num_inference_engines should be equal to the number of remote_inference_engine_urls"
-        )
-
     # W&B credentials are supplied by the launch environment.
     if check_runtime_resources and "wandb" in cfg.trainer.logger:
         require_secret("WANDB_API_KEY")
-
-    if cfg.generator.override_existing_update_group == "auto":
-        if cfg.generator.backend == "vllm" and not cfg.generator.run_engines_locally:
-            # remote engines can be launched separately so we `enable` by default
-            cfg.generator.override_existing_update_group = "enable"
-        else:
-            # Local engines manage their update group lifecycle.
-            cfg.generator.override_existing_update_group = "disable"
 
     validate_generation_logprobs(cfg)
 
@@ -478,12 +471,6 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
           vllm/config/vllm.py:1939-1944),
       (f) the arch is DCP-capable (GQA via FlashAttention, or MLA via FlashMLA).
 
-    Remote engines (`run_engines_locally == False`): SkyRL does not launch the inference
-    server, so the `-dcp N` flag must be set on the EXTERNAL `vllm serve` command. We run
-    the geometry checks (a)/(b)/(f) where the config is resolvable and emit a warning
-    reminding the operator to pass `-dcp` externally; we do not inject dcp into a server
-    SkyRL doesn't spawn.
-
     See notes/RL/skyrl/vllm_dcp_rollout_stages/.
     """
     gen = cfg.generator
@@ -538,14 +525,6 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
         # (f) arch must be DCP-capable (GQA via FlashAttention, or MLA).
         _assert_dcp_capable_arch(model_cfg, dcp)
 
-    # Remote path: SkyRL doesn't launch the server, so `-dcp` must be set externally.
-    if not bool(gen.get("run_engines_locally", True)):
-        logger.warning(
-            f"DCP enabled (dcp={dcp}) with run_engines_locally=False: SkyRL does NOT launch "
-            f"remote inference servers, so the external `vllm serve` command MUST be started "
-            f"with `-dcp {dcp}` (and matching `--tensor-parallel-size {tp}`). SkyRL only carries "
-            f"dcp as client metadata for geometry/GPU-accounting consistency."
-        )
     # (e) vLLM rejects DCP together with R3 router capture (enable_return_routed_experts).
     # R3 capture is configured at the generator level (direct flag or engine_init_kwargs),
     # Training-side replay is configured through the Megatron policy config.
