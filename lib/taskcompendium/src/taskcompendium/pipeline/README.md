@@ -38,6 +38,7 @@ separately, with its own execution, staging, and publishing policy.
 | --- | --- | --- | --- |
 | `pytest.missing-submission-import`: an empty pytest submission cannot import an expected deliverable | Pinned TaskSpecs, forced-empty grades, and private reviewed controls as needed | [`detect_pytest_missing_submission_import`](pytest_missing_submission_import.py) / [`run_pytest_missing_import_repair`](pytest_missing_submission_import_job.py) | Reproduce the original import failure; replay empty = 0 and known-correct = 1 in the declared grader environment. |
 | `taskforge.missing-authored-controls`: Taskforge curation rejects a row as `missing_golden_control` | Pinned canonical or lowered Taskforge release row with absent or null `controls`, and its original archive | [`detect_missing_authored_controls` / `repair_missing_authored_controls`](../../../../../experiments/post_training/task_curation/taskforge_controls_repair.py) | Reproduce the rejection, verify archive provenance, and replay the authored golden and negative controls through curation. Only add the private `controls` field. |
+| `script.dropped-verifier-verdict`: a numeric reward file discards verifier detail | Pinned TaskSpec with a numeric-only script reward, plus private correct and incorrect file submissions | [`detect_dropped_verifier_verdict`](dropped_verifier_verdict.py) / [`run_dropped_verifier_verdict_repair`](dropped_verifier_verdict_job.py) | Require both reward files to agree on each control, then verify that the structured reader preserves both scores and returns detail. |
 
 Use [repair records](repair_records.py) for a finding and an audit receipt:
 repair ID/version, defect, pinned source, input digest, outcome, and verified
@@ -92,6 +93,26 @@ This repair adds only a private `controls` field. Its receipt digests cover the
 complete release row, including the serialized runtime when present. In the
 canonical Taskforge Parquet format, `task_sha256` still covers the exact bytes
 of the emitted `task_spec` string; it is not a repair receipt digest.
+
+### Dropped script verifier verdicts
+
+The detector requires both files from the same successful grader execution;
+reading only `reward.txt` does not establish that a structured verdict exists.
+The job changes the reward reader from `reward.txt` to `verdict.json`. It keeps
+the grader command, environment, and pass threshold unchanged. Both controls
+must score as expected (correct = 1, incorrect = 0) before and after repair.
+
+```bash
+uv run --package marin-taskcompendium --extra pipeline python -m \
+  taskcompendium.pipeline.dropped_verifier_verdict_job \
+  --task task.json --input-sha256 SHA256 --controls private-controls.json \
+  --deployment shellbox.json --output NEW_DIRECTORY
+```
+
+`correct_files` and `incorrect_files` are maps from absolute workspace paths to
+base64 file contents. Keep the control file private. Input and output digests
+cover the canonical TaskSpec JSON. The CLI stages a `receipt.json` for a
+confirmed finding and writes `task.json` only after both controls pass.
 
 ## Conversion without a recipe
 
