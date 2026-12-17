@@ -16,10 +16,11 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from transformers import PreTrainedTokenizerBase
 
 from skyrl_train.rollout_observability import RolloutTimings, current_rollout_observation, measure_rollout
+from skyrl_train.rollouts.activity import ResponseActivity, Snapshot
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter
 from skyrl_train.tokenizer import tokenizer_from_config
 from skyrl_train.trajectory_runners.base import TrajectoryRunner
-from skyrl_train.trajectory_runners.types import TrainingPhase, TrajectoryBatch, TrajectoryRequestBatch
+from skyrl_train.trajectory_runners.types import TrainingPhase, TrajectoryBatch, TaskRequestBatch
 from skyrl_train.utils.fd_monitor import start_fd_monitor
 from skyrl_train.utils.utils import configure_ray_worker_logging
 from skyrl_train.worker_setup import configure_worker_process
@@ -48,12 +49,16 @@ class WorkerShard:
     count: int
 
 
+class WorkerRunner(TrajectoryRunner, Protocol):
+    activity: ResponseActivity
+
+
 class RunnerSpec(Protocol):
     """Picklable inputs that build a trajectory runner inside a rollout worker process."""
 
     config: DictConfig
 
-    def build(self, tokenizer: PreTrainedTokenizerBase, shard: WorkerShard) -> TrajectoryRunner: ...
+    def build(self, tokenizer: PreTrainedTokenizerBase, shard: WorkerShard) -> WorkerRunner: ...
 
 
 @dataclass(frozen=True)
@@ -106,8 +111,11 @@ class RolloutWorker:
     async def shutdown(self) -> None:
         await self._runner.shutdown()
 
+    async def response_activity(self) -> Snapshot:
+        return self._runner.activity.snapshot()
+
     async def run(
-        self, input_batch: TrajectoryRequestBatch, observe: bool
+        self, input_batch: TaskRequestBatch, observe: bool
     ) -> tuple[TrajectoryBatch, RolloutTimings | None]:
         with measure_rollout(enabled=observe) as observation:
             output = await self._runner.run(input_batch)
@@ -155,6 +163,9 @@ class RolloutWorkerPool:
         self._routing = asyncio.Condition()
         self._eval_session_active = False
 
+    def activity_readers(self) -> list[Callable[[], Awaitable[Snapshot]]]:
+        return [actor.response_activity.remote for actor in self._actors]
+
     async def startup(self) -> None:
         count = self._resources.num_workers
         interval = self._resources.start_interval_seconds
@@ -187,7 +198,7 @@ class RolloutWorkerPool:
         if errors:
             raise ExceptionGroup("rollout worker shutdown failed", errors)
 
-    async def run(self, input_batch: TrajectoryRequestBatch) -> TrajectoryBatch:
+    async def run(self, input_batch: TaskRequestBatch) -> TrajectoryBatch:
         return await self._observed(
             _training_phase(input_batch), lambda actor, observe: actor.run.remote(input_batch, observe)
         )
@@ -316,6 +327,6 @@ class RolloutWorkerPool:
             result.cancel()
 
 
-def _training_phase(input_batch: TrajectoryRequestBatch) -> TrainingPhase:
+def _training_phase(input_batch: TaskRequestBatch) -> TrainingPhase:
     metadata = input_batch.batch_metadata
     return metadata.training_phase if metadata is not None else "train"

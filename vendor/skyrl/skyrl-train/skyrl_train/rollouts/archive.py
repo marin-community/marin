@@ -63,6 +63,8 @@ class CompletedRollout:
     group_id: str
     retry_index: int
     finished_at_ms: int
+    machine_wait: float | None = None
+    task_wait: float | None = None
 
 
 class RolloutArchive:
@@ -137,6 +139,11 @@ class RolloutArchive:
                     unanswered_request=_unanswered_request(request, context_rejected=True),
                 )
             )
+        metrics = dict(rollout.metrics)
+        if finished.machine_wait is not None:
+            metrics["timing/training_machine_slot_wait"] = finished.machine_wait
+        if finished.task_wait is not None:
+            metrics["timing/task_slot_wait"] = finished.task_wait
         attempt = RolloutAttempt(
             attempt_id=self.attempt_id,
             rollout_id=rollout.rollout_id,
@@ -167,7 +174,7 @@ class RolloutArchive:
             ),
             failure=_failure(rollout.failure),
             artifacts=artifacts,
-            metrics=_metrics(rollout.metrics),
+            metrics=_metrics(metrics),
         )
         return RolloutRecord(attempt, tuple(conversations))
 
@@ -208,13 +215,21 @@ def _process(diagnostics: Mapping[str, object]) -> GraderProcess | None:
     )
 
 
-def _verdict(grade: GradeResult) -> GradeVerdict:
-    """Use the full-credit rule for scored grades without an explicit verdict."""
+_ACCEPTANCE_SOURCES = frozenset({GraderSource.OUTPUT_CAPTURE, GraderSource.SUBMISSION_VALIDATION, GraderSource.TASK_GRADING})
+"""Sources whose score is the task's acceptance score; the others score shaping or relative credit."""
+
+
+def _verdict(grade: GradeResult, source: GraderSource) -> GradeVerdict:
+    """Return the recorded verdict: an explicit verdict wins, else a score at the maximum passes acceptance.
+
+    A submission failure fails whatever its verdict, so a failed submission never archives as a pass. Shaping
+    grades, relative group scores and grades without a score stay ``not_reported``.
+    """
     if grade.passed is not None:
         return GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
     if grade.status is Outcome.SUBMISSION_FAILURE:
         return GradeVerdict.FAIL
-    if grade.status is not Outcome.GRADED or grade.reward is None:
+    if source not in _ACCEPTANCE_SOURCES or grade.status is not Outcome.GRADED or grade.reward is None:
         return GradeVerdict.NOT_REPORTED
     return GradeVerdict.PASS if scored_passed(grade) else GradeVerdict.FAIL
 
@@ -231,7 +246,7 @@ def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
         source=source,
         status=GradeStatus(grade.status.value),
         score=grade.reward,
-        verdict=_verdict(grade),
+        verdict=_verdict(grade, source),
         score_min=None if grade.reward is None else grade.score_min,
         score_max=None if grade.reward is None else grade.score_max,
         failure=failure,
@@ -336,7 +351,7 @@ def _unanswered_request(request: ModelRequest, *, context_rejected: bool = False
 
 
 def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, index: int) -> RolloutConversation:
-    initial_messages = item.steps[0].messages[:-1] if item.steps else item.messages
+    initial_messages = item.messages[: item.steps[0].message_index] if item.steps else item.messages
     messages = [_message(message) for message in initial_messages]
     for step in item.steps:
         turn = step.turn
@@ -357,6 +372,9 @@ def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, in
             grades=_turn_grades(reward),
             reward=reward.reward,
             reward_components_json=_json(reward.reward_components) if reward.reward_components else None,
+            chat_template_kwargs_json=None
+            if turn.chat_template_arguments is None
+            else _json(turn.chat_template_arguments),
         )
         messages.append(_message(turn.message, generation))
         messages.extend(_message(message) for message in step.transition.observations)

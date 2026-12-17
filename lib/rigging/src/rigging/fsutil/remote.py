@@ -36,16 +36,18 @@ def run_remote_transfer(
 
     # A saved Hub login exists only on the submitter; expose it to client forwarding.
     environment = os.environ.copy()
-    if any(StoragePath(url).scheme == "hf" for url in urls):
-        token = get_secret("HF_TOKEN") or get_token()
+    if any(StoragePath(url).scheme == "hf" for url in urls) and not get_secret("HF_TOKEN"):
+        token = get_token()
         if token:
             environment["HF_TOKEN"] = token
 
     command = [
         "iris",
-        f"--cluster={REMOTE_CLUSTER}",
+        "--cluster=marin",
         "job",
         "run",
+        "--target-cluster",
+        REMOTE_CLUSTER,
         "--cpu",
         "1",
         "--memory",

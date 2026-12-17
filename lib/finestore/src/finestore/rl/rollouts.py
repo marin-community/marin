@@ -43,6 +43,7 @@ class GradeFailure(StrEnum):
     EXECUTION = "execution"
     GRADER_EXIT = "grader_exit"
     GRADER_TIMEOUT = "grader_timeout"
+    VERIFIER_DEADLINE = "verifier_deadline"
 
 
 class GradeVerdict(StrEnum):
@@ -110,6 +111,8 @@ class ModelGeneration(BaseModel):
     """The step reward the harness attached to this turn, when it supplies one."""
     reward_components_json: str | None = None
     """The harness's named reward components for this turn."""
+    chat_template_kwargs_json: str | None = None
+    """The chat template arguments this turn's request carried, when it rendered a template."""
 
 
 class RolloutToolCall(BaseModel):
@@ -218,7 +221,7 @@ class RolloutAttempt(BaseModel):
     input_row: TaskInputRow | None = None
     sampling_json: str
     chat_template_kwargs_json: str | None = None
-    """Runner-level chat template arguments merged into every request's options."""
+    """The runner-level chat template arguments the worker merges into a request that renders a template."""
     stop_reason: str
     grades: list[RolloutGrade] = Field(default_factory=list)
     group_grader: str | None = None
@@ -273,12 +276,9 @@ class RolloutLog:
         self._store.close()
 
 
-def chat_template_arguments(attempt: RolloutAttempt, generation: ModelGeneration) -> dict[str, object]:
-    """Merge the recorded template arguments, with task arguments overriding runner defaults."""
-    runner: dict[str, object] = json.loads(attempt.chat_template_kwargs_json or "{}")
-    options = json.loads(generation.request_options_json)
-    task: dict[str, object] = options.get("chat_template_kwargs", {})
-    return {**runner, **task}
+def chat_template_arguments(generation: ModelGeneration) -> dict[str, object]:
+    """Return the chat template arguments the turn's request carried, as the rendering saw them."""
+    return json.loads(generation.chat_template_kwargs_json or "{}")
 
 
 def wire_messages(conversation: RolloutConversation) -> list[dict[str, object]]:

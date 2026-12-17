@@ -42,6 +42,7 @@ from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
 from marin.inference.broker import InferenceBroker
 from marin.inference.chat_template_protocol import protocol_for_chat_template
 from marin.inference.config import (
+    INFERENCE_JOB_TAGS,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
     BrokerConfig,
     EffectiveServing,
@@ -796,6 +797,7 @@ def prepare_inference(config: RemoteInferenceConfig) -> PreparedInference:
         setup_scripts=[default_setup_script(packages=["marin-core"])],
         env_vars=dict(config.iris.worker_environment.env_vars),
         secrets=dict(config.iris.worker_environment.secrets),
+        secret_refs=list(config.iris.worker_environment.secret_refs),
         secret_behavior=config.iris.worker_environment.secret_behavior,
     )
     try:
@@ -862,6 +864,7 @@ def _start_direct_inference(
             max_retries_preemption=iris.max_retries_preemption,
             max_task_failures=iris.max_retries_failure,
             priority=iris.priority,
+            tags=INFERENCE_JOB_TAGS,
         )
     )
     try:
@@ -964,8 +967,11 @@ def _run_broker_worker(
 def _child_worker_environment(environment: EnvironmentConfig) -> EnvironmentConfig:
     """Return the environment for an inference job submitted from this task.
 
-    Inherited secrets become an explicit map without ``PARALLEL_API_KEY``, because the child job runs
-    model code that may come from the model repository. A dashboard in that child job has no web search.
+    Inherited plaintext secrets become an explicit map without ``PARALLEL_API_KEY``,
+    and ``secret_behavior`` is forced to ``ISOLATE`` so model-serving workers never
+    inherit ambient OpenBao refs (such as a parent's web-search credentials). Explicit
+    ``environment.secret_refs`` (for example an ``HF_TOKEN`` ref for gated weights)
+    are preserved.
     """
     if environment.secret_behavior is SecretBehavior.ISOLATE:
         return environment
@@ -1004,6 +1010,7 @@ def _submit_broker_workers(
                     max_retries_preemption=broker.max_retries_preemption,
                     max_task_failures=broker.max_retries_failure,
                     priority=iris.priority,
+                    tags=INFERENCE_JOB_TAGS,
                 )
             )
             cleanup.callback(_terminate_job, job)
@@ -1120,6 +1127,7 @@ def _start_brokered_inference(
                 max_concurrency=_BROKER_ACTOR_MAX_CONCURRENCY,
                 max_task_retries=0,
                 priority=iris.priority,
+                tags=INFERENCE_JOB_TAGS,
             ),
         )
         broker_handle = broker_group.wait_ready(count=1, timeout=broker.broker_ready_timeout_seconds)[0]

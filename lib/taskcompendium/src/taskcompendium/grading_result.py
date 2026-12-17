@@ -38,6 +38,8 @@ class GradingFailure(StrEnum):
     EXECUTION = "execution"
     GRADER_EXIT = "grader_exit"
     GRADER_TIMEOUT = "grader_timeout"
+    VERIFIER_DEADLINE = "verifier_deadline"
+    """Grading, from output capture through the verifier, outlasted the engine's verifier deadline."""
 
 
 @dataclass(frozen=True)
@@ -59,20 +61,31 @@ FULL_CREDIT_TOLERANCE = 1e-9
 
 
 def scored_passed(grade: GradeResult) -> bool:
-    """Apply the full-credit acceptance rule.
+    """Return whether the grade reaches the task's full credit.
 
-    Submission failures take precedence over explicit verdicts. In the absence
-    of a verdict, compare the score with the maximum and treat a missing score
-    as zero.
+    A failed submission never passes, and an explicit grader verdict wins over
+    the score. Without a verdict, a score passes only at the grade's maximum
+    within ``FULL_CREDIT_TOLERANCE``, so a grade that reports no score fails.
     """
     if grade.status is Outcome.SUBMISSION_FAILURE:
         return False
     if grade.passed is not None:
         return grade.passed
-    reward, score_max = grade.reward or 0.0, grade.score_max
-    return reward >= score_max or math.isclose(
-        reward, score_max, rel_tol=FULL_CREDIT_TOLERANCE, abs_tol=FULL_CREDIT_TOLERANCE
+    if grade.reward is None:
+        return False
+    return grade.reward >= grade.score_max or math.isclose(
+        grade.reward, grade.score_max, rel_tol=FULL_CREDIT_TOLERANCE, abs_tol=FULL_CREDIT_TOLERANCE
     )
+
+
+def judge_provider_unavailable(detail: dict | None) -> bool:
+    """Identify a judge request that failed due to a connection loss, HTTP 429, or HTTP 5xx."""
+    attempts = (detail or {}).get("transport_attempts") or ()
+    if not attempts or attempts[-1].get("outcome") != "failed":
+        return False
+    last = attempts[-1]
+    status = last.get("status")
+    return last.get("reason") == "connection" or status == 429 or (status is not None and status >= 500)
 
 
 _GRADING_ERROR_TYPES = MappingProxyType(
@@ -84,6 +97,7 @@ _GRADING_ERROR_TYPES = MappingProxyType(
         GradingFailure.EXECUTION: VERIFIER_RUNTIME_ERROR,
         GradingFailure.GRADER_EXIT: VERIFIER_RUNTIME_ERROR,
         GradingFailure.GRADER_TIMEOUT: VERIFIER_TIMEOUT_ERROR,
+        GradingFailure.VERIFIER_DEADLINE: VERIFIER_TIMEOUT_ERROR,
     }
 )
 

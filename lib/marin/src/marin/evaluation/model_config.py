@@ -11,6 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 
 import draccus
+from evalrecords.records import PromptFormat
 from rigging.filesystem.storage_path import StoragePath
 
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
@@ -18,6 +19,7 @@ from marin.inference.config import (
     ObjectStoreLoadMode,
     ServingGeometry,
     SpeculativeServingConfig,
+    UpstreamVllmNightly,
     VllmSource,
     resolve_tokenizer_revision,
     uses_native_vllm_group,
@@ -112,6 +114,7 @@ class ServeConfig:
     hf_hub_disable_xet: bool = False
     vllm_source: VllmSource | None = None
     vllm_version: str | None = None
+    vllm_nightly: UpstreamVllmNightly | None = field(default=None, metadata={"fingerprint_omit_value": None})
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: ObjectStoreLoadMode = ObjectStoreLoadMode.STREAM
     vllm_extra_args: tuple[str, ...] = ()
@@ -124,6 +127,8 @@ class ServeConfig:
             raise ValueError("upstream vLLM serving requires an exact vllm_version")
         if self.vllm_version is not None and self.vllm_source is not VllmSource.UPSTREAM:
             raise ValueError("vllm_version requires vllm_source=upstream")
+        if self.vllm_nightly is not None and self.vllm_version is None:
+            raise ValueError("vllm_nightly requires the exact vllm_version its commit index publishes")
         if self.backend is not ServeBackend.VLLM and (self.vllm_source is not None or self.vllm_plugin_requirements):
             raise ValueError("vLLM source and plugins require the vLLM backend")
         if self.pipeline_parallel_size < 1:
@@ -287,19 +292,24 @@ def load_model_config(path: Path) -> ModelConfig:
         return draccus.load(ModelConfig, handle)
 
 
-def scan_model_configs(root: Path) -> dict[str, ModelConfig]:
-    """Load every ``*.yaml`` under ``root`` into a ``{name: ModelConfig}`` registry.
+def scan_model_config_entries(root: Path) -> dict[str, tuple[Path, ModelConfig]]:
+    """Load every ``*.yaml`` under ``root`` into a ``{name: (path, ModelConfig)}`` registry.
 
     Files and directories whose names start with ``_`` or ``.`` are skipped (``_patterns.yaml``,
     ``README``-adjacent scratch). A ``name`` collision across two files is an error: the catalog keys
     by ``ModelConfig.name``, so a duplicate would silently shadow one entry.
     """
-    configs: dict[str, ModelConfig] = {}
+    entries: dict[str, tuple[Path, ModelConfig]] = {}
     for path in sorted(root.rglob("*.yaml")):
         if any(part.startswith(("_", ".")) for part in path.relative_to(root).parts):
             continue
         config = load_model_config(path)
-        if config.name in configs:
+        if config.name in entries:
             raise ValueError(f"duplicate model name {config.name!r} in catalog: {path} and an earlier file")
-        configs[config.name] = config
-    return configs
+        entries[config.name] = (path, config)
+    return entries
+
+
+def prompt_format(model: ModelConfig) -> PromptFormat:
+    """Return the prompt format a model's evaluations use."""
+    return PromptFormat.CHAT if model.apply_chat_template else PromptFormat.COMPLETION
