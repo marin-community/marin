@@ -44,7 +44,7 @@ from skyrlrecipe import RLEntrypoint
 from skyrlrecipe.locality import RoleTopologyMode, plan_nvlink_roles
 
 from marin.evaluation.utils import discover_hf_checkpoints
-from marin.execution.artifact import Artifact, is_mutable_version
+from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext, artifact_identity
 from marin.execution.remote import sanitize_job_name
 from marin.rl.skyrl_records import (
@@ -1132,6 +1132,7 @@ def skyrl_step(
     execution: IrisSkyRLExecution,
     *,
     export_hf: bool = False,
+    receipt_per_attempt: bool = False,
 ) -> ArtifactStep[SkyRLRun]:
     """Build a versioned SkyRL training artifact."""
     step_name = spec.name
@@ -1159,7 +1160,7 @@ def skyrl_step(
                 ttl_days=spec.retention.temporary_storage_ttl_days,
             )
         attempts_root = prefix_join(temporary_root, "attempts")
-        receipt_prefix = f"{EXPORTS_SUBDIRECTORY}/{attempt_id}/" if is_mutable_version(spec.version) else ""
+        receipt_prefix = f"{EXPORTS_SUBDIRECTORY}/{attempt_id}/" if receipt_per_attempt else ""
         output = SkyRLOutputPaths(
             checkpoint_root=prefix_join(
                 ctx.output_path if spec.retention.checkpoints_in_run_output else temporary_root, "checkpoints"

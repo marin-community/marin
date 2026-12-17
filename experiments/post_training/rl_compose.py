@@ -851,6 +851,7 @@ def run_step(
             role_topology=layout.role_topology,
         ),
         export_hf=preset.export != "none",
+        receipt_per_attempt=scan_prefix is not None,
     )
     return replace(step, output_path_prefix=scan_prefix) if scan_prefix else step
 
