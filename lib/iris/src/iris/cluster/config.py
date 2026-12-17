@@ -34,7 +34,8 @@ from rigging.cw_oidc import (
     DEFAULT_CW_TTL_SECONDS,
     DEFAULT_K8S_SA_TOKEN_PATH,
 )
-from rigging.openbao_secrets import validate_openbao_addr, validate_secret_group
+from rigging.openbao import validate_openbao_addr
+from rigging.openbao_secrets import validate_secret_group
 from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
@@ -694,6 +695,10 @@ class StorageCredentialsBrokerConfig(_Config):
     ttl_seconds: int = DEFAULT_CW_TTL_SECONDS
 
     @property
+    def configured(self) -> bool:
+        return bool(self.openbao_addr and self.k8s_auth_role)
+
+    @property
     def sa_token_path(self) -> Path:
         """Service account token that the broker logs in to OpenBao with."""
         return OPENBAO_SA_TOKEN_PATH if self.k8s_auth_audience else DEFAULT_K8S_SA_TOKEN_PATH
@@ -837,6 +842,7 @@ class EgressEndpointsConfig(_Config):
 
     namespace: str
     labels: dict[str, str] = Field(default_factory=dict)  # empty selects every pod in the namespace
+    tcp_ports: list[Annotated[int, Field(ge=1, le=65535)]] = Field(default_factory=list)  # empty permits all ports
 
 
 class CiliumConfig(_Config):

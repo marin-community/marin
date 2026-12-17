@@ -346,9 +346,10 @@ CiliumNetworkPolicy `iris-egress-allowlist`, which admits:
   allowlisted names. The proxy answers every other name `REFUSED`.
 - the base and cluster allowlist as `toFQDNs` selectors;
 - every pod in the Iris namespace, and the pods `cilium.egress_endpoints`
-  selects. `toFQDNs` admits only addresses outside the cluster, so an
-  in-cluster service, such as CoreWeave's node-local LOTA cache behind
-  `cwlota.com`, needs an endpoint selector even when addressed by name;
+  selects. Set `tcp_ports` on an endpoint to permit only those TCP ports.
+  Use the destination pod ports after service translation. An empty list
+  permits all ports and protocols. A local service such as the LOTA cache
+  needs an endpoint selector because `toFQDNs` permits only external addresses.
 - cluster nodes (`host` and `remote-node` entities), on every port.
 
 A job with its own rules also gets a policy `<pod>-egress` for each pod,
@@ -391,9 +392,12 @@ limit the worker token has. Under null auth no token is minted.
 
 On the Kubernetes backend, the token also names its attempt in an
 `attempt_uid` claim. `MintStorageCredentials` accepts a task token only while
-that attempt is active, so a finished run's token cannot mint storage keys
-after a new job reuses its name. Worker-fleet tokens name no attempt and
-cannot mint storage keys.
+that attempt is active and belongs to the token's job, so a finished run's
+token cannot mint storage keys after a new job reuses its name. `LaunchJob`
+likewise restricts a task token to descendants of its live `job_id` and
+requires its `attempt_uid` to be active whenever present, or unconditionally on
+Kubernetes and broker-configured clusters. Worker-fleet tokens name no attempt
+and cannot mint storage keys.
 
 ## Cluster network trust
 

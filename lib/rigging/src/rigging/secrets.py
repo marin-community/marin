@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shlex
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -42,7 +43,10 @@ SECRETS_DIR = Path("/run/rigging/secrets")
 SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
 COREWEAVE_KEY_ID_SECRET_NAME = "CW_KEY_ID"
 COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
-COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
+COREWEAVE_KEY_PAIR = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
+CW_KEY_EXPIRATION = "CW_KEY_EXPIRATION"
+CW_SESSION_TOKEN = "CW_SESSION_TOKEN"
+COREWEAVE_SECRET_NAMES = frozenset((*COREWEAVE_KEY_PAIR, CW_KEY_EXPIRATION, CW_SESSION_TOKEN))
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
 AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
 OPENBAO_MANAGED_SECRET_NAMES_FILENAME = ".openbao-secret-names"
@@ -147,7 +151,7 @@ def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))
-        if name not in excluded and (value := get_secret(name)) is not None
+        if name not in excluded and (value := get_secret(name))
     }
 
 
@@ -159,7 +163,7 @@ def has_coreweave_secret_pair(values: Mapping[str, str]) -> bool:
 def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS_DIR) -> dict[str, str]:
     """Return nonsecret file locations understood by native credential clients."""
     env = {"HF_TOKEN_PATH": str(directory / "HF_TOKEN")} if "HF_TOKEN" in names else {}
-    if all(name in names for name in COREWEAVE_SECRET_NAMES):
+    if all(name in names for name in COREWEAVE_KEY_PAIR):
         profile_file = str(directory / AWS_CREDENTIALS_FILENAME)
         env[AWS_SHARED_CREDENTIALS_FILE_ENV] = profile_file
         # The AWS C++ SDK under pyarrow reads credential_process only from the config file.
@@ -170,6 +174,11 @@ def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS
 def render_aws_credential_process_ini(payload_path: Path, *, profile: str = "default") -> str:
     """Render an AWS shared-credentials INI block reading a ``credential_process`` JSON file."""
     return f"[{profile}]\ncredential_process = cat {shlex.quote(str(payload_path))}\n"
+
+
+def render_coreweave_profile(payload_path: Path) -> str:
+    """Set virtual-hosted addressing for a CoreWeave credential file."""
+    return render_aws_credential_process_ini(payload_path) + _VIRTUAL_HOSTED_S3_PROFILE_LINES
 
 
 def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS_DIR) -> dict[str, str]:
@@ -192,11 +201,12 @@ def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS
             "AccessKeyId": values[COREWEAVE_KEY_ID_SECRET_NAME],
             "SecretAccessKey": values[COREWEAVE_KEY_SECRET_SECRET_NAME],
         }
+        if token := values.get(CW_SESSION_TOKEN):
+            payload["SessionToken"] = token
+        if expiration := values.get(CW_KEY_EXPIRATION):
+            payload["Expiration"] = expiration
         files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(payload) + "\n"
-        files[AWS_CREDENTIALS_FILENAME] = (
-            render_aws_credential_process_ini(directory / AWS_CREDENTIAL_PROCESS_FILENAME)
-            + _VIRTUAL_HOSTED_S3_PROFILE_LINES
-        )
+        files[AWS_CREDENTIALS_FILENAME] = render_coreweave_profile(directory / AWS_CREDENTIAL_PROCESS_FILENAME)
     return files
 
 
@@ -224,10 +234,27 @@ def _fetch_env(ref: str) -> str | None:
     return value.strip() if value is not None else None
 
 
+def atomic_write_secret_file(path: Path, content: str, *, mode: int = 0o600) -> None:
+    """Atomically write secret content to ``path`` with exclusive creation and explicit mode."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            os.fchmod(handle.fileno(), mode)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.replace(tmp_path, path)
+
+
 def _fetch_file(ref: str) -> str | None:
-    path = ref[len(FILE_SCHEME) :]
-    if not path:
+    raw_path = ref[len(FILE_SCHEME) :]
+    if not raw_path:
         raise SecretResolutionError(f"{ref!r}: file reference has an empty path")
+    path = Path(raw_path).expanduser()
     try:
         with open(path, encoding="utf-8") as handle:
             return handle.read().strip()

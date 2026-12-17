@@ -61,6 +61,7 @@ from rolloutengine.models import (
     ModelRequest,
     ModelResponseError,
     ModelTurn,
+    OverlappingModelRequest,
     Rollout,
     RolloutLimits,
     RolloutOperation,
@@ -110,7 +111,7 @@ from taskcompendium.evaluation.spec import (
     TextGeneration,
     UnscorableChoice,
 )
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, judge_provider_unavailable
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -170,10 +171,13 @@ HarnessFactory = Callable[[EpisodeAgent, EpisodeBudget], Harness]
 NO_HARNESSES: Mapping[str, HarnessFactory] = MappingProxyType({})
 # Errors after the harness starts that are known infrastructure failures. Any other error is unexpected: it also fails
 # only its attempt, but a pass whose first attempts all fail with it stops the run. Pi's signal kills, terminal failures
-# the model did not cause and model authentication failures are infrastructure, as Harbor classifies them.
+# the model did not cause and model authentication failures are infrastructure, as Harbor classifies them. A model
+# request that a harness sent while its previous one still ran, as Pi does after its HTTP client gives up on a slow turn,
+# is infrastructure too.
 RETRYABLE_ERRORS = (
     APIError,
     ModelResponseError,
+    OverlappingModelRequest,
     ConnectionError,
     TimeoutError,
     MachineTerminated,
@@ -301,6 +305,7 @@ class ModelIdentity(RunModel):
 class EvaluationRunConfig(RunModel):
     model: ModelIdentity
     max_tokens: int = Field(gt=0)
+    agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     generation_extra_body: dict[str, Any] = Field(default_factory=dict)
     chat_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     thinking_off_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
@@ -657,17 +662,16 @@ def grader_runtime(
     return runtime.model_copy(update=update)
 
 
-def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
-    """Task limits over the protocol's, extending finite model-turn deadlines with the run's."""
-    task = operation.limits_for(inputs)
-    update = task.model_dump()
-    if (
-        task.model_turn_timeout is not None
-        and run.model_turn_timeout is not None
-        and run.model_turn_timeout > task.model_turn_timeout
-    ):
-        update["model_turn_timeout"] = run.model_turn_timeout
-    return run.model_copy(update=update)
+def episode_limits(config: EvaluationRunConfig, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
+    """Apply the run's model-turn allowance and agent clock cap to the task's limits."""
+    limits = operation.limits_for(inputs)
+    overrides = limits.model_dump()
+    run_timeout = config.limits.model_turn_timeout
+    if limits.model_turn_timeout is not None and run_timeout is not None:
+        overrides["model_turn_timeout"] = max(limits.model_turn_timeout, run_timeout)
+    if config.agent_timeout is not None:
+        overrides["total_turn_timeout"] = min(limits.total_turn_timeout or config.agent_timeout, config.agent_timeout)
+    return config.limits.model_copy(update=overrides)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -990,7 +994,7 @@ async def _score_rollout(
         harness = operation.harness.kind
         runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
-        limits = episode_limits(config.limits, operation, case.item.episode)
+        limits = episode_limits(config, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
@@ -1146,25 +1150,9 @@ async def _score_rollout(
     transient = (
         rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
         if rollout.failure is not None
-        else _grading_outage(grade)
+        else judge_provider_unavailable(grade.detail)
     )
     return _Scored(outcome, transient, unexpected)
-
-
-def _grading_outage(grade: GradeResult) -> bool:
-    """Whether a failed grade came from a judge provider outage: a lost connection, a 429 or a 5xx response.
-
-    Timeouts, rejections, malformed verdicts and episodes with no response can fail the same way on every pass,
-    because a retry re-grades the same saved answer.
-    """
-    attempts = (grade.detail or {}).get("transport_attempts") or ()
-    if not attempts or attempts[-1].get("outcome") != "failed":
-        return False
-    last = attempts[-1]
-    if last.get("reason") == "connection":
-        return True
-    status = last.get("status")
-    return status == 429 or (status is not None and status >= 500)
 
 
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:
@@ -1377,6 +1365,7 @@ async def run_evaluation(
                     chat_template_kwargs=(
                         protocol.sampling.chat_template_kwargs if protocol.sampling is not None else None
                     ),
+                    chat_template=config.model.chat_template,
                 ):
                     records.append(decision.record.model_dump(mode="json"))
                     case = decision.case

@@ -12,8 +12,11 @@ K8sControllerProvider).
 import base64
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import fsspec.config
 import pytest
 from iris.cluster.config import (
     OPENBAO_SA_TOKEN_PATH,
@@ -37,6 +40,7 @@ from iris.cluster.config import (
     SliceConfig,
     StorageConfig,
     StorageCredentialsBrokerConfig,
+    load_config,
     resolve_config_secrets,
     resolve_principal_references,
     validate_config,
@@ -53,6 +57,7 @@ from iris.cluster.platforms.k8s.controller import (
     PrerequisitesNotProvisionedError,
     configure_client_s3,
 )
+from iris.cluster.platforms.k8s.egress_allowlist import allowlist_policy_manifest
 from iris.cluster.platforms.k8s.fake import InMemoryK8sService
 from iris.cluster.platforms.k8s.kueue_manifests import RESOURCE_FLAVOR_NAME, build_cluster_queue
 from iris.cluster.platforms.k8s.nodepool_manifests import (
@@ -80,7 +85,8 @@ from iris.cluster.platforms.types import (
 )
 from iris.cluster.types import AcceleratorType
 from iris.cluster.worker.egress_dns import DomainAllowlist
-from rigging.timing import Duration
+from rigging.cw_oidc import TemporaryS3Credentials, write_aws_credentials_file
+from rigging.timing import Duration, Timestamp
 
 
 class _ControllerDeploymentK8sService(InMemoryK8sService):
@@ -147,7 +153,8 @@ def _make_provider(
 
 @pytest.fixture(autouse=True)
 def _s3_env_vars(monkeypatch):
-    """Set operator credentials for controller storage."""
+    """Keep the operator's test keys local to this test."""
+    monkeypatch.setitem(fsspec.config.conf, "s3", {})
     monkeypatch.setenv("CW_KEY_ID", "test-key-id")
     monkeypatch.setenv("CW_KEY_SECRET", "test-key-secret")
 
@@ -797,6 +804,56 @@ def test_operator_client_signs_against_the_externally_reachable_endpoint(endpoin
 
     assert os.environ["AWS_ENDPOINT_URL"] == expected
     assert json.loads(os.environ["FSSPEC_S3"])["endpoint_url"] == expected
+
+
+def test_operator_s3_client_renews_profile_credentials(tmp_path, monkeypatch):
+    for name in (
+        "CW_KEY_ID",
+        "CW_KEY_SECRET",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_ENDPOINT_URL",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "FSSPEC_S3",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "CW_KEY_ID").write_text("launch-key")
+    (tmp_path / "CW_KEY_SECRET").write_text("launch-secret")
+    profile = tmp_path / "credentials"
+    monkeypatch.setenv("AWS_PROFILE", "default")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(profile))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(profile))
+
+    requests = []
+
+    class Store(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            requests.append((self.headers["Authorization"], self.headers["X-Amz-Security-Token"]))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+
+    # The first key is already in the SDK's refresh window.
+    soon = Timestamp.now().add(Duration.from_minutes(1)).as_formatted_date()
+    later = Timestamp.now().add(Duration.from_hours(1)).as_formatted_date()
+    write_aws_credentials_file(TemporaryS3Credentials("first", "secret", soon, "token-1"), profile)
+    with HTTPServer(("127.0.0.1", 0), Store) as server, ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(server.serve_forever)
+        try:
+            configure_client_s3(_s3_cluster_config(f"http://127.0.0.1:{server.server_port}"))
+            fs = fsspec.filesystem("s3", skip_instance_cache=True)
+            fs.info("bucket/first")
+            write_aws_credentials_file(TemporaryS3Credentials("second", "secret", later, "token-2"), profile)
+            fs.info("bucket/second")
+        finally:
+            server.shutdown()
+
+    first, second = requests
+    assert "Credential=first/" in first[0] and first[1] == "token-1"
+    assert "Credential=second/" in second[0] and second[1] == "token-2"
 
 
 def test_operator_client_leaves_a_caller_supplied_endpoint_alone(monkeypatch):
@@ -1517,6 +1574,32 @@ def test_start_controller_creates_the_allowlist_policy_only_on_cilium_clusters(c
     assert {
         "matchLabels": {"k8s:io.kubernetes.pod.namespace": "cw-object-storage", "k8s:app.kubernetes.io/name": "lota"}
     } in endpoints
+
+
+def test_local_openbao_task_egress_allows_only_traefik_https() -> None:
+    config = load_config(Path(__file__).parents[4] / "config" / "cw-us-east-02a.yaml")
+    provider = config.kubernetes_provider
+    assert provider is not None and provider.cilium is not None
+    policy = allowlist_policy_manifest(
+        provider.namespace, config.defaults.egress_allowlist.allow, provider.cilium.egress_endpoints
+    )
+    # Cilium sees the backend pod and port after service translation.
+    destinations = [
+        (labels, section.get("toPorts"))
+        for section in policy["spec"]["egress"]
+        for selector in section.get("toEndpoints", [])
+        if (labels := selector.get("matchLabels", {})).get("k8s:io.kubernetes.pod.namespace") in {"traefik", "openbao"}
+    ]
+    assert destinations == [
+        (
+            {
+                "k8s:io.kubernetes.pod.namespace": "traefik",
+                "k8s:app.kubernetes.io/name": "traefik",
+                "k8s:app.kubernetes.io/instance": "traefik-traefik",
+            },
+            [{"ports": [{"port": "8443", "protocol": "TCP"}]}],
+        )
+    ]
 
 
 @pytest.mark.parametrize("change", ["health_config", "literal_endpoint", "injected_credential"])
