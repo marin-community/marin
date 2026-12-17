@@ -296,13 +296,14 @@ def _image_sandbox_argv(
 ) -> list[str]:
     """The bwrap invocation that runs an OCI image guest's keeper program over ``root``.
 
-    As root (``0:0``) with the capabilities bwrap and the launcher need, a user namespace adds no
-    isolation (``0:0`` maps to ``0:0`` and capabilities are dropped) and forbids mounting a fresh
-    ``/proc`` where the runtime overmounts ``/proc`` paths (GPU pods bind
-    ``/proc/driver/nvidia``). Non-root callers, root callers with a nonzero primary GID (so
-    ``USER 0:0`` still maps to guest GID 0), and root callers lacking required capabilities keep
-    ``--unshare-user --uid 0 --gid 0``.
+    A user namespace is used unless the caller is ``0:0`` and holds the capabilities bwrap needs
+    without one.
     """
+    # As 0:0 with those capabilities, a user namespace adds no isolation (0:0 maps to 0:0 and
+    # capabilities are dropped) and forbids mounting a fresh /proc where the runtime overmounts
+    # /proc paths (GPU pods bind /proc/driver/nvidia). Non-root callers, root callers with a
+    # nonzero primary GID (so USER 0:0 still maps to guest GID 0), and root callers lacking a
+    # required capability keep --unshare-user --uid 0 --gid 0.
     use_user_namespace = uid != 0 or euid != 0 or gid != 0 or egid != 0
     if not use_user_namespace:
         required = CAP_SYS_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP

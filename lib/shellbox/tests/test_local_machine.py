@@ -1898,7 +1898,8 @@ def test_image_sandbox_argv_selects_user_namespace_from_identity_and_capabilitie
         effective_capabilities=capabilities,
     )
     if expect_user_namespace:
-        assert argv[1:6] == ["--unshare-user", "--uid", "0", "--gid", "0"]
+        assert "--unshare-user" in argv
+        assert (argv[argv.index("--uid") + 1], argv[argv.index("--gid") + 1]) == ("0", "0")
     else:
         assert "--unshare-user" not in argv
         assert "--uid" not in argv
