@@ -143,6 +143,24 @@ are discarded. Treat missing or old snapshots as unknown. Up to 24 dataset
 names fit in a snapshot. Longer names and overflow
 share the Other row. Workers send no task IDs or response content.
 
+When every worker has a training machine limit, the same event reports
+`machine_in_use`, `machine_free` and `machine_waiting` across the pool.
+`machine_queued_workers` counts workers with a queue and `machine_max_waiting`
+gives the largest local queue. Sustained waiting alongside free permits
+suggests uneven placement. Workers answer at different times within a sample.
+Check several complete samples during training.
+
+Each attempt takes its training machine permit, if required, before its
+task permit. `task_waiting` counts responses waiting for the second limit
+across all tasks. A held machine permit can cover that wait, sandbox
+startup, execution, grading and cleanup. Check provider throttling and
+startup failures separately.
+
+The attempt archive records seconds spent acquiring each configured permit
+in `timing/training_machine_slot_wait` and `timing/task_slot_wait`. Each retry
+has its own measurements. These waits precede `timing/attempt`. A missing
+measurement gives no evidence of zero wait.
+
 ## Run records
 
 Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
@@ -633,10 +651,24 @@ set the job's `environment.task_sessions.remote_judge` session (`base_url` and
 translation. The launch also derives the trace root as
 `<ctx.output_path>/trace_jobs/loop_judge_traces`; the recipe never sets it.
 
-**Which rows are judged:** each verified failure with a nonpositive raw outcome
-and an eligible loss mask, individually — including failures inside mixed
-pass/fail groups. Passes, baseline-excluded rows, and eval rows are never
-judged (eval rows record verdicts without changing rewards).
+**Which rows are judged:** the judge checks verified failures with nonpositive
+raw outcomes and trainable tokens that count toward the group baseline. This
+includes failures in mixed pass/fail groups. During evaluation, the judge
+records verdicts and preserves the existing rewards.
+
+**Masked wall-clock timeouts:** Set `judge_masked_timeouts` explicitly when
+enabling the judge. Setting it to `true` adds failed, masked `total_turn_timeout`
+rows with trainable transcripts and any required behavior logprobs. This requires
+`AgentTimeoutError`'s effective training treatment to be mask — the same
+classification the projection applies, so listing the exception in
+`error_handling.passthrough_exceptions` as well as `mask_exceptions` is rejected
+— plus whole-trajectory projection. A run with `apply_overlong_filtering` keeps
+a timeout whose response does not end in EOS unjudged, because the overlong
+filter would strip its tokens. A flagged training verdict restores the loss
+mask, returns the row to the group baseline, refreshes
+`generate/tis/aligned_tokens` by the restored tokens, and applies the loop
+penalty to its zero task reward. Clean verdicts, failed calls, and evaluation
+preserve the mask.
 
 **Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
 terminal reward (down to `reward_floor`, default −2.0, `0` disables); the
@@ -650,6 +682,8 @@ Every attempted call writes a JSON trace (input, verdict, reply, usage,
 latency, error) to the trace root before any penalty applies.
 
 **Metrics:** per-step `generate/loop_judge/` counters sum calls, flags,
-failures, token counts, latency, and penalties; `latency_total / calls` is the
-mean call latency. `max_concurrent` (default 4) bounds concurrent calls per
-worker; a group's admission waits for its verdicts.
+failures, token counts, latency, and penalties; `timeouts_judged`,
+`timeouts_flagged`, and `timeouts_unmasked` count the masked-timeout policy's
+effect. `latency_total / calls` is the mean call latency. `max_concurrent`
+(default 4) bounds concurrent calls per worker; a group's admission waits for
+its verdicts.

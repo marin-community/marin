@@ -249,13 +249,17 @@ class TrainingContext:
         self._failure = asyncio.get_running_loop().create_future()
         self._dispatcher = asyncio.create_task(self._dispatch())
 
-    async def close(self) -> None:
+    async def close(self) -> dict[str, float]:
+        """Stop dispatch and return any expiry counts since the last batch."""
         tasks = [task for task in (self._dispatcher, *self._running) if task is not None]
         for task in tasks:
             task.cancel()
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
             await self._write_grader_report()
+            if self.config.groups_per_family and self.config.batch_policy is BatchPolicy.ROLLING:
+                return await self._buffer.take_expiry_metrics.remote()
+            return {}
         finally:
             ray.kill(self._buffer)
 
@@ -284,9 +288,9 @@ class TrainingContext:
     def resume(self) -> None:
         self._submission_allowed.set()
 
-    async def publish(self, policy_step: int) -> None:
+    async def publish(self, policy_step: int, *, last_step: int | None = None) -> None:
         """Acknowledge the previous batch and lease rollouts at ``policy_step``, whose weights are now live."""
-        await self.wait(self._buffer.publish.remote(policy_step))
+        await self.wait(self._buffer.publish.remote(policy_step, last_step=last_step))
         self._policy_step = policy_step
 
     async def next_batch(

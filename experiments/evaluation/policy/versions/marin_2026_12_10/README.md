@@ -6,7 +6,7 @@ full versions of the 23 benchmark families from [`configs/mini_2026_11_30/`](../
 131,072 chat caps, full-context agent protocols, and OpenRouter `deepseek/deepseek-v4.1-flash-1017` as the single judge.
 
 ```bash
-uv run python -m experiments.evaluation.policy.cli show --policy marin-2026-12-10
+uv run python -m experiments.evaluation.cli policy show --policy marin-2026-12-10
 ```
 
 ## Baselines

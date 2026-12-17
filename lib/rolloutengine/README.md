@@ -30,6 +30,13 @@ result = await engine.run_task(spec, model)
   `rolloutengine.agents.terminus` runs Harbor's Terminus-2 agent as an `AgentHarness`.
   `rolloutengine.agents.pi` runs Harbor's installed Pi agent in the task machine, with its model requests
   relayed to the harness.
+  For ShellSim, select `worker-pi` in SkyRL's `task_spec.harness_by_dataset` and configure
+  `agent_harnesses.worker-pi` with the same fields as `pi`. The worker defaults to its pinned version `0.87.0`.
+  Direct RolloutEngine callers register `rolloutengine.agents.pi.worker.worker_pi_harness(options, tokenize)`.
+  Install Node 26 and `npm install --prefix ./tools @earendil-works/pi-coding-agent@0.87.0`
+  on the worker and put `$PWD/tools/node_modules/.bin` on `PATH`. The worker checks the installed version on every launch.
+  Each attempt starts a private Pi SDK session with read, write, edit and bash backed by Shellbox.
+  Model and tokenizer requests travel through the worker's pipes. Project extensions and MCP are disabled.
   `AssistantPrefixHarness` continues the final assistant text once. Select it explicitly for unfinished assistant
   messages; it can advertise final tool schemas but cannot execute tools.
 - `harness_rollout` runs one harness on one task with one model, without grading. `task_machine` starts the
