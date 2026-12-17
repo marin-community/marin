@@ -27,6 +27,7 @@ from levanter.grug.attention._fa4_cute import _simple_causal_lower_bounds, fa4_c
 from levanter.grug.attention._fa4_cute_config import SM100_GQA_RATIOS, SM100_HEAD_DIM, flash4_cute_kernel_config
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
+from levanter.testing.fa4 import dense_fa4_forward
 
 
 class _reset_abstract_mesh:
@@ -467,6 +468,161 @@ def test_context_sharded_query_blocks_keep_their_sequence_positions(monkeypatch)
                 np.testing.assert_array_equal(out[:, 1], position, err_msg=f"queries, {case}")
                 np.testing.assert_array_equal(out[:, 2], 1000 + position, err_msg=f"bounds, {case}")
                 np.testing.assert_array_equal(out[:, 3], position % 3 != 0, err_msg=f"validity, {case}")
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize("window", [None, 4])
+def test_fa4_packed_halo_and_full_fallback_match_outputs_and_gradients(monkeypatch, window):
+    # Keep the real shard_map, branch, halo exchange and their transposes. Only
+    # replace the GPU call with dense attention in the kernel's coordinate frame.
+    monkeypatch.setattr(fa4_cute, "fa4_cute_attention_forward", dense_fa4_forward)
+    with use_test_devices(4) as devices:
+        q, k, v = _make_qkv(batch=2, q_len=32, k_len=32)
+        dout = jax.random.normal(jax.random.key(19), q.shape)
+
+        def full(q, k, v, ids):
+            mask = AttentionMask.causal(sliding_window=window).with_segment_ids(ids)
+            output = reference_attention(q, k, v, mask, logits_dtype=jnp.float32)
+            return jnp.where((ids >= 0)[..., None, None], output, 0)
+
+        @jax.checkpoint
+        def packed(q, k, v, ids, use_global):
+            mask = AttentionMask.causal().with_segment_ids(ids).with_context_halo(12)
+            starts, valid = fa4_cute_segment_bounds(mask, batch_size=2, seq_len=32, sliding_window=None)
+            short, _ = fa4_cute_segment_bounds(mask, batch_size=2, seq_len=32, sliding_window=4)
+            layer_mask = mask.for_layer(starts, short, valid, window=4, use_global=use_global)
+            assert layer_mask.context_halo is not None
+            return (
+                fa4_cute._gpu_fa4_cute_attention(
+                    q,
+                    k,
+                    v,
+                    layer_mask,
+                    kernel_config=fa4_cute.sm100_flash4_cute_kernel_config(),
+                    context_layout="zigzag",
+                ),
+                layer_mask.context_halo.fits,
+            )
+
+        def gradients(q, k, v, ids, cotangent, use_global):
+            out, pullback, enabled = jax.vjp(lambda q, k, v: packed(q, k, v, ids, use_global), q, k, v, has_aux=True)
+            return enabled, out, *pullback(cotangent)
+
+        run = jax.jit(gradients)
+        mesh = Mesh(np.asarray(devices), ("context",), axis_types=(AxisType.Explicit,))
+        for first, use_halo in (
+            # Query 16 needs key 7 from two shards back.
+            ([0] * 7 + [1] * 12 + [2] * 10 + [-1] * 3, True),
+            ([0] * 32, False),
+            ([-1] * 32, True),
+        ):
+            ids = jnp.array([first, [-1] * 2 + [3] * 10 + [4] * 11 + [5] * 9], dtype=jnp.int32)
+            out, pullback = jax.vjp(lambda q, k, v: full(q, k, v, ids), q, k, v)
+            expected = (out, *pullback(dout))
+            with jax.set_mesh(mesh):
+                sharded = NamedSharding(mesh, P(None, "context"))
+                inputs = [jax.device_put(x, sharded) for x in (q, k, v)]
+                enabled, *actual = run(
+                    *inputs, jax.device_put(ids, sharded), jax.device_put(dout, sharded), jnp.asarray(window is None)
+                )
+            assert bool(enabled) == use_halo
+            for got, want in zip(actual, expected, strict=True):
+                np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.multidevice
+def test_context_halo_exchanges_only_the_needed_history():
+    # Each expert has one row split over four context ranks. Sum received
+    # values to distinguish exchanges even when attention outputs would agree.
+    with use_test_devices(8) as devices:
+        mesh = Mesh(np.asarray(devices).reshape(2, 4), ("expert", "context"), axis_types=(AxisType.Explicit,) * 2)
+        sharding = NamedSharding(mesh, P("expert", "context"))
+        values = jax.device_put(np.tile(np.arange(1, 17, dtype=np.float32), (2, 1)), sharding)
+        ids = np.tile(np.arange(16, dtype=np.int32) // 6, (2, 1))
+        mixed_ids = ids.copy()
+        mixed_ids[1] = 0
+
+        @jax.shard_map(mesh=mesh, out_specs=P("expert", "context"), check_vma=False)
+        def received(x, halo):
+            return halo.attend(
+                x,
+                x,
+                axis="context",
+                shards=4,
+                full=lambda k, v: v.sum(axis=1, keepdims=True),
+                bounded=lambda k, v, history: v.sum(axis=1, keepdims=True),
+            )
+
+        with jax.set_mesh(mesh):
+            packed = AttentionMask.causal().with_segment_ids(jax.device_put(ids, sharding)).with_context_halo(6)
+            np.testing.assert_array_equal(received(values, packed.context_halo), [[10, 36, 75, 115]] * 2)
+
+            # Replacing IDs introduces a long document on the second expert.
+            # Both experts must gather for global layers and keep the sliding exchange.
+            local = packed.with_sliding_window(2).with_segment_ids(jax.device_put(mixed_ids, sharding))
+            np.testing.assert_array_equal(received(values, local.context_halo), [[10, 33, 57, 81]] * 2)
+            global_mask = local.with_sliding_window(None)
+            np.testing.assert_array_equal(received(values, global_mask.context_halo), [[136] * 4] * 2)
+            repacked = global_mask.with_segment_ids(jax.device_put(ids, sharding))
+            np.testing.assert_array_equal(received(values, repacked.context_halo), [[10, 36, 75, 115]] * 2)
+
+
+@pytest.mark.parametrize("ids", [[0, 1, 0, 0], [3, -1, 3, 4], [2, 1, 1, 3]])
+def test_fa4_halo_rejects_unordered_or_discontinuous_segments(ids):
+    segments = jnp.asarray([ids], dtype=jnp.int32)
+    mask = AttentionMask.causal().with_segment_ids(segments).with_context_halo(4)
+    assert mask.context_halo is not None
+    assert not mask.context_halo.ordered
+    assert not mask.context_halo.fits
+
+
+@pytest.mark.multidevice
+@pytest.mark.timeout(300)
+def test_real_gpu_sm100_packed_halo_matches_full_attention():
+    if jax.default_backend() != "gpu" or fa4_cute.gpu_compute_capability() != 100:
+        pytest.skip("Native packed FA4 parity requires SM100 GPUs.")
+    pytest.importorskip("flash_attn.cute.flash_bwd_sm100")
+    with use_test_devices(4) as devices:
+        mesh = Mesh(np.asarray(devices), ("context",), axis_types=(AxisType.Explicit,))
+        sharding = NamedSharding(mesh, P(None, "context"))
+        keys = jax.random.split(jax.random.key(7), 4)
+        q, k, v, dout = [
+            jax.device_put(jax.random.normal(key, (1, 2048, heads, 128), jnp.bfloat16), sharding)
+            for key, heads in zip(keys, (4, 1, 1, 4), strict=True)
+        ]
+
+        def gradients(q, k, v, dout, ids, *, bounded):
+            mask = AttentionMask.causal().with_segment_ids(ids)
+            starts, valid = fa4_cute_segment_bounds(mask, batch_size=1, seq_len=2048, sliding_window=None)
+            if bounded:
+                mask = mask.with_context_halo(768)
+
+            @jax.checkpoint
+            def evaluate(q, k, v):
+                if not bounded:
+                    k, v = (jax.sharding.reshard(x, P()) for x in (k, v))
+                return attention(
+                    q,
+                    k,
+                    v,
+                    mask.with_fa4_bounds(starts, valid),
+                    implementation="gpu_fa4_cute_sm100",
+                    context_layout="zigzag",
+                )
+
+            out, backward = jax.vjp(evaluate, q, k, v)
+            return out, *backward(dout)
+
+        run = jax.jit(gradients, static_argnames=("bounded",))
+        with jax.set_mesh(mesh):
+            for row in ([0] * 480 + [1] * 768 + [2] * 700 + [-1] * 100, [0] * 2048):
+                ids = jax.device_put(np.asarray([row], dtype=np.int32), NamedSharding(mesh, P()))
+                expected = run(q, k, v, dout, ids, bounded=False)
+                actual = run(q, k, v, dout, ids, bounded=True)
+                for got, want in zip(actual, expected, strict=True):
+                    np.testing.assert_allclose(
+                        np.asarray(got, np.float32), np.asarray(want, np.float32), atol=7e-2, rtol=7e-2
+                    )
 
 
 @pytest.mark.parametrize(
