@@ -5,7 +5,7 @@
 
 import json
 from collections.abc import Iterator, Mapping
-from functools import cache
+from functools import cache, partial
 from types import MappingProxyType
 
 import msgspec
@@ -78,6 +78,11 @@ _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
 
 _MULTILINGUAL_V1_LANGUAGES = ("de", "es", "fr", "it", "ja", "zh")
 _MULTILINGUAL_V2_FAMILY = "multilingual_v2"
+_MATH_PROOFS_V3_FAMILY = "math_proofs_v3"
+# The math-proofs v3 export writes every task type into the same split, so its partitions filter
+# rows by this metadata field instead of by file.
+_ROW_TYPE_FIELDS = MappingProxyType({_MATH_PROOFS_V3_FAMILY: "data_type"})
+_MATH_PROOFS_V3_DATA_TYPES = ("proof", "refinement", "verification", "meta_verification")
 _ARC_AGI_CONFIGS = (
     "small_reasoning_and_tools",
     "small_reasoning_no_tools",
@@ -187,6 +192,11 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
                 "nvidia/Nemotron-Math-Proofs-v2",
                 "7665d7f1d006fd89aa852a9dab8060c60b63f814",
                 {"train": "data/train.jsonl"},
+            ),
+            _MATH_PROOFS_V3_FAMILY: (
+                "nvidia/Nemotron-Math-Proofs-v3-SFT",
+                "bdfde42d2d75c5f8fcc3e295bc150b15b42eaf17",
+                {data_type: "data/train-*.jsonl" for data_type in _MATH_PROOFS_V3_DATA_TYPES},
             ),
             "multilingual_v2": (
                 "nvidia/Nemotron-SFT-Multilingual-v2",
@@ -421,6 +431,23 @@ def _is_multilingual_math(family: str, partition_name: str) -> bool:
     return family == _MULTILINGUAL_V2_FAMILY and partition_name.startswith("math_")
 
 
+def select_row_type(row: dict, *, family: str, partition_name: str) -> list[dict]:
+    """Keep a row whose ``data_type`` metadata names this partition, and drop the other task types.
+
+    A family whose partitions share one file set declares its metadata field in ``_ROW_TYPE_FIELDS``.
+    A missing or non-string value fails the run: one row cannot be assigned to a partition.
+    """
+    type_field = _ROW_TYPE_FIELDS[family]
+    metadata = row.get("metadata")
+    data_type = metadata.get(type_field) if isinstance(metadata, Mapping) else None
+    if not isinstance(data_type, str) or not data_type:
+        raise ValueError(f"Source row has no {type_field} metadata value")
+    if data_type != partition_name:
+        counters.pipeline.update_counter(f"nemotron_sft_v3/{family}/other_data_type_skipped", 1)
+        return []
+    return [row]
+
+
 def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict]:
     """Convert a self-contained source row to validated Harmony chat."""
     hf_dataset_id, _, _ = NEMOTRON_SFT_V3_REPOSITORIES[family]
@@ -577,6 +604,8 @@ def transform_chat(
         rows = files.flat_map(lambda path: load_jsonl_with_skips(path, skipped_lines))
     else:
         rows = files.load_jsonl()
+    if family in _ROW_TYPE_FIELDS:
+        rows = rows.flat_map(partial(select_row_type, family=family, partition_name=partition_name))
 
     context = ZephyrContext(
         name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
