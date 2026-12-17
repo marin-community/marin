@@ -106,9 +106,14 @@ def main() -> None:
     parser.add_argument("--tries-root", default=common.TRIES)
     parser.add_argument("--count", type=int, default=30)
     parser.add_argument("--full", type=int, default=3)
+    parser.add_argument("--length-stops", action="store_true", help="Read the attempts that hit a length stop.")
     args = parser.parse_args()
     chosen = assemble.selected_records(assemble.read_tries(args.tries_root))
     ended = [record for record in chosen if record.turns or record.grade_status != "unavailable"]
+    if args.length_stops:
+        ended = [
+            record for record in ended if assemble.LENGTH_STOPS & (set(record.finish_reasons) | {record.stop_reason})
+        ]
     ended.sort(key=lambda record: record.started_at)
     sample = ended[: args.count]
     logger.info("%d finished rollouts, reading %d (%d in full)", len(ended), len(sample), args.full)

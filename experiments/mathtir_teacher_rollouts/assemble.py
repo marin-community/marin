@@ -54,6 +54,8 @@ def row(record: records.RolloutRecord) -> dict[str, Any]:
         "rollout_id": record.rollout_id,
         "status": record.status,
         "stop_reason": record.stop_reason,
+        "ended_on_length": record.stop_reason in LENGTH_STOPS,
+        "has_length_turn": bool(LENGTH_STOPS & set(record.finish_reasons)),
         "turns": record.turns,
         "tool_calls": record.tool_calls,
         "finish_reasons": record.finish_reasons,
