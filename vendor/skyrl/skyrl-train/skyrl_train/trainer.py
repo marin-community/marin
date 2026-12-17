@@ -1574,7 +1574,7 @@ class RayPPOTrainer:
         return await self._finish_train_step(epoch, step_wall, status, summary)
 
     def _observe_dispositions(self, dispositions: tuple[GroupDisposition, ...]) -> None:
-        """Receive every group the buffer disposed of while assembling this step's batch."""
+        """Receive every group the buffer disposed of while the driver assembled this step's batch."""
 
     async def _train_loaded_step(self, epoch: int, step_wall: StepWallTime) -> BatchSummary:
         context, policy = self.context, self.policy_model

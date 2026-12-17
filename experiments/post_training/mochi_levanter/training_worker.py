@@ -164,7 +164,8 @@ def _train_step(
     timeout: int,
     continuation: ContinuationCheck | None,
     timing: PhaseBreakdown,
-):
+) -> tuple[GrugTrainState, dict, tuple[np.ndarray, ...], tuple[np.ndarray, ...] | None]:
+    """Return the new state, the update report, and each row's action scores and nonfinite-loss flags (or None)."""
     with timing.span("levanter_stage"):
         staged = jax.block_until_ready(_put_rank(batch, mesh))
     counts = _global_token_counts(batch)

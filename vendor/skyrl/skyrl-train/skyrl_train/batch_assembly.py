@@ -54,10 +54,6 @@ class BatchPlan:
     def max_response_len(self) -> int:
         return max(int(facts.response_len.max()) for facts in self.facts)
 
-    @property
-    def exclude_from_baseline(self) -> np.ndarray:
-        return np.concatenate([facts.exclude_from_baseline for facts in self.facts])
-
     def rank_rows(self, dp: int, dp_size: int) -> range:
         size = len(self.uids) // dp_size
         return range(dp * size, (dp + 1) * size)
@@ -307,7 +303,9 @@ def assemble_slice(
         "consumed_stop_metrics": plan.stop_metrics,
     }
     if "exclude_from_baseline" in plan.fields.present:
-        training_input.metadata["exclude_from_baseline"] = plan.exclude_from_baseline
+        training_input.metadata["exclude_from_baseline"] = np.concatenate(
+            [facts.exclude_from_baseline for facts in plan.facts]
+        )
     if "unshaped_rewards" in plan.fields.present:
         # One entry per row, in plan order: the grader's outcome before shaping.
         training_input.metadata["unshaped_outcomes"] = [
@@ -381,7 +379,7 @@ def install_plan_advantages(
             config=algorithm,
             gamma=algorithm.gamma,
             grpo_norm_by_std=algorithm.grpo_norm_by_std,
-            exclude_from_baseline=plan.exclude_from_baseline,
+            exclude_from_baseline=np.concatenate([facts.exclude_from_baseline for facts in plan.facts]),
             group_advantage_invariant=invariant,
             unshaped_outcomes=unshaped_outcomes,
         )

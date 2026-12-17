@@ -150,18 +150,18 @@ def _fate_row(run: RecordsTarget, failure: RowFailure | None, stop_reason: str |
     )
 
 
-class ConsumedFates(NamedTuple):
-    """An admitted batch's fates in training-row order, and the reason each row has if its group has no signal."""
+class ConsumedFate(NamedTuple):
+    """An admitted rollout's fate, and the reason it has if its group has no signal."""
 
-    rows: tuple[RolloutFateRow, ...]
-    no_signal_reasons: tuple[FateReason, ...]
+    row: RolloutFateRow
+    no_signal_reason: FateReason
 
 
 def consumed_fates(
     groups: Sequence[RolloutGroup], facts: Sequence[RowFacts], *, run: RecordsTarget, consume_step: int
-) -> ConsumedFates:
-    """Return one row per rollout of an admitted batch, without learner fields."""
-    rows, reasons = [], []
+) -> list[ConsumedFate]:
+    """Return one fate per rollout of an admitted batch, in training-row order, without learner fields."""
+    fates = []
     for group, group_facts in zip(groups, facts, strict=True):
         batch = group.trajectory_batch
         rollout_ids = batch.get("rollout_ids")
@@ -170,48 +170,47 @@ def consumed_fates(
         steps = batch.get("rollout_policy_steps")
         spans = batch.get("response_turn_spans")
         eligible = np.asarray(group_facts.rewards.optimization)[~group_facts.exclude_from_baseline]
-        reasons.extend([no_signal_reason(group_facts)] * len(rollout_ids))
+        reason = no_signal_reason(group_facts)
         for index, rollout_id in enumerate(rollout_ids):
             stop_reason = group_facts.stop_reasons[index] if group_facts.stop_reasons is not None else None
             failure = row_failure(batch, index)
             loss_tokens = int(group_facts.loss_tokens[index])
             response_tokens = int(group_facts.response_len[index])
-            fate, reason = rollout_fate(
+            fate, fate_reason = rollout_fate(
                 has_loss_tokens=loss_tokens > 0, failure=failure_reason(failure, stop_reason), rejection=None
             )
             stamped = None if steps is None else np.asarray(steps[index])
             stamped = None if stamped is None else stamped[stamped != UNSTAMPED_POLICY_STEP]
-            rows.append(
-                _fate_row(
-                    run,
-                    failure,
-                    stop_reason,
-                    rollout_id=rollout_id,
-                    prompt_uid=group.uid,
-                    task_id=batch["task_ids"][index] if batch.get("task_ids") is not None else None,
-                    source=prompt_data_source(group.prompt),
-                    family=group.prompt.get(FAMILY_COLUMN),
-                    lease_policy_step=group.policy_step,
-                    consume_step=consume_step,
-                    lag=consume_step - group.policy_step,
-                    response_policy_step_min=int(stamped.min()) if stamped is not None and stamped.size else None,
-                    response_policy_step_max=int(stamped.max()) if stamped is not None and stamped.size else None,
-                    fate=fate,
-                    fate_reason=reason,
-                    reward_raw=float(group_facts.rewards.outcome[index]),
-                    reward_shaped=float(group_facts.rewards.optimization[index]),
-                    group_size=len(rollout_ids),
-                    group_reward_min=float(eligible.min()) if eligible.size else None,
-                    group_reward_max=float(eligible.max()) if eligible.size else None,
-                    group_reward_std=float(eligible.std()) if eligible.size else None,
-                    response_tokens=response_tokens,
-                    loss_tokens=loss_tokens,
-                    masked_tokens=response_tokens - loss_tokens,
-                    turns=len(spans[index]) if spans is not None else None,
-                    loop_hits=[LOOP_FAMILY_DETECTOR] if group_facts.loop_family_hits[index] else [],
-                )
+            row = _fate_row(
+                run,
+                failure,
+                stop_reason,
+                rollout_id=rollout_id,
+                prompt_uid=group.uid,
+                task_id=batch["task_ids"][index] if batch.get("task_ids") is not None else None,
+                source=prompt_data_source(group.prompt),
+                family=group.prompt.get(FAMILY_COLUMN),
+                lease_policy_step=group.policy_step,
+                consume_step=consume_step,
+                lag=consume_step - group.policy_step,
+                response_policy_step_min=int(stamped.min()) if stamped is not None and stamped.size else None,
+                response_policy_step_max=int(stamped.max()) if stamped is not None and stamped.size else None,
+                fate=fate,
+                fate_reason=fate_reason,
+                reward_raw=float(group_facts.rewards.outcome[index]),
+                reward_shaped=float(group_facts.rewards.optimization[index]),
+                group_size=len(rollout_ids),
+                group_reward_min=float(eligible.min()) if eligible.size else None,
+                group_reward_max=float(eligible.max()) if eligible.size else None,
+                group_reward_std=float(eligible.std()) if eligible.size else None,
+                response_tokens=response_tokens,
+                loss_tokens=loss_tokens,
+                masked_tokens=response_tokens - loss_tokens,
+                turns=len(spans[index]) if spans is not None else None,
+                loop_hits=[LOOP_FAMILY_DETECTOR] if group_facts.loop_family_hits[index] else [],
             )
-    return ConsumedFates(tuple(rows), tuple(reasons))
+            fates.append(ConsumedFate(row, reason))
+    return fates
 
 
 def rejected_fates(dispositions: Sequence[GroupDisposition], *, run: RecordsTarget) -> list[RolloutFateRow]:
@@ -412,7 +411,12 @@ def token_trace(row: RolloutFateRow, rollout: ScoredRollout, flags: list[TraceFl
     )
 
 
-StepRecords = tuple[list[RolloutFateRow], list[TokenTraceRow], UpdateHealthRow]
+class StepRecords(NamedTuple):
+    """One step's records, named as ``write_run_diagnostics`` takes them."""
+
+    fates: list[RolloutFateRow]
+    traces: list[TokenTraceRow]
+    health: UpdateHealthRow
 
 
 class UpdateTotals(NamedTuple):
@@ -428,7 +432,7 @@ class UpdateTotals(NamedTuple):
 
 
 def step_records(
-    consumed: ConsumedFates | None,
+    consumed: Sequence[ConsumedFate] | None,
     rejected: Sequence[RolloutFateRow],
     rollouts: Sequence[ScoredRollout],
     *,
@@ -451,14 +455,8 @@ def step_records(
     rows = list(rejected)
     traces = []
     if consumed is not None:
-        if len(consumed.rows) != len(rollouts):
-            raise ValueError(
-                f"Expected one scored rollout per consumed fate, got {len(rollouts)} for {len(consumed.rows)}"
-            )
         scored = []
-        for fate, reason, rollout, outcome in zip(
-            consumed.rows, consumed.no_signal_reasons, rollouts, outcomes, strict=True
-        ):
+        for (fate, reason), rollout, outcome in zip(consumed, rollouts, outcomes, strict=True):
             update = rollout_scores(rollout, bounds).model_dump()
             if fate.fate is Fate.TRAINED and outcome is not Fate.TRAINED:
                 update |= {
@@ -473,7 +471,7 @@ def step_records(
             if row.rollout_id in flags
         ]
         rows += scored
-    return rows, traces, _update_health(rollouts, outcomes, run=run, totals=totals)
+    return StepRecords(rows, traces, _update_health(rollouts, outcomes, run=run, totals=totals))
 
 
 def _update_health(
@@ -495,8 +493,6 @@ def _update_health(
         step=totals.step,
         loss=totals.loss,
         raw_grad_norm=totals.grad_norm,
-        skipped=False,
-        skip_reason=None,
         grad_clip_threshold=threshold,
         grad_clipped=threshold is not None and totals.grad_norm > threshold,
         tis_truncated_fraction=fraction("truncated"),
@@ -543,8 +539,7 @@ class DiagnosticsWriter:
 
     def _write(self, step: int, build: Callable[[], StepRecords]) -> None:
         with best_effort("recording", step):
-            fates, traces, health = build()
-            write_run_diagnostics(self.run.store, fates=fates, traces=traces, health=health)
+            write_run_diagnostics(self.run.store, **build()._asdict())
 
     def wait(self, timeout: float) -> bool:
         """Wait up to ``timeout`` seconds for the write in flight; return whether none is still running."""

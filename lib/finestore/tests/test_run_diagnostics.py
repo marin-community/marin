@@ -100,8 +100,6 @@ def test_diagnostics_round_trip_and_supersede_by_key(tmp_path):
         step=5,
         loss=math.nan,
         raw_grad_norm=0.7,
-        skipped=False,
-        skip_reason=None,
         grad_clip_threshold=None,
         grad_clipped=False,
         tis_truncated_fraction=0.5,

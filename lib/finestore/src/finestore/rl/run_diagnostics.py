@@ -171,8 +171,6 @@ class UpdateHealthRow(BaseModel):
     step: int
     loss: float
     raw_grad_norm: float
-    skipped: bool
-    skip_reason: str | None
     grad_clip_threshold: float | None
     grad_clipped: bool
     tis_truncated_fraction: float | None

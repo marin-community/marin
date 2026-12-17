@@ -20,7 +20,7 @@ from skyrl_train.metric_reduction import LocalReduction, MetricReduction
 
 @dataclass(frozen=True)
 class CorrectionResult:
-    """Numerator weights, metrics, and which valid tokens each rule truncated or masked."""
+    """Numerator weights, metrics, and the valid tokens any rule truncated or masked."""
 
     weights: torch.Tensor
     metrics: dict[str, float]

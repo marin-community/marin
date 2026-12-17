@@ -25,7 +25,7 @@ from skyrl_train.trajectory_runners.trajectory_reward_shaping import (
     shaping_groups,
 )
 from skyrl_train.trajectory_runners.types import BatchFields
-from skyrl_train.utils.advantage_estimators import has_no_reward_variance
+from skyrl_train.utils.advantage_estimators import GRPO_FLAT_REWARD_STD_TOLERANCE
 from skyrl_train.utils.importance_ratio_diagnostics import mismatch_ratio_metrics
 from skyrl_train.metric_reduction import MetricReduction, LocalReduction
 
@@ -201,18 +201,17 @@ def reward_metrics(facts: Sequence[RowFacts], uids: Sequence[str], *, n_samples_
     return metrics
 
 
-def _no_variance_metrics(uids: Sequence[str], rewards: torch.Tensor, excluded: np.ndarray) -> dict[str, float]:
-    """Count groups whose baseline-eligible rewards are equal, with the RLOO filter's predicate."""
-    group_rewards: dict[str, list[float]] = {}
-    for uid, reward, skip in zip(uids, rewards.tolist(), excluded, strict=True):
-        eligible = group_rewards.setdefault(uid, [])
-        if not skip:
-            eligible.append(reward)
-    flat_groups = sum(has_no_reward_variance(np.asarray(group)) for group in group_rewards.values())
-    return {
-        "reward/no_variance_groups": flat_groups,
-        "reward/zero_std_group_fraction": flat_groups / len(group_rewards) if group_rewards else 0.0,
-    }
+def _zero_std_group_fraction(uids: Sequence[str], rewards: torch.Tensor) -> float:
+    group_rewards: dict[str, list[torch.Tensor]] = {}
+    for uid, reward in zip(uids, rewards, strict=True):
+        group_rewards.setdefault(uid, []).append(reward)
+    if not group_rewards:
+        return 0.0
+    flat_groups = sum(
+        len(group) > 1 and torch.std(torch.stack(group)).item() <= GRPO_FLAT_REWARD_STD_TOLERANCE
+        for group in group_rewards.values()
+    )
+    return flat_groups / len(group_rewards)
 
 
 def install_correction(
@@ -271,19 +270,18 @@ def advantage_metrics(
     *,
     step_wise: bool,
     reduction: MetricReduction = LocalReduction(),
-    group_scores: tuple[Sequence[str], Tensor, np.ndarray] | None = None,
+    group_scores: tuple[Sequence[str], Tensor] | None = None,
 ) -> dict[str, float]:
     """Report reward and advantage diagnostics for finalized training credit."""
     rows = batch.batch_size - batch.metadata.get("pad_size", 0)
     uids = batch.metadata["uids"][:rows]
     rewards = batch["rewards"][:rows].sum(-1)
-    excluded = np.asarray(batch.metadata.get("exclude_from_baseline", np.zeros(rows, dtype=bool)))[:rows]
     if step_wise:
         final_steps = batch["is_last_step"][:rows].bool()
         uids = [uid for uid, is_final in zip(uids, final_steps.tolist(), strict=True) if is_final]
         rewards = rewards[final_steps]
-        excluded = excluded[final_steps.numpy()]
-    metrics = _no_variance_metrics(*((uids, rewards, excluded) if group_scores is None else group_scores))
+    group_uids, group_rewards = (uids, rewards) if group_scores is None else group_scores
+    metrics = {"reward/zero_std_group_fraction": _zero_std_group_fraction(group_uids, group_rewards)}
     advantages = torch.masked_select(batch["advantages"][:rows], batch["response_mask"][:rows].bool())
     average_reward = reduction.mean(rewards)
     average_advantage = reduction.mean(advantages)
