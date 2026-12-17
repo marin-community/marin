@@ -34,6 +34,8 @@ export interface RunRow {
   error: string | null
   tasks: string[]
   jobs: Record<string, string>
+  rl_step?: number | null
+  headline?: PanelCell | null
 }
 
 // What a cell's interval covers. `identified` includes the contribution of items the run attempted
@@ -300,7 +302,8 @@ export interface RunMetricRow {
 // the run-detail endpoint computes it (the rolled-up primary metric) and attaches it to the response.
 export interface EvalRecord {
   run_id: string
-  rl_attempt?: { run_id: string; attempt_id: string } | null
+  rl_attempt?: { run_id: string; attempt_id: string; step?: number } | null
+  rl_attempt_url: string | null
   group_id: string
   version: string | null
   description: string | null
@@ -457,6 +460,9 @@ export interface SampleRow {
   target_text: string | null
   trajectory_uri: string | null
   summary_uri: string | null
+  /** The Harbor trial behind an agentic sample, and its verifier output streams by name. */
+  trial_id: string | null
+  verifier_uris: { stdout: string; stderr: string } | null
   grading: SampleGrading | null
   metrics: Record<string, number>
   correct: boolean | null

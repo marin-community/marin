@@ -20,12 +20,16 @@ from taskcompendium.importers.harbor.package import JobSettings
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
     COLLECT_TIMEOUT,
+    FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+    FULL_CONTEXT_PROTOCOL,
     IMAGE_LOCKS,
+    MINI_SWE_FULL_CONTEXT_PROTOCOL,
     PI_MAX_OUTPUT_TOKENS,
     TMUX_INSTALL,
     HarborDataset,
     PackageCopy,
     PackageEdit,
+    ScopedPackageEdit,
     github_packages,
     harbor_source,
     huggingface_packages,
@@ -53,8 +57,9 @@ VERSION = "2026.11.17.2"
 # The version of the datasets whose rule renders a judge spec into each task. Their recipe identity
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
-# Bump this version when package edits change how the agent runs or is graded.
+# Bump these versions when package edits change how the agent runs or is graded.
 SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
+OT_TBLITE_VERSION = "2026.12.14"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
 
@@ -83,12 +88,26 @@ SWEBENCH_VERIFIED_100 = HarborDataset(
     version=VERSION,
     images=SWEBENCH_VERIFIED.recipe,
 )
+# SymPy migrated to setuptools-scm on 2026-11-03, which fails in sympy-bug-fix's Dockerfile because it removes
+# .git before build.sh runs `pip install -e .`. Pin the clone to the commit on OpenThoughts-TBLite's release date.
+OT_TBLITE_SYMPY_REVISION = "5a4a2cff21b7da6d3b023ddc2dd4ac5926d5ef37"
+OT_TBLITE_EDITS = (
+    ScopedPackageEdit(
+        "environment/Dockerfile",
+        "RUN git clone https://github.com/sympy/sympy.git /workdir/sympy\n",
+        "RUN git init /workdir/sympy"
+        f" && git -C /workdir/sympy fetch --depth 1 https://github.com/sympy/sympy.git {OT_TBLITE_SYMPY_REVISION}"
+        " && git -C /workdir/sympy checkout FETCH_HEAD\n",
+        packages=("sympy-bug-fix",),
+    ),
+)
 OT_TBLITE = HarborDataset(
     recipe="ot-tblite",
     benchmark="ot-tblite",
     title="OpenThoughts-TBLite",
     source=huggingface_packages("DCAgent/dev_set_v2", "377118ff3031c934f5a647ae2c425eb74eef3b21"),
-    version=VERSION,
+    version=OT_TBLITE_VERSION,
+    edits=OT_TBLITE_EDITS,
 )
 BFCL_PARITY = HarborDataset(
     recipe="bfcl-parity",
@@ -237,8 +256,9 @@ OT_TBLITE_3TRIAL = HarborDataset(
         "f0bb3760be900930f1bfe93d21129bda9a1d8354c9cba5070b330a72f6f4e840",
         root="",
     ),
-    version=VERSION,
+    version=OT_TBLITE_VERSION,
     images=OT_TBLITE.recipe,
+    edits=OT_TBLITE_EDITS,
 )
 DS_1000_MINI_200_PACKAGES = frozenset(
     """
@@ -253,6 +273,49 @@ DS_1000_MINI_200_PACKAGES = frozenset(
     """.split()
 )
 """Registry ds-1000@mini-200: a seeded random 200 of DS-1000's 1,000 problems."""
+DS_1000_INSTRUCTION_END = "- Hidden tests evaluate the submitted file after the agent exits.\n"
+DS_1000_AGENT_LIMIT = "[agent]\ntimeout_sec = 900\n"
+"""The packages' last table; none declares an ``[environment]``."""
+DS_1000_RUN_NOTE = (
+    "Your file is run after the setup code shown above, with that code's variables already set to the test inputs;"
+    " do not redefine them. Write only the code that follows `BEGIN SOLUTION`; where the prompt gives a function"
+    " header, write only its body, indented as it would be inside that function."
+)
+SEABORN_DATA_REVISION = "71e2436a092d714350de0fc409ca8a8714e7e78f"
+SEABORN_DATA_SHA256 = {
+    "exercise": "d67ff5896d7d262bba3ec0bd7a8db410e56afc96a0436e08dfe53016d5f1e4e6",
+    "penguins": "e07636bd8af74260099ea2f8678e2eabbf35def579940cc76f67061ee16c06c1",
+    "tips": "e54cc4d2ce1bff65d32ca60b3e4b802e06bde1d7e7caf6f796f6bf7370e863b0",
+}
+"""The seaborn sample datasets that DS-1000 problems load with ``sns.load_dataset``, pinned by content."""
+SEABORN_DATA = "/opt/seaborn-data"
+DS_1000_SEABORN_DATA = (
+    f"ENV SEABORN_DATA={SEABORN_DATA}\n"
+    f"RUN mkdir -p {SEABORN_DATA} && cd {SEABORN_DATA}"
+    + "".join(
+        f" && curl -fsSL -o {name}.csv"
+        f" https://raw.githubusercontent.com/mwaskom/seaborn-data/{SEABORN_DATA_REVISION}/{name}.csv"
+        f" && echo '{sha256}  {name}.csv' | sha256sum -c -"
+        for name, sha256 in SEABORN_DATA_SHA256.items()
+    )
+    + "\n"
+)
+"""Dockerfile instructions that store the datasets where seaborn reads them before it would download them."""
+# DS-1000's grader runs each problem's hidden setup code and then the agent's solution.py, as DS-1000 runs a
+# completion. The packages' instructions keep DS-1000's prompt but ask for a file without saying how it runs, so
+# this edit appends that. A change to these edits bumps DS_1000_MINI_200's version.
+DS_1000_EDITS = (
+    PackageEdit(
+        "instruction.md",
+        DS_1000_INSTRUCTION_END,
+        f"{DS_1000_INSTRUCTION_END}\n## How your file is run\n{DS_1000_RUN_NOTE}\n",
+    ),
+    # DS-1000 grades on the agent's machine and needs no network; offline, the agent cannot fetch the benchmark's
+    # reference solutions, which the image's `datasets` library could otherwise download from the Hub.
+    PackageEdit("task.toml", DS_1000_AGENT_LIMIT, f"{DS_1000_AGENT_LIMIT}\n[environment]\nallow_internet = false\n"),
+    # Seven problems load seaborn sample datasets, which seaborn downloads unless they are already on disk.
+    PackageEdit("environment/Dockerfile", "WORKDIR /workspace\n", f"{DS_1000_SEABORN_DATA}WORKDIR /workspace\n"),
+)
 DS_1000_MINI_200 = HarborDataset(
     recipe="ds-1000-mini-200",
     benchmark="ds-1000",
@@ -264,7 +327,8 @@ DS_1000_MINI_200 = HarborDataset(
         root="datasets/ds1000",
         packages=DS_1000_MINI_200_PACKAGES,
     ),
-    version="2026.11.25",
+    version="2026.12.02",
+    edits=DS_1000_EDITS,
 )
 BFCL_PARITY_PI = HarborDataset(
     recipe="bfcl-parity-1.0-pi",
@@ -571,7 +635,13 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             )
             for dataset in SWEBENCH_PRO_DATASETS
         ),
-        harbor_source(DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, job=CAMPAIGN_JOB),
+        # tmux in the image because DS-1000's agent machine is offline.
+        harbor_source(
+            DS_1000_MINI_200,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            job=replace(CAMPAIGN_JOB, agent_install=TMUX_INSTALL),
+        ),
         harbor_source(
             BFCL_PARITY_PI,
             CAMPAIGN_PI,
@@ -580,7 +650,11 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             job=replace(CAMPAIGN_JOB, agent_install=pi_install(CAMPAIGN_PI)),
         ),
         harbor_source(
-            DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, protocol=PACKAGE_TIMEOUTS_PROTOCOL
+            DS_1000_MINI_200,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
         ),
         harbor_source(
             BFCL_PARITY_PI,
@@ -612,6 +686,58 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
             job=replace(CAMPAIGN_JOB, storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI_32K)),
             protocol=BIXBENCH_32K_PROTOCOL,
+        ),
+        # Full-context protocols: budget agent context against the served model's window instead of fixed caps.
+        harbor_source(
+            TERMINAL_BENCH_2_1_3TRIAL,
+            terminus,
+            max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+            trials=CAMPAIGN_TRIALS,
+            protocol=FULL_CONTEXT_PROTOCOL,
+        ),
+        harbor_source(
+            OT_TBLITE_3TRIAL,
+            terminus,
+            max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+            trials=CAMPAIGN_TRIALS,
+            protocol=FULL_CONTEXT_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
+        ),
+        harbor_source(
+            DS_1000_MINI_200,
+            terminus,
+            max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+            protocol=FULL_CONTEXT_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
+        ),
+        *(
+            harbor_source(
+                dataset,
+                terminus,
+                max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+                protocol=FULL_CONTEXT_PROTOCOL,
+                job=JobSettings(agent_install=TMUX_INSTALL),
+            )
+            for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
+        ),
+        *(
+            harbor_source(
+                dataset,
+                MiniSweAgent(),
+                max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+                protocol=MINI_SWE_FULL_CONTEXT_PROTOCOL,
+            )
+            for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
+        ),
+        *(
+            harbor_source(
+                dataset,
+                MiniSweAgent(),
+                max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+                job=SWEBENCH_PRO_JOB,
+                protocol=FULL_CONTEXT_PROTOCOL,
+            )
+            for dataset in SWEBENCH_PRO_DATASETS
         ),
     ]
 

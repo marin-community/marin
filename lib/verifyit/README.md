@@ -40,6 +40,8 @@ process exit after a verdict has been written.
 | `gotest` | `go test -json` events |
 | `judge` | reference, checklist, labels or pairwise rubric through a configured model endpoint |
 | `script` | legacy `test.sh` fallback with normalized reward files and fail-closed errors |
+| `cascade` | NeMo Cascade-2 terminal answers through its source scorer in `modes/cascade_scorers/` |
+| `litmus` | Nemotron litmus-bench answers through its source scorer in `modes/litmus_score.py` |
 
 `structure_closure` preserves trailing-output diagnostics separately from its first-region reward.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
@@ -77,6 +79,9 @@ the surrounding bold and a trailing period, then parses the whole expression.
 An answer label inside the explanation makes the earlier claim ambiguous and yields zero unless
 it begins a separate claim at a supported boundary.
 An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
+
+To compare two equations, the grader subtracts the right side from the left side of each equation.
+It accepts matching differences up to sign and a nonzero rational factor for symbolic equations.
 
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.
@@ -233,7 +238,7 @@ The request options are:
 - `sampling` sets the judge request's temperature. It defaults to `{ temperature = 0.0 }`.
   An empty table uses the endpoint defaults, as the `answers` rubric always does.
 - `api = "responses"` sends the `labels` rubric through the Responses API.
-- `reasoning_effort`, when set, is sent with each request.
+- `reasoning_effort`, when set, is sent with each request. A connection's `extra_body.reasoning_effort` applies to every judge request on that connection and takes precedence over `JudgeSpec.reasoning_effort`.
 
 `max_completion_tokens` sets the initial request budget of every rubric (default `8192`).
 A positive `incomplete_retry_tokens` must exceed it and permits one larger
@@ -251,6 +256,8 @@ counted within an attempt. If every label parse attempt fails, VerifyIT makes on
 request with the budget that produced the last complete reply and records `strict_format_retry`
 in the verdict detail.
 A malformed corrective reply is an infrastructure error.
+`verifyit.modes.grade_judge.judge_grading_time(spec)` gives the longest a judge grade can take: every call its
+rubric allows, each using its full window of `max(transport_budget, request_timeout)` seconds.
 
 ## Install and use
 
