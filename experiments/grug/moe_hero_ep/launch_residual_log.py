@@ -105,19 +105,35 @@ def block_outputs(block: Block, x, mask, is_global) -> tuple[jax.Array, jax.Arra
     return attn_out, mlp_out
 
 
-def residual_forward(model: Transformer, token_ids, rows, positions, weight):
-    """Final hidden states and, per read point, the residual at (rows, positions), all norms, and weighted moments."""
+def scan_layers_open(model: Transformer, token_ids: jax.Array, layer) -> tuple[jax.Array, jax.Array, dict]:
+    """Run ``layer(x, block, mask, is_global) -> (x, reads)`` over depth on unpacked causal rows.
+
+    Returns the embedding output, the last layer's output and the reads stacked over layers.
+    """
     cfg = model.config
     batch_size, seq_len = token_ids.shape
-    hidden = model.embed_gated_norm(model.embed_norm(_embedding_gather(model.token_embed, token_ids)))
+    start = model.embed_gated_norm(model.embed_norm(_embedding_gather(model.token_embed, token_ids)))
     short_mask = AttentionMask(is_causal=True, sliding_window=cfg.sliding_window)
     long_mask = AttentionMask(is_causal=True, sliding_window=None)
-    bounds_spec = _BATCH_SPEC
     long_bounds, valid = fa4_cute_segment_bounds(long_mask, batch_size=batch_size, seq_len=seq_len, sliding_window=None)
     short_bounds, _ = fa4_cute_segment_bounds(
         short_mask, batch_size=batch_size, seq_len=seq_len, sliding_window=cfg.sliding_window
     )
-    long_bounds, short_bounds, valid = (jax.sharding.reshard(x, bounds_spec) for x in (long_bounds, short_bounds, valid))
+    long_bounds, short_bounds, valid = (jax.sharding.reshard(x, _BATCH_SPEC) for x in (long_bounds, short_bounds, valid))
+
+    def body(x, inputs):
+        block, is_global = inputs
+        mask = long_mask.with_fa4_bounds(jnp.where(is_global, long_bounds, short_bounds), valid)
+        return layer(x, block, mask, is_global)
+
+    end, reads = jax.lax.scan(
+        body, start, xs=(model.stacked_blocks.stacked, _long_layer_schedule(cfg.num_layers, cfg.global_every))
+    )
+    return start, end, reads
+
+
+def residual_forward(model: Transformer, token_ids, rows, positions, weight):
+    """Final hidden states and, per read point, the residual at (rows, positions), all norms, and weighted moments."""
 
     def norm(x):
         return jax.sharding.reshard(jnp.sqrt(jnp.sum(jnp.square(x.astype(jnp.float32)), axis=-1)), P())
@@ -131,20 +147,15 @@ def residual_forward(model: Transformer, token_ids, rows, positions, weight):
             "mean_square": jnp.einsum("bsd,bs->d", jnp.square(x32), weight, out_sharding=P()) / jnp.sum(weight),
         }
 
-    def layer(x, inputs):
-        block, is_global = inputs
-        mask = long_mask.with_fa4_bounds(jnp.where(is_global, long_bounds, short_bounds), valid)
+    def layer(x, block, mask, is_global):
         attn_out, mlp_out = block_outputs(block, x, mask, is_global)
         after_attn = x + attn_out
         after_mlp = after_attn + mlp_out
         reads = {"after_attn": read(after_attn), "after_mlp": read(after_mlp)}
         return after_mlp, {**reads, "attn_out_norm": norm(attn_out), "mlp_out_norm": norm(mlp_out)}
 
-    start = read(hidden)
-    hidden, layers = jax.lax.scan(
-        layer, hidden, xs=(model.stacked_blocks.stacked, _long_layer_schedule(cfg.num_layers, cfg.global_every))
-    )
-    return model.final_gated_norm(model.final_norm(hidden)), start, layers
+    start, hidden, layers = scan_layers_open(model, token_ids, layer)
+    return model.final_gated_norm(model.final_norm(hidden)), read(start), layers
 
 
 def depth_ordered(start: dict, layers: dict) -> dict[str, np.ndarray]:
