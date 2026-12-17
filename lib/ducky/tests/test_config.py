@@ -4,7 +4,7 @@
 import os
 
 import pytest
-from ducky.config import DEFAULT_DATAKIT_ROOT, DEFAULT_FINELOG_ROOT, DuckyConfig
+from ducky.config import DEFAULT_DATAKIT_ROOT, DuckyConfig
 
 _BASE_ENV = {"DUCKY_SCRATCH_BUCKET": "/tmp/ducky"}
 _GCS_ENV = {"DUCKY_GCS_HMAC_KEY_ID": "k", "DUCKY_GCS_HMAC_SECRET": "s"}
@@ -49,12 +49,10 @@ def test_partial_backend_creds_raise(monkeypatch):
         DuckyConfig.from_environment()
 
 
-def test_catalog_roots_default_to_real_locations(monkeypatch):
+def test_datakit_root_falls_back_without_marin_prefix(monkeypatch):
     monkeypatch.delenv("MARIN_PREFIX", raising=False)
     _set(monkeypatch, _BASE_ENV)
-    config = DuckyConfig.from_environment()
-    assert config.finelog_root == DEFAULT_FINELOG_ROOT
-    assert config.datakit_root == DEFAULT_DATAKIT_ROOT  # fallback when MARIN_PREFIX unset
+    assert DuckyConfig.from_environment().datakit_root == DEFAULT_DATAKIT_ROOT
 
 
 def test_datakit_root_derived_from_marin_prefix(monkeypatch):
@@ -62,45 +60,32 @@ def test_datakit_root_derived_from_marin_prefix(monkeypatch):
     assert DuckyConfig.from_environment().datakit_root == "gs://marin-eu-west4/normalized"
 
 
-def test_catalog_root_override_and_disable(monkeypatch):
-    # explicit DUCKY_DATAKIT_ROOT wins over MARIN_PREFIX; empty disables the source
-    _set(
-        monkeypatch,
-        {
-            **_BASE_ENV,
-            "MARIN_PREFIX": "gs://marin-eu-west4",
-            "DUCKY_FINELOG_ROOT": "gs://elsewhere/finelog",
-            "DUCKY_DATAKIT_ROOT": "",
-        },
-    )
-    config = DuckyConfig.from_environment()
-    assert config.finelog_root == "gs://elsewhere/finelog"
-    assert config.datakit_root is None
+def test_empty_datakit_root_disables_catalog(monkeypatch):
+    # an explicit empty DUCKY_DATAKIT_ROOT wins over MARIN_PREFIX and disables the views
+    _set(monkeypatch, {**_BASE_ENV, "MARIN_PREFIX": "gs://marin-eu-west4", "DUCKY_DATAKIT_ROOT": ""})
+    assert DuckyConfig.from_environment().datakit_root is None
 
 
 def test_directly_constructed_config_has_no_catalog_roots():
     # Unit tests build DuckyConfig directly; roots must default to None so a runner doesn't
     # reach the network binding views.
-    config = DuckyConfig(scratch_bucket="/tmp/ducky")
-    assert config.finelog_root is None
-    assert config.datakit_root is None
+    assert DuckyConfig(scratch_bucket="/tmp/ducky").datakit_root is None
 
 
 def test_effective_allowlist_includes_configured_roots():
     config = DuckyConfig(
         scratch_bucket="/tmp/ducky",
         allowed_buckets=("gs://marin-us-east5",),
-        finelog_root="gs://marin-us-central2/finelog/marin",
-        datakit_root="gs://marin-us-east5/normalized",
+        datakit_root="gs://marin-eu-west4/normalized",
     )
     eff = config.effective_allowed_buckets
     assert "gs://marin-us-east5" in eff
-    assert "gs://marin-us-central2/finelog/marin" in eff  # cross-region finelog root is readable
+    assert "gs://marin-eu-west4/normalized" in eff  # cross-region datakit root is readable
 
 
 def test_effective_allowlist_empty_stays_allow_all():
     # an empty allowlist means allow-all; adding roots must not turn it into a restrictive list
-    config = DuckyConfig(scratch_bucket="/tmp/ducky", allowed_buckets=(), finelog_root="gs://x/finelog")
+    config = DuckyConfig(scratch_bucket="/tmp/ducky", allowed_buckets=(), datakit_root="gs://x/normalized")
     assert config.effective_allowed_buckets == ()
 
 
@@ -121,13 +106,12 @@ def test_persist_cache_defaults_on_and_parses_falsey(monkeypatch):
 
 
 def test_catalog_root_prefixes_are_exempt_roots():
-    # the configured catalog roots are surfaced for cross-region exemption
+    # the configured catalog root is surfaced for cross-region exemption
     config = DuckyConfig(
         scratch_bucket="/tmp/ducky",
         allowed_buckets=("gs://marin-",),
-        finelog_root="gs://marin-us-central2/finelog/marin",
         datakit_root="gs://marin-eu-west4/normalized",
     )
-    assert config.catalog_root_prefixes == ("gs://marin-us-central2/finelog/marin", "gs://marin-eu-west4/normalized")
-    # None roots are dropped
+    assert config.catalog_root_prefixes == ("gs://marin-eu-west4/normalized",)
+    # a None root is dropped
     assert DuckyConfig(scratch_bucket="/tmp/ducky").catalog_root_prefixes == ()

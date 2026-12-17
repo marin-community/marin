@@ -4,7 +4,7 @@
 """CoreWeave AI Object Storage data buckets."""
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 import pulumi
@@ -19,6 +19,36 @@ CHECKPOINT_DELETE_ACTIONS = ("s3:DeleteObject", "s3:DeleteObjectVersion")
 COREWEAVE_ORGANIZATION_ID = "208261"
 COREWEAVE_MULTIPART_ABORT_RULE_ID = "marin-abort-incomplete-mpu"
 COREWEAVE_MULTIPART_EXPIRATION = 7
+
+# Dedicated CoreWeave S3 bucket holding Pulumi stack state. Workload OIDC roles minted by OpenBao
+# (`infra/control-plane/openbao/bootstrap.sh`) and Belay must be explicitly denied because CoreWeave's
+# org-wide `admin-use-bucket-go-fast` policy otherwise grants broad S3 access to every org principal.
+IAC_STATE_BUCKET = "marin-iac-state"
+IAC_STATE_BUCKET_ZONE = "US-EAST-02A"
+OPENBAO_OIDC_ISSUER = "https://openbao.oa.dev/v1/identity/oidc"
+OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:role/{OPENBAO_OIDC_ISSUER}:*"
+IAC_STATE_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
+IAC_STATE_DENIED_OIDC_ROLES = (
+    "cw-task-user",
+    "cw-task-belay",
+    "cw-iris-hub",
+    "cw-iris-spoke",
+    "cw-finelog-hub",
+    "cw-finelog-spoke",
+    "cw-openbao-backup",
+)
+
+# Dedicated CoreWeave S3 bucket holding CloudNativePG Barman base backups and WAL archives.
+# Explicitly denies all workload OIDC roles (Iris tasks/hubs/spokes, Finelog, OpenBao backup,
+# Marina, and Marina public applets) plus Belay because CoreWeave's org-wide policy otherwise
+# grants broad S3 access to every org principal.
+POSTGRES_BACKUPS_BUCKET = "marin-postgres-backups"
+POSTGRES_BACKUPS_BUCKET_ZONE = "US-EAST-02A"
+POSTGRES_BACKUPS_DENIED_OIDC_ROLES = (
+    *IAC_STATE_DENIED_OIDC_ROLES,
+    "cw-marina",
+    "cw-marina-public-ro",
+)
 
 # Marin Belay's dedicated CoreWeave user. Iris attaches the submitter's keys to every CoreWeave job, so this
 # principal's access bounds what Belay runs (including agent-written code) can read and write. The organization
@@ -87,7 +117,7 @@ BELAY_READ_PREFIXES = (
 
 def coreweave_bucket_policy(bucket_name: str, temp_bucket: str) -> str:
     """Return organization access, protecting hero checkpoints in the 02a bucket and bounding Belay."""
-    statements = [
+    statements: list[dict[str, object]] = [
         {
             "Sid": "AllowOrganizationS3Access",
             "Effect": "Allow",
@@ -317,3 +347,177 @@ class CoreweaveDataBuckets(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, provider=coreweave_provider),
         )
         self.register_outputs({})
+
+
+def _coreweave_restricted_bucket_policy(
+    bucket_name: str,
+    *,
+    denied_oidc_roles: Sequence[str],
+    oidc_deny_sid: str,
+    belay_deny_sid: str,
+) -> str:
+    """Return a restricted CoreWeave bucket policy denying workload OIDC roles and Belay."""
+    bucket_arn = f"arn:aws:s3:::{bucket_name}"
+    objects_arn = f"{bucket_arn}/*"
+    statements = [
+        {
+            "Sid": "AllowOrganizationS3Access",
+            "Effect": "Allow",
+            "Principal": {"CW": "*"},
+            "Action": ["s3:*"],
+            "Resource": [bucket_arn, objects_arn],
+            "Condition": {
+                "StringEquals": {
+                    "cw:PrincipalOrgID": [COREWEAVE_ORGANIZATION_ID],
+                }
+            },
+        },
+        {
+            "Sid": oidc_deny_sid,
+            "Effect": "Deny",
+            "Principal": {"CW": [OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL]},
+            "Action": ["s3:*"],
+            "Resource": [bucket_arn, objects_arn],
+            "Condition": {
+                "StringEquals": {
+                    IAC_STATE_OIDC_ROLE_CLAIM: list(denied_oidc_roles),
+                }
+            },
+        },
+        {
+            "Sid": belay_deny_sid,
+            "Effect": "Deny",
+            "Principal": {"CW": [BELAY_BUCKET_POLICY_PRINCIPAL]},
+            "Action": ["s3:*"],
+            "Resource": [bucket_arn, objects_arn],
+        },
+    ]
+    return json.dumps(
+        {
+            "Version": "2012-10-17",
+            "Statement": statements,
+        },
+        sort_keys=True,
+    )
+
+
+def coreweave_iac_state_bucket_policy(bucket_name: str = IAC_STATE_BUCKET) -> str:
+    """Return the Pulumi state bucket policy, explicitly denying workload OIDC roles and Belay."""
+    return _coreweave_restricted_bucket_policy(
+        bucket_name,
+        denied_oidc_roles=IAC_STATE_DENIED_OIDC_ROLES,
+        oidc_deny_sid="DenyWorkloadOidcIacState",
+        belay_deny_sid="DenyBelayIacState",
+    )
+
+
+def coreweave_postgres_backups_bucket_policy(bucket_name: str = POSTGRES_BACKUPS_BUCKET) -> str:
+    """Return the Postgres backups bucket policy, explicitly denying workload OIDC roles and Belay."""
+    return _coreweave_restricted_bucket_policy(
+        bucket_name,
+        denied_oidc_roles=POSTGRES_BACKUPS_DENIED_OIDC_ROLES,
+        oidc_deny_sid="DenyWorkloadOidcPostgresBackups",
+        belay_deny_sid="DenyBelayPostgresBackups",
+    )
+
+
+class CoreweaveIacStateBucket(pulumi.ComponentResource):
+    """Manage the protected, versioned CoreWeave S3 bucket that stores Pulumi state."""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        coreweave_provider: pulumi.ProviderResource,
+        bucket_name: str = IAC_STATE_BUCKET,
+        zone: str = IAC_STATE_BUCKET_ZONE,
+        opts: pulumi.ResourceOptions | None = None,
+    ) -> None:
+        super().__init__("marin:buckets:CoreweaveIacStateBucket", name, None, opts)
+        self.bucket = coreweave.ObjectStorageBucket(
+            f"bucket-{bucket_name}",
+            name=bucket_name,
+            zone=zone,
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
+        self.versioning = coreweave.ObjectStorageBucketVersioning(
+            f"versioning-{bucket_name}",
+            bucket=self.bucket.name,
+            versioning_configuration=coreweave.ObjectStorageBucketVersioningVersioningConfigurationArgs(
+                status="Enabled",
+            ),
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
+        self.policy = coreweave.ObjectStorageBucketPolicy(
+            f"policy-{bucket_name}",
+            bucket=self.bucket.name,
+            policy=self.bucket.name.apply(coreweave_iac_state_bucket_policy),
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
+        self.register_outputs({"bucket": self.bucket.name})
+
+
+class CoreweavePostgresBackupsBucket(pulumi.ComponentResource):
+    """Manage the protected, versioned CoreWeave S3 bucket that stores Postgres Barman backups and WAL."""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        coreweave_provider: pulumi.ProviderResource,
+        bucket_name: str = POSTGRES_BACKUPS_BUCKET,
+        zone: str = POSTGRES_BACKUPS_BUCKET_ZONE,
+        opts: pulumi.ResourceOptions | None = None,
+    ) -> None:
+        super().__init__("marin:buckets:CoreweavePostgresBackupsBucket", name, None, opts)
+        self.bucket = coreweave.ObjectStorageBucket(
+            f"bucket-{bucket_name}",
+            name=bucket_name,
+            zone=zone,
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
+        self.versioning = coreweave.ObjectStorageBucketVersioning(
+            f"versioning-{bucket_name}",
+            bucket=self.bucket.name,
+            versioning_configuration=coreweave.ObjectStorageBucketVersioningVersioningConfigurationArgs(
+                status="Enabled",
+            ),
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
+        self.policy = coreweave.ObjectStorageBucketPolicy(
+            f"policy-{bucket_name}",
+            bucket=self.bucket.name,
+            policy=self.bucket.name.apply(coreweave_postgres_backups_bucket_policy),
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
+        self.register_outputs({"bucket": self.bucket.name})

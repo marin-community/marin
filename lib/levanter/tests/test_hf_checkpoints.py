@@ -508,9 +508,9 @@ class BasicModelWrapper(ModuleWithStateDictSerialization, ModelWithHfSerializati
         }
 
 
-def test_save_pretrained_with_custom_dtype():
+def test_save_pretrained_with_custom_dtype(local_gpt2_tokenizer_path):
     gpt2_config = Gpt2Config(num_layers=1, num_heads=1, hidden_dim=32, use_flash_attention=False)
-    converter = gpt2_config.hf_checkpoint_converter()
+    converter = gpt2_config.hf_checkpoint_converter(ref_checkpoint=local_gpt2_tokenizer_path)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         os.makedirs(tmpdir, exist_ok=True)
@@ -555,9 +555,9 @@ def test_save_pretrained_with_custom_dtype():
         # A full load test would require TestModelWrapper to be an LmWithHfSerializationMixin, which is overkill.
 
 
-def test_save_pretrained_default_dtype():
+def test_save_pretrained_default_dtype(local_gpt2_tokenizer_path):
     gpt2_config = Gpt2Config(num_layers=1, num_heads=1, hidden_dim=32, use_flash_attention=False)
-    converter = gpt2_config.hf_checkpoint_converter()
+    converter = gpt2_config.hf_checkpoint_converter(ref_checkpoint=local_gpt2_tokenizer_path)
 
     mp_policy = jmp.get_policy("float32")
     expected_float_dtype = mp_policy.param_dtype  # usually float32
@@ -739,7 +739,7 @@ def test_build_hf_config_dict_degrades_when_reference_unreachable(local_gpt2_tok
     assert dict_config["architectures"] == ["GPT2LMHeadModel"]
 
 
-def test_save_pretrained_writes_transformers4_and_5_rope_keys(tmp_path):
+def test_save_pretrained_writes_transformers4_and_5_rope_keys(tmp_path, local_gpt2_tokenizer_path):
     rope_parameters = {
         "rope_type": "llama3",
         "rope_theta": 500000,
@@ -749,7 +749,9 @@ def test_save_pretrained_writes_transformers4_and_5_rope_keys(tmp_path):
         "original_max_position_embeddings": 8192,
     }
     nano_config = Gpt2Config(hidden_dim=32, num_heads=2, num_layers=2, resid_pdrop=0.0, use_flash_attention=False)
-    converter = nano_config.hf_checkpoint_converter().with_config_overrides({"rope_parameters": rope_parameters})
+    converter = nano_config.hf_checkpoint_converter(ref_checkpoint=local_gpt2_tokenizer_path).with_config_overrides(
+        {"rope_parameters": rope_parameters}
+    )
 
     with use_test_mesh():
         model = Gpt2LMHeadModel.init(converter.Vocab, nano_config, key=PRNGKey(0))
@@ -906,3 +908,20 @@ def test_lm_export_applies_config_overrides_after_tokenizer_metadata(tmp_path):
     saved = HfGpt2Config.from_pretrained(tmp_path)
     assert saved.eos_token_id == 4
     assert saved.bos_token_id == tokenizer.bos_token_id
+
+
+def test_from_hf_loads_the_named_tokenizer_for_a_tokenizer_free_checkpoint(tmp_path, local_gpt2_tokenizer_path):
+    """from_hf must accept an explicitly named tokenizer for exports without tokenizer files.
+
+    Marin's LevanterBackend resolves the model class with from_hf before it loads the serving
+    tokenizer, so a tokenizer-free export needs the named source at converter-construction time.
+    Inferring from the checkpoint itself fails there: there are no tokenizer files to load.
+    """
+    weights = tmp_path / "export"
+    weights.mkdir()
+    (weights / "config.json").write_text(json.dumps({"model_type": "llama"}))
+
+    converter = HfLmCheckpointConverter.from_hf(str(weights), tokenizer=str(local_gpt2_tokenizer_path))
+
+    named_tokenizer = hf_checkpoints.load_tokenizer(str(local_gpt2_tokenizer_path))
+    assert converter.Vocab.size == len(named_tokenizer)

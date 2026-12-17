@@ -11,7 +11,8 @@ from typing import TypeVar
 
 from fray.cluster import ResourceConfig
 from fray.current_client import current_client
-from fray.types import Entrypoint, JobRequest, create_environment
+from fray.types import Entrypoint, JobRequest, JobTags, create_environment
+from iris.cluster.types import JobCategory
 from marin.training.levanter import resolve_training_env
 from marin.training.run_environment import extras_for_resources
 
@@ -47,7 +48,7 @@ def dispatch_grug_training_run(
     resources: ResourceConfig,
     max_retries_failure: int = 3,
 ) -> None:
-    """Submit a grug train entrypoint through Fray and wait for completion."""
+    """Submit a grug train entrypoint through Fray, tagged ``training``, and wait for completion."""
     safe_run_id = _safe_job_suffix(run_id)
     env_vars = resolve_training_env(base_env=_forwarded_env_vars(), resources=resources)
     request = JobRequest(
@@ -57,6 +58,7 @@ def dispatch_grug_training_run(
         environment=create_environment(env_vars=env_vars, extras=extras_for_resources(resources)),
         max_retries_failure=max_retries_failure,
         max_task_failures=100,
+        tags=JobTags(category=JobCategory.TRAINING),
     )
     logger.info("Dispatching grug training via Fray: %s", request.name)
     job = current_client().submit(request)
