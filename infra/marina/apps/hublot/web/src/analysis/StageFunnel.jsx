@@ -33,13 +33,24 @@ export function FunnelSummary({ funnel }) {
   const total = funnel.generated[0];
   const trained = funnel.stages.find((row) => row.stage === 'trained').count[0];
   const unknown = funnel.stages.find((row) => row.stage === 'unknown').count[0];
-  const biggest = funnel.stages.filter((row) => TREND_STAGES.includes(row.stage))
-    .reduce((largest, row) => row.count[0] > (largest?.count[0] ?? 0) ? row : largest, null);
+  const losses = funnel.stages.filter((row) => TREND_STAGES.includes(row.stage));
+  const biggest = losses.reduce((largest, row) => row.count[0] > (largest?.count[0] ?? 0) ? row : largest, null);
   const reason = biggest && Object.entries(biggest.reasons).sort(([, a], [, b]) => b[0] - a[0])[0];
+  const nonSignal = new Map();
+  for (const row of losses) {
+    if (row.stage === 'group_signal') continue;
+    for (const [key, [n]] of Object.entries(row.reasons)) {
+      const name = row.stage === 'generation' && funnel.generation_timeout_reasons.includes(key)
+        ? 'generation timeouts' : lossReason(key).toLowerCase();
+      nonSignal.set(name, (nonSignal.get(name) ?? 0) + n);
+    }
+  }
+  const largestOther = [...nonSignal].reduce((largest, pair) => pair[1] > (largest?.[1] ?? 0) ? pair : largest, null);
   if (!total) return <p className="analysis-note">No archived rollouts in this selection.</p>;
   return <div className="analysis-answer">
     {reason && <p><strong>{stageName(biggest.stage)} is the largest loss stage</strong> with {count(biggest.count[0])} rollouts,
       led by {lossReason(reason[0]).toLowerCase()} ({count(reason[1][0])}).</p>}
+    {largestOther && <p>Largest non-signal loss · <strong>{largestOther[0]}</strong> ({count(largestOther[1])} rollouts).</p>}
     <p>{count(total)} archived rollouts · {count(trained)} trained · {count(unknown)} with unknown stage</p>
   </div>;
 }
@@ -90,23 +101,40 @@ function FunnelRow({ row, total, unit, inspect }) {
 
 const trendName = (stage) => stage === GENERATION_TIMEOUTS ? 'Generation timeouts' : stageName(stage);
 
-function StageTrend({ funnel, unit, boundaries, domain, inspect }) {
+function TrainerUnavailable({ producer }) {
+  return <span className="analysis-note">Not recorded for this run · <a href={producer}>#13560</a></span>;
+}
+
+function StageTrend({ funnel, unit, boundaries, domain, inspect, producer }) {
   const [focus, select] = useState('');
   const index = unit === 'rollouts' ? 0 : 1;
-  const series = useMemo(() => (focus ? [focus] : TREND_STAGES).flatMap((stage) => {
-    const points = funnel.steps.filter((row) => row.generated[index] > 0);
-    if (!points.some((row) => row[stage]?.[index])) return [];
-    const color = STAGES[stage]?.[1] ?? STAGES.generation[1];
-    return [line(trendName(stage), points.map((row) => {
-      const lost = row[stage]?.[index] ?? 0;
-      const total = row.generated[index];
-      return {
-        value: [row.step, lost / total], step: row.step, stage, lost,
-        detail: 'Lease step ' + row.step + ' · ' + trendName(stage) + '\n' +
-          count(lost) + '/' + count(total) + ' ' + unit + ' · ' + share(lost, total),
-      };
-    }), { itemStyle: { color }, showSymbol: true })];
-  }), [funnel, focus, index, unit]);
+  const unknownView = focus === 'unknown';
+  const series = useMemo(() => {
+    const denominator = (row) => unknownView ? row.generated[index] : row.low_coverage ? 0 : row.evidenced[index];
+    const lines = (focus ? [focus] : TREND_STAGES).flatMap((stage) => {
+      if (!funnel.steps.some((row) => denominator(row) && (focus || row[stage]?.[index]))) return [];
+      const color = STAGES[stage]?.[1] ?? STAGES.generation[1];
+      return [line(trendName(stage), funnel.steps.map((row) => {
+        const lost = row[stage]?.[index] ?? 0;
+        const total = denominator(row);
+        return {
+          value: [row.step, total ? lost / total : null], step: row.step, stage, lost,
+          detail: 'Lease step ' + row.step + ' · ' + trendName(stage) + '\n' +
+            count(lost) + '/' + count(total) + ' ' + unit + (unknownView ? '' : ' with stage evidence') + ' · ' + share(lost, total),
+        };
+      }), { itemStyle: { color }, showSymbol: true })];
+    });
+    const gaps = unknownView ? [] : funnel.steps.filter((row) => row.low_coverage).map((row) => ({
+      value: [row.step, 0], step: row.step, stage: 'unknown', lost: row.unknown[0],
+      detail: 'Lease step ' + row.step + '\n' + count(row.unknown[0]) + ' of ' +
+        count(row.generated[0]) + ' rollouts have no stage evidence',
+    }));
+    if (gaps.length) lines.push({
+      name: 'Low stage coverage', type: 'scatter', hollow: true, symbolSize: 7,
+      itemStyle: { color: STAGES.unknown[1] }, data: gaps,
+    });
+    return lines;
+  }, [funnel, focus, index, unit, unknownView]);
   function drill({ data: point }) {
     if (!point.lost) return;
     const timeout = point.stage === GENERATION_TIMEOUTS;
@@ -121,12 +149,14 @@ function StageTrend({ funnel, unit, boundaries, domain, inspect }) {
       {[...TREND_STAGES, GENERATION_TIMEOUTS, 'unknown'].map((stage) =>
         <option key={stage} value={stage}>{trendName(stage)}</option>)}
     </select></label></div>
-    {series.length ? <>
+    {focus === 'trainer' && !funnel.trainer_recorded ? <TrainerUnavailable producer={producer} /> : series.length ? <>
       <Chart title="Stage loss share by lease step" series={series} domain={domain} boundaries={boundaries}
-        ratio y={unit === 'tokens' ? 'Share of recorded response tokens' : 'Share of rollouts'}
+        labelResumes ratio y={unit === 'tokens' ? 'Share of recorded response tokens' : 'Share of rollouts'}
         tooltip={({ data }) => data?.detail} select={drill} />
       <Keys names={series.map((row) => row.name)} colors={series.map((row) => row.itemStyle.color)}
         hatches={series.map((row) => row.name === 'Unknown stage' ? HATCH : null)} />
+      {!unknownView && <p className="analysis-note">Loss shares use {unit === 'tokens' ? 'recorded response tokens from ' : ''}
+        rollouts with stage evidence. Hollow points mark steps where over half of rollouts lack stage evidence.</p>}
     </> : <p className="analysis-note">No recorded losses in this selection.</p>}
   </Panel>;
 }
@@ -145,7 +175,11 @@ export const StageFunnel = memo(function StageFunnel({ data, inspect, domain }) 
       </div>
       <p className="analysis-note">Each bar starts with what remains after earlier recorded losses. Select a reason to inspect its rollouts.</p>
       {funnel.stages.map((row) => <div key={row.stage}>
-        <FunnelRow row={row} unit={unit} total={funnel.generated} inspect={inspect} />
+        {row.stage === 'trainer' && !funnel.trainer_recorded
+          ? <div className="stage-row" data-stage="trainer"><div className="stage-row-heading">
+            <h3>Trainer</h3><TrainerUnavailable producer={data.producer} />
+          </div></div>
+          : <FunnelRow row={row} unit={unit} total={funnel.generated} inspect={inspect} />}
         {row.stage === 'generation' && stops.length > 0 && <p className="analysis-note stage-stops">Recorded generation stops · {' '}
           {stops.map(([reason, amount]) => label(reason) + ' ' + count(amount)).join(' · ')}. Stop counts overlap the funnel.</p>}
         {row.stage === 'reward' && row.reasons.incomplete_rewards && <p className="analysis-note">
@@ -157,7 +191,8 @@ export const StageFunnel = memo(function StageFunnel({ data, inspect, domain }) 
       </div>)}
     </Panel>
     <DeferredPanel panel="analysis-stage-trend">
-      <StageTrend funnel={funnel} unit={unit} domain={domain} boundaries={data.boundaries} inspect={inspect} />
+      <StageTrend funnel={funnel} unit={unit} domain={domain} boundaries={data.boundaries} inspect={inspect}
+        producer={data.producer} />
     </DeferredPanel>
   </>;
 });

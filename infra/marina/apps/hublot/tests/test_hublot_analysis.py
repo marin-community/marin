@@ -89,8 +89,8 @@ def test_stage_funnel_accounts_for_each_rollout_and_its_known_tokens():
         {"fate": "dropped", "fate_reason": "stale", "response_tokens": 4},
         {"fate": "no_signal", "fate_reason": "all_pass", "response_tokens": 8},
         {"fate": "dropped", "fate_reason": "nonfinite", "response_tokens": 6},
-        {"response_tokens": 2},
-        {"fate": "trained", "response_tokens": 10, "loss_tokens": 6, "stop_reason": "length"},
+        {"response_tokens": 2, "lease_policy_step": 4},
+        {"fate": "trained", "response_tokens": 10, "loss_tokens": 6, "stop_reason": "length", "nonfinite_tokens": 0},
     ]
     rows = [
         RolloutFate.model_validate(
@@ -112,11 +112,23 @@ def test_stage_funnel_accounts_for_each_rollout_and_its_known_tokens():
         (Stage.UNKNOWN, [2, 12], [1, 2]),
         (Stage.TRAINED, [1, 10], [1, 10]),
     ]
-    before, after = funnel["steps"]
+    before, after, uncovered = funnel["steps"]
     assert before["generated"] == [4, 16] and before["generation_timeouts"] == [1, 9]
-    assert after["generated"] == [4, 26] and "generation_timeouts" not in after
+    assert before["evidenced"] == [4, 16] and not before["low_coverage"]
+    assert after["generated"] == after["evidenced"] == [3, 24]
+    assert "generation_timeouts" not in after and not after["low_coverage"]
+    assert uncovered["generated"] == [1, 2] and uncovered["evidenced"] == [0, 0]
+    assert uncovered["low_coverage"]
     assert funnel["stops"] == {"length": 1}
-    assert summarize_funnel((rows[1], rows[-1]), outcomes)["yield"] == pytest.approx(6 / 19)
+    scored = summarize_funnel((rows[1], rows[-1]), outcomes)
+    assert scored["yield"] == pytest.approx(6 / 19)
+    assert scored["trainer_recorded"] and scored["stages"][5]["count"] == [0, 0]
+    assert not summarize_funnel(rows[:5], outcomes)["trainer_recorded"]
+
+    mixed = rows[1].model_copy(update={"lease_policy_step": 4})
+    half_unknown = summarize_funnel((mixed, rows[6]), outcomes)["steps"][0]
+    assert half_unknown["evidenced"] == [1, 9] and half_unknown["generated"] == [2, 11]
+    assert not half_unknown["low_coverage"]
 
 
 def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
@@ -153,6 +165,7 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
                     "stop_reason": "done",
                     "response_tokens": 21,
                     "tis_cap": 2.0,
+                    "nonfinite_tokens": 0,
                     "tis_truncated_tokens": 1,
                     "band_masked_tokens": 0,
                     "clipped_low_tokens": 0,
@@ -311,6 +324,8 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert response.status_code == 200, response.text
         report = response.json()
         assert report["coverage"] == {"rollouts": 5, "classified": 4}
+        trainer = next(row for row in report["funnel"]["stages"] if row["stage"] == "trainer")
+        assert report["funnel"]["trainer_recorded"] and trainer["count"] == [0, 0]
         code, math, unknown = report["slices"]["rows"]
         assert code["label"] == "code" and code["count"] == 3
         assert code["share"] == 0.6
@@ -456,6 +471,7 @@ def test_analysis_joins_legacy_rollouts_by_prompt_and_lease():
             )
         )
         report = api.get("/analysis", params=KEY).json()
+        assert not report["funnel"]["trainer_recorded"]
         assert report["coverage"] == {"rollouts": 6, "classified": 5}
         assert report["fate_totals"]["drops"] == {
             "timeout": 1,

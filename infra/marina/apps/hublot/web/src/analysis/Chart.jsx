@@ -69,7 +69,7 @@ export function reference(value, source) {
 }
 
 export function Chart({ title, series, select, x = 'Step', y = '', ratio = false, ratioAxis = false, threshold,
-  domain, boundaries = EMPTY, tooltip, max, colors = palette }) {
+  domain, boundaries = EMPTY, labelResumes = false, tooltip, max, colors = palette }) {
   const element = useRef(null);
   const hits = useRef([]);
   const [size, setSize] = useState(null);
@@ -96,6 +96,7 @@ export function Chart({ title, series, select, x = 'Step', y = '', ratio = false
     const points = [];
     const drawing = drawChart(canvas, {
       ...size, domain, series, x, y, format: ratio ? percent : display, formatX: display, max, ratioAxis, threshold, colors,
+      labelResumes,
       boundaries: boundaries.filter((step) => !domain || step >= domain[0] && step <= domain[1]),
     }, points);
     function draw() {
@@ -110,7 +111,7 @@ export function Chart({ title, series, select, x = 'Step', y = '', ratio = false
       queueRender(draw);
     }
     return queueRender(draw);
-  }, [size, series, x, y, ratio, ratioAxis, threshold, domain, boundaries, max, colors]);
+  }, [size, series, x, y, ratio, ratioAxis, threshold, domain, boundaries, labelResumes, max, colors]);
 
   function pointAt(event) {
     const bounds = event.currentTarget.getBoundingClientRect();

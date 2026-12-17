@@ -51,7 +51,7 @@ function fillHatch(ctx, left, top, width, height, color) {
 }
 
 export function* drawChart(canvas, options, hits) {
-  const { series, width, height, domain, x, y, format, colors, boundaries, threshold, max, ratioAxis } = options;
+  const { series, width, height, domain, x, y, format, colors, boundaries, labelResumes, threshold, max, ratioAxis } = options;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(width * pixelRatio);
   canvas.height = Math.round(height * pixelRatio);
@@ -60,7 +60,7 @@ export function* drawChart(canvas, options, hits) {
   ctx.font = '11px system-ui, sans-serif';
   ctx.textBaseline = 'middle';
   ctx.lineWidth = 1;
-  const left = 52, right = width - (ratioAxis ? 48 : 12), top = 25, bottom = height - 31;
+  const left = 52, right = width - (ratioAxis ? 48 : 12), top = labelResumes ? 38 : 25, bottom = height - 31;
   const [xMin, xMax, yMin, yMax] = extents(series);
   const [start, end] = domain?.[0] < domain?.[1] ? domain : [xMin, xMax];
   const limit = Math.max(yMax, ...(threshold?.data ?? []).map((mark) => (mark.yAxis ?? 0) * 1.03));
@@ -122,11 +122,28 @@ export function* drawChart(canvas, options, hits) {
 
   ctx.setLineDash([3, 3]);
   ctx.strokeStyle = '#7b92a9';
+  const compactResumes = labelResumes && width < 460;
+  const chartFont = ctx.font;
+  if (compactResumes) ctx.font = '10px system-ui, sans-serif';
+  let lastLabelRight = left - 5;
   for (const boundary of boundaries) {
     if (boundary < start || boundary > end) continue;
-    stroke(ctx, px(boundary), top, px(boundary), bottom);
-    hits.push({ x: px(boundary), y: top + 1, width: 4, height: bottom - top, guide: true, detail: `Resume at step ${boundary}` });
+    const at = px(boundary);
+    stroke(ctx, at, top, at, bottom);
+    if (labelResumes) {
+      const title = compactResumes ? 'Resume' : `Resume ${boundary}`;
+      const size = ctx.measureText(title).width;
+      const labelLeft = clamp(compactResumes ? at - size / 2 : at, left, right - size);
+      if (labelLeft > lastLabelRight + 4) {
+        ctx.textAlign = 'left';
+        ctx.fillText(title, labelLeft, top - 9);
+        lastLabelRight = labelLeft + size;
+      }
+    }
+    const guideTop = labelResumes ? top - 17 : top + 1;
+    hits.push({ x: at - 3, y: guideTop, width: 7, height: bottom - guideTop, guide: true, detail: `Resume at step ${boundary}` });
   }
+  if (compactResumes) ctx.font = chartFont;
   for (const mark of threshold?.data ?? []) {
     const at = py(mark.yAxis);
     stroke(ctx, left, at, right, at);
@@ -167,14 +184,15 @@ export function* drawChart(canvas, options, hits) {
       } else if (row.type !== 'bar') {
         const vertical = py(yValue, second);
         ctx.strokeStyle = color;
-        ctx.fillStyle = row.type === 'scatter' ? color : 'white';
+        const hollow = row.type !== 'scatter' || row.hollow;
+        ctx.fillStyle = hollow ? 'white' : color;
         ctx.lineWidth = 1.7;
         if (row.type === 'line' && previous) stroke(ctx, previous[0], previous[1], at, vertical);
         if (row.type === 'scatter' || row.showSymbol) {
           ctx.beginPath();
           ctx.arc(at, vertical, (row.symbolSize ?? 5) / 2, 0, 2 * Math.PI);
           ctx.fill();
-          if (row.type !== 'scatter') ctx.stroke();
+          if (hollow) ctx.stroke();
         }
         previous = [at, vertical];
         hits.push({ x: at - 4, y: vertical - 4, width: 8, height: 8, seriesName: row.name, data: point, value });

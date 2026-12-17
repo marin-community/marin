@@ -164,6 +164,7 @@ def summarize_funnel(rows: Sequence[RolloutFate], outcomes: Mapping[tuple[str, s
     per_step: dict[int, dict[str, Volume]] = defaultdict(lambda: defaultdict(Volume))
     stops: Counter[str] = Counter()
     token_coverage = loss_coverage = training_tokens = 0
+    trainer_recorded = False
     for row in rows:
         stage, reason = outcomes[row.attempt_id, row.rollout_id]
         tokens = row.response_tokens or 0
@@ -171,6 +172,7 @@ def summarize_funnel(rows: Sequence[RolloutFate], outcomes: Mapping[tuple[str, s
         stage_totals[stage].add(tokens)
         reasons[stage][reason].add(tokens)
         token_coverage += row.response_tokens is not None
+        trainer_recorded |= row.nonfinite_tokens is not None or row.fate_reason is Reason.NONFINITE
         if stage is Stage.TRAINED and row.loss_tokens is not None:
             loss_coverage += 1
             training_tokens += row.loss_tokens
@@ -203,15 +205,25 @@ def summarize_funnel(rows: Sequence[RolloutFate], outcomes: Mapping[tuple[str, s
         and loss_coverage == stage_totals[Stage.TRAINED].rollouts
         and stage_totals[Stage.UNKNOWN].rollouts == 0
     )
+    steps = []
+    for step, totals in sorted(per_step.items()):
+        archived = totals["generated"]
+        unknown = totals.get(Stage.UNKNOWN, Volume())
+        steps.append(
+            {
+                "step": step,
+                **{kind: value.pair() for kind, value in totals.items()},
+                "evidenced": [archived.rollouts - unknown.rollouts, archived.tokens - unknown.tokens],
+                "low_coverage": unknown.rollouts * 2 > archived.rollouts,
+            }
+        )
     return {
         "generated": generated.pair(),
         "token_coverage": token_coverage,
+        "trainer_recorded": trainer_recorded,
         "yield": training_tokens / generated.tokens if known_yield else None,
         "stops": stops,
         "generation_timeout_reasons": sorted(_GENERATION_TIMEOUTS),
         "stages": stages,
-        "steps": [
-            {"step": step, **{kind: value.pair() for kind, value in totals.items()}}
-            for step, totals in sorted(per_step.items())
-        ],
+        "steps": steps,
     }

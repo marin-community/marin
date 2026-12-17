@@ -103,6 +103,7 @@
 #analysis-funnel, [data-analysis-panel="analysis-stage-trend"], .analysis-recorded-fates { grid-column: 1 / -1; }
 #analysis-funnel { content-visibility: auto; contain-intrinsic-size: auto 800px; }
 #analysis-stage-trend { content-visibility: auto; contain-intrinsic-size: auto 360px; }
+#analysis-stage-trend .chart-legend { margin-top: 9px; }
 .stage-row { padding: 8px 0 4px; border-top: 1px solid var(--line); }
 .stage-row-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 5px; }
 .stage-row-heading h3 { width: 10rem; margin: 0; font-size: .9rem; }
