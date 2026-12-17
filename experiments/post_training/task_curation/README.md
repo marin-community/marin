@@ -377,3 +377,37 @@ uv run python -m experiments.post_training.task_curation.count_inputs \
 
 The command verifies HF download revision metadata and reads parquet footers.
 Sum only declared files; row selectors require their own complete count.
+
+### Replay a SWE-smith Python mutation offline
+
+`swesmith_shellsim` builds a control-only TaskSpec from a public
+[SWE-smith-py](https://huggingface.co/datasets/SWE-bench/SWE-smith-py) JSON row
+and a local clone of its clean repository. Pin both revisions. The dataset
+patch introduces the bug. The worker sees the mutated files, and the oracle
+restores the clean versions. The checkout stays unchanged.
+
+For example, use row 5716 of the pinned train split
+(`mahmoud__boltons.3bfcfdd0.combine_file__eml7ze28`) as `row.json`.
+The repository uses a hook removed in pytest 9. Supply the pure Python pytest
+8.4.2 wheel alongside the ShellSim catalog's dependencies.
+
+```sh
+git clone https://github.com/swesmith/mahmoud__boltons.3bfcfdd0.git boltons
+uv run python -m experiments.post_training.task_curation.swesmith_shellsim \
+  row.json boltons --commit 1c4d56a384cef82eeb63232cbd266ce2482bbd90 \
+  --dataset-revision 77cab9055d42ab4a5c25c89a8f937096db13558e \
+  --wheel pytest-8.4.2-py3-none-any.whl --test-file tests/test_typeutils.py
+```
+
+Omit `--test-file` to require every declared pytest node. A file diagnostic
+cannot establish full task coverage. Missing tests, setup errors and skips
+make the comparison inconclusive. Use `--incorrect PATCH` to replay a negative
+control against the broken tree. Use `--image REFERENCE` with a digest-pinned
+SWE-smith Docker image on a compatible host to compare the same test selection
+in its testbed environment. Each control runs in a fresh machine without network
+access. Package preparation may populate the worker cache before launch.
+
+`--output PATH` writes the complete TaskSpec, including oracle resources.
+Keep it outside the checkout. These probes run known controls on a shared
+agent machine. They do not qualify the repaired TaskCompendium cohort or
+isolate tests from arbitrary agent edits.
