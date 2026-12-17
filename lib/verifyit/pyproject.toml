@@ -17,7 +17,8 @@ verifyit = "verifyit.grade:main"
 
 [project.optional-dependencies]
 math = ["math-verify>=0.9", "sympy>=1.12"]
-schema = ["jsonschema>=4.20", "pyyaml>=6.0"]
+# xmltodict and openapi-schema-validator feed the Cascade structured-outputs scorer.
+schema = ["jsonschema>=4.20", "pyyaml>=6.0", "xmltodict>=0.14", "openapi-schema-validator>=0.6"]
 judge = ["openai>=1.59.9"]
 reasoning-gym = ["reasoning-gym>=0.1.25"]
 all = ["marin-verifyit[math,schema,judge,reasoning-gym]"]

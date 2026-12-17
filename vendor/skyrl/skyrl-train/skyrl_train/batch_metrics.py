@@ -83,6 +83,7 @@ def _facts_shaping_metrics(facts: Sequence[RowFacts]) -> dict[str, float]:
         else None
     )
     incidence = [value for group in facts for value in group.loop_incidence]
+    family_hits = [value for group in facts for value in group.loop_family_hits]
     groups = shaping_groups(last, len(lengths))
     violations = [value for group in facts for value in group.reasoning_span_violations]
     token_penalties = [value for group in facts for value in group.reasoning_span_token_penalties]
@@ -98,6 +99,7 @@ def _facts_shaping_metrics(facts: Sequence[RowFacts]) -> dict[str, float]:
         charged_loop_advantages=[],
         reasoning_span_token_penalties=[sum(token_penalties[row] for row in rows) for rows in groups],
         reasoning_span_incidence=[any(violations[row] for row in rows) for rows in groups],
+        loop_family_incidence=[family_hits[rows[-1]] for rows in groups],
     )
 
 

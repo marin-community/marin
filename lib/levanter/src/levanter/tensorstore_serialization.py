@@ -161,11 +161,11 @@ def build_kvstore_spec(path: str) -> dict:
         # a readable config path, even if that config is empty.
         if os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
             spec["aws_credentials"] = {"type": "environment"}
-        elif credentials_file := os.environ.get("AWS_SHARED_CREDENTIALS_FILE"):
+        elif (credentials_file := os.environ.get("AWS_SHARED_CREDENTIALS_FILE")) or os.environ.get("AWS_CONFIG_FILE"):
             spec["aws_credentials"] = {
                 "type": "profile",
                 "profile": os.environ.get("AWS_PROFILE") or "default",
-                "credentials_file": credentials_file,
+                "credentials_file": credentials_file or os.devnull,
                 "config_file": os.environ.get("AWS_CONFIG_FILE") or os.devnull,
             }
 
@@ -1775,8 +1775,11 @@ async def _stage_leaf(plan: _LeafReadPlan) -> tuple[jax.Array, int]:
 
 
 def _restore_replica_axis(value: jax.Array) -> jax.Array:
+    # Exactly one replica contributes each value and the others hold zeros, so bytewise sum
+    # preserves every checkpoint bit. Booleans cannot be bitcast; their bytes are 0 or 1.
+    if value.dtype == jnp.bool_:
+        return jnp.any(value, axis=0)
     bits = jax.lax.bitcast_convert_type(value, jnp.uint8)
-    # Exactly one replica contributes each value, so bytewise sum preserves every checkpoint bit.
     bits = jnp.sum(bits, axis=0, dtype=bits.dtype)
     return jax.lax.bitcast_convert_type(bits, value.dtype)
 
