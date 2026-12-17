@@ -21,10 +21,10 @@ Each grade runs in a fresh sandbox, in five steps:
    everything this uid writes is untrusted. Both files are named ``Task.lean``, so private names agree.
 3. The same uid runs Prime Intellect's ``lean-export``, which turns the compiled file into JSON proof data,
    and root copies the data.
-4. Root compares the two exports: every declaration of the frozen prefix that is not the target must be
-   back, with the same kind, universe parameters, elaborated type and, for a definition, elaborated value.
-   ``lean-verify`` only compares a target's dependencies, so a changed helper that the target never uses
-   would otherwise pass.
+4. Root compares the two exports: every declaration of the frozen prefix that is not the target and was
+   not Lean's own (see ``is_auxiliary``) must be back, with the same kind, universe parameters, elaborated
+   type and, for a definition, elaborated value. ``lean-verify`` only compares a target's dependencies, so a
+   changed helper that the target never uses would otherwise pass.
 5. Root runs ``lean-verify``, which replays the target in the kernel against the reference. The proof
    scores 1 only if it proves the reference's statement, keeps the reference's other declarations, and
    uses no axioms beyond ``propext``, ``Classical.choice`` and ``Quot.sound``.
@@ -388,9 +388,11 @@ target's dependencies: a theorem's proof may differ, since the reference only fi
 auxiliary declarations Lean made for one are compared through the declarations that use them."""
 EXPRESSION_FIELDS = frozenset({"type", "value"})
 """The fields of an exported declaration that hold a reference to its module's expression table."""
-MATCHER = re.compile(r"match_[0-9]+")
-"""A declaration the elaborator made for a ``match`` or a pattern binder, named after the position that made it
-first; two submissions may number them differently, so they are compared through their definitions."""
+AUXILIARY = re.compile(r"(?:_proof_[0-9]+|_example(?:_[0-9]+)?|_?match_[0-9]+)")
+"""The names Lean gives a declaration it made for another declaration or command: the ``_proof_1`` a shared proof
+term becomes, the ``_example`` an ``example`` leaves, and the ``match_1`` a ``match`` or a pattern binder becomes,
+numbered by the position that made it first. Two modules may number them differently, so they are compared
+through the declarations that use them."""
 SHOWN = 200
 """Characters of a malformed row a diagnostic quotes; proof data is untrusted input that may be arbitrarily
 long."""
@@ -407,13 +409,12 @@ def declaration_name(entry: dict) -> tuple:
 
 
 def is_auxiliary(name: tuple) -> bool:
-    """Whether ``name`` is one Lean writes for another declaration or command: the ``_proof_1`` a shared proof
-    term becomes, the ``match_1`` a ``match`` becomes, or the ``_example`` an ``example`` leaves. A reply does not
-    write those itself, so the submission need not repeat them, and they are compared through the declarations
-    that use them. A reply that names a declaration ``_proof_1`` itself is indistinguishable from Lean's, which
-    costs it nothing unless a declaration that uses it changed."""
+    """Whether ``name`` is one Lean writes for another declaration or command, as ``AUXILIARY`` describes. A
+    reply does not write those names itself, so the submission need not repeat them, and they are compared
+    through the declarations that use them; a reply that writes one by hand is indistinguishable from Lean's,
+    which costs it nothing unless a declaration that uses it changed."""
     last = name[-1]
-    return isinstance(last, str) and (last.startswith("_") or MATCHER.fullmatch(last) is not None)
+    return isinstance(last, str) and AUXILIARY.fullmatch(last) is not None
 
 
 def is_auxiliary_proof(entry: dict) -> bool:
@@ -449,21 +450,32 @@ class ExportedModule:
     levels: list
 
     @classmethod
-    def from_data(cls, data: object) -> "ExportedModule":
-        """The module ``data`` describes; ``ValueError`` if it is not one ``lean-export`` could have written."""
+    def from_data(cls, data: object, *, validate: bool = False) -> "ExportedModule":
+        """The module ``data`` describes; ``ValueError`` when ``data`` is not a proof-data object or one of its
+        declarations is not one ``lean-export`` writes. The tables' rows are checked as a comparison reads them,
+        or all at once with ``validate``, which a reference's own data can afford."""
         if not isinstance(data, dict):
             raise ValueError("proof data is not a JSON object")
         constants: dict[tuple, dict] = {}
         for entry in table(data, "constants"):
-            if not isinstance(entry, dict) or entry.get("kind") not in DECLARATION_FIELDS:
+            if not isinstance(entry, dict) or not isinstance(entry.get("kind"), str):
                 raise ValueError(f"proof data holds a declaration of no known kind: {entry!r}"[:SHOWN])
-            if not isinstance(entry.get("params"), list) or not isinstance(entry.get("type"), int):
+            kind = entry["kind"]
+            if kind not in DECLARATION_FIELDS:
+                raise ValueError(f"proof data holds a declaration of no known kind: {entry!r}"[:SHOWN])
+            missing = [field for field in DECLARATION_FIELDS[kind] if field not in entry]
+            if missing or not isinstance(entry.get("params"), list) or not isinstance(entry.get("type"), int):
                 raise ValueError(f"proof data holds a malformed declaration: {entry!r}"[:SHOWN])
             name = declaration_name(entry)
             if name in constants:
                 raise ValueError(f"proof data declares {'.'.join(map(str, name))} twice")
             constants[name] = entry
-        return cls(constants, table(data, "exprs"), table(data, "levels"))
+        module = cls(constants, table(data, "exprs"), table(data, "levels"))
+        if validate:
+            for table_, arities in ((module.expressions, EXPRESSION_ARITY), (module.levels, LEVEL_ARITY)):
+                for index in range(len(table_)):
+                    row(table_, index, arities)
+        return module
 
 
 def table(data: dict, key: str) -> list:
@@ -478,10 +490,10 @@ def row(table_: list, index: object, arities: dict[str, int]) -> list:
     """The row of ``table_`` that ``index`` names: an array whose first item is a tag of ``arities``, with the
     number of items that tag has."""
     if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(table_):
-        raise ValueError(f"proof data names no expression or level at {index!r}"[:200])
+        raise ValueError(f"proof data names no expression or level at {index!r}"[:SHOWN])
     value = table_[index]
     if not isinstance(value, list) or not value or arities.get(str(value[0])) != len(value):
-        raise ValueError(f"proof data holds a malformed expression or level: {value!r}"[:200])
+        raise ValueError(f"proof data holds a malformed expression or level: {value!r}"[:SHOWN])
     return value
 
 
@@ -590,8 +602,9 @@ class PrefixComparison:
         return expected[1:] == actual[1:]
 
     def same_constant(self, expected: list, actual: list) -> bool:
-        """Whether two constants are the same, or are the same declaration of each module under the different
-        names Lean gave the auxiliary declarations it made."""
+        """Whether two constant occurrences are the same: the same name at the same universe levels, or, for an
+        auxiliary proof term or a matcher without universe arguments, the same declaration under the different
+        name Lean gave it."""
         name, other = tuple(expected[1]), tuple(actual[1])
         if name == other:
             return self.same_levels(expected[2], actual[2])
@@ -657,7 +670,8 @@ def prefix_mismatch(reference: ExportedModule, submission: object, target: str) 
 
 
 def changed_declaration(reference: object, submission: object, target: str) -> Change | None:
-    """``prefix_mismatch`` for proof data still in the form ``lean-export`` wrote it; ``ValueError`` when either
+    """The declaration of the frozen prefix that ``submission`` changes or drops, compared with ``reference``,
+    both as ``lean-export`` wrote them; ``None`` when it keeps every one of them and ``ValueError`` when either
     is not proof data."""
     return prefix_mismatch(ExportedModule.from_data(reference), submission, target)
 
@@ -998,7 +1012,7 @@ def grade(contract: Contract, reply: bytes, steps: GraderSteps) -> tuple[float, 
     whichever step would have noticed it."""
     reference, reference_export = compile_reference(contract, steps)
     try:
-        frozen = ExportedModule.from_data(read_export(reference_export, MAX_PROOF_DATA))
+        frozen = ExportedModule.from_data(read_export(reference_export, MAX_PROOF_DATA), validate=True)
     except (OSError, ValueError) as error:
         raise GraderFailure(f"cannot read the reference's proof data: {error}") from error
     try:
@@ -1011,7 +1025,7 @@ def grade(contract: Contract, reply: bytes, steps: GraderSteps) -> tuple[float, 
     try:
         changed = prefix_mismatch(frozen, submitted, contract.target)
     except ValueError as error:
-        return 0.0, {"status": "proof_data_unreadable", "error": str(error)[:500]}
+        return 0.0, {"status": "proof_data_unreadable", "error": str(error)[:SHOWN]}
     if changed is not None:
         return 0.0, {"status": "changed_declaration", "declaration": changed.name, "error": changed.reason()}
     return verify_candidate(contract, reference, proof_data, steps)

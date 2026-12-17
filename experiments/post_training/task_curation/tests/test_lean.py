@@ -915,10 +915,6 @@ class ProofData:
         self.expressions: list[list] = []
         self.levels: list[list] = []
 
-    def level(self, *row: object) -> int:
-        self.levels.append(list(row))
-        return len(self.levels) - 1
-
     def expression(self, *row: object) -> int:
         self.expressions.append(list(row))
         return len(self.expressions) - 1
@@ -946,9 +942,8 @@ class ProofData:
         return {"constants": self.constants, "exprs": self.expressions, "levels": self.levels}
 
 
-def helper_module(*, value: int = 1, first: str = "helper", helper_type: str | None = None) -> dict:
-    """Proof data for ``def helper : Nat := 1`` and ``theorem t : True``, with the definition's ``value`` index, in
-    the order ``first`` names first."""
+def helper_module(*, first: str = "helper") -> dict:
+    """Proof data for ``def helper : Nat := 1`` and ``theorem t : True``, with ``first`` declared first."""
     data = ProofData()
     nat = data.expression("const", ["Nat"], [])
     one = data.expression("nat", 1)
@@ -957,10 +952,6 @@ def helper_module(*, value: int = 1, first: str = "helper", helper_type: str | N
     declarations = {"helper": lambda: data.definition("helper", nat, one), "t": lambda: data.theorem("t", true, trivial)}
     for name in (first, "t" if first == "helper" else "helper"):
         declarations[name]()
-    if helper_type is not None:
-        data.constants[0 if first == "helper" else 1]["type"] = data.expression("const", [helper_type], [])
-    if value != one:
-        data.constants[0 if first == "helper" else 1]["value"] = value
     return data.data()
 
 
