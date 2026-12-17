@@ -147,7 +147,8 @@ class MixtureDataset(AsyncDataset[T]):
         counts_after_stage = []
         unpermuted_ids_per_stage = []
 
-        cumulative_counts = np.zeros(len(self.datasets), dtype=np.int32)
+        # Cumulative counts reach billions of sequences on long runs, so keep them in int64.
+        cumulative_counts = np.zeros(len(self.datasets), dtype=np.int64)
 
         for stage_idx, (start_seq_index, stage_weights) in enumerate(self.weight_stages):
             counts_this_stage = self._compute_expected_counts_per_block(stage_weights, self.block_size)
@@ -172,7 +173,7 @@ class MixtureDataset(AsyncDataset[T]):
         expected = np.where(
             np.isclose(expected, nearest, rtol=0, atol=_INTEGER_ALLOCATION_TOLERANCE), nearest, expected
         )
-        _expected_values_per_block = expected.astype(np.int32)
+        _expected_values_per_block = expected.astype(np.int64)
 
         # handle remainder by adding to the largest dataset
         largest_dataset = np.argmax(_expected_values_per_block)
