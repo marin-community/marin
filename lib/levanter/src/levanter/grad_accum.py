@@ -19,7 +19,7 @@ from levanter.metrics import Metric
 from levanter.metrics import fold as fold_metric
 from levanter.pipeline import reshape_array_into_microbatches
 from levanter.utils.jax_utils import zeros_like_tree
-from levanter.utils.types import LossValueAndGrad, WeightedLossAux, aux_metrics
+from levanter.utils.types import LossAux, LossValueAndGrad
 
 Args = ParamSpec("Args")
 R = TypeVar("R")
@@ -42,16 +42,15 @@ def microbatched(
     Wraps a gradient-and-loss function so it runs over microbatches and accumulates the results.
 
     ``fn`` must return ``((loss, aux), grads)`` as produced by
-    ``eqx.filter_value_and_grad(loss_fn, has_aux=True)``. The wrapper averages the loss and ordinary
-    gradients across microbatches. Custom gradient state and metrics use their own reductions.
-    Named arrays with ``Batch`` and plain arrays whose leading dimension is ``Batch.size`` are split;
-    other inputs are reused for every microbatch.
+    ``eqx.filter_value_and_grad(loss_fn, has_aux=True)``, with ``aux`` a ``LossAux``. Each microbatch
+    reports its mean loss and the denominator used to compute it; a weight of one counts that mean
+    equally with the others. The wrapper scales the loss and ordinary gradients by that weight and
+    divides their sums by the total weight. Custom gradient state and metrics use their own
+    reductions. Named arrays with ``Batch`` and plain arrays whose leading dimension is ``Batch.size``
+    are split; other inputs are reused for every microbatch.
 
-    ``aux`` can be a metrics dict or ``WeightedLossAux``. With ``WeightedLossAux``, each
-    microbatch reports its mean loss and the denominator used to compute it. When the batch is
-    split, the wrapper scales the loss and ordinary gradients by that weight, divides their sums by
-    the total weight, and returns that total in ``aux``. Zero-weight microbatches must report finite
-    loss and ordinary gradients, and a zero total weight yields zero loss and ordinary gradients.
+    Zero-weight microbatches must report finite loss and ordinary gradients, and a zero total weight
+    yields zero loss and ordinary gradients.
 
     Args:
         fn: the value-and-grad function to wrap.
@@ -95,20 +94,15 @@ def microbatched(
             f"Got batch size {batch_size} and microbatch_size {microbatch_size}."
         )
 
+    def weighted_value_and_grad(*args, **kwargs):
+        (loss, aux), grads = cast(LossValueAndGrad, fn(*args, **kwargs))
+        weight = jnp.asarray(aux.weight, dtype=jnp.result_type(aux.weight, jnp.float32))
+        loss = _scale(loss, weight)
+        grads = _map_ordinary_grads(lambda g: _scale(g, weight), grads)
+        return (loss, LossAux(aux.metrics, weight)), grads
+
     @functools.wraps(fn)
     def wrapped_fn(*args, **kwargs):
-        # A loss declares a weight for each microbatch or it does not. Read that from the traced
-        # return type once, so the accumulation paths below stay explicit.
-        declares_weight = isinstance(eqx.filter_eval_shape(fn, *args, **kwargs)[0][1], WeightedLossAux)
-
-        def weighted_value_and_grad(*args, **kwargs):
-            (loss, aux), grads = cast(LossValueAndGrad, fn(*args, **kwargs))
-            if declares_weight:
-                weight = jnp.asarray(aux.weight, dtype=jnp.result_type(aux.weight, jnp.float32))
-                loss = loss * weight
-                grads = _map_ordinary_grads(lambda g: g * weight, grads)
-                aux = WeightedLossAux(aux.metrics, weight)
-            return (loss, aux), grads
 
         # first, determine the shape and make accumulator arrays
         r_shape = eqx.filter_eval_shape(weighted_value_and_grad, *args, **kwargs)
@@ -145,39 +139,40 @@ def microbatched(
 
             with jax.named_scope("accum"):
                 (acc_loss, acc_aux), acc_grads = acc
-                acc_metrics = aux_metrics(acc_aux)
-                this_metrics = aux_metrics(this_aux)
                 metrics = jax.tree_util.tree_map(
                     lambda a, b: fold_metric(a, b),
-                    acc_metrics,
-                    this_metrics,
+                    acc_aux.metrics,
+                    this_aux.metrics,
                     is_leaf=lambda x: isinstance(x, Metric),
                 )
 
-                if declares_weight:
-                    aux = WeightedLossAux(metrics, acc_aux.weight + this_aux.weight)
-                else:
-                    aux = metrics
+                aux = LossAux(metrics, acc_aux.weight + this_aux.weight)
                 grads = hq.accumulate_gradients(acc_grads, this_grads)
                 return hax.shard_with_axis_mapping(((acc_loss + this_loss, aux), grads), accum_axis_mapping)
 
         with jax.named_scope("microbatched"):
             (loss, aux), grads = hax.fold(loop, AccumStep)(acc, (batched_inputs, key))
 
-            # Average loss and grads over microbatches. Metrics handle their own reduction internally.
-            # Unweighted microbatches divide by the static count: a float32 weight array would promote
-            # bfloat16 gradients to float32 and change the accumulator dtype.
-            if declares_weight:
-                denominator = jnp.where(aux.weight > 0, aux.weight, 1.0)
-            else:
-                denominator = num_micro_steps
-            loss = loss / denominator
-            grads = _map_ordinary_grads(lambda g: g / denominator, grads)
+            # Divide the weighted sums by the total weight. Metrics handle their own reduction
+            # internally, and a batch with no weight at all gets zero loss and gradients.
+            denominator = jnp.where(aux.weight > 0, aux.weight, 1.0)
+            loss = _unscale(loss, denominator)
+            grads = _map_ordinary_grads(lambda g: _unscale(g, denominator), grads)
             acc = ((loss, aux), grads)
 
         return cast(R, acc)
 
     return wrapped_fn
+
+
+def _scale(value, weight):
+    """Multiply ``value`` by ``weight`` without promoting the value's dtype."""
+    return value * weight.astype(value.dtype)
+
+
+def _unscale(value, weight):
+    """Divide ``value`` by ``weight`` without promoting the value's dtype."""
+    return value / weight.astype(value.dtype)
 
 
 def _map_ordinary_grads(fn, grads):

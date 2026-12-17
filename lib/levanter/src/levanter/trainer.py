@@ -94,7 +94,7 @@ from levanter.utils.hardware_topology import hardware_topology_summary
 from levanter.utils.jax_utils import zeros_like_tree
 from levanter.utils.mesh import MeshConfig, create_mesh_from_axis_specs
 from levanter.utils.tree_utils import inference_mode
-from levanter.utils.types import ComputeLossFunction, FilterSpec, WeightedLossAux, aux_metrics
+from levanter.utils.types import ComputeLossFunction, FilterSpec, LossAux, loss_aux
 
 logger = pylogging.getLogger(__name__)
 
@@ -246,12 +246,10 @@ class WrappedLossFunction:
     def __call__(self, model, *batch, **batch_kwargs) -> Tuple[Scalar, Dict[str, Metric]]:
         """Return the scalar loss and wrapped metrics."""
         loss, aux = self.with_aux(model, *batch, **batch_kwargs)
-        return loss, aux_metrics(aux)
+        return loss, aux.metrics
 
-    def with_aux(
-        self, model, *batch, **batch_kwargs
-    ) -> tuple[Scalar, dict[str, Metric] | WeightedLossAux[dict[str, Metric]]]:
-        """Return the loss, wrapped metrics, and any accumulation weight."""
+    def with_aux(self, model, *batch, **batch_kwargs) -> tuple[Scalar, LossAux[dict[str, Metric]]]:
+        """Return the loss, wrapped metrics, and the weight of the loss mean."""
         with hax.axis_mapping(self._compute_axis_mapping):
             model = self._mp.cast_to_compute(model)
             result = self._raw_fn(model, *batch, **batch_kwargs)
@@ -262,13 +260,13 @@ class WrappedLossFunction:
             loss = result
             aux = {}
 
-        metrics = aux_metrics(aux)
-        if not isinstance(metrics, Mapping):
-            raise ValueError(f"Expected a metrics mapping, got {type(metrics)}")
+        aux = loss_aux(aux)
+        if not isinstance(aux.metrics, Mapping):
+            raise ValueError(f"Expected a metrics mapping, got {type(aux.metrics)}")
 
         # Auto-wrap plain values into Metric objects
         wrapped_metrics = {}
-        for key, value in metrics.items():
+        for key, value in aux.metrics.items():
             if isinstance(value, Metric):
                 wrapped_metrics[key] = value
             else:
@@ -276,11 +274,7 @@ class WrappedLossFunction:
                 wrapped_metrics[key] = auto_metric_from_name(key, value)
 
         mean_loss = loss.mean() if isinstance(loss, hax.NamedArray) else jnp.mean(loss)
-        # Keep the shape the loss chose: a plain metrics mapping counts every microbatch equally, and
-        # scaling that path by a float32 weight of one would change the accumulation dtype.
-        if isinstance(aux, WeightedLossAux):
-            return _ensure_scalar(mean_loss), WeightedLossAux(wrapped_metrics, aux.weight)
-        return _ensure_scalar(mean_loss), wrapped_metrics
+        return _ensure_scalar(mean_loss), LossAux(wrapped_metrics, aux.weight)
 
 
 class Trainer:
@@ -305,7 +299,7 @@ class Trainer:
             config:  the trainer config
             optimizer: the optimizer, e.g. `optax.adam(1e-3)` or produced by [levanter.optim.OptimizerConfig][]
             loss_fn: a JIT-compatible, side-effect-free function of the model and batch inputs that returns a scalar
-                loss or ``(loss, aux)``. Use a metrics mapping for ``aux``, or ``WeightedLossAux`` with the metrics and the
+                loss or ``(loss, aux)``. Use a metrics mapping for ``aux``, or a ``LossAux`` with the metrics and the
                 denominator of a weighted mean loss. Metrics are logged with train and evaluation prefixes.
         """
         self.hooks = TrainerHooks()
@@ -824,7 +818,7 @@ class Trainer:
         with hax.axis_mapping(self.compute_axis_mapping):
             (loss, aux), grads = grad_fn(*batch, **batch_kwargs)
 
-        return loss, grads, aux_metrics(aux)
+        return loss, grads, aux.metrics
 
     def write_artifact(self, name: str, artifact: Any, type: Optional[str] = None):
         """Saves an artifact to disk (in the run dir) and logs it to the tracker."""

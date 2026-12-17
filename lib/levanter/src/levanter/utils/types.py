@@ -28,23 +28,23 @@ LossMetrics = Mapping[str, Metric | Scalar]
 MetricsT = TypeVar("MetricsT", bound=LossMetrics, covariant=True)
 
 
-class WeightedLossAux(NamedTuple, Generic[MetricsT]):
-    """Metrics and the total nonnegative weight used to compute a mean loss."""
+class LossAux(NamedTuple, Generic[MetricsT]):
+    """A loss function's metrics and the weight of the mean loss they summarize.
+
+    ``weight`` is the denominator of that mean, such as the number of supervised tokens. A weight of
+    one counts the mean equally with the other microbatches.
+    """
 
     metrics: MetricsT
-    weight: Scalar
+    weight: Scalar = 1.0
 
 
-_MetricsT = TypeVar("_MetricsT", bound=LossMetrics)
+def loss_aux(aux: LossMetrics | LossAux[LossMetrics] | object) -> LossAux[LossMetrics]:
+    """Normalize a loss function's aux: a plain metrics mapping counts each microbatch equally."""
+    return aux if isinstance(aux, LossAux) else LossAux(aux)  # type: ignore[arg-type]
 
 
-def aux_metrics(aux: _MetricsT | WeightedLossAux[_MetricsT]) -> _MetricsT:
-    """Metrics of a loss aux value, with or without an accumulation weight."""
-    return aux.metrics if isinstance(aux, WeightedLossAux) else aux
-
-
-LossAux = LossMetrics | WeightedLossAux[LossMetrics]
-LossValueAndGrad = tuple[tuple[Scalar, LossAux], PyTree]
+LossValueAndGrad = tuple[tuple[Scalar, LossAux[LossMetrics]], PyTree]
 
 
 class ComputeLossFunction(Protocol[M_con, X]):
@@ -60,4 +60,4 @@ class ComputeLossFunction(Protocol[M_con, X]):
         reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
         reduction_axis: Optional[hax.AxisSelection] = None,
         **kwargs,
-    ) -> Scalar | hax.NamedArray | tuple[Scalar | hax.NamedArray, LossMetrics | WeightedLossAux[LossMetrics]]: ...
+    ) -> Scalar | hax.NamedArray | tuple[Scalar | hax.NamedArray, LossMetrics | LossAux[LossMetrics]]: ...

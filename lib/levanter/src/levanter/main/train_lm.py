@@ -42,7 +42,7 @@ from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.training_control import TrainingDashboard
 from levanter.utils.jax_utils import parameter_count
-from levanter.utils.types import WeightedLossAux
+from levanter.utils.types import LossAux
 
 logger = logging.getLogger(__name__)
 
@@ -249,7 +249,7 @@ def main(config: TrainLmConfig):
         if config.token_weighted_accumulation:
             Pos = example.tokens.resolve_axis(model.Pos.name)
             weights = next_token_loss_weight(Pos, example.loss_weight).broadcast_to(example.tokens.axes)
-            return loss, WeightedLossAux(metrics, hax.sum(weights.astype(loss.dtype)).scalar())
+            return loss, LossAux(metrics, hax.sum(weights.astype(loss.dtype)).scalar())
         return loss, metrics
 
     # Using the trainer as a context manager does 3 things:

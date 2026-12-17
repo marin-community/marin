@@ -12,11 +12,12 @@ import optax
 import jmp
 import pytest
 
+from levanter.tracker import NoopConfig
 from levanter.tracker.json_file import JsonFileTrackerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import TrainerState
 from levanter.utils.mesh import MeshConfig
-from levanter.utils.types import WeightedLossAux
+from levanter.utils.types import LossAux
 
 BF16_POLICY = "p=bf16,c=bf16"
 
@@ -102,7 +103,7 @@ def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
         squared_error = (model - batch.values) ** 2
         mean_loss = hax.nn.loss.maybe_reduce_loss(squared_error, hax.mean, None, where=None, weight=batch.weights)
         metrics = {"max_squared_error": hax.max(squared_error).scalar()}
-        return mean_loss, WeightedLossAux(metrics, hax.sum(batch.weights).scalar())
+        return mean_loss, LossAux(metrics, hax.sum(batch.weights).scalar())
 
     config = TrainerConfig(
         id="weighted-microbatches",
@@ -128,3 +129,35 @@ def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
     np.testing.assert_allclose(info.state.model, reference_update, rtol=1e-6)
     metrics = json.loads((tmp_path / "eval_results.json").read_text())
     assert metrics["train/max_squared_error"] == float(jnp.max(squared_error))
+
+
+def test_unweighted_microbatches_keep_the_gradient_dtype():
+    """The default weight of one must not promote a bfloat16 gradient to float32."""
+    device_count = jax.device_count()
+    Batch = hax.Axis("batch", 2 * device_count)
+    config = TrainerConfig(
+        id="unweighted-gradient-dtype",
+        train_batch_size=Batch.size,
+        per_device_parallelism=1,
+        mp=jmp.get_policy(BF16_POLICY),
+        mesh=MeshConfig(axes={"data": 1, "model": 1, "replica": 1, "context": 1}),
+        tracker=NoopConfig(),
+        require_accelerator=False,
+        log_jaxprs=False,
+        log_xla_hlo=False,
+    )
+
+    def loss(model, batch, *, key=None):
+        squared_error = (model - batch) ** 2
+        return squared_error.mean().scalar(), {"squared_error": squared_error.mean().scalar()}
+
+    trainer = Trainer(config, optax.sgd(0.1), loss, add_default_hooks=False)
+    model = jnp.asarray(2.0, jnp.bfloat16)
+    batch = hax.named(jnp.arange(Batch.size, dtype=jnp.bfloat16), Batch)
+
+    with trainer:
+        loss_value, grads, metrics = trainer._compute_gradients_microbatched(model, batch)
+
+    assert loss_value.dtype == jnp.bfloat16
+    assert grads.dtype == jnp.bfloat16
+    assert set(metrics) == {"squared_error"}
