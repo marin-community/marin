@@ -141,8 +141,6 @@ def tiny_training_config(
             "max_turns": max_turns,
             "inference_stats_interval": 0,
             "sampling_params": {"max_generate_length": 16},
-            # Each retention storage operation spawns a process that re-imports the entrypoint.
-            "trajectory_retention": {"enabled": False},
         },
         # Local workers read a warm page cache, so they start together.
         "trajectory_runner": {"rollout_workers": {"num_workers": 2, "cpus_per_worker": 1, "start_interval_seconds": 0}},
