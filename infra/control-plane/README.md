@@ -136,12 +136,7 @@ rm -f /tmp/state.json
    [the hub config](../../lib/iris/config/marin.yaml). Preview and apply read the hub's
    synced principal directory using the stack's Kubernetes context. For a fresh cluster,
    use an empty list until VSO syncs the directory. Set scheduling limits on the hub
-   and grant submission separately on each approved spoke. On `cw-us-east-02a`,
-   `irisHumanPolicyId` and `irisServicePolicyId` adopt the live reusable Cloudflare
-   Access policies in code via Pulumi `import_` (which warns in `pulumi preview` and
-   fails `pulumi up` if any declared input differs from live; verify no import mismatch
-   warning in `pulumi preview` before running `up`). Remove those two config keys after
-   the first apply adopts them into state.
+   and grant submission separately on each approved spoke.
 2. Preview and apply with `enableDnsCutover: false`:
 
 ```bash

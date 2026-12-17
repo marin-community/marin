@@ -744,21 +744,12 @@ def test_cloudflare_access_gating_and_policy_isolation(
         }
         assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
-        reusable_policies = {
-            r.name: r for r in mocks.resources if r.typ == "cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy"
-        }
-        human_policy = reusable_policies["access-policy-iris-human"]
-        human_includes = human_policy.inputs["includes"]
-        assert is_rpc_secret(human_includes)
-        assert any(
-            inc.get("email", {}).get("email") == "contractor@example.org" for inc in unwrap_rpc_secret(human_includes)
-        )
+        policies = apps[IRIS_PUBLIC_HOST]["policies"]
+        assert is_rpc_secret(policies)
+        iris_policies = {p["name"]: p for p in unwrap_rpc_secret(policies)}
+        iris_includes = iris_policies["Iris Human SSO"]["includes"]
+        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in iris_includes)
 
-        # Iris attaches both reusable policies by ID and leaves cookie flags unset as live.
-        assert apps[IRIS_PUBLIC_HOST]["policies"] == [
-            {"id": "access-policy-iris-human-id", "precedence": 1},
-            {"id": "access-policy-iris-service-id", "precedence": 2},
-        ]
         assert "httpOnlyCookieAttribute" not in apps[IRIS_PUBLIC_HOST]
         assert "enableBindingCookie" not in apps[IRIS_PUBLIC_HOST]
         assert "sameSiteCookieAttribute" not in apps[IRIS_PUBLIC_HOST]

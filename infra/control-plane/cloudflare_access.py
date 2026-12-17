@@ -23,10 +23,6 @@ OPENBAO_PUBLIC_HOST = "openbao.oa.dev"
 FINELOG_PUBLIC_HOST = "finelog.oa.dev"
 LOOM_PUBLIC_HOST = "loom.oa.dev"
 
-IRIS_APP_NAME = "iris"
-IRIS_HUMAN_POLICY_NAME = "iris - Allow humans (openathena.ai)"
-IRIS_SERVICE_POLICY_NAME = "iris - Service Auth (machine callers)"
-
 IRIS_SESSION_DURATION = "24h"
 GRAFANA_SESSION_DURATION = "8h"
 SERVICE_TOKEN_DURATION = "8760h"
@@ -63,8 +59,6 @@ class CloudflareAccessArgs:
     iris_allowed_email_domain: str = "openathena.ai"
     iris_allowed_emails: tuple[str, ...] = ()
     iris_allowed_idps: tuple[str, ...] = ()
-    iris_human_policy_import_id: str | None = None
-    iris_service_policy_import_id: str | None = None
     enable_dns_cutover: bool = False
     enable_grafana_cutover: bool = False
 
@@ -88,36 +82,22 @@ def build_iris_human_includes(
     *,
     email_domain: str,
     allowed_emails: tuple[str, ...],
-) -> list[cloudflare.ZeroTrustAccessPolicyIncludeArgs]:
-    """Build reusable Access policy include rules for human SSO to `iris.oa.dev`."""
-    includes: list[cloudflare.ZeroTrustAccessPolicyIncludeArgs] = [
-        cloudflare.ZeroTrustAccessPolicyIncludeArgs(
-            email_domain=cloudflare.ZeroTrustAccessPolicyIncludeEmailDomainArgs(
-                domain=email_domain,
-            )
-        )
-    ]
-    for email in allowed_emails:
-        includes.append(
-            cloudflare.ZeroTrustAccessPolicyIncludeArgs(
-                email=cloudflare.ZeroTrustAccessPolicyIncludeEmailArgs(email=pulumi.Output.secret(email))
-            )
-        )
-    return includes
-
-
-def build_domain_only_app_includes(
-    *,
-    email_domain: str,
 ) -> list[cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs]:
-    """Build inline Access application policy include rules for domain-only human SSO."""
-    return [
+    """Build Access policy include rules for human SSO to `iris.oa.dev`."""
+    includes: list[cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs] = [
         cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
             email_domain=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailDomainArgs(
                 domain=email_domain,
             )
         )
     ]
+    for email in allowed_emails:
+        includes.append(
+            cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
+                email=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailArgs(email=pulumi.Output.secret(email))
+            )
+        )
+    return includes
 
 
 class CloudflareControlPlaneAccess(pulumi.ComponentResource):
@@ -150,65 +130,37 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             )
 
         service_token_includes = [
-            cloudflare.ZeroTrustAccessPolicyIncludeArgs(
-                service_token=cloudflare.ZeroTrustAccessPolicyIncludeServiceTokenArgs(
+            cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
+                service_token=cloudflare.ZeroTrustAccessApplicationPolicyIncludeServiceTokenArgs(
                     token_id=token.id,
                 )
             )
             for token in self.service_tokens.values()
         ]
 
-        human_policy_opts = pulumi.ResourceOptions(
-            parent=self,
-            provider=provider,
-            import_=(
-                f"{args.account_id}/{args.iris_human_policy_import_id}" if args.iris_human_policy_import_id else None
-            ),
-        )
-        service_policy_opts = pulumi.ResourceOptions(
-            parent=self,
-            provider=provider,
-            import_=(
-                f"{args.account_id}/{args.iris_service_policy_import_id}" if args.iris_service_policy_import_id else None
-            ),
-        )
-
-        self.iris_human_policy = cloudflare.ZeroTrustAccessPolicy(
-            "access-policy-iris-human",
-            account_id=args.account_id,
-            name=IRIS_HUMAN_POLICY_NAME,
-            decision="allow",
-            includes=build_iris_human_includes(
-                email_domain=args.iris_allowed_email_domain,
-                allowed_emails=args.iris_allowed_emails,
-            ),
-            opts=human_policy_opts,
-        )
-        self.iris_service_policy = cloudflare.ZeroTrustAccessPolicy(
-            "access-policy-iris-service",
-            account_id=args.account_id,
-            name=IRIS_SERVICE_POLICY_NAME,
-            decision="non_identity",
-            includes=service_token_includes,
-            opts=service_policy_opts,
-        )
-
         self.iris_app = cloudflare.ZeroTrustAccessApplication(
             "access-app-iris",
             account_id=args.account_id,
-            name=IRIS_APP_NAME,
+            name="iris",
             domain=IRIS_PUBLIC_HOST,
             type="self_hosted",
             session_duration=IRIS_SESSION_DURATION,
             allowed_idps=list(args.iris_allowed_idps),
             policies=[
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(
-                    id=self.iris_human_policy.id,
+                    name="Iris Human SSO",
+                    decision="allow",
                     precedence=1,
+                    includes=build_iris_human_includes(
+                        email_domain=args.iris_allowed_email_domain,
+                        allowed_emails=args.iris_allowed_emails,
+                    ),
                 ),
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(
-                    id=self.iris_service_policy.id,
+                    name="Iris Service Tokens",
+                    decision="non_identity",
                     precedence=2,
+                    includes=service_token_includes,
                 ),
             ],
             opts=cf_opts,
@@ -229,8 +181,9 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                     name="Grafana Human SSO",
                     decision="allow",
                     precedence=1,
-                    includes=build_domain_only_app_includes(
+                    includes=build_iris_human_includes(
                         email_domain=args.iris_allowed_email_domain,
+                        allowed_emails=(),
                     ),
                 ),
             ],
