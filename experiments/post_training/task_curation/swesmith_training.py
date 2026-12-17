@@ -7,7 +7,6 @@ import json
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -18,12 +17,12 @@ from rigging.filesystem.transfer import copy
 from shellbox.machine import NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
-from taskcompendium.models import AgentMachine, FileReward, NoGrader, ScriptGrader, TaskSpec
-from taskcompendium.runtime.resources import write_resources
+from taskcompendium.importers.harbor.package import JobSettings
+from taskcompendium.models import AgentMachine, FileReward, ScriptGrader, TaskSpec
 
 from experiments.evaluation.benchmarks.harbor import image_lock
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
+from experiments.post_training.task_curation.sealed_harbor import lower_sealed_wrapper
 from experiments.post_training.task_curation.selection import (
     PARQUET_BATCH_ROWS,
     SUMMARY_FILENAME,
@@ -52,23 +51,16 @@ _PI_LOCK_PACKAGE = "node_modules/@earendil-works/pi-coding-agent"
 
 def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_digests: Mapping[str, str]) -> TaskSpec:
     """Lower one sealed wrapper using its own bootstrap, image, and verifier."""
-    if task.source.dataset != SWESMITH_DATASET or not isinstance(task.grader, NoGrader) or "harbor" not in task.tags:
+    if task.source.dataset != SWESMITH_DATASET or "harbor" not in task.tags:
         raise ValueError(f"Expected a released SWESmith task wrapper: {task.id}")
-    with TemporaryDirectory(prefix="swesmith-package-") as directory:
-        package = Path(directory) / "task"
-        write_resources(task.resources.verifier, package)
+
+    def job(package: Path) -> JobSettings:
         lock = json.loads((package / _PI_LOCK).read_text())
         if lock.get("packages", {}).get(_PI_LOCK_PACKAGE, {}).get("version") != SWESMITH_PI_VERSION:
             raise ValueError(f"SWESmith package does not lock Pi {SWESMITH_PI_VERSION}: {task.id}")
-        lowered = lower_package(
-            package,
-            task_id=task.id,
-            source=task.source,
-            rule=PackageTests(),
-            image_digests=image_digests,
-            job=JobSettings(verifier_timeout=VERIFIER_TIMEOUT, setup_timeout=machine.startup_timeout),
-        )
-    native = lowered.task
+        return JobSettings(verifier_timeout=VERIFIER_TIMEOUT, setup_timeout=machine.startup_timeout)
+
+    native = lower_sealed_wrapper(task, task.resources.verifier, image_digests=image_digests, job=job)
     requirements = native.environment_requirements
     if native.environment_requirements.setup_commands[1:] != task.environment_requirements.setup_commands:
         raise ValueError(f"Archived setup does not match the admitted SWESmith setup: {task.id}")
@@ -84,13 +76,7 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
     reward = native.grader.reward
     assert isinstance(reward, FileReward)
     grader = native.grader.model_copy(update={"reward": reward.model_copy(update={"pass_above": 0.0})})
-    return native.model_copy(
-        update={
-            "tags": task.tags,
-            "labels": task.labels,
-            "grader": grader,
-        }
-    )
+    return native.model_copy(update={"grader": grader})
 
 
 def _convert_training(
