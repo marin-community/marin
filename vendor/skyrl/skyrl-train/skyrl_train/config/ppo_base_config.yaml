@@ -523,8 +523,7 @@ trajectory_runner:
   max_concurrent_training_machine_tasks: null
   # One worker pool executes all task families.
   rollout_workers:
-    # Pin workers to the driver or spread their working sets across Ray nodes.
-    # Spread requires a trainer.export_path shared by the driver and all rollout workers.
+    # Pin workers to the driver or spread them across Ray nodes with a shared trainer.export_path.
     placement: driver
     num_workers: 4
     cpus_per_worker: 8
