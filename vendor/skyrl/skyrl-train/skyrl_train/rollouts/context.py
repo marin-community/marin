@@ -60,6 +60,7 @@ from skyrl_train.rollouts.buffer import (
 from skyrl_train.rollouts.loader import PromptLoader, PromptLoaderState, PromptGroupDataset, PromptOrder, SeededPasses
 from skyrl_train.rollouts.payloads import MemoryPayloads, ObjectStorePayloads, PayloadStore
 from skyrl_train.rollouts.payloads import RolloutReader, PAYLOAD_IO_THREADS
+from skyrl_train.rollout_diagnostics import GroupDisposition
 from skyrl_train.rollout_observability import dispatch_wait, observe_rollout_call, record_group_disposition
 from skyrl_train.rollouts.workers import RolloutWorkers
 from skyrl_train.telemetry import record_generated_work, record_rollout_buffer
@@ -90,6 +91,7 @@ class RolloutBatchMetadata:
     batch_id: int
     groups: tuple[AdmittedRollout, ...]
     metrics: dict[str, float]
+    dispositions: tuple[GroupDisposition, ...]
 
 
 def prompt_order_from_config(config: DictConfig, dataset: PromptGroupDataset) -> PromptOrder:
@@ -342,6 +344,7 @@ class TrainingContext:
         """Wait for a selected batch without reading its trajectory payloads."""
         loop = asyncio.get_running_loop()
         groups: list[AdmittedRollout] = []
+        dispositions: list[GroupDisposition] = []
         deadline = loop.time() + stall_timeout
         while True:
             timeout = max(deadline - loop.time(), 0.0)
@@ -349,6 +352,7 @@ class TrainingContext:
             await self._release(admission)
             for policy_step, work in admission.generated:
                 record_generated_work(work, policy_step)
+            dispositions.extend(admission.dispositions)
             if self._rollout_spans:
                 for outcome in admission.dispositions:
                     record_group_disposition(outcome, step=self._policy_step)
@@ -369,6 +373,7 @@ class TrainingContext:
                     self._policy_step,
                     tuple(groups),
                     {**admission.selection.metrics, **self.loader.observe(admission.selection.judged)},
+                    tuple(dispositions),
                 )
 
     async def state_dict(self) -> TrainingContextState:

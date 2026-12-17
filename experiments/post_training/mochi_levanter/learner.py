@@ -25,7 +25,7 @@ from experiments.grug.moe_hero_ep.train import GrugTrainState, _router_bias, _tr
 from experiments.post_training.mochi_levanter.objective import (
     HeadScores,
     PolicyConfig,
-    policy_loss_sum,
+    policy_token_losses,
     projection_statistics,
 )
 from experiments.post_training.mochi_levanter.replay import PackedBatch
@@ -144,7 +144,7 @@ def _numerator(params: Transformer, batch: PackedBatch, config: LearnerConfig, *
         if batch.score_behavior_logprobs is None:
             raise ValueError("Score centering requires behavior top-k probabilities")
         head = HeadScores(scores[..., 1:], batch.score_behavior_logprobs, batch.score_old_logprobs)
-    loss = policy_loss_sum(
+    losses = policy_token_losses(
         scores[..., 0],
         advantages=batch.advantages,
         loss_mask=batch.loss_mask,
@@ -157,8 +157,9 @@ def _numerator(params: Transformer, batch: PackedBatch, config: LearnerConfig, *
     statistics = None
     if entropy is not None:
         entropy_sum = jnp.sum(jnp.where(batch.loss_mask > 0, entropy * batch.loss_mask, 0.0))
-        statistics = (scores[..., 0], entropy_sum, router["replayed_tokens"])
-    return loss, (router["capacity_overflow_per_layer"], statistics)
+        nonfinite_loss = (batch.loss_mask > 0) & ~jnp.isfinite(losses)
+        statistics = (scores[..., 0], entropy_sum, router["replayed_tokens"], nonfinite_loss)
+    return jnp.sum(losses), (router["capacity_overflow_per_layer"], statistics)
 
 
 def initialize_learner(model: Transformer, config: LearnerConfig) -> GrugTrainState:
@@ -187,6 +188,12 @@ def _reload_after_backward(host_tree, grad_norm: jax.Array):
     # gradient. Otherwise XLA can keep the reload live throughout the layer scan.
     _, ready = jax.lax.optimization_barrier((grad_norm, host_tree))
     return _tree_to_memory_kind(ready, "device")
+
+
+def _gradient_norm(grads) -> tuple[jax.Array, jax.Array]:
+    """Return ``optax.global_norm`` and the count of parameter arrays whose squared gradient sum is nonfinite."""
+    squares = [jnp.sum(jnp.square(leaf)) for leaf in jax.tree.leaves(grads)]
+    return jnp.sqrt(sum(squares)), jnp.count_nonzero(~jnp.isfinite(jnp.stack(squares)))
 
 
 def loss_totals(mask: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -253,12 +260,16 @@ def batch_gradients(weights: Transformer, batch: PackedBatch, config: LearnerCon
         loss = values.sum()
         drops = overflow.sum(axis=0)
 
-    metrics = {"grad_norm": optax.global_norm(grads), "loss": loss, "dropped": drops, "loss_tokens": loss_tokens}
+    grad_norm, nonfinite_grad = _gradient_norm(grads)
+    metrics = {"grad_norm": grad_norm, "loss": loss, "dropped": drops, "loss_tokens": loss_tokens}
     if statistics is not None:
-        actions, entropy_sums, replayed = statistics
+        actions, entropy_sums, replayed, nonfinite_loss = statistics
         metrics["replayed_tokens"] = replayed.sum()
         metrics["action_log_probs"] = jax.sharding.reshard(actions, P(None, _BATCH_AXES, "context"))
         metrics["policy_entropy"] = entropy_sums.sum() / denominator
+        metrics["nonfinite_loss"] = jax.sharding.reshard(nonfinite_loss, P(None, _BATCH_AXES, "context"))
+        metrics["nonfinite_loss_tokens"] = jnp.count_nonzero(nonfinite_loss)
+        metrics["nonfinite_grad"] = nonfinite_grad
     return grads, metrics
 
 

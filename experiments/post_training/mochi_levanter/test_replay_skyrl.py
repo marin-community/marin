@@ -6,6 +6,8 @@
 import asyncio
 import importlib.util
 import json
+import math
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,10 +26,23 @@ from experiments.post_training.mochi_levanter.replay_online import (
 
 if importlib.util.find_spec("skyrl_train") is not None:
     import torch
+    from finestore.rl.run_diagnostics import (
+        Fate,
+        FateReason,
+        NonfiniteCounts,
+        NonfiniteField,
+        TraceFlag,
+        iter_token_traces,
+        read_rollout_fates,
+        read_update_health,
+    )
+    from finestore.rl.run_records import run_records_root
+    from finestore.store import DataStore
     from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, score_export_lease_path
     from omegaconf import open_dict
     from rigging.filesystem.distributed_lock import create_lock
     from rolloutengine.models import ModelTurn
+    from skyrl_train import run_diagnostics
     from skyrl_train.config.utils import get_default_config
     from skyrl_train.config.worker_environment import configured_ray_worker_environment
     from skyrl_train.dataset.preprocess import convert_prompts_responses_to_batch_tensors
@@ -36,7 +51,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
     from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
     from skyrl_train.inference_engines.vllm.route_capture import response_routes
-    from skyrl_train.rollouts.buffer import RolloutBuffer
+    from skyrl_train.rollouts.buffer import RolloutBuffer, RolloutGroup, RowFacts
     from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
     from skyrl_train.rollouts.loader import PromptLoaderState
     from skyrl_train.rollouts.task_projections import WholeTaskProjection
@@ -45,6 +60,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from skyrl_train.training_batch import TrainingInputBatch
     from skyrl_train.trajectory_runners.trajectory_processing import concatenate_trajectory_batches, token_reward_rows
     from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch
+    from skyrl_train.utils.tracking import RecordsTarget
     from taskcompendium.grading_result import GradeResult, Outcome
     from tests.cpu.task_specs import lowered_task, task_input, text_task
     from tests.cpu.test_prompt_quarantine import Prompts
@@ -54,7 +70,12 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from experiments.post_training.mochi_levanter.replay_capture import _credit
     from experiments.post_training.mochi_levanter.sync_benchmark_process import native_environment
     from experiments.post_training.mochi_levanter.training_driver import MochiExperiment, MochiTrainer
-    from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup, ordered_actions
+    from experiments.post_training.mochi_levanter.training_group import (
+        LevanterPolicyGroup,
+        RejectedUpdate,
+        collected_update,
+        ordered_actions,
+    )
 else:
     pytest.skip("Requires the SkyRL CPU environment", allow_module_level=True)
 
@@ -116,6 +137,28 @@ def test_learner_scores_follow_admission_order_across_expert_and_context_shards(
     np.testing.assert_array_equal(ordered_actions(ranks), [0, 2, 3, 5, 6, 8, 9, 11])
 
 
+def test_policy_group_rejects_a_nonfinite_update_with_every_ranks_loss_flags():
+    def ranks(metrics, flags):
+        actions = (np.array([-1.0, -2.0]),), (np.array([np.nan]),)
+        return [
+            {"metrics": metrics, "action_log_probs": scores, "nonfinite_loss": flagged}
+            for scores, flagged in zip(actions, flags, strict=True)
+        ]
+
+    metrics = {"step": 4, "loss": math.nan, "grad_norm": math.nan, "nonfinite_loss_tokens": 1}
+    with pytest.raises(RejectedUpdate, match="Invalid PPO update at step 4") as raised:
+        collected_update(ranks(metrics, [(np.array([False, False]),), (np.array([True]),)]))
+    np.testing.assert_array_equal(raised.value.nonfinite_loss, [False, False, True])
+    np.testing.assert_array_equal(raised.value.actions, [-1.0, -2.0, np.nan])
+    # A nonfinite gradient with finite loss terms is rejected without per-token flags.
+    gradient = metrics | {"loss": 0.5, "nonfinite_loss_tokens": 0}
+    with pytest.raises(RejectedUpdate) as raised:
+        collected_update(ranks(gradient, [None, None]))
+    assert raised.value.nonfinite_loss is None
+    finite = gradient | {"grad_norm": 0.7}
+    assert collected_update(ranks(finite, [None, None]))[0] == finite
+
+
 def test_nccl_memory_mode_agrees_across_publication_workers(monkeypatch):
     cfg = get_default_config()
     with open_dict(cfg):
@@ -139,7 +182,7 @@ def test_separate_old_scores_keep_learner_drift_distinct_from_rollout_mismatch()
             "correction_weights": torch.tensor([[0.25, torch.nan, 1.0]]),
         }
     )
-    metrics = policy_metrics(
+    metrics, decisions = policy_metrics(
         data,
         np.array([-1, -3], np.float32),
         algorithm=get_default_config().trainer.algorithm,
@@ -149,6 +192,8 @@ def test_separate_old_scores_keep_learner_drift_distinct_from_rollout_mismatch()
     assert metrics["policy/log_ratio_mean"] == pytest.approx(0.5)
     assert metrics["policy/mismatch/pooled/log_ratio_mean"] == pytest.approx(-0.5)
     assert metrics["policy/ppo_clip_ratio"] == pytest.approx(0.5)
+    # The first action's ratio e against its old score clips its positive advantage at the upper bound.
+    assert (decisions.clipped_high.tolist(), decisions.clipped_low.tolist()) == ([True, False], [False, False])
     assert metrics["policy/correction/weight_mean"] == pytest.approx(0.625)
 
 
@@ -336,6 +381,119 @@ def test_levanter_driver_preserves_behavior_heads_through_rloo_and_replay(driver
     cfg.generator.sampling_params.logprobs = 0
     uncentered = trainer.convert_to_training_input(trajectory, ["a", "a"])
     assert "score_topk_indices" not in uncentered
+
+
+def _two_row_group(uid: str, rollout_ids: list[str], rewards: tuple[float, float]):
+    trajectory = dict(
+        prompt_token_ids=[[2, 3], [2, 3]],
+        response_ids=[[4, 5, 6], [7]],
+        loss_masks=[[1, 0, 1], [1]],
+        rewards=[[0.0, 0.0, rewards[0]], [rewards[1]]],
+        rollout_logprobs=[np.array([-1.0, 0.0, -2.0]), np.array([-4.0])],
+        rollout_routed_experts=[np.tile(np.array([[1, 2]], dtype=np.uint16), (n, 1, 1)) for n in [3, 1]],
+        rollout_policy_steps=[np.array([2, UNSTAMPED_POLICY_STEP, 2]), np.array([2])],
+        rollout_ids=rollout_ids,
+        task_ids=["task", "task"],
+    )
+    return RolloutGroup(trajectory, uid, 2, {"family": "math"}), RowFacts.from_batch(trajectory)
+
+
+def _recorded_batch(driver, store):
+    driver.cfg.generator.sampling_params.logprobs = 0
+    driver.context = SimpleNamespace(config=SimpleNamespace(batch_size=2, max_staleness_steps=2))
+    driver.diagnostics = run_diagnostics.DiagnosticsWriter(RecordsTarget(store, "run", "attempt", None))
+    driver.tokenizer = SimpleNamespace(pad_token_id=0, decode=str)
+    # Equal rewards give group a only zero advantages; group b's rewards differ.
+    groups, facts = zip(
+        _two_row_group("a", ["r0", "r1"], (1.0, 1.0)), _two_row_group("b", ["s0", "s1"], (1.0, 0.0)), strict=True
+    )
+    return driver.convert_rollout_groups_to_training_input(list(groups), facts=facts)
+
+
+def test_levanter_driver_records_an_update_while_its_write_is_still_running(driver, tmp_path, monkeypatch):
+    release = threading.Event()
+    write = run_diagnostics.write_run_diagnostics
+
+    def held_write(*args, **kwargs):
+        # Bounded, so that a driver that waits for the write fails the test instead of hanging it.
+        release.wait(timeout=30)
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(run_diagnostics, "write_run_diagnostics", held_write)
+    export = str(tmp_path)
+    with DataStore.open(run_records_root(export)) as store:
+        data = _recorded_batch(driver, store)
+
+        def train_batch(batch, step):
+            status = {
+                "step": step,
+                "nonpadding": sum(len(row.tokens) for row in batch.rows),
+                "replayed_tokens": batch.captured_tokens,
+                "trained_tokens": 6,
+                "grad_norm": 0.7,
+                "loss": 0.1,
+                "policy_entropy": 2.3,
+                "nonfinite_loss_tokens": 0,
+                "nonfinite_grad": 0,
+            }
+            # s0 scores its last action one nat above the sampler, beyond the TIS cap of 2.
+            return status, np.array([-1.0, -2.0, -4.0, -1.0, -1.0, -4.0], np.float32)
+
+        driver.policy_model = SimpleNamespace(train_batch=train_batch)
+        asyncio.run(asyncio.wait_for(driver._run_training(data), timeout=60))
+        # The step finished while its records were still waiting to be written.
+        assert read_update_health(export, attempt_id="attempt") == []
+        release.set()
+        assert driver.diagnostics.wait(30)
+
+    fates = {row.rollout_id: row for row in read_rollout_fates(export, attempt_id="attempt", consume_step=3)}
+    assert {(row.fate, row.fate_reason) for row in (fates["r0"], fates["r1"])} == {(Fate.NO_SIGNAL, FateReason.ALL_PASS)}
+    assert {(row.fate, row.fate_reason) for row in (fates["s0"], fates["s1"])} == {(Fate.TRAINED, None)}
+    assert (fates["r0"].lease_policy_step, fates["r0"].lag, fates["r0"].family) == (2, 1, "math")
+    assert (fates["s0"].tis_cap, fates["s0"].clip_low, fates["s0"].clip_high) == (2.0, 0.8, 1.2)
+    assert (fates["s0"].tis_truncated_tokens, fates["s0"].log_ratio_abs_max) == (1, 1.0)
+    (trace,) = [trace for trace in iter_token_traces(export, attempt_id="attempt") if trace.rollout_id == "s0"]
+    assert TraceFlag.OUTSIDE_CAP in trace.flags and trace.trainer_logprob == [-1.0, None, -1.0]
+    (health,) = read_update_health(export, attempt_id="attempt")
+    assert (health.trained_rollouts, health.trained_loss_tokens) == (2, 3)
+    assert health.tis_truncated_fraction == pytest.approx(1 / 6)
+
+
+def test_levanter_driver_records_nonfinite_token_before_rejecting_update(driver, tmp_path):
+    export = str(tmp_path)
+    with DataStore.open(run_records_root(export)) as store:
+        data = _recorded_batch(driver, store)
+        metrics = {
+            "step": 3,
+            "grad_norm": float("nan"),
+            "loss": float("nan"),
+            "policy_entropy": 2.3,
+            "nonfinite_loss_tokens": 1,
+            "nonfinite_grad": 5,
+        }
+
+        def train_batch(batch, step):
+            actions = np.array([-1.0, np.nan, -4.0, -1.0, -1.0, -4.0], np.float32)
+            raise RejectedUpdate(metrics, actions, np.array([False, True, False, False, False, False]))
+
+        driver.policy_model = SimpleNamespace(train_batch=train_batch)
+        driver._policy_version_step = driver.global_step - 1
+        with pytest.raises(RejectedUpdate, match="Invalid PPO update at step 3"):
+            asyncio.run(driver._run_training(data))
+    assert driver.policy_version_step == driver.global_step - 1
+
+    fates = {row.rollout_id: row for row in read_rollout_fates(export, attempt_id="attempt", consume_step=3)}
+    assert (fates["r0"].first_nonfinite_token, fates["r0"].first_nonfinite_field) == (2, NonfiniteField.TRAINER_LOGPROB)
+    assert (fates["r1"].fate, fates["r1"].fate_reason) == (Fate.NO_SIGNAL, FateReason.ALL_PASS)
+    # The rejected update trained nothing: its nonfinite rollout and the rollouts it would have trained are dropped.
+    for rollout_id in ("r0", "s0", "s1"):
+        assert (fates[rollout_id].fate, fates[rollout_id].fate_reason) == (Fate.DROPPED, FateReason.NONFINITE)
+    assert fates["s0"].tis_truncated_tokens is None
+    traces = {trace.rollout_id: trace for trace in iter_token_traces(export, attempt_id="attempt")}
+    assert traces["r0"].nonfinite_field == [None, None, NonfiniteField.TRAINER_LOGPROB]
+    (health,) = read_update_health(export, attempt_id="attempt")
+    assert health.nonfinite == NonfiniteCounts(trainer_logprob=1, loss=1, grad=5)
+    assert health.trained_rollouts == 0
 
 
 @pytest.mark.parametrize("replayed_tokens", [16, 15])

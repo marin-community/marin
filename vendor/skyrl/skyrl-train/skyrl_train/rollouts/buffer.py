@@ -920,6 +920,7 @@ class RolloutBuffer:
                 tokens=rollout.verdict.work.generated_token_count,
                 dwell_seconds=dwell,
                 source=prompt_data_source(rollout.prompt),
+                family=rollout.prompt.get(FAMILY_COLUMN),
                 batch_id=batch_id,
                 policy_step=rollout.policy_step,
                 trajectory_count=rollout.verdict.work.sample_count,

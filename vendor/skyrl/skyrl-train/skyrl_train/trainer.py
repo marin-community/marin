@@ -145,6 +145,7 @@ from skyrl_train.telemetry import (
     record_policy_step,
     record_training_metrics,
 )
+from skyrl_train.rollout_diagnostics import GroupDisposition
 from skyrl_train.rollout_observability import async_phase_window, monitor_event_loop_lag
 from skyrl_train.timing_observability import StepWallTime, publish_startup_timings, publish_step_timings
 from skyrl_train.hf_export import (
@@ -1538,6 +1539,7 @@ class RayPPOTrainer:
                 on_admitted=self._submit_admitted_groups_for_teacher_scoring,
             )
             self.all_metrics.update(metadata.metrics)
+        self._observe_dispositions(metadata.dispositions)
         if self.colocate_all:
             # Colocation runs at staleness 0, where no rollout is in flight once the batch is complete.
             if self._expert_block_sync is not None:
@@ -1570,6 +1572,9 @@ class RayPPOTrainer:
             training_input.batch_size,
         )
         return await self._finish_train_step(epoch, step_wall, status, summary)
+
+    def _observe_dispositions(self, dispositions: tuple[GroupDisposition, ...]) -> None:
+        """Receive every group the buffer disposed of while the driver assembled this step's batch."""
 
     async def _train_loaded_step(self, epoch: int, step_wall: StepWallTime) -> BatchSummary:
         context, policy = self.context, self.policy_model
