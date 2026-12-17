@@ -195,8 +195,8 @@ or enforce creation-rate limits. Snapshot quota is separate.
 
    The command paginates through the inventory and reports state, organization
    ownership, resources, last use and whether each snapshot is stale, fresh,
-   unclassified or provider-owned (`general`). `general=true` snapshots are
-   outside account cleanup scope. Never substitute another account's key to
+   failed, unclassified or provider-owned (`general`). `general=true` snapshots
+   are outside account cleanup scope. Never substitute another account's key to
    overcome a quota limit.
 2. Determine the snapshots required by the dataset and pinned backend. Count
    distinct environment contents, including fixtures, rather than assuming one
@@ -251,16 +251,21 @@ or enforce creation-rate limits. Snapshot quota is separate.
    images needs no extra step. Do not create trial snapshots in the eval
    account. If validation creates declarative snapshots there, purge that
    account with the same commands and `--api-key-env DAYTONA_EVAL_API_KEY`.
-3. On every snapshot check, classify a snapshot as stale when its last use was
-   more than one hour ago (`now_utc - last_used_utc > 3600 seconds`). Use actual
-   last-use evidence, not creation time, snapshot state, or an unfamiliar name.
-   Exactly one hour does not exceed the threshold. If last-use evidence is
-   missing or ambiguous, report that snapshot as unclassified; do not invent a
-   timestamp or silently treat it as fresh. The command uses the provider's
-   timezone-aware `last_used_at` value and compares it in UTC.
-4. Purge **all stale snapshots** in the authorized account on every check,
-   whether or not quota is exhausted. Do not stop after freeing the slots needed
-   for the next launch:
+3. On every snapshot check, classify a snapshot as failed when its state is
+   `error` or `build_failed`, and as stale when its last use was more than one
+   hour ago (`now_utc - last_used_utc > 3600 seconds`). Use actual last-use
+   evidence for the stale class, not creation time or an unfamiliar name.
+   Exactly one hour does not exceed the threshold. A failed build has no usable
+   last use, so its state decides the class and no timestamp is needed.
+   `inactive` is not a failed build: the provider reactivates an inactive
+   snapshot on demand, so it follows the last-use rule like any other snapshot.
+   If last-use evidence is missing or ambiguous, report that snapshot as
+   unclassified; do not invent a timestamp or silently treat it as fresh. The
+   command uses the provider's timezone-aware `last_used_at` value and compares
+   it in UTC.
+4. Purge **every stale and every failed-build snapshot** in the authorized
+   account on every check, whether or not quota is exhausted. Do not stop after
+   freeing the slots needed for the next launch:
 
    ```bash
    # Preview exact targets first.
@@ -272,17 +277,19 @@ or enforce creation-rate limits. Snapshot quota is separate.
    ```
 
    `purge` enumerates the account's sandboxes before deleting anything, keeps every
-   stale snapshot that a sandbox still references (`kept <name> (referenced by a
-   sandbox)`), and aborts without deleting when sandbox references cannot be
-   enumerated. It re-reads each remaining target's last use so a snapshot used
-   since the inventory is also kept. Provider deletion is asynchronous: `removal
-   pending <name>` means the delete was accepted but a follow-up inventory still
-   observes it. Do not repeat the deletion merely because removal is asynchronous.
-5. Re-inventory after cleanup. Report remaining stale targets and deletion
-   failures rather than claiming cleanup succeeded. Recheck quota, create any
-   required snapshots that are now missing with `ensure`, and verify their active
-   state before launching trials. A reference in a future launch configuration
-   alone does not exempt an unused snapshot from the one-hour purge rule.
+   stale or failed snapshot that a sandbox still references (`kept <name>
+   (referenced by a sandbox)`), and aborts without deleting when sandbox
+   references cannot be enumerated. It re-reads each remaining target's last use
+   so a snapshot used since the inventory is also kept. Provider deletion is
+   asynchronous: `removal pending <name>` means the delete was accepted but a
+   follow-up inventory still observes it. Do not repeat the deletion merely
+   because removal is asynchronous.
+5. Re-inventory after cleanup. Report remaining stale and failed targets and
+   deletion failures rather than claiming cleanup succeeded. Recheck quota,
+   create any required snapshots that are now missing with `ensure`, and verify
+   their active state before launching trials. A reference in a future launch
+   configuration alone does not exempt an unused snapshot from the one-hour
+   purge rule.
 
 `--min-idle-seconds` changes the idle threshold for a deliberate one-off check;
 the default is 3600 and matches the policy. The same operations are available as
@@ -293,7 +300,10 @@ must embed them.
 Existing authorization to remove stale snapshots need not be requested again.
 The default one-hour rule and full stale-set purge were explicitly supplied by
 the operator on 2026-10-07. They apply within the authorized account; they do not
-grant access to other accounts or authorize deleting unclassified snapshots.
+grant access to other accounts. The same authorization covers failed-build
+snapshots: a failed build is unusable, quota-consuming, and often has no last
+use at all, which used to leave it unclassified. It does not cover
+unclassified snapshots, which still need their own decision.
 Report what was removed and whether rebuilding is possible; deletion is not a
 recoverable local-cache operation.
 
@@ -303,8 +313,9 @@ Do not assume launcher cleanup enforces this rule. MarinSkyRL campaign revision
 uses a two-hour cutoff, selects only names starting with `harbor__`, falls back
 to creation time for never-used snapshots, and skips cleanup when the optional
 Daytona SDK is unavailable. That implementation does not satisfy the newer
-one-hour, all-stale-account-snapshots policy. Run the account-wide check above
-with an installed SDK until the selected launcher implements the current rule.
+one-hour, all-stale-and-failed-account-snapshots policy. Run the account-wide
+check above with an installed SDK until the selected launcher implements the
+current rule.
 
 Use the pinned provider SDK through these Shellbox entrypoints for remote
 snapshot operations. Harbor's `cache clean` command cleans local Docker images

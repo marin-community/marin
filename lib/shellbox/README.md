@@ -123,7 +123,7 @@ Harbor builds that machine spec from its task configuration and does not select
 sources, round resources or name snapshots itself.
 
 `shellbox-daytona-snapshots` inventories an account, compares it with a required
-set, creates missing snapshots and reclaims stale ones. See the
+set, creates missing snapshots and reclaims stale and failed-build ones. See the
 [Daytona operations runbook](../../.agents/ops/daytona.md#snapshot-preflight-and-reclamation)
 for the account-wide one-hour purge policy.
 
