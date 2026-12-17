@@ -14,6 +14,7 @@ Codifies the `iris-hub` Kubernetes resources running on `cw-us-east-02a`:
   and Traefik + cert-manager `Ingress` (`iris.oa.dev`)
 """
 
+import base64
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +23,15 @@ from typing import Any
 import pulumi
 import pulumi_kubernetes as k8s
 from cloudflare_access import IRIS_PUBLIC_HOST  # pyrefly: ignore[missing-import]
-from iris.cluster.config import assert_no_inlined_secrets, config_to_dict, load_config
+from iris.cluster.config import (
+    PRINCIPAL_REFERENCE_PREFIX,
+    assert_no_inlined_secrets,
+    config_to_dict,
+    load_config,
+    resolve_principal_references,
+)
+from iris.cluster.platforms.k8s.service import CloudK8sService
+from iris.cluster.platforms.k8s.types import K8sResource
 from substrate import (  # pyrefly: ignore[missing-import]
     CONTROL_PLANE_NODE_SELECTOR,
     CONTROL_PLANE_TOLERATIONS,
@@ -139,6 +148,26 @@ class IrisHubStackArgs:
             raise ValueError("IrisHubStackArgs.public_host must be non-empty")
         if self.checkpoint_interval <= 0:
             raise ValueError(f"IrisHubStackArgs.checkpoint_interval must be > 0, got {self.checkpoint_interval}")
+
+
+def iris_access_emails(context: str, principal_ids: tuple[str, ...]) -> tuple[str, ...]:
+    """Resolve only explicitly admitted hub users from the VSO-synced directory."""
+    if not principal_ids:
+        return ()
+    config = load_config(DEFAULT_IRIS_HUB_CONFIG_PATH)
+    assert config.auth is not None
+    refs = [f"{PRINCIPAL_REFERENCE_PREFIX}{key}" for key in principal_ids]
+    if any(config.auth.user_roles.get(ref) != "user" for ref in refs):
+        raise ValueError("Each external Iris principal must have an explicit user role on the hub")
+    cluster = CloudK8sService(namespace=IRIS_HUB_NAMESPACE, context=context)
+    secret = cluster.get_json(K8sResource.SECRETS, IRIS_HUB_PRINCIPAL_DIRECTORY_SECRET)
+    if secret is None:
+        raise ValueError("Sync the Iris hub principal directory before enabling external access")
+    config.auth.principal_directory = base64.b64decode(secret["data"]["IRIS_PRINCIPAL_DIRECTORY"]).decode()
+    config.auth.user_roles = {ref: config.auth.user_roles[ref] for ref in refs}
+    resolved = resolve_principal_references(config)
+    assert resolved.auth is not None
+    return tuple(resolved.auth.user_roles)
 
 
 def serialize_iris_hub_config(config_path: Path = DEFAULT_IRIS_HUB_CONFIG_PATH) -> str:

@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from itertools import repeat
 from typing import Protocol
 
@@ -505,6 +506,25 @@ class _SelectionStats:
         return metrics
 
 
+class _ExpiryReason(StrEnum):
+    ON_ARRIVAL = "on_arrival"
+    AT_NEXT_SLOT = "at_next_slot"
+    BEYOND_RUN = "beyond_run"
+
+
+@dataclass(frozen=True)
+class _ExpiredSlot:
+    """The first available batch was too late for this group."""
+
+    next_batch: int
+    deadline: int
+
+    def reason(self, current_step: int, last_step: int | None) -> _ExpiryReason:
+        if last_step is not None and self.next_batch > last_step:
+            return _ExpiryReason.BEYOND_RUN
+        return _ExpiryReason.ON_ARRIVAL if current_step > self.deadline else _ExpiryReason.AT_NEXT_SLOT
+
+
 class AsyncRolloutPolicy(Protocol):
     """Which batch a rollout generates for, and which batch it trains in once committed.
 
@@ -520,8 +540,10 @@ class AsyncRolloutPolicy(Protocol):
         """
         ...
 
-    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]) -> int | None:
-        """The batch a committed group joins, or None when it is too stale to join any.
+    def train_batch(
+        self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]
+    ) -> int | _ExpiredSlot:
+        """The batch a committed group joins, or the first slot it missed.
 
         ``open_batch`` is the earliest batch still taking groups and ``admitted`` counts each batch's admitted groups.
         """
@@ -547,7 +569,7 @@ class FullBatchRolloutPolicy:
                 return batch_id
         return None
 
-    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]) -> int | None:
+    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]) -> int:
         if rollout.batch_id < open_batch:
             # Only a checkpoint written under the rolling policy holds such a group.
             raise ValueError(
@@ -574,12 +596,15 @@ class RollingBatchPolicy:
         ahead = sum(occupancy.values()) // self.slots
         return step + ahead if ahead < self.config.window else None
 
-    def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]) -> int | None:
+    def train_batch(
+        self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]
+    ) -> int | _ExpiredSlot:
         batch_id = open_batch
         while admitted[batch_id] >= self.slots:
             batch_id += 1
-        if batch_id - rollout.policy_step > self.config.max_staleness_steps:
-            return None
+        deadline = rollout.policy_step + self.config.max_staleness_steps
+        if batch_id > deadline:
+            return _ExpiredSlot(batch_id, deadline)
         return batch_id
 
 
@@ -627,6 +652,8 @@ class RolloutBuffer:
     def __init__(self, config: RolloutBufferConfig):
         self.config = config
         self._policy_step = 0
+        self._last_step: int | None = None
+        self._expiry_counts: collections.Counter[str] = collections.Counter()
         policy = FullBatchRolloutPolicy if config.batch_policy is BatchPolicy.FULL_BATCH else RollingBatchPolicy
         self._policies: dict[str | None, AsyncRolloutPolicy] = {
             family: policy(slots, config)
@@ -742,7 +769,7 @@ class RolloutBuffer:
             self._select()
             self._changed.notify_all()
 
-    async def publish(self, policy_step: int) -> None:
+    async def publish(self, policy_step: int, *, last_step: int | None = None) -> None:
         """Acknowledge the taken batch, if any, and lease at the newly synced policy step."""
         async with self._changed:
             if policy_step <= self._policy_step:
@@ -753,6 +780,7 @@ class RolloutBuffer:
             for counts in self._admitted_counts.values():
                 counts.pop(self._policy_step, None)
             self._policy_step = policy_step
+            self._last_step = last_step
             self._unreported = list(self._admitted[policy_step])
             self._batch_taken = False
             self._select()
@@ -818,6 +846,7 @@ class RolloutBuffer:
                     )
                     if counts != self.config.groups_per_family:
                         raise RuntimeError(f"Rollout batch does not meet {GROUPS_PER_FAMILY_KEY}")
+                    metrics.update(self.take_expiry_metrics())
                 selection = BatchSelection(metrics, stats.judged)
                 self._batch_taken = True
             elif (batch_id := self._over_budget_batch()) is not None:
@@ -852,6 +881,11 @@ class RolloutBuffer:
             self._unreported, self._retries, self._generated, self._dispositions = [], [], [], []
             self._changed.notify_all()
             return admission
+
+    def take_expiry_metrics(self) -> dict[str, float]:
+        """Report each expiry once, including groups that finish after the last batch was taken."""
+        counts, self._expiry_counts = self._expiry_counts, collections.Counter()
+        return dict(counts)
 
     def grader_summary(self) -> GraderSummary:
         """Report all completed groups, including groups rejected for training."""
@@ -951,11 +985,15 @@ class RolloutBuffer:
             verdict = rollout.verdict
             family = rollout.prompt[FAMILY_COLUMN] if self.config.groups_per_family else None
             admitted = self._admitted_counts[family]
-            batch_id = self._policies[family].train_batch(rollout, open_batch, admitted)
-            if batch_id is None:
+            slot = self._policies[family].train_batch(rollout, open_batch, admitted)
+            if isinstance(slot, _ExpiredSlot):
+                if family is not None:
+                    reason = slot.reason(self._policy_step, self._last_step)
+                    self._expiry_counts[f"async/stale_count/{family}/{reason}"] += 1
                 self._reject(self._stats[open_batch], rollout, AdmissionRejection.STALE, batch_id=open_batch)
                 self._retries.append(rollout.prompt)
                 continue
+            batch_id = slot
             stats = self._stats[batch_id]
             batch = self._admitted[batch_id]
             if verdict.rejections:

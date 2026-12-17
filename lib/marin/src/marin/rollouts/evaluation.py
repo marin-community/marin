@@ -61,6 +61,7 @@ from rolloutengine.models import (
     ModelRequest,
     ModelResponseError,
     ModelTurn,
+    OverlappingModelRequest,
     Rollout,
     RolloutLimits,
     RolloutOperation,
@@ -170,10 +171,13 @@ HarnessFactory = Callable[[EpisodeAgent, EpisodeBudget], Harness]
 NO_HARNESSES: Mapping[str, HarnessFactory] = MappingProxyType({})
 # Errors after the harness starts that are known infrastructure failures. Any other error is unexpected: it also fails
 # only its attempt, but a pass whose first attempts all fail with it stops the run. Pi's signal kills, terminal failures
-# the model did not cause and model authentication failures are infrastructure, as Harbor classifies them.
+# the model did not cause and model authentication failures are infrastructure, as Harbor classifies them. A model
+# request that a harness sent while its previous one still ran, as Pi does after its HTTP client gives up on a slow turn,
+# is infrastructure too.
 RETRYABLE_ERRORS = (
     APIError,
     ModelResponseError,
+    OverlappingModelRequest,
     ConnectionError,
     TimeoutError,
     MachineTerminated,
@@ -1361,6 +1365,7 @@ async def run_evaluation(
                     chat_template_kwargs=(
                         protocol.sampling.chat_template_kwargs if protocol.sampling is not None else None
                     ),
+                    chat_template=config.model.chat_template,
                 ):
                     records.append(decision.record.model_dump(mode="json"))
                     case = decision.case
