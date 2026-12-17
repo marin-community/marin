@@ -26,8 +26,6 @@ to execute tasks from the screened public release alone.
 # and re-runs dedup over the survivors, and experiments/post_training/atlas_v2/stages/qc_review.py
 # records the Sample QC panels cited below.
 
-import json
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -48,7 +46,6 @@ from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS, ULTRA_REPO, ULTRA_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
-from experiments.post_training.task_curation.selection import ReleasedSource
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -57,7 +54,6 @@ from experiments.post_training.task_curation.source import (
     SourceReference,
     TaskFormat,
 )
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
 TASKTROVE_UPSTREAM_URL = f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}"
@@ -188,16 +184,10 @@ def _cohort(
     )
 
 
-RIMA_TASK_PARQUET_PIN = re.compile(r"hf://datasets/([^/@]+/[^/@]+)@([0-9a-f]{40})/tasks\.parquet")
-"""A released RiMA tasks.parquet must pin a 40-hex Hugging Face revision."""
-
-
-def _released_rima_source() -> ReleasedSource:
-    """The Big Mochi manifest's released RiMA cohort, whose tasks.parquet pin carries the converted rows."""
-    manifest = json.loads((TASK_SETS_DIRECTORY / "big-mochi.json").read_text())
-    releases = [ReleasedSource.model_validate(release) for release in manifest["released"]]
-    (rima_release,) = (release for release in releases if release.family == "stem_mcqa_rima")
-    return rima_release
+RIMA_REPAIRED_REPO = "open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1"
+RIMA_REPAIRED_REVISION = "8f0dd9fff863edca06abc7110a837bab446d0936"
+RIMA_REPAIRED_VERSION = "2026.12.13.1"
+RIMA_REPAIRED_ROWS = 2061
 
 
 def sources() -> list[RlDataSource]:
@@ -211,27 +201,26 @@ def sources() -> list[RlDataSource]:
         MATHTIR_DEDUP_REVISION,
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
-    rima_release = _released_rima_source()
-    rima_pin = RIMA_TASK_PARQUET_PIN.fullmatch(rima_release.uri)
-    if rima_pin is None:
-        raise ValueError(f"Big Mochi RiMA must pin a Hugging Face tasks.parquet revision: {rima_release.uri}")
     return [
         _canonical_cohort(
             config=PrebuiltCohort(
-                name="nemotron-ultra-rlvr2-stem-mcqa-rima-big-mochi",
-                version=rima_release.version,
-                repo=rima_pin[1],
-                revision=rima_pin[2],
-                expected_rows=rima_release.rows,
+                name="nemotron-ultra-rlvr2-stem-mcqa-rima-repaired",
+                version=RIMA_REPAIRED_VERSION,
+                repo=RIMA_REPAIRED_REPO,
+                revision=RIMA_REPAIRED_REVISION,
+                expected_rows=RIMA_REPAIRED_ROWS,
             ),
             info=replace(
                 BLENDS["rlvr2"]["ultra_sft_step3200_stem_mcqa_cot_rima_new"],
-                variant="big-mochi",
+                variant="repaired-20261213",
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 upstream_url=huggingface_dataset_url(ULTRA_REPO, ULTRA_REVISION),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release", "converted"),
-                notes="RiMA multiple-choice tasks from Big Mochi with repaired answer instructions and prompts.",
+                notes=(
+                    "RiMA multiple-choice tasks with the answer instruction rendered and the reasoning "
+                    "annotation removed."
+                ),
             ),
         ),
         RlDataSource(
