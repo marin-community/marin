@@ -49,15 +49,18 @@ def completed_batch(
     actions: tuple[ToolAction, ...],
     observations: tuple[Mapping[str, Any], ...],
 ) -> ToolBatch | None:
-    """The batch of a turn, or ``None`` when the turn made no call."""
+    """The batch of a turn, or ``None`` when the turn reports no action."""
     if not actions:
         return None
     return actions, json.dumps({"observations": [_content(observation) for observation in observations]})
 
 
-def _content(observation: Mapping[str, Any]) -> str:
+def _content(observation: Mapping[str, Any]) -> list[str]:
+    """An observation's content with its kind, so a string never equals a structured value."""
     content = observation.get("content")
-    return content if isinstance(content, str) else json.dumps(content, default=str)
+    if isinstance(content, str):
+        return ["text", content]
+    return ["value", json.dumps(content, sort_keys=True, default=str)]
 
 
 class ToolStallWindow:

@@ -157,7 +157,8 @@ def terminus_stall_actions(kind: TerminusParser) -> StallActions:
         if not isinstance(content, str) or not content.strip():
             return ()
         if turn.stop_reason == LENGTH_STOP_REASON:
-            # A cut reply runs only what the parser can salvage from it, as the run itself does.
+            # A cut reply runs only what ``_recover_output_overflow`` salvages from it; without salvage it
+            # asks for a reissued batch, so it names no action.
             content = parser.salvage_truncated_response(content) or ""
         result = parser.parse_response(content)
         if result.error or not result.commands:
