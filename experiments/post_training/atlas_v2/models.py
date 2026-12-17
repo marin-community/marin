@@ -118,8 +118,7 @@ PER_SOURCE_STAGES: tuple[StageName, ...] = (
 
 REQUIRED_COMMIT_STAGES: tuple[StageName, ...] = PER_SOURCE_STAGES[:-1]
 
-# Immutable downstream cascade table. Fixing a container/runtime issue in Stage 5 or Stage 6
-# does NOT revoke qc_review.
+# QC and decontamination both consume the retained population from build and runtime checks.
 DOWNSTREAM_CASCADE: Mapping[StageName, tuple[StageName, ...]] = MappingProxyType(
     {
         StageName.LICENSE_CHECK: (

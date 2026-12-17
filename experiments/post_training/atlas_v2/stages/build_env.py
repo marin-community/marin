@@ -162,6 +162,18 @@ class BackendStartProbeResult:
     snapshot_name: str | None = None
     error: str | None = None
 
+    @classmethod
+    def unprobed(cls, target: BackendStartTarget) -> "BackendStartProbeResult":
+        return cls(
+            signature_digest=target.signature_digest,
+            image=target.image,
+            backend=target.backend,
+            machine_role=target.machine_role,
+            status="unprobed",
+            startup_seconds=0.0,
+            declared_startup_timeout=target.declared_startup_timeout,
+        )
+
     def to_row(self) -> dict[str, object]:
         return asdict(self)
 

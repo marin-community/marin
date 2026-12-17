@@ -58,6 +58,7 @@ from experiments.post_training.atlas_v2.models import (
     GraderType,
     IntegrityError,
     RunVerb,
+    SourceInfraBlock,
     SourceStatus,
     StageName,
     TaskSpec,
@@ -107,7 +108,6 @@ class _FakeDaytonaBackend:
     def build_and_start(
         self,
         *,
-        env_digest: str,
         dockerfile: str,
         declared_startup_timeout: float,
     ) -> DaytonaBuildOutcome:
@@ -295,7 +295,7 @@ def test_runtime_triage_judge_fails_safe_to_infra_and_holds_pending(
         iris_job_id=None,
         stage_commit_sha="1" * 40,
     )
-    assert not isinstance(outcome, type(None))
+    assert isinstance(outcome, SourceInfraBlock)
     row = atlas_db.get_registry_row(source.source_id)
     assert row is not None and row.status == SourceStatus.PENDING
     assert atlas_db.get_valid_receipt(source.source_id, StageName.RUNTIME_CHECK) is None
@@ -668,7 +668,6 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
         clock=lambda: next(ticks),
     )
     outcome = backend.build_and_start(
-        env_digest="d" * 64,
         dockerfile="FROM python:3.12-slim\nRUN echo ok\n",
         declared_startup_timeout=60.0,
     )
@@ -693,7 +692,6 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
     )
     with pytest.raises(RuntimeError, match="launch failed"):
         failing_backend.build_and_start(
-            env_digest="e" * 64,
             dockerfile="FROM python:3.12-slim\n",
             declared_startup_timeout=60.0,
         )

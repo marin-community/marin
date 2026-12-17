@@ -47,7 +47,6 @@ class DaytonaBuildBackend(Protocol):
     def build_and_start(
         self,
         *,
-        env_digest: str,
         dockerfile: str,
         declared_startup_timeout: float,
     ) -> DaytonaBuildOutcome: ...
@@ -149,7 +148,6 @@ class DaytonaSdkBuildBackend:
     def build_and_start(
         self,
         *,
-        env_digest: str,
         dockerfile: str,
         declared_startup_timeout: float,
     ) -> DaytonaBuildOutcome:
@@ -166,7 +164,6 @@ class DaytonaEnvBuilder:
 
     def build_and_time(self, env: UniqueEnvSpec) -> EnvBuildResult:
         outcome = self._backend.build_and_start(
-            env_digest=env.env_digest,
             dockerfile=env.dockerfile,
             declared_startup_timeout=env.declared_startup_timeout,
         )
@@ -200,15 +197,7 @@ class DaytonaStartProber:
         self._clock = clock
 
     async def _probe_async(self, target: BackendStartTarget) -> BackendStartProbeResult:
-        result = BackendStartProbeResult(
-            signature_digest=target.signature_digest,
-            image=target.image,
-            backend=target.backend,
-            machine_role=target.machine_role,
-            status="unprobed",
-            startup_seconds=0.0,
-            declared_startup_timeout=target.declared_startup_timeout,
-        )
+        result = BackendStartProbeResult.unprobed(target)
         if target.backend != Backend.DAYTONA.value:
             return result
 
@@ -234,6 +223,7 @@ class DaytonaStartProber:
                             error=f"setup_commands[{index}] exited {completed.exit_code}",
                         )
                 await finish_setup(machine, spec)
+                return replace(result, status="ready", startup_seconds=self._clock() - started)
         except TimeoutError as error:
             return replace(
                 result,
@@ -256,7 +246,6 @@ class DaytonaStartProber:
         finally:
             if machine is not None:
                 await machine.close()
-        return replace(result, status="ready", startup_seconds=self._clock() - started)
 
     def probe_start(self, target: BackendStartTarget) -> BackendStartProbeResult:
         return asyncio.run(self._probe_async(target))

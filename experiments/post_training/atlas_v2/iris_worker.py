@@ -189,15 +189,7 @@ class NoopBackendStartProber:
     """Dry-run Stage 5 BackendStartProber for clean-room and local worker runs."""
 
     def probe_start(self, target: BackendStartTarget) -> BackendStartProbeResult:
-        return BackendStartProbeResult(
-            signature_digest=target.signature_digest,
-            image=target.image,
-            backend=target.backend,
-            machine_role=target.machine_role,
-            status="unprobed",
-            startup_seconds=0.0,
-            declared_startup_timeout=target.declared_startup_timeout,
-        )
+        return BackendStartProbeResult.unprobed(target)
 
 
 class NoopTriageJudge:
