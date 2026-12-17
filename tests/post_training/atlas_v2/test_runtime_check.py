@@ -273,6 +273,7 @@ def test_compat_probe_blocks_blank_grader_filtration_or_nan_task_count(
 
     with pytest.raises(CompatProbeFailedError, match=expected_error_fragment):
         run_compat_probe(
+            storage_root=".",
             db=atlas_db,
             store=object_store,
             asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),

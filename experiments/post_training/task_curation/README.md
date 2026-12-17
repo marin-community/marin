@@ -10,7 +10,7 @@ reviewed SAMPLE/FULL campaigns and artifact outputs.
 [Define and lock a task set](../../../docs/references/task-curation.md#define-and-lock-a-task-set)
 from a FULL campaign's admitted corpus. The definition records selection policy,
 and the lock pins source manifests and the version used by the RL launcher.
-Cross-source task identity uses [`taskcompendium.task_key`](../../../lib/taskcompendium/README.md).
+Assessment joins use the task ID within a source attempt.
 
 ## EvalLite
 

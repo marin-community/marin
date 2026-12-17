@@ -632,6 +632,8 @@ class AtlasDb(Protocol):
 
     def get_valid_receipt(self, source_id: str, stage: StageName) -> StageReceipt | None: ...
 
+    def list_stage_receipts(self, source_id: str, stage: StageName) -> list[StageReceipt]: ...
+
     def get_valid_receipts(
         self,
         source_id: str,
@@ -1623,6 +1625,16 @@ class SqlAtlasDb:
 
     def get_valid_receipt(self, source_id: str, stage: StageName) -> StageReceipt | None:
         return self.get_valid_receipts(source_id, [stage]).get(stage)
+
+    def list_stage_receipts(self, source_id: str, stage: StageName) -> list[StageReceipt]:
+        table = TABLES["stage_receipts"]
+        with self._mutex, self._engine.connect() as connection:
+            rows = connection.execute(
+                select(table)
+                .where(table.c.source_id == source_id, table.c.stage == stage.value)
+                .order_by(table.c.created_at, table.c.receipt_id)
+            ).mappings()
+            return [_decode_stage_receipt(row) for row in rows]
 
     def get_valid_receipts(
         self,

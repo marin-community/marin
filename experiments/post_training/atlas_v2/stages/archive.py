@@ -19,7 +19,6 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     DOWNSTREAM_CASCADE,
     IntegrityError,
     PrerequisiteMissingError,
@@ -113,7 +112,7 @@ def run_archive(
     run_id: UUID,
     iris_job_id: str | None,
     stage_commit_sha: str,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
     max_workers: int = 8,
 ) -> StageReceipt:
     """Execute Stage 2 (archive) atomically for a single source."""

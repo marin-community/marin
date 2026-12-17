@@ -12,6 +12,7 @@ from typing import Any
 from uuid import UUID
 
 from finestore.rl.curation import GradingEnvironmentEvidence
+from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.models import (
     AnswerType,
@@ -24,20 +25,22 @@ from taskcompendium.models import (
 )
 from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 from taskcompendium.pipeline.fingerprints import deduplication_key
+from taskcompendium.task_key import parse_task_key
 
-from experiments.post_training.atlas_v2.db import AtlasDb
+from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     DOWNSTREAM_CASCADE,
     TASKCOMPENDIUM_SPEC_KEY,
     BackendType,
     GraderType,
+    IntegrityError,
     PrerequisiteMissingError,
     StageName,
     StageReceipt,
     TaskFingerprint,
     TaskSpec,
     sha256_bytes,
+    sha256_json,
     slug,
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
@@ -147,6 +150,45 @@ def _to_taskcompendium_spec(task: TaskSpec) -> TaskCompendiumSpec:
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
     )
+
+
+def qc_drop_task_digest(task: TaskSpec) -> str:
+    """Bind an explicit QC drop to the task content, independent of import provenance."""
+    row = task.to_row()
+    if TASKCOMPENDIUM_SPEC_KEY in task.grader_config:
+        grader_config = dict(task.grader_config)
+        grader_config[TASKCOMPENDIUM_SPEC_KEY] = _to_taskcompendium_spec(task).model_dump(
+            mode="json", exclude={"source"}
+        )
+        row["grader_config_json"] = grader_config
+    return sha256_json(row)
+
+
+def _recorded_qc_drops(receipts: list[StageReceipt], store: ObjectStore) -> set[tuple[str, str]]:
+    drops: set[tuple[str, str]] = set()
+    by_id = {str(receipt.receipt_id): receipt for receipt in receipts}
+    for receipt in receipts:
+        if not receipt.input_pin.get("qc_drop"):
+            continue
+        digests = receipt.input_pin.get("dropped_task_digests")
+        if digests is not None:
+            drops.update(digests.items())
+            continue
+
+        parent = by_id.get(receipt.input_pin["parent_dedup_receipt_id"])
+        if parent is None:
+            raise IntegrityError(f"QC drop receipt {receipt.receipt_id} has no retained parent receipt")
+        dropped_ids = {parse_task_key(key).task_id for key in receipt.input_pin["dropped_task_keys"]}
+        rows = store.read_parquet_verified(parent.output_ref["tasks_uri"], parent.output_ref["tasks_sha256"])
+        recovered = {
+            str(row["task_id"]): qc_drop_task_digest(TaskSpec.from_row(row))
+            for row in rows
+            if row["task_id"] in dropped_ids
+        }
+        if recovered.keys() != dropped_ids:
+            raise IntegrityError(f"QC drop receipt {receipt.receipt_id} cannot be reconciled with its parent tasks")
+        drops.update(recovered.items())
+    return drops
 
 
 def dedup_fingerprint_and_tag(tasks: list[TaskSpec]) -> DedupOutput:
@@ -292,7 +334,7 @@ def run_dedup(
     iris_job_id: str | None,
     stage_commit_sha: str,
     dedup_version: str = DEFAULT_DEDUP_VERSION,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
 ) -> StageReceipt:
     """Execute Stage 4 (dedup) atomically for a single source."""
     with db.stage_lease(
@@ -314,23 +356,55 @@ def run_dedup(
             expected_sha256=conv.output_ref["converted_sha256"],
         )
         tasks = [TaskSpec.from_row(r) for r in raw_rows]
-        out = dedup_fingerprint_and_tag(tasks)
+        recorded_drops = _recorded_qc_drops(db.list_stage_receipts(source_id, StageName.DEDUP), store)
+        drop_candidates = {task_id for task_id, _ in recorded_drops}
+        retained: list[TaskSpec] = []
+        reapplied: set[tuple[str, str]] = set()
+        for task in tasks:
+            if task.task_id in drop_candidates:
+                identity = (task.task_id, qc_drop_task_digest(task))
+                if identity in recorded_drops:
+                    reapplied.add(identity)
+                    continue
+            retained.append(task)
+        reapplied_ids = sorted({task_id for task_id, _ in reapplied})
+        input_pin = {
+            "convert_receipt_id": str(conv.receipt_id),
+            "dedup_version": dedup_version,
+            "reapplied_qc_drop_ids": reapplied_ids,
+        }
+        if tasks and not retained:
+            return commit_stage_exclusion(
+                db=db,
+                lock=lock,
+                source_id=source_id,
+                stage=StageName.DEDUP,
+                stage_commit_sha=stage_commit_sha,
+                input_pin=input_pin,
+                output_ref={"input_tasks": len(tasks), "retained_tasks": 0},
+                exclusion_reason=ExclusionReason.RETAINED_POPULATION_EMPTY,
+            )
+        out = dedup_fingerprint_and_tag(retained)
 
-        out_prefix = str(
+        out_prefix = (
             StoragePath.parse(storage_root)
             / "deduped"
             / slug(source_id)
             / str(conv.output_ref["converted_sha256"])[:12]
             / dedup_version.strip("/")
         )
-        tasks_uri, tasks_sha256, fp_uri, fp_sha256 = write_dedup_outputs(store, out_prefix=out_prefix, dedup_out=out)
+        if reapplied_ids:
+            out_prefix = out_prefix / sha256_json(sorted(reapplied))
+        tasks_uri, tasks_sha256, fp_uri, fp_sha256 = write_dedup_outputs(
+            store, out_prefix=str(out_prefix), dedup_out=out
+        )
 
         with db.transaction() as tx:
             receipt = tx.insert_stage_receipt(
                 source_id=source_id,
                 stage=StageName.DEDUP,
                 stage_commit_sha=stage_commit_sha,
-                input_pin={"convert_receipt_id": str(conv.receipt_id), "dedup_version": dedup_version},
+                input_pin=input_pin,
                 output_ref=dedup_output_ref(
                     out,
                     source_id=source_id,

@@ -100,7 +100,6 @@ class TriageClassification(StrEnum):
 DEFAULT_STARTUP_TIMEOUT = 60.0
 DEFAULT_HEARTBEAT_INTERVAL = 60.0
 DEFAULT_LEASE_TTL = 300
-DEFAULT_STORAGE_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas"
 
 BLOCKED_DISPOSITIONS: frozenset[str] = frozenset({"ban", "unresolved", "failed"})
 
@@ -260,9 +259,9 @@ class RunContext:
     run_id: UUID
     stage_commit_sha: str
     main_commit_sha: str
+    storage_root: str
     iris_job_id: str | None = None
     on_main: bool = True
-    storage_root: str = DEFAULT_STORAGE_ROOT
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,6 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     PLAYWRIGHT_ROUTES,
     CompatProbeFailedError,
     PrerequisiteMissingError,
@@ -119,7 +118,7 @@ def run_compat_probe(
     run_id: UUID,
     iris_job_id: str | None,
     stage_commit_sha: str,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
 ) -> ReleaseReceipt:
     """Execute Release Stage 2 (compat_probe) atomically for a staged load_id."""
     lock = db.acquire_release_lock(

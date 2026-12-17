@@ -201,6 +201,7 @@ def test_qc_drop_math_grader_replies_end_to_end_and_provenance(
     )
 
     result = run_qc_drop(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         source_id=MATH_SRC,

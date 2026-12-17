@@ -22,7 +22,7 @@ from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
 )
 from experiments.post_training.atlas_v2.cli import cli
-from experiments.post_training.atlas_v2.db import LocalAtlasDb
+from experiments.post_training.atlas_v2.db import LocalAtlasDb, revoke_source
 from experiments.post_training.atlas_v2.enrichment.qc_drop import (
     compute_qc_drop_keys,
     run_qc_drop,
@@ -155,7 +155,7 @@ def test_qc_drop_prunes_bad_and_some_issues_rows_without_mutation(
     panel = object_store.read_parquet_verified(qc.output_ref["panel_uri"], expected_sha256=qc.output_ref["panel_sha256"])
     assert len(panel) == 5
 
-    result = run_qc_drop(db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
+    result = run_qc_drop(storage_root=".", db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
 
     assert result.dropped_task_keys == [format_task_key(SRC, "t1"), format_task_key(SRC, "t3")]
     assert result.parent_tasks == 5
@@ -209,7 +209,7 @@ def test_qc_drop_prunes_bad_and_some_issues_rows_without_mutation(
 
     # Re-running qc_drop without re-queued stages fails: the source is no longer Available.
     with pytest.raises(PrerequisiteMissingError, match="Available"):
-        run_qc_drop(db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
+        run_qc_drop(storage_root=".", db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
 
 
 def test_qc_drop_hands_off_to_atlas_improve_keeping_prior_load_serving(
@@ -229,7 +229,7 @@ def test_qc_drop_hands_off_to_atlas_improve_keeping_prior_load_serving(
     prior = next(r for r in atlas_db.list_load_sources(prior_load_id) if r.source_id == SRC)
     assert prior.final_task_count == 5
 
-    run_qc_drop(db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
+    run_qc_drop(storage_root=".", db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
 
     # Improve re-queue: the runner executes exactly the due stages 5..9 and re-promotes Available.
     outcome = run_source_pipeline(
@@ -262,6 +262,22 @@ def test_qc_drop_hands_off_to_atlas_improve_keeping_prior_load_serving(
     prior_after = next(r for r in atlas_db.list_load_sources(prior_load_id) if r.source_id == SRC)
     assert prior_after.final_task_count == 5
     assert prior_after.final_tasks_uri == prior.final_tasks_uri
+
+    revoke_source(atlas_db, source_id=SRC, stage=StageName.CONVERT, reason="rebuild conversion")
+    rebuilt = run_source_pipeline(
+        db=atlas_db,
+        deps=deps,
+        source=src,
+        verb=RunVerb.IMPROVE,
+        stage_commit_sha="3" * 40,
+        main_commit_sha=sha,
+    )
+    assert rebuilt.final_status == SourceStatus.AVAILABLE
+    rebuilt_commit = atlas_db.get_valid_receipt(SRC, StageName.COMMIT_DB)
+    rebuilt_rows = object_store.read_parquet_verified(
+        rebuilt_commit.output_ref["final_tasks_uri"], rebuilt_commit.output_ref["final_tasks_sha256"]
+    )
+    assert {row["task_id"] for row in rebuilt_rows} == {"t0", "t2", "t4"}
     assert prior_after.final_tasks_sha256 == prior.final_tasks_sha256
 
     # A new release cut snapshots the pruned state.
@@ -328,9 +344,11 @@ def test_qc_drop_refuses_zero_drop_and_requires_available(
     """qc_drop refuses clean panels (nothing to drop) and unknown sources."""
     _seed_available_source(atlas_db, object_store, tmp_path, defective_task_ids=[])
     with pytest.raises(ValueError, match="flagged no tasks"):
-        run_qc_drop(db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
+        run_qc_drop(storage_root=".", db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
     with pytest.raises(PrerequisiteMissingError, match="Unknown source_id"):
-        run_qc_drop(db=atlas_db, store=object_store, source_id="demo/missing", stage_commit_sha="2" * 40)
+        run_qc_drop(
+            storage_root=".", db=atlas_db, store=object_store, source_id="demo/missing", stage_commit_sha="2" * 40
+        )
 
 
 def test_qc_drop_preserves_receipts_when_all_tasks_are_flagged(
@@ -340,7 +358,7 @@ def test_qc_drop_preserves_receipts_when_all_tasks_are_flagged(
     original = atlas_db.get_valid_receipts(SRC)
 
     with pytest.raises(IntegrityError):
-        run_qc_drop(db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
+        run_qc_drop(storage_root=".", db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
 
     assert atlas_db.get_valid_receipts(SRC) == original
 
@@ -433,6 +451,7 @@ def test_thoughtcrime_fixture_fails_when_empty_replies_score_one(tmp_path: Path)
     fixture = LocalObjectStore(tmp_path / "thoughtcrime_fixture")
     fixture.write_parquet_immutable("rows.parquet", [_thoughtcrime_row(0)])
     deps = PerSourceDeps(
+        storage_root=".",
         store=store,
         license_fetcher=StaticLicenseFetcher({_THOUGHTCRIME_REPO: ("apache-2.0",)}),
         upstream_fetcher=LocalDirectoryUpstreamFetcher({_THOUGHTCRIME_REPO: tmp_path / "thoughtcrime_fixture"}),
@@ -524,7 +543,9 @@ def test_qc_drop_commit_sha_avoids_git(
 
 def test_qc_drop_reports_unsupported_database_uri() -> None:
     result = CliRunner().invoke(
-        cli, ["qc-drop", "--dsn", "marina://rl_data_catalog", "--source", "demo/source"], standalone_mode=False
+        cli,
+        ["qc-drop", "--dsn", "marina://rl_data_catalog", "--source", "demo/source", "--storage-root", "."],
+        standalone_mode=False,
     )
     assert isinstance(result.exception, BadParameter)
     assert result.exception.param_hint == "--dsn"

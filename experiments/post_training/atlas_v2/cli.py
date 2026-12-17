@@ -58,7 +58,6 @@ from experiments.post_training.atlas_v2.iris_worker import (
     NoopTriageJudge,
 )
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     PER_SOURCE_STAGES,
     ControlMode,
     SourceFormat,
@@ -191,8 +190,7 @@ def improve_cmd(dsn: str, source_id: str, from_stage: str, reason: str) -> None:
 )
 @click.option(
     "--storage-root",
-    default=DEFAULT_STORAGE_ROOT,
-    show_default=True,
+    required=True,
     help="Object storage root holding the QC panel and tasks.parquet.",
 )
 @click.option(
@@ -280,8 +278,7 @@ def deprecate_cmd(dsn: str, source_id: str, replacement_source_id: str | None, r
 @click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
 @click.option(
     "--storage-root",
-    default=DEFAULT_STORAGE_ROOT,
-    show_default=True,
+    required=True,
     help="Object storage root (s3://... or local directory) holding Stage 4 fingerprints.",
 )
 @click.option("--exact-threshold", type=float, default=0.5, show_default=True)
@@ -643,6 +640,7 @@ def run_source_cmd(source_id: str, fixture_dir: Path | None, playwright: bool) -
             )
         )
         deps = PerSourceDeps(
+            storage_root="atlas-preview",
             store=store,
             license_fetcher=StaticLicenseFetcher({spec.upstream.repo: spdx_licenses}),
             upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: effective_fixture}),
@@ -684,6 +682,7 @@ def run_source_cmd(source_id: str, fixture_dir: Path | None, playwright: bool) -
         )
         load_id = str(snap.output_ref["load_id"])
         probe = run_compat_probe(
+            storage_root="atlas-preview",
             db=db,
             store=store,
             asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),

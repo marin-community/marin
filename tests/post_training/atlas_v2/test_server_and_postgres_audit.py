@@ -26,12 +26,12 @@ from experiments.post_training.atlas_v2.models import (
     CompatProbeFailedError,
     InfraActionItem,
     PostFlipSmokeFailedError,
+    PrerequisiteMissingError,
     ReleaseStageName,
     SourceStatus,
     StageName,
 )
 from experiments.post_training.atlas_v2.projection import (
-    project_api_assessment,
     project_api_sources,
     project_api_status,
 )
@@ -50,6 +50,7 @@ from tests.post_training.atlas_v2.support import (
     FakeEphemeralServerFactory,
     FakePlaywrightRunner,
     make_per_source_deps,
+    recorded_available_source,
     write_jsonl_fixture,
 )
 
@@ -97,15 +98,13 @@ def test_real_localhost_http_release_pipeline_and_snapshot_immutability(
         "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/src-avail-1/tasks.parquet",
     }
     snapshots = [
-        LiveSourceSnapshot(
+        recorded_available_source(
             source_id="src/avail-1",
-            status=SourceStatus.AVAILABLE,
             task_count=250,
             grading_environment=census,
         ),
-        LiveSourceSnapshot(
+        recorded_available_source(
             source_id="src/avail-2",
-            status=SourceStatus.AVAILABLE,
             task_count=150,
             grading_environment={
                 "assessed_tasks": 150,
@@ -129,6 +128,7 @@ def test_real_localhost_http_release_pipeline_and_snapshot_immutability(
 
     dist_dir = Path("infra/marina/apps/rl_data_catalog/dist")
     release_deps = ReleaseDeps(
+        storage_root=".",
         store=object_store,
         asset_validator=DistMeasurementAssetValidator(dist_dir),
         server_factory=LocalAtlasServerFactory(atlas_db),
@@ -156,6 +156,7 @@ def test_real_localhost_http_release_pipeline_and_snapshot_immutability(
 
     # A subsequent release failing post-flip Playwright smoke rolls back cleanly to rel_1.load_id.
     bad_live_deps = ReleaseDeps(
+        storage_root=".",
         store=object_store,
         asset_validator=DistMeasurementAssetValidator(dist_dir),
         server_factory=LocalAtlasServerFactory(atlas_db),
@@ -213,6 +214,7 @@ def test_real_origin_main_source_end_to_end_through_real_http_compat_probe(
     assert batch.outcomes[0].final_status == SourceStatus.AVAILABLE
 
     release_deps = ReleaseDeps(
+        storage_root=".",
         store=object_store,
         asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
         server_factory=LocalAtlasServerFactory(atlas_db),
@@ -277,8 +279,8 @@ def test_compat_probe_blocks_release_when_available_source_missing_from_api_sour
     object_store: LocalObjectStore,
 ) -> None:
     snapshots = [
-        LiveSourceSnapshot(source_id="src/avail-1", status=SourceStatus.AVAILABLE, task_count=100),
-        LiveSourceSnapshot(source_id="src/newly-promoted", status=SourceStatus.AVAILABLE, task_count=50),
+        recorded_available_source(source_id="src/avail-1", task_count=100),
+        recorded_available_source(source_id="src/newly-promoted", task_count=50),
     ]
     recreation = recreate_catalog_clean_room(db=atlas_db, snapshots=snapshots)
     load_id = recreation.load_id
@@ -291,6 +293,7 @@ def test_compat_probe_blocks_release_when_available_source_missing_from_api_sour
     )
     with pytest.raises(CompatProbeFailedError, match="src/newly-promoted"):
         run_compat_probe(
+            storage_root=".",
             db=atlas_db,
             store=object_store,
             asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
@@ -335,9 +338,8 @@ def test_flip_live_rolls_back_when_post_flip_checks_fail(
     v1 = recreate_catalog_clean_room(
         db=atlas_db,
         snapshots=[
-            LiveSourceSnapshot(
+            recorded_available_source(
                 source_id="src/avail-1",
-                status=SourceStatus.AVAILABLE,
                 task_count=100,
                 grading_environment=census_v1,
             )
@@ -345,6 +347,7 @@ def test_flip_live_rolls_back_when_post_flip_checks_fail(
         stage_commit_sha=sha_v1,
     )
     run_compat_probe(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
@@ -371,9 +374,8 @@ def test_flip_live_rolls_back_when_post_flip_checks_fail(
     v2 = recreate_catalog_clean_room(
         db=atlas_db,
         snapshots=[
-            LiveSourceSnapshot(
+            recorded_available_source(
                 source_id="src/newly-promoted",
-                status=SourceStatus.AVAILABLE,
                 task_count=50,
                 grading_environment=census_v2,
             ),
@@ -381,6 +383,7 @@ def test_flip_live_rolls_back_when_post_flip_checks_fail(
         stage_commit_sha=sha_v2,
     )
     run_compat_probe(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
@@ -433,7 +436,7 @@ def test_compat_probe_blocks_when_available_source_has_null_filtration_fields(
 ) -> None:
     recreation = recreate_catalog_clean_room(
         db=atlas_db,
-        snapshots=[LiveSourceSnapshot(source_id="src/avail-null-filt", status=SourceStatus.AVAILABLE, task_count=10)],
+        snapshots=[recorded_available_source(source_id="src/avail-null-filt", task_count=10)],
     )
     buggy_prober = HttpApiProber(
         http_get=_make_missing_source_http_get(
@@ -450,6 +453,7 @@ def test_compat_probe_blocks_when_available_source_has_null_filtration_fields(
     )
     with pytest.raises(CompatProbeFailedError, match="filtration"):
         run_compat_probe(
+            storage_root=".",
             db=atlas_db,
             store=object_store,
             asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
@@ -507,37 +511,19 @@ def test_playwright_smoke_fails_on_nan_or_undefined_main_view_metrics() -> None:
     assert any("#visible-count" in b and "undefined" in b for b in report.error_banners)
 
 
-def test_projection_never_advertises_unbacked_completed_assessment(atlas_db: LocalAtlasDb) -> None:
-    recreation = recreate_catalog_clean_room(
-        db=atlas_db,
-        snapshots=[
-            LiveSourceSnapshot(
-                source_id="TaskTrove:tasktrove-nl2bash-rebuilt-v1",
-                status=SourceStatus.AVAILABLE,
-                task_count=42,
-            ),
-            LiveSourceSnapshot(
-                source_id="TaskTrove:pending-unassessed",
-                status=SourceStatus.PENDING,
-                pending_reasons=("runtime-pending",),
-                task_count=10,
-            ),
-        ],
+def test_clean_room_rejects_available_source_without_recorded_qc(atlas_db: LocalAtlasDb) -> None:
+    snapshot = LiveSourceSnapshot.from_dict(
+        {
+            "source_id": "src/legacy",
+            "status": "Available",
+            "task_count": 42,
+            "grader_type": "unit_test",
+            "shared_vs_separate_grader": "separate",
+        }
     )
-    rows = {r["id"]: r for r in project_api_sources(atlas_db, recreation.load_id)["sources"]}
-    avail = rows["TaskTrove:tasktrove-nl2bash-rebuilt-v1"]
-    assert avail["result"] == "GOOD"
-    assert avail["issue_rate"] == 0.0
-    assert avail["assessment"]["status"] == "complete"
-    served = project_api_assessment(atlas_db, recreation.load_id, "TaskTrove:tasktrove-nl2bash-rebuilt-v1")
-    assert served["result"] == "GOOD"
-
-    pending = rows["TaskTrove:pending-unassessed"]
-    assert pending["result"] is None
-    assert pending["issue_rate"] is None
-    assert pending["assessment"] == {"status": "pending"}
-    with pytest.raises(KeyError, match="No assessment available"):
-        project_api_assessment(atlas_db, recreation.load_id, "TaskTrove:pending-unassessed")
+    with pytest.raises(PrerequisiteMissingError, match="recorded QC verdict"):
+        recreate_catalog_clean_room(db=atlas_db, snapshots=[snapshot])
+    assert atlas_db.get_registry_row(snapshot.source_id) is None
 
 
 @pytest.mark.parametrize(
@@ -556,7 +542,7 @@ def test_compat_probe_blocks_when_advertised_assessment_returns_404(
     sid = "TaskTrove:tasktrove-nl2bash-rebuilt-v1"
     recreation = recreate_catalog_clean_room(
         db=atlas_db,
-        snapshots=[LiveSourceSnapshot(source_id=sid, status=SourceStatus.AVAILABLE, task_count=42)],
+        snapshots=[recorded_available_source(source_id=sid, task_count=42)],
     )
     requested_assessment_urls: list[str] = []
 
@@ -585,6 +571,7 @@ def test_compat_probe_blocks_when_advertised_assessment_returns_404(
 
     with pytest.raises(CompatProbeFailedError, match=r"/api/assessment\?source_id=.*HTTP 404"):
         run_compat_probe(
+            storage_root=".",
             db=atlas_db,
             store=object_store,
             asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),
@@ -608,7 +595,7 @@ def test_compat_probe_passes_when_advertised_assessment_returns_200(
     sid = "TaskTrove:tasktrove-nl2bash-rebuilt-v1"
     recreation = recreate_catalog_clean_room(
         db=atlas_db,
-        snapshots=[LiveSourceSnapshot(source_id=sid, status=SourceStatus.AVAILABLE, task_count=42)],
+        snapshots=[recorded_available_source(source_id=sid, task_count=42)],
     )
 
     def _fake_get(url: str) -> tuple[int, bytes]:
@@ -636,6 +623,7 @@ def test_compat_probe_passes_when_advertised_assessment_returns_200(
         return 200, b"{}"
 
     receipt = run_compat_probe(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         asset_validator=DistMeasurementAssetValidator(Path("infra/marina/apps/rl_data_catalog/dist")),

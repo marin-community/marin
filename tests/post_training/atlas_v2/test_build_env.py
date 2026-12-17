@@ -384,6 +384,7 @@ def test_stage5_build_env_excludes_static_admission_failure_before_probe(
     )
     prober = _RecordingStartProber()
     receipt = run_build_env(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         builder=FakeEnvBuilder(),
@@ -439,6 +440,7 @@ def test_stage5_build_env_excludes_oversized_daytona_snapshot_and_deduplicates_p
         }
     )
     bad_receipt = run_build_env(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         builder=FakeEnvBuilder(),
@@ -479,6 +481,7 @@ def test_stage5_build_env_excludes_oversized_daytona_snapshot_and_deduplicates_p
     )
     healthy_prober = _RecordingStartProber()
     good_receipt = run_build_env(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         builder=FakeEnvBuilder(),
@@ -525,6 +528,7 @@ def test_stage5_build_env_strict_excludes_on_probe_timeout_undersized(
         }
     )
     receipt = run_build_env(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         builder=FakeEnvBuilder(),

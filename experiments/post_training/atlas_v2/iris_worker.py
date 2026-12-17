@@ -45,7 +45,6 @@ from experiments.post_training.atlas_v2.adapters.source_specs import (
 )
 from experiments.post_training.atlas_v2.db import POSTGRES_DSN_PREFIXES, AtlasDb, open_atlas_db
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     GroupedActionItem,
     RLSource,
     RunVerb,
@@ -213,7 +212,7 @@ class NoopQcJudge:
 @click.command(name="iris-worker")
 @click.option("--source", "source_ids", multiple=True, required=True, help="origin/main source_id(s) to ingest.")
 @click.option("--dsn", default=":memory:", show_default=True, help="PostgreSQL DSN or local SQLite path.")
-@click.option("--storage-root", default=DEFAULT_STORAGE_ROOT, show_default=True, help="Object storage root URI/path.")
+@click.option("--storage-root", required=True, help="Object storage root URI/path.")
 @click.option("--decon-keys-path", help="Pre-built regional Datakit reference-keys artifact directory.")
 @click.option("--decon-text-field", default=DEFAULT_TEXT_FIELD, show_default=True, help="Task Parquet column to scan.")
 @click.option("--iris-job-id", default=None, help="Explicit Iris job ID (defaults to IRIS_JOB_ID env var at CLI).")
@@ -249,6 +248,16 @@ def main(
         raise click.UsageError("--dry-run cannot be used against a PostgreSQL DSN")
     if dry_run and StoragePath(storage_root).is_remote:
         raise click.UsageError("--dry-run requires a local --storage-root")
+
+    raw_map = all_sources()
+    missing = [sid for sid in source_ids if sid not in raw_map]
+    if missing:
+        raise click.ClickException(f"Unknown source IDs: {missing}")
+    selected_raw = {sid: raw_map[sid] for sid in source_ids}
+    if not dry_run:
+        unsupported = [sid for sid, source in selected_raw.items() if not isinstance(source.config, CurationRecipe)]
+        if unsupported:
+            raise click.UsageError(f"Production ingestion requires a task-curation recipe for {unsupported}")
 
     git_sha = current_git_sha()
     main_git_sha = git_sha
@@ -313,13 +322,6 @@ def main(
         triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
         qc_judge = QcPanelJudge(chat_client, model_id=llm_model)
 
-    raw_map = all_sources()
-
-    missing = [sid for sid in source_ids if sid not in raw_map]
-    if missing:
-        raise click.ClickException(f"Unknown origin/main source_id(s): {missing}")
-
-    selected_raw = {sid: raw_map[sid] for sid in source_ids}
     specs = [convert_rl_data_source(selected_raw[sid], spec_commit_sha=git_sha) for sid in source_ids]
     licenses_by_repo = {spec.upstream.repo: declaration_license_ids(selected_raw[spec.source_id]) for spec in specs}
 

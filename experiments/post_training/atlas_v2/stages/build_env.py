@@ -37,7 +37,6 @@ from taskcompendium.models import EnvironmentRequirements
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STARTUP_TIMEOUT,
-    DEFAULT_STORAGE_ROOT,
     DOWNSTREAM_CASCADE,
     TASKCOMPENDIUM_SPEC_KEY,
     ExecutionMode,
@@ -889,7 +888,7 @@ def run_build_env(
     iris_job_id: str | None,
     stage_commit_sha: str,
     build_mode: ExecutionMode = ExecutionMode.PERMISSIVE,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
     admission_profiles: Sequence[ShellboxAdmissionProfile] = DEFAULT_ADMISSION_PROFILES,
     start_prober: BackendStartProber | None = None,
 ) -> StageReceipt:

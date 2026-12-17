@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     PER_SOURCE_STAGES,
     GroupedActionItem,
     InfraActionItem,
@@ -77,11 +76,11 @@ class PerSourceDeps:
     triage_judge: FailureTriageJudge
     qc_judge: QcJudgeClient
     decontaminator: Decontaminator
+    storage_root: str
     git_ancestor_fn: GitAncestorFn = git_is_ancestor
     row_converter: RowConverter | None = None
     start_prober: BackendStartProber | None = None
     dedup_version: str = DEFAULT_DEDUP_VERSION
-    storage_root: str = DEFAULT_STORAGE_ROOT
 
 
 @dataclass(frozen=True)
@@ -93,8 +92,8 @@ class ReleaseDeps:
     server_factory: EphemeralServerFactory
     api_prober: ApiProber
     playwright: PlaywrightSmokeRunner
+    storage_root: str
     live_base_url: str | None = None
-    storage_root: str = DEFAULT_STORAGE_ROOT
 
 
 @dataclass(frozen=True)

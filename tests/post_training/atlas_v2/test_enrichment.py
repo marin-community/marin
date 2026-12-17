@@ -50,6 +50,7 @@ from tests.post_training.atlas_v2.support import (
     FakeTriageJudge,
     make_per_source_deps,
     make_source,
+    recorded_available_source,
     write_jsonl_fixture,
 )
 
@@ -106,6 +107,7 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
     )
     with pytest.raises(IntegrityError):
         run_env_condense(
+            storage_root=".",
             db=atlas_db,
             store=object_store,
             env_builder=FakeEnvBuilder(),
@@ -129,6 +131,7 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
         declared_startup_timeout=30.0,
     )
     result = run_env_condense(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         env_builder=FakeEnvBuilder(),
@@ -309,7 +312,7 @@ def test_projection_roundtrips_multi_status_clean_room_snapshot_and_cli(tmp_path
     db_file = tmp_path / "atlas_proj.sqlite"
     db = LocalAtlasDb(db_file)
     snapshots = [
-        LiveSourceSnapshot(source_id="src/avail", status=SourceStatus.AVAILABLE, task_count=100),
+        recorded_available_source(source_id="src/avail", task_count=100),
         LiveSourceSnapshot(source_id="src/excl", status=SourceStatus.EXCLUDED, primary_exclusion_reason="license-ban"),
         LiveSourceSnapshot(
             source_id="src/pend",

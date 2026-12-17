@@ -17,7 +17,6 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     DOWNSTREAM_CASCADE,
     GraderType,
     PrerequisiteMissingError,
@@ -153,7 +152,7 @@ def run_convert(
     iris_job_id: str | None,
     stage_commit_sha: str,
     row_converter: RowConverter | None = None,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
 ) -> StageReceipt:
     """Execute Stage 3 (convert) atomically for a single source."""
     with db.stage_lease(

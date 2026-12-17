@@ -12,7 +12,6 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     ControlMode,
     ExecutionMode,
     InfraActionItem,
@@ -236,7 +235,7 @@ def run_runtime_check(
     runtime_mode: ExecutionMode = ExecutionMode.PERMISSIVE,
     max_concurrency: int = DEFAULT_CONCURRENCY,
     sample_size: int = DEFAULT_CONTROL_SAMPLE_SIZE,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
 ) -> StageReceipt | SourceInfraBlock:
     """Execute Stage 6 (runtime_check) atomically for a single source."""
     with db.stage_lease(

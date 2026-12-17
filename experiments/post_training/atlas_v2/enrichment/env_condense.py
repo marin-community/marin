@@ -11,7 +11,6 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
-    DEFAULT_STORAGE_ROOT,
     DuplicateGroupMember,
     IntegrityError,
     PrerequisiteMissingError,
@@ -195,7 +194,7 @@ def run_env_condense(
     run_id: UUID | None = None,
     iris_job_id: str | None = None,
     git_ancestor_fn: GitAncestorFn = git_is_ancestor,
-    storage_root: str = DEFAULT_STORAGE_ROOT,
+    storage_root: str,
 ) -> EnvCondenseResult:
     """Fork an Available parent with condensed Dockerfiles, inheriting 1/2/7/8 and running fresh 5/6/9."""
     effective_run_id = run_id or uuid4()

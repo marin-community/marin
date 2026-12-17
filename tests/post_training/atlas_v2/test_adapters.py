@@ -286,6 +286,7 @@ def test_runtime_triage_judge_fails_safe_to_infra_and_holds_pending(
     executor = ConcurrentRuntimeControlExecutor(_FakeGraderBackend({"": GradeExecutionResult(reward=1.0, exit_code=0)}))
     run_id = uuid4()
     outcome = run_runtime_check(
+        storage_root=".",
         db=atlas_db,
         store=object_store,
         runner=executor,
