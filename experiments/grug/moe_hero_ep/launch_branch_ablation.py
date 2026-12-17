@@ -28,6 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import click
+import equinox as eqx
 import fsspec
 import jax
 import jax.numpy as jnp
@@ -62,6 +63,7 @@ from experiments.grug.moe_hero_ep.launch_neuron_ablation import (
     load_checkpoint_params,
 )
 from experiments.grug.moe_hero_ep.launch_residual_log import BOS_ID, example_segment_ids, scan_layers_open
+from experiments.grug.moe_hero_ep.model import Transformer
 from experiments.grug.moe_hero_ep.train import (
     GrugEvalConfig,
     _apply_hero_ep_runtime_defaults,
@@ -102,6 +104,8 @@ class EditArm:
     full: bool = False
     experts_per_token: int | None = None
     """None keeps the checkpoint's count."""
+    mlp_convs_without_lookback: tuple[int, ...] = ()
+    """Layers whose convolution after the MLP keeps only its current-token tap."""
 
 
 def no_edit(edits: LayerEdits, means: BranchMeans) -> None:
@@ -177,6 +181,19 @@ def final_dimension_fixed(dimension: int, *, mean: bool) -> Callable[[LayerEdits
     return edit
 
 
+def without_mlp_conv_lookback(params: Transformer, layers: tuple[int, ...]) -> Transformer:
+    if not layers:
+        return params
+
+    def kernel(model: Transformer) -> jax.Array:
+        return model.stacked_blocks.stacked.sconv_mlp.weight  # [layer, tap, D], the current token first
+
+    weight = kernel(params)
+    keep = np.ones((*weight.shape[:2], 1), np.float32)
+    keep[list(layers), 1:] = 0.0
+    return eqx.tree_at(kernel, params, weight * jnp.asarray(keep, weight.dtype))
+
+
 def build_arms(num_layers: int, num_heads: int, global_every: int, spike_layer: int) -> tuple[EditArm, ...]:
     """Every arm, the most informative first. ``spike_layer``'s MLP writes what the next attention cancels."""
     every = tuple(range(num_layers))
@@ -222,6 +239,14 @@ def build_arms(num_layers: int, num_heads: int, global_every: int, spike_layer: 
         EditArm("early-attn2-routed2", without(*both, mean=False), full=True),
         EditArm("early-attn2-routed3", without(both[0], ("routed", every[:3]), mean=False), full=True),
         EditArm("early-attn2-routed2-layer1", without(*both, ("shared", (1,)), mean=False), full=True),
+        # The stream after layer 0, or after layer 1, then depends on the token alone: a lookup table.
+        EditArm(
+            "early-table1",
+            without(("attn", (0,)), ("routed", (0,)), mean=False),
+            full=True,
+            mlp_convs_without_lookback=(0,),
+        ),
+        EditArm("early-table2", without(*both, mean=False), full=True, mlp_convs_without_lookback=(0, 1)),
     ]
     for label, kept in (("largest", CANCELLING_HEADS[:1]), ("largest4", CANCELLING_HEADS)):
         others = tuple(h for h in range(num_heads) if h not in kept)
@@ -356,7 +381,8 @@ def run_arms(config: BranchAblationConfig) -> None:
             edits = jax.tree.map(
                 lambda x: jax.make_array_from_callback(x.shape, replicated, lambda index: x[index]), edits
             )
-            return edited_model(params, edits, arm.experts_per_token or base.model.num_experts_per_token)
+            edited = without_mlp_conv_lookback(params, arm.mlp_convs_without_lookback)
+            return edited_model(edited, edits, arm.experts_per_token or base.model.num_experts_per_token)
 
         arms = [
             a
