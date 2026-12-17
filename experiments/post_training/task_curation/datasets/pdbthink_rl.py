@@ -30,7 +30,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 DATASET = "pdbthink-rl"
 REPO = f"timodonnell/{DATASET}"
-REVISION = "PENDING_PUBLICATION_COMMIT"
+REVISION = "7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74"
 VERSION = "2026.12.17.1"
 SOLUTION_PATH = "solution/answer.txt"
 STATUS_ADAPTER_PATH = "pdbthink_rl_grader.py"

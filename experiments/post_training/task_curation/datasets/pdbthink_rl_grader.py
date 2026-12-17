@@ -8,7 +8,6 @@ import os
 import runpy
 from pathlib import Path
 
-
 if __name__ == "__main__":
     answer = Path(os.environ.get("PDBTHINK_ANSWER", "/app/answer.txt"))
     stop_reason = os.environ.get("TASKCOMPENDIUM_STOP_REASON")
