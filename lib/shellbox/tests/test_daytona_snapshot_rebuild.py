@@ -72,5 +72,7 @@ async def test_a_snapshot_that_keeps_failing_is_reported():
     snapshots = _StubSnapshots([SnapshotState.ERROR] * (2 * SNAPSHOT_BUILD_RETRIES + 1))
     client = _StubClient(snapshots)
     request = SnapshotRequest(source=RegistryImage("ubuntu:24.04"), resources=RESOURCES)
-    with pytest.raises(RuntimeError, match=r"is SnapshotState\.ERROR"):
+    with pytest.raises(RuntimeError):
         await ensure_snapshot(client, request)
+    assert snapshots.created == SNAPSHOT_BUILD_RETRIES
+    assert len(snapshots.deleted) == SNAPSHOT_BUILD_RETRIES
