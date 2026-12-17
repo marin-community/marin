@@ -82,6 +82,7 @@ def test_genomeqa_preserves_existing_answer_instructions(system, question):
     data = {"prompt": prompt, "answer_text": "B"}
     task = recipe.convert(RawRow("fixture", row_source(recipe, f"{genomeqa.SHARD}:0"), data), context)
     assert isinstance(task, TaskSpec)
+    assert [event.model_dump(include={"role", "content"}) for event in task.context.events] == prompt
     assert submission_instruction(task.answer_format) == submission_instruction(PlainText())
 
 
