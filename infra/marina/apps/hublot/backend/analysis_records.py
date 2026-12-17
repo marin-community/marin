@@ -10,19 +10,27 @@ from math import exp, isfinite, isnan
 from statistics import pstdev
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, Field
 
 FATE_TABLE = "rollout_fates"
 TRACE_TABLE = "token_traces"
 UPDATE_TABLE = "update_health"
 PRODUCER = "https://github.com/marin-community/marin/pull/13560"
 
+_SOURCE_ALIASES = {
+    "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124": "ibragim-bad/SWE-rebench-V2.1",
+    "AllenAI:rlvr_ifeval": "allenai/RLVR-IFeval",
+    "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "open-thoughts/TaskTrove",
+    (
+        "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-drops-20261207-v1"
+        "@23fab1d4c64766868cf93022566d7f90c61e57d4/tasks.parquet"
+    ): "POLARIS-Project/Polaris-Dataset-53K",
+}
+
 
 def canonical_source(source: str) -> str:
-    """Resolve the archive and disposition labels for the repaired SWE-rebench selection."""
-    if source == "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124":
-        return "ibragim-bad/SWE-rebench-V2.1"
-    return source
+    """Resolve archive aliases whose rollout identities match the disposition source."""
+    return _SOURCE_ALIASES.get(source, source)
 
 
 class Fate(StrEnum):
@@ -76,7 +84,9 @@ class RolloutFate(BaseModel):
     prompt_uid: str | None = None
     source: str | None = None
     family: str | None = None
-    lease_policy_step: int | None = None
+    step: int | None = Field(
+        default=None, validation_alias=AliasChoices("lease_policy_step", "step"), serialization_alias="lease_policy_step"
+    )
     consume_step: int | None = None
     lag: int | None = None
     response_policy_step_min: int | None = None
@@ -123,10 +133,6 @@ class RolloutFate(BaseModel):
     archive_run: str | None = None
     archive_commit_id: str | None = None
     classification_gap: Literal["no_disposition", "incomplete_rewards", "retry", "ambiguous_eligibility"] | None = None
-
-    @property
-    def step(self) -> int | None:
-        return self.lease_policy_step
 
     @property
     def lag_bucket(self) -> str | None:

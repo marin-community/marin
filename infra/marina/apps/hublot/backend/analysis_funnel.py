@@ -6,8 +6,9 @@
 from asyncio import CancelledError
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
+from math import isfinite
 from typing import NamedTuple
 
 from rigging.task_errors import (
@@ -158,15 +159,85 @@ class Volume:
     rollouts: int = 0
     tokens: int = 0
 
-    def add(self, tokens: int) -> None:
-        self.rollouts += 1
+    def add(self, tokens: int, rollouts: int = 1) -> None:
+        self.rollouts += rollouts
         self.tokens += tokens
 
     def pair(self) -> list[int]:
         return [self.rollouts, self.tokens]
 
 
-def summarize_funnel(rows: Sequence[RolloutFate], outcomes: Mapping[tuple[str, str], StageOutcome]) -> dict:
+@dataclass
+class Cost(Volume):
+    token_count: int = 0
+    seconds: float = 0.0
+    timed: int = 0
+
+    def merge(self, other: "Cost") -> None:
+        self.add(other.tokens, other.rollouts)
+        self.token_count += other.token_count
+        self.seconds += other.seconds
+        self.timed += other.timed
+
+    def record(self) -> dict:
+        return {
+            "rollouts": self.rollouts,
+            "tokens": self.tokens,
+            "token_count": self.token_count,
+            "seconds": self.seconds if self.timed else None,
+            "timed": self.timed,
+        }
+
+
+class CellKey(NamedTuple):
+    step: int | None
+    source: str | None
+    family: str | None
+    outcome: StageOutcome
+
+
+@dataclass
+class StageCell:
+    cost: Cost = field(default_factory=Cost)
+    training_tokens: int = 0
+    training_coverage: int = 0
+    trainer_recorded: bool = False
+    stops: Counter[str] = field(default_factory=Counter)
+    decision_rows: list[RolloutFate] = field(default_factory=list)
+    lag: Counter[tuple[int, str]] = field(default_factory=Counter)
+    scatter: bool = False
+
+    def add(self, row: RolloutFate, outcome: StageOutcome) -> None:
+        self.cost.add(row.response_tokens or 0)
+        self.cost.token_count += row.response_tokens is not None
+        elapsed = row.elapsed_seconds
+        if elapsed is not None and isfinite(elapsed) and elapsed >= 0:
+            self.cost.seconds += elapsed
+            self.cost.timed += 1
+        if outcome.stage is Stage.TRAINED and row.loss_tokens is not None:
+            self.training_coverage += 1
+            self.training_tokens += row.loss_tokens
+        self.trainer_recorded |= row.nonfinite_tokens is not None or row.fate_reason is Reason.NONFINITE
+        if (stop := row.stop_reason) is not None and stop in _GENERATION_STOPS:
+            self.stops[stop] += 1
+        if outcome.timeout_kind is not None or outcome.reason in {Reason.STALE, Reason.BELOW_MINIMUM_GROUP_SIZE}:
+            self.decision_rows.append(row)
+        if row.consume_step is not None and (bucket := row.lag_bucket) is not None:
+            self.lag[row.consume_step, bucket] += 1
+        self.scatter |= row.lag is not None and row.log_ratio_abs_max is not None
+
+
+def stage_cells(
+    rows: Sequence[RolloutFate], outcomes: Mapping[tuple[str, str], StageOutcome]
+) -> dict[CellKey, StageCell]:
+    cells: dict[CellKey, StageCell] = defaultdict(StageCell)
+    for row in rows:
+        outcome = outcomes[row.attempt_id, row.rollout_id]
+        cells[CellKey(row.step, row.source, row.family, outcome)].add(row, outcome)
+    return cells
+
+
+def summarize_funnel(cells: Mapping[CellKey, StageCell]) -> dict:
     generated = Volume()
     stage_totals: dict[Stage, Volume] = defaultdict(Volume)
     reasons: dict[Stage, dict[str, Volume]] = defaultdict(lambda: defaultdict(Volume))
@@ -174,37 +245,34 @@ def summarize_funnel(rows: Sequence[RolloutFate], outcomes: Mapping[tuple[str, s
     stops: Counter[str] = Counter()
     token_coverage = loss_coverage = training_tokens = 0
     trainer_recorded = False
-    for row in rows:
-        outcome = outcomes[row.attempt_id, row.rollout_id]
-        stage, reason = outcome
-        tokens = row.response_tokens or 0
-        generated.add(tokens)
-        stage_totals[stage].add(tokens)
-        reasons[stage][reason].add(tokens)
-        token_coverage += row.response_tokens is not None
-        trainer_recorded |= row.nonfinite_tokens is not None or row.fate_reason is Reason.NONFINITE
-        if stage is Stage.TRAINED and row.loss_tokens is not None:
-            loss_coverage += 1
-            training_tokens += row.loss_tokens
-        stop = row.stop_reason
-        if stop is not None and stop in _GENERATION_STOPS:
-            stops[stop] += 1
-        if row.step is not None:
-            step = per_step[row.step]
-            step["generated"].add(tokens)
-            if not outcome.missing_record or stage is Stage.UNKNOWN:
-                step[stage].add(tokens)
-            if reason in _GENERATION_TIMEOUTS:
-                step["generation_timeouts"].add(tokens)
+    for (step, _, _, outcome), cell in cells.items():
+        stage = Stage.UNKNOWN if outcome.missing_record else outcome.stage
+        tokens, count = cell.cost.tokens, cell.cost.rollouts
+        generated.add(tokens, count)
+        stage_totals[stage].add(tokens, count)
+        reasons[stage][outcome.reason].add(tokens, count)
+        token_coverage += cell.cost.token_count
+        trainer_recorded |= cell.trainer_recorded
+        loss_coverage += cell.training_coverage
+        training_tokens += cell.training_tokens
+        stops.update(cell.stops)
+        if step is not None:
+            series = per_step[step]
+            series["generated"].add(tokens, count)
+            series[stage].add(tokens, count)
+            if outcome.reason in _GENERATION_TIMEOUTS:
+                series["generation_timeouts"].add(tokens, count)
 
     stages = []
-    remaining = generated.pair()
-    for stage in Stage:
+    missing = stage_totals[Stage.UNKNOWN].pair()
+    known = [total - unknown for total, unknown in zip(generated.pair(), missing, strict=True)]
+    remaining = known
+    for stage in (*[stage for stage in Stage if stage is not Stage.UNKNOWN], Stage.UNKNOWN):
         count = stage_totals[stage].pair()
         stages.append(
             {
                 "stage": stage,
-                "entering": remaining,
+                "entering": remaining if stage is not Stage.UNKNOWN else generated.pair(),
                 "count": count,
                 "reasons": {reason: volume.pair() for reason, volume in reasons[stage].items()},
             }
@@ -230,6 +298,8 @@ def summarize_funnel(rows: Sequence[RolloutFate], outcomes: Mapping[tuple[str, s
         )
     return {
         "generated": generated.pair(),
+        "known": known,
+        "trained": stage_totals[Stage.TRAINED].pair(),
         "token_coverage": token_coverage,
         "trainer_recorded": trainer_recorded,
         "yield": training_tokens / generated.tokens if known_yield else None,

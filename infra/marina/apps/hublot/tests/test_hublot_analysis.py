@@ -8,13 +8,14 @@ import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 from finestore.rl.rollouts import RolloutLog, RolloutMetric
-from finestore.rl.run_records import AttemptRecord, update_attempt
+from finestore.rl.run_records import AttemptRecord, LaunchResult, LaunchState, update_attempt
 from finestore.store import DataStore
 from finestore.testing.simulated_s3 import simulated_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from infra.marina.apps.hublot.backend import analysis
 from infra.marina.apps.hublot.backend.analysis_findings import summarize_findings
-from infra.marina.apps.hublot.backend.analysis_funnel import Stage, stage_outcome, summarize_funnel
+from infra.marina.apps.hublot.backend.analysis_funnel import Stage, stage_cells, stage_outcome, summarize_funnel
 from infra.marina.apps.hublot.backend.analysis_records import FATE_TABLE, TRACE_TABLE, UPDATE_TABLE, RolloutFate
 from infra.marina.apps.hublot.backend.app import RunArchive, hublot_api
 from infra.marina.apps.hublot.backend.queries import Execution
@@ -100,34 +101,34 @@ def test_stage_funnel_accounts_for_each_rollout_and_its_known_tokens():
         for index, detail in enumerate(data)
     ]
     outcomes = {(row.attempt_id, row.rollout_id): stage_outcome(row) for row in rows}
-    funnel = summarize_funnel(rows, outcomes)
+    funnel = summarize_funnel(stage_cells(rows, outcomes))
     assert funnel["generated"] == [8, 42]
     assert funnel["token_coverage"] == 7 and funnel["yield"] is None
     assert [(row["stage"], row["entering"], row["count"]) for row in funnel["stages"]] == [
-        (Stage.SANDBOX, [8, 42], [1, 0]),
-        (Stage.GENERATION, [7, 42], [1, 9]),
-        (Stage.REWARD, [6, 33], [1, 3]),
-        (Stage.ADMISSION, [5, 30], [1, 4]),
-        (Stage.SIGNAL, [4, 26], [1, 8]),
-        (Stage.TRAINER, [3, 18], [1, 6]),
-        (Stage.UNKNOWN, [2, 12], [1, 2]),
+        (Stage.SANDBOX, [6, 37], [1, 0]),
+        (Stage.GENERATION, [5, 37], [1, 9]),
+        (Stage.REWARD, [4, 28], [0, 0]),
+        (Stage.ADMISSION, [4, 28], [1, 4]),
+        (Stage.SIGNAL, [3, 24], [1, 8]),
+        (Stage.TRAINER, [2, 16], [1, 6]),
         (Stage.TRAINED, [1, 10], [1, 10]),
+        (Stage.UNKNOWN, [8, 42], [2, 5]),
     ]
     before, after, uncovered = funnel["steps"]
     assert before["generated"] == [4, 16] and before["generation_timeouts"] == [1, 9]
-    assert before["evidenced"] == [4, 16] and not before["low_coverage"]
+    assert before["evidenced"] == [3, 13] and not before["low_coverage"]
     assert after["generated"] == after["evidenced"] == [3, 24]
     assert "generation_timeouts" not in after and not after["low_coverage"]
     assert uncovered["generated"] == [1, 2] and uncovered["evidenced"] == [0, 0]
     assert uncovered["low_coverage"]
     assert funnel["stops"] == {"length": 1}
-    scored = summarize_funnel((rows[1], rows[-1]), outcomes)
+    scored = summarize_funnel(stage_cells((rows[1], rows[-1]), outcomes))
     assert scored["yield"] == pytest.approx(6 / 19)
     assert scored["trainer_recorded"] and scored["stages"][5]["count"] == [0, 0]
-    assert not summarize_funnel(rows[:5], outcomes)["trainer_recorded"]
+    assert not summarize_funnel(stage_cells(rows[:5], outcomes))["trainer_recorded"]
 
-    mixed = rows[1].model_copy(update={"lease_policy_step": 4})
-    half_unknown = summarize_funnel((mixed, rows[6]), outcomes)["steps"][0]
+    mixed = rows[1].model_copy(update={"step": 4})
+    half_unknown = summarize_funnel(stage_cells((mixed, rows[6]), outcomes))["steps"][0]
     assert half_unknown["evidenced"] == [1, 9] and half_unknown["generated"] == [2, 11]
     assert not half_unknown["low_coverage"]
 
@@ -165,8 +166,8 @@ def test_findings_rank_measured_costs_and_compare_covered_steps():
         )
     )
     outcomes = {(row.attempt_id, row.rollout_id): stage_outcome(row) for row in rows}
-    funnel = summarize_funnel(rows, outcomes)
-    result = summarize_findings(rows, outcomes, funnel["steps"], (5, 11), 10)
+    funnel = summarize_funnel(stage_cells(rows, outcomes))
+    result = summarize_findings(stage_cells(rows, outcomes), funnel["steps"], (5, 11), 10)
     assert result["ranked"] == {
         "tokens": ["stale", "all_pass", "tool_error"],
         "rollouts": ["stale", "tool_error", "all_pass"],
@@ -184,7 +185,14 @@ def test_findings_rank_measured_costs_and_compare_covered_steps():
     assert stale["families"][0] == {"name": "code", "rollouts": 26, "generated": 72}
     assert stale["decision"] == {"rejection_p90": 3, "rejection_count": 26}
     assert result["resume"] == 11 and result["change"]["key"] == "stale"
-    assert stale["trend"] == {"before": 0.1, "after": 0.5, "recent": 0.5}
+    assert stale["trend"] == {
+        "before": 0.1,
+        "before_steps": 8,
+        "after": 0.5,
+        "after_steps": 8,
+        "recent": 0.5,
+        "recent_steps": 8,
+    }
     assert stale["verdict"]["level"] == "act" and result["issues"]["all_pass"]["verdict"]["level"] == "ok"
     assert result["issues"]["all_pass"]["seconds"] is None and result["length_stop"]["level"] == "watch"
 
@@ -210,19 +218,30 @@ def test_findings_escalate_sustained_timeouts_after_resume():
         for timed_out in (index < losses_by_step.get(step, 0),)
     ]
     outcomes = {(row.attempt_id, row.rollout_id): stage_outcome(row) for row in rows}
-    funnel = summarize_funnel(rows, outcomes)
-    issue = summarize_findings(rows, outcomes, funnel["steps"], (35, 55), 0)["issues"]["total_turn_timeout"]
-    assert issue["trend"] == pytest.approx({"before": 0.035, "after": 0.117142857, "recent": 0.095})
+    funnel = summarize_funnel(stage_cells(rows, outcomes))
+    issue = summarize_findings(stage_cells(rows, outcomes), funnel["steps"], (35, 55), 0)["issues"]["total_turn_timeout"]
+    assert issue["trend"] == pytest.approx(
+        {"before": 0.035, "before_steps": 2, "after": 0.117142857, "after_steps": 7, "recent": 0.095, "recent_steps": 4}
+    )
     verdict = issue["verdict"]
     assert verdict["level"] == "act"
     assert (verdict["baseline_steps"], verdict["recent_losses"], verdict["recent_rollouts"]) == (13, 38, 400)
     assert verdict["median"] == 0.03 and verdict["act_at"] == 0.06
 
 
-def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
+def test_analysis_keeps_stage_denominators_and_reads_one_flagged_trace(monkeypatch):
+    now = 0.0
+    watermark = 0
+    full_reads = 0
+    monkeypatch.setattr(analysis, "monotonic", lambda: now)
+
     class Finelog:
         def query(self, query, *, max_rows):
+            nonlocal full_reads
             assert EXECUTION.predicate in query
+            if "AS sequence" in query:
+                return pa.Table.from_pylist([{"latest": watermark, "sequence": watermark, "records": watermark}])
+            full_reads += 1
             return pa.Table.from_pylist([])
 
     with simulated_s3(latency=0), DataStore.open(ROOT) as store:
@@ -414,25 +433,29 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert report["coverage"] == {"rollouts": 5, "classified": 4}
         trainer = next(row for row in report["funnel"]["stages"] if row["stage"] == "trainer")
         assert report["funnel"]["trainer_recorded"] and trainer["count"] == [0, 0]
-        code, math, unknown = report["slices"]["rows"]
+        assert "slices" not in report and "stops" not in report
+        pin = {"commit_id": report["commit_id"], "revision": report["revision"]}
+        scope = KEY | pin | {"last": 20}
+        code, math, unknown = api.get("/analysis/slices", params=scope).json()["rows"]
+        stops = api.get("/analysis/stops", params=scope).json()
+        trainer_signals = api.get("/analysis/trainer", params=KEY | pin).json()
         assert code["label"] == "code" and code["count"] == 3
         assert code["share"] == 0.6
         assert code["interval"] == pytest.approx([0.23072, 0.88238], abs=0.00002)
-        assert code["yield"] == pytest.approx(10 / 61)
+        assert code["stages"] == {"trained": 1, "group_signal": 1, "generation": 1}
         assert code["elapsed"]["median"] == 68.0
-        assert report["stops"]["limits"] == [["tools", "total_turn", 45]]
-        assert report["stops"]["rows"][0]["elapsed"]["median"] == 44.0
-        assert math["yield"] == pytest.approx(8 / 20)
-        assert unknown["label"] is None and unknown["yield"] is None
-        assert [point["step"] for point in report["updates"] if (point["grad_norm_z"] or 0) > 6] == [7]
-        assert report["updates"][-1]["nonfinite"]["grad"] == 0
-        [rejected] = api.get("/analysis", params=KEY | {"first": 22, "last": 22}).json()["updates"]
+        assert stops["limits"] == [["tools", "total_turn", 45]]
+        assert stops["rows"][0]["elapsed"]["median"] == 44.0
+        assert math["stages"] == {"trained": 1}
+        assert unknown["label"] is None and unknown["stages"] == {"unknown": 1}
+        assert [point["step"] for point in trainer_signals["updates"] if (point["grad_norm_z"] or 0) > 6] == [7]
+        assert [point["nonfinite"]["grad"] for point in trainer_signals["updates"] if point["step"] <= 20][-1] == 0
+        rejected = next(point for point in trainer_signals["updates"] if point["step"] == 22)
         assert rejected["nonfinite"] == nonfinite
         assert rejected["raw_grad_norm"] == "+Inf" and rejected["loss"] == "NaN"
         assert (
             rejected["tis_truncated_fraction"] is rejected["clip_low_fraction"] is rejected["clip_high_fraction"] is None
         )
-        pin = {"commit_id": report["commit_id"], "revision": report["revision"]}
         stage = next(row for row in report["funnel"]["stages"] if row["stage"] == "generation")
         assert stage["reasons"] == {"total_turn_timeout": [1, 20]}
         findings = report["findings"]
@@ -468,12 +491,8 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert [(row["label"], row["count"]) for row in task_slice["rows"]] == [("task", 5)]
         assert api.get("/analysis", params=KEY | {"first": 7, "last": 5}).status_code == 422
 
-        binned = api.get("/analysis", params=KEY | {"first": 0, "last": 20, "bar_count": 6}).json()
-        [stack] = binned["fate_chart"]["bins"]
-        assert (stack["first"], stack["last"], stack["rollouts"]) == (4, 7, 5)
-        assert stack["segments"]["trained"]["rollouts"] == [0, 0.4, 2]
-        assert stack["segments"]["unclassified"]["rollouts"] == [0.8, 1, 1]
-        matrix = binned["stops"]["matrix"]
+        binned = api.get("/analysis/stops", params=scope | {"first": 0, "bar_count": 6}).json()
+        matrix = binned["matrix"]
         assert matrix["heat_max"] == {"total_turn_timeout": 0.25}
         assert matrix["steps"] == [
             {"first": 4, "last": 7, "count": 4, "counts": {"finished": 3, "total_turn_timeout": 1}}
@@ -484,9 +503,9 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert {row["rollout_id"] for row in matches} == {"equal", "kept", "other"}
 
         report = api.get("/analysis", params=KEY | {"first": 5, "last": 5, "family": "code"}).json()
-        assert report["run_stage_rates"]["generation"] == 1 / 6
-        assert report["fate_chart"]["bins"][0]["tokens"] == 61
-        assert report["fate_chart"]["bins"][0]["yield"] == pytest.approx(10 / 61)
+        assert report["run_stage_rates"]["generation"] == 0.16667
+        assert report["funnel"]["generated"] == [3, 61]
+        assert report["funnel"]["yield"] == 0.16393
         chosen = api.get("/analysis/rollouts", params=KEY | pin | {"step": 5, "scatter": True, "family": "code"}).json()
         assert [row["rollout_id"] for row in chosen["rows"]] == ["kept"]
         consumed = api.get("/analysis/rollouts", params=KEY | pin | {"step": 7, "consumed": True}).json()
@@ -517,8 +536,45 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         assert observed["trainer_logprob"] == "NaN" and observed["ratio"] == "NaN"
         assert final["rollout"]["first_nonfinite_token"] == before["token_index"] == 19
 
+        for suffix, params in [("slices", scope), ("rollouts", scope), ("trace", query)]:
+            path = f"/analysis/{suffix}"
+            resource = api.get(path, params=params)
+            assert resource.status_code == 200 and "immutable" in resource.headers["Cache-Control"]
+            cached = api.get(path, params=params, headers={"If-None-Match": resource.headers["ETag"]})
+            assert cached.status_code == 304 and not cached.content
+            assert resource.headers["ETag"] != api.get(path, params=params | {"offset": 1}).headers["ETag"]
+        latest = api.get("/analysis", params=KEY)
+        reads = full_reads
+        now = 61.0
+        unchanged = api.get("/analysis", params=KEY, headers={"If-None-Match": latest.headers["ETag"]})
+        assert unchanged.status_code == 304 and full_reads == reads
+        now, watermark = 122.0, 1
+        changed = api.get("/analysis", params=KEY, headers={"If-None-Match": latest.headers["ETag"]})
+        assert changed.status_code == 200 and full_reads > reads
+        assert changed.json()["revision"] != latest.json()["revision"]
+        assert api.get("/analysis/rollouts", params=scope).json()["revision"] == pin["revision"]
+
         wrong = api.get("/analysis/trace", params=KEY | {"rollout": "kept", "attempt": "foreign"})
         assert wrong.status_code == 404
+        with DataStore.open(ROOT) as latest_store:
+            update_attempt(
+                latest_store,
+                AttemptRecord(
+                    run_id="run",
+                    attempt_id="native",
+                    result=LaunchResult(
+                        state=LaunchState.SUCCEEDED,
+                        finished_at="2026-12-17T00:00:00Z",
+                    ),
+                ),
+            )
+        now = 183.0
+        terminal = api.get("/analysis", params=KEY)
+        assert terminal.json()["commit_id"] != changed.json()["commit_id"]
+        terminal_reads = full_reads
+        now, watermark = 244.0, 2
+        response = api.get("/analysis", params=KEY, headers={"If-None-Match": terminal.headers["ETag"]})
+        assert response.status_code == 304 and full_reads == terminal_reads
 
 
 def test_analysis_joins_legacy_rollouts_by_prompt_and_lease():
@@ -575,20 +631,89 @@ def test_analysis_joins_legacy_rollouts_by_prompt_and_lease():
         report = api.get("/analysis", params=KEY).json()
         assert not report["funnel"]["trainer_recorded"]
         assert report["coverage"] == {"rollouts": 6, "classified": 5}
-        assert report["fate_totals"]["drops"] == {
-            "timeout": 1,
-            "dynamic_sampling": 1,
-            "duplicate_uid": 1,
-            "below_minimum_group_size": 1,
-        }
+        assert report["findings"]["issues"]["all_pass"]["rollouts"] == 1
+        assert {"dynamic_sampling", "duplicate_uid", "below_minimum_group_size"} <= set(report["findings"]["issues"])
         assert report["trace_available"] is False
-        assert report["fate_chart"]["bins"][0]["segments"]["all_pass"]["rollouts"] == [0, 1, 1]
-        chosen = api.get("/analysis/rollouts", params=KEY | {"fate": "timeout"}).json()["rows"]
+        chosen = api.get("/analysis/rollouts", params=KEY | {"loss_reasons": "total_turn_timeout"}).json()["rows"]
         assert [(row["step"], row["rollout_id"], row["response_tokens"]) for row in chosen] == [(4, "new-lease", 11)]
-        assert api.get("/analysis/rollouts", params=KEY | {"fate": "unclassified"}).json()["total"] == 1
+        assert api.get("/analysis/rollouts", params=KEY | {"missing_record": True}).json()["total"] == 1
         assert (
             api.get("/analysis/trace", params=KEY | {"attempt": "native", "rollout": "old-lease"}).json()["tokens"] == []
         )
+
+
+def test_filtered_stage_cells_match_timestamp_row_path(tmp_path, monkeypatch):
+    polaris = "POLARIS-Project/Polaris-Dataset-53K"
+    ifeval = "allenai/RLVR-IFeval"
+    tasktrove = "open-thoughts/TaskTrove"
+    aliases = {
+        "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-drops-20261207-v1"
+        "@23fab1d4c64766868cf93022566d7f90c61e57d4/tasks.parquet": polaris,
+        "AllenAI:rlvr_ifeval": ifeval,
+        "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": tasktrove,
+    }
+    cases = [
+        {"fate": "trained", "loss_tokens": 12},
+        {"fate": "no_signal", "fate_reason": "all_pass", "consume_step": 4},
+        {"timeout_kind": "total_turn", "timeout_limit_seconds": 45, "timeout_elapsed_seconds": 47},
+        {"fate": "dropped", "fate_reason": "stale", "disposition_step": 5},
+        {"classification_gap": "incomplete_rewards"},
+    ]
+    sources = [*aliases, *aliases.values(), "TaskTrove:laion__another_revision", None]
+    rows = [
+        {
+            "attempt_id": "first",
+            "rollout_id": str(index),
+            "lease_policy_step": index % 3 + 2,
+            "finished_at_ms": 100 + index,
+            "family": "tools" if index % 2 else "code",
+            "source": sources[index % len(sources)],
+            "response_tokens": index + 30,
+            "elapsed_seconds": index + 45,
+        }
+        | cases[index % len(cases)]
+        for index in range(80)
+    ]
+    snapshot = tmp_path / "stages.json"
+    snapshot.write_text(dumps({"run_ids": [EXECUTION.link_id], "cached_only": True, "rollouts": rows}))
+    monkeypatch.setenv("HUBLOT_ANALYSIS_SNAPSHOT", str(snapshot))
+    api = TestClient(hublot_api(lambda _: None, finelog_key="analysis-stage-cells"))
+    for filters in ({}, {"source": polaris}, {"family": "code", "first": 3}, {"source": ifeval, "last": 3}):
+        selected = api.get("/analysis", params=KEY | filters).json()
+        scanned = api.get("/analysis", params=KEY | filters | {"start_ms": 100, "end_ms": 180}).json()
+        for key in ("funnel", "findings", "coverage"):
+            assert selected[key] == scanned[key]
+        assert (
+            selected["coverage"]["classified"] + selected["findings"]["missing"]["rollouts"]
+            == selected["coverage"]["rollouts"]
+        )
+        assert selected["source_aliases"] == aliases
+    narrowed = api.get("/analysis", params=KEY | {"start_ms": 122, "end_ms": 124}).json()
+    assert narrowed["coverage"]["rollouts"] == 2
+
+
+def test_findings_surface_large_absolute_loss_even_without_a_rising_rate():
+    rows = [
+        RolloutFate(
+            attempt_id="a",
+            rollout_id=f"{step}-{index}",
+            step=step,
+            source="solved",
+            fate="no_signal" if index < 70 else "trained",
+            fate_reason="all_pass" if index < 70 else None,
+        )
+        for step in range(20)
+        for index in range(100)
+    ]
+    cells = stage_cells(rows, {(row.attempt_id, row.rollout_id): stage_outcome(row) for row in rows})
+    funnel = summarize_funnel(cells)
+    issue = summarize_findings(cells, funnel["steps"], (), 0)["issues"]["all_pass"]
+    assert issue["verdict"]["trend"] == "steady" and issue["verdict"]["level"] == "watch"
+    assert issue["verdict"]["large_source"] == {"name": "solved", "generated": 2000, "rollouts": 1400}
+    assert 0 <= issue["verdict"]["act_above"] <= 1
+    recent = stage_cells(rows[-100:], {(row.attempt_id, row.rollout_id): stage_outcome(row) for row in rows[-100:]})
+    issue = summarize_findings(recent, summarize_funnel(recent)["steps"], (), 0)["issues"]["all_pass"]
+    assert issue["verdict"]["trend"] == "no_baseline"
 
 
 def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path, monkeypatch):
@@ -639,12 +764,14 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
     assert response.status_code == 200, response.text
     data = response.json()
     assert data["boundaries"] == [6]
-    assert [row["attempt_id"] for row in data["updates"]] == ["resume"]
-    assert data["updates"][0]["grad_norm_z"] == pytest.approx(26.3050993)
+    assert [row["attempt_id"] for row in data["optimizer"]][-2:] == ["parent", "resume"]
+    assert data["optimizer"][-1]["grad_norm_z"] == 26.305
     assert data["token_age"] == {"mean": [[6, 1.5]], "max": [[6, 3]]}
     full = api.get("/analysis", params=KEY).json()
-    assert full["fate_totals"]["gaps"] == {"no_disposition": 2, "in_flight": 1}
-    assert full["fate_chart"]["bins"][-1]["gaps"] == {"in_flight": 1}
+    assert {row["reason"]: row["rollouts"] for row in full["findings"]["missing"]["reasons"]} == {
+        "no_disposition": 2,
+        "in_flight": 1,
+    }
     assert set(full["sources"]) == {source, other} and full["source_aliases"] == {sealed: source}
     assert [(row["name"], row["generated"]) for row in full["findings"]["matrix"]["source"]] == [(source, 2), (other, 1)]
     pin = {"revision": full["revision"]}

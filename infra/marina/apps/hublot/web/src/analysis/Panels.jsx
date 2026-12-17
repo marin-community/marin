@@ -1,168 +1,82 @@
 import { memo, useMemo, useState } from 'react';
-import { Chart, display, groupLabel, Keys, label, line, Missing, Panel, palette, percent, reference } from './Chart.jsx';
+import { Chart, display, groupLabel, Keys, label, line, Missing, Panel, percent, reference } from './Chart.jsx';
+import { largestExcess, share, STAGES } from './findingLabels.js';
 
-const PALETTE = { trained: '#14784f', all_pass: '#99c8e4', all_fail: '#4969a7', drop: '#bc502f',
-  dropSecond: '#ecaa54', other: '#87919c', unclassified: '#eef1f4' };
-const HATCH = '#8a98a6';
-const compactCount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
-const oneDecimal = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const countText = (n) => n == null ? '—' : compactCount.format(n);
-const share = (n, total) => total ? (n && 100 * n / total < .05 ? '<0.1%' : oneDecimal.format(100 * n / total) + '%') : '—';
+const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const countText = (n) => n == null ? '—' : integer.format(n);
+const measure = (n) => n == null ? '—' : typeof n === 'number' ? decimal.format(n) : String(n);
 const tableShare = (n, total) => n ? share(n, total) : '—';
 const shareCI = (n, total, bounds) => n && bounds
-  ? share(n, total) + ' ±' + oneDecimal.format(100 * Math.max(n / total - bounds[0], bounds[1] - n / total))
-  : tableShare(n, total);
-const stopName = (value) => value === 'finished' || value === 'stop' ? 'Finished' : label(value);
+  ? `${share(n, total)} ± ${decimal.format(100 * Math.max(n / total - bounds[0], bounds[1] - n / total))} pp` : '—';
+const stopName = (value) => ({ finished: 'Finished', stop: 'Finished', unrecorded: 'Missing records' })[value] ?? label(value);
 const percentTooltip = ({ data, seriesName }) => data?.detail ?? seriesName;
-const gapName = (value) => ({ no_disposition: 'Finelog disposition missing', ambiguous_eligibility: 'training eligibility unclear',
-  incomplete_rewards: 'incomplete group rewards', retry: 'retry without a disposition', in_flight: 'groups still in flight at capture' })[value] ?? label(value);
-
-const stepLabel = (row) => 'Step ' + row.first + (row.last === row.first ? '' : '–' + row.last);
-
-function fateSeries(data, unit) {
-  const { bins, categories } = data.fate_chart;
-  const drops = Object.keys(data.fate_totals.drops);
-  const names = { trained: 'Trained', all_pass: 'All pass', all_fail: 'All fail / equal',
-    other_dropped: 'Other dropped', unclassified: 'Unclassified' };
-  const series = Object.entries(categories).map(([key, keys]) => {
-    const name = names[key] ?? label(key);
-    const color = PALETTE[key] ?? (key === 'other_dropped' ? PALETTE.other : key === drops[0] ? PALETTE.drop : PALETTE.dropSecond);
-    const hatch = key === 'unclassified' ? HATCH : key === drops[0] ? '#873d25' : undefined;
-    return { name, type: 'bar', stack: 'share', barWidth: 13, itemStyle: { color, hatch },
-      data: bins.flatMap((bin) => {
-        const segment = bin.segments[key];
-        if (!segment) return [];
-        const [bottom, top, n] = segment[unit];
-        const split = Object.entries(key === 'unclassified' ? bin.gaps : segment[unit + '_split'] ?? {})
-          .map(([reason, count]) => (key === 'unclassified' ? gapName(reason) : label(reason)) + ' ' + countText(count));
-        return [{ value: [(bin.first + bin.last) / 2, top - bottom], bottom, first: bin.first, last: bin.last,
-          keys, detail: `${stepLabel(bin)} · ${name}\n${share(n, bin[unit])} (${countText(n)}/${countText(bin[unit])} ${unit})` +
-            (split.length ? '\n' + split.join(' · ') + (key === 'unclassified' && unit === 'tokens' ? ' rollouts by reason' : '') : '') }];
-      }),
-    };
-  });
-  if (bins.some((row) => row.yield != null)) {
-    series.push(line('Token yield', bins.map((bin) => ({ first: bin.first, last: bin.last,
-      value: [(bin.first + bin.last) / 2, bin.yield], detail: stepLabel(bin) + ' · Token yield ' + percent(bin.yield) })),
-    { itemStyle: { color: '#132a3e' }, showSymbol: true }));
-  }
-  return series;
-}
-
-export const Waterfall = memo(function Waterfall({ data, inspect, domain }) {
-  const [unit, setUnit] = useState('rollouts');
-  const { bins, size } = data.fate_chart;
-  const series = useMemo(() => fateSeries(data, unit), [data, unit]);
-  const { count, fates, gaps } = data.fate_totals;
-  return <Panel id="analysis-fate" title="What outcomes were recorded?"
-    guide="Bar colors show each recorded outcome’s share across sampling steps."
-    takeaway={count ? `${share(fates.trained ?? 0, count)} of archived rollouts reached training.` : null}>
-    <div className="analysis-controls">
-      <div className="analysis-segments" aria-label="Fate units">{['rollouts', 'tokens'].map((option) =>
-        <button key={option} aria-pressed={unit === option} onClick={() => setUnit(option)}>{label(option)}</button>)}</div>
-      <span className="analysis-note">{size === 1 ? 'One lease step per bar' : size + ' lease steps per bar'}</span>
-    </div>
-    <div>
-      {series.length ? <>
-        <Chart title="Rollout fate by lease policy step" series={series} ratio max={1} domain={domain}
-          boundaries={data.boundaries} tooltip={percentTooltip} y={unit === 'tokens' ? 'Share of recorded tokens' : 'Share of rollouts'}
-          select={({ data: point }) => inspect({ drill_first: point.first, drill_last: point.last, fate_keys: point.keys?.join(',') })} />
-        <Keys names={series.map((row) => row.name)} colors={series.map((row) => row.itemStyle.color)}
-          hatches={series.map((row) => row.itemStyle.hatch)} />
-      </> : <p className="analysis-note">No rollout fates in this selection.</p>}
-    </div>
-    {Object.keys(gaps).length > 0 && <details className="analysis-gap"><summary>Why outcomes are missing</summary>
-      <p className="analysis-note">{Object.entries(gaps).map(([key, n]) => gapName(key) + ' ' + countText(n)).join(' · ')}</p>
-    </details>}
-    {unit === 'tokens' && bins.some((bin) => bin.response_coverage < bin.rollouts) &&
-      <p className="analysis-note">Token shares use archived response tokens. Some rollouts have no token record.</p>}
-    {!bins.some((bin) => bin.yield !== null) &&
-      <Missing field="trained loss tokens for token yield" producer={data.producer} />}
-  </Panel>;
-});
-
+const stepLabel = (row) => 'Lease step ' + row.first + (row.last === row.first ? '' : '–' + row.last);
 const GROUPINGS = [['family', 'Family'], ['source', 'Source'], ['task', 'Task'], ['stop', 'Stop reason'],
-  ['reason', 'Fate reason'], ['timeout', 'Timeout kind'], ['lag', 'Lag bucket']];
+  ['reason', 'Stage outcome'], ['timeout', 'Timeout kind'], ['lag', 'Lag bucket']];
 const COLUMNS = [
-  ['label', 'Slice'], ['count', 'Count'], ['trained', 'Trained'], ['no_signal', 'No signal'],
-  ['dropped', 'Dropped'], ['drop_reason', 'Top dropped reason'], ['timeouts', 'Timeouts'],
-  ['reward', 'Mean reward'], ['length', 'Median tokens'], ['p90', 'P90 tokens'], ['lag', 'Mean lag'],
+  ['label', 'Slice'], ['count', 'Rollouts'], ['trained', 'Trained'], ['losses', 'Confirmed loss'],
+  ['missing', 'Missing records'], ['timeouts', 'Timeouts'], ['reward', 'Mean reward'],
+  ['length', 'Median tokens'], ['p90', 'P90 tokens'], ['lag', 'Mean lag'],
 ];
-const MINI_KEYS = ['trained', 'no_signal', 'dropped', 'unclassified'];
-const MINI_COLORS = [PALETTE.trained, PALETTE.all_fail, PALETTE.drop, PALETTE.unclassified];
-
-function SourceName({ source }) {
-  if (!source) return 'Unrecorded';
-  const [name, revision] = source.replace(/^hf:\/\/datasets\//, '').split('@');
-  const separator = name.indexOf(':');
-  const origin = separator >= 0 ? name.slice(0, separator) : null;
-  const pinned = revision?.match(/^[0-9a-f]{40}(?:\/|$)/i);
-  const version = pinned ? 'Revision ' + pinned[0].slice(0, 10) : revision;
-  return <span title={source}>{groupLabel(name.slice(separator + 1))}
-    {(origin || version) && <small>{[origin, version].filter(Boolean).join(' · ')}</small>}</span>;
-}
+const losses = (row) => row.count - (row.stages.trained ?? 0) - (row.stages.unknown ?? 0);
 
 function Statistics({ stats }) {
   return <dl className="analysis-statistics">{Object.entries(stats).map(([name, value]) =>
-    <div key={name}><dt>{label(name)}</dt><dd>{display(value)}</dd></div>)}</dl>;
+    <div key={name}><dt>{label(name)}</dt><dd>{measure(value)}</dd></div>)}</dl>;
 }
 
-function FateMiniBar({ row }) {
-  const split = MINI_KEYS.map((key) => label(key) + ' ' + tableShare(row.fates[key] ?? 0, row.count)).join(' · ');
+function StageMiniBar({ row }) {
+  const stages = Object.entries(STAGES).filter(([key]) => row.stages[key]);
+  const split = stages.map(([key, [name]]) => name + ' ' + share(row.stages[key], row.count)).join(' · ');
   return <span className="analysis-mini-bar" role="img" aria-label={split} title={split}>
-    {MINI_KEYS.map((key, i) => <i key={key} className={key === 'unclassified' ? 'is-unclassified' : undefined}
-      style={{ width: 100 * (row.fates[key] ?? 0) / row.count + '%', backgroundColor: MINI_COLORS[i] }} />)}
+    {stages.map(([key, [, color]]) => <i key={key} style={{ width: 100 * row.stages[key] / row.count + '%', backgroundColor: color }} />)}
   </span>;
 }
 
-export function Slices({ slices, pending, error, filter, change, inspect }) {
+export function Slices({ slices, pending, error, filter, change, inspect, baseline }) {
+  const rows = slices?.rows ?? [];
+  const leaders = largestExcess(rows.map((row) => ({ name: row.label, total: row.count, fraction: losses(row) / row.count, baseline })));
+  const columns = COLUMNS.filter(([key]) => ({
+    missing: () => rows.some((row) => row.stages.unknown),
+    timeouts: () => rows.some((row) => row.timeouts), reward: () => rows.some((row) => row.reward.count),
+    length: () => rows.some((row) => row.length.count), p90: () => rows.some((row) => row.length.count),
+    lag: () => rows.some((row) => row.lag.count),
+  })[key]?.() ?? true);
   function sort(key) {
-    if (key !== 'drop_reason') change({ sort: key, descending: filter.sort === key ? !filter.descending : key !== 'label', offset: 0 });
+    change({ sort: key, descending: filter.sort === key ? !filter.descending : key !== 'label', offset: 0 });
   }
-  const standout = slices?.rows.reduce((best, row) => {
-    const dropped = row.fates.dropped ?? 0;
-    return dropped >= 5 && dropped / row.count > (best?.rate ?? 0) ? { label: row.label, rate: dropped / row.count } : best;
-  }, null);
   return <Panel id="analysis-slices" title="How do rollout groups compare?"
-    guide="Group rows to compare outcomes, rewards, response lengths and lag."
-    help="The ± value is the wider side of the 95% Wilson interval. Source labels can identify different dataset revisions."
-    takeaway={standout && !pending && `${groupLabel(standout.label)} has the highest dropped share in this table at ${share(standout.rate, 1)}.`}>
+    guide="Compare training stages, rewards, response lengths and lag by group."
+    help="Intervals show the wider side of the 95% Wilson interval in percentage points."
+    takeaway={!pending && leaders.length ? leaders.map(({ name, fraction }) => `${groupLabel(name)}: ${share(fraction, 1)} confirmed loss`).join(' · ') : null}>
     <div className="analysis-controls"><label>Group by
       <select aria-label="Group by" value={filter.group_by} onChange={(event) => change({ group_by: event.target.value, offset: 0 })}>
         {GROUPINGS.map(([key, title]) => <option key={key} value={key}>{title}</option>)}
       </select></label>
     </div>
-    {error && <p className="missing-line" role="alert">{error}</p>}
+    {error && <p className="missing-line" role="alert">Could not read rollout slices.</p>}
     {pending && <p className="analysis-note" role="status">Loading slices…</p>}
-    {slices?.total ? <>
-      <Keys names={MINI_KEYS.map(label)} colors={MINI_COLORS} hatches={[null, null, null, HATCH]} />
+    {!!rows.length && <>
       <div className="analysis-table-scroll"><table className="analysis-table">
-        <thead><tr>{COLUMNS.map(([key, title]) => <th key={key}
+        <thead><tr>{columns.map(([key, title]) => <th key={key}
           aria-sort={filter.sort === key ? (filter.descending ? 'descending' : 'ascending') : undefined}>
-          {key === 'drop_reason' ? title : <button onClick={() => sort(key)}>{title}</button>}</th>)}</tr></thead>
-        <tbody>{slices.rows.map((row) => {
-          const top = Object.keys(row.drops)[0], timeout = Object.keys(row.timeout_kinds)[0];
-          const extra = [tableShare(row.no_signal.all_pass ?? 0, row.count), tableShare(row.no_signal.all_fail ?? 0, row.count)];
-          const values = [filter.group_by === 'source' ? <SourceName source={row.label} /> : groupLabel(row.label), countText(row.count),
-            ...['trained', 'no_signal', 'dropped'].map((key) => shareCI(row.fates[key] ?? 0, row.count, row.fate_intervals[key])),
-            top ? label(top) : '—', shareCI(row.timeouts, row.count, row.timeout_interval), display(row.reward.mean),
-            countText(row.length.median), countText(row.p90), row.lag.mean == null ? '—' : oneDecimal.format(row.lag.mean)];
-          function open(fate, bySource) {
-            inspect({ group_by: filter.group_by, group_value_filter: row.label, unrecorded: row.label == null,
-              slice: row, ...(bySource ? { pivot: 'source' } : {}), ...(fate ? { fate } : {}) });
-          }
-          return <tr key={row.label ?? ''}>{values.map((text, i) => <td key={COLUMNS[i][0]}>
-            <button className="analysis-text-button" title={i === 0 ? row.label ?? undefined : undefined}
-              onClick={() => open(i === 5 ? top : i >= 2 && i <= 4 ? COLUMNS[i][0] : null,
-                i === 0 && filter.group_by === 'family')}>{text}</button>
-            {i === 0 && <FateMiniBar row={row} />}
-            {i === 3 && <small>{extra.join(' / ')} pass / fail</small>}
-            {i === 6 && timeout && <small>{label(timeout)}</small>}
-          </td>)}</tr>;
+          {key === 'missing' ? title : <button onClick={() => sort(key)}>{title}{filter.sort === key && (filter.descending ? ' ↓' : ' ↑')}</button>}</th>)}</tr></thead>
+        <tbody>{rows.map((row) => {
+          const values = { label: groupLabel(row.label), count: countText(row.count), trained: share(row.stages.trained ?? 0, row.count),
+            losses: share(losses(row), row.count), missing: share(row.stages.unknown ?? 0, row.count),
+            timeouts: shareCI(row.timeouts, row.count, row.timeout_interval), reward: measure(row.reward.mean),
+            length: countText(row.length.median), p90: countText(row.p90), lag: measure(row.lag.mean) };
+          return <tr key={row.label ?? ''}>{columns.map(([key]) => <td key={key}>{key === 'label' ? <>
+            <button className="analysis-text-button" title={row.label ?? undefined} onClick={() => inspect({ group_by: filter.group_by,
+              group_value_filter: row.label, unrecorded: row.label == null, slice: row,
+              ...(filter.group_by === 'family' ? { pivot: 'source' } : {}) })}>{values.label}</button>
+            <StageMiniBar row={row} />
+          </> : values[key]}</td>)}</tr>;
         })}</tbody>
       </table></div>
       <Pages total={slices.total} offset={filter.offset} limit={15} change={(offset) => change({ offset })} />
-    </> : slices && <p className="analysis-note">No rollout slices in this selection.</p>}
+    </>}
   </Panel>;
 }
 
@@ -177,14 +91,14 @@ export function Pages({ total, offset, limit, change }) {
 
 export function SliceDetails({ slice }) {
   return <details className="analysis-details"><summary>Slice statistics</summary>
-    {[['Reward', slice.reward], ['Response tokens', slice.length], ['Attempt elapsed (s)', slice.elapsed], ['Lag', slice.lag]]
+    {[['Reward', slice.reward], ['Response tokens', slice.length], ['Attempt hours', Object.fromEntries(Object.entries(slice.elapsed).map(([key, value]) => [key, value == null || key === 'count' ? value : value / 3600]))], ['Lag', slice.lag]]
       .map(([name, stats]) => <div key={name}><h3>{name}</h3><Statistics stats={stats} /></div>)}
   </details>;
 }
 
-export const Stops = memo(function Stops({ data, inspect, offset, page, domain }) {
+export const Stops = memo(function Stops({ data, stops, inspect, offset, page, domain }) {
   const [metric, setMetric] = useState('stops');
-  const { rows, matrix, total, limits, has_elapsed: hasElapsed, has_loops: hasLoops } = data.stops;
+  const { rows, matrix, total, limits, has_elapsed: hasElapsed, has_loops: hasLoops, bin_size: binSize } = stops;
   const reasons = matrix.columns.filter((name) => name !== 'finished' && name !== 'unrecorded');
   const matrixColumns = ['total_turn_timeout', 'length', 'error', 'max_turns', 'repetition', 'other', 'finished', 'unrecorded']
     .filter((name) => matrix.columns.includes(name));
@@ -201,15 +115,16 @@ export const Stops = memo(function Stops({ data, inspect, offset, page, domain }
   const byLength = metric === 'length' && matrix.columns.includes('length');
   const thresholds = reference(.05, 'ScaleRL · 5% generation truncation');
   thresholds.data.push({ yAxis: .1, name: 'ScaleRL · 10% generation truncation' });
-  let standout;
-  for (const row of matrix.rows) for (const reason of byLength ? ['length'] : reasons) {
-    const n = row.counts[reason] ?? 0;
-    if (n >= 5 && n > (standout?.n ?? 0)) standout = { source: row.source, reason, n, total: row.count };
-  }
+  const totalRollouts = matrix.rows.reduce((sum, row) => sum + row.count, 0);
+  const average = Object.fromEntries(reasons.map((reason) => [reason,
+    matrix.rows.reduce((sum, row) => sum + (row.counts[reason] ?? 0), 0) / totalRollouts]));
+  const leaders = largestExcess(matrix.rows.filter(({ source }) => source != null).flatMap((row) =>
+    (byLength ? ['length'] : reasons).map((reason) => ({ name: row.source, reason, total: row.count,
+      fraction: (row.counts[reason] ?? 0) / row.count, baseline: average[reason] }))));
   return <Panel id="analysis-stops" title="Why did rollouts stop?"
     guide="Cells compare stop rates by source. Bars show when those reasons occurred."
-    help={`Heat compares sources within each reason. Rows are sorted by non-finished share. ${data.fate_chart.size} sampling steps per bar.`}
-    takeaway={standout && `${groupLabel(standout.source)} recorded ${label(standout.reason)} stops on ${share(standout.n, standout.total)} of rollouts.`}>
+    help={`Heat compares sources within each reason. Rows are sorted by non-finished share. ${binSize} sampling steps per bar.`}
+    takeaway={leaders.length ? leaders.map(({ name, reason, fraction }) => `${groupLabel(name)}: ${share(fraction, 1)} ${label(reason)}`).join(' · ') : null}>
     {!!matrix.rows.length && <>
       {matrix.columns.includes('length') && <div className="analysis-controls"><label>Metric
         <select value={metric} onChange={(event) => setMetric(event.target.value)}>
@@ -231,7 +146,7 @@ export const Stops = memo(function Stops({ data, inspect, offset, page, domain }
       <div className="analysis-table-scroll"><table className="analysis-table analysis-stop-matrix">
         <thead><tr><th>Source</th><th>Rollouts</th>{matrixColumns.map((stop) => <th key={stop}>{stopName(stop)}</th>)}</tr></thead>
         <tbody>{matrix.rows.map((row) => <tr key={row.source ?? ''}>
-          <th><SourceName source={row.source} /></th><td>{countText(row.count)}</td>
+          <th title={row.source ?? undefined}>{groupLabel(row.source)}</th><td>{countText(row.count)}</td>
           {matrixColumns.map((stop) => <td key={stop}
             style={{ backgroundColor: matrix.heat_max[stop] ?
               `rgb(38 94 135 / ${.4 * (row.counts[stop] ?? 0) / row.count / matrix.heat_max[stop]})` : undefined }}>
@@ -245,7 +160,7 @@ export const Stops = memo(function Stops({ data, inspect, offset, page, domain }
       {limits.length > 0 && <p className="analysis-note">Recorded limits · {limits.map(([source, kind, seconds]) =>
         groupLabel(source) + ' ' + label(kind) + ' ' + countText(seconds) + '\u00a0s').join(' · ')}</p>}
       <div className="analysis-table-scroll"><table className="analysis-table">
-        <thead><tr>{['Lease step', 'Source', 'Timeout kind', 'Count', 'Limit (s)', 'Deadline elapsed (s)', 'Attempt elapsed (s)', 'Loop hits'].map((name) =>
+        <thead><tr>{['Lease step', 'Source', 'Timeout kind', 'Rollouts', 'Limit (s)', ...(hasElapsed ? ['Deadline elapsed (s)'] : []), 'Attempt hours', ...(hasLoops ? ['Loop hits'] : [])].map((name) =>
           <th key={name}>{name}</th>)}</tr></thead>
         <tbody>{rows.map((row) => <tr key={JSON.stringify([row.step, row.source, row.stop, row.timeout, row.limit])}>
           <td><button className="analysis-text-button" onClick={() => inspect({
@@ -254,13 +169,14 @@ export const Stops = memo(function Stops({ data, inspect, offset, page, domain }
           })}>{row.step}</button></td>
           <td title={row.source ?? undefined}>{groupLabel(row.source)}</td>
           <td>{label(row.timeout)}</td><td>{countText(row.count)}</td><td>{countText(row.limit)}</td>
-          <td>{row.elapsed.count ? <details><summary>Median {display(row.elapsed.median)}</summary>
+          {hasElapsed && <td>{row.elapsed.count ? <details><summary>Median {measure(row.elapsed.median)}</summary>
             {row.limit > 0 && <meter value={Math.min(1, row.elapsed.p90 / row.limit)} min="0" max="1"
               title="P90 elapsed relative to the configured timeout limit" />}
-            <Statistics stats={row.elapsed} /></details> : '—'}</td>
-          <td>{row.attempt_elapsed.count ? <details><summary>Median {display(row.attempt_elapsed.median)}</summary>
-            <Statistics stats={row.attempt_elapsed} /></details> : '—'}</td>
-          <td>{row.loops == null ? '—' : Object.entries(row.loops).map(([detector, n]) => detector + ' ' + n).join(', ') || '0'}</td>
+            <Statistics stats={row.elapsed} /></details> : '—'}</td>}
+          <td>{row.attempt_elapsed.count ? <details><summary>Median {measure(row.attempt_elapsed.median / 3600)} h</summary>
+            <Statistics stats={Object.fromEntries(Object.entries(row.attempt_elapsed).map(([key, value]) =>
+              [key, value == null || key === 'count' ? value : value / 3600]))} /></details> : '—'}</td>
+          {hasLoops && <td>{row.loops == null ? '—' : Object.entries(row.loops).map(([detector, n]) => detector + ' ' + n).join(', ') || '0'}</td>}
         </tr>)}</tbody>
       </table></div>
       <Pages total={total} offset={offset} limit={15} change={page} />
@@ -278,14 +194,14 @@ const SIGNALS = [
   ['kl_k1', 'KL (k1)', 'KL (k1), nats'], ['ess_fraction', 'ESS fraction', 'Effective sample share'],
 ];
 const VERL = 'https://verl.readthedocs.io/en/latest/algo/rollout_corr.html';
-const LAG_COLORS = [palette[0], palette[1], palette[2], palette[3], '#7197c3', palette[5]];
+const LAG_COLORS = ['#d0e5f6', '#b5d3ec', '#88b9dd', '#5997c8', '#3177ae', '#064873'];
 const lagName = (scope) => scope === 'pooled' ? 'Pooled' : scope.replace(/^staleness/, 'Lag ');
 
 export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain }) {
   const [metric, setMetric] = useState(SIGNALS[0][0]);
   const [scope, setScope] = useState('all');
-  const scopes = useMemo(() => [...new Set(Object.keys(data.mismatch).map((name) => name.split('/')[0]))].sort(), [data.mismatch]);
-  const charts = useMemo(() => (scope === 'all' ? scopes : [scope]).flatMap((name) => {
+  const scopes = useMemo(() => [...new Set(Object.keys(data.mismatch).filter((name) => name.endsWith('/' + metric)).map((name) => name.split('/')[0]))].sort(), [data.mismatch, metric]);
+  const charts = useMemo(() => (scopes.includes(scope) ? [scope] : scopes).flatMap((name) => {
     const points = data.mismatch[name + '/' + metric];
     if (!points?.length) return [];
     const values = new Map(points);
@@ -334,9 +250,10 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
     guide="Lag counts model versions. Mismatch compares the sampler’s probabilities with the trainer’s."
     help={data.unit_ppo_ratio ? 'Recorded updates use one optimizer step per batch and a PPO ratio of 1.' : undefined}
     takeaway={takeaway}>
+    <p className="analysis-note">Run-wide, not filtered.</p>
     <div className="analysis-subgrid">
       {lagSeries.length > 0 && <div><h3 title="Consume step minus the sampling step">Policy lag</h3>
-        <Chart title="Policy step lag distribution" series={lagSeries} y={byRollout ? 'Consumed rollouts' : 'Consumed groups'} domain={domain}
+        <Chart title="Policy step lag distribution" x="Optimizer step" series={lagSeries} y={byRollout ? 'Consumed rollouts' : 'Consumed groups'} domain={domain}
           tooltip={percentTooltip}
           boundaries={data.boundaries} select={byRollout ? ({ value, data }) =>
             inspect({ step: value[0], consumed: true, group_by: 'lag', group_value_filter: data.bucket }) : undefined} />
@@ -344,29 +261,29 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
       </div>}
       <div><h3>Unclipped mismatch</h3>
         <div className="analysis-controls">
-          <label>Lag bucket <select aria-label="Lag bucket" value={scope} onChange={(event) => setScope(event.target.value)}>
+          <label>Lag bucket <select aria-label="Lag bucket" value={scopes.includes(scope) ? scope : 'all'} onChange={(event) => setScope(event.target.value)}>
             <option value="all">All recorded</option>{scopes.map((value) => <option key={value} value={value}>{lagName(value)}</option>)}</select></label>
-          <label>Metric <select aria-label="Mismatch metric" value={metric} onChange={(event) => setMetric(event.target.value)}>
+          <label title="KL measures probability divergence. ESS estimates the fraction of effectively independent samples.">Metric <select aria-label="Mismatch metric" value={metric} onChange={(event) => setMetric(event.target.value)}>
             {SIGNALS.map(([key, title]) => <option key={key} value={key}>{title}</option>)}</select></label>
         </div>
         {charts.length ? <>
-          <Chart title="Unclipped trainer versus behavior mismatch" series={charts} y={units} domain={domain} select={openStep}
+          <Chart title="Unclipped trainer versus behavior mismatch" x="Optimizer step" series={charts} y={units} domain={domain} select={openStep}
             boundaries={data.boundaries} threshold={threshold} ratio={metric === 'frac_outside_0_5_2' || metric === 'ess_fraction'} />
           <Keys names={charts.map((row) => row.name)} />
           {threshold && <p className="analysis-note"><a href={VERL} title="verl · KL above 0.1 or ESS below 0.3">verl reference</a></p>}
         </> : <p className="analysis-note">{heading} has no observations for this bucket and range.</p>}
       </div>
       {tokenAge.length > 0 && <div><h3 title="Model versions between generation and consumption, measured for loss-bearing tokens">Loss-token age</h3>
-        <Chart title="Loss-token policy age" y="Policy versions" domain={domain} boundaries={data.boundaries}
+        <Chart title="Loss-token policy age" x="Optimizer step" y="Policy versions" domain={domain} boundaries={data.boundaries}
           series={tokenAge} select={({ value }) => inspect({ step: value[0], consumed: true })} />
         <Keys names={tokenAge.map(({ name }) => name)} />
       </div>}
-      {tisValues.length > 0 && <div><h3>TIS truncated fraction</h3>
+      {tisValues.length > 0 && <div><h3 title="Truncated importance sampling limits very large trainer-to-sampler ratios.">TIS truncated fraction</h3>
         <p className="analysis-note">Median {percent((tisValues[Math.floor((tisValues.length - 1) / 2)] +
           tisValues[Math.floor(tisValues.length / 2)]) / 2)} of loss-bearing tokens.
           {cap.length > 0 && <> {data.tis_caps.length ? 'Recorded' : 'Recipe'} cap {cap.map((value) =>
             `${display(value)} → log ${Math.log(value).toFixed(2)}`).join(' · ')}.</>}</p>
-        <Chart title="TIS truncated fraction" ratio y="Share of loss-bearing tokens" domain={domain} boundaries={data.boundaries}
+        <Chart title="TIS truncated fraction" x="Optimizer step" ratio y="Share of loss-bearing tokens" domain={domain} boundaries={data.boundaries}
           series={tis} select={openStep} />
       </div>}
       {data.scatter_available && scatter}
@@ -376,55 +293,57 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
   </Panel>;
 });
 
-const HEALTH = [
-  ['raw_grad_norm', 'Raw gradient norm'], ['grad_norm_z', 'Robust gradient z-score'],
-  ['entropy', 'Policy entropy'], ['loss', 'Loss'],
-  ['clip_low_fraction', 'PPO clip low fraction'], ['clip_high_fraction', 'PPO clip high fraction'],
-];
+const GRAD_SIGNALS = [['raw_grad_norm', 'Raw gradient norm'], ['grad_norm_z', 'Robust gradient z-score']];
 
 export const Health = memo(function Health({ data, inspect, domain }) {
   const [signal, setSignal] = useState('raw_grad_norm');
-  const title = HEALTH.find(([key]) => key === signal)[1];
-  const points = data.updates.map((row) => [row.step, typeof row[signal] === 'number' ? row[signal] : null]);
+  const title = GRAD_SIGNALS.find(([key]) => key === signal)[1];
   const spikes = data.updates.filter((row) => row.grad_norm_z > 6 || typeof row.raw_grad_norm === 'string');
-  const graded = data.updates.some((row) => row.grad_clipped !== null || row.grad_clip_threshold !== null);
-  const threshold = signal === 'grad_norm_z' ? reference(6, 'marin#13540 · robust z > 6') : undefined;
-  const top = threshold ? Math.ceil(Math.max(6.01, ...points.map(([, value]) => value ?? 0)) / 10) * 10 : undefined;
-  const band = threshold ? { markArea: { itemStyle: { color: '#d8755840' }, silent: true,
-    data: [[{ name: 'Robust z > 6 · marin#13540', yAxis: 6 }, { yAxis: top }]] } } : {};
+  const graded = data.updates.some((row) => row.grad_clipped != null || row.grad_clip_threshold != null);
+  const threshold = signal === 'grad_norm_z' ? reference(6, 'Robust z > 6') : undefined;
   const open = (step) => inspect({ step, consumed: true, group_by: 'family' });
   const invalid = spikes.find((row) => typeof row.raw_grad_norm === 'string');
   const peak = spikes.reduce((best, row) => row.grad_norm_z > (best?.grad_norm_z ?? 0) ? row : best, null);
+  const graphs = useMemo(() => [
+    [title, [signal]], ['Policy entropy', ['entropy']], ['Loss', ['loss']], ['PPO clip fractions', ['clip_low_fraction', 'clip_high_fraction']],
+  ].map(([heading, fields]) => ({ heading, series: fields.flatMap((field) => {
+    const points = data.updates.map((row) => [row.step, typeof row[field] === 'number' ? row[field] : null]);
+    if (!points.some(([, value]) => value != null)) return [];
+    return [line(field.endsWith('_fraction') ? (field.includes('low') ? 'Low' : 'High') : heading, points, { showSymbol: true })];
+  }) })), [data.updates, title, signal]);
   return <Panel id="analysis-health" title="Which training updates look unusual?"
-    guide="Select a step to inspect the rollouts behind its training metrics."
-    help="The gradient spike score compares the selected step with the previous 20 recorded updates."
+    guide="Compare gradients, entropy, loss and clipping across optimizer steps."
+    help="Robust spread measures typical variation around the median of the previous 20 recorded updates."
     takeaway={invalid ? `Step ${invalid.step} recorded an invalid gradient.` : peak ? `Step ${peak.step} had the largest gradient spike.` : null}>
-    <div className="analysis-controls"><label>Metric
+    <p className="analysis-note">Run-wide, not filtered.</p>
+    <div className="analysis-controls"><label>Gradients
       <select aria-label="Update health metric" value={signal} onChange={(event) => setSignal(event.target.value)}>
-        {HEALTH.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+        {GRAD_SIGNALS.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>
     </div>
-    {points.some(([, value]) => value !== null) && <Chart title={title} domain={domain} max={top} boundaries={data.boundaries} series={[
-      line(title, points, { showSymbol: true, ...band }),
-      { name: 'Grad spike', type: 'scatter', symbolSize: 8, itemStyle: { color: '#a65443' },
-        data: spikes.filter((row) => typeof row[signal] === 'number').map((row) => [row.step, row[signal]]) },
-    ]} ratio={signal.endsWith('_fraction')} select={({ value }) => open(value[0])} threshold={threshold} />}
+    <div className="analysis-subgrid">{graphs.filter(({ series }) => series.length).map(({ heading, series }) => <div key={heading}>
+      <h3>{heading}</h3>
+      <Chart title={heading} x="Optimizer step" domain={domain} boundaries={data.boundaries} labelResumes
+        series={series} ratio={heading === 'PPO clip fractions'} select={({ value }) => open(value[0])}
+        threshold={heading === title ? threshold : undefined} />
+      {series.length > 1 && <Keys names={series.map(({ name }) => name)} />}
+    </div>)}</div>
     <div className="analysis-controls">
       {spikes.map((row) => <button key={row.step} className="analysis-spike" onClick={() => open(row.step)}>
-        Step {row.step} · grad {display(row.raw_grad_norm)} · z {display(row.grad_norm_z)}</button>)}
+        Groups consumed at step {row.step} · grad {measure(row.raw_grad_norm)} · z {measure(row.grad_norm_z)}</button>)}
       {graded && <span>{data.updates.some((row) => row.grad_clip_threshold != null)
-        ? 'Grad clip threshold ' + display(data.updates.at(-1)?.grad_clip_threshold) + ' · '
+        ? 'Grad clip threshold ' + measure(data.updates.findLast((row) => row.grad_clip_threshold != null)?.grad_clip_threshold) + ' · '
           + data.updates.filter((row) => row.grad_clipped).length + ' active'
         : 'Gradient clipping off for recorded updates'}</span>}
       <a className="analysis-note" href="https://github.com/marin-community/marin/issues/13540"
-        title="Marin #13540 · gradient spike reference at robust z > 6">Grad reference</a>
+        title="Gradient spike reference at robust z > 6">Gradient spike reference</a>
     </div>
     {data.updates.filter((row) => row.nonfinite && Object.values(row.nonfinite).some(Boolean)).map((row) =>
       <p className="analysis-note" key={row.step}>Step {row.step} · nonfinite {Object.entries(row.nonfinite)
         .filter(([, count]) => count)
         .map(([field, count]) => `${label(field)} ${count} ${field === 'grad' ? 'parameter arrays' : 'loss tokens'}`)
         .join(' · ')}</p>)}
-    <Missing fields={[!points.some(([, value]) => value !== null) && title, !graded && 'gradient clipping',
-      !data.updates.some((row) => row.nonfinite !== null) && 'nonfinite counts']} producer={data.producer} />
+    <Missing fields={[...graphs.filter(({ series }) => !series.length).map(({ heading }) => heading.toLowerCase()),
+      !graded && 'gradient clipping', !data.updates.some((row) => row.nonfinite != null) && 'nonfinite counts']} producer={data.producer} />
   </Panel>;
 });

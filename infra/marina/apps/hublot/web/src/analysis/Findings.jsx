@@ -1,48 +1,52 @@
 import { memo, useState } from 'react';
 import { groupLabel, Panel } from './Chart.jsx';
-import { cardCopy, verdictContext } from './findingCopy.js';
-import { count, LOSS_STAGES, lossReason, share, stageName, STAGES } from './findingLabels.js';
+import { cardCopy, trendText } from './findingCopy.js';
+import { compactCount, count, largestExcess, LOSS_STAGES, lossReason, share, stageName, STAGES } from './findingLabels.js';
 
-const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
-const sliceName = (name) => name == null ? 'Unrecorded' : groupLabel(name);
+const sliceName = groupLabel;
 const rate = (value) => value == null ? '—' : share(value, 1);
 const rankNames = { tokens: 'Response tokens', rollouts: 'Rollouts', seconds: 'Rollout hours' };
 
+const VERDICTS = { steady: 'Steady', rising: 'Rising', spiking: 'Spiking', no_baseline: 'No baseline', size: 'Size alert' };
+
 function Verdict({ issue, resume }) {
-  const { verdict } = issue;
+  const { verdict, trend } = issue;
   const { median, spread, watch_above: watch, act_above: act, act_at: relative,
-    recent_losses: losses, recent_rollouts: rollouts, min_act_losses: minimum } = verdict;
+    min_act_losses: minimum, large_source: large } = verdict;
   const baseline = resume == null ? 'Earlier covered steps' : `Covered steps before resume ${resume}`;
-  const rule = verdict.reference === 'length' ? 'ScaleRL length-stop reference. Watch from 5%, act from 10%.'
-    : median == null ? `${baseline}. At least four baseline steps and a recent covered step are needed.`
+  const rule = verdict.reference === 'length' ? 'ScaleRL flags length stops at 5% and 10% of generated rollouts.'
+    : median == null ? `${baseline}. A baseline needs four covered steps and a recent covered step.`
     : `${baseline} had a median of ${rate(median)} and a robust spread of ${rate(spread)}. ` +
-      `Recent rate ${share(losses, rollouts)} (${count(losses)} of ${count(rollouts)} rollouts). ` +
-      `Watch above ${rate(watch)} (median + 1.5 spreads). Act above ${rate(act)} (median + 3 spreads)` +
-      (relative == null ? '. ' : ` or from ${rate(relative)} (at least 2× the median and 3 percentage points higher). `) +
-      `Act requires at least ${minimum} recent losses.`;
-  return <span className="finding-verdict" data-level={verdict.level} title={rule} tabIndex={0}
-    aria-label={`${verdict.level}. ${rule}`}><b>{verdict.level}</b> · {verdictContext(issue, resume)}</span>;
+      `A rise starts above ${rate(watch)}. A spike starts above ${rate(act)}` +
+      (relative == null ? '. ' : ` or at ${rate(relative)} after resume. `) + `A spike needs ${minimum} recent losses.`;
+  return <details className="finding-rule"><summary className="finding-verdict" data-level={verdict.level} data-trend={verdict.trend}>
+    <b>{VERDICTS[verdict.trend]}</b>{large && ' · High share'}</summary>
+    <p>{rule}</p>
+    {median != null && <p>{rate(trend.recent)} recent, {rate(median)} typical.</p>}
+    {large && <p>{sliceName(large.name)} accounts for {share(large.rollouts, large.generated)} of that source’s generated rollouts.</p>}
+  </details>;
 }
 
-function Contributors({ rows, total, kind, filter }) {
+function Contributors({ rows, total, kind, filter, active }) {
   return <div className="finding-contributors"><h4>{kind}</h4><ul>{rows.slice(0, 3).map(({ name, rollouts, generated }) =>
-    <li key={name ?? ''}>{name == null ? 'Unrecorded' : <button className="analysis-text-button" type="button"
+    <li key={name ?? ''}>{name == null || active ? sliceName(name) : <button className="analysis-filter-button" type="button"
       aria-label={`Filter to ${name}`} onClick={() => filter(name)}>{sliceName(name)}</button>}
       <span>{share(rollouts, total)} of loss · {share(rollouts, generated)} of its rollouts</span>
     </li>)}</ul></div>;
 }
 
-function Issue({ issue, total, generatedTokens, metric, resume, window, inspect, change }) {
+function Issue({ issue, total, generatedTokens, metric, resume, inspect, change, scope }) {
   const [showSlices, setShowSlices] = useState(false);
   const { reason, stage, rollouts, seconds, tokens, timed, token_count: tokenCount, sources, families, trend } = issue;
-  const top = sources[0];
+  const top = sources.find(({ name }) => name != null);
   const topShare = sources.slice(0, 3).reduce((sum, row) => sum + row.rollouts, 0) / rollouts;
-  const copy = cardCopy(issue, { total, generatedTokens, metric, resume, window, sourceLabel: sliceName });
+  const copy = cardCopy(issue, { total, generatedTokens, metric, resume, sourceLabel: sliceName });
   const evidence = issue.decision ?? {};
   return <article className="finding-card" data-reason={reason} style={{ '--stage-color': STAGES[stage][1] }}>
     <header><h3>{stageName(stage)} · {lossReason(reason)}</h3><Verdict issue={issue} resume={resume} /></header>
     <p className="finding-copy"><strong>Outcome</strong> {copy.happened}</p>
     <p className="finding-copy"><strong>Cost</strong> {copy.matters}</p>
+    {trendText(trend, resume) && <p className="finding-comparison">{trendText(trend, resume)}{issue.verdict.median != null && ` Typical ${rate(issue.verdict.median)}.`}</p>}
     <p className="finding-copy" title={evidence.attempt_p90 != null || evidence.deadline_p90 != null
       ? 'P90 is the time at or below which 90% of recorded timings fall.' : undefined}><strong>Next</strong> {copy.next}</p>
     <details className="finding-slices" onToggle={(event) => setShowSlices(event.currentTarget.open)}>
@@ -53,93 +57,85 @@ function Issue({ issue, total, generatedTokens, metric, resume, window, inspect,
           <div><dt>Response tokens</dt><dd>{tokenCount ? count(tokens) : '—'} <small>· {count(tokenCount)} with counts</small></dd></div>
           <div><dt>Rollout hours</dt><dd>{seconds == null ? '—' : count(Math.round(seconds / 3600))} <small>· {count(timed)} timed</small></dd></div>
         </dl>
-        <p className="analysis-note">{resume != null && <>Resume {resume} · {rate(trend.before)} to {rate(trend.after)} · </>}Last {window} steps {rate(trend.recent)}</p>
         {evidence.attempt_count > 0 && <p className="analysis-note">{count(evidence.limit_count)} limits · {count(evidence.deadline_count)} deadline times · {count(evidence.attempt_count)} attempt times</p>}
-        <div><Contributors rows={sources} total={rollouts} kind="Top sources" filter={(source) => change({ source })} />
-          <Contributors rows={families} total={rollouts} kind="Top families" filter={(family) => change({ family })} /></div>
+        <div><Contributors rows={sources} total={rollouts} kind="Top sources" active={scope.source} filter={(source) => change({ source })} />
+          <Contributors rows={families} total={rollouts} kind="Top families" active={scope.family} filter={(family) => change({ family })} /></div>
       </>}
     </details>
     <div className="analysis-controls">
       <button type="button" onClick={() => inspect({ loss_stage: stage, loss_reasons: reason })}>Inspect rollouts</button>
-      {top?.name != null && <button type="button" title={top.name}
+      {top && !scope.source && <button className="analysis-filter-button" type="button" title={top.name}
         onClick={() => change({ source: top.name })}>Filter to top source</button>}
     </div>
   </article>;
 }
 
-export const Findings = memo(function Findings({ data, inspect, change }) {
+export const Findings = memo(function Findings({ data, inspect, change, scope }) {
   const [metric, rankBy] = useState('tokens');
-  const { findings, funnel, producer } = data;
-  const { ranked, issues, missing, resume, window } = findings;
-  const first = issues[ranked[metric][0]];
+  const { findings, funnel } = data;
+  const { ranked, issues, resume } = findings;
+  const active = ranked[metric].filter((key) => issues[key].verdict.level !== 'ok');
+  const steady = ranked[metric].filter((key) => issues[key].verdict.level === 'ok');
+  const first = issues[active[0]];
   const source = first?.sources.find(({ name }) => name != null);
-  const takeaway = first ? `Start with ${lossReason(first.reason).toLowerCase()}${source ? ` in ${sliceName(source.name)}` : ''}.`
-    : missing.rollouts ? `${count(missing.rollouts)} rollouts are missing outcome records.` : null;
-  return <Panel id="analysis-findings" title="What should I fix first?" guide="ACT findings come first. Rank the others by the cost you want to reduce." takeaway={takeaway}>
-    {ranked[metric].length > 0 ? <>
-      <div className="analysis-controls"><label>Rank by <select value={metric} onChange={(event) => rankBy(event.target.value)}>
-        {Object.entries(rankNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
-      </select></label></div>
-      <div className="finding-cards">{ranked[metric].map((key) => <Issue key={key} issue={issues[key]} total={funnel.generated[0]}
-        generatedTokens={funnel.generated[1]} metric={metric} resume={resume} window={window} inspect={inspect} change={change} />)}</div>
-    </> : <p className="analysis-note">No confirmed losses in this selection.</p>}
-    {missing.rollouts > 0 && <article className="finding-missing">
-      <h3>Missing records</h3>
-      <p><strong>Outcome</strong> {count(missing.rollouts)} rollouts lack enough evidence to assign a loss.</p>
-      <p><strong>Cost</strong> {share(missing.rollouts, funnel.generated[0])} of rollouts sit outside the loss ranking.</p>
-      <p><strong>Next</strong> Check Finelog against the archive and add outcome records from <a href={producer}>#13560</a>.</p>
-      <div className="analysis-controls">{missing.reasons.map(({ stage, reason, rollouts }) => <button key={reason} type="button"
-        onClick={() => inspect({ loss_stage: stage, loss_reasons: reason, missing_record: true })}>
-        {lossReason(reason)} · {count(rollouts)}
-      </button>)}</div>
-    </article>}
+  const takeaway = first ? `${lossReason(first.reason)}${source ? ` in ${sliceName(source.name)}` : ''}.` : null;
+  const card = (key) => <Issue key={key} issue={issues[key]} total={funnel.generated[0]}
+    generatedTokens={funnel.generated[1]} metric={metric} resume={resume} inspect={inspect} change={change} scope={scope} />;
+  return <Panel id="analysis-findings" title="What should I fix first?"
+    guide="Spikes and size alerts lead. Rollout rates use generated rollouts in covered steps." takeaway={takeaway}>
+    {ranked[metric].length > 0 && <div className="analysis-controls"><label>Rank by <select value={metric} onChange={(event) => rankBy(event.target.value)}>
+      {Object.entries(rankNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+    </select></label></div>}
+    {active.length > 0 && <div className="finding-cards">{active.map(card)}</div>}
+    {steady.length > 0 && <details className="analysis-details"><summary>{steady.length} more {steady.length === 1 ? 'finding' : 'findings'}, steady</summary>
+      <div className="finding-cards">{steady.map(card)}</div>
+    </details>}
   </Panel>;
 });
 
-const MATRIX_STAGES = [...LOSS_STAGES, 'missing'];
 const matrixLabel = (stage) => stage === 'missing' ? 'Missing records' : stageName(stage);
-const elevated = (lost, fraction, baseline) => lost >= 5 && fraction >= 2 * baseline && fraction >= baseline + .03;
+const elevated = (lost, fraction, baseline) => lost >= 5 && fraction >= baseline + .03;
 
 export const SourceMatrix = memo(function SourceMatrix({ findings, runRates, inspect, trainerRecorded }) {
   const [group, groupBy] = useState('source');
   const [expanded, showAll] = useState(false);
   const rows = findings.matrix[group];
   const shown = expanded ? rows : rows.slice(0, 10);
-  let standout;
-  for (const row of shown) {
-    for (const stage of LOSS_STAGES) {
+  const stages = [...LOSS_STAGES.filter((stage) => trainerRecorded || stage !== 'trainer'), 'missing'];
+  const cellsByImpact = [];
+  for (const row of rows) {
+    for (const stage of stages.filter((stage) => stage !== 'missing')) {
       const lost = row.cells[stage] ?? 0;
       const fraction = lost / row.generated, baseline = runRates[stage] ?? 0;
-      const excess = fraction - baseline;
-      if (elevated(lost, fraction, baseline) && excess > (standout?.excess ?? 0)) {
-        standout = { name: row.name, stage, fraction, excess };
+      if (row.name != null && elevated(lost, fraction, baseline)) {
+        cellsByImpact.push({ name: row.name, stage, fraction, baseline, total: row.generated });
       }
     }
   }
+  const leaders = largestExcess(cellsByImpact);
   return <Panel id="analysis-source-matrix" title="Which sources lose rollouts, and where?"
     guide="Cells show loss rates per row. Outlines mark unusually high rates."
-    help="Sorted by lost response tokens. Outlines require five losses, twice the run average and at least three percentage points above it."
-    takeaway={standout && `${sliceName(standout.name)} loses ${rate(standout.fraction)} at ${stageName(standout.stage).toLowerCase()}, ${rate(standout.excess).replace('%', '')} points above the run average.`}>
+    help="Rows are sorted by lost response tokens. Outlines require five losses and a rate at least three points above the run average."
+    takeaway={leaders.length ? leaders.map(({ name, stage, fraction }) => `${sliceName(name)}: ${rate(fraction)} ${stage === 'group_signal' ? 'equal-reward groups' : stageName(stage).toLowerCase()}`).join(' · ') : null}>
     <div className="analysis-controls"><label>Group by <select aria-label="Group loss matrix by" value={group}
       onChange={(event) => { groupBy(event.target.value); showAll(false); }}><option value="source">Source</option>
       <option value="family">Family</option></select></label></div>
     <div className="analysis-table-scroll" tabIndex={0} role="region" aria-label="Source and stage loss rates">
       <table className="analysis-table finding-matrix"><thead><tr><th scope="col">{group === 'source' ? 'Source' : 'Family'}</th>
-        <th scope="col">Lost tokens</th>{MATRIX_STAGES.map((stage) => <th key={stage} scope="col">{matrixLabel(stage)}</th>)}</tr></thead>
+        <th scope="col">Lost tokens</th>{stages.map((stage) => <th key={stage} scope="col">{matrixLabel(stage)}</th>)}</tr></thead>
         <tbody>{shown.map(({ name, generated, tokens, cells }) => <tr key={name ?? ''}>
           <th scope="row" title={name ?? undefined}>{sliceName(name)}<small>{count(generated)} rollouts</small>
-            <small className="finding-phone-cost">{compact.format(tokens)} lost tokens</small></th>
-          <td title={count(tokens)}>{compact.format(tokens)}</td>
-          {MATRIX_STAGES.map((stage) => {
+            <small className="finding-phone-cost">{compactCount.format(tokens)} lost tokens</small></th>
+          <td title={count(tokens)}>{compactCount.format(tokens)}</td>
+          {stages.map((stage) => {
             const missing = stage === 'missing';
             const lost = cells[stage] ?? 0;
             const fraction = lost / generated;
             const baseline = runRates[stage] ?? 0;
             const high = !missing && elevated(lost, fraction, baseline);
             const detail = `${sliceName(name)} · ${matrixLabel(stage)} · ${count(lost)} of ${count(generated)} rollouts (${rate(fraction)})`;
-            return <td key={stage}>{stage === 'trainer' && !trainerRecorded ? <span title="Trainer evidence unrecorded">—</span>
-              : lost ? <button type="button" data-missing={missing} data-elevated={high} title={detail} aria-label={detail}
-                style={{ '--stage-color': STAGES[missing ? 'unknown' : stage][1], '--strength': (12 + fraction * 48) + '%' }}
+            return <td key={stage} data-label={matrixLabel(stage)}>{lost ? <button type="button" data-missing={missing} data-elevated={high} title={detail} aria-label={detail}
+                style={{ '--stage-color': STAGES[missing ? 'unknown' : stage][1], '--strength': (fraction < .01 ? 0 : 10 + fraction * 37) + '%' }}
                 onClick={() => inspect({ ...(name == null ? { [`missing_${group}`]: true } : { [group]: name }),
                   loss_stage: missing ? undefined : stage, missing_record: missing })}>{rate(fraction)}</button>
               : <span title={detail}>0%</span>}</td>;

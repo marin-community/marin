@@ -19,7 +19,25 @@ import './style.css';
 const minRange = MIN_WINDOW_MS;
 const appBase = import.meta.env.BASE_URL;
 const Rollouts = lazy(() => import('./Rollouts.jsx'));
-const Analysis = lazy(() => import('./analysis/Analysis.jsx'));
+let analysisModule, analysisComponent;
+const loadAnalysis = () => analysisModule ??= import('./analysis/Analysis.jsx').then(({ default: Component }) => {
+  analysisComponent = Component;
+  return Component;
+});
+if (new URLSearchParams(location.search).get('view') === 'analysis') loadAnalysis().catch(() => {});
+
+function AnalysisView(props) {
+  const [Analysis, setAnalysis] = useState(() => analysisComponent);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    loadAnalysis().then((Component) => { if (active) setAnalysis(() => Component); },
+      () => { if (active) setError(true); });
+    return () => { active = false; };
+  }, []);
+  if (error) return <p role="alert">Analysis could not load. Reload the page to try again.</p>;
+  return Analysis ? <Analysis {...props} /> : <p role="status">Opening Analysis…</p>;
+}
 const Flow = lazy(() => import('./Flow.jsx').then((module) => ({ default: module.Flow })));
 const InspectorCard = lazy(() => import('./Inspector.jsx').then((module) => ({ default: module.InspectorCard })));
 const MetricsProgress = lazy(() => import('./Inspector.jsx').then((module) => ({ default: module.MetricsProgress })));
@@ -895,10 +913,9 @@ function App() {
             read={readForeground} navigate={navigate} followLink={followLink} />
         </Suspense>
       </main>}
-      {runView === 'analysis' && resolved && <Suspense fallback={<p role="status">Opening Analysis…</p>}>
-        <Analysis key={resolved.run.id} run={resolved.run} window={resolved.window} date={date}
-          search={navigation.search} navigate={navigate} followLink={followLink} read={readForeground} TimeBar={TimeBar} />
-      </Suspense>}
+      {runView === 'analysis' && resolved && <AnalysisView key={resolved.run.id} run={resolved.run}
+        window={resolved.window} date={date} search={navigation.search} navigate={navigate}
+        followLink={followLink} read={readForeground} TimeBar={TimeBar} />}
       {runView === 'overview' && model && range && <main className="dashboard">
         <LiveStatus ended={ended} paused={paused} checked={refresh.checked ?? checked} latest={model.window.to - 1}
           refreshing={refresh.busy} error={refresh.error}

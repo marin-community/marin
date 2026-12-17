@@ -9,49 +9,25 @@ from dataclasses import dataclass
 from math import isfinite
 from statistics import median
 
-from .analysis_funnel import Stage, StageOutcome, Volume
+from .analysis_funnel import CellKey, Cost, Stage, StageCell, StageOutcome, Volume
 from .analysis_records import Reason, RolloutFate
 from .analysis_stats import describe
 
 _WINDOW = 8
-_LIMIT = 6
 _MIN_ACT_LOSSES = 5
+_MIN_LARGE_SOURCE = 500
+_LARGE_SOURCE_RATE = 0.50
 _LENGTH_WATCH = 0.05
 _LENGTH_ACT = 0.10
 
 
-@dataclass
-class Cost:
-    rollouts: int = 0
-    tokens: int = 0
-    token_count: int = 0
-    seconds: float = 0.0
-    timed: int = 0
-
-    def add(self, row: RolloutFate) -> None:
-        self.rollouts += 1
-        if row.response_tokens is not None:
-            self.tokens += row.response_tokens
-            self.token_count += 1
-        elapsed = row.elapsed_seconds
-        if elapsed is not None and isfinite(elapsed) and elapsed >= 0:
-            self.seconds += elapsed
-            self.timed += 1
-
-    def record(self) -> dict:
-        return {
-            "rollouts": self.rollouts,
-            "tokens": self.tokens,
-            "token_count": self.token_count,
-            "seconds": self.seconds if self.timed else None,
-            "timed": self.timed,
-        }
-
-
 def _contributors(counts: Counter, totals: Counter) -> list[dict]:
+    average = counts.total() / totals.total() if totals else 0
     return [
         {"name": name, "rollouts": count, "generated": totals[name]}
-        for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0] or ""))
+        for name, count in sorted(
+            counts.items(), key=lambda item: (average * totals[item[0]] - item[1], -item[1], item[0] or "")
+        )
     ]
 
 
@@ -93,20 +69,26 @@ class Windows:
     @classmethod
     def from_steps(cls, steps: Sequence[dict], boundaries: Sequence[int]) -> "Windows":
         last = steps[-1]["step"] if steps else 0
-        covered = {row["step"]: row["evidenced"][0] for row in steps if not row["low_coverage"] and row["evidenced"][0]}
+        covered = {row["step"]: row["generated"][0] for row in steps if not row["low_coverage"] and row["evidenced"][0]}
         return cls(covered, max((step for step in boundaries if step <= last), default=None), last - _WINDOW + 1)
 
-    def rate(self, counts: Mapping[int, int], start: int, end: int | None = None) -> float | None:
+    def rate(self, counts: Mapping[int, int], start: int, end: int | None = None) -> tuple[float | None, int]:
         steps = [step for step in self.covered if step >= start and (end is None or step < end)]
         total = sum(self.covered[step] for step in steps)
-        return sum(counts.get(step, 0) for step in steps) / total if total else None
+        return (sum(counts.get(step, 0) for step in steps) / total if total else None, len(steps))
 
     def compare(self, counts: Mapping[int, int]) -> dict:
         resume = self.resume
+        recent, recent_steps = self.rate(counts, self.recent_start)
+        before, before_steps = self.rate(counts, resume - _WINDOW, resume) if resume is not None else (None, 0)
+        after, after_steps = self.rate(counts, resume, resume + _WINDOW) if resume is not None else (None, 0)
         return {
-            "before": self.rate(counts, resume - _WINDOW, resume) if resume is not None else None,
-            "after": self.rate(counts, resume, resume + _WINDOW) if resume is not None else None,
-            "recent": self.rate(counts, self.recent_start),
+            "before": before,
+            "before_steps": before_steps,
+            "after": after,
+            "after_steps": after_steps,
+            "recent": recent,
+            "recent_steps": recent_steps,
         }
 
     def verdict(self, counts: Mapping[int, int], recent: float | None) -> dict:
@@ -121,7 +103,7 @@ class Windows:
             "min_act_losses": _MIN_ACT_LOSSES,
         }
         if recent is None or len(baseline) < 4:
-            return evidence | {"level": "watch"}
+            return evidence | {"level": "watch", "trend": "no_baseline"}
         typical = median(baseline)
         spread = max(0.01, 1.4826 * median(abs(rate - typical) for rate in baseline))
         watch_above = typical + 1.5 * spread
@@ -131,17 +113,17 @@ class Windows:
         level = "act" if act and losses >= _MIN_ACT_LOSSES else "watch" if act or recent > watch_above else "ok"
         return evidence | {
             "level": level,
+            "trend": {"act": "spiking", "watch": "rising", "ok": "steady"}[level],
             "median": typical,
             "spread": spread,
-            "watch_above": watch_above,
-            "act_above": act_above,
-            "act_at": act_at,
+            "watch_above": min(watch_above, 1.0),
+            "act_above": min(act_above, 1.0),
+            "act_at": min(act_at, 1.0) if act_at is not None and act_at <= 1.0 else None,
         }
 
 
 def summarize_findings(
-    rows: Sequence[RolloutFate],
-    outcomes: Mapping[tuple[str, str], StageOutcome],
+    cells: Mapping[CellKey, StageCell],
     steps: Sequence[dict],
     boundaries: Sequence[int],
     length_stops: int,
@@ -155,31 +137,33 @@ def summarize_findings(
     contributors: list[dict[StageOutcome, Counter]] = [defaultdict(Counter), defaultdict(Counter)]
     matrix_counts: list[dict[str | None, Counter]] = [defaultdict(Counter), defaultdict(Counter)]
     matrix_costs: list[Counter] = [Counter(), Counter()]
-    for row in rows:
-        outcome = outcomes[row.attempt_id, row.rollout_id]
-        for total, name in zip(totals, (row.source, row.family), strict=True):
-            total[name] += 1
+    for (step, source, family, outcome), cell in cells.items():
+        cost = cell.cost
+        for total, name in zip(totals, (source, family), strict=True):
+            total[name] += cost.rollouts
         if outcome.stage is Stage.TRAINED:
             continue
-        costs[outcome].add(row)
+        costs[outcome].merge(cost)
         missing = outcome.missing_record
         if missing:
-            gap_cost.add(row)
-        elif row.step is not None:
-            reason_steps[outcome][row.step].add(row.response_tokens or 0)
-        if outcome.timeout_kind is not None or outcome.reason in {Reason.STALE, Reason.BELOW_MINIMUM_GROUP_SIZE}:
-            decision_rows[outcome][row.source].append(row)
-        for index, name in enumerate((row.source, row.family)):
-            contributors[index][outcome][name] += 1
-            matrix_counts[index][name]["missing" if missing else outcome.stage] += 1
+            gap_cost.merge(cost)
+        elif step is not None:
+            reason_steps[outcome][step].add(cost.tokens, cost.rollouts)
+        if cell.decision_rows:
+            decision_rows[outcome][source].extend(cell.decision_rows)
+        for index, name in enumerate((source, family)):
+            contributors[index][outcome][name] += cost.rollouts
+            matrix_counts[index][name]["missing" if missing else outcome.stage] += cost.rollouts
             if not missing:
-                matrix_costs[index][name] += row.response_tokens or 0
+                matrix_costs[index][name] += cost.tokens
 
-    length_rate = length_stops / len(rows) if rows else 0.0
-    length_verdict = {
+    generated = totals[0].total()
+    length_rate = length_stops / generated if generated else 0.0
+    length_verdict: dict = {
         "rate": length_rate,
         "level": "act" if length_rate >= _LENGTH_ACT else "watch" if length_rate >= _LENGTH_WATCH else "ok",
         "reference": "length",
+        "trend": "size",
     }
     issues = {}
     missing_records = []
@@ -201,12 +185,27 @@ def summarize_findings(
             continue
         counts = {step: volume.rollouts for step, volume in reason_steps[outcome].items()}
         trend = windows.compare(counts)
-        verdict = length_verdict if reason == "length" else windows.verdict(counts, trend["recent"])
+        verdict: dict = length_verdict if reason == "length" else windows.verdict(counts, trend["recent"])
+        large_source = next(
+            (
+                part
+                for part in sources
+                if part["name"] is not None
+                and part["generated"] >= _MIN_LARGE_SOURCE
+                and part["rollouts"] / part["generated"] >= _LARGE_SOURCE_RATE
+            ),
+            None,
+        )
+        if large_source:
+            verdict = verdict | {
+                "large_source": large_source,
+                "level": "watch" if verdict["level"] == "ok" else verdict["level"],
+            }
         primary_source = next((row["name"] for row in sources if row["name"] is not None), None)
         evidence = _decision_evidence(outcome, decision_rows.get(outcome, {}).get(primary_source, ()))
         issues[reason] = record | {"trend": trend, "verdict": verdict, "decision": evidence}
         trends[reason] = trend
-        ranked_costs[reason] = (cost, verdict["level"] == "act")
+        ranked_costs[reason] = (cost, {"act": 0, "watch": 1, "ok": 2}[verdict["level"]])
 
     changes = []
     for key, trend in trends.items():
@@ -225,11 +224,11 @@ def summarize_findings(
 
     def ranked(metric: Callable[[Cost], float | None]) -> list[str]:
         def sort_key(reason: str) -> tuple:
-            cost, act = ranked_costs[reason]
+            cost, urgency = ranked_costs[reason]
             value = metric(cost)
-            return (not act, value is None, -(value or 0), -cost.rollouts, reason)
+            return (urgency, value is None, -(value or 0), -cost.rollouts, reason)
 
-        return sorted(ranked_costs, key=sort_key)[:_LIMIT]
+        return sorted(ranked_costs, key=sort_key)
 
     matrix = {
         group: [

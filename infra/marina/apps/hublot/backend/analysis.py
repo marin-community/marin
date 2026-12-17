@@ -6,16 +6,17 @@
 import json
 import os
 from collections import Counter, OrderedDict, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from hashlib import blake2b
+from math import isfinite
 from pathlib import Path
 from threading import Lock
 from time import monotonic
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from finestore.reader import ReadView
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE
@@ -23,14 +24,12 @@ from finestore.rl.run_records import METRICS_TABLE, read_attempts
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from .analysis_findings import summarize_findings
-from .analysis_funnel import Stage, StageOutcome, stage_outcome, summarize_funnel
+from .analysis_funnel import CellKey, Stage, StageCell, StageOutcome, stage_cells, stage_outcome, summarize_funnel
 from .analysis_records import (
     FATE_TABLE,
     PRODUCER,
     TRACE_TABLE,
     UPDATE_TABLE,
-    Fate,
-    Reason,
     RolloutFate,
     Timeout,
     TokenTraceRow,
@@ -42,15 +41,11 @@ from .analysis_records import (
     token_page,
 )
 from .analysis_stats import (
-    LeaseCounts,
     Selection,
     StopGroup,
     UpdateHealthPoint,
     bins_by_step,
     counts_by_step,
-    fate_chart,
-    fate_counts,
-    fate_key,
     group_value,
     slice_rows,
     stop_chart,
@@ -58,13 +53,13 @@ from .analysis_stats import (
     stop_matrix,
     stops_by_step,
     with_robust_grad,
-    worst_sources,
 )
 from .queries import NAMESPACE, Execution
 from .rollouts import RunLookup, _conversation_counts, _summary_rows
 
 _ROW_LIMIT = 50_000
 _REFRESH_SECONDS = 60
+_RESPONSE_FORMAT = 2
 _MISMATCH = "policy/mismatch/"
 _TOKEN_AGE = "async/staleness_tokens_"
 _MISMATCH_FIELDS = {
@@ -187,6 +182,13 @@ class Dataset:
         return {key: stage_outcome(row, self.live_edge) for key, row in self.rollout_index.items()}
 
     @cached_property
+    def by_outcome(self) -> dict[StageOutcome, list[RolloutFate]]:
+        result = defaultdict(list)
+        for key, outcome in self.stage_outcomes.items():
+            result[outcome].append(self.rollout_index[key])
+        return result
+
+    @cached_property
     def run_stage_rates(self) -> dict[Stage, float]:
         counts = Counter(
             outcome.stage
@@ -217,92 +219,126 @@ class Dataset:
         return select
 
     @cached_property
+    def cells(self) -> dict[CellKey, StageCell]:
+        return stage_cells(self.rows, self.stage_outcomes)
+
+    def selected_cells(self, selection: Selection) -> dict[CellKey, StageCell]:
+        if selection.start_ms is not None or selection.end_ms is not None:
+            return stage_cells(self.selected_rows(selection), self.stage_outcomes)
+        return {
+            key: cell
+            for key, cell in self.cells.items()
+            if (selection.source is None or selection.source == key.source)
+            and (selection.family is None or selection.family == key.family)
+            and selection.includes_step(key.step, None)
+        }
+
+    def selected_rows(self, selection: Selection, *, consumed: bool = False) -> tuple[RolloutFate, ...]:
+        return self.rollouts_for(
+            selection.first,
+            selection.last,
+            selection.start_ms,
+            selection.end_ms,
+            selection.source,
+            selection.family,
+            consumed,
+        )
+
+    @cached_property
     def summaries(self):
         return lru_cache(maxsize=16)(self._summary)
 
-    @cached_property
-    def summary_inputs(self):
-        return lru_cache(maxsize=12)(self._summary_inputs)
+    def classify(self, row: RolloutFate) -> tuple[str, str]:
+        outcome = self.stage_outcomes[row.attempt_id, row.rollout_id]
+        return (Stage.UNKNOWN if outcome.missing_record else outcome.stage, outcome.reason)
 
     @cached_property
     def slices_for(self):
         @lru_cache(maxsize=16)
         def select(selection: Selection, offset: int, limit: int):
-            rows = self.rollouts_for(
-                selection.first, selection.last, selection.start_ms, selection.end_ms, selection.source, selection.family
-            )
-            return slice_rows(rows, selection, offset=offset, limit=limit)
+            return slice_rows(self.selected_rows(selection), selection, self.classify, offset=offset, limit=limit)
 
         return select
 
-    def _summary(self, selection: Selection, offset: int, limit: int, stop_offset: int, bar_count: int) -> str:
-        summary, step_counts = self.summary_inputs(selection, offset, limit, stop_offset)
-        domain = (
-            summary["selection_steps"]
-            if selection.start_ms is not None or selection.end_ms is not None
-            else self.dimensions["available_steps"]
-        ) or (0, 0)
-        first = domain[0] if selection.first is None else selection.first
-        last = domain[1] if selection.last is None else selection.last
-        size, bins = bins_by_step(step_counts, (first, last), bar_count)
-        stops = summary["stops"]
-        return json.dumps(
-            literal_numbers(
-                {
-                    **summary,
-                    "fate_chart": {"size": size, **fate_chart(bins, tuple(summary["fate_totals"]["drops"]))},
-                    "stops": {**stops, "matrix": {**stops["matrix"], "steps": stop_chart(bins)}},
-                }
-            ),
-            separators=(",", ":"),
-            allow_nan=False,
-        )
+    @cached_property
+    def stops_for(self):
+        @lru_cache(maxsize=12)
+        def aggregate(selection: Selection):
+            rows = self.selected_rows(selection)
+            timeouts = stops_by_step(rows)
+            limits = {(row["source"], row["timeout"], row["limit"]) for row in timeouts if row["limit"] is not None}
+            return timeouts, stop_matrix(rows), counts_by_step(rows), limits
 
-    def _summary_inputs(
-        self, selection: Selection, offset: int, limit: int, stop_offset: int
-    ) -> tuple[dict, dict[int, LeaseCounts]]:
-        rows = self.rollouts_for(
-            selection.first, selection.last, selection.start_ms, selection.end_ms, selection.source, selection.family
-        )
+        return aggregate
+
+    @cached_property
+    def matched_rollouts(self):
+        @lru_cache(maxsize=12)
+        def select(query: DrillQuery) -> tuple[list[RolloutFate], list[dict], list[dict]]:
+            if query.loss_stage is not None or query.loss_reasons or query.missing_record is not None:
+                reasons = set(query.loss_reasons.split(",")) if query.loss_reasons else set()
+                rows = [
+                    row
+                    for outcome, group in self.by_outcome.items()
+                    if (query.loss_stage is None or outcome.stage == query.loss_stage)
+                    and (not reasons or outcome.reason in reasons)
+                    and (query.missing_record is None or outcome.missing_record == query.missing_record)
+                    for row in group
+                    if query.includes_rollout(row, self.timestamps, consumed=query.consumed)
+                    and query.matches(row, outcome.reason)
+                ]
+                rows.sort(key=lambda row: self.rollout_order[row.attempt_id, row.rollout_id])
+            else:
+                rows = [
+                    row
+                    for row in self.selected_rows(query, consumed=query.consumed)
+                    if query.matches(
+                        row,
+                        (
+                            self.stage_outcomes[row.attempt_id, row.rollout_id].reason
+                            if query.group_by == "reason"
+                            else None
+                        ),
+                    )
+                ]
+            groups = defaultdict(set)
+            if query.consumed:
+                for row in rows:
+                    if row.group_id is not None:
+                        groups[row.family].add((row.attempt_id, row.group_id))
+            sources = Counter(row.source for row in rows) if query.pivot == "source" else Counter()
+            return (
+                rows,
+                [{"source": name, "count": count} for name, count in sources.most_common()],
+                [
+                    {"family": family, "groups": len(group)}
+                    for family, group in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0] or ""))
+                ],
+            )
+
+        return select
+
+    @cached_property
+    def rollout_order(self) -> dict[tuple[str, str], int]:
+        return {key: index for index, key in enumerate(self.rollout_index)}
+
+    @cached_property
+    def trainer_signals(self) -> dict:
         preferred = {row.step: row.attempt_id for row in self.updates}
-        metric_steps = [
-            point
-            for point in self.metrics
-            if point["step"] in preferred
-            and point["attempt_id"] == preferred[point["step"]]
-            and selection.includes_step(point["step"], point["timestamp_ms"])
-        ]
-        lag = Counter()
-        if selection.source is None and selection.family is None:
-            for event in self.lag_events:
-                step = event["step"]
-                attempt = event.get("attempt_id")
-                if preferred.get(step, attempt) == attempt and selection.includes_step(
-                    step, self.timestamps.get((attempt, step))
-                ):
-                    lag[step, lag_bucket(event["lag"])] += event["groups"]
-        lag_unit = "groups" if lag else "rollouts"
-        if not lag:
-            for row in rows:
-                if row.consume_step is not None and row.lag_bucket is not None:
-                    lag[row.consume_step, row.lag_bucket] += 1
-        timeout_rows = stops_by_step(rows)
-        step_counts = counts_by_step(rows, self.live_edge)
-        steps = [*step_counts, *(row["step"] for row in metric_steps)]
-        selected_steps = (min(steps), max(steps)) if steps else None
-        totals = fate_counts(rows, self.live_edge)
-        limits = {(row["source"], row["timeout"], row["limit"]) for row in timeout_rows if row["limit"] is not None}
         mismatch = defaultdict(list)
         token_age = defaultdict(list)
-        caps = {row.tis_cap for row in rows if row.tis_cap is not None}
+        caps = {row.tis_cap for row in self.rows if row.tis_cap is not None}
         unit_ratios = []
-        for point in metric_steps:
+        for point in self.metrics:
+            step = point["step"]
+            if step not in preferred or point["attempt_id"] != preferred[step]:
+                continue
             values = point["values"]
             for key, value in values.items():
                 if key.startswith(_MISMATCH):
-                    mismatch[key.removeprefix(_MISMATCH)].append((point["step"], value))
+                    mismatch[key.removeprefix(_MISMATCH)].append((step, value))
                 elif key.startswith(_TOKEN_AGE):
-                    token_age[key.removeprefix(_TOKEN_AGE)].append((point["step"], value))
+                    token_age[key.removeprefix(_TOKEN_AGE)].append((step, value))
             if values.get("policy/correction/tis_cap") is not None:
                 caps.add(values["policy/correction/tis_cap"])
             if (
@@ -310,68 +346,88 @@ class Dataset:
                 and values.get("policy/ppo_ratio_exact_unit_fraction") is not None
             ):
                 unit_ratios.append(_unit_ppo_ratio(values))
-        funnel = summarize_funnel(rows, self.stage_outcomes)
-        return (
-            {
-                "commit_id": self.commit_id,
-                "revision": self.revision,
-                "window": self.window,
-                "boundaries": self.boundaries,
-                "waits": self.waits,
-                "fate_totals": totals,
-                "funnel": funnel,
-                "findings": summarize_findings(
-                    rows, self.stage_outcomes, funnel["steps"], self.boundaries, funnel["stops"].get("length", 0)
-                ),
-                "run_stage_rates": self.run_stage_rates,
-                "worst_sources": worst_sources(rows),
-                "missing_times": (
-                    sum(row.finished_at_ms is None for row in self.rows) if selection.start_ms is not None else 0
-                ),
-                "tis_caps": sorted(caps),
-                "recipe_tis_cap": self.recipe_tis_cap,
-                "captured_at": self.captured_at,
-                "selection_steps": selected_steps,
-                "provenance": self.provenance,
-                "producer": PRODUCER,
-                "notes": self.notes,
-                "trace_available": self.trace_available,
-                **self.dimensions,
-                "coverage": {"rollouts": len(rows), "classified": sum(row.fate is not None for row in rows)},
-                "scatter_available": any(row.lag is not None and row.log_ratio_abs_max is not None for row in rows),
-                "slices": self.slices_for(selection, offset, limit),
-                "stops": {
-                    "total": len(timeout_rows),
-                    "rows": timeout_rows[stop_offset : stop_offset + 15],
-                    "matrix": stop_matrix(rows),
-                    "limits": sorted(limits, key=lambda limit: (limit[0] or "", limit[1], limit[2])),
-                    "has_elapsed": any(row["elapsed"]["count"] for row in timeout_rows),
-                    "has_loops": any(row.loop_hits is not None for row in rows),
-                },
-                "lag_events": [
-                    {"step": step, "lag": bucket, "count": count} for (step, bucket), count in sorted(lag.items())
-                ],
-                "lag_unit": lag_unit,
-                "token_age": token_age,
-                "mismatch": mismatch,
-                "unit_ppo_ratio": bool(unit_ratios) and all(unit_ratios),
-                "updates": [
-                    row.model_dump() for row in self.updates if selection.includes_step(row.step, row.timestamp_ms)
-                ],
-            },
-            step_counts,
-        )
+        lag = Counter()
+        for event in self.lag_events:
+            step = event["step"]
+            attempt = event.get("attempt_id")
+            if preferred.get(step, attempt) == attempt:
+                lag[step, lag_bucket(event["lag"])] += event["groups"]
+        rollout_lag = Counter()
+        if not lag:
+            for cell in self.cells.values():
+                rollout_lag.update(cell.lag)
+        return {
+            "lag_events": [
+                {"step": step, "lag": bucket, "count": count}
+                for (step, bucket), count in sorted((lag or rollout_lag).items())
+            ],
+            "lag_unit": "groups" if lag else "rollouts",
+            "tis_caps": sorted(caps),
+            "recipe_tis_cap": self.recipe_tis_cap,
+            "token_age": token_age,
+            "mismatch": mismatch,
+            "unit_ppo_ratio": bool(unit_ratios) and all(unit_ratios),
+            "updates": [row.model_dump() for row in self.updates],
+        }
+
+    def _summary(self, selection: Selection) -> str:
+        cells = self.selected_cells(selection)
+        funnel = summarize_funnel(cells)
+        findings = summarize_findings(cells, funnel["steps"], self.boundaries, funnel["stops"].get("length", 0))
+        steps = funnel["steps"]
+        summary = {
+            "commit_id": self.commit_id,
+            "revision": self.revision,
+            "window": self.window,
+            "boundaries": self.boundaries,
+            "waits": self.waits,
+            "funnel": funnel,
+            "findings": findings,
+            "run_stage_rates": self.run_stage_rates,
+            "missing_times": (
+                sum(row.finished_at_ms is None for row in self.rows) if selection.start_ms is not None else 0
+            ),
+            "captured_at": self.captured_at,
+            "selection_steps": [steps[0]["step"], steps[-1]["step"]] if steps else None,
+            "provenance": self.provenance,
+            "producer": PRODUCER,
+            "notes": self.notes,
+            "trace_available": self.trace_available,
+            **self.dimensions,
+            "coverage": {"rollouts": funnel["generated"][0], "classified": funnel["known"][0]},
+            "scatter_available": any(cell.scatter for cell in self.cells.values()),
+            "optimizer": self.trainer_signals["updates"],
+            "token_age": self.trainer_signals["token_age"],
+            "lag_unit": self.trainer_signals["lag_unit"],
+            "lag_events": self.trainer_signals["lag_events"],
+        }
+        return _compact_json(summary)
+
+
+def _event_where(execution: Execution, start: int, end: int, kinds: tuple[str, ...]) -> str:
+    names = ", ".join(f"'{name}'" for name in kinds)
+    return f"({execution.predicate}) AND timestamp_ms >= {start} AND timestamp_ms < {end} " f"AND name IN ({names})"
 
 
 def _event_sql(execution: Execution, start: int, end: int, kinds: tuple[str, ...] = _GROUP_EVENTS) -> str:
-    names = ", ".join(f"'{name}'" for name in kinds)
     return f"""
-SELECT name, timestamp_ms, body_json, attributes_json, value
+SELECT name, timestamp_ms, seq, body_json, attributes_json, value
 FROM "{NAMESPACE}"
-WHERE ({execution.predicate}) AND timestamp_ms >= {start} AND timestamp_ms < {end}
-  AND name IN ({names})
+WHERE {_event_where(execution, start, end, kinds)}
 ORDER BY timestamp_ms, seq LIMIT {_ROW_LIMIT + 1}
 """
+
+
+def _event_watermark(read_events: Callable, execution: Execution | None, bounds: tuple[int, int] | None) -> tuple:
+    if execution is None or bounds is None:
+        return ()
+    query = f"""
+SELECT max(timestamp_ms) AS latest, max(seq) AS sequence, count(*) AS records
+FROM "{NAMESPACE}"
+WHERE {_event_where(execution, *bounds, _GROUP_EVENTS)}
+"""
+    rows = read_events(query, 1)
+    return tuple(rows[0].get(name) for name in ("latest", "sequence", "records")) if rows else ()
 
 
 def _event_data(read_events: Callable, execution: Execution | None, bounds: tuple[int, int] | None) -> tuple[list, bool]:
@@ -679,8 +735,6 @@ def _drill_row(row: RolloutFate) -> dict:
             "group_id",
             "source",
             "family",
-            "fate",
-            "fate_reason",
             "stop_reason",
             "reward_raw",
             "response_tokens",
@@ -694,23 +748,50 @@ def _drill_row(row: RolloutFate) -> dict:
     ) | {"step": row.step}
 
 
+def _rounded(value):
+    if isinstance(value, float) and isfinite(value):
+        return float(format(value, ".5g"))
+    if isinstance(value, dict):
+        return {key: _rounded(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_rounded(item) for item in value]
+    return value
+
+
+def _compact_json(value: dict) -> str:
+    return json.dumps(_rounded(literal_numbers(value)), separators=(",", ":"), allow_nan=False)
+
+
+def _revision_response(
+    request: Request, dataset: Dataset, payload: Callable[[], str], *, pinned: bool = False
+) -> Response:
+    version = repr((dataset.revision, request.url.path, request.url.query)).encode()
+    tag = '"' + blake2b(version, digest_size=16).hexdigest() + '"'
+    headers = {"ETag": tag, "Cache-Control": "private, max-age=31536000, immutable" if pinned else "private, no-cache"}
+    known_tags = {value.strip().removeprefix("W/") for value in request.headers.get("if-none-match", "").split(",")}
+    if tag in known_tags or "*" in known_tags:
+        return Response(status_code=304, headers=headers)
+    return Response(payload(), headers=headers, media_type="application/json")
+
+
 class SummaryQuery(Selection):
-    offset: int = Field(default=0, ge=0)
-    limit: int = Field(default=15, ge=1, le=100)
-    stop_offset: int = Field(default=0, ge=0)
-    bar_count: int = Field(default=40, ge=6, le=80)
+    revision: str | None = None
 
 
 class SliceQuery(SummaryQuery):
-    revision: str | None = None
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=15, ge=1, le=100)
+
+
+class StopsQuery(SummaryQuery):
+    stop_offset: int = Field(default=0, ge=0)
+    bar_count: int = Field(default=40, ge=6, le=80)
 
 
 class DrillQuery(Selection):
     revision: str | None = None
     group_value_filter: str | None = None
     unrecorded: bool = False
-    fate: Fate | Reason | Literal["unclassified"] | None = None
-    fate_keys: str | None = None
     loss_stage: Stage | None = None
     loss_reasons: str | None = Field(default=None, max_length=512)
     missing_record: bool | None = None
@@ -741,7 +822,7 @@ class DrillQuery(Selection):
     def canonical_source_group(cls, value: str | None, info: ValidationInfo) -> str | None:
         return canonical_source(value) if value is not None and info.data.get("group_by") == "source" else value
 
-    def matches(self, row: RolloutFate) -> bool:
+    def matches(self, row: RolloutFate, reason: str | None = None) -> bool:
         step = row.consume_step if self.consumed else row.step
         return (
             (self.step is None or self.step == step)
@@ -763,13 +844,8 @@ class DrillQuery(Selection):
             and (not self.scatter or (row.lag is not None and row.log_ratio_abs_max is not None))
             and (
                 (self.group_value_filter is None and not self.unrecorded)
-                or self.group_value_filter == group_value(row, self.group_by)
+                or self.group_value_filter == (reason if self.group_by == "reason" else group_value(row, self.group_by))
             )
-            and (
-                self.fate is None
-                or self.fate in {row.fate, row.fate_reason, "unclassified" if row.fate is None else None}
-            )
-            and (self.fate_keys is None or fate_key(row) in self.fate_keys.split(","))
         )
 
 
@@ -801,6 +877,17 @@ def _run_attempt(view: ReadView, execution: Execution | None) -> str | None:
     return next(iter(archive_ids)) if len(archive_ids) == 1 else None
 
 
+@dataclass
+class CheckedDataset:
+    dataset: Dataset
+    version: tuple
+    bounds: tuple[int, int] | None
+    scope: str | None
+    ended: bool
+    checked: float
+    capture: int | None
+
+
 def analysis_router(
     resolve_archive: Callable[[RunLookup], ReadView | None],
     lookup: Callable[..., RunLookup],
@@ -817,6 +904,7 @@ def analysis_router(
     revisions: OrderedDict[str, tuple[RunLookup, Dataset]] = OrderedDict()
     lock = Lock()
     cold_load = Lock()
+    latest: OrderedDict[RunLookup, CheckedDataset] = OrderedDict()
 
     @lru_cache(maxsize=1)
     def load_snapshot(_generation: int) -> Snapshot | None:
@@ -826,9 +914,8 @@ def analysis_router(
         with finelog_reader() as read:
             return read(sql, limit)
 
-    @lru_cache(maxsize=4)
-    def load_dataset(key: RunLookup, generation: int) -> Dataset:
-        payload = load_snapshot(generation)
+    def load_dataset(key: RunLookup, capture: int | None, previous: CheckedDataset | None) -> CheckedDataset:
+        payload = load_snapshot(capture or 0)
         snapshot = {}
         if payload is not None and key.run in payload.run_ids and key.commit_id in (None, payload.commit_id):
             snapshot = dict(payload)
@@ -836,29 +923,49 @@ def analysis_router(
             raise HTTPException(404, "This snapshot contains a different archive commit.")
         view = None if snapshot.get("cached_only") else resolve_archive(key)
         execution = Execution.from_link_id(key.run)
-        scope = attempt_id or (_run_attempt(view, execution) if view is not None else None)
+        commit = view.token.commit_id if view is not None and view.token else snapshot.get("commit_id")
+        same_archive = previous is not None and commit == previous.dataset.commit_id
+        scope = (
+            previous.scope
+            if same_archive
+            else attempt_id or (_run_attempt(view, execution) if view is not None else None)
+        )
         if view is not None and scope is None:
             raise HTTPException(409, "The selected execution does not identify one archive attempt.")
         bounds = snapshot.get("window")
-        if view is not None and bounds is None:
-            stamp = [
-                row["finished_at_ms"]
-                for row in view.iter_rows(
-                    ROLLOUT_ATTEMPTS_TABLE,
-                    columns=("finished_at_ms",),
-                    where=[("attempt_id", "==", scope), ("phase", "==", "train")],
-                )
-            ]
-            if stamp:
-                bounds = (min(stamp) - 3_600_000, max(stamp) + 3_600_000)
+        ended = False
+        if view is not None:
+            if same_archive:
+                bounds = previous.bounds
+                ended = previous.ended
+            else:
+                attempt = read_attempts(view.root, view=view).get(scope)
+                ended = attempt is not None and attempt.result is not None and attempt.result.state.is_terminal
+                if bounds is None:
+                    stamp = [
+                        row["finished_at_ms"]
+                        for row in view.iter_rows(
+                            ROLLOUT_ATTEMPTS_TABLE,
+                            columns=("finished_at_ms",),
+                            where=[("attempt_id", "==", scope), ("phase", "==", "train")],
+                        )
+                        if row["finished_at_ms"] is not None
+                    ]
+                    if stamp:
+                        bounds = (min(stamp) - 3_600_000, max(stamp) + 3_600_000)
+        version = (commit, _event_watermark(read_events, execution, bounds) if view is not None else (), capture)
+        if previous is not None and previous.version == version:
+            previous.checked = monotonic()
+            return previous
         events, limited = _event_data(read_events, execution, bounds) if view is not None else ([], False)
         data = _load_dataset(view, events, snapshot, scope)
-        data.revision = blake2b(
-            repr((key.run, key.date, data.commit_id, generation)).encode(), digest_size=16
-        ).hexdigest()
+        revision = blake2b(repr((_RESPONSE_FORMAT, key.run, key.date, version)).encode(), digest_size=16)
+        for event in events:
+            revision.update(repr((event.get("name"), event.get("timestamp_ms"), event.get("seq"))).encode())
+        data.revision = revision.hexdigest()
         if limited:
             data.notes.append("Finelog reached its read limit. Fate and lag observations may be partial.")
-        return data
+        return CheckedDataset(data, version, bounds, scope, ended, monotonic(), capture)
 
     def get_data(key: RunLookup, revision: str | None = None) -> Dataset:
         if revision:
@@ -869,11 +976,20 @@ def analysis_router(
                     if (key.run, key.date) == (original.run, original.date) and key.commit_id in (None, data.commit_id):
                         return data
             raise HTTPException(409, "This Analysis snapshot expired. Check latest to refresh the selection.")
-        generation = (
-            snapshot_path.stat().st_mtime_ns if snapshot_path is not None else int(monotonic() // _REFRESH_SECONDS)
-        )
+        capture = snapshot_path.stat().st_mtime_ns if snapshot_path is not None else None
         with cold_load:
-            data = load_dataset(key, generation)
+            checked = latest.get(key)
+            if (
+                checked is None
+                or checked.capture != capture
+                or (capture is None and not checked.ended and monotonic() - checked.checked >= _REFRESH_SECONDS)
+            ):
+                checked = load_dataset(key, capture, checked)
+                latest[key] = checked
+            latest.move_to_end(key)
+            if len(latest) > 4:
+                latest.popitem(last=False)
+            data = checked.dataset
         with lock:
             revisions[data.revision] = (key, data)
             revisions.move_to_end(data.revision)
@@ -882,102 +998,133 @@ def analysis_router(
         return data
 
     @router.get("")
-    def summary(key: Annotated[RunLookup, Depends(lookup)], query: Annotated[SummaryQuery, Query()]) -> Response:
-        data = get_data(key)
+    def summary(
+        request: Request, key: Annotated[RunLookup, Depends(lookup)], query: Annotated[SummaryQuery, Query()]
+    ) -> Response:
+        data = get_data(key, query.revision)
         selection = Selection.model_validate(query.model_dump())
-        return Response(
-            data.summaries(selection, query.offset, query.limit, query.stop_offset, query.bar_count),
-            media_type="application/json",
-            headers={"Cache-Control": "private, no-store"},
+        return _revision_response(request, data, lambda: data.summaries(selection), pinned=query.revision is not None)
+
+    @router.get("/trainer")
+    def trainer(request: Request, key: Annotated[RunLookup, Depends(lookup)], revision: str | None = None) -> Response:
+        data = get_data(key, revision)
+        return _revision_response(
+            request, data, lambda: _compact_json(data.trainer_signals), pinned=revision is not None
         )
+
+    @router.get("/stops")
+    def stops(
+        request: Request, key: Annotated[RunLookup, Depends(lookup)], query: Annotated[StopsQuery, Query()]
+    ) -> Response:
+        data = get_data(key, query.revision)
+        selection = Selection.model_validate(query.model_dump())
+
+        def payload() -> str:
+            rows, matrix, counts, limits = data.stops_for(selection)
+            available = data.dimensions["available_steps"] or [0, 0]
+            bounds = (
+                selection.first if selection.first is not None else min(counts, default=available[0]),
+                selection.last if selection.last is not None else max(counts, default=available[1]),
+            )
+            size, bins = bins_by_step(counts, bounds, query.bar_count)
+            return _compact_json(
+                {
+                    "total": len(rows),
+                    "rows": rows[query.stop_offset : query.stop_offset + 15],
+                    "bin_size": size,
+                    "matrix": matrix | {"steps": stop_chart(bins)},
+                    "limits": sorted(limits, key=lambda key: (key[0] or "", key[1], key[2])),
+                    "has_elapsed": any(row["elapsed"]["count"] for row in rows),
+                    "has_loops": any(row["loops"] is not None for row in rows),
+                }
+            )
+
+        return _revision_response(request, data, payload, pinned=query.revision is not None)
 
     @router.get("/slices")
-    def slices(key: Annotated[RunLookup, Depends(lookup)], query: Annotated[SliceQuery, Query()]) -> dict:
+    def slices(
+        request: Request, key: Annotated[RunLookup, Depends(lookup)], query: Annotated[SliceQuery, Query()]
+    ) -> Response:
         data = get_data(key, query.revision)
-        return data.slices_for(Selection.model_validate(query.model_dump()), query.offset, query.limit)
+        selection = Selection.model_validate(query.model_dump())
+        return _revision_response(
+            request,
+            data,
+            lambda: _compact_json(data.slices_for(selection, query.offset, query.limit)),
+            pinned=query.revision is not None,
+        )
 
     @router.get("/rollouts")
-    def matches(key: Annotated[RunLookup, Depends(lookup)], query: Annotated[DrillQuery, Query()]) -> dict:
+    def matches(
+        request: Request, key: Annotated[RunLookup, Depends(lookup)], query: Annotated[DrillQuery, Query()]
+    ) -> Response:
         data = get_data(key, query.revision)
-        candidates: Iterable[RolloutFate] = data.rollouts_for(
-            query.first, query.last, query.start_ms, query.end_ms, query.source, query.family, query.consumed
-        )
-        outcomes = data.stage_outcomes if query.loss_stage is not None or query.missing_record is not None else None
-        reasons = set(query.loss_reasons.split(",")) if query.loss_reasons else set()
-        if outcomes is not None:
-            candidates = (
-                row
-                for row in candidates
-                if (
-                    (outcome := outcomes[row.attempt_id, row.rollout_id]).stage == query.loss_stage
-                    or query.loss_stage is None
-                )
-                and (not reasons or outcome.reason in reasons)
-                and (query.missing_record is None or outcome.missing_record == query.missing_record)
+
+        def payload() -> str:
+            selection = query.model_copy(update={"revision": None, "offset": 0, "limit": 40})
+            rows, sources, families = data.matched_rollouts(selection)
+            page = rows[query.offset : query.offset + query.limit]
+            return _compact_json(
+                {
+                    "total": len(rows),
+                    "rows": [
+                        _drill_row(row) | dict(zip(("stage", "loss_evidence"), data.classify(row), strict=True))
+                        for row in page
+                    ],
+                    "commit_id": data.commit_id,
+                    "revision": data.revision,
+                    "sources": sources,
+                    "families": families,
+                }
             )
-        rows = [row for row in candidates if query.matches(row)]
-        families = defaultdict(set)
-        sources = Counter(row.source for row in rows) if query.pivot == "source" else Counter()
-        if query.consumed:
-            for row in rows:
-                if row.group_id is not None:
-                    families[row.family].add((row.attempt_id, row.group_id))
-        page = rows[query.offset : query.offset + query.limit]
-        return literal_numbers(
-            {
-                "total": len(rows),
-                "rows": [
-                    _drill_row(row)
-                    | ({"loss_evidence": outcomes[row.attempt_id, row.rollout_id].reason} if outcomes else {})
-                    for row in page
-                ],
-                "commit_id": data.commit_id,
-                "revision": data.revision,
-                "sources": [{"source": source, "count": count} for source, count in sources.most_common()],
-                "families": [
-                    {"family": family, "groups": len(groups)}
-                    for family, groups in sorted(families.items(), key=lambda item: (-len(item[1]), item[0] or ""))
-                ],
-            }
-        )
+
+        return _revision_response(request, data, payload, pinned=query.revision is not None)
 
     @router.get("/trace")
     def trace(
+        request: Request,
         key: Annotated[RunLookup, Depends(lookup)],
         rollout: Annotated[str, Query(min_length=1, max_length=1024)],
         attempt: Annotated[str, Query(min_length=1, max_length=1024)],
         revision: str | None = None,
         offset: Annotated[int | None, Query(ge=0)] = None,
         limit: Annotated[int, Query(ge=1, le=250)] = 120,
-    ) -> dict:
+    ) -> Response:
         data = get_data(key, revision)
-        selected = data.rollout_index.get((attempt, rollout))
-        if selected is None:
-            raise HTTPException(404, "Unknown rollout in the selected run.")
-        result = {"producer": PRODUCER, "rollout": literal_numbers(selected.model_dump()), "tokens": []}
-        if not data.trace_available or data.view is None:
-            return result | {"status": "not_recorded"}
-        row = data.view.point(TRACE_TABLE, attempt_id=attempt, rollout_id=rollout)
-        if row is None:
-            return result | {"status": "not_flagged"}
-        stored = TokenTraceRow.model_validate(row)
-        start = offset if offset is not None else max(0, (selected.first_nonfinite_token or 0) - 8)
-        unit_ppo_ratio = any(
-            point["attempt_id"] == attempt
-            and point["step"] == selected.consume_step
-            and _unit_ppo_ratio(point["values"])
-            for point in data.metrics
-        )
-        tokens = token_page(stored, selected, start, limit + 1, unit_ppo_ratio=unit_ppo_ratio)
-        return literal_numbers(
-            result
-            | {
-                "status": "available" if tokens else "out_of_range",
-                "flags": stored.flags,
-                "tokens": [token.model_dump() for token in tokens[:limit]],
-                "offset": start,
-                "next": tokens[limit].token_index if len(tokens) > limit else None,
-            }
-        )
+
+        def payload() -> str:
+            return json.dumps(read_trace(), separators=(",", ":"), allow_nan=False)
+
+        def read_trace() -> dict:
+            selected = data.rollout_index.get((attempt, rollout))
+            if selected is None:
+                raise HTTPException(404, "Unknown rollout in the selected run.")
+            result = {"producer": PRODUCER, "rollout": literal_numbers(selected.model_dump(by_alias=True)), "tokens": []}
+            if not data.trace_available or data.view is None:
+                return result | {"status": "not_recorded"}
+            row = data.view.point(TRACE_TABLE, attempt_id=attempt, rollout_id=rollout)
+            if row is None:
+                return result | {"status": "not_flagged"}
+            stored = TokenTraceRow.model_validate(row)
+            start = offset if offset is not None else max(0, (selected.first_nonfinite_token or 0) - 8)
+            unit_ppo_ratio = any(
+                point["attempt_id"] == attempt
+                and point["step"] == selected.consume_step
+                and _unit_ppo_ratio(point["values"])
+                for point in data.metrics
+            )
+            tokens = token_page(stored, selected, start, limit + 1, unit_ppo_ratio=unit_ppo_ratio)
+            return literal_numbers(
+                result
+                | {
+                    "status": "available" if tokens else "out_of_range",
+                    "flags": stored.flags,
+                    "tokens": [token.model_dump() for token in tokens[:limit]],
+                    "offset": start,
+                    "next": tokens[limit].token_index if len(tokens) > limit else None,
+                }
+            )
+
+        return _revision_response(request, data, payload, pinned=revision is not None)
 
     return router

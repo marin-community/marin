@@ -1,12 +1,12 @@
-import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LiveStatus, usePoll } from '../Live.jsx';
-import { utc } from '../display.js';
 import { attemptLink } from '../rolloutLinks.js';
-import { Chart, DeferredPanel, display, groupLabel, label, Missing, SectionReadout } from './Chart.jsx';
-import { Health, Mismatch, Pages, SliceDetails, Slices, Stops, Waterfall } from './Panels.jsx';
+import { Chart, DeferredPanel, display, groupLabel, label, SectionReadout } from './Chart.jsx';
+import { Health, Mismatch, Pages, SliceDetails, Slices, Stops } from './Panels.jsx';
 import { Findings } from './Findings.jsx';
+import { RunHealth } from './RunHealth.jsx';
 import { StageFunnel } from './StageFunnel.jsx';
-import { lossReason, stageName } from './findingLabels.js';
+import { count, lossReason, share, stageName } from './findingLabels.js';
 import './analysis.css';
 
 const PAGE = 40;
@@ -18,6 +18,8 @@ const TOKEN_FIELDS = [['token_index', 'Token'], ['turn_index', 'Turn'], ['token_
 const CORRECTION_FIELDS = new Set(['tis_weight', 'clipped']);
 const READ_PATH = 'analysis';
 const NO_WAITS = [];
+const CLOCK = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+const HOURS = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 3 });
 
 function initialFilters(search) {
   const params = new URLSearchParams(search);
@@ -27,21 +29,26 @@ function initialFilters(search) {
 
 function useRead(read, path, query, revision = 0, keepPrevious = false) {
   const [state, setState] = useState({});
+  const [attempt, retry] = useState(0);
   const key = path + '?' + query;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!query) return;
     const controller = new AbortController();
     read(path, query, { signal: controller.signal }).then((data) => {
-      if (!controller.signal.aborted) startTransition(() => setState({ data, key, revision }));
+      if (controller.signal.aborted) return;
+      const show = () => setState({ data, key, revision, query, attempt });
+      if (path === READ_PATH) show();
+      else startTransition(show);
     }).catch((error) => {
       if (!controller.signal.aborted) setState((last) => ({
-        data: keepPrevious ? last.data : null, error: error.message, key, revision,
+        data: keepPrevious ? last.data : null, error: error.message, key, revision, query: keepPrevious ? last.query : null, attempt,
       }));
     });
     return () => controller.abort();
-  }, [read, key, revision, keepPrevious]);
+  }, [read, key, revision, keepPrevious, attempt]);
   return { data: state.key === key || keepPrevious ? state.data : null, error: state.key === key ? state.error : null,
-    pending: !!query && (state.key !== key || state.revision !== revision) };
+    query: state.query, retry: () => retry((value) => value + 1),
+    pending: !!query && (state.key !== key || state.revision !== revision || state.attempt !== attempt) };
 }
 
 function paramsFrom(base, patch) {
@@ -59,44 +66,85 @@ function barCount() {
   return Math.max(6, Math.min(80, Math.floor((plot - 70) / 16)));
 }
 
+function StepInput({ bound, value, steps, other, change }) {
+  const isFirst = bound === 'first';
+  const [minimum, maximum] = steps ?? [];
+  const shown = value === '' ? (isFirst ? minimum : maximum) ?? '' : value;
+  const [draft, edit] = useState(null);
+  const apply = useCallback(() => {
+    if (draft == null) return;
+    const step = Number(draft);
+    const otherStep = Number(other);
+    if (draft === '' || (Number.isInteger(step) && step >= minimum && step <= maximum &&
+        (other === '' || (isFirst ? step <= otherStep : step >= otherStep)))) {
+      if (String(shown) !== draft) change({ [bound]: draft, offset: 0 });
+    }
+    edit(null);
+  }, [bound, change, draft, isFirst, maximum, minimum, other, shown]);
+  useEffect(() => {
+    if (draft == null) return;
+    const timer = setTimeout(apply, 400);
+    return () => clearTimeout(timer);
+  }, [apply, draft]);
+  return <label>{isFirst ? 'First step' : 'Last step'} <input type="number" step="1" min={minimum} max={maximum}
+    value={draft ?? shown} onChange={(event) => edit(event.target.value)} onBlur={apply}
+    onKeyDown={(event) => { if (event.key === 'Enter') apply(); }} /></label>;
+}
+
 function sliceParams(base, { group_by, sort, descending, offset }) {
   return paramsFrom(base, { group_by, sort, descending, offset }).toString();
 }
 
-function useSliceReader(read, base, prefetchReady) {
-  const requests = useMemo(() => new Map(), [base]);
-  const cachedRead = useCallback((path, query) => {
-    if (!requests.has(query)) {
-      if (requests.size === 12) requests.delete(requests.keys().next().value);
-      const entry = { promise: read(path, query).then((data) => {
-        entry.data = data;
-        return data;
-      }).catch((error) => {
-        requests.delete(query);
-        throw error;
-      }) };
-      requests.set(query, entry);
-    }
-    return requests.get(query).promise;
-  }, [read, requests]);
+function SlicePanel({ read, base, data, filter, change, inspect }) {
+  const query = sliceParams(base, filter);
+  const result = useRead(read, READ_PATH + '/slices', query);
   useEffect(() => {
-    if (!base || !prefetchReady) return;
-    let timer;
-    let cancelled = false;
-    async function prefetch() {
-      for (const group_by of ['task', 'source', 'reason']) {
-        if (cancelled) return;
+    const scope = new URLSearchParams(base);
+    if (result.pending || result.error || query !== sliceParams(base, FILTER) ||
+        ['first', 'last', 'source', 'family', 'start_ms', 'end_ms'].some((key) => scope.has(key))) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      for (const group_by of ['source', 'reason', 'task']) {
+        if (controller.signal.aborted) break;
         try {
-          await cachedRead(READ_PATH + '/slices', sliceParams(base, { ...FILTER, group_by }));
+          await read(READ_PATH + '/slices', sliceParams(base, { ...FILTER, group_by }), { signal: controller.signal });
         } catch {
-          // The interactive request can retry and display its own read error.
+          break;
         }
       }
-    }
-    const frame = requestAnimationFrame(() => { timer = setTimeout(prefetch, 0); });
-    return () => { cancelled = true; cancelAnimationFrame(frame); clearTimeout(timer); };
-  }, [base, cachedRead, prefetchReady]);
-  return [cachedRead, requests];
+    }, 350);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [base, query, read, result.error, result.pending]);
+  const baseline = Object.values(data.run_stage_rates).reduce((sum, value) => sum + value, 0);
+  return <Slices slices={result.data} pending={result.pending} error={result.error}
+    filter={filter} change={change} inspect={inspect} baseline={baseline} />;
+}
+
+function StopPanel({ read, base, data, bars, inspect, offset, page, domain }) {
+  const query = paramsFrom(base, { bar_count: bars, stop_offset: offset }).toString();
+  const result = useRead(read, READ_PATH + '/stops', query, 0, true);
+  if (!result.data) return <p role="status" className="analysis-note">{result.error ? 'Could not read stop reasons.' : 'Loading stop reasons…'}</p>;
+  return <Stops data={data} stops={result.data} inspect={inspect} offset={offset} page={page} domain={domain} />;
+}
+
+function Optimizer({ read, base, data, inspect, domain }) {
+  const query = paramsFrom(base, { first: null, last: null, start_ms: null, end_ms: null, source: null, family: null }).toString();
+  const result = useRead(read, READ_PATH + '/trainer', query);
+  const signals = result.data ? { ...result.data, boundaries: data.boundaries,
+    scatter_available: data.scatter_available, producer: data.producer } : null;
+  const drill = useCallback((options) => inspect({ ...options, runWide: true }), [inspect]);
+  const scatter = useMemo(() => data.scatter_available ? <Scatter read={read} base={query} inspect={drill} /> : null,
+    [data.scatter_available, read, query, drill]);
+  return <section id="analysis-optimizer" className="analysis-optimizer" aria-label="Optimizer update">
+    <Health data={signals ?? { updates: data.optimizer, boundaries: data.boundaries }} inspect={drill} domain={domain} />
+    {signals ? <Mismatch data={signals} inspect={drill} domain={domain} scatter={scatter} />
+      : <p className="analysis-note" role="status">{result.error ? 'Could not read lag and mismatch.' : 'Loading lag and mismatch…'}</p>}
+  </section>;
+}
+
+function ReadError({ result, children }) {
+  return result.error && <div className="analysis-controls" role="alert"><span>{children}</span>
+    <button type="button" onClick={result.retry}>Retry</button></div>;
 }
 
 function rolloutLink(run, date, commit, row) {
@@ -104,7 +152,7 @@ function rolloutLink(run, date, commit, row) {
     view: 'rollouts' }), row, row.archive_commit_id ?? commit);
 }
 
-function TokenInspector({ read, base, row, commit, run, date, followLink, close, producer }) {
+function TokenInspector({ read, base, row, commit, run, date, followLink, close }) {
   const [offset, setOffset] = useState(null);
   const query = paramsFrom(base, { rollout: row.rollout_id, attempt: row.attempt_id, offset, commit_id: commit });
   const result = useRead(read, READ_PATH + '/trace', query.toString());
@@ -125,15 +173,15 @@ function TokenInspector({ read, base, row, commit, run, date, followLink, close,
       .map(([, title]) => title)
     : [];
   return <div className="analysis-trace">
-    <div className="analysis-controls"><h3>Rollout {row.rollout_id}</h3>
-      {commit && <a href={rolloutLink(run, date, commit, row)} onClick={followLink}>Open conversation</a>}
+    <div className="analysis-controls"><h3>Rollout {row.rollout_id.slice(0, 8)}</h3><CopyID value={row.rollout_id} />
+      {(commit || row.archive_commit_id) && <a className="analysis-primary" href={rolloutLink(run, date, commit, row)} onClick={followLink}>Open conversation</a>}
       <button type="button" onClick={close}>Back to rollouts</button></div>
-    {result.error && <p className="missing-line" role="alert">{result.error}</p>}
+    <ReadError result={result}>Could not read the token trace.</ReadError>
     {result.pending && <p className="analysis-note" role="status">Reading the recorded token trace…</p>}
     {facts && <dl className="analysis-statistics">{facts.map(([name, value]) =>
       <div key={name}><dt>{name}</dt><dd>{display(value)}</dd></div>)}</dl>}
-    {data?.status === 'not_recorded' && <Missing field="trainer logprobs and flagged token trace" producer={producer} />}
-    {data?.status === 'not_flagged' && <p className="missing-line">This rollout has no flagged trace.</p>}
+    {data?.status === 'not_recorded' && <p className="analysis-note">This run’s archive contains rollout records and has no token trace table.</p>}
+    {data?.status === 'not_flagged' && <p className="analysis-note">The archive stores traces for flagged or sampled rollouts, and this rollout has no trace.</p>}
     {data?.status === 'out_of_range' && <p className="missing-line">No tokens in this page.</p>}
     {!!data?.flags?.length && <p className="analysis-note">Trace flags · {data.flags.map(label).join(', ')}</p>}
     {missingDecisions.length > 0 && <p className="analysis-note">
@@ -160,69 +208,117 @@ function TokenInspector({ read, base, row, commit, run, date, followLink, close,
   </div>;
 }
 
-function Inspector({ read, base, selected, close, run, date, commit, followLink, producer }) {
+function CopyID({ value, icon }) {
+  const [status, setStatus] = useState(null);
+  async function copy(event) {
+    const parent = event.currentTarget.parentElement;
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(value);
+    } catch {
+      const input = document.createElement('textarea');
+      input.value = value;
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      parent.appendChild(input);
+      input.select();
+      const copied = document.execCommand('copy');
+      input.remove();
+      if (!copied) { setStatus(value); return; }
+    }
+    setStatus('Copied');
+  }
+  return <button type="button" onClick={copy} className="analysis-copy" aria-label={status ?? 'Copy ID'} title={value}>
+    {status ?? (icon ? '⧉' : 'Copy ID')}</button>;
+}
+
+function Inspector({ read, base, selected, close, run, date, commit, followLink, opener, steps }) {
   const [rollout, setRollout] = useState(selected.rollout ?? null);
   const [offset, setOffset] = useState(0);
   const [drillScope, setDrillScope] = useState({});
-  const query = paramsFrom(base, { ...selected, ...drillScope, offset, sort: null, descending: null, slice: null, rollout: null });
+  const modal = useRef(null);
+  useEffect(() => {
+    const dialog = modal.current;
+    dialog.showModal();
+    return () => { dialog.close(); opener?.focus({ preventScroll: true }); };
+  }, [opener]);
+  const query = paramsFrom(base, { ...selected, ...drillScope, offset, sort: null, descending: null, slice: null, rollout: null, runWide: null });
   const result = useRead(read, READ_PATH + '/rollouts', rollout ? '' : query.toString());
   const { data } = result;
   const rows = data?.rows ?? [];
-  const stageEvidence = selected.loss_stage || selected.missing_record != null;
-  const labelledBy = 'analysis-inspector-title';
   function drill(patch) {
     setOffset(0);
     setDrillScope((current) => ({ ...current, ...patch }));
   }
   const families = data?.families ?? [];
   const sources = data?.sources ?? [];
-  return <aside className="inspector analysis-inspector" aria-labelledby={labelledBy}>
-    <div className="pane-heading"><h2 id={labelledBy}>Which rollouts match this selection?</h2>
-      {selected.step != null && <span>Step {selected.step}</span>}
-      {selected.loss_stage && <span>{stageName(selected.loss_stage)}</span>}
-      {selected.missing_record && <span>Missing records</span>}
+  const chips = [
+    ['loss_stage', stageName(query.get('loss_stage'))],
+    ['loss_reasons', query.get('loss_reasons')?.split(',').map(lossReason).join(', ')],
+    ['source', query.has('source') ? groupLabel(query.get('source')) : null],
+    ['family', query.has('family') ? groupLabel(query.get('family')) : null],
+    ['missing_record', query.get('missing_record') === 'true' ? 'Missing records' : null],
+    ['step', query.has('step') ? `Step ${query.get('step')}` : null],
+    ['first', query.has('first') ? `From ${query.get('first')}` : null],
+    ['last', query.has('last') ? `Through ${query.get('last')}` : null],
+    ['drill_first', query.has('drill_first') ? `From ${query.get('drill_first')}` : null],
+    ['drill_last', query.has('drill_last') ? `Through ${query.get('drill_last')}` : null],
+    ['start_ms', query.has('start_ms') || query.has('end_ms') ? 'Time window' : null],
+    ['stop_category', query.has('stop_category') ? lossReason(query.get('stop_category')) : null],
+    ['timeout', query.has('timeout') ? lossReason(query.get('timeout')) : null],
+    ['group_value_filter', query.has('group_value_filter') ? groupLabel(query.get('group_value_filter')) : null],
+    ['selected_task', query.get('selected_task')],
+    ['selected_group', query.get('selected_group')?.slice(0, 8)],
+    ['selected_family', query.has('selected_family') ? groupLabel(query.get('selected_family')) : null],
+    ['consumed', query.get('consumed') === 'true' ? 'Consumed groups' : null],
+  ].filter(([, text]) => text);
+  const headingSteps = steps && (query.get('step') ?? `${query.get('first') ?? steps[0]}–${query.get('last') ?? steps[1]}`);
+  function removeChip(key) {
+    setRollout(null);
+    drill(key === 'start_ms' ? { start_ms: null, end_ms: null }
+      : key === 'selected_group' ? { selected_group: null, selected_attempt: null } : { [key]: null });
+  }
+  return <dialog ref={modal} className="analysis-inspector" aria-labelledby="analysis-inspector-title"
+    onCancel={(event) => { event.preventDefault(); close(); }}>
+    <div className="pane-heading"><h2 id="analysis-inspector-title">Which rollouts match this selection?</h2>
       <button className="fold-button" type="button" onClick={close}>Close</button>
     </div>
     <div className="inspect-card">
+      {chips.length > 0 && <div className="analysis-chips" aria-label="Inspector filters">{chips.map(([key, text]) =>
+        <button type="button" key={key} aria-label={`Remove ${text}`} onClick={() => removeChip(key)}>{text} ×</button>)}</div>}
       <SectionReadout guide="Open a rollout to see its outcome, timing and any recorded token trace."
-        takeaway={rollout ? `Showing rollout ${rollout.rollout_id}.` : data ? `${display(data.total)} rollouts match these filters.` : null} />
+        takeaway={rollout ? `Showing rollout ${rollout.rollout_id.slice(0, 8)}.` : data ? `${count(data.total)} rollouts match these filters.` : null} />
+      {headingSteps && <p className="analysis-note">{query.get('consumed') === 'true' ? 'Optimizer' : 'Lease'} steps {headingSteps}</p>}
       {selected.slice && <SliceDetails slice={selected.slice} />}
       {rollout ? <TokenInspector key={rollout.rollout_id} read={read} base={paramsFrom(base, { offset: null })}
-        row={rollout} commit={commit} run={run} date={date} followLink={followLink} close={() => setRollout(null)} producer={producer} />
+        row={rollout} commit={commit} run={run} date={date} followLink={followLink} close={() => setRollout(null)} />
         : <>
-          <div className="analysis-controls">
-            {selected.group_value_filter && <span>{label(selected.group_by)} · {groupLabel(selected.group_value_filter)}</span>}
-            {selected.consumed && <span>Consumed groups</span>}
-            {Object.keys(drillScope).length > 0 && <button onClick={() => { setOffset(0); setDrillScope({}); }}>Clear drill filters</button>}
-          </div>
           {families.length > 0 && <div className="analysis-controls" aria-label="Consumed groups by family">
-            {families.map(({ family, groups }) => <button key={family ?? ''} onClick={() => drill({ selected_family: family, missing_family: family == null })}>
-              {groupLabel(family)} · {display(groups)} groups</button>)}
+            {families.map(({ family, groups }) => <button className="analysis-filter-button" key={family ?? ''}
+              onClick={() => drill({ selected_family: family, missing_family: family == null })}>{groupLabel(family)} · {count(groups)} groups</button>)}
           </div>}
           {sources.length > 0 && <div className="analysis-controls" aria-label="Sources in this family">
-            {sources.map(({ source, count }) => <button key={source ?? ''} title={source ?? undefined}
-              onClick={() => drill({ source, missing_source: source == null })}>{groupLabel(source)} · {display(count)}</button>)}
+            {sources.map(({ source, count: total }) => <button className="analysis-filter-button" key={source ?? ''} title={source ?? undefined}
+              onClick={() => drill({ source, missing_source: source == null })}>{groupLabel(source)} · {count(total)}</button>)}
           </div>}
-          {result.error && <p className="missing-line" role="alert">{result.error}</p>}
+          <ReadError result={result}>Could not read matching rollouts.</ReadError>
           {result.pending && <p className="analysis-note" role="status">Finding matching rollouts…</p>}
           {!!rows.length && <div className="analysis-table-scroll"><table className="analysis-table">
-            <thead><tr>{['Task', 'Group', 'Rollout', 'Fate', ...(stageEvidence ? ['Stage evidence'] : []),
-              'Reward', 'Response tokens', 'Attempt elapsed (s)'].map((name) =>
-              <th key={name}>{name}</th>)}</tr></thead>
+            <thead><tr><th>Task</th><th>Group</th><th>Rollout</th><th>Stage evidence</th><th>Reward</th><th>Response tokens</th><th>Rollout hours</th></tr></thead>
             <tbody>{rows.map((row) => <tr key={row.attempt_id + '/' + row.rollout_id}>
-              <td><button className="analysis-text-button" disabled={!row.task_id} onClick={() => drill({ selected_task: row.task_id })}>{row.task_id ?? '—'}</button></td>
-              <td><button className="analysis-text-button" disabled={!row.group_id} onClick={() => drill({ selected_group: row.group_id, selected_attempt: row.attempt_id })}>{row.group_id ?? '—'}</button></td>
-              <td><button className="analysis-text-button" onClick={() => setRollout(row)}>{row.rollout_id}</button></td>
-              <td>{label(row.fate_reason ?? row.fate)}</td>
-              {stageEvidence && <td>{lossReason(row.loss_evidence)}</td>}
-              <td>{display(row.reward_raw)}</td>
-              <td>{display(row.response_tokens)}</td><td>{display(row.elapsed_seconds)}</td>
+              <td data-label="Task"><button className="analysis-filter-button" disabled={!row.task_id} onClick={() => drill({ selected_task: row.task_id })}>{row.task_id ?? '—'}</button></td>
+              <td data-label="Group"><button className="analysis-filter-button" disabled={!row.group_id} title={row.group_id}
+                onClick={() => drill({ selected_group: row.group_id, selected_attempt: row.attempt_id })}>{row.group_id?.slice(0, 8) ?? '—'}</button></td>
+              <td data-label="Rollout"><button className="analysis-text-button" title={row.rollout_id} onClick={() => setRollout(row)}>{row.rollout_id.slice(0, 8)}</button> <CopyID value={row.rollout_id} icon /></td>
+              <td data-label="Stage evidence">{stageName(row.stage)}{row.stage !== row.loss_evidence && ` · ${lossReason(row.loss_evidence)}`}</td>
+              <td data-label="Reward">{display(row.reward_raw)}</td><td data-label="Response tokens">{display(row.response_tokens)}</td>
+              <td data-label="Rollout hours">{row.elapsed_seconds == null ? '—' : HOURS.format(row.elapsed_seconds / 3600)}</td>
             </tr>)}</tbody>
           </table></div>}
           <Pages total={data?.total ?? 0} offset={offset} limit={PAGE} change={setOffset} />
         </>}
     </div>
-  </aside>;
+  </dialog>;
 }
 
 function Scatter({ read, base, inspect }) {
@@ -251,28 +347,27 @@ export default function Analysis({ run, window, date, search, navigate, followLi
   const [paused, setPaused] = useState(false);
   const [revision, refresh] = useState(0);
   const [selected, select] = useState(null);
-  const [showFates, setShowFates] = useState(false);
   const [bars, setBars] = useState(barCount);
   useEffect(() => {
-    const resize = () => setBars(barCount());
+    let timer;
+    const resize = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setBars(barCount()), 180);
+    };
     globalThis.addEventListener('resize', resize);
-    return () => globalThis.removeEventListener('resize', resize);
+    return () => { globalThis.removeEventListener('resize', resize); clearTimeout(timer); };
   }, []);
   const archivePin = new URLSearchParams(search).get('commit_id');
   const lookup = useMemo(() => paramsFrom('', { run: run.id, date, commit_id: archivePin }), [run.id, date, archivePin]);
   const query = paramsFrom(lookup, {
-    source: filter.source, family: filter.family, first: filter.first, last: filter.last, stop_offset: filter.stop_offset, bar_count: bars,
+    source: filter.source, family: filter.family, first: filter.first, last: filter.last,
     ...(range ? { start_ms: range.from, end_ms: range.to } : {}),
   });
   const result = useRead(read, READ_PATH, query.toString(), revision, true);
   const data = result.data;
   const commit = data?.commit_id;
-  const defaultSlices = ['group_by', 'sort', 'descending', 'offset'].every((key) => filter[key] === FILTER[key]);
-  const sliceBase = data ? paramsFrom(query, { revision: data.revision, stop_offset: null, bar_count: null }).toString() : '';
-  const [readSlices, sliceCache] = useSliceReader(read, sliceBase, !result.pending && !result.error);
-  const sliceQuery = !defaultSlices && data ? sliceParams(sliceBase, filter) : '';
-  const cachedSlice = sliceCache.get(sliceQuery)?.data;
-  const slices = useRead(readSlices, READ_PATH + '/slices', cachedSlice ? '' : sliceQuery);
+  const detailBase = useMemo(() => data ? paramsFrom(result.query, { revision: data.revision, commit_id: commit }).toString() : '',
+    [result.query, data, commit]);
   const waits = useDeferredValue(data?.waits ?? NO_WAITS);
   const loaded = data?.window ? { from: data.window[0], to: data.window[1] } : window;
   const selection = range && range.from >= loaded.from && range.to <= loaded.to ? range : held ?? loaded;
@@ -281,7 +376,6 @@ export default function Analysis({ run, window, date, search, navigate, followLi
   const stepDomain = useMemo(() => [filter.first === '' ? domain[0] : Number(filter.first) - .5,
     filter.last === '' ? domain[1] : Number(filter.last) + .5], [filter.first, filter.last, domain]);
   usePoll(!paused && run.end_ms == null ? run.id : null, 60_000, async () => refresh((value) => value + 1));
-  const inspectorBase = paramsFrom(query, { stop_offset: null, bar_count: null, commit_id: commit, revision: data?.revision }).toString();
   useEffect(() => {
     function restore() {
       setFilter(initialFilters(globalThis.location.search));
@@ -291,80 +385,96 @@ export default function Analysis({ run, window, date, search, navigate, followLi
     return () => globalThis.removeEventListener('popstate', restore);
   }, []);
 
-  function change(patch) {
+  const change = useCallback((patch) => {
     const next = { ...filter, ...patch };
     if ('first' in patch || 'last' in patch || 'source' in patch || 'family' in patch) next.stop_offset = 0;
     setFilter(next);
     const params = paramsFrom(search, Object.fromEntries(['source', 'family', 'first', 'last', 'group_by'].map((key) =>
       ['a_' + key, next[key] === FILTER[key] ? null : next[key]])));
     if ('?' + params !== search) startTransition(() => navigate('?' + params));
-  }
+  }, [filter, search, navigate]);
 
-  const inspect = useCallback((opts) => {
+  const page = useCallback((stop_offset) => change({ stop_offset }), [change]);
+  const inspect = useCallback(({ runWide, ...opts }) => {
     if (result.pending || result.error) return;
-    select({ opts, base: inspectorBase, commit });
-    requestAnimationFrame(() => document.getElementById('analysis-inspector-title')?.scrollIntoView({ block: 'nearest' }));
-  }, [commit, inspectorBase, result.error, result.pending]);
-  const scatter = useMemo(() => data?.scatter_available ? <Scatter read={read} base={inspectorBase}
-    inspect={inspect} /> : null, [data?.scatter_available, read, inspectorBase, inspect]);
+    const base = runWide ? paramsFrom(detailBase, { first: null, last: null, start_ms: null, end_ms: null, source: null, family: null }).toString() : detailBase;
+    select({ opts, base, commit, opener: document.activeElement });
+  }, [commit, detailBase, result.error, result.pending]);
+  const activeFilters = Object.entries({ first: filter.first && `From ${filter.first}`, last: filter.last && `Through ${filter.last}`,
+    source: filter.source && groupLabel(data?.source_aliases?.[filter.source] ?? filter.source), family: filter.family && groupLabel(filter.family),
+    time: range && 'Time window' }).filter(([, title]) => title);
+  const resetTime = () => { hold(null); setRange(null); };
+  const lengthAlert = data?.findings.length_stop.level;
+  const showStops = (lengthAlert && lengthAlert !== 'ok') || ['total_turn_timeout', 'model_turn_timeout', 'tool_turn_timeout', 'attempt_timeout', 'sandbox_start_timeout', 'grader_timeout']
+    .some((reason) => data?.findings.issues[reason] && data.findings.issues[reason].verdict.level !== 'ok');
+  const runDomain = useMemo(() => [Number(data?.available_steps?.[0] ?? 0) - .5, Number(data?.available_steps?.[1] ?? 1) + .5], [data?.available_steps]);
 
   return <main className="dashboard analysis-dashboard">
     <LiveStatus ended={run.end_ms != null} paused={paused} latest={selection.to - 1} checked={data?.captured_at
       ? Date.parse(data.captured_at) : null} refreshing={result.pending} error={result.error}
       onPause={() => { hold(selection); setPaused(true); }}
       onResume={run.end_ms == null ? () => { setPaused(false); hold(null); setRange(null); refresh((value) => value + 1); } : null} />
-    <TimeBar loaded={loaded} range={selection} setRange={(next) => { setRange(next); setPaused(true); }}
-      cursor={null} waits={waits} origin={loaded.from} hasRunStart={run.start_ms === loaded.from}
-      reset={() => { hold(null); setRange(null); }} />
     <div className="analysis-overview">
-      <div className="pane-heading"><h1>Analysis</h1>
-        <div className="analysis-controls">
-          {data?.captured_at && <span className="analysis-note">Captured {utc(Date.parse(data.captured_at))}</span>}
-          <button type="button" onClick={() => refresh((value) => value + 1)}>Check latest</button>
+      <div className="analysis-scope" aria-label="Analysis scope">
+        <div className="pane-heading"><h1>Analysis</h1>
+          <div className="analysis-controls">
+            {data?.captured_at && <span className="analysis-note">Captured {CLOCK.format(Date.parse(data.captured_at))}</span>}
+            <button type="button" onClick={() => refresh((value) => value + 1)}>Check latest</button>
+          </div>
         </div>
+        <div className="analysis-controls analysis-filters">
+          <StepInput bound="first" value={filter.first} steps={data?.available_steps} other={filter.last} change={change} />
+          <StepInput bound="last" value={filter.last} steps={data?.available_steps} other={filter.first} change={change} />
+          {[['source', 'Source', data?.sources], ['family', 'Family', data?.families]].map(([key, title, values]) =>
+            <label key={key}>{title}<select aria-label={title}
+              value={(key === 'source' && data?.source_aliases?.[filter.source]) || filter[key]}
+              onChange={(event) => change({ [key]: event.target.value, offset: 0 })}>
+              <option value="">All</option>{(values ?? []).map((value) => <option key={value} value={value} title={value}>{groupLabel(value)}</option>)}
+            </select></label>)}
+        </div>
+        <details className="analysis-time-window"><summary>Time window</summary><TimeBar loaded={loaded} range={selection}
+          setRange={(next) => { setRange(next); setPaused(true); }} cursor={null} waits={waits} origin={loaded.from}
+          hasRunStart={run.start_ms === loaded.from} reset={resetTime} /></details>
+        {activeFilters.length > 0 && <div className="analysis-chips" aria-label="Active filters">
+          {activeFilters.map(([key, title]) => <button key={key} type="button" aria-label={`Remove ${title}`}
+            onClick={() => key === 'time' ? resetTime() : change({ [key]: '', offset: 0 })}>{title} ×</button>)}
+          <button type="button" onClick={() => { resetTime(); change({ source: '', family: '', first: '', last: '', offset: 0 }); }}>Clear</button>
+        </div>}
       </div>
-      <div className="analysis-controls analysis-filters">
-        <label>First step <input type="number" min="0" value={filter.first} placeholder={data?.available_steps?.[0]}
-          onChange={(event) => change({ first: event.target.value, offset: 0 })} /></label>
-        <label>Last step <input type="number" min="0" value={filter.last} placeholder={data?.available_steps?.[1]}
-          onChange={(event) => change({ last: event.target.value, offset: 0 })} /></label>
-        {[['source', 'Source', data?.sources], ['family', 'Family', data?.families]].map(([key, title, values]) =>
-          <label key={key}>{title}<select aria-label={title}
-            value={(key === 'source' && data?.source_aliases?.[filter.source]) || filter[key]}
-            onChange={(event) => change({ [key]: event.target.value, offset: 0 })}>
-            <option value="">All</option>{(values ?? []).map((value) => <option key={value}>{value}</option>)}
-          </select></label>)}
-      </div>
-      {result.error && <p className="missing-line" role="alert">{result.error}</p>}
+      <ReadError result={result}>Could not read run analysis.</ReadError>
       {result.pending && !data && <p className="analysis-note" role="status">Loading run analysis…</p>}
-      {data && <details className="analysis-details analysis-coverage"><summary>Coverage and sources</summary>
-        {data.provenance.length > 0 && <p className="analysis-note">{data.provenance.join(' · ')}</p>}
-        {Object.entries(data.source_aliases ?? {}).map(([alias, source]) => <p className="analysis-note" key={alias}>
-          Archive label <code>{alias}</code> is grouped under <code>{source}</code>.
-        </p>)}
-        {data.notes.map((note) => <p className="analysis-note" key={note}>{note}</p>)}
-        {data.missing_times > 0 && <p className="analysis-note">{display(data.missing_times)} rollouts have no archive time.</p>}
-      </details>}
-      {selected && <Inspector key={JSON.stringify(selected)} read={read} base={selected.base} selected={selected.opts}
-        close={() => select(null)} run={run.id} date={date} commit={selected.commit} followLink={followLink} producer={data?.producer} />}
+      {selected && <Inspector key={JSON.stringify(selected.opts)} read={read} base={selected.base} selected={selected.opts}
+        close={() => select(null)} run={run.id} date={date} commit={selected.commit} followLink={followLink}
+        opener={selected.opener} steps={data?.available_steps} />}
       {data && <div className="analysis-grid">
-        <Findings data={data} inspect={inspect} change={change} />
+        <RunHealth data={data} />
+        <Findings data={data} inspect={inspect} change={change} scope={filter} />
         <StageFunnel data={data} inspect={inspect} domain={stepDomain} />
-        <details className="analysis-details analysis-recorded-fates" onToggle={(event) => setShowFates(event.currentTarget.open)}>
-          <summary>Recorded fates by lease step</summary>
-          {showFates && <Waterfall data={data} inspect={inspect} domain={stepDomain} />}
+        <DeferredPanel panel="analysis-optimizer" placeholder={570}>
+          <Optimizer read={read} base={detailBase} data={data} inspect={inspect} domain={runDomain} />
+        </DeferredPanel>
+        <details id="analysis-stop-section" className="analysis-details" open={showStops || undefined}>
+          <summary>Stop reasons and timeouts</summary>
+          <DeferredPanel panel="analysis-stops" placeholder={680}>
+            <StopPanel read={read} base={detailBase} data={data} bars={bars} inspect={inspect} offset={filter.stop_offset} page={page} domain={stepDomain} />
+          </DeferredPanel>
         </details>
-        <Health data={data} inspect={inspect} domain={stepDomain} />
         <DeferredPanel panel="analysis-slices">
-          <Slices slices={defaultSlices ? data.slices : cachedSlice ?? slices.data} pending={!cachedSlice && !defaultSlices && slices.pending}
-            error={!defaultSlices && slices.error} filter={filter} change={change} inspect={inspect} />
+          <SlicePanel read={read} base={detailBase} data={data} filter={filter} change={change} inspect={inspect} />
         </DeferredPanel>
-        <DeferredPanel panel="analysis-mismatch" placeholder={700}>
-          <Mismatch data={data} inspect={inspect} domain={stepDomain} scatter={scatter} />
-        </DeferredPanel>
-        <DeferredPanel panel="analysis-stops" placeholder={850}>
-          <Stops data={data} inspect={inspect} domain={stepDomain} offset={filter.stop_offset} page={(stop_offset) => change({ stop_offset })} />
-        </DeferredPanel>
+        <details id="analysis-data-notes" className="analysis-details analysis-coverage"><summary>Data notes</summary>
+          <SectionReadout guide="Check where records came from and which outcomes are missing."
+            takeaway={`${count(data.findings.missing.rollouts)} rollouts (${share(data.findings.missing.rollouts, data.coverage.rollouts)}) lack stage evidence.`} />
+          {data.provenance.length > 0 && <p>{data.provenance.join(' · ')}</p>}
+          {Object.entries(data.source_aliases ?? {}).map(([alias, source]) => <p key={alias}>
+            Archive label <code>{alias}</code> is grouped under <code>{source}</code>.</p>)}
+          {data.notes.map((note) => <p key={note}>{note}</p>)}
+          {!data.funnel.trainer_recorded && <p>Trainer-stage rollout outcomes are absent in this capture. <a href={data.producer}>Levanter rollout diagnostics</a></p>}
+          {data.missing_times > 0 && <p>{display(data.missing_times)} rollouts have no archive time.</p>}
+          <div className="analysis-controls">{data.findings.missing.reasons.map(({ stage, reason, rollouts }) =>
+            <button key={reason} type="button" onClick={() => inspect({ loss_stage: stage, loss_reasons: reason, missing_record: true })}>
+              {lossReason(reason)} · {count(rollouts)}</button>)}</div>
+        </details>
       </div>}
     </div>
   </main>;

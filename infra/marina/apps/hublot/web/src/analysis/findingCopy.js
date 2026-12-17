@@ -4,7 +4,7 @@ const COPY = {
   all_pass: ['passed along with their whole group, leaving no reward differences for training', 'Filter or down-weight prompts the model already solves.'],
   all_fail: ['failed along with their whole group, leaving no reward differences for training', 'Check task difficulty and grade a sample by hand.'],
   all_equal: ['received the same score as every other attempt in their group, leaving no differences to learn from', 'Check whether the grader gives the same score to different answers.'],
-  total_turn_timeout: ['ran out of time across the conversation before reaching training', 'Check inference and sandbox speeds around resumes.'],
+  total_turn_timeout: ['ran out of time across the conversation before reaching training', 'Check inference speed and sandbox startup.'],
   model_turn_timeout: ['waited too long for one model response and never reached training', 'Check inference queue and response latency.'],
   tool_turn_timeout: ['waited too long for a tool call and never reached training', 'Inspect the slow tool calls and their sandbox logs.'],
   attempt_timeout: ['ran out of time for the whole attempt and never reached training', 'Separate setup, generation and grading times to find the slow stage.'],
@@ -36,19 +36,13 @@ const rate = (value) => share(value, 1);
 function timingCopy(evidence) {
   const { limits = [], deadline_p90: deadline, attempt_p90: attempt } = evidence;
   const limit = limits.length ? count(limits[0]) + (limits.length > 1 ? `–${count(limits.at(-1))}` : '') + ' s' : null;
-  if (deadline != null) return `${limit ? `Recorded limit ${limit}. ` : ''}Deadline P90 ${count(Math.round(deadline))} s.`;
-  if (attempt != null) return `${limit ? `Recorded limit ${limit}. ` : ''}Whole-attempt P90 ${count(Math.round(attempt))} s. Measure deadline time.`;
-  return limit ? `Record elapsed time against the ${limit} limit.` : 'Record the limit and elapsed time.';
+  if (deadline != null) return `the time at the deadline was ${count(Math.round(deadline))} s at P90${limit ? ` against a ${limit} limit` : ''}`;
+  if (attempt != null) return `the archive records whole-attempt P90 of ${count(Math.round(attempt))} s and leaves elapsed time at the ${limit ? limit + ' ' : ''}deadline unmeasured`;
+  return limit ? `the archive records a ${limit} limit with no elapsed time` : 'the archive leaves the limit and elapsed time unrecorded';
 }
 
-export function changeSinceResume({ before, after }, resume) {
-  if (before == null || after == null || resume == null || rate(before) === rate(after)) return '';
-  if (before > 0 && after / before >= 1.5) return `${round.format(after / before)}× higher after resume ${resume}`;
-  return `${after > before ? 'Rose' : 'Fell'} from ${rate(before)} to ${rate(after)} after resume ${resume}`;
-}
-
-export function cardCopy(issue, { total, generatedTokens, metric, resume, window, sourceLabel }) {
-  const { reason, rollouts, tokens, token_count: tokenCount, seconds, sources, trend, decision = {} } = issue;
+export function cardCopy(issue, { total, generatedTokens, metric, resume, sourceLabel }) {
+  const { reason, rollouts, tokens, token_count: tokenCount, seconds, sources, decision = {} } = issue;
   const [event, action] = COPY[reason] ?? ['were lost before the trainer could use them', 'Inspect the recorded failures.'];
   const named = sources.filter(({ name }) => name != null).slice(0, 2);
   const namedRate = ({ name, rollouts: lost, generated }) => `${sourceLabel(name)} (${share(lost, generated)})`;
@@ -56,14 +50,14 @@ export function cardCopy(issue, { total, generatedTokens, metric, resume, window
   const cost = metric === 'rollouts' ? `${share(rollouts, total)} of generated rollouts.`
     : metric === 'seconds' ? seconds == null ? 'Rollout time unrecorded.' : `${compact.format(seconds / 3600)} recorded rollout hours.`
     : tokenCount ? `${compact.format(tokens)} recorded response tokens (${share(tokens, generatedTokens)} of generation).` : 'Response token cost unrecorded.';
-  const shift = changeSinceResume(trend, resume);
-  const matters = cost + (shift ? ` ${shift}.` : trend.recent > 0 ? ` ${rate(trend.recent)} in the last ${window} steps.` : '');
+  const matters = cost;
   let next = named.length ? `${share(named[0].rollouts, named[0].generated)} affected in ${sourceLabel(named[0].name)}. ${action}` : action;
   if (reason === 'all_pass' && named.length) next = `Filter or down-weight prompts already solved in ${named.map(namedRate).join(' and ')}.`;
   if (reason.endsWith('_timeout')) {
+    const context = named.length ? `For ${sourceLabel(named[0].name)} (${share(named[0].rollouts, named[0].generated)} timed out), ` : '';
     const timing = timingCopy(decision);
-    const context = named.length ? `${namedRate(named[0])} timed out. ` : '';
-    next = `${context}${timing} ${action}`;
+    const check = reason === 'total_turn_timeout' && resume != null ? `${action.slice(0, -1)} around resume ${resume}.` : action;
+    next = `${context}${context ? timing : timing[0].toUpperCase() + timing.slice(1)}. ${check}`;
   }
   if (reason === 'stale' && decision.rejection_p90 != null) {
     next = `${named.length ? `${namedRate(named[0])} rejected. ` : ''}9 in 10 were logged within ${round.format(decision.rejection_p90)} updates of sampling. Check queue time and the configured version gap.`;
@@ -74,11 +68,10 @@ export function cardCopy(issue, { total, generatedTokens, metric, resume, window
   return { happened, matters, next };
 }
 
-export function verdictContext(issue, resume) {
-  const { trend, verdict } = issue;
-  if (verdict.reference === 'length') return `${rate(verdict.rate)} length stops`;
-  if (verdict.median == null) return 'limited records';
-  if (verdict.level === 'ok') return 'below alerts';
-  const shift = changeSinceResume(trend, resume);
-  return trend.after > trend.before && shift && shift.length < 29 ? shift : `${rate(trend.recent)} lately`;
+export function trendText(trend, resume) {
+  return [
+    trend.before != null && `Before resume ${resume} · ${rate(trend.before)} (${trend.before_steps} steps).`,
+    trend.after != null && `After · ${rate(trend.after)} (${trend.after_steps} steps).`,
+    trend.recent != null && `Latest · ${rate(trend.recent)} (${trend.recent_steps} steps).`,
+  ].filter(Boolean).join(' ');
 }

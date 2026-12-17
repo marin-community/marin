@@ -51,7 +51,7 @@ function fillHatch(ctx, left, top, width, height, color) {
 }
 
 export function* drawChart(canvas, options, hits) {
-  const { series, width, height, domain, x, y, format, colors, boundaries, labelResumes, threshold, max, ratioAxis } = options;
+  const { series, width, height, domain, x, y, format, colors, boundaries, labelResumes, directLabels, threshold, max, ratioAxis } = options;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(width * pixelRatio);
   canvas.height = Math.round(height * pixelRatio);
@@ -60,7 +60,8 @@ export function* drawChart(canvas, options, hits) {
   ctx.font = '11px system-ui, sans-serif';
   ctx.textBaseline = 'middle';
   ctx.lineWidth = 1;
-  const left = 52, right = width - (ratioAxis ? 48 : 12), top = labelResumes ? 38 : 25, bottom = height - 31;
+  const labelWidth = directLabels ? (width > 500 ? 126 : 74) : 0;
+  const left = 52, right = width - (ratioAxis ? 48 : 12) - labelWidth, top = labelResumes ? 38 : 25, bottom = height - 31;
   const [xMin, xMax, yMin, yMax] = extents(series);
   const [start, end] = domain?.[0] < domain?.[1] ? domain : [xMin, xMax];
   const limit = Math.max(yMax, ...(threshold?.data ?? []).map((mark) => (mark.yAxis ?? 0) * 1.03));
@@ -101,9 +102,10 @@ export function* drawChart(canvas, options, hits) {
   stroke(ctx, left, top, left, bottom);
   stroke(ctx, left, bottom, right, bottom);
   ctx.textAlign = 'center';
-  const first = x === 'Step' ? Math.ceil(start) : start;
-  const last = x === 'Step' ? Math.floor(end) : end;
-  const stride = Math.max(x === 'Step' ? 1 : 0, tickStep((last - first || end - start) * (width < 460 ? 1.5 : 1)));
+  const steps = /step/i.test(x);
+  const first = steps ? Math.ceil(start) : start;
+  const last = steps ? Math.floor(end) : end;
+  const stride = Math.max(steps ? 1 : 0, tickStep((last - first || end - start) * (width < 460 ? 1.5 : 1)));
   const xTicks = [first];
   for (let value = Math.ceil(first / stride) * stride; value < last; value += stride) {
     if (px(value) - px(first) > 27 && px(last) - px(value) > 27) xTicks.push(value);
@@ -131,7 +133,7 @@ export function* drawChart(canvas, options, hits) {
     const at = px(boundary);
     stroke(ctx, at, top, at, bottom);
     if (labelResumes) {
-      const title = compactResumes ? 'Resume' : `Resume ${boundary}`;
+      const title = compactResumes ? `↪ ${boundary}` : `Resume ${boundary}`;
       const size = ctx.measureText(title).width;
       const labelLeft = clamp(compactResumes ? at - size / 2 : at, left, right - size);
       if (labelLeft > lastLabelRight + 4) {
@@ -153,13 +155,14 @@ export function* drawChart(canvas, options, hits) {
   yield;
 
   const stacks = new Map();
+  const labels = [];
   const centers = [...new Set(series.filter((row) => row.type === 'bar').flatMap((row) => row.data.map((point) => valueOf(point)[0])))].sort((a, b) => a - b);
   const spacing = centers.reduce((gap, value, i) => i ? Math.min(gap, px(value) - px(centers[i - 1])) : gap, right - left);
   for (const [index, row] of series.entries()) {
     const color = row.itemStyle?.color ?? colors[index % colors.length];
     const barWidth = Math.max(1, Math.min(row.barWidth ?? row.barMaxWidth ?? 12,
       row.barWidth ? Math.max(10, spacing * .83) : spacing * .78));
-    let previous;
+    let previous, lastPoint;
     for (const [i, point] of row.data.entries()) {
       if ((i & 31) === 0) yield;
       const value = valueOf(point);
@@ -194,9 +197,20 @@ export function* drawChart(canvas, options, hits) {
           ctx.fill();
           if (hollow) ctx.stroke();
         }
-        previous = [at, vertical];
+        previous = lastPoint = [at, vertical];
         hits.push({ x: at - 4, y: vertical - 4, width: 8, height: 8, seriesName: row.name, data: point, value });
       }
     }
+    if (labelWidth && row.type === 'line' && lastPoint) labels.push({ name: row.name, color, point: lastPoint });
+  }
+  let previousLabel = top - 13;
+  for (const [i, row] of labels.sort((a, b) => a.point[1] - b.point[1]).entries()) {
+    const at = clamp(row.point[1], previousLabel + 13, bottom - (labels.length - i - 1) * 13);
+    ctx.fillStyle = '#20344a';
+    ctx.textAlign = 'left';
+    ctx.strokeStyle = row.color;
+    stroke(ctx, row.point[0], row.point[1], right + 2, at);
+    ctx.fillText(row.name, right + 5, at, labelWidth - 4);
+    previousLabel = at;
   }
 }
