@@ -17,6 +17,7 @@ import pytest
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, get_job_info, set_job_info
 from iris.cluster.constraints import Constraint, ConstraintOp, WellKnownAttribute, any_region_constraint
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV, InsecureSecretError
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpec
 from iris.preemption import TERMINATION_GRACE_ENV
 from iris.rpc import job_pb2
@@ -125,6 +126,7 @@ def test_child_explicit_env_overrides_inherited(capturing_client, parent_context
 
 def test_submitter_credentials_use_files_and_respect_isolation(capturing_client, monkeypatch):
     client, stub = capturing_client
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
     monkeypatch.setenv("HF_TOKEN", "submitter-hf")
     monkeypatch.setenv("WANDB_API_KEY", "submitter-wandb")
     monkeypatch.setenv("DAYTONA_API_KEY", "not-implicitly-forwarded")
@@ -173,6 +175,7 @@ def test_client_resolves_inheritance_from_current_bundle(
     capturing_client, parent_context, tmp_path, monkeypatch, behavior, profile, expected
 ):
     client, stub = capturing_client
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
     (tmp_path / "SERVICE_KEY").write_text("parent-value")
     (tmp_path / "PARENT_ONLY").write_text("parent")
     with (
@@ -340,19 +343,163 @@ def test_task_client_presents_the_task_token_from_its_env(monkeypatch):
         set_job_info(None)
 
 
-@pytest.mark.parametrize("explicit", [None, {"CW_KEY_ID": "explicit-key", "CW_KEY_SECRET": "explicit-secret"}])
-def test_submit_forwards_personal_storage_credentials(capturing_client, monkeypatch, explicit):
+def test_submit_does_not_forward_shell_cw_credentials(capturing_client, monkeypatch):
+    """Ambient shell CW_KEY_ID / CW_KEY_SECRET are not forwarded on job submission."""
     client, stub = capturing_client
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
     monkeypatch.setenv("CW_KEY_ID", "shell-key")
     monkeypatch.setenv("CW_KEY_SECRET", "shell-secret")
+    monkeypatch.setenv("HF_TOKEN", "shell-hf")
     client.submit(
         Entrypoint.from_command("true"),
         "storage",
         ResourceSpec(cpu=1, memory="1g"),
-        environment=EnvironmentSpec(env_vars=explicit, setup_scripts=[]),
+        environment=EnvironmentSpec(setup_scripts=[]),
     )
-    expected = explicit or {"CW_KEY_ID": "shell-key", "CW_KEY_SECRET": "shell-secret"}
-    delivered = stub.captured_env if explicit else stub.captured_secrets
-    assert {name: delivered[name] for name in expected} == expected
-    other = stub.captured_secrets if explicit else stub.captured_env
-    assert not expected.keys() & other.keys()
+    assert "CW_KEY_ID" not in stub.captured_secrets
+    assert "CW_KEY_SECRET" not in stub.captured_secrets
+    assert "CW_KEY_ID" not in stub.captured_env
+    assert "CW_KEY_SECRET" not in stub.captured_env
+    assert stub.captured_secrets.get("HF_TOKEN") == "shell-hf"
+
+
+def test_insecure_secret_env_propagates_unless_isolated_or_sandboxed(capturing_client, monkeypatch):
+    client, stub = capturing_client
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
+    entrypoint = Entrypoint.from_command("true")
+    resources = ResourceSpec(cpu=1, memory="1g")
+
+    client.submit(entrypoint, "inherit", resources)
+    assert stub.captured_env.get(IRIS_ENABLE_INSECURE_SECRET_ENV) == "1"
+
+    client.submit(
+        entrypoint,
+        "explicit-override",
+        resources,
+        environment=EnvironmentSpec(env_vars={IRIS_ENABLE_INSECURE_SECRET_ENV: "0"}),
+    )
+    assert stub.captured_env.get(IRIS_ENABLE_INSECURE_SECRET_ENV) == "0"
+
+    client.submit(
+        entrypoint,
+        "isolated",
+        resources,
+        environment=EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE),
+    )
+    assert IRIS_ENABLE_INSECURE_SECRET_ENV not in stub.captured_env
+
+    client.submit(
+        entrypoint,
+        "sandbox",
+        resources,
+        container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
+    )
+    assert IRIS_ENABLE_INSECURE_SECRET_ENV not in stub.captured_env
+
+
+def test_submit_gates_root_plaintext_secrets_behind_opt_in_env(capturing_client, monkeypatch):
+    client, stub = capturing_client
+    monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+    entrypoint = Entrypoint.from_command("true")
+    resources = ResourceSpec(cpu=1, memory="1g")
+
+    # Root explicit EnvironmentSpec.secrets is blocked without IRIS_ENABLE_INSECURE_SECRET.
+    with pytest.raises(InsecureSecretError, match=IRIS_ENABLE_INSECURE_SECRET_ENV) as explicit_err:
+        client.submit(
+            entrypoint,
+            "explicit-blocked",
+            resources,
+            environment=EnvironmentSpec(secrets={"SERVICE_KEY": "explicit-secret-val"}),
+        )
+    assert "explicit-secret-val" not in str(explicit_err.value)
+
+    # Root sandbox explicit secrets are also blocked without IRIS_ENABLE_INSECURE_SECRET.
+    with pytest.raises(InsecureSecretError, match=IRIS_ENABLE_INSECURE_SECRET_ENV):
+        client.submit(
+            entrypoint,
+            "sandbox-blocked",
+            resources,
+            environment=EnvironmentSpec(secrets={"SERVICE_KEY": "sandbox-secret-val"}),
+            container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
+        )
+
+    # Ambient forwarded_secrets() on root submit is blocked without IRIS_ENABLE_INSECURE_SECRET.
+    monkeypatch.setenv("HF_TOKEN", "hf_ambient_secret_value")
+    with pytest.raises(InsecureSecretError, match=IRIS_ENABLE_INSECURE_SECRET_ENV) as ambient_err:
+        client.submit(entrypoint, "ambient-blocked", resources)
+    assert "HF_TOKEN" in str(ambient_err.value)
+    assert "hf_ambient_secret_value" not in str(ambient_err.value)
+
+    # Isolating secrets succeeds cleanly even when ambient HF_TOKEN is exported.
+    client.submit(
+        entrypoint,
+        "isolated-ok",
+        resources,
+        environment=EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE),
+    )
+    assert stub.captured_secrets == {}
+
+    # Enabling IRIS_ENABLE_INSECURE_SECRET=1 permits both explicit and ambient plaintext secrets.
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
+    client.submit(
+        entrypoint,
+        "opt-in-ok",
+        resources,
+        environment=EnvironmentSpec(secrets={"SERVICE_KEY": "explicit-secret-val"}),
+    )
+    assert stub.captured_secrets == {"SERVICE_KEY": "explicit-secret-val", "HF_TOKEN": "hf_ambient_secret_value"}
+
+
+def test_submit_child_exempts_coreweave_and_warns_on_other_plaintext(capturing_client, monkeypatch, tmp_path, caplog):
+    client, stub = capturing_client
+    monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    entrypoint = Entrypoint.from_command("true")
+    resources = ResourceSpec(cpu=1, memory="1g")
+    cw_secrets = {"CW_KEY_ID": "broker-key", "CW_KEY_SECRET": "broker-secret"}
+    for name, value in cw_secrets.items():
+        (tmp_path / name).write_text(value)
+
+    # Root job (no parent) with CW_KEY_ID is blocked without IRIS_ENABLE_INSECURE_SECRET.
+    with pytest.raises(InsecureSecretError, match="CW_KEY_ID"):
+        client.submit(entrypoint, "root-cw-blocked", resources)
+
+    parent_ctx = IrisContext(job_id=JobName.from_string("/alice/parent-job"), client=client)
+    with iris_ctx_scope(parent_ctx):
+        # Child job inheriting only brokered CoreWeave S3 credentials passes with no warning.
+        with caplog.at_level("WARNING", logger="iris.client.client"):
+            caplog.clear()
+            client.submit(entrypoint, "child-cw-ok", resources)
+        assert stub.captured_secrets == cw_secrets
+        assert not caplog.records
+
+        # Child job with non-CoreWeave explicit secrets (for example ephemeral SOLVER_ENDPOINT)
+        # warns instead of failing and never logs secret values.
+        with caplog.at_level("WARNING", logger="iris.client.client"):
+            caplog.clear()
+            client.submit(
+                entrypoint,
+                "child-ephemeral-warn",
+                resources,
+                environment=EnvironmentSpec(
+                    secret_behavior=SecretBehavior.ISOLATE,
+                    secrets={"EVALUATION_SOLVER_ENDPOINT": "https://solver.invalid/cap/top-secret-token"},
+                ),
+            )
+        assert stub.captured_secrets == {"EVALUATION_SOLVER_ENDPOINT": "https://solver.invalid/cap/top-secret-token"}
+        assert any("deprecated" in record.getMessage() for record in caplog.records)
+        assert all("top-secret-token" not in record.getMessage() for record in caplog.records)
+
+        # Child sandbox with explicit secrets also warns instead of failing.
+        with caplog.at_level("WARNING", logger="iris.client.client"):
+            caplog.clear()
+            client.submit(
+                entrypoint,
+                "child-sandbox-warn",
+                resources,
+                environment=EnvironmentSpec(secrets={"SERVICE_KEY": "sandbox-secret-val"}),
+                container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
+            )
+        assert stub.captured_secrets == {"SERVICE_KEY": "sandbox-secret-val"}
+        assert any("deprecated" in record.getMessage() for record in caplog.records)
+        assert all("sandbox-secret-val" not in record.getMessage() for record in caplog.records)
