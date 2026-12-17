@@ -228,7 +228,7 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
 
 
 SOURCE_CHAT_SCHEMA = pa.schema([*CHAT_SCHEMA, pa.field("source_train_turns", pa.list_(pa.bool_()))])
-IF_CHAT_V3_SCHEMA = SOURCE_CHAT_SCHEMA.append(pa.field(TRAIN_MESSAGES_COLUMN, pa.list_(pa.bool_())))
+INSTRUCTION_FOLLOWING_CHAT_SCHEMA = SOURCE_CHAT_SCHEMA.append(pa.field(TRAIN_MESSAGES_COLUMN, pa.list_(pa.bool_())))
 
 
 def _assistant_runs(roles: list[str]) -> list[list[int]]:
@@ -562,7 +562,7 @@ def transform_chat(
 
 
 def _source_chat_schema(family: str) -> pa.Schema:
-    return IF_CHAT_V3_SCHEMA if family == _RESTORED_CHAT_FAMILY else SOURCE_CHAT_SCHEMA
+    return INSTRUCTION_FOLLOWING_CHAT_SCHEMA if family == _RESTORED_CHAT_FAMILY else SOURCE_CHAT_SCHEMA
 
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:

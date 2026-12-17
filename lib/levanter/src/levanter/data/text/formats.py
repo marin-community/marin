@@ -265,47 +265,7 @@ class ChatProcessor(BatchProcessor[dict, dict]):
                     example_kwargs = dict(raw_kwargs)
             chat_kwargs_list.append(example_kwargs)
 
-        use_per_example_kwargs = any(kwargs for kwargs in chat_kwargs_list)
-        span_kwargs = {"return_message_spans": True} if self.train_messages_field is not None else {}
-
-        if not use_per_example_kwargs:
-            tokenized = self.tokenizer.apply_chat_template_with_masks(
-                messages,
-                chat_template=self.chat_template,
-                **span_kwargs,
-            )
-        else:
-            input_ids_batches: list[list[int]] = []
-            assistant_mask_batches: list[list[int]] = []
-            span_batches: list[list[tuple[int, int]]] = []
-
-            for conversation, example_kwargs in zip(messages, chat_kwargs_list):
-                kwargs_dict = dict(example_kwargs) if example_kwargs is not None else {}
-                for forbidden in ("tokenize", "return_assistant_tokens_mask", "return_dict", "return_message_spans"):
-                    if forbidden in kwargs_dict:
-                        raise ValueError(f"chat_template_kwargs may not override '{forbidden}'.")
-
-                chat_template_override = kwargs_dict.pop("chat_template", self.chat_template)
-                if chat_template_override is None:
-                    raise ValueError("Chat template must be provided either in the dataset format or per example.")
-
-                # Remove add_generation_prompt if present; it's not used for mask computation.
-                kwargs_dict.pop("add_generation_prompt", None)
-
-                tokenized_single = self.tokenizer.apply_chat_template_with_masks(
-                    [conversation],
-                    chat_template=chat_template_override,
-                    **span_kwargs,
-                    **kwargs_dict,
-                )
-                input_ids_batches.extend(tokenized_single["input_ids"])
-                assistant_mask_batches.extend(tokenized_single["assistant_masks"])
-                span_batches.extend(tokenized_single.get("message_spans", []))
-
-            tokenized: dict[str, Any] = {"input_ids": input_ids_batches, "assistant_masks": assistant_mask_batches}
-            if span_kwargs:
-                tokenized["message_spans"] = span_batches
-
+        tokenized = self._tokenize_messages(messages, chat_kwargs_list)
         masks = [
             mask if flags is None else _mask_untrained_messages(mask, spans, flags)
             for mask, flags, spans in zip(
@@ -330,6 +290,49 @@ class ChatProcessor(BatchProcessor[dict, dict]):
                 }
             )
         return out
+
+    def _tokenize_messages(
+        self,
+        messages: list[list[dict[str, Any]]],
+        chat_kwargs_list: list[Mapping[str, Any] | None],
+    ) -> dict[str, Any]:
+        span_kwargs = {"return_message_spans": True} if self.train_messages_field is not None else {}
+        if not any(chat_kwargs_list):
+            return self.tokenizer.apply_chat_template_with_masks(
+                messages,
+                chat_template=self.chat_template,
+                **span_kwargs,
+            )
+
+        input_ids_batches: list[list[int]] = []
+        assistant_mask_batches: list[list[int]] = []
+        span_batches: list[list[tuple[int, int]]] = []
+        for conversation, example_kwargs in zip(messages, chat_kwargs_list, strict=True):
+            kwargs_dict = dict(example_kwargs) if example_kwargs is not None else {}
+            for forbidden in ("tokenize", "return_assistant_tokens_mask", "return_dict", "return_message_spans"):
+                if forbidden in kwargs_dict:
+                    raise ValueError(f"chat_template_kwargs may not override '{forbidden}'.")
+
+            chat_template_override = kwargs_dict.pop("chat_template", self.chat_template)
+            if chat_template_override is None:
+                raise ValueError("Chat template must be provided either in the dataset format or per example.")
+
+            kwargs_dict.pop("add_generation_prompt", None)
+            tokenized = self.tokenizer.apply_chat_template_with_masks(
+                [conversation],
+                chat_template=chat_template_override,
+                **span_kwargs,
+                **kwargs_dict,
+            )
+            input_ids_batches.extend(tokenized["input_ids"])
+            assistant_mask_batches.extend(tokenized["assistant_masks"])
+            if self.train_messages_field is not None:
+                span_batches.extend(tokenized["message_spans"])
+
+        result: dict[str, Any] = {"input_ids": input_ids_batches, "assistant_masks": assistant_mask_batches}
+        if self.train_messages_field is not None:
+            result["message_spans"] = span_batches
+        return result
 
     @property
     def output_exemplar(self):

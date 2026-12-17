@@ -16,7 +16,7 @@ from marin.datakit.chat_render import MASKED_CHAT_FORMAT, build_masked_chat_cach
 from marin.datakit.download import nemotron_chat_prompts
 from marin.datakit.download.nemotron_chat_prompts import restore_chat_row
 from marin.datakit.download.nemotron_sft_v3 import (
-    IF_CHAT_V3_SCHEMA,
+    INSTRUCTION_FOLLOWING_CHAT_SCHEMA,
     load_excluded_uuids,
     load_jsonl_with_skips,
     row_to_chat_doc,
@@ -126,9 +126,11 @@ def test_v3_chat_supervises_only_the_final_assistant_turn(tmp_path, gpt2_tokeniz
 
     processed = tmp_path / "processed"
     processed.mkdir()
-    pq.write_table(pa.Table.from_pylist(documents, schema=IF_CHAT_V3_SCHEMA), processed / "chat.parquet")
+    pq.write_table(pa.Table.from_pylist(documents, schema=INSTRUCTION_FOLLOWING_CHAT_SCHEMA), processed / "chat.parquet")
     normalized = normalize_chat_to_parquet(
-        input_path=str(processed), output_path=str(tmp_path / "normalized"), output_schema=IF_CHAT_V3_SCHEMA
+        input_path=str(processed),
+        output_path=str(tmp_path / "normalized"),
+        output_schema=INSTRUCTION_FOLLOWING_CHAT_SCHEMA,
     )
     cache_dir = str(tmp_path / "cache")
     cache = build_masked_chat_cache(normalized.main_output_dir, cache_dir, gpt2_tokenizer)
