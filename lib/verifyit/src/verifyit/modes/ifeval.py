@@ -20,9 +20,8 @@ each such letter is one word, and where a number with separators, such as ``1,00
 and single letters joined by dots, such as ``U.S.``, are one word each. A sentence ends at a line
 break, at ``.``, ``!``, ``?`` or an ellipsis before whitespace, after any closing quotes or
 brackets, and at a Chinese, Japanese, Devanagari, Arabic, Armenian or Ethiopic sentence-final mark
-wherever it stands, after any closing quotes or brackets that follow it. Only
-``detectable_format:sentence_hyphens`` reads the dot of an abbreviation, such as ``Dr.`` or
-``e.g.``, as no sentence end.
+wherever it stands, after any closing quotes or brackets that follow it. The dot of an
+abbreviation, such as ``Dr.``, ``e.g.`` or the ``al.`` of ``et al.``, ends no sentence.
 """
 
 import json
@@ -150,12 +149,13 @@ TWO_RESPONSE_SEPARATOR = re.compile(r"(?<!\*)\*{6}(?!\*)")
 DOTS = ".\uff0e\ufe52\u2024\u2025\u2026"
 # Markdown emphasis or straight double quotes around the whole answer, as in "**My answer is yes.**".
 ANSWER_WRAPPING = re.compile(r'^(\*{1,2}|")(.*)\1$', re.DOTALL)
-# Abbreviations whose dot ends no sentence in detectable_format:sentence_hyphens. "No.", "Fig." and
+# Abbreviations whose dot ends no sentence, such as "Dr." or the "al." of "et al.". "No.", "Fig." and
 # "Vol." are ones only before a number, as in "No. 5", since "no", "fig" and "vol" are also words.
-ABBREVIATIONS = frozenset({"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "cf", "approx", "ph"})
+ABBREVIATIONS = frozenset(
+    {"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "cf", "approx", "ph", "al"}
+)
 NUMBER_ABBREVIATIONS = frozenset({"no", "fig", "vol"})
-# Letters joined by dots, such as "e.g", "U.S" or "9a.m"; in detectable_format:sentence_hyphens the dot
-# after such a token ends no sentence.
+# Letters joined by dots, such as "e.g", "U.S" or "9a.m"; the dot after such a token ends no sentence.
 DOTTED_TOKEN = re.compile(r"\d*[^\W\d_]+(?:\.[^\W\d_]+)+")
 
 # Closed-class words that are cheap evidence a response is in the requested language. Languages with
@@ -214,11 +214,14 @@ def between_dividers(text: str, divider: re.Pattern[str]) -> list[str]:
 
 
 def sentences(text: str) -> list[str]:
-    """The sentences of the text: a line break ends one, and a part with no word, such as a divider, does not count."""
+    """The sentences of the text: a line break ends one, the dot of an abbreviation such as "Dr." or "et al." does
+    not, and a part with no word, such as a divider, does not count."""
     found = []
     for line in text.splitlines():
         start = 0
         for end in SENTENCE_END.finditer(line):
+            if abbreviation_end(line, end):
+                continue
             found.append(line[start : end.end()])
             start = end.end()
         found.append(line[start:])
@@ -260,6 +263,13 @@ def abbreviation_dot(token: str, following: str) -> bool:
     if word in NUMBER_ABBREVIATIONS:
         return following.isdigit()
     return bool(DOTTED_TOKEN.fullmatch(word)) or word in ABBREVIATIONS
+
+
+def abbreviation_end(text: str, end: re.Match[str]) -> bool:
+    """Whether the sentence-end match ``end`` in ``text``, whose first group is its final marks, is the dot of an
+    abbreviation."""
+    following = text[end.end() :].lstrip()[:1]
+    return end.group(1) == "." and abbreviation_dot(token_before(text, end.start()), following)
 
 
 def starts_line_or_sentence(text: str, start: int) -> bool:
@@ -736,8 +746,7 @@ def sentence_hyphens(text: str, params: dict) -> tuple[bool, str]:
             if not starts_unspaced_sentence(stripped, match):
                 continue
         else:
-            following = stripped[match.end() : match.end() + 1]
-            if match.group(1) == "." and abbreviation_dot(token_before(stripped, match.start()), following):
+            if abbreviation_end(stripped, match):
                 continue
         before = stripped[max(0, match.start() - 20) : match.start() + 1].strip()
         return False, f"sentence end without a hyphen at {before!r}"
