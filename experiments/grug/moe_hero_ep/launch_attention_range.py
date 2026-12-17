@@ -19,6 +19,7 @@ import io
 import logging
 import operator
 from dataclasses import dataclass
+from enum import StrEnum
 from unittest import mock
 
 import click
@@ -64,6 +65,15 @@ DEPTH_EDGES = (1024, 8192, 32768)
 """Queries are grouped by how far into their document they are, since that bounds how far back they can look."""
 
 
+class Cutoff(StrEnum):
+    """What happens to keys beyond the cutoff."""
+
+    HIDE = "hide"
+    """They leave the softmax, so the nearer keys take over their attention."""
+    DROP = "drop"
+    """They keep their attention but pass nothing on, so the nearer keys contribute exactly what they did."""
+
+
 @dataclass(frozen=True)
 class AttentionRangeConfig:
     base: NeuronAblationConfig
@@ -72,6 +82,7 @@ class AttentionRangeConfig:
     cut_together: tuple[tuple[int, ...], ...]
     """Sets of layers that get the same cutoff at once."""
     windows: tuple[int, ...]
+    cutoff: Cutoff
     num_rows: int
     candidate_rows: int
     """Half of the rows are taken evenly from these, and half are those with the most tokens deep in a document."""
@@ -100,21 +111,20 @@ def pick_rows(segment_ids: np.ndarray, num_rows: int) -> np.ndarray:
     return np.concatenate([even, deep])
 
 
-def chunk_attention(q, k, queries, lower, from_start, window: int | None):
-    """Attention of the queries at ``queries``, [B, H, Q, K], optionally cut to the last ``window`` tokens."""
+def chunk_attention(q, k, queries, lower, readable=None):
+    """Attention of the queries at ``queries``, [B, H, Q, K], optionally over the ``readable`` keys only."""
     position = jnp.arange(k.shape[1])
     allowed = (position <= queries[:, None]) & (position >= lower[:, queries, None])
-    if window is not None:
-        near = queries[:, None] - position < window
-        allowed = allowed & (near | (from_start[:, None, :] < DOCUMENT_START))
+    if readable is not None:
+        allowed = allowed & readable
     # Padding may attend to nothing at all, which would make its softmax NaN. It attends to itself instead.
     allowed = allowed | (position == queries[:, None])
     scores = jnp.einsum("bqhd,bkhd->bhqk", q[:, queries], k) / np.sqrt(q.shape[-1])
     return jax.nn.softmax(jnp.where(allowed[:, None], scores, -jnp.inf), axis=-1)
 
 
-def cut_attention(window: int, from_start, query_chunk: int):
-    """A stand-in for the model's attention backend that cannot look more than ``window`` tokens back."""
+def cut_attention(window: int, cutoff: Cutoff, from_start, query_chunk: int):
+    """A stand-in for the model's attention backend that gets nothing from more than ``window`` tokens back."""
 
     def attention(q, k, v, mask, **_):
         dtype = v.dtype
@@ -122,7 +132,10 @@ def cut_attention(window: int, from_start, query_chunk: int):
         k, v = (align_kv_heads(t, num_q_heads=q.shape[2]) for t in (k, v))
 
         def one(queries):
-            weights = chunk_attention(q, k, queries, mask.fa4_bounds[0], from_start, window)
+            near = queries[:, None] - jnp.arange(k.shape[1]) < window
+            readable = near | (from_start[:, None, :] < DOCUMENT_START)
+            hidden = readable if cutoff == Cutoff.HIDE else None
+            weights = chunk_attention(q, k, queries, mask.fa4_bounds[0], hidden) * readable[:, None]
             return jnp.einsum("bhqk,bkhd->bqhd", weights, v)
 
         found = jax.lax.map(one, jnp.arange(q.shape[1]).reshape(-1, query_chunk))
@@ -180,7 +193,7 @@ def measure(config: AttentionRangeConfig) -> dict[str, np.ndarray]:
         if window is None:
             attn_out, mlp_out = block_outputs(block, x, *mask_of(segment_ids, at))
         else:
-            edited = cut_attention(window, from_document_start(segment_ids), config.query_chunk)
+            edited = cut_attention(window, config.cutoff, from_document_start(segment_ids), config.query_chunk)
             with mock.patch.object(hero_model, "attention", edited):
                 attn_out, mlp_out = block_outputs(block, x, *mask_of(segment_ids, at))
         return x + attn_out + mlp_out
@@ -227,7 +240,7 @@ def measure(config: AttentionRangeConfig) -> dict[str, np.ndarray]:
         group = jax.nn.one_hot(depth, len(DEPTH_EDGES) + 1, dtype=jnp.float32) * weights[..., None]
 
         def one(queries):
-            attention = chunk_attention(q, k, queries, lower, from_start, None)
+            attention = chunk_attention(q, k, queries, lower)
             distance = jnp.maximum(queries[:, None] - position, 0)
             by_distance = jnp.where(distance == 0, 0, jnp.floor(jnp.log2(jnp.maximum(distance, 1) + 0.5)) + 1)
             source = jnp.where(from_start[:, None] < DOCUMENT_START, next_tokens, by_distance.astype(jnp.int32))
@@ -270,18 +283,17 @@ def measure(config: AttentionRangeConfig) -> dict[str, np.ndarray]:
     @functools.partial(jax.jit, static_argnames="at")
     def maps(params, x, segment_ids, at: int):
         q, k, _, _, _, lower = head_reads(params, x, segment_ids, at)
-        from_start = from_document_start(segment_ids)
         keys_per_block = seq_len // config.map_blocks
 
         def one(queries):
-            attention = chunk_attention(q, k, queries, lower, from_start, None)
+            attention = chunk_attention(q, k, queries, lower)
             pooled = attention.reshape(*attention.shape[:3], config.map_blocks, keys_per_block).sum(-1)
             return jnp.mean(pooled, axis=2)
 
         step = min(config.query_stride, keys_per_block)
         queries = jnp.arange(step - 1, seq_len, step).reshape(config.map_blocks, -1)
         coarse = jnp.moveaxis(jax.lax.map(one, queries), 0, 2)
-        start = chunk_attention(q, k, jnp.arange(config.start_tokens), lower, from_start, None)
+        start = chunk_attention(q, k, jnp.arange(config.start_tokens), lower)
         chosen = jnp.arange(config.num_rows - config.map_rows, config.num_rows)
         return {
             "map": replicated(coarse)[chosen],
@@ -369,8 +381,9 @@ def run_attention_range(config: AttentionRangeConfig) -> None:
 @click.command()
 @click.option("--run-id", required=True, help="Run identifier for the artifact name.")
 @click.option("--checkpoint", default=MERGED_65K_CHECKPOINT, show_default=True, help="Checkpoint directory (step-N).")
+@click.option("--cutoff", type=click.Choice(list(Cutoff)), required=True, help="What happens to keys beyond the cutoff.")
 @build_options
-def main(run_id: str, checkpoint: str) -> ArtifactStep[HeroThroughputResult]:
+def main(run_id: str, checkpoint: str, cutoff: str) -> ArtifactStep[HeroThroughputResult]:
     step = build_neuron_ablation(run_id=run_id, checkpoint=checkpoint, arms=())
 
     def build_config(ctx: StepContext) -> AttentionRangeConfig:
@@ -379,8 +392,10 @@ def main(run_id: str, checkpoint: str) -> ArtifactStep[HeroThroughputResult]:
             seq_len=65536,
             layers=(39, 43, 47),
             cut_together=((47,), (43,), (39,), (39, 43)),
-            # The last one hides nothing. It checks the stand-in attention against the model's own.
-            windows=(16, 64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536),
+            # The first leaves only the document's first tokens. The last one hides nothing:
+            # it checks the stand-in attention against the model's own.
+            windows=(1, 16, 64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536),
+            cutoff=Cutoff(cutoff),
             num_rows=64,
             candidate_rows=256,
             query_stride=16,
