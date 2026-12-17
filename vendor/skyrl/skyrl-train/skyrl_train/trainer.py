@@ -74,7 +74,7 @@ from skyrl_train.closure_training import (
     mixed_boundary_modes,
 )
 from skyrl_train.ftpo import select_ftpo_candidates
-from skyrl_train.distillation_adapters import collate_student_selected_rollout
+from skyrl_train.trajectory_runners.selected_topk import collate_response_topk
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
 from skyrl_train.distributed.dispatch import (
     ActorInfo,
@@ -623,6 +623,10 @@ class RayPPOTrainer:
         if trainer_reaps_model_workers:
             self._guarded_sync(self._kill_ray_actors, label="Ray actor cleanup")
 
+    async def _close_rollout_context(self) -> None:
+        if metrics := await self.context.close():
+            self._log_metrics_stdout(metrics, step=self.global_step, kind="rollout_drain")
+
     async def shutdown(self) -> None:
         """Run trainer teardown once, including after partial startup."""
         if self._shutdown_started:
@@ -635,7 +639,7 @@ class RayPPOTrainer:
         finally:
             try:
                 await self._guarded_async(
-                    self.context.close(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Rollout context shutdown"
+                    self._close_rollout_context(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Rollout context shutdown"
                 )
             finally:
                 await self._teardown()
@@ -1499,7 +1503,7 @@ class RayPPOTrainer:
     async def _publish(self, step: int) -> None:
         """Open rollout leases for training step ``step``, whose policy weights the engines now hold."""
         await self._begin_draft_capture(step)
-        await self.context.publish(step)
+        await self.context.publish(step, last_step=self.total_training_steps)
 
     @asynccontextmanager
     async def _admission_window(self, step_wall: StepWallTime):
@@ -2212,12 +2216,10 @@ class RayPPOTrainer:
         rewards = trajectory_batch["rewards"]
         logprobs = trajectory_batch.get("rollout_logprobs")
         if ftpo is not None:
-            candidates, scores, _ = collate_student_selected_rollout(
-                trajectory_batch,
-                response_ids,
-                response_masks_tensor.bool(),
-                self.cfg.generator.sampling_params.logprobs,
+            selected = collate_response_topk(
+                trajectory_batch, response_masks_tensor.shape, self.cfg.generator.sampling_params.logprobs
             )
+            candidates, scores = selected.indices, selected.logprobs
             excluded = trajectory_batch.get("exclude_from_baseline")
             final = trajectory_batch.get("is_last_step")
             if excluded is None:
@@ -2512,10 +2514,11 @@ class RayPPOTrainer:
                 if unshaped_outcomes is not None
                 else None
             )
-            # compatible with any advantage estimator
+            # The estimator sees an all-ones mask, so it returns each trajectory's advantage at every position.
+            # Each step's own response mask is applied after the broadcast below.
             last_step_advantages, _ = compute_advantages_and_returns(
                 token_level_rewards=last_step_rewards,
-                response_mask=response_mask[is_last_step],
+                response_mask=torch.ones_like(last_step_rewards),
                 index=index[is_last_step.cpu().numpy()],
                 adv_estimator=adv_estimator,
                 config=config,
@@ -2531,7 +2534,7 @@ class RayPPOTrainer:
             assert num_groups == len(last_step_advantages), (
                 f"number of groups {num_groups} doesn't match the number of trajectories as given by `is_last_step` {len(last_step_advantages)}. The `is_last_step` tensor is likely malformed"
             )
-            advantages = last_step_advantages[traj_ids]
+            advantages = last_step_advantages[traj_ids] * response_mask.to(last_step_advantages.dtype)
         else:
             advantages, _ = batch_advantages(
                 data, self.cfg.trainer.algorithm, invariant=self.group_advantage_invariant

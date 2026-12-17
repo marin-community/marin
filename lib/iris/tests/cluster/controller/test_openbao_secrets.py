@@ -18,6 +18,7 @@ from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.bundle import BundleStore
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.config import (
+    PRINCIPAL_REFERENCE_PREFIX,
     AuthConfig,
     IapAuthConfig,
     IrisClusterConfig,
@@ -1015,6 +1016,14 @@ def test_resolve_principal_references_resolves_secret_group_members() -> None:
 
 def test_local_spoke_replaces_hub_key_and_keeps_task_secrets_on_https(tmp_path: Path, log_client: LogClient) -> None:
     config = load_config(Path(__file__).parents[3] / "config" / "cw-us-east-02a.yaml")
+    assert config.auth is not None
+    # The deployment mounts the real directory; give each referenced principal a placeholder address.
+    references = [user for user in config.auth.allowed_submitters if user.startswith(PRINCIPAL_REFERENCE_PREFIX)]
+    principal_ids = [reference.removeprefix(PRINCIPAL_REFERENCE_PREFIX) for reference in references]
+    directory = json.dumps({principal_id: f"{principal_id}@example.com" for principal_id in principal_ids})
+    config = resolve_principal_references(
+        config.model_copy(update={"auth": config.auth.model_copy(update={"principal_directory": directory})})
+    )
     svc, _, db, _ = _make_service(
         tmp_path,
         log_client,

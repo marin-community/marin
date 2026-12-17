@@ -373,13 +373,16 @@ The factory accepts `DaytonaNetworkPolicy` with `block_all`, `unrestricted`,
 `network_allow_list`, or `domain_allow_list`. The two allow-list modes require a
 `value`. When `MachineSpec.network` allows access, the factory uses the configured
 policy or allows unrestricted access by default. A deny request, or the `block_all`
-policy, blocks all guest access by creating the sandbox with
-`network_allow_list="192.0.2.0/24"`, an unroutable range: Daytona's own
-`network_block_all` setting does not stop outbound connections. Before returning such
+policy, creates the sandbox with `network_allow_list="192.0.2.0/24"`, an unroutable
+range. Daytona's own `network_block_all` setting does not stop outbound connections. Before returning such
 a machine, the factory checks from inside the sandbox, as root and for up to a minute
 of the startup deadline while the provider applies the policy, that TCP connections
-to public IPv4 and IPv6 addresses fail. If one connects, or the image lacks `bash` with `/dev/tcp` or
-`timeout` to run the check, it deletes the sandbox and raises. A policy that blocks
+to public IPv4 and IPv6 addresses fail. If the final probe still reports `OPEN`, the factory
+logs the runner ID, waits for the sandbox to be removed, and tries up to two fresh sandboxes
+within the original startup deadline. Declarative retries use a fresh build key so Daytona
+starts a new build. Sandbox cleanup can continue past the startup deadline, so `create()`
+may report an error after `startup_timeout` has elapsed. An inconclusive check, failed deletion,
+or exhausted retry budget stops startup. This check covers direct TCP connections only. A policy that blocks
 access cannot satisfy a required `NETWORK` bit.
 A spec with `offline_after_setup=True` (from `MachineRequirements.offline_after_setup`) is created online and asks for the `NETWORK_CUTOFF` capability, which only Daytona advertises. Callers that run a task's setup commands call `finish_setup(machine, spec)` once they succeed. Daytona then switches the running sandbox to the same unroutable allow-list and runs the same in-sandbox check, raising instead of letting the agent, oracle or grader run online. A grader that needs to download something during grading then fails offline and the attempt is graded 0, not left ungraded: such tasks should prefetch what their tests need during setup.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without

@@ -79,6 +79,11 @@ def _timeout() -> int:
 
 
 _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|times))\s*$")
+UNBRACED_LOG_INTEGER = re.compile(
+    r"(\\log\s*_\s*\{\s*\d+\s*\})\s*(\d{2,})"
+    r"(?=\s*(?:[=+\-*/^),;\]]|\\(?:cdot|times|div|pm|mp|right|leq?|geq?|neq?)\b|$))"
+)
+BRACED_LOG_INTEGER = r"\1{\2}"
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
 CURRENCY_AMOUNT = re.compile(rf"\$\s*({LITERAL.pattern})")
 PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)")
@@ -175,6 +180,12 @@ def _math_verify_parse(text: str, extraction_config: Sequence[object] | None = N
     return parse(text, extraction_config=unitless, **kwargs)
 
 
+def _prepare_math_latex(text: str) -> str:
+    # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
+    value = DELIMITER_SIZE.sub("", strip_math_delimiters(text))
+    return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value)
+
+
 def _parse(text: str, strip_units: bool) -> list:
     """Parse a candidate as anchored LaTeX, else as written."""
     from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig  # noqa: PLC0415
@@ -184,13 +195,18 @@ def _parse(text: str, strip_units: bool) -> list:
     if not strip_units:
         latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
     extraction_config = [latex, ExprExtractionConfig()]
-    text = DELIMITER_SIZE.sub("", text)
+    value = _prepare_math_latex(text)
     return _math_verify_parse(
-        f"${strip_math_delimiters(text)}$",
+        f"${value}$",
         extraction_config=extraction_config,
         parsing_timeout=timeout,
         raise_on_error=True,
-    ) or _math_verify_parse(text, extraction_config=extraction_config, parsing_timeout=timeout, raise_on_error=True)
+    ) or _math_verify_parse(
+        DELIMITER_SIZE.sub("", text),
+        extraction_config=extraction_config,
+        parsing_timeout=timeout,
+        raise_on_error=True,
+    )
 
 
 def _parse_whole_expression(text: str, *, strip_units: bool = True) -> tuple[list, bool]:
@@ -220,7 +236,7 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
     from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
 
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
-    value = ORDINAL_SUFFIX.sub(r"\1", DELIMITER_SIZE.sub("", strip_math_delimiters(text)))
+    value = ORDINAL_SUFFIX.sub(r"\1", _prepare_math_latex(text))
     text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
     symbolic_text_group = False
     if re.search(r"(?<!\\)\$", value) or any(delimiter in value for delimiter in (r"\(", r"\)", r"\[", r"\]")):
@@ -339,6 +355,86 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
     )
 
 
+def _scalar_equation_residuals_match(sides: tuple[object, object, object, object]) -> bool:
+    from sympy import Add, Dummy, Expr, Float, Limit, Rational, acos, pi, simplify  # noqa: PLC0415
+
+    def normalize_scalar_sides(expressions: tuple[Expr, ...]) -> tuple[Expr, ...]:
+        # Keep distinct limits opaque and convert finite decimals before removing rational content.
+        atoms = {atom for expression in expressions for atom in expression.atoms(Limit, Float)}
+        replacements = {}
+        for atom in atoms:
+            if isinstance(atom, Limit):
+                replacements[atom] = Dummy()
+            elif isinstance(atom, Float) and atom.is_finite:
+                value = numeric_literal(str(atom))
+                replacements[atom] = Rational(value.numerator, value.denominator)
+        return tuple(expression.xreplace(replacements) for expression in expressions) if replacements else expressions
+
+    def same_residual(gold_gap: Expr, target_gap: Expr) -> bool:
+        for difference in (Add(gold_gap, -target_gap), Add(gold_gap, target_gap)):
+            reduced = simplify(difference, doit=False)
+            if reduced.is_zero is True:
+                return True
+            # Principal arccos reflects across pi/2 on its real domain [-1, 1].
+            reflections = {
+                term: pi - acos(-argument)
+                for term in reduced.atoms(acos)
+                if isinstance(argument := term.args[0], Rational)
+                and argument.is_negative
+                and Add(argument, 1).is_nonnegative
+            }
+            if reflections and simplify(reduced.xreplace(reflections), doit=False).is_zero is True:
+                return True
+        return False
+
+    match sides:
+        case (Expr() as reference_left, Expr() as reference_right, Expr() as candidate_left, Expr() as candidate_right):
+            normalized = normalize_scalar_sides((reference_left, reference_right, candidate_left, candidate_right))
+        case _:
+            return False
+    if not all(side.is_commutative for side in normalized):
+        return False
+    gold_left, gold_right, target_left, target_right = normalized
+    gold_gap = Add(gold_left, -gold_right)
+    target_gap = Add(target_left, -target_right)
+    if gold_gap.free_symbols and target_gap.free_symbols:
+        gold_content, gold_primitive = gold_gap.as_content_primitive()
+        target_content, target_primitive = target_gap.as_content_primitive()
+        if gold_content == target_content:
+            return same_residual(gold_primitive, target_primitive)
+        # Parsing can retain unevaluated terms such as 0*b. A constant residual keeps its magnitude.
+        if (
+            gold_primitive.free_symbols
+            and target_primitive.free_symbols
+            and same_residual(gold_primitive, target_primitive)
+            and simplify(gold_primitive, doit=False).free_symbols
+        ):
+            return True
+    return same_residual(gold_gap, target_gap)
+
+
+def _compare_equations(gold: object, target: object) -> bool | None:
+    """Compare a pair of equations, returning None for other pairs."""
+    from math_verify.utils import timeout  # noqa: PLC0415
+    from sympy import Eq, MatrixBase  # noqa: PLC0415
+
+    if not isinstance(gold, Eq) or not isinstance(target, Eq):
+        return None
+    if gold == target or gold == target.reversed:
+        return True
+
+    @timeout(_timeout())
+    def compare() -> bool:
+        sides = (gold.lhs, gold.rhs, target.lhs, target.rhs)
+        if all(isinstance(side, MatrixBase) for side in sides):
+            if len({side.shape for side in sides}) != 1:
+                return False
+            return all(_scalar_equation_residuals_match(entries) for entries in zip(*sides, strict=True))
+        return _scalar_equation_residuals_match(sides)
+
+    return compare()
+
+
 def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
     from math_verify import verify  # noqa: PLC0415
     from sympy import Eq, Ne, Set  # noqa: PLC0415
@@ -372,6 +468,10 @@ def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
         # cannot equal it.
         return False
     try:
+        # An empty solution list from math-verify does not establish equivalence.
+        equation_match = _compare_equations(gold, target)
+        if equation_match is not None:
+            return equation_match
         return verify(
             gold,
             target,
