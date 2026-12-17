@@ -52,8 +52,7 @@ class LocalGitMachine:
     async def run(self, command):
         if self.closed:
             raise RuntimeError("Machine is closed")
-        executable, *arguments = command.argv
-        argv = [executable, *(str(self.path(value)) if value.startswith("/") else value for value in arguments)]
+        argv = [str(self.path(value)) if value.startswith("/") else value for value in command.argv]
         result = await asyncio.to_thread(
             subprocess.run,
             argv,
