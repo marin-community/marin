@@ -18,10 +18,10 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     RunContext,
     RunVerb,
+    SourceInfraBlock,
     SourceStatus,
     StageName,
     StageReceipt,
-    UnresolvableSourceInfraBlock,
     is_blocked_receipt,
 )
 from experiments.post_training.atlas_v2.release.compat_probe import (
@@ -81,7 +81,6 @@ class PerSourceDeps:
     row_converter: RowConverter | None = None
     start_prober: BackendStartProber | None = None
     dedup_version: str = DEFAULT_DEDUP_VERSION
-    push_ghcr: bool = False
     storage_root: str = DEFAULT_STORAGE_ROOT
 
 
@@ -104,7 +103,7 @@ class SourceRunOutcome:
     final_status: SourceStatus
     executed_stages: list[StageName]
     receipts: dict[StageName, StageReceipt]
-    infra_block: UnresolvableSourceInfraBlock | None = None
+    infra_block: SourceInfraBlock | None = None
 
 
 @dataclass(frozen=True)
@@ -197,7 +196,7 @@ def _run_one_stage(
     stage: StageName,
     verb: RunVerb,
     ctx: RunContext,
-) -> StageReceipt | UnresolvableSourceInfraBlock:
+) -> StageReceipt | SourceInfraBlock:
     if stage == StageName.LICENSE_CHECK:
         return run_license_check(
             db=db,
@@ -252,7 +251,6 @@ def _run_one_stage(
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
             build_mode=source.modes.build_mode,
-            push_ghcr=deps.push_ghcr,
             storage_root=ctx.storage_root,
             start_prober=deps.start_prober,
         )
@@ -331,7 +329,7 @@ def run_source_pipeline(
     stop_idx = PER_SOURCE_STAGES.index(stop_after)
     target_stages = PER_SOURCE_STAGES[: stop_idx + 1]
     executed: list[StageName] = []
-    infra_block: UnresolvableSourceInfraBlock | None = None
+    infra_block: SourceInfraBlock | None = None
 
     while True:
         registry = db.get_registry_row(source.source_id)
@@ -352,7 +350,7 @@ def run_source_pipeline(
         result = _run_one_stage(db=db, deps=deps, source=source, stage=next_stage, verb=verb, ctx=ctx)
         executed.append(next_stage)
 
-        if isinstance(result, UnresolvableSourceInfraBlock):
+        if isinstance(result, SourceInfraBlock):
             infra_block = result
             break
         if is_blocked_receipt(result):

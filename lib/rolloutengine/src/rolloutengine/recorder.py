@@ -40,6 +40,7 @@ from rolloutengine.models import (
     ModelRequestError,
     ModelTurn,
     ModelTurnCompleted,
+    OverlappingModelRequest,
     Prompt,
     RenderedRequestFailure,
     Rollout,
@@ -64,8 +65,12 @@ FAILURE_ERROR_LIMIT = 2_000
 
 
 def _failure_record(operation: RolloutOperation, cause: BaseException) -> ErrorIdentity:
-    """The failure of an interrupted attempt: its operation, and the cause's type, message, and notes."""
-    diagnostics: dict[str, str | list[str]] = {"error": str(cause)[:FAILURE_ERROR_LIMIT]}
+    """The failure of an interrupted attempt: its operation, the cause's type, message, and notes, and the
+    diagnostics its producer attached. A wrapped provider error's message is left out: it can carry
+    credential-bearing URLs, so backends put only safe fields in their diagnostics."""
+    producer = getattr(cause, "failure", None)
+    diagnostics: dict[str, Any] = dict(producer.diagnostics) if isinstance(producer, ErrorIdentity) else {}
+    diagnostics["error"] = str(cause)[:FAILURE_ERROR_LIMIT]
     notes = getattr(cause, "__notes__", ())
     if notes:
         diagnostics["notes"] = list(notes)
@@ -368,7 +373,7 @@ class _Recorder:
                 raise asyncio.CancelledError
             raise refusal
         if self.model_call is not None:
-            raise RuntimeError("A harness sends only one model request at a time")
+            raise OverlappingModelRequest()
 
     def _refusal(self) -> RolloutEnded | None:
         """Why the attempt takes no more requests, or ``None`` if it takes them."""

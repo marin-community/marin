@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 import pyarrow.parquet as pq
+from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
@@ -197,7 +198,7 @@ def run_convert(
                     "archived_extensions": archived_exts,
                     "archived_files": archived_paths[:20],
                 },
-                exclusion_reason="converter-format-mismatch",
+                exclusion_reason=ExclusionReason.CONVERTER_FORMAT_MISMATCH,
             )
 
         all_raw_records: list[dict[str, Any]] = []
@@ -215,7 +216,7 @@ def run_convert(
                     stage_commit_sha=stage_commit_sha,
                     input_pin=input_pin,
                     output_ref={"error": str(exc)},
-                    exclusion_reason="conversion-failed",
+                    exclusion_reason=ExclusionReason.CONVERSION_FAILED,
                 )
 
         raw_rows = len(all_raw_records)
@@ -249,7 +250,7 @@ def run_convert(
                 stage_commit_sha=stage_commit_sha,
                 input_pin=input_pin,
                 output_ref={"error": str(exc)},
-                exclusion_reason="conversion-failed",
+                exclusion_reason=ExclusionReason.CONVERSION_FAILED,
             )
         tasks = result.tasks
         counts = {
@@ -269,7 +270,9 @@ def run_convert(
                 stage_commit_sha=stage_commit_sha,
                 input_pin=input_pin,
                 output_ref=counts,
-                exclusion_reason="all-rows-rejected" if result.rejected_rows else "empty-source",
+                exclusion_reason=(
+                    ExclusionReason.ALL_ROWS_REJECTED if result.rejected_rows else ExclusionReason.EMPTY_SOURCE
+                ),
             )
         if no_grader_count > 0:
             return commit_stage_exclusion(
@@ -280,7 +283,7 @@ def run_convert(
                 stage_commit_sha=stage_commit_sha,
                 input_pin=input_pin,
                 output_ref={**counts, "error": f"{no_grader_count} rows declared no_grader"},
-                exclusion_reason="grader-missing",
+                exclusion_reason=ExclusionReason.GRADER_MISSING,
             )
 
         out_prefix = str(

@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
-from rigging.task_errors import ErrorIdentity
+from rigging.task_errors import ErrorIdentity, RetryDisposition
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import TaskSpec, upgrade_task_payload
@@ -102,6 +102,20 @@ class ModelRequestError(RuntimeError):
     """A request failure that can carry the tokens rendered by the transport."""
 
     prompt_token_ids: tuple[int, ...] | None = None
+
+
+class OverlappingModelRequest(RuntimeError):
+    """A harness asked for a model turn while its previous request was still running.
+
+    An agent whose HTTP client gave up on a slow turn and sent the request again does this. The turn that still runs
+    is not at fault, so another attempt can succeed, and evaluation retries the attempt as a transient failure.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("A harness sends only one model request at a time")
+
+    def retry_disposition(self) -> RetryDisposition:
+        return RetryDisposition.TRANSIENT
 
 
 class RenderedRequestFailure(ModelRequestError):

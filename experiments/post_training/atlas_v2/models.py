@@ -15,17 +15,11 @@ from types import MappingProxyType
 from typing import Any, TypeVar
 from uuid import UUID
 
+from finestore.rl.status_taxonomy import SourceStatus
+
 _T = TypeVar("_T")
 TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
 OVERLAP_GROUP_PREFIX = "overlap:"
-
-
-class SourceStatus(StrEnum):
-    PENDING = "Pending"
-    AVAILABLE = "Available"
-    EXCLUDED = "Excluded"
-    DEPRECATED = "Deprecated"
-    REMOVED = "Removed"
 
 
 class StageName(StrEnum):
@@ -124,8 +118,7 @@ PER_SOURCE_STAGES: tuple[StageName, ...] = (
 
 REQUIRED_COMMIT_STAGES: tuple[StageName, ...] = PER_SOURCE_STAGES[:-1]
 
-# Immutable downstream cascade table. Fixing a container/runtime issue in Stage 5 or Stage 6
-# does NOT revoke qc_review.
+# QC and decontamination both consume the retained population from build and runtime checks.
 DOWNSTREAM_CASCADE: Mapping[StageName, tuple[StageName, ...]] = MappingProxyType(
     {
         StageName.LICENSE_CHECK: (
@@ -164,10 +157,11 @@ DOWNSTREAM_CASCADE: Mapping[StageName, tuple[StageName, ...]] = MappingProxyType
         ),
         StageName.BUILD_ENV: (
             StageName.RUNTIME_CHECK,
+            StageName.QC_REVIEW,
             StageName.DECONTAMINATE,
             StageName.COMMIT_DB,
         ),
-        StageName.RUNTIME_CHECK: (StageName.COMMIT_DB,),
+        StageName.RUNTIME_CHECK: (StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
         StageName.QC_REVIEW: (StageName.DECONTAMINATE, StageName.COMMIT_DB),
         StageName.DECONTAMINATE: (StageName.COMMIT_DB,),
         StageName.COMMIT_DB: (),
@@ -374,9 +368,13 @@ class RLSource:
     intended_use: str = "rl"
     env_spec: EnvSpec | None = None
     modes: StageModes = field(default_factory=StageModes)
+    license_sha256: str | None = None
 
     def component_digests(self) -> "RegistryDigests":
-        upstream_digest = sha256_json(self.upstream.to_dict())
+        upstream = self.upstream.to_dict()
+        if self.license_sha256 is not None:
+            upstream["license_sha256"] = self.license_sha256
+        upstream_digest = sha256_json(upstream)
         converter_digest = self.converter.digest()
         env_digest = self.env_spec.digest() if self.env_spec is not None else None
         grader_digest = self.grader.digest()
@@ -657,15 +655,11 @@ class GroupedActionItem:
     evidence_uris: list[str]
 
 
-INFRA_BLOCK_STATUS_LABEL = "Blocked on infra fixes"
-
-
 @dataclass(frozen=True)
-class UnresolvableSourceInfraBlock:
+class SourceInfraBlock:
     source_id: str
     action_items: list[InfraActionItem]
     evidence_uri: str
-    status_label: str = INFRA_BLOCK_STATUS_LABEL
 
 
 @dataclass(frozen=True)

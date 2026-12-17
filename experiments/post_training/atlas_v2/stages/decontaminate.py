@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
+from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
@@ -146,7 +147,7 @@ def run_decontaminate(
                     "remediated_uri": None,
                     "remediated_sha256": None,
                 },
-                exclusion_reason="contamination-risk",
+                exclusion_reason=ExclusionReason.CONTAMINATION_RISK,
             )
 
         remediated_uri: str | None = None

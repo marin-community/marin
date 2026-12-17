@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 from uuid import UUID
 
+from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
@@ -17,13 +18,13 @@ from experiments.post_training.atlas_v2.models import (
     InfraActionItem,
     PrerequisiteMissingError,
     RLSource,
+    SourceInfraBlock,
     SourceLock,
     SourceStatus,
     StageName,
     StageReceipt,
     TaskSpec,
     TriageClassification,
-    UnresolvableSourceInfraBlock,
     seeded_sample,
     slug,
 )
@@ -152,7 +153,7 @@ def _commit_runtime_outcome(
     triage: TriageSummary,
     report_uri: str,
     report_sha256: str,
-) -> StageReceipt | UnresolvableSourceInfraBlock:
+) -> StageReceipt | SourceInfraBlock:
     if triage.infra_action_items:
         with db.transaction() as tx:
             tx.record_ingest_action_items(
@@ -165,7 +166,7 @@ def _commit_runtime_outcome(
             )
             tx.set_source_status(source.source_id, SourceStatus.PENDING)
             tx.release_source_lock(lock)
-        return UnresolvableSourceInfraBlock(
+        return SourceInfraBlock(
             source_id=source.source_id,
             action_items=triage.infra_action_items,
             evidence_uri=report_uri,
@@ -174,7 +175,9 @@ def _commit_runtime_outcome(
     dropped_ids = sorted(triage.source_causal_task_ids)
     remaining = retained_count - len(dropped_ids)
     if (runtime_mode == ExecutionMode.STRICT and dropped_ids) or remaining == 0:
-        reason = "positive-control-failed" if results.oracle_failures_only else "grader-broken"
+        reason = (
+            ExclusionReason.POSITIVE_CONTROL_FAILED if results.oracle_failures_only else ExclusionReason.GRADER_BROKEN
+        )
         return commit_stage_exclusion(
             db=db,
             lock=lock,
@@ -234,7 +237,7 @@ def run_runtime_check(
     max_concurrency: int = DEFAULT_CONCURRENCY,
     sample_size: int = DEFAULT_CONTROL_SAMPLE_SIZE,
     storage_root: str = DEFAULT_STORAGE_ROOT,
-) -> StageReceipt | UnresolvableSourceInfraBlock:
+) -> StageReceipt | SourceInfraBlock:
     """Execute Stage 6 (runtime_check) atomically for a single source."""
     with db.stage_lease(
         source_id=source.source_id,

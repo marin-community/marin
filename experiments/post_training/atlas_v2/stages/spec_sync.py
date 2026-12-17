@@ -28,15 +28,18 @@ def run_spec_sync(
     When ``reconcile_removals`` is True (for full-catalog syncs like ``snapshot_db``),
     non-derived registry rows absent from ``specs`` are marked ``Removed`` and revoked.
     """
-    desired = {s.source_id: s.component_digests() for s in specs}
-    stored = db.get_registry_digests(list(desired.keys()))
+    desired = {source.source_id: source for source in specs}
+    stored = db.get_registry_digests(list(desired))
     events: list[RevocationEvent] = []
 
-    changed = {sid: d for sid, d in desired.items() if sid not in stored or stored[sid].spec_digest != d.spec_digest}
-
-    for source_id, new in changed.items():
+    for source_id, source in desired.items():
         old = stored.get(source_id)
+        new = source.component_digests()
         if old is None:
+            with db.transaction() as tx:
+                tx.register_pending_source(source, new, on_main)
+            continue
+        if old.spec_digest == new.spec_digest:
             continue
 
         stages_to_revoke: set[StageName] = set()
@@ -84,6 +87,7 @@ def run_spec_sync(
                 event = RevocationEvent(source_id=source_id, revoked_stages=[], reasons=reasons)
             tx.update_registry_digests(
                 source_id=source_id,
+                upstream=source.upstream,
                 digests=new,
                 spec_commit_sha=git_commit_sha,
                 on_main=on_main,

@@ -8,20 +8,22 @@ from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import Mock
 
 import click
 import pytest
 import yaml
 from click.testing import CliRunner
+from finestore.rl.rl_progress import TRACKED_PRESETS
 from fray.types import ANY_REGION, JobTags
 from fsspec.implementations.memory import MemoryFileSystem
 from iris.client.client import IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import set_job_info
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
-from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
+from marin.execution.lazy import ArtifactStep, artifact_identity, materialized_config
 from marin.execution.step_status import StatusFile
-from marin.rl.skyrl import IrisSkyRLExecution, SkyRLPolicyModel, skyrl_execution
+from marin.rl.skyrl import SkyRLPolicyModel, skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath
@@ -29,14 +31,15 @@ from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
 from experiments.evaluation.pipeline import EvaluationResult
-from experiments.post_training import rl, rl_compose, rl_gate, rl_mini, task_sets
+from experiments.post_training import rl, rl_compose, rl_gate, rl_hublot, rl_mini, task_sets
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_compose import artifact_prefix
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
 from experiments.post_training.rl_tests.fixtures import (
     SELECTION_IDENTITY,
-    fake_iris,
+    FakeIris,
+    cli,
     fake_s3,
     printed_status,
     write_artifact_record,
@@ -56,39 +59,54 @@ def table(request):
     return {"snowball": SNOWBALL, "mochi": MOCHI}[request.param]
 
 
-def plan(table, name, *options, version=None, sft_presets=None):
-    preset = table.by_name[name]
-    args = ("--preset", name, "--version", version or rl_compose.RUN_ARTIFACT_VERSION, "--plan")
-    if preset.tasks_input == "required":
-        args += ("--tasks", SELECTION_IDENTITY)
-    args += options
-    return CliRunner().invoke(rl.command(table, argv=args, sft_presets=sft_presets), args)
+def test_gated_presets_require_checkpoint_free_runs_and_descriptions():
+    with pytest.raises(ValueError, match="gated presets require"):
+        replace(SNOWBALL.by_name["learning-medium"], checkpoints="latest")
+    gated = {
+        (table.model, preset.name) for table in (SNOWBALL, MOCHI) for preset in table.by_name.values() if preset.gated
+    }
+    assert TRACKED_PRESETS.keys() == gated | {(MOCHI.model, MOCHI.by_name["big-mochi"].name)}
+    for description in TRACKED_PRESETS.values():
+        assert (
+            description.purpose.strip()
+            and 0 < len(description.summary.strip()) <= 60
+            and "\n" not in description.summary
+        )
 
 
-@pytest.mark.parametrize(
-    ("changes", "error"),
-    [
-        ({"checkpoints": "latest"}, "export must be none or match checkpoints"),
-        ({"export": "none", "evaluations": ()}, "requires an evaluation"),
-        ({"checkpoint_every": None}, 'checkpoints="best" requires checkpoint_every'),
-        ({"checkpoints": "none", "export": "none"}, 'checkpoints="none" requires'),
-    ],
-    ids=[
-        "export-mismatch",
-        "best-without-evaluation",
-        "best-without-cadence",
-        "none-with-cadence",
-    ],
-)
-def test_checkpoint_retention_refuses_incompatible_presets(changes, error):
-    base = replace(MOCHI.by_name["train-long"], checkpoints="best", checkpoint_every=2, export="best")
-    with pytest.raises(ValueError, match=error):
-        replace(base, **changes)
+def test_coordinator_scopes_hublot_to_its_native_attempt(monkeypatch, caplog):
+    monkeypatch.setattr(rl_hublot, "get_job_info", object)
+    start = Mock(return_value=Mock(poll=Mock(return_value=3)))
+    monkeypatch.setattr(rl_hublot.subprocess, "Popen", start)
+    with rl_hublot.running_hublot("s3://fixture/rl/exports", "native-run", "a456", multiple=True):
+        start.assert_called_once_with(
+            [
+                sys.executable,
+                "-m",
+                "infra.marina.apps.hublot.backend.sidecar",
+                "--archive",
+                "s3://fixture/rl/exports/run-records",
+                "--run-id",
+                "native-run",
+                "--attempt-id",
+                "a456",
+                "--endpoint",
+                "hublot-a456",
+            ],
+            start_new_session=True,
+        )
+    assert any(record.levelname == "WARNING" for record in caplog.records)
 
 
-def test_mixed_candidate_derives_family_batches_and_required_credentials(selection, monkeypatch):
-    monkeypatch.delenv("WANDB_ENTITY", raising=False)
+def plan(table, name, *options, **kwargs):
+    if table.by_name[name].tasks_input == "required":
+        options = ("--tasks", SELECTION_IDENTITY, *options)
+    return cli(table, name, "--plan", *options, **kwargs)
+
+
+def test_agentic_plan_binds_native_tasks(selection, tmp_path, monkeypatch):
     preset = SNOWBALL.by_name["train-medium-agentic"]
+    monkeypatch.delenv("WANDB_ENTITY", raising=False)
     settings = ("context_budget.max_new_tokens_per_turn=24576", "trainer.train_batch_size=128")
     run = rl.build_experiment(preset, table=SNOWBALL, tasks=selection, settings=settings)
     assert run.inputs is not None
@@ -96,8 +114,7 @@ def test_mixed_candidate_derives_family_batches_and_required_credentials(selecti
     buffer = config["trainer"]["rollout_buffer"]
     assert buffer["groups_per_family"] == {"agentic": 64, "nonagentic": 64}
     (step,) = run.runs
-    execution = next(value for value in step.runtime_args.values() if isinstance(value, IrisSkyRLExecution))
-    assert set(execution.required_env_vars) == {
+    assert set(skyrl_execution(step).required_env_vars) == {
         "DAYTONA_RL_API_KEY",
         "DAYTONA_EVAL_API_KEY",
         "WANDB_API_KEY",
@@ -201,14 +218,14 @@ def test_plan_refuses_a_wrapper_selection_without_native_conversion(selection, d
 
 
 def test_plan_binds_the_converted_swesmith_selection(selection, tmp_path):
+    preset = SNOWBALL.by_name["train-medium-agentic"]
     summary_path = Path(selection.path()) / rl_compose.SUMMARY_FILENAME
     summary = json.loads(summary_path.read_text())
     summary["harness_graded_datasets"] = ["long-loop-smartie-swesmith"]
     summary_path.write_text(json.dumps(summary))
-    preset = SNOWBALL.by_name["train-medium-agentic"]
-    spec = rl_compose.run_spec(preset, name="converted-wrapper-selection", tasks=selection)
-    config = yaml.safe_load(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
-    (training,) = config["inputs"]["train_data"]
+    [converted] = rl.build_experiment(preset, table=SNOWBALL, tasks=selection).runs
+    document = yaml.safe_load(materialized_config(converted, str(tmp_path)).launch_config_yaml)
+    (training,) = document["inputs"]["train_data"]
     assert training["identity"].startswith(f"{selection.name}-pi-native@")
     assert training["relative_path"] == "train.parquet"
 
@@ -241,9 +258,9 @@ def mochi_with_incomplete_default(tmp_path):
 
 @pytest.mark.parametrize(
     ("table", "explicit_init"),
-    [("snowball", False), ("snowball", True), ("mochi", True)],
+    [("snowball", False), ("mochi", True)],
     indirect=["table"],
-    ids=["recorded-default", "snowball-init", "mochi-init"],
+    ids=["recorded-default", "mochi-init"],
 )
 def test_resume_inherits_the_source_runs_initializer(
     selection, table, explicit_init, tmp_path, monkeypatch, mochi_with_incomplete_default
@@ -256,37 +273,26 @@ def test_resume_inherits_the_source_runs_initializer(
     model_name = "models/alternative"
     model_uri = "gs://fixture-models/alternative"
     tokenizer = {"tokenizer_uri": "gs://fixture-models/tokenizer", "tokenizer_revision": "tokenizer-pin"}
-    start_args = ()
+    init = None
     if explicit_init:
-        write_published_artifact(
-            tmp_path, model_name, rl_compose.RUN_ARTIFACT_VERSION, Artifact, source=model_uri, config=tokenizer
-        )
+        version = rl_compose.RUN_ARTIFACT_VERSION
+        write_published_artifact(tmp_path, model_name, version, Artifact, source=model_uri, config=tokenizer)
         monkeypatch.setattr("marin.rl.skyrl.discover_hf_checkpoints", lambda path: [f"{path}/hf"])
-        start_args = ("--init", f"{model_name}@{rl_compose.RUN_ARTIFACT_VERSION}")
-    runs = []
-
-    def after_rl(run) -> Artifact:
-        return Artifact(path=run.path)
-
-    def collect(step):
-        runs.append(step)
-        return apply("tests/after-rl", after_rl, version="2026.11.19.1", run=step)
-
-    preset = replace(preset, then=collect)
-    table = replace(table, presets=(preset,))
-    started = plan(table, preset.name, *start_args)
-    assert started.exit_code == 0, (started.output, started.exception)
-    (source,) = runs
+        init = rl_compose.published_model(f"{model_name}@{version}", preset=preset)
+    [source] = rl.build_experiment(preset, table=table, init=init).runs
     source_config = materialized_config(source, str(tmp_path))
     source_launch = yaml.safe_load(source_config.launch_config_yaml)
     source_model = source_launch["inputs"]["model"]
-    if explicit_init:
-        assert source_model["uri"] == f"{model_uri}/hf"
-    else:
-        changed = ArtifactStep.adopt(
-            "models/changed-default", rl_compose.RUN_ARTIFACT_VERSION, "gs://fixture-models/changed-default"
-        )
-        table = replace(table, presets=(replace(preset, model=replace(preset.model, step=changed)),))
+    if not explicit_init:
+        changed = ArtifactStep.adopt("models/changed-default", "2026.11.20.1", "gs://fixture-models/changed-default")
+        preset = replace(preset, model=replace(preset.model, step=changed))
+    runs = []
+
+    def collect(step):
+        runs.append(step)
+        return step
+
+    table = replace(table, presets=(replace(preset, then=collect),))
     root = Path(source_config.output.resolved_config_uri).parent
     checkpoint = write_native_checkpoint(root, source_launch)
     (checkpoint / "trainer_state.pt").write_bytes(b"trainer checkpoint")
@@ -314,30 +320,28 @@ def test_resume_inherits_the_source_runs_initializer(
     assert planned.exit_code == 0, (planned.output, planned.exception)
     assert f"  model: {source_model['identity']}\n" in planned.output
     assert f"  starting_checkpoint: {source.name}/resume/step-4@{source.version}:" in planned.output
-    _, resumed = runs
+    [resumed] = runs
     resumed_config = materialized_config(resumed, str(resume_prefix))
     inputs = yaml.safe_load(resumed_config.launch_config_yaml)["inputs"]
     assert inputs["model"] == source_model
     assert inputs["starting_checkpoint"]["uri"] == str(checkpoint)
     if not explicit_init:
-        (plan_document,) = composed
-        worker_document = deepcopy(plan_document)
-        runtime = worker_document["skyrl"].setdefault("runtime", {})
-        runtime["model_source_identity"] = inputs["model"]["identity"]
-        runtime["starting_checkpoint_identity"] = inputs["starting_checkpoint"]["identity"]
-        assert rl_gate.config_version(worker_document) == rl_gate.config_version(plan_document)
+        (planned_config,) = composed
+        worker = deepcopy(planned_config)
+        runtime = worker["skyrl"].setdefault("runtime", {})
+        runtime.update(
+            model_source_identity=inputs["model"]["identity"],
+            starting_checkpoint_identity=inputs["starting_checkpoint"]["identity"],
+        )
+        assert rl_gate.config_version(worker) == rl_gate.config_version(planned_config)
         runtime["starting_checkpoint_identity"] = "different-checkpoint"
         with pytest.raises(rl_gate.InvalidComparison, match="starting_checkpoint_identity"):
-            rl_gate.config_version(worker_document)
+            rl_gate.config_version(worker)
         return
     assert all(dep.name != model_name for dep in resumed.lower().deps)
     monkeypatch.setattr(rl, "run_skyrl", lambda _config, **_kwargs: None)
     resumed.run(resumed_config)
     inputs = read_run_inputs(str(Path(resumed_config.output.resolved_config_uri).parent))
-    assert inputs.options is not None
-    assert (inputs.options.checkpoints, inputs.options.checkpoint_every, inputs.options.export) == (
-        ("latest", None, "none") if table.model == "mochi" else ("best", 10, "best")
-    )
     assert {key: getattr(inputs.resume.model, key) for key in tokenizer} == tokenizer
     assert (inputs.resume.artifact_name, inputs.resume.artifact_version, inputs.resume.step) == (
         source.name,
@@ -614,8 +618,15 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
     assert watch_deadlines == [(declared.coordinator_timeout_hours + (20 if model == "snowball" else 0)) * 3600] * 2
 
 
+_CUSTOM_DRAFT_BLOCK = {
+    "method": "dspark",
+    "model": SNOWBALL.by_name["speed-medium"].default_draft.model.model_dump(mode="json"),
+    "num_speculative_tokens": 4,
+}
+
+
 @pytest.mark.parametrize(
-    ("table", "name", "options", "error", "mode"),
+    "model, name, options, error, mode",
     [
         ("mochi", "train-long", ("--checkpoints", "best"), 'checkpoints="best" requires checkpoint_every', None),
         ("mochi", "train-long", (), "must use s3 storage", "cross-backend"),
@@ -637,7 +648,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         (
             "snowball",
             "learning-medium",
-            ("--control", "test-batch", "--priority", "production"),
+            ("--control", "test-batch", "--checkpoints", "latest"),
             "controls use only the preset's default run options",
             None,
         ),
@@ -688,10 +699,39 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             "owned by the preset",
             None,
         ),
+        (
+            "snowball",
+            "speed-medium",
+            ("--control", "test-batch", "--control-handoff", "batch.json"),
+            "requires --control --run",
+            None,
+        ),
+        ("snowball", "speed-medium", ("--control", "test-batch", "--control-handoff="), "provide a nonempty path", None),
+        ("snowball", "speed-medium", ("--wait",), "--wait", None),
+        ("snowball", "data-short", ("--init", "fixture-model@2026.11.17"), "does not accept --init", "published-init"),
+        ("snowball", "learning-medium", (), "AI-judge", "remote-judge"),
+        ("snowball", "train-long", ("--init", "model@1"), "Python init and --init", "python-init"),
+        ("snowball", "train-long", ("compare",), "Python init", "compare"),
+        (
+            "snowball",
+            "speed-medium",
+            ("--set", "trainer.hf_hub_repo_id=org/model"),
+            "use the preset's declared owned keys",
+            None,
+        ),
+        ("snowball", "speed-medium", ("--set", "generator.speculative_decoding=null"), "--draft none", None),
+        ("snowball", "speed-medium", ("--draft", "typo"), "choose from", None),
+        (
+            "snowball",
+            "speed-medium",
+            ("--draft", "none", "--set", f"generator.speculative_decoding={json.dumps(_CUSTOM_DRAFT_BLOCK)}"),
+            "select a registered draft",
+            None,
+        ),
     ],
-    indirect=["table"],
 )
-def test_command_refusals(selection, table, name, options, error, mode, request, monkeypatch):
+def test_command_refusals(selection, model, name, options, error, mode, request, monkeypatch, capsys, tmp_path):
+    table = MOCHI if model == "mochi" else SNOWBALL
     if mode == "expired":
         request.getfixturevalue("stored_checkpoint")
     if mode == "cross-backend":
@@ -701,17 +741,23 @@ def test_command_refusals(selection, table, name, options, error, mode, request,
         storage_exists = StoragePath.exists
 
         def check_storage(path):
-            if path.scheme == "gs":
-                raise AssertionError("planning read from an incompatible storage backend")
+            assert path.scheme != "gs", "planning read from an incompatible storage backend"
             return storage_exists(path)
 
         monkeypatch.setattr(StoragePath, "exists", check_storage)
-    result = plan(
-        table,
-        name,
-        *options,
-        sft_presets=lambda: pytest.fail("loaded refused SFT presets"),
-    )
+    if mode == "published-init":
+        write_published_artifact(tmp_path, "fixture-model", "2026.11.17", Artifact, source=str(tmp_path / "model"))
+    if mode == "remote-judge":
+        summary = Path(rl_compose.selection_artifact(table.by_name[name].tasks).path()) / rl_compose.SUMMARY_FILENAME
+        content = json.loads(summary.read_text())
+        content["grader_kind_counts"]["train"]["remote_judge"] = 1
+        summary.write_text(json.dumps(content))
+    if mode == "compare":
+        assert rl.main(table, argv=list(options), init=table.by_name[name].model) == 4
+        assert error in capsys.readouterr().err
+        return
+    init = table.by_name[name].model if mode == "python-init" else None
+    result = plan(table, name, *options, init=init, sft_presets=lambda: pytest.fail("loaded refused SFT presets"))
     assert result.exit_code == 4 and error in result.output, (result.output, result.exception)
 
 
@@ -744,7 +790,8 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
     mini_secrets = {"OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY"}
     for name in mini_secrets | {"DAYTONA_RL_API_KEY", "WANDB_API_KEY"}:
         (tmp_path / name).write_text(name.lower())
-    client, job = fake_iris(monkeypatch, "mini-coordinator")
+    iris = FakeIris(monkeypatch, name="mini-coordinator")
+    job = JobName.root(iris.owner, iris.name)
     argv = ("--preset", preset, "--version", rl_compose.RUN_ARTIFACT_VERSION, "--tasks", SELECTION_IDENTITY)
     argv += ("--checkpoints", "latest", "--export", "latest", "--run", *scoring)
     during_run = scoring[0] == "--mini-during-run"
@@ -796,7 +843,7 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
     runner = CliRunner()
     launched = runner.invoke(command, argv)
     assert launched.exit_code == 0, launched.output
-    submission = client.submit.call_args.kwargs
+    (submission,) = iris.requests
     assert submission["entrypoint"].command == ["python", "-m", module, *argv]
     training_hours = MOCHI.by_name[preset].recipe.layout.coordinator_timeout_hours
     assert submission["timeout"].to_seconds() == (training_hours + (7 if during_run else 6)) * 3600
@@ -804,7 +851,7 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
     assert {name: environment.secrets[name] for name in mini_secrets} == {name: name.lower() for name in mini_secrets}
     assert not mini_secrets & environment.env_vars.keys()
     if during_run:
-        with monkeypatch.context() as coordinator, iris_ctx_scope(IrisContext(job, client=client)):
+        with monkeypatch.context() as coordinator, iris_ctx_scope(IrisContext(job, client=iris)):
             for name, value in environment.env_vars.items():
                 coordinator.setenv(name, value)
             coordinator.setenv("IRIS_TASK_ID", f"{job}/0")

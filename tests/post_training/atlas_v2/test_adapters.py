@@ -14,6 +14,8 @@ from uuid import uuid4
 
 import pytest
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseReceipt
+from finestore.rl.licenses import LicenseEvidence as PinnedLicenseEvidence
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.models import Source
 from taskcompendium.pipeline.models import RawRow
@@ -44,6 +46,7 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
 )
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
+    DeclarationLicenseFetcher,
     convert_rl_data_source,
     declaration_license_ids,
     license_ids_from_tags,
@@ -54,6 +57,8 @@ from experiments.post_training.atlas_v2.models import (
     ControlMode,
     GraderType,
     IntegrityError,
+    RunVerb,
+    SourceInfraBlock,
     SourceStatus,
     StageName,
     TaskSpec,
@@ -73,6 +78,7 @@ from experiments.post_training.atlas_v2.stages.license_check import (
     LicenseDisposition,
     LicenseEvidence,
     evaluate_license_policy,
+    run_license_check,
 )
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
@@ -102,10 +108,8 @@ class _FakeDaytonaBackend:
     def build_and_start(
         self,
         *,
-        env_digest: str,
         dockerfile: str,
         declared_startup_timeout: float,
-        push_ghcr: bool,
     ) -> DaytonaBuildOutcome:
         return self._outcome
 
@@ -130,19 +134,13 @@ def test_real_origin_main_source_conversion_and_spec_sync_idempotency(
     specs_again = [convert_rl_data_source(s, spec_commit_sha=sha) for s in raw_sources[:5]]
     assert [s.component_digests() for s in specs] == [s.component_digests() for s in specs_again]
 
-    # Seed registry rows with their current digests and verify spec_sync is a zero-revocation no-op.
-    for spec in specs:
-        with atlas_db.transaction() as tx:
-            tx.upsert_registry_status(
-                source_id=spec.source_id,
-                status=SourceStatus.PENDING,
-                upstream=spec.upstream,
-                digests=spec.component_digests(),
-                spec_commit_sha=sha,
-                on_main=True,
-            )
-
     assert run_spec_sync(atlas_db, specs, git_commit_sha=sha, on_main=True) == []
+    rows = atlas_db.list_registry_rows()
+    assert {row.source_id for row in rows} == {spec.source_id for spec in specs}
+    assert all(row.status == SourceStatus.PENDING for row in rows)
+    assert atlas_db.get_registry_digests([spec.source_id for spec in specs]) == {
+        spec.source_id: spec.component_digests() for spec in specs
+    }
     assert run_spec_sync(atlas_db, specs, git_commit_sha=sha, on_main=True) == []
 
 
@@ -202,7 +200,7 @@ def test_daytona_env_builder_and_concurrent_runtime_executor() -> None:
         _FakeDaytonaBackend(DaytonaBuildOutcome(ok=True, build_seconds=14.5, startup_seconds=4.2))
     )
     env = UniqueEnvSpec(env_digest="e" * 64, dockerfile="FROM python:3.12-slim", declared_startup_timeout=30.0)
-    res = builder.build_and_time(env, push_ghcr=False)
+    res = builder.build_and_time(env)
     assert res.status == "ready"
     assert res.build_seconds == 14.5
     assert res.startup_seconds == 4.2
@@ -297,7 +295,7 @@ def test_runtime_triage_judge_fails_safe_to_infra_and_holds_pending(
         iris_job_id=None,
         stage_commit_sha="1" * 40,
     )
-    assert not isinstance(outcome, type(None))
+    assert isinstance(outcome, SourceInfraBlock)
     row = atlas_db.get_registry_row(source.source_id)
     assert row is not None and row.status == SourceStatus.PENDING
     assert atlas_db.get_valid_receipt(source.source_id, StageName.RUNTIME_CHECK) is None
@@ -640,7 +638,7 @@ class _FakeDaytonaClient:
         self.deleted: list[str] = []
         self._fail_create = fail_create
 
-    async def create(self, params: Any) -> str:
+    async def create(self, params: Any, *, timeout: float) -> str:
         if self._fail_create:
             raise RuntimeError("daytona sandbox launch failed")
         snap = str(params.snapshot)
@@ -670,16 +668,13 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
         clock=lambda: next(ticks),
     )
     outcome = backend.build_and_start(
-        env_digest="d" * 64,
         dockerfile="FROM python:3.12-slim\nRUN echo ok\n",
         declared_startup_timeout=60.0,
-        push_ghcr=False,
     )
     assert outcome.ok is True
     assert outcome.build_seconds == 12.5
     assert outcome.startup_seconds == 3.0
     assert outcome.snapshot_name == "shellbox-test-snap"
-    assert outcome.ghcr_uri is None
     assert fake_client.created == ["shellbox-test-snap"]
     assert fake_client.deleted == ["sbx-shellbox-test-snap"]
 
@@ -697,10 +692,8 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
     )
     with pytest.raises(RuntimeError, match="launch failed"):
         failing_backend.build_and_start(
-            env_digest="e" * 64,
             dockerfile="FROM python:3.12-slim\n",
             declared_startup_timeout=60.0,
-            push_ghcr=False,
         )
 
 
@@ -808,3 +801,44 @@ def test_internal_mirror_without_license_evidence_requires_review() -> None:
     licenses = declaration_license_ids(all_sources()["Marin:thoughtcrime"])
     verdict = evaluate_license_policy(LicenseEvidence(licenses, "https://example.invalid/license"))
     assert verdict.disposition == LicenseDisposition.UNRESOLVED
+
+
+def test_pinned_restrictive_terms_override_permissive_spdx_in_production(atlas_db: LocalAtlasDb) -> None:
+    raw = all_sources()["AI-MO:numina_math"]
+    commit = "a" * 40
+    initial = convert_rl_data_source(raw, spec_commit_sha=commit)
+    pinned = LicenseReceipt(
+        source_id=initial.source_id,
+        dataset_id=initial.upstream.repo,
+        revision=initial.upstream.revision,
+        resolved_at="2026-12-15T00:00:00+00:00",
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            PinnedLicenseEvidence(
+                url="https://example.invalid/pinned-license",
+                kind="license",
+                sha256="a" * 64,
+                license_ids=["apache-2.0"],
+                quoted_lines=["Use is restricted to research."],
+                restrictive_terms=True,
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+    declared = replace(raw, info=replace(raw.info, license_receipt=pinned))
+    spec = convert_rl_data_source(declared, spec_commit_sha=commit)
+    assert initial.component_digests().upstream_digest != spec.component_digests().upstream_digest
+
+    receipt = run_license_check(
+        db=atlas_db,
+        fetcher=DeclarationLicenseFetcher({spec.source_id: declared}),
+        source=spec,
+        verb=RunVerb.INGEST,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha=commit,
+    )
+    assert receipt.output_ref["disposition"] == LicenseDisposition.BAN
+    assert receipt.output_ref["rule_id"] == "F1"
+    assert receipt.output_ref["evidence_uri"] == pinned.evidence[0].url

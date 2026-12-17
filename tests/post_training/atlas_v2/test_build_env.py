@@ -4,16 +4,17 @@
 """Regression tests for Stage 5 (build_env) multi-platform Shellbox admission, static hygiene, and live start smoke."""
 
 import base64
-import shlex
 import subprocess
-from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from shellbox.machine import Backend, Command, ExitReason, Machine, MachineSpec, NetworkPolicy, Result
+from shellbox.task import MachineFactory
 
-from experiments.post_training.atlas_v2.adapters.daytona_env import DaytonaSdkStartProber
+from experiments.post_training.atlas_v2.adapters.daytona_env import DaytonaStartProber
 from experiments.post_training.atlas_v2.clean_room import resolve_exclusion_stage
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -119,7 +120,6 @@ class _RecordingStartProber:
                 declared_startup_timeout=target.declared_startup_timeout,
                 failure_class=override.failure_class,
                 snapshot_name=override.snapshot_name,
-                snapshot_size_gb=override.snapshot_size_gb,
                 error=override.error,
             )
         return BackendStartProbeResult(
@@ -131,7 +131,6 @@ class _RecordingStartProber:
             startup_seconds=4.0,
             declared_startup_timeout=target.declared_startup_timeout,
             snapshot_name="shellbox-probe-ok",
-            snapshot_size_gb=2.1,
         )
 
 
@@ -407,7 +406,7 @@ def test_stage5_build_env_excludes_oversized_daytona_snapshot_and_deduplicates_p
     atlas_db: LocalAtlasDb,
     object_store: LocalObjectStore,
 ) -> None:
-    # Two math_tir tasks sharing one image/backend signature -> probed once, rejected for 5.84GB > 5GB (#13001).
+    # The provider rejects one snapshot shared by two tasks.
     bad_source = "nemotron/math-tir-oversized"
     _seed_stage5_prereqs(
         atlas_db=atlas_db,
@@ -431,11 +430,11 @@ def test_stage5_build_env_excludes_oversized_daytona_snapshot_and_deduplicates_p
                 image=_MATH_TIR_IMAGE,
                 backend="daytona",
                 machine_role="task_machine",
-                status="ready",
+                status="start_failed",
                 startup_seconds=12.0,
                 declared_startup_timeout=120.0,
-                snapshot_name="shellbox-5be06320",
-                snapshot_size_gb=5.84,
+                failure_class="snapshot_size_exceeded",
+                error="Snapshot size (5.84GB) exceeds the provider limit of 5GB",
             )
         }
     )
@@ -522,7 +521,6 @@ def test_stage5_build_env_strict_excludes_on_probe_timeout_undersized(
                 status="ready",
                 startup_seconds=18.0,
                 declared_startup_timeout=20.0,
-                snapshot_size_gb=1.2,
             )
         }
     )
@@ -545,62 +543,50 @@ def test_stage5_build_env_strict_excludes_on_probe_timeout_undersized(
 
 
 @pytest.mark.parametrize("setup_exit", [0, 2])
-def test_daytona_sdk_start_prober_runs_native_setup_and_closes_sandbox(setup_exit: int) -> None:
-    deleted: list[object] = []
+def test_daytona_prober_runs_setup_in_admitted_environment(tmp_path: Path, setup_exit: int) -> None:
+    class SetupMachine(Machine):
+        closed = False
 
-    class _FakeClient:
-        async def create(self, params: Any) -> Any:
-            return {"snapshot": params}
+        async def run(self, command: Command) -> Result:
+            completed = subprocess.run(command.argv, cwd=command.cwd, env=command.env, capture_output=True)
+            return Result(completed.returncode, completed.stdout, completed.stderr, False, False, ExitReason.EXITED)
 
-        async def delete(self, sandbox: Any) -> Any:
-            deleted.append(sandbox)
+        async def close(self) -> None:
+            self.closed = True
 
-    @asynccontextmanager
-    async def _client_factory():
-        yield _FakeClient()
+    machine = SetupMachine()
 
-    async def _oversized_snapshot(client: Any, image: Any, cpu: int, mem: int, disk: int) -> str:
-        del client, image, cpu, mem, disk
-        raise RuntimeError("Snapshot size (5.84GB) exceeds maximum allowed size of 5GB")
+    class SetupFactory(MachineFactory):
+        backend = Backend.DAYTONA
 
-    oversized_prober = DaytonaSdkStartProber(
-        client_factory=_client_factory,
-        snapshot_ensurer=_oversized_snapshot,
-        params_factory=lambda name: {"snapshot": name},
+        async def create(self, spec: MachineSpec) -> Machine:
+            assert spec.network == NetworkPolicy.DENY
+            return machine
+
+    admission = check_shellbox_admission(
+        [
+            _task_with_spec(
+                task_id="daytona-setup",
+                task_env={
+                    "docker_image": _MATH_TIR_IMAGE,
+                    "command_semantics": "linux_process",
+                    "required_backend": "daytona",
+                    "network": "deny",
+                    "working_directory": str(tmp_path),
+                    "environment_variables": {"PROBE_MESSAGE": "setup ran"},
+                    "setup_commands": [
+                        f'set -euo pipefail\nprintf "%s" "$PROBE_MESSAGE" > receipt.txt\nexit {setup_exit}'
+                    ],
+                },
+            )
+        ],
     )
-    target = BackendStartTarget(
-        signature_digest="sig1",
-        image=_MATH_TIR_IMAGE,
-        backend="daytona",
-        platforms=("amd64", "arm64"),
-        machine_role="task_machine",
-        network="allow",
-        setup_commands=(f"set -euo pipefail\nexit {setup_exit}",),
-    )
-    unprobed = oversized_prober.probe_start(replace(target, backend="local"))
-    assert unprobed.status == "unprobed"
-    oversized_res = oversized_prober.probe_start(target)
-    assert oversized_res.status == "start_failed"
-    assert oversized_res.failure_class == "snapshot_size_exceeded"
-    assert "5.84GB" in (oversized_res.error or "")
+    (target,) = admission.admitted_targets
 
-    async def _ok_snapshot(client: Any, image: Any, cpu: int, mem: int, disk: int) -> str:
-        del client, image, cpu, mem, disk
-        return "shellbox-a56b4cce"
-
-    async def _run_setup(sandbox: Any, cmd: str) -> tuple[int, str]:
-        del sandbox
-        result = subprocess.run(shlex.split(cmd), capture_output=True, text=True)
-        return result.returncode, result.stdout + result.stderr
-
-    setup_prober = DaytonaSdkStartProber(
-        client_factory=_client_factory,
-        snapshot_ensurer=_ok_snapshot,
-        params_factory=lambda name: {"snapshot": name},
-        command_runner=_run_setup,
-    )
-    setup_res = setup_prober.probe_start(target)
-    assert setup_res.status == ("ready" if setup_exit == 0 else "setup_failed")
-    if setup_exit:
-        assert setup_res.failure_class == "setup_command_failed"
-    assert len(deleted) == 1
+    prober = DaytonaStartProber(SetupFactory())
+    assert prober.probe_start(replace(target, backend=Backend.LOCAL.value)).status == "unprobed"
+    assert not machine.closed
+    report = prober.probe_start(target)
+    assert report.status == ("ready" if setup_exit == 0 else "setup_failed")
+    assert (tmp_path / "receipt.txt").read_text(encoding="utf-8") == "setup ran"
+    assert machine.closed

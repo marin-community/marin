@@ -16,11 +16,11 @@ from experiments.post_training.atlas_v2.models import (
     IntegrityError,
     PrerequisiteMissingError,
     RLSource,
+    SourceInfraBlock,
     SourceStatus,
     StageName,
     StageReceipt,
     TaskSpec,
-    UnresolvableSourceInfraBlock,
     sha256_bytes,
     slug,
 )
@@ -61,7 +61,7 @@ class EnvCondenseResult:
     dropped_from_parent: int
     final_status: SourceStatus
     commit_receipt: StageReceipt | None
-    infra_block: UnresolvableSourceInfraBlock | None = None
+    infra_block: SourceInfraBlock | None = None
 
 
 def verify_condensed_subset_integrity(
@@ -275,7 +275,7 @@ def run_env_condense(
         runtime_mode=child_source.modes.runtime_mode,
         storage_root=storage_root,
     )
-    if isinstance(rt_result, UnresolvableSourceInfraBlock):
+    if isinstance(rt_result, SourceInfraBlock):
         return EnvCondenseResult(
             parent_source_id=parent_source_id,
             child_source_id=child_source.source_id,

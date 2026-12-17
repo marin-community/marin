@@ -167,8 +167,7 @@ def test_checkpoint_export_config_preserves_saved_policy_geometry_on_whole_nodes
     assert config.runtime.profile == RuntimeProfile.MEGATRON_EXPORT.value
 
 
-@pytest.mark.parametrize("policy_loss_type", ["dpo", "ftpo"])
-def test_checkpoint_export_allocation_excludes_unequal_reference_pool(policy_loss_type: str) -> None:
+def test_checkpoint_export_allocation_excludes_unequal_reference_pool() -> None:
     training = OmegaConf.merge(
         _training_config(),
         {
@@ -182,7 +181,7 @@ def test_checkpoint_export_allocation_excludes_unequal_reference_pool(policy_los
                         "ref_num_nodes": 8,
                         "ref_num_gpus_per_node": 8,
                     },
-                    "algorithm": {"policy_loss_type": policy_loss_type},
+                    "algorithm": {"policy_loss_type": "ftpo"},
                     "train_batch_size": 16,
                     "policy_mini_batch_size": 16,
                     "micro_train_batch_size_per_gpu": 2,

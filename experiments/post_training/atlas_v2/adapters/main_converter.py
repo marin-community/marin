@@ -192,7 +192,7 @@ class TaskCompendiumControlExecutor:
 
     Executes both in-process and shellbox/container-placed graders via origin/main's canonical
     control runner, translating VerificationReport checks into Atlas v2 ControlRunResult so Stage 6's
-    mandatory LLM failure triage and UnresolvableSourceInfraBlock gate operate on top of it.
+    mandatory LLM failure triage and SourceInfraBlock gate operate on top of it.
     """
 
     def __init__(

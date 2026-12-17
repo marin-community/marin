@@ -63,7 +63,7 @@ class FakeEnvBuilder:
     default_startup: float = 5.0
     built_digests: list[str] = field(default_factory=list)
 
-    def build_and_time(self, env: UniqueEnvSpec, *, push_ghcr: bool = False) -> EnvBuildResult:
+    def build_and_time(self, env: UniqueEnvSpec) -> EnvBuildResult:
         self.built_digests.append(env.env_digest)
         if env.env_digest in self.fail_digests:
             return EnvBuildResult(
@@ -81,7 +81,6 @@ class FakeEnvBuilder:
             build_seconds=10.0,
             startup_seconds=startup,
             declared_startup_timeout=env.declared_startup_timeout,
-            ghcr_uri=f"ghcr.io/marin/env:{env.env_digest[:12]}" if push_ghcr else None,
         )
 
 
