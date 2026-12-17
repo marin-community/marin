@@ -19,7 +19,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import orjson
+import msgspec
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from levanter.tokenizers import load_tokenizer
@@ -97,11 +97,13 @@ def v3_problem_sets(download_root: str, workers: int) -> dict[str, dict]:
         if name.endswith(".jsonl")
     )
 
+    decoder = msgspec.json.Decoder()
+
     def read_file(path):
         local: dict[str, dict] = defaultdict(lambda: {"rows": 0, "problems": set()})
         with open_file(str(path), "rt") as stream:
             for line in stream:
-                metadata = orjson.loads(line)["metadata"]
+                metadata = decoder.decode(line)["metadata"]
                 local[metadata["data_type"]]["rows"] += 1
                 local[metadata["data_type"]]["problems"].add(problem_digest(metadata["problem"]))
         return local
