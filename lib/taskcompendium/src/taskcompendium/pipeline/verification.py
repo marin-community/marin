@@ -7,7 +7,7 @@ import json
 
 from verifyit.grade import negative_candidate, positive_candidate
 from verifyit.modes.extract import extract_boxed
-from verifyit.spec import ExactSpec, JsonSchemaSpec, McqSpec, NumericSpec, PredictedActionSpec
+from verifyit.spec import ExactSpec, FunctionCallSpec, JsonSchemaSpec, McqSpec, NumericSpec, TerminusSpec
 
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
@@ -98,8 +98,17 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
     if task.environment_requirements != EnvironmentRequirements():
         return [CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="An isolated runtime is required")]
 
-    if isinstance(verifier, PredictedActionSpec):
+    if isinstance(verifier, FunctionCallSpec):
         return _action_checks(task, verifier)
+    if isinstance(verifier, TerminusSpec):
+        return answer_checks(
+            task,
+            (
+                ("empty", "", 0.0),
+                ("reference", terminus_reply(verifier.expected_keystrokes, verifier.expected_task_complete), 1.0),
+                ("perturbed", terminus_reply(("echo __incorrect_keystrokes__\n",), False), 0.0),
+            ),
+        )
     if isinstance(verifier, JsonSchemaSpec):
         return [
             *answer_checks(task, (("empty", "", 0.0), ("malformed", MALFORMED_JSON, 0.0))),
@@ -155,7 +164,13 @@ def answer_checks(task: TaskSpec, controls: tuple[tuple[str, str, float], ...]) 
     return results
 
 
-def _action_checks(task: TaskSpec, verifier: PredictedActionSpec) -> list[CheckResult]:
+def terminus_reply(keystrokes: tuple[str, ...], task_complete: bool) -> str:
+    """A Terminus-2 JSON reply that runs ``keystrokes``, one command each."""
+    commands = [{"keystrokes": value, "duration": 1.0} for value in keystrokes]
+    return json.dumps({"analysis": "", "plan": "", "commands": commands, "task_complete": task_complete})
+
+
+def _action_checks(task: TaskSpec, verifier: FunctionCallSpec) -> list[CheckResult]:
     calls = tuple(
         ConversationToolCall(call_id=f"control-{index}", name=call.name, arguments=call.arguments)
         for index, call in enumerate(verifier.expected_calls)
