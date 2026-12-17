@@ -502,6 +502,8 @@ def test_task_summary_separates_samples_retries_and_evaluations(api: TestClient,
     assert (worst["task_id"], worst["phase"], worst["longest_response_tokens"]) == (task, "train", 80)
     assert (worst["failures"], worst["attempts"], worst["retries"], worst["samples"]) == (3, 5, 1, 4)
     assert worst["submission_failures"] == 1
+    estimates = rollout_page(api, "/failed-submissions", run=f"fixture@iris:fixture@{JOB}", **{"from": START, "to": END})
+    assert estimates == {"count": 1, "tokens": 12, "longest": 12, "writers": 1}
     assert ungraded["failures"] == 0
     assert worst["conversation_seconds"] is None
     assert not tasks["has_timing"]
@@ -1327,3 +1329,68 @@ def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
     assert len([row for row in phases.json()["rows"] if row["name"] == "work_completed"]) == 5
     [wait] = [row for row in phases.json()["rows"] if row["name"] == "async_phase_window"]
     assert wait["body_json"]["started_unix_ms"] == END - 2_000
+
+
+def test_performance_evidence(api: TestClient, telemetry: Table, finelog_url: str) -> None:
+    t = END - END % 60000
+    with closing(LogServiceClientSync(finelog_url)) as logs:
+        logs.push_logs(
+            logging_pb2.PushLogsRequest(
+                key=JOB + "/0:0",
+                cluster="fixture",
+                entries=[
+                    logging_pb2.LogEntry(
+                        timestamp=logging_pb2.Timestamp(epoch_ms=t),
+                        source="stdout",
+                        data='trainer | WANDB_MIRROR kind=train step=41 metrics={"policy/loss_tokens": 600, '
+                        '"rollout/nonzero_advantage_tokens": 450}',
+                    )
+                ],
+            )
+        )
+    rows = [
+        Telemetry(t, "training_metric_value", '{"step":"41","metric":"policy/loss_tokens"}', value=600),
+        Telemetry(t, "training_metric_value", '{"step":"41","metric":"async/staleness_tokens_mean"}', value=5),
+        Telemetry(
+            t,
+            "rollout_group_disposition",
+            '{"step":"41","disposition":"consumed"}',
+            '{"dwell_seconds":200,"response_tokens":900}',
+        ),
+        Telemetry(t, "rollout_group_disposition", '{"step":"41","disposition":"stale"}', '{"response_tokens":100}'),
+        Telemetry(t, "rollout_buffer_snapshot", "{}", '{"stage":"wait","step":41}'),
+        Telemetry(t, "rollout_wait_seconds", '{"wait":"env_queue","stat":"sum"}', value=7),
+        Telemetry(t, "rollout_waits", '{"wait":"env_await"}', value=20),
+    ]
+    for engine, hits, requests in [(1, 1, 10), (2, 90, 100), (3, 40, 100)]:
+        for i in range(8):
+            for name, value in [
+                ("prefix_cache_hits_total", hits * i if engine != 3 or i < 6 else 0),
+                ("prefix_cache_queries_total", requests * i),
+                ("num_requests_running", engine),
+            ]:
+                rows.append(
+                    Telemetry(
+                        t + i * 15000, name, '{"metric_source":"vllm","engine":"0"}', process_index=engine, value=value
+                    )
+                )
+    telemetry.write(rows + [replace(row, execution_uid="iris:other") for row in rows])
+    telemetry.flush(timeout=10)
+    params = {"run": f"fixture@iris:fixture@{JOB}", "from": t, "to": t + 120000}
+    response = api.get("/performance", params=params)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["snapshots"] == [{"stage": "wait", "step": 41}]
+    step = next(row for row in data["steps"] if row["step"] == 41)
+    assert step["nonzero"] == 450
+    assert (step["token_age"], step["dwell"], step["generated"], step["rejected"]) == (5, 200, 1000, 100)
+    assert data["waits"][0]["env_queue"] == 7
+    assert data["waits"][0]["calls"] == 20
+    minute = data["fleet"][-1]
+    assert (minute["engines"], minute["running"], minute["pairs"], minute["hits"], minute["queries"]) == (
+        3,
+        2,
+        2,
+        364,
+        440,
+    )

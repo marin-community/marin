@@ -35,7 +35,7 @@ from rigging.credentials import iap_provider_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
-from . import archive, queries, rollouts
+from . import archive, performance, queries, rollouts
 from .project import driver_facts, response_activity, run_facts, telemetry_rows
 from .queries import Execution, Window
 from .query_contract import (
@@ -884,6 +884,47 @@ def hublot_api(
                 },
                 headers=NO_STORE,
             )
+
+    @api.get("/failed-submissions")
+    def failed_submissions(
+        lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
+        start: str | None = Query(None, alias="from"),
+        end: str | None = Query(None, alias="to"),
+    ) -> JSONResponse:
+        _, visible = _metrics_scope(lookup.run, start, end, None, run_archive)
+        index = prepare_rollouts(lookup, None)
+        if isinstance(index, JSONResponse):
+            return index
+        with _archive_errors(), closing(sqlite3.connect(f"{index.path.as_uri()}?mode=ro", uri=True)) as db:
+            # A shared archive can contain several writers. Never assign a completion
+            # to a particular training batch from its policy step.
+            count, tokens, longest, writers = db.execute(
+                """SELECT count(*), sum(generated_tokens), max(generated_tokens), count(DISTINCT attempt_id)
+                   FROM attempts WHERE phase = 'train' AND outcome = 'submission_failure'
+                   AND finished_at_ms >= ? AND finished_at_ms < ?""",
+                (visible.start, visible.end),
+            ).fetchone()
+            return _window_response({"count": count, "tokens": tokens, "longest": longest, "writers": writers})
+
+    @api.get("/performance")
+    def performance_evidence(
+        run: str = "",
+        start: str | None = Query(None, alias="from"),
+        end: str | None = Query(None, alias="to"),
+    ) -> JSONResponse:
+        execution, visible = _metrics_scope(run, start, end, None, run_archive)
+        with finelog_reader() as read:
+            payload = performance.evidence(read, execution, visible)
+            steps = payload["steps"]
+            if execution.job.startswith("/") and any(s["loss"] and s["nonzero"] is None for s in steps):
+                logs = Window(payload["history"], visible.end)
+                try:
+                    performance.match_tokens(
+                        steps, read(performance.nonzero_sql(execution, logs), performance.STEP_LIMIT + 1)
+                    )
+                except (StatsError, ConnectError, OSError, RunError) as error:
+                    logger.warning("Hublot could not read advantage counts (%s)", type(error).__name__)
+            return _window_response(payload)
 
     @api.get("/window")
     def get_window(

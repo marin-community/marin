@@ -13,7 +13,7 @@ const coordMarker = { ...marker, color: '#827394' };
 const FlowReadouts = createContext(null);
 
 function StageNode({ id, data: { node, wires } }) {
-  const { model, range, cursor, selected, availableCards, loadingCards, onInspect, onInfo, onToggle } =
+  const { affected, model, range, cursor, selected, availableCards, loadingCards, onInspect, onInfo, onToggle } =
     useContext(FlowReadouts);
   const inspectable = availableCards.has(id);
   const hasSettings = recordedNodeSettings(id, model).length > 0;
@@ -24,6 +24,7 @@ function StageNode({ id, data: { node, wires } }) {
   return (
     <div className={'stage-node stage-' + id + (selected === id ? ' stage-selected' : '') + (hasSettings ? ' stage-has-settings' : '')}
       style={{ width: node.size[0], height: node.size[1] }}>
+      {affected?.has(id) && <span className="stage-warning" title="See performance warnings" aria-label="Performance warning">!</span>}
       {wires.map(({ name, type, p }) => (
         <Handle key={type + ':' + name} type={type} id={name}
           position={positions[p.side]}
@@ -121,7 +122,7 @@ function FlowEdge({ id, sourceX, sourceY, targetX, targetY, data: { edge }, mark
 const nodeTypes = { stage: StageNode };
 const edgeTypes = { stream: FlowEdge };
 
-function FlowView({ model, availableCards, loadingCards, expanded, setExpanded, selected, onInspect, onInfo, range, cursor, resizing }) {
+function FlowView({ affected, model, availableCards, loadingCards, expanded, setExpanded, selected, onInspect, onInfo, range, cursor, resizing }) {
   const { fitView } = useReactFlow();
   const width = useStore((state) => state.width);
   const height = useStore((state) => state.height);
@@ -150,7 +151,7 @@ function FlowView({ model, availableCards, loadingCards, expanded, setExpanded, 
     ariaLabel: graphNodes[edge.from[0]].label + ' to ' + graphNodes[edge.to[0]].label + ' · ' + edge.label,
     data: { edge },
   })), [definition]);
-  const readouts = { model, range, cursor, selected, availableCards, loadingCards, onInspect, onInfo,
+  const readouts = { affected, model, range, cursor, selected, availableCards, loadingCards, onInspect, onInfo,
     onToggle: () => setExpanded(!expanded) };
   return (
     <div className="flow-canvas" data-testid="flow-graph">
