@@ -71,11 +71,14 @@ IDs to callables with their controls and deployment. The configuration never
 names imports or stores controls. Unknown IDs and incompatible row kinds fail
 before any rows are processed.
 
-`run_repair_source` yields each row with its findings and receipts. In
-`detect` mode it runs detectors without applying repairs. In `repair` mode a
-verified replacement becomes the input to the next detector. Failed repairs
-leave the row unchanged for that step. The caller owns audit staging, retries,
-and release publication. The [Taskforge stage](../../../../../experiments/post_training/task_curation/taskforge_controls_repair.py)
+A `BoundRepair` and a `RepairChain` implement the same `RowRepair` callable
+interface. Construct a chain from compatible repair objects, or use
+`build_repair_chain` to resolve the configured IDs once. Chains can be nested.
+`run_repair_source` applies the bound chain to decoded rows and yields their
+findings and receipts. In `detect` mode it runs detectors without applying
+repairs. In `repair` mode a verified replacement becomes the input to the next
+detector. Failed repairs leave the row unchanged for that step. The caller owns
+audit staging, retries, and release publication. The [Taskforge stage](../../../../../experiments/post_training/task_curation/taskforge_controls_repair.py)
 binds the authored-control repair to a release envelope without converting it
 to a public TaskSpec. The [TaskSpec stages](task_spec_repair_stages.py) bind
 the pytest and dropped-verdict repairs to saved observations and private

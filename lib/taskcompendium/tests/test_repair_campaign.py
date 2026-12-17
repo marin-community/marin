@@ -6,8 +6,10 @@ import pytest
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import Source
 from taskcompendium.pipeline.repair_campaign import (
+    BoundRepair,
     DetectedRepair,
     RepairCampaign,
+    RepairChain,
     RepairIdentity,
     RepairStage,
     RepairStepResult,
@@ -91,6 +93,20 @@ async def test_source_plan_selects_an_order_and_only_chains_verified_outputs(mod
         first_receipt, hold, second_receipt = result.receipts
         assert hold.status == RepairStatus.CONTROLS_FAILED
         assert second_receipt.finding.input_sha256 == first_receipt.output_sha256
+
+
+@pytest.mark.asyncio
+async def test_nested_chain_works_where_a_single_repair_does():
+    before, middle, after = ({"value": index} for index in range(3))
+    first = BoundRepair("first", stage("first", before, middle), identify)
+    second = BoundRepair("second", stage("second", middle, after), identify)
+    nested = RepairChain("fixture", repairs=(RepairChain("fixture", repairs=(first,)), second))
+    result = await nested(before, mode="repair")
+    assert result.row == after
+    assert [receipt.finding.repair_id for receipt in result.receipts] == ["first", "second"]
+    assert result.findings[1].input_sha256 == result.receipts[0].output_sha256
+    with pytest.raises(ValueError, match="support row kind"):
+        RepairChain("incompatible", repairs=(nested,))
 
 
 @pytest.mark.asyncio
