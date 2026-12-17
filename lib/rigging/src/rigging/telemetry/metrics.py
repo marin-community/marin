@@ -26,6 +26,7 @@ class MetricSnapshot:
     attributes: Mapping[str, str]
     source_kind: str
     source_temporality: str
+    timestamp_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -98,5 +99,6 @@ class MetricSnapshotPublisher:
                 value=snapshot.value,
                 unit=snapshot.unit,
                 attributes=attributes,
+                timestamp_ms=snapshot.timestamp_ms,
             )
         )
