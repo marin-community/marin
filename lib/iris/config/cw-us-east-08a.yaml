@@ -99,6 +99,7 @@ auth:
   # GitHub GPU workflows submit through the marin hub as github-iris; the
   # remaining non-openathena identities are interactive principals.
   allowed_submitters:
+    - principal:human-080
     - "*@openathena.ai"
     - wg0420@princeton.edu
     - percyliang@gmail.com
