@@ -182,7 +182,15 @@ def test_compaction_prompt_joins_the_previous_user_turn():
 def test_audit_files_merge_into_one_row_entry(tmp_path):
     audit_dir = tmp_path / "goedel_prover_v3" / "pinned_2205e193"
     audit_dir.mkdir(parents=True)
-    identity = {"iter": "iter1", "row": 7, "key": "k", "task_id": "t-7", "run": "iter1-flash-long", "copy": 2, "segment": 1}
+    identity = {
+        "iter": "iter1",
+        "row": 7,
+        "key": "k",
+        "task_id": "t-7",
+        "run": "iter1-flash-long",
+        "copy": 2,
+        "segment": 1,
+    }
     (audit_dir / "eval_overlap.jsonl").write_text(json.dumps({**identity, "eval": "miniF2F:imo_1984_p6"}) + "\n")
     (audit_dir / "summary_turns.jsonl").write_text(json.dumps({**identity, "drop_turns": [10, 11]}) + "\n")
     (audit_dir / "answer_seeking_turns.jsonl").write_text(
@@ -226,7 +234,15 @@ def test_row_group_tasks_carry_the_audit_row_positions(tmp_path):
     pq.write_table(pa.Table.from_pylist([kept, kept, dropped]), path, row_group_size=2)
     audit_dir = tmp_path / "audit" / "goedel_prover_v3" / "pinned_2205e193"
     audit_dir.mkdir(parents=True)
-    identity = {"iter": "iter1", "row": 2, "key": "dropped", "task_id": "t-1", "run": "iter1-flash-short", "copy": 1, "segment": 0}
+    identity = {
+        "iter": "iter1",
+        "row": 2,
+        "key": "dropped",
+        "task_id": "t-1",
+        "run": "iter1-flash-short",
+        "copy": 1,
+        "segment": 0,
+    }
     (audit_dir / "eval_overlap.jsonl").write_text("")
     (audit_dir / "summary_turns.jsonl").write_text(json.dumps({**identity, "drop_turns": [4, 5]}) + "\n")
     (audit_dir / "answer_seeking_turns.jsonl").write_text("")

@@ -304,9 +304,7 @@ def transform_chat(input_path: str, audit_path: str, output_path: str, *, iterat
             skip_existing=True,
         )
     )
-    ZephyrContext(
-        name=f"{SOURCE_PREFIX}-chat-{iteration}", resources=ResourceConfig(cpu=1, ram="32g")
-    ).execute(pipeline)
+    ZephyrContext(name=f"{SOURCE_PREFIX}-chat-{iteration}", resources=ResourceConfig(cpu=1, ram="32g")).execute(pipeline)
 
 
 @cache
@@ -339,7 +337,7 @@ def goedel_prover_v3_chat_normalize_steps() -> dict[str, tuple[StepSpec, ...]]:
         processed = StepSpec(
             name=f"processed-chat/{SOURCE_PREFIX}/{iteration}",
             deps=[download, audit],
-            fn=lambda output_path, iteration=iteration: transform_chat(
+            fn=lambda output_path, iteration=iteration, download=download: transform_chat(
                 download.output_path, audit.output_path, output_path, iteration=iteration
             ),
             hash_attrs={
