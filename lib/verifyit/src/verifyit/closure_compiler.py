@@ -339,14 +339,19 @@ def compile_structure(
                     submission_pending = True
                 break
         else:
-            initial_start = start
-            first_object = text.find("{", start)
-            for match in _MARKERS.finditer(text, start):
-                if first_object >= 0 and match.start() >= first_object:
-                    break
-                if match.group() in dict(REASONING_DELIMITERS).values():
-                    start = match.end()
-            submission_pending = prompt_reasoning_closer is not None and start == initial_start
+            # A prompt that opened a span ends it at the reply's first matching closer, wherever it falls.
+            closer = -1 if prompt_reasoning_closer is None else text.find(prompt_reasoning_closer, start)
+            if closer >= 0:
+                start = closer + len(prompt_reasoning_closer)
+            elif prompt_reasoning_closer is not None:
+                submission_pending = True
+            else:
+                first_object = text.find("{", start)
+                for match in _MARKERS.finditer(text, start):
+                    if first_object >= 0 and match.start() >= first_object:
+                        break
+                    if match.group() in dict(REASONING_DELIMITERS).values():
+                        start = match.end()
     first_object = text.find("{", start)
     raw_start = first_object if submission_schema is not None and first_object >= 0 else None
     violations, payloads = _markup(text, stop_reason, prompt_reasoning_closer, raw_start)

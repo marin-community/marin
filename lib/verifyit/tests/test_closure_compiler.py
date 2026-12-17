@@ -129,6 +129,13 @@ def test_raw_json_string_markers_do_not_change_submission_boundaries():
     assert compile_structure(text, "stop", submission_schema=SUBMISSION) == ()
 
 
+def test_a_prompt_opened_span_that_mentions_braces_still_checks_its_submission():
+    text = 'reason { example } </think>{"commands":17}'
+    errors = compile_structure(text, "stop", submission_schema=SUBMISSION, prompt_reasoning_closer="</think>")
+    assert [(error.kind, error.raw_json) for error in errors] == [("type", True)]
+    assert errors[0].char_offset == text.index("17")
+
+
 @pytest.mark.parametrize(
     "schema,text,offender",
     [
