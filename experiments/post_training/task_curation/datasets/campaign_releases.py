@@ -65,8 +65,6 @@ MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
 ATLAS_QC_EVIDENCE_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas/qc"
-SWE_LEGO_UPSTREAM = "PrimeIntellect/SWE-Lego-Real-Data-Verified"
-SWE_LEGO_UPSTREAM_REVISION = "0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d"
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -995,13 +993,13 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _rebuilt_cohort(
+        _canonical_cohort(
             config=PrebuiltCohort(
                 name="taco-built-image",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-taco-taskcompendium-20261112",
-                revision="c96a95bc94e4824fae425811f246501f64abfadd",
-                expected_rows=5116,
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1",
+                revision="eaaf91e9180bc6fbead91e8ee3cd63b117d205f4",
+                expected_rows=5092,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1014,17 +1012,32 @@ def sources() -> list[RlDataSource]:
                 family="competitive-programming",
                 tags=("language:python", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 2 passes (24/5,116 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 92 good, "
+                        "5 some_issues, 3 bad, 0 unknown (issue_rate=0.080)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-tasktrove-taco-built-image/sample/8bb2cd37-7dc2-47bc-b634-610cb87b8400.parquet",
+                    ),
+                ),
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
-                    "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
-                    "all 5116 specs: one identity across actor and grader, at 2 CPU / 4096 MB / 10240 MB. "
-                    "Zero identity failures and execution-requirement refusals; within the ten-identity budget"
+                    "Measured on the 5,116-task lowered parent release using production daytona_identity, "
+                    "Harbor machine_spec and Shellbox snapshot_identity. One identity covered actor and grader "
+                    "at 2 CPU / 4096 MB / 10240 MB, within the ten-identity budget. "
+                    "The parent had zero identity failures and execution-requirement refusals."
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.SKIPPED,
                 notes=(
-                    "5,116 tasks retain the built output of their archived environment for both actor and grader "
-                    "(converter version 3; pending Stage 6 runtime verification)."
+                    "Two qc-drop passes removed 24 defective tasks from the 5,116-task lowered parent release. "
+                    "Published in canonical TaskSpec layout to a private open-athena repository; "
+                    "Stage 6 runtime verification is pending for the repaired release."
                 ),
             ),
         ),
@@ -1315,12 +1328,15 @@ def sources() -> list[RlDataSource]:
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset=SWE_LEGO_UPSTREAM,
-                upstream_name=SWE_LEGO_UPSTREAM,
+                upstream_dataset="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                upstream_name="PrimeIntellect/SWE-Lego-Real-Data-Verified",
                 subset=None,
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.PRIME_INTELLECT,
-                upstream_url=huggingface_dataset_url(SWE_LEGO_UPSTREAM, SWE_LEGO_UPSTREAM_REVISION),
+                upstream_url=(
+                    "https://huggingface.co/datasets/PrimeIntellect/SWE-Lego-Real-Data-Verified/"
+                    "tree/0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d"
+                ),
                 family="swe-repo",
                 tags=("language:python", "agentic", "multi-turn", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -1339,11 +1355,12 @@ def sources() -> list[RlDataSource]:
                     ),
                 ),
                 notes=(
-                    f"4,301 {SWE_LEGO_UPSTREAM} SWE tasks repaired by Atlas v2 qc-drop "
-                    "(4,308 -> 4,301 tasks; Sample QC converged to Good at 0.070 issue rate: "
+                    "4,301 PrimeIntellect/SWE-Lego-Real-Data-Verified SWE tasks repaired by Atlas v2 "
+                    "qc-drop (4,308 -> 4,301 tasks; Sample QC converged to Good at 0.070 issue rate: "
                     "87 good, 5 some_issues, 2 bad, 6 unknown; decontam NO ISSUES) and published in "
                     "canonical TaskSpec layout to a private open-athena repository. Apache-2.0 "
-                    f"license verified at hf://{SWE_LEGO_UPSTREAM}@{SWE_LEGO_UPSTREAM_REVISION}/LICENSE."
+                    "license verified at "
+                    "hf://PrimeIntellect/SWE-Lego-Real-Data-Verified@0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d/LICENSE."
                 ),
             ),
         ),
