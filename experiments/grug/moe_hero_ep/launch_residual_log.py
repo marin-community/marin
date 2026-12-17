@@ -134,9 +134,10 @@ def scan_layers_open(
         mask = long_mask.with_fa4_bounds(jnp.where(is_global, long_bounds, short_bounds), valid)
         return layer(x, block, mask, is_global)
 
-    end, reads = jax.lax.scan(
-        body, start, xs=(model.stacked_blocks.stacked, _long_layer_schedule(cfg.num_layers, cfg.global_every))
-    )
+    blocks = model.stacked_blocks.stacked
+    # ``blocks`` may hold only the first layers; each keeps its place in the whole model's schedule.
+    schedule = _long_layer_schedule(cfg.num_layers, cfg.global_every)[: blocks.rms_attn.weight.shape[0]]
+    end, reads = jax.lax.scan(body, start, xs=(blocks, schedule))
     return start, end, reads
 
 
