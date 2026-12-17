@@ -30,6 +30,22 @@ A part that can be removed at no cost is not fragile. It is waste, and is listed
 | Global attention, layers 3, 7, 11, 15 | All four zeroed: +0.0012 at 4K context | Cost at 65K context |
 | Routed neurons with norm below 0.3 | 16.5% of them zeroed: no change in 65K Paloma or Uncheatable loss | None |
 
+## Dead routed neurons: cause
+
+Measured on experts 0, 100, 200 and 300 of layers 0, 1 and 30, from weights and MuonH momentum at steps 108,778,
+146,139, 231,464 and 390,251 (`expert_momentum.py`).
+
+- Dead neurons get no update. Newton-Schulz raises their share only about 4x, from ~1e-11 of a live neuron's momentum.
+- They shrink only through the hyperball's rescale. Between two checkpoints every dead neuron of a layer shrinks by the
+  same factor: 19x, 60x and 6.2x for layer 0 `w_up`.
+- The gradient falls as the square of the neuron's size, because each projection's gradient is a product with the other
+  two. Below a norm of about 0.01 per projection the rescale always wins.
+- No neuron under 0.01 at step 108,778 came back. In layer 30 all neurons are alive.
+- Extrapolating back, most dead neurons of layers 0 and 1 stopped learning between steps 10,000 and 40,000.
+
+Open: why they lose their gradient in the first place, and whether holding each neuron's norm would make early experts
+useful. Layers 0-2 can be removed at no cost, so removing them is the simpler fix to test.
+
 ## Looks healthy
 
 - Attention in layers 0-16, as a group. Any one layer zeroed costs +0.004 or less, but they back each other up: first 8
