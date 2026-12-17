@@ -45,10 +45,13 @@ def tokenizer_from_manifest(manifest_path: str):
 
 def rendered_token_lengths(rendered_root: str, tokenizer, workers: int) -> list[int]:
     shards = sorted(
-        directory / name
-        for directory, _, names in StoragePath(rendered_root).walk()
-        for name in names
-        if name.endswith(".parquet")
+        (
+            directory / name
+            for directory, _, names in StoragePath(rendered_root).walk()
+            for name in names
+            if name.endswith(".parquet")
+        ),
+        key=str,
     )
 
     def read_shard(path):
@@ -91,10 +94,13 @@ def measure_tokens(args) -> dict:
 
 def v3_problem_sets(download_root: str, workers: int) -> dict[str, dict]:
     files = sorted(
-        directory / name
-        for directory, _, names in StoragePath(download_root).walk()
-        for name in names
-        if name.endswith(".jsonl")
+        (
+            directory / name
+            for directory, _, names in StoragePath(download_root).walk()
+            for name in names
+            if name.endswith(".jsonl")
+        ),
+        key=str,
     )
 
     decoder = msgspec.json.Decoder()
