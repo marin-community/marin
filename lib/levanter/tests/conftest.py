@@ -125,7 +125,7 @@ def _configure_marin_prefix():
         del os.environ["MARIN_PREFIX"]
 
 
+# The training entry points install a process-global tracker through `levanter.trainer.initialize`.
 @pytest.fixture(autouse=True)
 def _isolate_global_tracker(monkeypatch):
-    """Keep a tracker installed by one test out of the tests that follow it."""
     monkeypatch.setattr(tracker_fns, "_global_tracker", None)
