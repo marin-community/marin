@@ -18,6 +18,7 @@ import functools
 import io
 import logging
 import operator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from unittest import mock
 
@@ -28,24 +29,29 @@ import jax.numpy as jnp
 import levanter.tracker
 import numpy as np
 from haliax.partitioning import set_mesh
+from jax.experimental import multihost_utils
+from jax.sharding import Mesh
 from jax.sharding import PartitionSpec as P
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.store.jagged_array import set_jagged_array_read_cache_bytes
 from levanter.utils.activation import ActivationFunctionEnum
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.experiment.cli import build_options
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.grug.dispatch import dispatch_grug_training_run
 from experiments.grug.moe_hero_ep import model as hero_model
+from experiments.grug.moe_hero_ep.exported_weights import INDEX_FILENAME, load_exported_params
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_branch_ablation import PROBE_SEQ_LEN, probe_batch
 from experiments.grug.moe_hero_ep.launch_neuron_ablation import (
+    MAX_RETRIES,
     NeuronAblationConfig,
     build_neuron_ablation,
     load_checkpoint_params,
 )
 from experiments.grug.moe_hero_ep.launch_residual_log import BOS_ID, scan_layers_open
+from experiments.grug.moe_hero_ep.model import Transformer
 from experiments.grug.moe_hero_ep.train import _apply_hero_ep_runtime_defaults, _to_dropless_local
 
 logger = logging.getLogger(__name__)
@@ -60,8 +66,11 @@ SAVED_ROWS = 64
 class RoutingProbeConfig:
     base: NeuronAblationConfig
     num_rows: int
-    next_bias_path: str
-    """An npz of ``<step>|pending_qb_betas``: minus the bias that training would use on the next step."""
+    checkpoints: tuple[tuple[str, str], ...]
+    """(name, directory) of each training checkpoint or export."""
+    next_bias_path: str | None
+    """An npz of ``<step>|pending_qb_betas``: minus the bias that training would use on the next step. An export's
+    bias already is that one, so None compares each checkpoint with itself."""
     output_path: str
 
 
@@ -69,11 +78,24 @@ def _checkpoint_step(checkpoint: str) -> str:
     return checkpoint.rstrip("/").rsplit("-", 1)[-1]
 
 
-def run_probe(config: RoutingProbeConfig) -> dict[str, np.ndarray]:
+def _load_params(config: RoutingProbeConfig, checkpoint: str, mesh: Mesh) -> Transformer:
+    base = config.base
+    is_export = (StoragePath(checkpoint) / INDEX_FILENAME).exists()
+    load = load_exported_params if is_export else load_checkpoint_params
+    return load(base.model, checkpoint, mesh=mesh, mp=base.trainer.mp)
+
+
+def _next_bias(config: RoutingProbeConfig, checkpoint: str, params: Transformer) -> np.ndarray:
+    if config.next_bias_path is None:
+        return np.asarray(jax.sharding.reshard(params.stacked_blocks.stacked.mlp.router_bias, P()), dtype=np.float32)
+    with fsspec.open(config.next_bias_path, "rb") as f:
+        return -np.load(io.BytesIO(f.read()))[f"{_checkpoint_step(checkpoint)}|pending_qb_betas"]
+
+
+def run_probe(config: RoutingProbeConfig) -> Iterator[tuple[str, dict[str, np.ndarray]]]:
+    """Each checkpoint's name and reads, skipping those already saved."""
     base = config.base
     k = base.model.num_experts_per_token
-    with fsspec.open(config.next_bias_path, "rb") as f:
-        next_bias = -np.load(io.BytesIO(f.read()))[f"{_checkpoint_step(base.checkpoint)}|pending_qb_betas"]
     probe = probe_batch(base.data, config.num_rows, PROBE_SEQ_LEN)
     ordinary = ((probe.tokens != BOS_ID) & (probe.tokens != EOT_ID)).astype(np.float32)
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
@@ -158,32 +180,40 @@ def run_probe(config: RoutingProbeConfig) -> dict[str, np.ndarray]:
         return scan_layers_open(model, ids, segment_ids, layer, mean_logits, next_bias)[2]
 
     with set_mesh(mesh):
-        params = load_checkpoint_params(base.model, base.checkpoint, mesh=mesh, mp=base.trainer.mp)
         arrays = tuple(on_mesh(x) for x in (probe.tokens, probe.segment_ids, ordinary))
-        first = run(params, *arrays, jnp.zeros(next_bias.shape), jnp.asarray(next_bias))
-        reads = run(params, *arrays, jnp.asarray(np.asarray(first["expert_mean_logit"])), jnp.asarray(next_bias))
-    out = {name: np.asarray(value) for name, value in reads.items()}
-    for depth in range(base.model.num_layers):
-        logger.info(
-            "ROUTING layer %d same without bias %.3f from token alone %.3f with next bias %.3f",
-            depth,
-            out["same_without_bias"][depth],
-            out["same_from_token_alone"][depth],
-            out["same_with_next_bias"][depth],
-        )
-    return out | {"tokens": probe.tokens[:SAVED_ROWS], "ordinary": ordinary[:SAVED_ROWS], "next_bias": next_bias}
+        for name, checkpoint in config.checkpoints:
+            # Process 0 decides, so every rank skips the same checkpoints.
+            done = jax.process_index() == 0 and StoragePath(_result_path(config, name)).exists()
+            if bool(multihost_utils.broadcast_one_to_all(np.int32(done))):
+                continue
+            params = _load_params(config, checkpoint, mesh)
+            next_bias = _next_bias(config, checkpoint, params)
+            first = run(params, *arrays, jnp.zeros(next_bias.shape), jnp.asarray(next_bias))
+            mean_logits = jnp.asarray(np.asarray(first["expert_mean_logit"]))
+            out = {name: np.asarray(v) for name, v in run(params, *arrays, mean_logits, jnp.asarray(next_bias)).items()}
+            del params, first
+            logger.info(
+                "ROUTING %s same without bias %s",
+                name,
+                " ".join(f"{x:.3f}" for x in out["same_without_bias"]),
+            )
+            yield name, out | {"tokens": probe.tokens[:SAVED_ROWS], "ordinary": ordinary[:SAVED_ROWS]}
+
+
+def _result_path(config: RoutingProbeConfig, name: str) -> str:
+    return prefix_join(config.output_path, f"{name}.npz")
 
 
 def _run_local(config: RoutingProbeConfig) -> None:
     if config.base.tensorstore_cache_bytes is not None:
         set_jagged_array_read_cache_bytes(config.base.tensorstore_cache_bytes)
     config.base.trainer.initialize()
-    arrays = run_probe(config)
-    if jax.process_index() == 0:
-        buffer = io.BytesIO()
-        np.savez_compressed(buffer, **arrays)
-        with fsspec.open(prefix_join(config.output_path, "routing.npz"), "wb") as f:
-            f.write(buffer.getvalue())
+    for name, arrays in run_probe(config):
+        if jax.process_index() == 0:
+            buffer = io.BytesIO()
+            np.savez_compressed(buffer, **arrays)
+            with fsspec.open(_result_path(config, name), "wb") as f:
+                f.write(buffer.getvalue())
     levanter.tracker.current_tracker().finish()
 
 
@@ -202,20 +232,31 @@ def run_routing_probe(config: RoutingProbeConfig) -> None:
         local_entrypoint=_run_local,
         resources=base.resources,
         processes_per_task=base.processes_per_task,
+        max_retries_failure=MAX_RETRIES,
     )
 
 
 @click.command()
 @click.option("--run-id", required=True, help="Run identifier for the artifact name.")
-@click.option("--next-bias", required=True, help="npz of <step>|pending_qb_betas.")
-@click.option("--checkpoint", required=True, help="Training checkpoint directory (step-N).")
+@click.option("--next-bias", default=None, help="npz of <step>|pending_qb_betas; leave out for exports.")
+@click.option(
+    "--checkpoint", "checkpoints", required=True, multiple=True, type=(str, str), help="Name and checkpoint directory."
+)
+@click.option("--qk-mult", required=True, type=float, help="Attention scale the checkpoints trained with.")
 @build_options
-def main(run_id: str, next_bias: str, checkpoint: str) -> ArtifactStep[HeroThroughputResult]:
-    step = build_neuron_ablation(run_id=run_id, checkpoint=checkpoint, arms=())
+def main(
+    run_id: str, next_bias: str | None, checkpoints: tuple[tuple[str, str], ...], qk_mult: float
+) -> ArtifactStep[HeroThroughputResult]:
+    step = build_neuron_ablation(run_id=run_id, checkpoint=checkpoints[0][1], arms=())
 
     def build_config(ctx: StepContext) -> RoutingProbeConfig:
+        base = step.build_config(ctx)
         return RoutingProbeConfig(
-            base=step.build_config(ctx), num_rows=256, next_bias_path=next_bias, output_path=ctx.output_path
+            base=dataclasses.replace(base, model=dataclasses.replace(base.model, qk_mult=qk_mult)),
+            num_rows=256,
+            checkpoints=checkpoints,
+            next_bias_path=next_bias,
+            output_path=ctx.output_path,
         )
 
     return dataclasses.replace(step, run=run_routing_probe, build_config=build_config)
