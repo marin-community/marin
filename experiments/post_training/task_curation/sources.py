@@ -5,10 +5,12 @@
 
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
+    acecode_89k,
     big_math,
     campaign_releases,
     facet_terminal,
     fweindel,
+    leetcode_dataset,
     nemo_tool_calls,
     structure_closure,
     taskforge,
@@ -59,6 +61,8 @@ def all_sources() -> dict[str, RlDataSource]:
             evaluation_sources.setdefault(source.info.id, source)
     sources = [
         *evaluation_sources.values(),
+        acecode_89k.source(),
+        leetcode_dataset.source(),
         *skyrl_math.sources(),
         *big_math.sources(),
         *skyrl_code.sources(),
