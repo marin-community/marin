@@ -53,7 +53,7 @@ from levanter.grug._moe.ep_common import (
 from levanter.grug._moe.ep_deepep import _moe_mlp_ep_deepep_local
 from levanter.grug._moe.ep_fixed_all_to_all import _moe_mlp_ep_fixed_a2a_local
 from levanter.grug._moe.ep_fixed_pooled_wave_all_to_all import _moe_mlp_ep_fixed_pooled_wave_a2a_local
-from levanter.grug._moe.ep_ragged_all_to_all import ShadowExperts, _moe_mlp_ep_ragged_a2a_local, capacity_block_experts
+from levanter.grug._moe.ep_ragged_all_to_all import ShadowExperts, _moe_mlp_ep_ragged_a2a_local
 from levanter.grug._moe.ep_ring import (
     _gather_dispatch_combine,
     _moe_mlp_ep_ring_local,
@@ -488,6 +488,7 @@ def moe_mlp(
     local `scatter` path, so a single-device call never reaches them.
 
     `capacity_factor=None` selects dropless capacity from the EP backend and the active mesh.
+    Ragged all-to-all pools all local experts into one receiver sized for every assignment in the EP group.
     Backends with a separately configured transport cap still require explicit capacity settings.
 
     With `implementation="ragged_all_to_all"` on an expert axis of size two or
@@ -633,17 +634,12 @@ def moe_mlp(
         ):
             raise ValueError(f"{resolved_implementation} requires pooled_transport_capacity_factor")
 
-        if capacity_factor is None:
+        if capacity_factor is None and resolved_implementation != "ragged_all_to_all":
             if resolved_implementation in ("ring", "ring_gather_combine"):
                 capacity_factor = float(expert_axis_size)
             elif resolved_implementation == "fixed_all_to_all":
                 # A single expert may get every assignment from a sender.
                 capacity_factor = float(num_experts)
-            elif resolved_implementation == "ragged_all_to_all":
-                # A single local chunk may get every assignment from all EP shards.
-                local_experts = num_experts // expert_axis_size
-                chunks = local_experts // capacity_block_experts(local_experts)
-                capacity_factor = float(expert_axis_size * chunks)
             elif resolved_implementation == "deepep":
                 capacity_factor = _DEFAULT_EP_CAPACITY_FACTOR  # DeepEP ignores the factor.
             else:

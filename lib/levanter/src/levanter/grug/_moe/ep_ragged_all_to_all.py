@@ -960,7 +960,7 @@ def _moe_mlp_ep_ragged_a2a_local(
     *,
     activation_fn: Callable[[jax.Array], jax.Array],
     num_experts: int,
-    capacity_factor: float,
+    capacity_factor: float | None,
     token_sharding_axes: tuple[str, ...],
     shadow_experts: ShadowExperts | None = None,
 ) -> tuple[Float[Array, "Tlocal H"], CapacityDrops]:
@@ -975,15 +975,15 @@ def _moe_mlp_ep_ragged_a2a_local(
     tokens_per_shard = x_local.shape[0]
     topk = selected_experts_local.shape[1]
     assignments_per_shard = tokens_per_shard * topk
-    physical_capacity = int(math.ceil(capacity_factor * assignments_per_shard))
-    physical_capacity = max(local_experts, physical_capacity)
-
-    # Local experts are processed in sequential chunks so only one chunk's transport buffers
-    # are live at a time. The a2a outputs cannot be rematerialized (XLA never recomputes
-    # collectives), so unchunked they pin [capacity, H] + [TK, H] per block window and the
-    # hero step no longer fits next to NCCL's pools. Capacity splits evenly across chunks,
-    # which also makes drop clipping per-chunk.
-    chunk_experts = capacity_block_experts(local_experts)
+    # Capped dispatch splits its capacity across sequential chunks to bound live
+    # collective buffers. Dropless dispatch needs room for the entire EP group
+    # in *each* chunk, so pool all local experts into a single receiver instead.
+    if capacity_factor is None:
+        chunk_experts = local_experts
+        physical_capacity = ep_size * assignments_per_shard
+    else:
+        chunk_experts = capacity_block_experts(local_experts)
+        physical_capacity = max(local_experts, math.ceil(capacity_factor * assignments_per_shard))
     chunks = local_experts // chunk_experts
     chunk_capacity = max(chunk_experts, int(math.ceil(physical_capacity / chunks)))
 
@@ -993,18 +993,6 @@ def _moe_mlp_ep_ragged_a2a_local(
         sorted_indices = jnp.argsort(flat_selected)  # [TK]
         group_sizes = jnp.bincount(flat_selected, length=num_experts).astype(jnp.int32)  # [E]
         all_group_sizes = jax.lax.all_gather(group_sizes, "expert")  # [S, E]
-        valid_assignments = jnp.sum(all_group_sizes, dtype=jnp.int32)
-        logical_capacity = _scaled_capacity(
-            valid_assignments,
-            capacity_factor=capacity_factor,
-            divisor=ep_size,
-            minimum=local_experts,
-            maximum=physical_capacity,
-        )
-        logical_chunk_capacity = jnp.maximum(
-            (logical_capacity + chunks - 1) // chunks,
-            chunk_experts,
-        )
         shadow = None
         transport_group_sizes = all_group_sizes  # [S, E]
         if shadow_experts is not None:
@@ -1019,15 +1007,26 @@ def _moe_mlp_ep_ragged_a2a_local(
                 topk=topk,
             )
             transport_group_sizes = all_group_sizes - shadowed_by_expert
-        chunk_of_expert = (jnp.arange(num_experts, dtype=jnp.int32) % local_experts) // chunk_experts  # [E]
-        chunk_clipped_group_sizes = tuple(  # [S, E] each
-            _clip_receiver_group_sizes(
-                jnp.where(chunk_of_expert[None, :] == chunk_index, transport_group_sizes, 0),
-                local_expert_size=local_experts,
-                receiver_capacity=logical_chunk_capacity,
+        if capacity_factor is None:
+            chunk_clipped_group_sizes = (transport_group_sizes,)
+        else:
+            logical_capacity = _scaled_capacity(
+                jnp.sum(all_group_sizes, dtype=jnp.int32),
+                capacity_factor=capacity_factor,
+                divisor=ep_size,
+                minimum=local_experts,
+                maximum=physical_capacity,
             )
-            for chunk_index in range(chunks)
-        )
+            logical_chunk_capacity = jnp.maximum((logical_capacity + chunks - 1) // chunks, chunk_experts)
+            chunk_of_expert = (jnp.arange(num_experts, dtype=jnp.int32) % local_experts) // chunk_experts  # [E]
+            chunk_clipped_group_sizes = tuple(  # [S, E] each
+                _clip_receiver_group_sizes(
+                    jnp.where(chunk_of_expert[None, :] == chunk_index, transport_group_sizes, 0),
+                    local_expert_size=local_experts,
+                    receiver_capacity=logical_chunk_capacity,
+                )
+                for chunk_index in range(chunks)
+            )
         # Every expert belongs to one chunk, so summing the chunks gives each expert's accepted
         # prefix of this shard's group.
         accepted_group_sizes = sum(clipped[shard_id] for clipped in chunk_clipped_group_sizes)  # [E]
