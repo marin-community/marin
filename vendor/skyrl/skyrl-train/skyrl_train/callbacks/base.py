@@ -598,16 +598,16 @@ class CallbackHandler:
         *,
         trainer,
         pool,
-        is_fatal: Callable[[Exception], bool],
-    ) -> Dict[str, float] | None:
+        on_error: Callable[[Exception], None] | None = None,
+    ) -> Dict[str, float]:
         """Collect a callback's evaluation metrics using its error policy for recoverable errors."""
         try:
             return await callback.collect_evaluation(state, trainer=trainer, pool=pool)
         except Exception as e:
-            if is_fatal(e):
-                raise
+            if on_error is not None:
+                on_error(e)
             self._handle_error(callback, "collect_evaluation", e)
-            return None
+            return {}
 
     def _handle_error(self, callback: TrainerCallback, event: str, error: Exception) -> None:
         """Handle an error from a callback based on its error_behavior setting."""

@@ -1756,6 +1756,14 @@ class RayPPOTrainer:
             await self._sync_policy_for_rollouts(reason="evaluation")
 
     async def _collect_evaluation_metrics(self, state: TrainerState, pool: EvaluationPool) -> Dict[str, float]:
+        skipped_sources = 0
+
+        def report_error(error: Exception) -> None:
+            nonlocal skipped_sources
+            if fatal := _fatal_evaluation_error(error):
+                raise fatal
+            skipped_sources += 1
+
         async with asyncio.TaskGroup() as tasks:
             native = tasks.create_task(self.eval(evaluation_pool=pool))
             additional = [
@@ -1765,18 +1773,14 @@ class RayPPOTrainer:
                         state,
                         trainer=self,
                         pool=pool,
-                        is_fatal=lambda error: _fatal_evaluation_error(error) is not None,
+                        on_error=report_error,
                     )
                 )
                 for callback in self.callback_handler.callbacks
             ]
         metrics = native.result()
-        skipped_sources = 0
         for task in additional:
-            if (result := task.result()) is None:
-                skipped_sources += 1
-            else:
-                metrics.update(result)
+            metrics.update(task.result())
         if skipped_sources:
             metrics["eval/optional_source_failures"] = float(skipped_sources)
         return metrics
