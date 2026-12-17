@@ -8,6 +8,7 @@ import io
 import json
 import tarfile
 from functools import partial
+from pathlib import Path
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.tasks import conversation_task
@@ -32,6 +33,8 @@ REPO = f"timodonnell/{DATASET}"
 REVISION = "PENDING_PUBLICATION_COMMIT"
 VERSION = "2026.12.17.1"
 SOLUTION_PATH = "solution/answer.txt"
+STATUS_ADAPTER_PATH = "pdbthink_rl_grader.py"
+STATUS_ADAPTER = inline_resource(STATUS_ADAPTER_PATH, Path(__file__).with_name(STATUS_ADAPTER_PATH).read_bytes())
 RUBRIC = """
 The solver answers from the displayed protein coordinates without tools or external
 resources. Check that the question identifies its atoms, residues, chains or candidates
@@ -76,6 +79,7 @@ def convert(row: RawRow, context: ConversionContext, *, split: str) -> TaskSpec 
     )
     if isinstance(grader, ImportRejection):
         return grader
+    grader = grader.model_copy(update={"argv": ("python3", f"/tests/{STATUS_ADAPTER_PATH}")})
     resources = archive_resources(data)
     with tarfile.open(fileobj=io.BytesIO(row.data["solution_binary"]), mode="r:gz") as archive:
         stream = archive.extractfile(SOLUTION_PATH)
@@ -87,7 +91,7 @@ def convert(row: RawRow, context: ConversionContext, *, split: str) -> TaskSpec 
             TextMessage(role="system", content=prompt["system_prompt"]),
             TextMessage(role="user", content=prompt["user_prompt"]),
         ),
-        package=GraderPackage(grader, resources.verifier),
+        package=GraderPackage(grader, (*resources.verifier, STATUS_ADAPTER)),
     )
     return task.model_copy(
         update={

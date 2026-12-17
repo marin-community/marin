@@ -70,7 +70,7 @@ def test_training_recipe_refuses_heldout_questions(data):
 
 @pytest.fixture
 def grade(tmp_path):
-    def run(data, answer, status=None):
+    def run(data, answer, status=None, *, stop_reason=None):
         task = convert_published_row(data, data["split"])
         tests = tmp_path / "tests"
         for resource in task.resources.verifier:
@@ -81,13 +81,15 @@ def grade(tmp_path):
         response.write_text(answer)
         response.with_name("answer_status.json").write_text(json.dumps(status or {}))
         reward = tmp_path / "reward"
+        entrypoint = tests / (Path(task.grader.argv[-1]).name if stop_reason is not None else "verify.py")
         subprocess.run(
-            [sys.executable, str(tests / "verify.py")],
+            [sys.executable, str(entrypoint)],
             env={
                 **os.environ,
                 "PDBTHINK_TEST_ROOT": str(tests),
                 "PDBTHINK_ANSWER": str(response),
                 "PDBTHINK_REWARD_DIR": str(reward),
+                "TASKCOMPENDIUM_STOP_REASON": stop_reason or "",
             },
             check=True,
             capture_output=True,
@@ -105,6 +107,12 @@ def test_packaged_distance_scorer_preserves_tolerance_and_protocol_failures(grad
     assert grade(data, "")["reward"] == 0
     assert grade(data, "FINAL: 11.90", {"truncated": True})["reward"] == 0
     assert grade(data, "FINAL: 11.90", {"tool_events": ["python"]})["reward"] == 0
+
+
+@pytest.mark.parametrize("stop_reason,reward", [("stop", 1), ("length", 0), ("content_filter", 0)])
+def test_host_completion_status_reaches_the_source_verifier(grade, stop_reason, reward):
+    data = next(row for row in ROWS if row["family"] == "G01")
+    assert grade(data, "FINAL: 11.90", stop_reason=stop_reason)["reward"] == reward
 
 
 def test_partial_residue_sets_receive_zero_binary_reward(grade):
