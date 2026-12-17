@@ -391,6 +391,8 @@ Sample and full modes run the reviewed procedure below.
    machine, rerun up to twice more after an infrastructure error. At a 95% pass
    fraction, unsampled tasks can skip validation. Otherwise validate every kept
    task, retaining passes, rejecting failures and deferring unavailable results.
+   `--verification-sample-size all` skips the sample and validates every kept
+   task this way.
    Remote-judge controls use the campaign's authenticated judge endpoint outside
    the network-denied grader sandbox; credentials stay out of task specifications
    and persisted campaign evidence. This threshold is independent of sampled
