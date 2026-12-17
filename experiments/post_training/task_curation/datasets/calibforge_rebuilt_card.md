@@ -14,6 +14,8 @@ language:
 
 # CalibForge V1, rebuilt for a bounded snapshot budget
 
+Release version `2026.12.16.1`.
+
 TaskCompendium-format rebuild of the CalibForge V1 cohort, published so the RL data
 Atlas points at a converted artifact rather than at the deprecated native release.
 
@@ -40,27 +42,24 @@ so a run provisions 2,205 snapshots. This rebuild lowers each task onto a fixed,
 digest-pinned base set and stages its fixtures through the task resources and
 `environment_requirements.setup_commands` that the rollout runner executes.
 
-Every task's own instruction, fixture bytes, file modes and verifier are preserved. The
-rebuild changes the environment and the staging mechanism, not the task.
+The rebuild preserves task instructions, fixtures, file modes and grader assertions.
+It changes the environment, file staging and the way the grader records executed tests.
 
 ## Cohort
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted | 1,299 |
+| Rebuilt and admitted | 1,294 |
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
-| Excluded because its verifier fails or grades correct work at zero | 57 |
+| Excluded because its verifier fails or grades correct work at zero | 62 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
-**Twelve** distinct snapshot identities: one shared offline bake per digest-pinned
-base, four uvx warm-batch images for the ubuntu base (its 62 warm tool environments
-would exceed the provider's snapshot cap in a single image), and one dedicated image
-for the tb2 task whose graded interpreter needs torch. Every task on a base runs that
-base's single image build, which unions the grade-time needs of the base's graders;
-each uvx task rides the warm-batch image holding its tool environments (see
-Qualification).
+The release measures **17 distinct Daytona snapshot identities** with the production
+snapshot naming function. Tasks share their base's offline grader bake wherever their
+grader dependencies permit. The Ubuntu uvx tasks use warm-batch images. The tb2 Torch and
+SciPy graders and the tasks that explicitly use distro Python have additional images.
 
 ### Deferred tasks, by reason
 
@@ -91,6 +90,11 @@ silently reach the network at grade time.
 
 | Task | Reason |
 | --- | --- |
+| `contrastive_solver/software-engineering_20260513_204848_012` | the tests import RateLimiter and RateLimitManager, but the prompt never names the classes |
+| `contrastive_solver/data-processing_20260603_181444_001` | the tests require support in source_systems and stripped title prefixes, while the prompt lists mainframe,crm,web and never mentions honorifics |
+| `contrastive_solver/scientific-computing_20260611_210349_004` | the test normalises by the exact spherical shell volume, a convention the prompt does not state |
+| `contrastive_solver/debugging_20260604_144210_002` | the grader executes dbread directly although the native archive ships it with mode 0644. The test also requires four rows, while the 32-byte payload fits four or eight rows and the prompt does not specify which header field is correct |
+| `contrastive_solver/software-engineering_20260611_210349_005` | the prompt's gcc command omits zlib and the native setup deliberately excludes it. The offline grader unconditionally links with -lz |
 | `contrastive_solver/software-engineering_20260507_093408_007` | `setup_failure: segfault during pip install, reproducible at 1 worker` |
 | `contrastive_solver/mathematics_20260507_170244_001` | `verifier_failure: tests run but the archive verifier writes no CTRF report` |
 | `contrastive_solver/model-training_20260604_144210_001` | `verifier_failure: tests crash at collection, no module named torch` |
@@ -126,12 +130,12 @@ silently reach the network at grade time.
 | `contrastive_solver/security_20260613_152233_005` | `verifier_failure: the prompt defines /app/findings.txt as the decrypted contents of all messages you were able to recover, but the test requires the secure admin_portal key's could-not-decrypt note in that same file in the key: message format; where the secure-key note goes is unstated, and the correct-work rollout wrote it to analysis_summary.txt` |
 | `contrastive_solver/software-engineering_20260604_004411_001` | `verifier_failure: the instruction requires building the URL parser with Ragel, and the tb2 base ships no ragel, gcc or make (reproduced offline), so the stated solve needs network; the passing rollout hand-wrote an x86-64 ELF writer` |
 | `multi_solver/software-engineering_20260413_174325_020` | `verifier_failure: the instruction requires bcrypt password hashing, and the python:3.13-slim base ships no flask, bcrypt or jwt (reproduced offline) with the network denied, so the stated solve needs network; the passing rollout reimplemented bcrypt via ctypes` |
-| `contrastive_solver/software-engineering_20260610_112157_020` | `verifier_failure: the grader's dependency venv on the published release ships no pip or setuptools, so the test's [sys.executable, -m, pip, install, .] cannot pass; the venv fix rides the next rebuild, and the task returns when a rebuild re-qualifies it` |
+| `contrastive_solver/software-engineering_20260610_112157_020` | `verifier_failure: the grader's dependency venv on the published release ships no pip or setuptools, so the test's [sys.executable, -m, pip, install, .] cannot pass; this row failed its earlier qualification` |
 | `multi_solver/data-processing_20260414_211532_004` | `verifier_failure: the test asserts errors.json reports 26 total lines while the staged events.jsonl fixture has 25, so the correct count fails and only a miscounting program passes` |
 | `contrastive_solver/software-engineering_20260606_153537_011` | `verifier_failure: the test requires the supervisor's reported state in lowercase ('running', 'starting') while the prompt's get_status spec defines no state values` |
 | `contrastive_solver/system-administration_20260612_191200_001` | `verifier_failure: the test curls https://example.com and asserts the fetched page content at grade time, which the offline grading policy denies, and the prompt never mentions example.com` |
-| `multi_solver/data-science_20260604_002443_003` | `verifier_failure: the task's setup installs python3-numpy for the agent, but the rebuilt tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro apt packages; excluded until the grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row` |
-| `contrastive_solver/scientific-computing_20260604_002443_004` | `verifier_failure: the task's setup installs python3-rdkit for the agent, but the rebuilt tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro apt packages; excluded until the grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row` |
+| `multi_solver/data-science_20260604_002443_003` | `verifier_failure: the task's setup installs python3-numpy for the agent, but the rebuilt tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro apt packages` |
+| `contrastive_solver/scientific-computing_20260604_002443_004` | `verifier_failure: the task's setup installs python3-rdkit for the agent, but the rebuilt tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro apt packages` |
 | `multi_solver/software-engineering_20260416_172928_007` | `verifier_failure: the grader's hidden tests run venv pip install -e /app/dataproc-lib and pip install build at grade time, which need the network the offline policy denies, and unzip, which the image does not ship; the correct fix graded 0 across all 13 hidden tests` |
 | `contrastive_solver/software-engineering_20260617_210354_014` | `verifier_failure: the test asserts 'On branch main' while the prompt never names the branch and git init in the image yields master` |
 | `contrastive_solver/software-engineering_20260610_111702_022` | `verifier_failure: the manifest path and schema are hidden from the prompt, so the correct backup layout fails (3 entries vs 7 expected, KeyError on large.bin)` |
@@ -149,7 +153,7 @@ silently reach the network at grade time.
 | `contrastive_solver/system-administration_20260509_205636_002` | `verifier_failure: the test demands the backup secrets at /etc/rsyncd.secrets while the fixture config and setup use /etc/rsync.secrets and the prompt names no path` |
 | `contrastive_solver/software-engineering_20260615_143301_024` | `verifier_failure: the test comment states a header-overhead layout rule the prompt and the buddy_alloc.h header do not state, so the correct 8 x 64-byte pool layout fails` |
 | `multi_solver/debugging_20260416_184513_001` | `verifier_failure: the task makes TA-Lib work with numpy 2.2.0, but the image ships no TA-Lib and the pip install needs the index, so no offline solution exists without reimplementing talib` |
-| `contrastive_solver/data-science_20260604_193056_008` | `verifier_failure: the prompt's numpy, pandas, shapely and pyproj are visible only to the distro python the setup installs, while the rebuilt tb2 machine's agent python3 is the bare managed CPython 3.13; excluded until the grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row` |
+| `contrastive_solver/data-science_20260604_193056_008` | `verifier_failure: the prompt's numpy, pandas, shapely and pyproj are visible only to the distro python the setup installs, while the rebuilt tb2 machine's agent python3 is the bare managed CPython 3.13` |
 
 Rows 12 through 20 come from a GLM-5.3 rollout audit of the previous release, rows 22
 through 25 from a 30-row audit of this release, and rows 26 through 59 from the round-13
@@ -169,54 +173,30 @@ spec must fully describe the graded behavior, so these rows leave the cohort.
 
 ## Qualification
 
-The cohort ships no oracle solutions, so execution is qualified without one:
+The cohort ships no oracle solutions. Qualification uses untouched workspaces and
+requires a recorded grader verdict.
 
-- **Payload preservation** — every file the native recipe copies appears in the
-  rebuilt setup payload with identical bytes and mode.
-- **Setup execution** — each task's own recipe runs at start time: the rebuilt task
-  keeps the recipe's own apt and pip installs in its `setup_commands`, exactly as the
-  native task ran them (with network), and stages its fixtures through the task
-  resources. The shared bake serves only grade-time needs, so one task's recipe pins
-  can never poison another task's interpreter.
-- **Offline grading** — each base's image build executes every grade-time download
-  its graders declare: the apt packages, the astral uv bootstrap, the pip packages of
-  the system interpreter, and the warmed uvx tool environments (an in-region
-  validation showed a warmed uvx environment reruns its exact command with machine
-  network denied, and that a cold one fails). Bases whose graders warm more tool
-  environments than one image can carry split them into warm-batch images; a base
-  with more warm environments than the shared bake may carry chains them into one
-  `RUN` per batch image, and each uvx task's spec carries its batch's build. The five
-  tb2 tasks whose tests need packages beyond the verifier base get dedicated venvs in
-  the same image; their graders point at the venv's python. Grade-time `uvx`
-  invocations are rewritten to `uvx --offline`: uv revalidates stale PyPI index
-  responses (their freshness TTL is minutes), so an online uv would reach the network
-  during grading even with a warm cache — measured in-region: 7 of 10 sampled uvx
-  tasks graded offline before the rewrite, and every later machine failed. Grading
-  runs with machine network denied, matching the Stage 6 controls, and fails closed
-  when a grader still needs the network.
-- **Verifier liveness** — `verify_empty_submissions` provisions each sampled task's
-  `AgentMachine`, stages its resources, runs `setup_commands`, and grades the untouched
-  machine in place via `grade_empty_in_agent_machine`, requiring exit code 0, reward
-  below 1.0, and a positive CTRF executed-test count, with machine network denied.
-  The offline run samples every snapshot identity that can grade offline: 37 tasks
-  across the six images whose tasks need no start-time network (the other images ride
-  only tasks whose recipe installs dependencies in its start-time setup, which needs
-  the rollout's network; their graders share the same offline rewrite, so their
-  offline property is verified by construction and by the sampled tasks on sibling
-  images). This release only removes audited defect rows from 2026.12.14.1 — no
-  environment or staging change — so that qualification evidence carries over to the
-  remaining rows, and the twelve snapshot identities are unchanged.
-- **Grader isolation** — on the tb2 verifier base the machine PATH drops
-  `/opt/verifier/bin` and each task's setup makes the verifier tree read-only behind a
-  private copy of the verifier environment (the task's dependency venv when it has
-  one) that the agent's python3 resolves to, so the agent's PATH-driven installs and
-  `ensurepip` mutate the copy, not the interpreter the grader runs. This closes the
-  accidental vector the rollouts observed; an agent running as root can still reach
-  the grader's interpreter, and a private grader interpreter (also on the Debian and
-  python bases, where the grader runs on the shared system python) is queued for the
-  next rebuild. An in-region probe confirmed the tb2 base ships no
-  system Python and resolves `python3` into the verifier's interpreter tree, which is
-  why the isolation copies it.
+- **Payload preservation** — the rebuild verifies bytes and modes for each copied
+  fixture. Relative to the 2026.12.15.6 pin, it rebuilds 563 tb2 rows, drops five
+  audited contract failures, and preserves the other 735 admitted rows byte-for-byte.
+- **Setup and cutoff** — recipe setup commands run with network access. The machine
+  applies the offline cutoff before the agent or grader runs. The rebuild classifies
+  dependency-install setup commands in 306 of the 563 tb2 environments.
+- **Offline grading** — image builds install grader dependencies and warm uvx tool
+  environments. Grading invokes `uvx --offline`. The wrapper requests a CTRF
+  report for the legacy tb2 pytest script that omitted it, preserving its assertions
+  and reward rules.
+- **Verifier liveness** — the Daytona receipts record the interpreter, package
+  resolution, reward, process exit and the number of executed tests for each rebuilt
+  task. All 563 untouched workspaces graded exactly 0 with exit code 0 and
+  5,868 executed tests. The rebuild manifest records five audited
+  exclusions, four of which were among the rebuilt tb2 rows.
+- **Grader packages** — the tb2 agent keeps the interpreter selected by its native
+  image and setup. The wrapper dispatches the grader to a separate seeded virtual
+  environment. Eight tasks explicitly invoke distro Python and receive the corresponding
+  grader environment. Ordinary agent package installs resolve independently.
+  The agent and verifier share a machine with root access for system-state tasks,
+  so a root agent can still modify files used by the verifier.
 
 ## License
 
@@ -229,18 +209,19 @@ with the rest of this repository.
 
 `tasks.parquet` holds one row per admitted task: `task_spec` (the TaskCompendium spec
 the rollout consumes) and `task_sha256`. Each spec carries the instruction as its
-context, the fixtures as `all` resources, and `environment_requirements.docker_build`:
-the image the task rides — its base's shared offline bake, or the warm-batch image
-holding its uvx tool environments — whose Dockerfile executes that image's grade-time
-downloads, plus `environment_requirements.setup_commands` that stage the fixtures.
+context and the fixtures as `all` resources. The image build supplies grade-time
+dependencies, and `environment_requirements.setup_commands` stages the fixtures.
 
-Graders run in place in the agent's machine (`placement=AgentMachine()`,
-`answer_type=WORKSPACE_STATE`, `importer_revision="6"`) so system-state deliverables
-outside the working directory remain visible to the verifier. Each task's archived
-`test.sh` is staged as `/tests/test.source.sh`, byte-identical except where the
-lowering rewrites it: the grader's interpreter path points at its dependency venv,
-and every `uvx` invocation is pinned to the offline cache. The `/tests/test.sh`
-wrapper puts the verifier's interpreter back on the grader PATH, preserves exit
-status, writes `/logs/verifier/reward.json` with the numeric reward and its CTRF
-executed-test total whenever the first line of `/logs/verifier/reward.txt` is a
-single number, and emits the trailing 12 KiB of verifier stdout.
+`tb2-qualification.jsonl` records executed-test receipts for the rebuilt tb2 rows.
+`tb2-rebuild-manifest.json` records inputs, output digests, and per-task bake and
+setup details.
+
+Graders run in place in the agent's machine. The agent's final state includes
+files and running services outside the working directory. The tb2 task specs use
+importer revision 7. The other specs retain the release's importer revision 6.
+
+The wrapper stages the archived script at `/tests/test.source.sh` with the grader's
+interpreter routing and offline uvx arguments. It writes a JSON receipt containing
+the reward and executed-test count and emits the trailing verifier output. For the
+native script that forwards pytest's failure status, the wrapper requires both a
+zero reward and a positive test count to accept a completed negative verdict.

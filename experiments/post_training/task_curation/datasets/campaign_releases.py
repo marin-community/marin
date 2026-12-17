@@ -231,10 +231,10 @@ def sources() -> list[RlDataSource]:
             # imports through the canonical reader instead of the lowered-envelope one.
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.12.15.6",
+                version="2026.12.16.1",
                 repo="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
-                revision="58fccdfe71ebabcbe6334c52f781859b779aa95e",
-                expected_rows=1299,
+                revision="883c460ade70afd067d2bca64886e754638368bd",
+                expected_rows=1294,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -246,52 +246,32 @@ def sources() -> list[RlDataSource]:
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
-                daytona_snapshot_count=12,
+                daytona_snapshot_count=17,
                 daytona_count_basis=(
-                    "production snapshot_request_for_spec/snapshot_name over the 2026.12.14.1 lowered task specs, "
-                    "carried over to 2026.12.15.6 (exclusions only, all twelve identities retained): 1,299 "
-                    "specs, twelve distinct identities (seven shared per-base bakes, four ubuntu uvx warm-batch "
-                    "images, one dedicated tb2 torch venv image), zero measurement failures (release README)"
+                    "Daytona's production snapshot naming function measured 17 distinct image and "
+                    "resource identities across all 1,294 released rows. The release manifest records the counts."
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.VERIFIER_EXECUTED,
                 oversight=OversightEvidence(
                     campaign="Snowball Smartie RL",
-                    recipe_revision=(
-                        "experiments/post_training/task_curation/calibforge_rebuild.py @ " "960cae7493 (PR #12973)"
-                    ),
+                    recipe_revision="experiments/post_training/task_curation/calibforge_rebuild.py @ 95386bc10a",
                     verification=(
-                        "Offline qualification with machine network denied: 37 of 37 sampled untouched workspaces "
-                        "across every qualifiable snapshot identity graded exactly 0 with exit 0 and 381 executed "
-                        "tests recorded through the artifact path (seed 20261213). Grade-time uvx invocations are "
-                        "rewritten to --offline after measuring that uv revalidates stale PyPI index responses and "
-                        "reaches the network during grading even with a warm cache; warm tool environments are "
-                        "baked into per-base shared bakes and ubuntu warm-batch images. On the tb2 verifier base "
-                        "the agent PATH drops /opt/verifier/bin and each task's setup shields the verifier tree "
-                        "behind a read-only private interpreter copy, closing the rollout check's grader-placement "
-                        "finding. Forty-seven rollout-defect tasks (nine from the previous release's audit, four "
-                        "from this release's audit, and thirty-four from the round-13 through round-23 audits "
-                        "that followed, each confirmed against the archived verifier or an offline repro of "
-                        "the pinned base image) are excluded and recorded in the release README; three further "
-                        "audit findings stayed in because the archive documents a passing route or the tests "
-                        "never need the named tool, the two HAProxy-from-source tasks stay in because neither "
-                        "could be tied specifically to the audited row, and four rows return when the next "
-                        "rebuilds re-qualify them (the venv-pip row with the seeded venvs, and the two "
-                        "interpreter-mismatch rows with the retargeted agent interpreter)."
+                        "Every rebuilt tb2 row matched its native agent Python and resolved grader packages "
+                        "independently. With online setup and an offline cutoff, all 563 untouched tb2 workspaces "
+                        "graded exactly 0 with exit code 0 and 5,868 executed tests. Earlier offline receipts "
+                        "cover sampled non-tb2 tasks whose task specs are unchanged. The private release contains "
+                        "the per-task qualification receipts and rebuild manifest."
                     ),
-                    reviewed=1337,
-                    admitted=1299,
+                    reviewed=563,
+                    admitted=1294,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "1,299 CalibForge rebuilt tasks (2026.12.15.6 canonical TaskCompendium release, "
-                    "importer_revision 6) updating smartie-calibforge-rebuilt-v1 in place. The rebuild excludes "
-                    "57 verifier-failure tasks (forty-seven from the rollout audits), 1 pre-solved task, "
-                    "1 setup-failure task and the 115-task decontamination list, and defers 732 tasks whose "
-                    "recipes the lowering cannot express. Grading runs offline: every grade-time download is "
-                    "baked (apt, uv bootstrap, system pip pins, warmed uvx tool environments split into ubuntu "
-                    "warm-batch images), recipe installs stay in the start-time setup, and grade-time uvx runs "
-                    "--offline."
+                    "The 2026.12.16.1 release contains 1,294 tasks. It preserves the native tb2 "
+                    "agent interpreter and installs grader dependencies into separate virtual environments. "
+                    "Grading stays offline after recipe setup. Five audited contract failures were removed. "
+                    "The in-place grader shares the agent machine, where the agent retains root access."
                 ),
             ),
         ),
