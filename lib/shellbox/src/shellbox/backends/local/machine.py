@@ -1446,8 +1446,9 @@ class LocalMachineFactory(MachineFactory):
     machine starts from it with a private writable root: a bwrap ``--overlay``
     upper directory when the installed bwrap supports overlays, otherwise a clone.
     Registry inputs must be digest pinned. Only root image users are supported.
-    ``max_concurrent_machines`` caps concurrent machines per node, and a start
-    waiting for a slot is not startup work. ``reflink_required`` refuses an image
+    ``max_concurrent_machines`` caps concurrent starts per node, one slot per start
+    (a grouped task holds one, for its primary), and a start waiting for a slot is
+    not startup work. ``reflink_required`` refuses an image
     start on a host that can neither overlay nor reflink, because every such start
     would pay a full copy of the rootfs. ``ttl`` bounds the lifetime of a task.
     With delegated cgroups, command interruption preserves the task; without
@@ -1523,7 +1524,6 @@ class LocalMachineFactory(MachineFactory):
 
     @cached_property
     def bundle_parent(self) -> Path:
-        """The directory image-machine roots are created under."""
         return image_bundle_parent(self.image_cache.directory)
 
     @cached_property
@@ -1578,6 +1578,9 @@ class LocalMachineFactory(MachineFactory):
 
     async def create_task(self, spec: TaskSpec) -> Task:
         return await self._start_task(spec, admitted=None)
+
+    async def create_task_queued(self, spec: TaskSpec, admitted: asyncio.Event) -> Task:
+        return await self._start_task(spec, admitted=admitted)
 
     async def _start_task(self, spec: TaskSpec, *, admitted: asyncio.Event | None) -> Task:
         """Start named containers with private filesystems and one network."""
@@ -1768,6 +1771,28 @@ class LocalMachineFactory(MachineFactory):
             raise
         return machine
 
+    async def _image_root(
+        self, cached: PreparedLocalImage, parent: Path, overlay: bool
+    ) -> tuple[Path, asyncio.Task[Path] | None]:
+        """Make the machine's private writable root over the cached tree.
+
+        Returns the root and, for a clone, the copy task its owner must wait out
+        before the directory can be removed.
+        """
+        if overlay:
+            # The cached tree is the read-only lower layer; the machine's own root
+            # is the writable upper and holds its writes alone.
+            root = parent / "root"
+            root.mkdir()
+            (parent / "work").mkdir()
+            return root, None
+        # A clone reflinks against the cached tree when the host supports it, so one
+        # unpacked image serves every machine that starts from it.
+        cloning = asyncio.create_task(
+            asyncio.to_thread(clone_rootfs, cached.root, parent / "root", require_reflink=self._reflink_required)
+        )
+        return await asyncio.shield(cloning), cloning
+
     async def _create_image(
         self,
         spec: MachineSpec,
@@ -1808,19 +1833,7 @@ class LocalMachineFactory(MachineFactory):
         cloning: asyncio.Task[Path] | None = None
         try:
             cached = await asyncio.shield(preparation)
-            if overlay:
-                # The cached tree is the read-only lower layer; the machine's own
-                # root is the writable upper and holds its writes alone.
-                root = parent / "root"
-                root.mkdir()
-                (parent / "work").mkdir()
-            else:
-                # The clone reflinks against the cached tree when the host supports
-                # it, so one unpacked image serves every machine that starts from it.
-                cloning = asyncio.create_task(
-                    asyncio.to_thread(clone_rootfs, cached.root, parent / "root", require_reflink=self._reflink_required)
-                )
-                root = await asyncio.shield(cloning)
+            root, cloning = await self._image_root(cached, parent, overlay)
             effective = replace(spec, workdir=spec.workdir or cached.workdir)
             machine = LocalMachine(
                 effective,

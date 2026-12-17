@@ -293,13 +293,8 @@ class _TaskLease(_Lease[Task, TaskSpec]):
 
 
 async def _create_task_admitted(factory: MachineFactory, spec: TaskSpec, admitted: asyncio.Event) -> Task:
-    """Start a grouped task, reporting admission before its containers start.
-
-    A task's container starts are not separately observable, so the whole task
-    creation counts as startup work and the budget covers it.
-    """
-    admitted.set()
-    return await factory.create_task(spec)
+    """Start a grouped task, reporting admission when its primary leaves the queue."""
+    return await factory.create_task_queued(spec, admitted)
 
 
 def _with_cpu_limit_env(spec: MachineSpec) -> MachineSpec:

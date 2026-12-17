@@ -4,11 +4,14 @@
 """Measure local-backend sandbox start latency at rollout concurrency.
 
 One node, one image: the preflight unpacks the digest once into the node's
-rootfs cache, then ~200 machines start through ``LocalMachineFactory`` under the
-same admission cap and two-phase startup budget the rollout applies — the
-admission-queue wait untimed, the post-queue startup work bounded by the 600 s
-budget. A distribution that stays well inside the budget with no timeouts is the
-evidence that the local backend serves a rollout at this concurrency.
+rootfs cache, then ~200 machines start through ``LocalMachineFactory.create_queued``
+under the same admission cap and the same two-phase startup split the rollout gets
+from Shellbox — the admission-queue wait untimed, the post-queue startup work
+bounded by the 600 s budget. The repro drives the factory directly because it
+measures both phases; ``rolloutengine``'s own tests cover the same split through
+``ShellboxContext``. A distribution that stays well inside the budget with no
+timeouts is the evidence that the local backend serves a rollout at this
+concurrency.
 
 Usage (inside a privileged Iris task, from a checkout of this branch):
 
@@ -32,6 +35,7 @@ import statistics
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from rigging.filesystem.storage_path import StoragePath
@@ -60,6 +64,12 @@ goal is showing starts complete well under it.
 """
 
 
+REPORTED_FAILURES = 20
+"""How many failures the report keeps."""
+
+FAILURE_DETAIL_CHARS = 200
+"""How much of a failure's message the report keeps."""
+
 REPORT_NAME = "start-latency.json"
 """The report filename, for the task's output directory and the object-storage copy."""
 
@@ -71,11 +81,11 @@ MACHINE_MEMORY_FRACTION = 0.5
 
 
 def _cgroup_memory_mb() -> int | None:
-    """This process's cgroup memory limit in MiB, or None when it is unset or unreadable."""
+    """This process's cgroup memory limit in MiB, or None when the cgroup sets none."""
     try:
         text = Path("/sys/fs/cgroup/memory.max").read_text().strip()
-    except OSError:
-        return None
+    except FileNotFoundError:
+        return None  # No cgroup v2 limit file: nothing to size the cap from.
     if text == "max":
         return None
     return int(text) // (1024 * 1024)
@@ -208,8 +218,33 @@ def _disk_report(factory: LocalMachineFactory, cached: PreparedLocalImage, admis
     }
 
 
-async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concurrency: int) -> dict[str, object]:
-    """Start ``concurrency`` machines at once and record each one's queue wait and start latency."""
+@dataclass(frozen=True)
+class Starts:
+    """One run's start measurements."""
+
+    total_wall: float
+    succeeded: int
+    failed: int
+    latency: dict[str, float]
+    queue_wait: dict[str, float]
+    failures: list[str]
+
+    def as_report(self) -> dict[str, object]:
+        return {
+            "total_wall": round(self.total_wall, 3),
+            "succeeded": self.succeeded,
+            "failed": self.failed,
+            "latency": self.latency,
+            "queue_wait": self.queue_wait,
+            "failures": self.failures,
+        }
+
+
+async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concurrency: int) -> Starts:
+    """Start ``concurrency`` machines at once and record each one's queue wait and start latency.
+
+    A start that fails records its latency only: it never reported a queue wait.
+    """
     latencies: list[float] = []
     queue_waits: list[float] = []
     failures: list[str] = []
@@ -220,7 +255,7 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
         try:
             await machine.close()
         except Exception as error:  # teardown diagnostics only, never fatal here
-            failures.append(f"close: {type(error).__name__}: {str(error)[:200]}")
+            failures.append(f"close: {type(error).__name__}: {str(error)[:FAILURE_DETAIL_CHARS]}")
 
     async def start_one(index: int) -> None:
         started = time.monotonic()
@@ -247,11 +282,11 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
             print(f"start {index}: up in {elapsed:.1f}s (queue {queue_seconds:.1f}s)")
             probe = await machine.run(Command(("true",), timeout=60))
             if probe.exit_code != 0:
-                detail = probe.stderr.decode(errors="replace")[:200]
+                detail = probe.stderr.decode(errors="replace")[:FAILURE_DETAIL_CHARS]
                 failures.append(f"start {index}: probe exit {probe.exit_code}: {detail}")
         except Exception as error:  # the report names every failure it keeps
             latencies.append(time.monotonic() - started)
-            failures.append(f"start {index}: {type(error).__name__}: {str(error)[:200]}")
+            failures.append(f"start {index}: {type(error).__name__}: {str(error)[:FAILURE_DETAIL_CHARS]}")
             if not creation.done():
                 creation.cancel()
                 try:
@@ -259,21 +294,23 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
                 except asyncio.CancelledError:
                     pass
                 except Exception as late:  # the creation failed after the start gave up
-                    failures.append(f"start {index}: late creation {type(late).__name__}: {str(late)[:200]}")
+                    failures.append(
+                        f"start {index}: late creation {type(late).__name__}: {str(late)[:FAILURE_DETAIL_CHARS]}"
+                    )
         finally:
             waiting.cancel()
             if machine is not None:
                 await close_quietly(machine)
 
     await asyncio.gather(*(start_one(index) for index in range(concurrency)))
-    return {
-        "total_wall": round(time.monotonic() - started_all, 3),
-        "succeeded": concurrency - len(failures),
-        "failed": len(failures),
-        "latency": percentiles(latencies),
-        "queue_wait": percentiles(queue_waits),
-        "failures": failures[:20],
-    }
+    return Starts(
+        total_wall=time.monotonic() - started_all,
+        succeeded=concurrency - len(failures),
+        failed=len(failures),
+        latency=percentiles(latencies),
+        queue_wait=percentiles(queue_waits),
+        failures=failures[:REPORTED_FAILURES],
+    )
 
 
 def _publish(report: dict[str, object], output: Path, s3_output: str | None) -> None:
@@ -287,8 +324,8 @@ def _publish(report: dict[str, object], output: Path, s3_output: str | None) -> 
 
 async def main() -> int:
     args = _parse_args()
-    # The report must survive a mid-run kill: the container's stdout is
-    # block-buffered on a pipe, so an unflushed buffer is lost with the pod.
+    # Line buffering keeps the progress lines visible in the log stream while the
+    # run is up; the JSON report is written once every start has finished.
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(line_buffering=True)
 
@@ -312,8 +349,8 @@ async def main() -> int:
     prepared, cached = await _preflight(ImageCache(cache_directory, authfile=authfile), cache_directory, args.image)
     report["preflight"] = {"cached_rootfs": str(cached.root)}
 
-    # The cap comes from the same function the local deployment uses, so the
-    # queue boundary measured here is the one production applies.
+    # The cap is sized by the function a local deployment uses to size its own, so
+    # the queue boundary measured here is the one production applies.
     node_memory_mb = _cgroup_memory_mb()
     if args.max_concurrent is not None:
         admission_cap = args.max_concurrent
@@ -337,14 +374,15 @@ async def main() -> int:
 
     # A PreparedImage skips re-resolution: the preflight's verified layout is the source.
     spec = MachineSpec(prepared, workdir="", network=NetworkPolicy.DENY)
-    report["starts"] = await _measure_starts(factory, spec, args.concurrency)
+    starts = await _measure_starts(factory, spec, args.concurrency)
+    report["starts"] = starts.as_report()
     _publish(report, output, args.s3_output)
 
     if authfile is not None:
         authfile.unlink(missing_ok=True)
     print(json.dumps(report, indent=2))
     print(f"\nreport written to {output}")
-    return 0 if not report["starts"]["failures"] else 1
+    return 0 if not starts.failed else 1
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import subprocess
 import sys
 from collections.abc import Callable
 from itertools import count
@@ -70,3 +71,18 @@ def oci_image(tmp_path: Path) -> Callable[[tuple[bytes, ...], dict[str, object]]
         return PreparedImage(layout, str(manifest["digest"]), RegistryImage("offline-fixture"))
 
     return build
+
+
+@pytest.fixture
+def umoci_unpack_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record every ``umoci unpack`` the Shellbox image path runs."""
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def counting_run(args, *rest, **kwargs):
+        if "unpack" in args and str(args[0]).endswith("umoci"):
+            calls.append(list(args))
+        return real_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counting_run)
+    return calls

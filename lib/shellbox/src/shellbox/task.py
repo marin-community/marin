@@ -173,6 +173,11 @@ class MachineFactory(Protocol):
     async def create_task(self, _spec: TaskSpec, /) -> Task:
         raise UnsupportedMachineSpec("This factory does not start grouped tasks")
 
+    async def create_task_queued(self, spec: TaskSpec, admitted: asyncio.Event) -> Task:
+        """Start a grouped task, setting ``admitted`` when its primary leaves any admission queue."""
+        admitted.set()
+        return await self.create_task(spec)
+
 
 async def wait_service_ready(machine: Machine, probe: ReadinessProbe) -> None:
     """Run an image-owned readiness command within its bounded startup budget."""

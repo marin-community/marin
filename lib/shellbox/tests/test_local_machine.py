@@ -16,7 +16,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import unittest.mock as mock
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
@@ -812,7 +811,7 @@ def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_ke
                 await asyncio.wait_for(creation, 5)
             assert caught.value.args == ("original cancellation",)
             # The cancelled start leaves the digest's shared unpack tree behind,
-            # completed by the trusted unpacker, for the next start to reuse.
+            # completed by the trusted unpacker.
             assert (tree / "rootfs" / "late-write").read_text() == "completed"
         finally:
             if writer is not None and not released:
@@ -1805,7 +1804,7 @@ def test_overlay_keeper_identity_accepts_a_directory_root_marker(tmp_path):
     assert not machine._overlay_identity(tmp_path / "elsewhere", pivoted)
 
 
-def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oci_image, tmp_path):
+def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oci_image, tmp_path, umoci_unpack_calls):
     """Two machines of one digest share one node unpack and keep private writes.
 
     The first create unpacks the digest into the node cache; the second reuses that
@@ -1817,14 +1816,6 @@ def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oc
     umoci = shutil.which("umoci")
     if umoci is None:
         pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
-    calls = []
-    real_run = subprocess.run
-
-    def counting_run(args, *rest, **kwargs):
-        if "unpack" in args and str(args[0]).endswith("umoci"):
-            calls.append(list(args))
-        return real_run(args, *rest, **kwargs)
-
     factory = make_factory(umoci=Path(umoci))
     image = executable_oci_image
     spec = MachineSpec(image, workdir="/app", network=NetworkPolicy.DENY)
@@ -1841,13 +1832,11 @@ def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oc
         finally:
             await asyncio.gather(first.close(), second.close(), return_exceptions=True)
 
-    with mock.patch("shellbox.backends.local.images.subprocess.run", counting_run):
-        left, right = asyncio.run(scenario())
+    left, right = asyncio.run(scenario())
     assert left.exit_code == 0, left.stderr
     assert right.exit_code == 0, right.stderr
     assert right.stdout == b"missing", "a machine's writes must not leak into another machine"
-    # Exactly one unpack ran for both machines: the node cache, not per-start work.
-    assert len(calls) == 1
+    assert len(umoci_unpack_calls) == 1, "both machines must start from one node unpack"
 
 
 @pytest.mark.parametrize(

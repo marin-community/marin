@@ -103,23 +103,14 @@ def test_local_image_refuses_nonroot_default_user_before_unpack(tmp_path, oci_im
     assert not (cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}").exists()
 
 
-def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(tmp_path, layered_oci_image, monkeypatch):
+def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(tmp_path, layered_oci_image, umoci_unpack_calls):
     """Two callers of one digest share one cached rootfs; only the first unpacks."""
     umoci = shutil.which("umoci")
     if umoci is None:
         pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
     image = layered_oci_image
     cache = tmp_path / "rootfs-cache"
-    calls = []
-
-    real_run = subprocess.run
-
-    def counting_run(args, *rest, **kwargs):
-        if str(args[0]).endswith("umoci") and "unpack" in args:
-            calls.append(list(args))
-        return real_run(args, *rest, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", counting_run)
+    calls = umoci_unpack_calls
     first = unpack_cached_rootfs(image, cache, Path(umoci))
     second = unpack_cached_rootfs(image, cache, Path(umoci))
     assert len(calls) == 1, "the second caller must reuse the digest-keyed tree, not unpack again"

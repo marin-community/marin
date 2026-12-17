@@ -36,6 +36,10 @@ full copy of the multi-GiB rootfs. The directory is used when a same-direction
 probe passes; otherwise the OS temp root keeps the legacy location and a
 reflink-requiring factory fails closed on that host.
 """
+REFLINK_ALWAYS = "--reflink=always"
+"""A copy that fails rather than falling back, for the capability probe and a required clone."""
+REFLINK_AUTO = "--reflink=auto"
+"""A copy that reflinks when it can and falls back to a full copy otherwise."""
 UNPACK_LOCK_PREFIX = "unpack-"
 """Digest-keyed unpack lock files, one per distinct image, beside the cached rootfs trees."""
 UNPACK_TREE_PREFIX = "rootfs-"
@@ -142,18 +146,10 @@ def _try_lock(descriptor: int) -> bool:
 def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> PreparedLocalImage:
     """Return the node's unpacked rootfs for ``image``, unpacking once per digest.
 
-    The cache directory holds one rootfs tree per manifest digest under
-    ``rootfs-<digest>``, plus a per-digest lock file. Exactly one caller per
-    node holds the lock while unpacking; every other caller blocks on it and
-    then reuses the tree that landed. A released lock whose tree is missing —
-    a failed owner removed its partial unpack — makes the new holder unpack
-    itself, so one waiter retries the work rather than every start failing.
-    A tree that exists but does not verify — a SIGKILLed owner left a partial
-    unpack behind — is wiped and unpacked again by the lock holder that finds
-    it. The lock is released before returning, so the cached tree is read-only
-    shared state: callers must never write into it. A failed owner removes
-    its partial tree before releasing the lock, so a waiter never verifies a
-    half-written unpack.
+    Concurrent callers for one digest share a single unpack and get the same
+    read-only tree, which callers must never write into. A tree that does not
+    verify, or that a failed or killed owner left partial, is wiped and unpacked
+    again by whichever caller holds the digest's lock next.
     """
     cache.mkdir(parents=True, exist_ok=True)
     defaults = image_process_defaults(image)
@@ -202,12 +198,7 @@ def image_bundle_parent(cache: Path) -> Path:
 
 
 def reflink_supported(source: Path, target: Path) -> bool:
-    """Whether a copy from the ``source`` directory to the ``target`` directory can reflink.
-
-    Copies one probe file with ``cp --reflink=always`` in the real direction, since
-    ``--reflink=auto`` silently falls back to a full copy across filesystems. Probe
-    names are per call: workers on one node probe concurrently.
-    """
+    """Whether a copy from the ``source`` directory to the ``target`` directory can reflink."""
     source.mkdir(parents=True, exist_ok=True)
     target.mkdir(parents=True, exist_ok=True)
     token = f"{os.getpid()}-{uuid.uuid4().hex}"
@@ -216,7 +207,7 @@ def reflink_supported(source: Path, target: Path) -> bool:
     probe_source.write_text("reflink probe")
     try:
         result = subprocess.run(
-            ["cp", "--reflink=always", str(probe_source), str(probe_target)],
+            ["cp", REFLINK_ALWAYS, str(probe_source), str(probe_target)],
             capture_output=True,
             text=True,
         )
@@ -235,7 +226,7 @@ def clone_rootfs(source: Path, target: Path, *, require_reflink: bool = False) -
     """
     if target.exists() or target.is_symlink():
         raise FileExistsError(target)
-    reflink = "--reflink=always" if require_reflink else "--reflink=auto"
+    reflink = REFLINK_ALWAYS if require_reflink else REFLINK_AUTO
     subprocess.run(
         ["cp", "-a", reflink, str(source), str(target)],
         check=True,
