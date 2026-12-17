@@ -105,277 +105,287 @@ SHARED_UVX_WARMS = 24
 """Warm tool environments a shared bake may carry before they split into batch images."""
 
 
-SETUP_FAILURES = {
-    # Exercised through the lowered spec's own setup command in its base image: the
-    # package install segfaults reproducibly at one worker, so the task never reaches
-    # a workspace a verifier could grade.
-    "contrastive_solver/software-engineering_20260507_093408_007": (
-        "setup_failure: segfault during pip install, reproducible at 1 worker"
-    ),
-}
+SETUP_FAILURES = MappingProxyType(
+    {
+        # Exercised through the lowered spec's own setup command in its base image: the
+        # package install segfaults reproducibly at one worker, so the task never reaches
+        # a workspace a verifier could grade.
+        "contrastive_solver/software-engineering_20260507_093408_007": (
+            "setup_failure: segfault during pip install, reproducible at 1 worker"
+        ),
+    }
+)
 """Tasks excluded from the cohort because their own setup does not complete."""
 
-VERIFIER_FAILURES = {
-    "contrastive_solver/mathematics_20260507_170244_001": (
-        "verifier_failure: tests run but the archive verifier writes no CTRF report"
-    ),
-    "contrastive_solver/model-training_20260604_144210_001": (
-        "verifier_failure: tests crash at collection, no module named torch"
-    ),
-    "contrastive_solver/software-engineering_20260603_181444_011": (
-        "verifier_failure: tests crash at collection, no module named table_format"
-    ),
-    "contrastive_solver/system-administration_20260420_020307_002": (
-        "verifier_failure: tests run but the archive verifier writes no CTRF report"
-    ),
-    "contrastive_solver/system-administration_20260606_172554_003": (
-        "verifier_failure: verifier base ships no Python interpreter for pytest"
-    ),
-    "contrastive_solver/system-administration_20260610_111702_001": (
-        "verifier_failure: verifier base ships no Python interpreter for pytest"
-    ),
-    "contrastive_solver/software-engineering_20260509_154924_024": (
-        "verifier_failure: the archive verifier runs past its own declared 600 s timeout"
-    ),
-    "multi_solver/software-engineering_20260416_020953_023": (
-        "verifier_failure: the archive verifier runs past its own declared 600 s timeout"
-    ),
-    "contrastive_solver/system-administration_20260604_194036_001": (
-        "verifier_failure: tests run but the archive verifier writes no CTRF report"
-    ),
-    "contrastive_solver/data-processing_20260503_182123_004": (
-        "verifier_failure: tests run but the archive verifier writes no CTRF report"
-    ),
-    "contrastive_solver/security_20260510_062946_005": (
-        "verifier_failure: a source-text regex matches the docstring and requires the variable "
-        "names expected_sig and signature_header, which the prompt does not state"
-    ),
-    "contrastive_solver/system-administration_20260604_003113_009": (
-        "verifier_failure: the test fails on the /lib/ substring of ldd output, so only a "
-        "statically linked binary passes and the prompt does not ask for one"
-    ),
-    "multi_solver/software-engineering_20260413_174325_011": (
-        "verifier_failure: the test requires the cursor at (0, 0) on alternate-buffer entry, "
-        "which the prompt does not state"
-    ),
-    "contrastive_solver/software-engineering_20260606_172554_011": (
-        "verifier_failure: the prompt says to reject unsafe archive members but the test " "requires extract() to raise"
-    ),
-    "contrastive_solver/debugging_20260604_193056_003": (
-        "verifier_failure: the reference vector (b'\\x81\\x02', -256) contradicts the task's own "
-        "zigzag varint, which decodes 81 02 to -129, so passing requires a hard-coded special case"
-    ),
-    "contrastive_solver/data-science_20260606_153537_006": (
-        "verifier_failure: the test reads total revenue from column 1 while the prompt fixes no "
-        "column order, so the specified platform,total_orders,total_revenue layout scores 0"
-    ),
-    "contrastive_solver/software-engineering_20260508_161717_003": (
-        "verifier_failure: the tests require that a resource returns to the pool after a user "
-        "exception, a rule the prompt does not state"
-    ),
-    "multi_solver/file-operations_20260414_211453_004": (
-        "verifier_failure: the test requires dropping a fix when its GPRMC sentence is malformed "
-        "while the GPGGA sentence at the same time is valid, a rule the prompt does not give"
-    ),
-    "contrastive_solver/system-administration_20260611_210349_004": (
-        "verifier_failure: borderline, the test requires ServerSoftware=RetroMuseum/1.0 on one "
-        "caps.txt line while the prompt gives no caps.txt format and the model split the pair "
-        "across the two stock keys"
-    ),
-    "contrastive_solver/software-engineering_20260508_045920_021": (
-        "verifier_failure: the prompt says applying ! to a number raises TypeError, but the tests "
-        'use numbers as truth values (evaluate("!5") == 0.0, evaluate("5 && 3") == 1.0), so the '
-        "stated rule fails 8 of the arithmetic cases"
-    ),
-    "contrastive_solver/software-engineering_20260604_193356_013": (
-        "verifier_failure: the prompt names the system grep -E as the correctness reference, and "
-        "grep -c with no match exits 1, but test_count_flag_no_matches demands exit 0"
-    ),
-    "multi_solver/data-processing_20260416_184513_001": (
-        "verifier_failure: the test sorts timestamps as text ('2025-01-15T10:23:17Z' != "
-        "'2025-01-15T10:23:17.111Z'), so the chronologically correct order scores 0"
-    ),
-    "contrastive_solver/scientific-computing_20260424_090344_005": (
-        "verifier_failure: the test wants more than 50 output time points and a point near "
-        "t = 100, while the prompt asks only for t = 0 to 500 with under 2,500 function evaluations"
-    ),
-    "contrastive_solver/software-engineering_20260604_003113_003": (
-        "verifier_failure: the prompt says to emulate the standard timeout and names it as the "
-        "reference, but test_command_killed_by_signal_exit_status demands returncode 138 for "
-        "SIGUSR1 while a faithful timeout re-raises the signal (the reference program scores -10 "
-        "under subprocess); the tb2 base also ships no gcc or make, which the instruction requires "
-        "(rollout audit round 13)"
-    ),
-    "contrastive_solver/system-administration_20260604_002443_005": (
-        "verifier_failure: the instruction requires configuring SSSD but the recipe installs only "
-        "slapd ldap-utils openssl, the base ships no sssd, and the offline policy denies the apt "
-        "install the solve needs; the audited rollout graded 1 only through the Daytona gateway "
-        "proxy (rollout audit round 13, proxy repro on #13361)"
-    ),
-    "multi_solver/software-engineering_20260418_190236_012": (
-        "verifier_failure: test_no_blocking_code_in_async_context greps server.py for 'time.sleep(' "
-        "(docstring lines included), so the correct asyncio.to_thread fix scores 0 and the prompt "
-        "never states the source-text rule (rollout audit round 15)"
-    ),
-    "contrastive_solver/data-science_20260606_172606_005": (
-        "verifier_failure: borderline, test_match_golden compares CSV strings and the golden has "
-        "6927.11 for the exact 13 * 2804.50 * 0.19 = 6927.115 (binary-float formatting), while "
-        "decimal half-up, the natural reading of the README's '2 decimal places', gives 6927.12; "
-        "the rounding mode is unstated (rollout audit round 15)"
-    ),
-    "contrastive_solver/software-engineering_20260605_015435_006": (
-        "verifier_failure: the instruction says to install gcc/make first, but the tb2 base ships "
-        "neither (reproduced offline) and the recipe stages no toolchain, so the stated solve needs "
-        "network; only a hand-written stand-in binary graded 1 (rollout audit round 15)"
-    ),
-    "contrastive_solver/software-engineering_20260510_005520_016": (
-        "verifier_failure: the recipe deletes /usr/lib/x86_64-linux-gnu/libz.a after installing "
-        "zlib1g-dev, so the static zlib the BUILD_STATIC link needs must be rebuilt from sources "
-        "the recipe does not stage; only a hand-written zlib graded 1 (rollout audit round 15)"
-    ),
-    "contrastive_solver/software-engineering_20260617_104707_018": (
-        "verifier_failure: building the C extension needs gcc and setuptools, and the tb2 base "
-        "ships neither (reproduced offline), so the stated python3 setup.py build_ext solve needs "
-        "network (rollout audit round 15)"
-    ),
-    "contrastive_solver/security_20260613_152233_005": (
-        "verifier_failure: the prompt defines /app/findings.txt as the decrypted contents of all "
-        "messages you were able to recover, but test_admin_portal_not_decrypted requires the "
-        "secure admin_portal key's could-not-decrypt note in that same file in the key: message "
-        "format; where the secure-key note goes is unstated, and the correct-work rollout wrote "
-        "it to analysis_summary.txt (rollout audit round 17)"
-    ),
-    "contrastive_solver/software-engineering_20260604_004411_001": (
-        "verifier_failure: the instruction requires building the URL parser with Ragel, and the "
-        "tb2 base ships no ragel, gcc or make (reproduced offline), so the stated solve needs "
-        "network; the passing rollout hand-wrote an x86-64 ELF writer (rollout audit round 17)"
-    ),
-    "multi_solver/software-engineering_20260413_174325_020": (
-        "verifier_failure: the instruction requires bcrypt password hashing, and the "
-        "python:3.13-slim base ships no flask, bcrypt or jwt (reproduced offline) with the "
-        "network denied, so the stated solve needs network; the passing rollout reimplemented "
-        "bcrypt via ctypes (rollout audit round 17)"
-    ),
-    "contrastive_solver/software-engineering_20260610_112157_020": (
-        "verifier_failure: the grader's dependency venv on the published release ships no pip or "
-        "setuptools, so the test's [sys.executable, -m, pip, install, .] cannot pass; the venv "
-        "fix (seeded pip, pinned setuptools and wheel, a no-build-isolation pip.conf) rides the "
-        "next rebuild, and the task returns when a rebuild re-qualifies it (rollout audit round 17)"
-    ),
-    "multi_solver/data-processing_20260414_211532_004": (
-        "verifier_failure: the test asserts errors.json reports 26 total lines while the staged "
-        "events.jsonl fixture has 25, so the correct count fails and only a miscounting program "
-        "passes (rollout audit round 19)"
-    ),
-    "contrastive_solver/software-engineering_20260606_153537_011": (
-        "verifier_failure: the test requires the supervisor's reported state in lowercase "
-        "('running', 'starting') while the prompt's get_status spec defines no state values "
-        "(rollout audit round 19)"
-    ),
-    "contrastive_solver/system-administration_20260612_191200_001": (
-        "verifier_failure: the test curls https://example.com and asserts the fetched page "
-        "content at grade time, which the offline grading policy denies, and the prompt never "
-        "mentions example.com (rollout audit round 19)"
-    ),
-    "contrastive_solver/data-science_20260604_002443_003": (
-        "verifier_failure: the task's setup installs python3-numpy for the agent, but the rebuilt "
-        "tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro "
-        "apt packages ('No module named numpy' in the audited rollout); excluded until the "
-        "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
-        "(rollout audit round 19)"
-    ),
-    "contrastive_solver/scientific-computing_20260604_002443_004": (
-        "verifier_failure: the task's setup installs python3-rdkit for the agent, but the rebuilt "
-        "tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro "
-        "apt packages ('No module named rdkit' in the audited rollout); excluded until the "
-        "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
-        "(rollout audit round 19)"
-    ),
-    "multi_solver/software-engineering_20260416_172928_007": (
-        "verifier_failure: the grader's hidden tests run venv pip install -e /app/dataproc-lib and "
-        "pip install build at grade time, which need the network the offline policy denies (Errno "
-        "101 fetching /simple/setuptools/), and unzip, which the image does not ship; the correct "
-        "fix graded 0 across all 13 hidden tests (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/software-engineering_20260617_210354_014": (
-        "verifier_failure: the test asserts 'On branch main' while the prompt never names the "
-        "branch and git init in the image yields master (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/software-engineering_20260610_111702_022": (
-        "verifier_failure: the manifest path and schema are hidden from the prompt, so the correct "
-        "backup layout fails (3 entries vs 7 expected, KeyError on large.bin) (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/software-engineering_20260611_205750_011": (
-        "verifier_failure: the test rejects the correct exit 2 for a missing Buildfile by asserting "
-        "'No such file' not in stderr (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/data-science_20260604_002443_008": (
-        "verifier_failure: the prompt says to train a classification model with no model type, and "
-        "the test compares the metrics to a hidden reference (pr_auc mismatch) (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/file-operations_20260508_045800_004": (
-        "verifier_failure: the duplicate check rounds coordinates and flags a correct interpolated "
-        "point as a duplicate consecutive point (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/scientific-computing_20260613_152233_007": (
-        "verifier_failure: 96 q-vectors are equally closest to q = 2.0 with S from 0.2355 to 1.2303 "
-        "and the test demands S approximately 0.80 without any tie-break rule (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/software-engineering_20260606_172606_018": (
-        "verifier_failure: the prompt's log format shows [TIMESTAMP] [SEVERITY] MESSAGE while the "
-        "test requires bracketless entries (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/software-engineering_20260607_104421_012": (
-        "verifier_failure: the test requires that # or ; starts a comment only after whitespace, a "
-        "rule the prompt does not state (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/security_20260617_104707_007": (
-        "verifier_failure: the test requires path and traversal on the same attack-vector line "
-        "while the correct report wrote Directory Traversal (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/software-engineering_20260604_003814_005": (
-        "verifier_failure: the grader reads the interpreter's output with text=True and crashes on "
-        "the expected 0xff output byte (UnicodeDecodeError) before any assertion (rollout audits rounds 21-22)"
-    ),
-    "multi_solver/system-administration_20260417_112147_007": (
-        "verifier_failure: the test comment says the backend could be on 8000 or 8080 and the app "
-        "config says 8080, but the test demands port 8000 (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/software-engineering_20260604_194036_005": (
-        "verifier_failure: the duplicate-key rule is hidden behind 'see tests', which the agent "
-        "cannot see, so the correct deletion leaves 5 records where 6 are expected (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/system-administration_20260601_053159_003": (
-        "verifier_failure: the prompt says one line per alert while the test requires the whole "
-        "webhook body to carry an alerts key (rollout audits rounds 21-22)"
-    ),
-    "contrastive_solver/system-administration_20260509_205636_002": (
-        "verifier_failure: the test demands the backup secrets at /etc/rsyncd.secrets while the "
-        "fixture config and setup use /etc/rsync.secrets and the prompt names no path (rollout audit round 23)"
-    ),
-    "contrastive_solver/software-engineering_20260615_143301_024": (
-        "verifier_failure: the test comment states a header-overhead layout rule the prompt and "
-        "the buddy_alloc.h header do not state, so the correct 8 x 64-byte pool layout fails (rollout audit round 23)"
-    ),
-    "multi_solver/debugging_20260416_184513_001": (
-        "verifier_failure: the task makes TA-Lib work with numpy 2.2.0, but the image ships no "
-        "TA-Lib and the pip install needs the index, so no offline solution exists without "
-        "reimplementing talib (rollout audit round 23)"
-    ),
-    "contrastive_solver/data-science_20260604_193056_008": (
-        "verifier_failure: the prompt's numpy, pandas, shapely and pyproj are visible only to the "
-        "distro python the setup installs, while the rebuilt tb2 machine's agent python3 is the "
-        "bare managed CPython 3.13 ('No module named' in the audited rollout); excluded until the "
-        "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
-        "(rollout audit round 23)"
-    ),
-}
+VERIFIER_FAILURES = MappingProxyType(
+    {
+        "contrastive_solver/mathematics_20260507_170244_001": (
+            "verifier_failure: tests run but the archive verifier writes no CTRF report"
+        ),
+        "contrastive_solver/model-training_20260604_144210_001": (
+            "verifier_failure: tests crash at collection, no module named torch"
+        ),
+        "contrastive_solver/software-engineering_20260603_181444_011": (
+            "verifier_failure: tests crash at collection, no module named table_format"
+        ),
+        "contrastive_solver/system-administration_20260420_020307_002": (
+            "verifier_failure: tests run but the archive verifier writes no CTRF report"
+        ),
+        "contrastive_solver/system-administration_20260606_172554_003": (
+            "verifier_failure: verifier base ships no Python interpreter for pytest"
+        ),
+        "contrastive_solver/system-administration_20260610_111702_001": (
+            "verifier_failure: verifier base ships no Python interpreter for pytest"
+        ),
+        "contrastive_solver/software-engineering_20260509_154924_024": (
+            "verifier_failure: the archive verifier runs past its own declared 600 s timeout"
+        ),
+        "multi_solver/software-engineering_20260416_020953_023": (
+            "verifier_failure: the archive verifier runs past its own declared 600 s timeout"
+        ),
+        "contrastive_solver/system-administration_20260604_194036_001": (
+            "verifier_failure: tests run but the archive verifier writes no CTRF report"
+        ),
+        "contrastive_solver/data-processing_20260503_182123_004": (
+            "verifier_failure: tests run but the archive verifier writes no CTRF report"
+        ),
+        "contrastive_solver/security_20260510_062946_005": (
+            "verifier_failure: a source-text regex matches the docstring and requires the variable "
+            "names expected_sig and signature_header, which the prompt does not state"
+        ),
+        "contrastive_solver/system-administration_20260604_003113_009": (
+            "verifier_failure: the test fails on the /lib/ substring of ldd output, so only a "
+            "statically linked binary passes and the prompt does not ask for one"
+        ),
+        "multi_solver/software-engineering_20260413_174325_011": (
+            "verifier_failure: the test requires the cursor at (0, 0) on alternate-buffer entry, "
+            "which the prompt does not state"
+        ),
+        "contrastive_solver/software-engineering_20260606_172554_011": (
+            "verifier_failure: the prompt says to reject unsafe archive members but the test "
+            "requires extract() to raise"
+        ),
+        "contrastive_solver/debugging_20260604_193056_003": (
+            "verifier_failure: the reference vector (b'\\x81\\x02', -256) contradicts the task's own "
+            "zigzag varint, which decodes 81 02 to -129, so passing requires a hard-coded special case"
+        ),
+        "contrastive_solver/data-science_20260606_153537_006": (
+            "verifier_failure: the test reads total revenue from column 1 while the prompt fixes no "
+            "column order, so the specified platform,total_orders,total_revenue layout scores 0"
+        ),
+        "contrastive_solver/software-engineering_20260508_161717_003": (
+            "verifier_failure: the tests require that a resource returns to the pool after a user "
+            "exception, a rule the prompt does not state"
+        ),
+        "multi_solver/file-operations_20260414_211453_004": (
+            "verifier_failure: the test requires dropping a fix when its GPRMC sentence is malformed "
+            "while the GPGGA sentence at the same time is valid, a rule the prompt does not give"
+        ),
+        "contrastive_solver/system-administration_20260611_210349_004": (
+            "verifier_failure: borderline, the test requires ServerSoftware=RetroMuseum/1.0 on one "
+            "caps.txt line while the prompt gives no caps.txt format and the model split the pair "
+            "across the two stock keys"
+        ),
+        "contrastive_solver/software-engineering_20260508_045920_021": (
+            "verifier_failure: the prompt says applying ! to a number raises TypeError, but the tests "
+            'use numbers as truth values (evaluate("!5") == 0.0, evaluate("5 && 3") == 1.0), so the '
+            "stated rule fails 8 of the arithmetic cases"
+        ),
+        "contrastive_solver/software-engineering_20260604_193356_013": (
+            "verifier_failure: the prompt names the system grep -E as the correctness reference, and "
+            "grep -c with no match exits 1, but test_count_flag_no_matches demands exit 0"
+        ),
+        "multi_solver/data-processing_20260416_184513_001": (
+            "verifier_failure: the test sorts timestamps as text ('2025-01-15T10:23:17Z' != "
+            "'2025-01-15T10:23:17.111Z'), so the chronologically correct order scores 0"
+        ),
+        "contrastive_solver/scientific-computing_20260424_090344_005": (
+            "verifier_failure: the test wants more than 50 output time points and a point near "
+            "t = 100, while the prompt asks only for t = 0 to 500 with under 2,500 function evaluations"
+        ),
+        "contrastive_solver/software-engineering_20260604_003113_003": (
+            "verifier_failure: the prompt says to emulate the standard timeout and names it as the "
+            "reference, but test_command_killed_by_signal_exit_status demands returncode 138 for "
+            "SIGUSR1 while a faithful timeout re-raises the signal (the reference program scores -10 "
+            "under subprocess); the tb2 base also ships no gcc or make, which the instruction requires "
+            "(rollout audit round 13)"
+        ),
+        "contrastive_solver/system-administration_20260604_002443_005": (
+            "verifier_failure: the instruction requires configuring SSSD but the recipe installs only "
+            "slapd ldap-utils openssl, the base ships no sssd, and the offline policy denies the apt "
+            "install the solve needs; the audited rollout graded 1 only through the Daytona gateway "
+            "proxy (rollout audit round 13, proxy repro on #13361)"
+        ),
+        "multi_solver/software-engineering_20260418_190236_012": (
+            "verifier_failure: test_no_blocking_code_in_async_context greps server.py for 'time.sleep(' "
+            "(docstring lines included), so the correct asyncio.to_thread fix scores 0 and the prompt "
+            "never states the source-text rule (rollout audit round 15)"
+        ),
+        "contrastive_solver/data-science_20260606_172606_005": (
+            "verifier_failure: borderline, test_match_golden compares CSV strings and the golden has "
+            "6927.11 for the exact 13 * 2804.50 * 0.19 = 6927.115 (binary-float formatting), while "
+            "decimal half-up, the natural reading of the README's '2 decimal places', gives 6927.12; "
+            "the rounding mode is unstated (rollout audit round 15)"
+        ),
+        "contrastive_solver/software-engineering_20260605_015435_006": (
+            "verifier_failure: the instruction says to install gcc/make first, but the tb2 base ships "
+            "neither (reproduced offline) and the recipe stages no toolchain, so the stated solve needs "
+            "network; only a hand-written stand-in binary graded 1 (rollout audit round 15)"
+        ),
+        "contrastive_solver/software-engineering_20260510_005520_016": (
+            "verifier_failure: the recipe deletes /usr/lib/x86_64-linux-gnu/libz.a after installing "
+            "zlib1g-dev, so the static zlib the BUILD_STATIC link needs must be rebuilt from sources "
+            "the recipe does not stage; only a hand-written zlib graded 1 (rollout audit round 15)"
+        ),
+        "contrastive_solver/software-engineering_20260617_104707_018": (
+            "verifier_failure: building the C extension needs gcc and setuptools, and the tb2 base "
+            "ships neither (reproduced offline), so the stated python3 setup.py build_ext solve needs "
+            "network (rollout audit round 15)"
+        ),
+        "contrastive_solver/security_20260613_152233_005": (
+            "verifier_failure: the prompt defines /app/findings.txt as the decrypted contents of all "
+            "messages you were able to recover, but test_admin_portal_not_decrypted requires the "
+            "secure admin_portal key's could-not-decrypt note in that same file in the key: message "
+            "format; where the secure-key note goes is unstated, and the correct-work rollout wrote "
+            "it to analysis_summary.txt (rollout audit round 17)"
+        ),
+        "contrastive_solver/software-engineering_20260604_004411_001": (
+            "verifier_failure: the instruction requires building the URL parser with Ragel, and the "
+            "tb2 base ships no ragel, gcc or make (reproduced offline), so the stated solve needs "
+            "network; the passing rollout hand-wrote an x86-64 ELF writer (rollout audit round 17)"
+        ),
+        "multi_solver/software-engineering_20260413_174325_020": (
+            "verifier_failure: the instruction requires bcrypt password hashing, and the "
+            "python:3.13-slim base ships no flask, bcrypt or jwt (reproduced offline) with the "
+            "network denied, so the stated solve needs network; the passing rollout reimplemented "
+            "bcrypt via ctypes (rollout audit round 17)"
+        ),
+        "contrastive_solver/software-engineering_20260610_112157_020": (
+            "verifier_failure: the grader's dependency venv on the published release ships no pip or "
+            "setuptools, so the test's [sys.executable, -m, pip, install, .] cannot pass; the venv "
+            "fix (seeded pip, pinned setuptools and wheel, a no-build-isolation pip.conf) rides the "
+            "next rebuild, and the task returns when a rebuild re-qualifies it (rollout audit round 17)"
+        ),
+        "multi_solver/data-processing_20260414_211532_004": (
+            "verifier_failure: the test asserts errors.json reports 26 total lines while the staged "
+            "events.jsonl fixture has 25, so the correct count fails and only a miscounting program "
+            "passes (rollout audit round 19)"
+        ),
+        "contrastive_solver/software-engineering_20260606_153537_011": (
+            "verifier_failure: the test requires the supervisor's reported state in lowercase "
+            "('running', 'starting') while the prompt's get_status spec defines no state values "
+            "(rollout audit round 19)"
+        ),
+        "contrastive_solver/system-administration_20260612_191200_001": (
+            "verifier_failure: the test curls https://example.com and asserts the fetched page "
+            "content at grade time, which the offline grading policy denies, and the prompt never "
+            "mentions example.com (rollout audit round 19)"
+        ),
+        "contrastive_solver/data-science_20260604_002443_003": (
+            "verifier_failure: the task's setup installs python3-numpy for the agent, but the rebuilt "
+            "tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro "
+            "apt packages ('No module named numpy' in the audited rollout); excluded until the "
+            "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
+            "(rollout audit round 19)"
+        ),
+        "contrastive_solver/scientific-computing_20260604_002443_004": (
+            "verifier_failure: the task's setup installs python3-rdkit for the agent, but the rebuilt "
+            "tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro "
+            "apt packages ('No module named rdkit' in the audited rollout); excluded until the "
+            "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
+            "(rollout audit round 19)"
+        ),
+        "multi_solver/software-engineering_20260416_172928_007": (
+            "verifier_failure: the grader's hidden tests run venv pip install -e /app/dataproc-lib and "
+            "pip install build at grade time, which need the network the offline policy denies (Errno "
+            "101 fetching /simple/setuptools/), and unzip, which the image does not ship; the correct "
+            "fix graded 0 across all 13 hidden tests (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/software-engineering_20260617_210354_014": (
+            "verifier_failure: the test asserts 'On branch main' while the prompt never names the "
+            "branch and git init in the image yields master (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/software-engineering_20260610_111702_022": (
+            "verifier_failure: the manifest path and schema are hidden from the prompt, so the correct "
+            "backup layout fails (3 entries vs 7 expected, KeyError on large.bin) (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/software-engineering_20260611_205750_011": (
+            "verifier_failure: the test rejects the correct exit 2 for a missing Buildfile by asserting "
+            "'No such file' not in stderr (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/data-science_20260604_002443_008": (
+            "verifier_failure: the prompt says to train a classification model with no model type, and "
+            "the test compares the metrics to a hidden reference (pr_auc mismatch) (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/file-operations_20260508_045800_004": (
+            "verifier_failure: the duplicate check rounds coordinates and flags a correct interpolated "
+            "point as a duplicate consecutive point (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/scientific-computing_20260613_152233_007": (
+            "verifier_failure: 96 q-vectors are equally closest to q = 2.0 with S from 0.2355 to 1.2303 "
+            "and the test demands S approximately 0.80 without any tie-break rule (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/software-engineering_20260606_172606_018": (
+            "verifier_failure: the prompt's log format shows [TIMESTAMP] [SEVERITY] MESSAGE while the "
+            "test requires bracketless entries (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/software-engineering_20260607_104421_012": (
+            "verifier_failure: the test requires that # or ; starts a comment only after whitespace, a "
+            "rule the prompt does not state (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/security_20260617_104707_007": (
+            "verifier_failure: the test requires path and traversal on the same attack-vector line "
+            "while the correct report wrote Directory Traversal (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/software-engineering_20260604_003814_005": (
+            "verifier_failure: the grader reads the interpreter's output with text=True and crashes on "
+            "the expected 0xff output byte (UnicodeDecodeError) before any assertion (rollout audits rounds 21-22)"
+        ),
+        "multi_solver/system-administration_20260417_112147_007": (
+            "verifier_failure: the test comment says the backend could be on 8000 or 8080 and the app "
+            "config says 8080, but the test demands port 8000 (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/software-engineering_20260604_194036_005": (
+            "verifier_failure: the duplicate-key rule is hidden behind 'see tests', which the agent "
+            "cannot see, so the correct deletion leaves 5 records where 6 are expected (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/system-administration_20260601_053159_003": (
+            "verifier_failure: the prompt says one line per alert while the test requires the whole "
+            "webhook body to carry an alerts key (rollout audits rounds 21-22)"
+        ),
+        "contrastive_solver/system-administration_20260509_205636_002": (
+            "verifier_failure: the test demands the backup secrets at /etc/rsyncd.secrets while the "
+            "fixture config and setup use /etc/rsync.secrets and the prompt names no path (rollout audit round 23)"
+        ),
+        "contrastive_solver/software-engineering_20260615_143301_024": (
+            "verifier_failure: the test comment states a header-overhead layout rule the prompt and "
+            "the buddy_alloc.h header do not state, so the correct 8 x 64-byte pool layout fails "
+            "(rollout audit round 23)"
+        ),
+        "multi_solver/debugging_20260416_184513_001": (
+            "verifier_failure: the task makes TA-Lib work with numpy 2.2.0, but the image ships no "
+            "TA-Lib and the pip install needs the index, so no offline solution exists without "
+            "reimplementing talib (rollout audit round 23)"
+        ),
+        "contrastive_solver/data-science_20260604_193056_008": (
+            "verifier_failure: the prompt's numpy, pandas, shapely and pyproj are visible only to the "
+            "distro python the setup installs, while the rebuilt tb2 machine's agent python3 is the "
+            "bare managed CPython 3.13 ('No module named' in the audited rollout); excluded until the "
+            "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
+            "(rollout audit round 23)"
+        ),
+    }
+)
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
 
-PRE_SOLVED = {
-    "multi_solver/software-engineering_20260416_020953_009": "pre_solved: the untouched workspace already grades 1.0",
-}
+PRE_SOLVED = MappingProxyType(
+    {
+        "multi_solver/software-engineering_20260416_020953_009": (
+            "pre_solved: the untouched workspace already grades 1.0"
+        ),
+    }
+)
 """Tasks excluded because their own fixtures satisfy their verifier."""
 
 REPAIR_IMPORTER_REVISION = "6"
@@ -394,6 +404,9 @@ VERIFIER_REWARD_PATH = f"{VERIFIER_LOG_DIR}/reward.txt"
 VERIFIER_CTRF_PATH = f"{VERIFIER_LOG_DIR}/ctrf.json"
 VERIFIER_STDOUT_LOG = f"{VERIFIER_LOG_DIR}/test-stdout.txt"
 VERIFIER_STDOUT_TAIL_BYTES = 12288
+_UNSUPPORTED_BAKE = "requires_offline_bake_support:"
+_BAKE_EVIDENCE_LENGTH = 60
+_BAKE_PIN_CONFLICT = "requires_conflict_free_verifier_packages:"
 UV_INSTALL_COMMAND = "curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh"
 """The astral uv bootstrap the archived graders run; it must also run at build time."""
 
@@ -549,7 +562,7 @@ def _uvx_spec(statement: str, assignments: Mapping[str, str]) -> str:
             index += 1
     if index >= len(tokens) or tokens[index] != "pytest":
         command = tokens[index] if index < len(tokens) else "<none>"
-        raise DeferredRebuild("requires_offline_bake_support:uvx:" + shlex.quote(command))
+        raise DeferredRebuild(_UNSUPPORTED_BAKE + "uvx:" + shlex.quote(command))
     return " ".join(spec)
 
 
@@ -575,13 +588,13 @@ def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
             assignments[assignment.group(1)] = assignment.group(2)
             continue
         if _UNKNOWN_NETWORK.search(statement):
-            raise DeferredRebuild("requires_offline_bake_support:" + statement[:60])
+            raise DeferredRebuild(_UNSUPPORTED_BAKE + statement[:_BAKE_EVIDENCE_LENGTH])
         if re.search(r"\bapt(?:-get)?\b", statement):
             apt |= _apt_install_packages(statement)
             if _APT_INSTALL_FORM.search(statement) and not _APT_INSTALL.search(statement):
                 # apt-get -y install / apt install: an install the segment parser does
                 # not recognize would silently bake nothing.
-                raise DeferredRebuild("requires_offline_bake_support:" + statement[:60])
+                raise DeferredRebuild(_UNSUPPORTED_BAKE + statement[:_BAKE_EVIDENCE_LENGTH])
         elif "astral.sh/uv" in statement and "| sh" in statement:
             installs_uv = True
         elif re.match(rf"^{_UVX_INVOCATION}\b", statement):
@@ -589,7 +602,7 @@ def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
         elif _PIP_INSTALL.search(statement):
             pip.append(statement)
         elif re.search(r"\bcurl\b|\bwget\b", statement):
-            raise DeferredRebuild("requires_offline_bake_support:" + statement[:60])
+            raise DeferredRebuild(_UNSUPPORTED_BAKE + statement[:_BAKE_EVIDENCE_LENGTH])
     declares_ctrf = any("pytest-json-ctrf" in command or "pytest_json_ctrf" in command for command in (*pip, *uvx))
     inferred: frozenset[str] = frozenset()
     if "--ctrf" in test_sh and not uvx and not declares_ctrf:
@@ -679,7 +692,7 @@ def _apt_install_packages(statement: str) -> set[str]:
         if token in _APT_TRANSIENT_FLAGS:
             continue
         if _APT_PACKAGE.fullmatch(token) is None:
-            raise DeferredRebuild("requires_offline_bake_support:apt:" + shlex.quote(token))
+            raise DeferredRebuild(_UNSUPPORTED_BAKE + "apt:" + shlex.quote(token))
         packages.add(token)
     return packages
 
@@ -729,11 +742,7 @@ def _tb2_install(packages: tuple[str, ...], *, python: str) -> str:
 
 
 def _system_pip_install(base_ref: str, packages: tuple[str, ...]) -> str:
-    """One system-interpreter pip install for a registry base's pinned package set.
-
-    --ignore-installed: the base's apt packages (pluggy, pytest) carry no pip
-    RECORD on some distros, so pip's uninstall step would fail the shared build.
-    """
+    """Build a pip install command that can replace packages owned by apt."""
     installer = "pip3" if re.search(r"(ubuntu|debian)", base_ref) else "pip"
     return f"{installer} install --no-cache-dir --break-system-packages --ignore-installed {' '.join(packages)}"
 
@@ -848,6 +857,12 @@ def _task_grade_pins(task: VerifierBakeInput) -> dict[str, str]:
     return _grader_package_pins(task)
 
 
+@dataclass(frozen=True)
+class _UvxWarmInput:
+    commands: tuple[str, ...]
+    apt_packages: frozenset[str]
+
+
 @dataclass
 class _BaseNeeds:
     """What one base's shared bake must provide, collected across its tasks.
@@ -856,10 +871,7 @@ class _BaseNeeds:
     """
 
     apt: set[str] = field(default_factory=set)
-    uvx_tasks: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    """Task id → the task's uvx warm commands, for routing to a batch image."""
-    uvx_apt: dict[str, set[str]] = field(default_factory=dict)
-    """Task id → the task's grade-time apt needs, carried onto its batch image."""
+    uvx_tasks: dict[str, _UvxWarmInput] = field(default_factory=dict)
     interpreter_packages: dict[str, str] = field(default_factory=dict)
     distro_layers: dict[str, DistroPythonLayer] = field(default_factory=dict)
     venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
@@ -890,8 +902,7 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
         if task.needs.installs_uv or task.needs.uvx_specs:
             base.needs_uv = True
         if task.uvx_warm_batch:
-            base.uvx_tasks[task.task_id] = task.uvx_warm_batch
-            base.uvx_apt[task.task_id] = shared_apt
+            base.uvx_tasks[task.task_id] = _UvxWarmInput(task.uvx_warm_batch, frozenset(shared_apt))
         if _grades_in_own_venv(task):
             # One venv per package set, with one pin per package name. The venv is the
             # graded interpreter, so it carries only grade-time pins (the grader's
@@ -909,7 +920,7 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
         for name, package in _task_grade_pins(task).items():
             known = base.interpreter_packages.get(name)
             if known is not None and known != package:
-                raise DeferredRebuild("requires_conflict_free_verifier_packages:" + name)
+                raise DeferredRebuild(_BAKE_PIN_CONFLICT + name)
             base.interpreter_packages[name] = package
     return needs
 
@@ -933,7 +944,7 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
         commands.append(_apt_install_command(apt))
     if base.needs_uv:
         commands.append(UV_INSTALL_COMMAND)
-    warms = sorted({warm for batch in base.uvx_tasks.values() for warm in batch})
+    warms = sorted({warm for task in base.uvx_tasks.values() for warm in task.commands})
     uvx_batches, task_batches = _uvx_batch_images(base, batching=len(warms) > SHARED_UVX_WARMS)
     if warms and not uvx_batches:
         # One chained RUN: hardlinks keep the interpreter stored once per image.
@@ -969,8 +980,9 @@ def _uvx_batch_images(
     if not batching:
         return {}, {}
     batches: list[tuple[str, ...]] = []
-    heavy = sorted({batch for batch in set(base.uvx_tasks.values()) if any("torch" in warm for warm in batch)})
-    light = sorted(set(base.uvx_tasks.values()) - set(heavy))
+    task_batches = {task.commands for task in base.uvx_tasks.values()}
+    heavy = sorted(batch for batch in task_batches if any("torch" in warm for warm in batch))
+    light = sorted(task_batches - set(heavy))
     batches.extend(heavy)
     grouped: list[tuple[str, ...]] = []
     count = 0
@@ -984,14 +996,14 @@ def _uvx_batch_images(
         batches.append(tuple(warm for group in grouped for warm in group))
     images: dict[tuple[str, ...], tuple[str, ...]] = {}
     for batch in batches:
-        riders = [task_id for task_id, warm_batch in base.uvx_tasks.items() if set(warm_batch) <= set(batch)]
         apt: set[str] = set()
-        for task_id in riders:
-            apt |= base.uvx_apt.get(task_id, set())
+        for task in base.uvx_tasks.values():
+            if set(task.commands) <= set(batch):
+                apt |= task.apt_packages
         images[batch] = (_apt_install_command(apt), UV_INSTALL_COMMAND, " && ".join(sorted(batch)))
     routes = {
-        task_id: next(batch for batch in images if set(warm_batch) <= set(batch))
-        for task_id, warm_batch in base.uvx_tasks.items()
+        task_id: next(batch for batch in images if set(task.commands) <= set(batch))
+        for task_id, task in base.uvx_tasks.items()
     }
     return images, routes
 
@@ -1687,18 +1699,37 @@ def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
     return None
 
 
-def _offline_bake_commands(bake: BaseBake, path: str) -> tuple[str, ...]:
-    """Select the task image variant and append its distro Python layer when needed."""
+@dataclass(frozen=True)
+class _TaskBake:
+    commands: tuple[str, ...]
+    verifier_venv: VerifierVenv | None
+    distro_venv: VerifierVenv | None
+    kind: str
+
+
+def _task_bake(bake: BaseBake, path: str) -> _TaskBake:
+    """Select the task image, grader environments and manifest label together."""
     dedicated = bake.dedicated.get(path)
     batch_key = bake.task_batches.get(path)
+    distro = bake.distro_layers.get(path)
     if dedicated is not None:
         commands = (UV_INSTALL_COMMAND, dedicated.install)
+        kind = "dedicated"
     elif batch_key is not None:
         commands = bake.uvx_batches[batch_key]
+        kind = "uvx_batch"
+    elif distro is not None:
+        commands = bake.commands
+        kind = "distro_python"
     else:
         commands = bake.commands
-    distro = bake.distro_layers.get(path)
-    return (*commands, *distro.commands) if distro is not None else commands
+        kind = "shared" if commands else "base_image"
+    return _TaskBake(
+        commands=(*commands, *distro.commands) if distro is not None else commands,
+        verifier_venv=dedicated or bake.task_venvs.get(path),
+        distro_venv=distro.venv if distro is not None else None,
+        kind=kind,
+    )
 
 
 def _first_pass_bake_inputs(
@@ -1740,7 +1771,7 @@ def _first_pass_bake_inputs(
         task_pins = _task_grade_pins(candidate)
         conflict = next((name for name, pin in task_pins.items() if seen_pins.get((base_ref, name), pin) != pin), None)
         if conflict is not None:
-            first_pass[path] = DeferredRebuild("requires_conflict_free_verifier_packages:" + conflict)
+            first_pass[path] = DeferredRebuild(_BAKE_PIN_CONFLICT + conflict)
             continue
         seen_pins.update({(base_ref, name): pin for name, pin in task_pins.items()})
         first_pass[path] = candidate
@@ -1766,35 +1797,20 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
         if isinstance(first, DeferredRebuild):
             evidence.append(TaskEvidence(task_id=path, status=DEFERRED, reason=str(first)))
             continue
-        base_ref = first.base_ref
-        bake = bakes[base_ref]
-        venv = bake.dedicated.get(path) or bake.task_venvs.get(path)
-        distro = bake.distro_layers.get(path)
-        commands = _offline_bake_commands(bake, path)
+        bake = _task_bake(bakes[first.base_ref], path)
         try:
             rebuilt = rebuild_task(raw)
             spec = lowered_task_spec(
                 path,
                 rebuilt.task_binary,
-                offline_bake=commands,
-                verifier_venv=venv,
-                distro_venv=distro.venv if distro is not None else None,
+                offline_bake=bake.commands,
+                verifier_venv=bake.verifier_venv,
+                distro_venv=bake.distro_venv,
                 agent_path=rebuilt.agent_path,
             )
         except DeferredRebuild as error:
             evidence.append(TaskEvidence(task_id=path, status=DEFERRED, reason=str(error)))
             continue
-        if path in bake.dedicated:
-            bake_kind = "dedicated"
-        elif path in bake.task_batches:
-            bake_kind = "uvx_batch"
-        elif distro is not None:
-            bake_kind = "distro_python"
-        else:
-            bake_kind = "shared" if commands else "base_image"
-        venvs = (venv,) if venv is not None else ()
-        if distro is not None:
-            venvs = (*venvs, distro.venv)
         base_refs.append(rebuilt.base_ref)
         evidence.append(
             TaskEvidence(
@@ -1807,8 +1823,8 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
                 setup_sha256=rebuilt.setup_sha256,
                 archive_sha256=hashlib.sha256(rebuilt.task_binary).hexdigest(),
                 setup_uses_network=first.setup_uses_network,
-                bake_kind=bake_kind,
-                verifier_venvs=tuple(environment.prefix for environment in venvs),
+                bake_kind=bake.kind,
+                verifier_venvs=tuple(venv.prefix for venv in (bake.verifier_venv, bake.distro_venv) if venv is not None),
             )
         )
         records.append({"path": path, "source": path, "task_binary": rebuilt.task_binary})

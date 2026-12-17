@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tarfile
 from pathlib import Path
+from typing import NamedTuple
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -44,8 +45,8 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
     GradeTimeNeeds,
     VerifierBakeInput,
     _evidence_manifest,
-    _offline_bake_commands,
     _rebuild_cohort,
+    _task_bake,
     cohort_offline_bakes,
     grade_time_needs,
     lowered_task_spec,
@@ -175,12 +176,18 @@ def test_verifier_resources_stage_where_the_grader_reads_them():
     assert staged_fixture()[f"/tests/{TEST_SOURCE_PATH}"] == b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n"
 
 
+class WrapperRun(NamedTuple):
+    status: int
+    logs: Path
+    stdout: str
+
+
 def run_wrapper(
     staged: dict[str, bytes],
     verifier: str,
     tmp_path: Path,
     shadowed_bin: Path | None = None,
-) -> tuple[int, Path, str]:
+) -> WrapperRun:
     """Run the staged in-place wrapper against a stub verifier the way the grader does."""
     logs = tmp_path / "logs"
     logs.mkdir()
@@ -208,7 +215,7 @@ def run_wrapper(
     run = subprocess.run(
         ["bash", str(tmp_path / TEST_WRAPPER_PATH)], capture_output=True, text=True, timeout=120, env=env, cwd=workdir
     )
-    return run.returncode, logs, run.stdout
+    return WrapperRun(run.returncode, logs, run.stdout)
 
 
 def test_the_wrapper_runs_its_verifier_and_writes_the_receipt(tmp_path):
@@ -734,6 +741,9 @@ def test_uvx_warms_split_into_batch_images_when_the_shared_bake_would_bloat():
         spec = f"-p 3.13 -w pytest==8.4.1 -w tool{index}==1.0.0 -w pytest-json-ctrf==0.3.5"
         warm = f'"$HOME/.local/bin/uvx" {spec} pytest --version'
         inputs.append(VerifierBakeInput(f"task{index}", ubuntu, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(warm,)))
+    first_task = inputs[0]
+    apt_needs = grade_time_needs(_UVX_TEST_SH.replace("install -y curl", "install -y curl libpq-dev"))
+    inputs[0] = VerifierBakeInput(first_task.task_id, ubuntu, apt_needs, uvx_warm_batch=first_task.uvx_warm_batch)
     torch_warm = (
         '"$HOME/.local/bin/uvx" -p 3.11 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 '
         "-w numpy==1.26.4 --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match "
@@ -755,7 +765,8 @@ def test_uvx_warms_split_into_batch_images_when_the_shared_bake_would_bloat():
     for index in range(24):
         assert bake.task_batches[f"task{index}"] == light_key
     # Every batch image carries its riders' grade-time apt plus the uv bootstrap.
-    assert "apt-get install" in light_commands[0] and UV_INSTALL_COMMAND in light_commands[1]
+    assert "libpq-dev" in light_commands[0] and "libpq-dev" not in torch_commands[0]
+    assert UV_INSTALL_COMMAND in light_commands
 
 
 def test_cohort_bakes_merge_pip_packages_per_base_interpreter():
@@ -904,8 +915,8 @@ def test_tb2_system_graders_get_a_distro_python():
     bake = bakes[base]
     distro = bake.distro_layers["distro"]
     assert "numpy==2.2.6" in distro.venv.packages
-    assert _offline_bake_commands(bake, "distro") == (*bake.commands, *distro.commands)
-    assert _offline_bake_commands(bake, "managed") == bake.commands
+    assert _task_bake(bake, "distro").commands == (*bake.commands, *distro.commands)
+    assert _task_bake(bake, "managed").commands == bake.commands
     assert "distro" not in bake.task_venvs and "managed" not in bake.distro_layers
 
 
@@ -914,10 +925,8 @@ def test_tb2_wrapper_selects_the_baked_python_for_the_grader(tmp_path, interpret
     from_image = f"{TB2_BASE}sha256:{'0' * 64}"
     grade = f"#!/bin/bash\n{interpreter} -m pytest /tests/test_outputs.py\n"
     bake = cohort_offline_bakes([VerifierBakeInput("fixture", from_image, grade_time_needs(grade))])[from_image]
-    managed = bake.task_venvs.get("fixture")
-    distro_layer = bake.distro_layers.get("fixture")
-    distro = distro_layer.venv if distro_layer else None
-    selected = managed or distro
+    task_bake = _task_bake(bake, "fixture")
+    selected = task_bake.verifier_venv or task_bake.distro_venv
     assert selected is not None
     archive = unpack(native_task(f"FROM {from_image}\nWORKDIR /app\n"))
     archive["tests/test.sh"] = grade.encode()
@@ -925,9 +934,9 @@ def test_tb2_wrapper_selects_the_baked_python_for_the_grader(tmp_path, interpret
     spec = lowered_task_spec(
         "fixture",
         rebuilt.task_binary,
-        offline_bake=_offline_bake_commands(bake, "fixture"),
-        verifier_venv=managed,
-        distro_venv=distro,
+        offline_bake=task_bake.commands,
+        verifier_venv=task_bake.verifier_venv,
+        distro_venv=task_bake.distro_venv,
     )
     bin_dir = tmp_path / "grader" / "bin"
     bin_dir.mkdir(parents=True)
