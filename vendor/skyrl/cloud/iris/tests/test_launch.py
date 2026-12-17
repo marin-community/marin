@@ -25,7 +25,7 @@ from skyrl_train.hf_export_schema import ExportFailed
 from cloud.iris import export_hf_checkpoint, hf_model_cache, launch, task_runtime
 from cloud.iris.artifacts import CHECKPOINT_MARKER_FILENAME
 from cloud.iris.task_runtime import prepare_draft_model
-from marinskyrl.speculative_decoding import SpeculatorModelConfig
+from marinskyrl.speculative_decoding import DraftModelConfig
 from cloud.iris.hf_model_cache import HuggingFaceSnapshot, load_model_manifest
 from cloud.iris.launch import LaunchOutcome, LaunchState, execute_launch
 from cloud.iris.launch_config import load_launch_config
@@ -167,6 +167,9 @@ class LocalLaunchBackend:
             (checkpoint_root / CHECKPOINT_MARKER_FILENAME).write_text(self.checkpoint_marker)
         status = SimpleNamespace(
             state=JobState(self.outcome.job_state),
+            tasks=(),
+            error_message="",
+            exit_code=self.outcome.exit_code,
             started_at=Timestamp.from_seconds(datetime(2026, 11, 7, 1, tzinfo=timezone.utc).timestamp()),
             finished_at=Timestamp.from_seconds(datetime(2026, 11, 7, 2, tzinfo=timezone.utc).timestamp()),
         )
@@ -638,7 +641,7 @@ def test_hub_draft_is_mirrored_and_rewritten_before_gpu_submission(tmp_path, mon
     class DraftBackend(RecordingBackend):
         def launch(self, config_path):
             resolved = yaml.safe_load(config_path.read_text())
-            draft = SpeculatorModelConfig.from_mapping(
+            draft = DraftModelConfig.from_mapping(
                 resolved["skyrl"]["generator"]["speculative_decoding"]["model"], context="draft"
             )
             manifest = load_model_manifest(draft.source_uri)

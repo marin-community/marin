@@ -137,7 +137,7 @@ evaluations:
         image_build: declarative
   swebench-multilingual:
     benchmark: swebench-multilingual-100
-    protocol: full-context
+    protocol: mini-swe-agent-full-context
     run:
       concurrency: 32
       task_machine:

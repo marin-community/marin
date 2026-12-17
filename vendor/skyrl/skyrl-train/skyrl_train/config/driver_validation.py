@@ -7,6 +7,9 @@ from collections.abc import Mapping
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.secrets import require_secret
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.task_error_handling import ErrorHandlingConfig, effective_failure_treatment
 
 from marinskyrl.distillation import (
     compile_distillation_plan_from_config,
@@ -32,6 +35,7 @@ from skyrl_train.config.rollout_validation import EntrypointOperation, validate_
 from skyrl_train.config.trajectory_selection import best_of_n_sample_count, optimization_samples_per_prompt
 from skyrl_train.config.utils import (
     DATASET_ROLLOUT_OVERRIDES,
+    FAMILY_ROLLOUT_OVERRIDES,
     generation_context_limit,
     model_expert_count,
     normalize_logging_backends,
@@ -48,7 +52,6 @@ from skyrl_train.group_admission import (
     NoGroupAdvantage,
     resolve_group_advantage_invariant,
 )
-from skyrl_train.trajectory_runners.trajectory_retention_config import parse_trajectory_retention_config
 
 
 def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
@@ -179,7 +182,7 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
         algorithm.policy_loss_type == PolicyLossType.SFT and algorithm.advantage_estimator == AdvantageEstimator.UNIFORM
     )
     restrictions = [
-        ("DPO and reference-model objectives", reference_model_required(algorithm)),
+        ("reference-model objectives", reference_model_required(algorithm)),
         ("the configured loss and estimator", not supported_loss),
         ("colocated placement", cfg.trainer.placement.colocate_all),
         ("distillation", algorithm.get("distillation") is not None),
@@ -196,6 +199,31 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
             raise ValueError(f"trainer.batch_builder=worker does not support {reason}")
 
 
+def validate_loop_judge_config(cfg: DictConfig) -> None:
+    """Reject a masked-timeout judge policy whose companions are missing."""
+    judge = cfg.generator.get("loop_judge") or {}
+    if not bool(judge.get("judge_masked_timeouts", False)):
+        return
+    if not bool(judge.get("enabled", False)):
+        raise ValueError(
+            "generator.loop_judge.judge_masked_timeouts requires generator.loop_judge.enabled; "
+            "no verdict ever arrives for a masked timeout otherwise"
+        )
+    error_handling = ErrorHandlingConfig.from_mapping(OmegaConf.to_container(cfg.generator.error_handling))
+    timeout_treatment = effective_failure_treatment(AGENT_TIMEOUT_ERROR, error_handling)
+    if timeout_treatment is not ErrorTreatment.MASK:
+        raise ValueError(
+            "generator.loop_judge.judge_masked_timeouts requires AgentTimeoutError's effective "
+            f"training treatment to be mask; the error-handling overrides resolve it to "
+            f"{timeout_treatment.value}, so no judged timeout row is ever masked"
+        )
+    if bool(cfg.trainer.step_wise_training):
+        raise ValueError(
+            "generator.loop_judge.judge_masked_timeouts requires whole-trajectory projection; "
+            "step-wise training would un-mask only the deadline turn of a masked timeout"
+        )
+
+
 def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     if BatchBuilder(cfg.trainer.batch_builder) is BatchBuilder.WORKER:
         require_worker_batch_config(cfg, check_runtime_resources=check_runtime_resources)
@@ -208,6 +236,9 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     if uses_trajectory_selector:
         if cfg.trainer.step_wise_training:
             raise ValueError("best-of-N selection does not support step-wise training")
+    if cfg.trainer.step_wise_training and cfg.trainer.algorithm.advantage_estimator == AdvantageEstimator.REINFORCE_PP:
+        # Step-wise training gives every step its trajectory's single advantage; reinforce++ credits each token.
+        raise ValueError("step-wise training does not support the reinforce++ advantage estimator")
     resolve_dynamic_sampling_criteria(
         cfg.trainer.algorithm.dynamic_sampling.informative_on,
         float(cfg.trainer.algorithm.dynamic_sampling.min_reward_std),
@@ -231,6 +262,7 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     validate_objective(cfg, loss_spec=spec)
     resolve_weight_sync_pause_policy(cfg.generator)
     validate_generator_cfg(cfg, check_runtime_resources=check_runtime_resources)
+    validate_loop_judge_config(cfg)
     validate_batch_invariant_config(cfg)
     validate_hf_export_config(cfg)
     try:
@@ -311,7 +343,6 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
         raise ValueError(f"generator.backend must be 'vllm', got {cfg.generator.backend!r}")
 
     parse_trajectory_reward_shaping_config(cfg.generator.get("trajectory_reward_shaping"))
-    parse_trajectory_retention_config(cfg.generator.get("trajectory_retention"))
     overrides = OmegaConf.select(cfg, DATASET_ROLLOUT_OVERRIDES, default={})
     if not isinstance(overrides, Mapping):
         raise ValueError(f"{DATASET_ROLLOUT_OVERRIDES} must map dataset names to rollout limits")
@@ -326,6 +357,13 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
                 raise ValueError(f"{path}.{field} must be a supported positive rollout limit")
             if field == "max_tokens" and value >= context_limit:
                 raise ValueError(f"{path}.{field} must be below {context_limit}")
+    family_overrides = OmegaConf.select(cfg, FAMILY_ROLLOUT_OVERRIDES, default={})
+    for family, settings in family_overrides.items():
+        path = f"{FAMILY_ROLLOUT_OVERRIDES}[{family!r}]"
+        if not isinstance(family, str) or not family or not isinstance(settings, Mapping):
+            raise ValueError(f"{path} must name a selection family and map its settings")
+        if unknown := set(settings) - {"session", "task_machine"}:
+            raise ValueError(f"{path} sets unknown sections: {', '.join(sorted(unknown))}")
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (

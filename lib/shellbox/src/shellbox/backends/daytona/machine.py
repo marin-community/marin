@@ -15,14 +15,17 @@ import shlex
 import stat
 import tarfile
 import tempfile
+import time
 import uuid
 from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import wraps
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
+from typing import Concatenate, ParamSpec, TypeVar
 
 from daytona import (
     AsyncDaytona,
@@ -37,12 +40,14 @@ from daytona import (
     DaytonaTimeoutError,
     DaytonaValidationError,
     ExecuteResponse,
+    Image,
     SandboxState,
 )
 from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
 
 from shellbox.backends.daytona.errors import (
+    DAYTONA_CREATE_OPERATION,
     DAYTONA_DELETE_OPERATION,
     daytona_error_identity,
     daytona_operation_failure,
@@ -124,6 +129,8 @@ CUTOFF_ALLOW_LIST = "192.0.2.0/24"
 OFFLINE_NETWORK: Mapping[str, str | bool] = {"network_allow_list": CUTOFF_ALLOW_LIST}
 CUTOFF_TIMEOUT = 60.0
 CUTOFF_POLL = 5.0
+OPEN_EGRESS_RETRIES = 2
+EGRESS_RETRY_LABEL = "shellbox.egress_retry"
 PROBE_OPEN = "OPEN"
 PROBE_CLOSED = "CLOSED"
 PROBE_UNAVAILABLE = "NO_PROBE"
@@ -213,7 +220,10 @@ async def _create_sandbox(
             await sleep(delay)
         except (DaytonaConnectionError, DaytonaTimeoutError) as error:
             # A connection that cannot succeed, such as one whose TLS certificate fails verification, is permanent.
-            if daytona_error_identity(error, operation="create").retry_disposition is RetryDisposition.PERMANENT:
+            if (
+                daytona_error_identity(error, operation=DAYTONA_CREATE_OPERATION).retry_disposition
+                is RetryDisposition.PERMANENT
+            ):
                 raise
             await retry_or_raise(error, "Lost the connection to Daytona creating")
         except DaytonaError as error:
@@ -272,19 +282,71 @@ async def _stop_keepalive(task: asyncio.Task[None]) -> None:
         await task
 
 
-async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
-    """Delete the sandbox, retrying gateway errors and state changes until the interrupt deadline.
+class _OpenEgress(Exception):
+    """A completed offline egress probe still reported open egress when polling ended."""
 
-    When the deadline expires, raise the last retried provider error rather than a bare timeout.
+
+def _declarative_image(source: RegistryImage | DockerfileSource, retry_token: str | None) -> str | Image:
+    """Build the declarative image for a start attempt, busting runner cache on egress retries."""
+    image = daytona_image(source)
+    if retry_token is None:
+        return image
+    declarative = Image.base(image) if isinstance(image, str) else image
+    label = f'LABEL {EGRESS_RETRY_LABEL}="{retry_token}"'
+    commands = [label] if declarative.dockerfile().endswith("\n") else ["", label]
+    return declarative.dockerfile_commands(commands)
+
+
+async def _log_open_egress(client: AsyncDaytona, sandbox: AsyncSandbox, name: str, *, deadline: float) -> None:
+    """Log the runner that left an offline sandbox open, refreshing the sandbox record when possible."""
+    runner_id = sandbox.runner_id
+    refresh_timeout = min(INTERRUPT_TIMEOUT, deadline - asyncio.get_running_loop().time())
+    if refresh_timeout > 0:
+        try:
+            async with asyncio.timeout(refresh_timeout):
+                refreshed = await client.get(name)
+            runner_id = refreshed.runner_id
+        except (DaytonaError, TimeoutError) as lookup_error:
+            logger.warning(
+                "Could not refresh runner_id for open Daytona sandbox=%s (%s): %s",
+                sandbox.id,
+                name,
+                lookup_error,
+            )
+    logger.warning(
+        "Discarding offline Daytona sandbox=%s runner_id=%s probe=%s",
+        sandbox.id,
+        runner_id,
+        PROBE_OPEN,
+    )
+
+
+async def _delete_named_sandbox(
+    client: AsyncDaytona,
+    name: str,
+    *,
+    wait: bool = False,
+    timeout: float | None = None,
+) -> None:
+    """Delete the sandbox, retrying gateway errors and state changes until ``timeout`` expires.
+
+    When ``timeout`` expires after a retried provider error, raise that error rather than a bare timeout.
     """
     backoff = ExponentialBackoff(initial=1, maximum=4, factor=2, jitter=0)
     retried: DaytonaError | None = None
+    effective_timeout = INTERRUPT_TIMEOUT if timeout is None else timeout
+    loop = asyncio.get_running_loop()
+    delete_deadline = loop.time() + effective_timeout
     try:
-        async with asyncio.timeout(INTERRUPT_TIMEOUT):
+        async with asyncio.timeout_at(delete_deadline):
             while True:
                 try:
                     sandbox = await client.get(name)
-                    await client.delete(sandbox)
+                    if wait:
+                        remaining = max(1.0, delete_deadline - loop.time())
+                        await client.delete(sandbox, timeout=remaining, wait=True)
+                    else:
+                        await client.delete(sandbox)
                     return
                 except DaytonaNotFoundError:
                     return
@@ -305,10 +367,14 @@ async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
                     )
                     retried = error
                 await sleep(backoff.next_interval())
-    except TimeoutError:
-        if retried is None:
-            raise
-        raise retried from None
+    except TimeoutError as error:
+        if retried is not None:
+            raise retried from None
+        if wait:
+            raise MachineOperationFailed(
+                f"Daytona sandbox {name} did not reach destroyed state within {effective_timeout:.1f}s"
+            ) from error
+        raise
 
 
 @asynccontextmanager
@@ -412,6 +478,31 @@ class DaytonaOutputUnavailable(ConnectionError):
     """A command ran, but its output could not be read back from the sandbox."""
 
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _sandbox_errors(
+    operation: str,
+) -> Callable[
+    [Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]]],
+    Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]],
+]:
+    """``machine_errors`` for a machine method, recording the machine's sandbox in the failure."""
+
+    def decorate(
+        method: Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]],
+    ) -> Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]]:
+        @wraps(method)
+        async def wrapper(machine: "DaytonaMachine", *args: _P.args, **kwargs: _P.kwargs) -> _T:
+            async with machine_errors(operation, machine.sandbox):
+                return await method(machine, *args, **kwargs)
+
+        return wrapper
+
+    return decorate
+
+
 class DaytonaMachine(ProcessMachine):
     """One Daytona sandbox. Each command gets a fresh process and shared files."""
 
@@ -473,7 +564,7 @@ class DaytonaMachine(ProcessMachine):
         await self._require_user_switch()
         return ("su", "-s", "/bin/sh", "-m", user, "--session-command", shlex.join(argv))
 
-    @machine_errors("open_process")
+    @_sandbox_errors("open_process")
     async def open_process(self, command: Command) -> DaytonaProcessSession:
         """Attach persistent binary pipes through one provider session and log stream."""
         self._require_open()
@@ -660,7 +751,7 @@ class DaytonaMachine(ProcessMachine):
     async def open_process_scope(self) -> ProcessScope:
         raise UnsupportedMachineSpec("Daytona does not provide confirmed scoped descendant teardown")
 
-    @machine_errors("run")
+    @_sandbox_errors("run")
     async def run(self, command: Command) -> Result:
         self._require_open()
         if not command.argv:
@@ -813,7 +904,7 @@ class DaytonaMachine(ProcessMachine):
         else:
             await upload_resource_archive(self, resource)
 
-    @machine_errors("upload")
+    @_sandbox_errors("upload")
     async def upload(self, source: Path, target: str) -> None:
         self._require_open()
         # Each transfer rewrites its target, so a transfer that lost its connection starts over.
@@ -850,7 +941,7 @@ class DaytonaMachine(ProcessMachine):
         if result.exit_code:
             raise RuntimeError(f"Failed to upload {source}: {result.result}")
 
-    @machine_errors("download")
+    @_sandbox_errors("download")
     async def download(self, source: str, target: Path) -> None:
         self._require_open()
         async with self._provider_failures():
@@ -883,7 +974,7 @@ class DaytonaMachine(ProcessMachine):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    @machine_errors("block_network")
+    @_sandbox_errors("block_network")
     async def block_network(self) -> None:
         """Switch the running sandbox to the offline allow-list, then prove from inside it that egress is closed."""
         self._require_open()
@@ -892,10 +983,12 @@ class DaytonaMachine(ProcessMachine):
             # The probes poll for CUTOFF_TIMEOUT; the last one may then run for one command timeout.
             async with asyncio.timeout(CUTOFF_TIMEOUT + INTERRUPT_TIMEOUT):
                 await _require_no_egress(self.sandbox)
+        except _OpenEgress as error:
+            raise MachineOperationFailed(str(error)) from None
         except TimeoutError as error:
             raise MachineOperationFailed("The Daytona sandbox's egress probe did not answer") from error
 
-    @machine_errors(DAYTONA_DELETE_OPERATION)
+    @_sandbox_errors(DAYTONA_DELETE_OPERATION)
     async def close(self) -> None:
         await self._close_owned()
 
@@ -943,26 +1036,39 @@ async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None =
         raise ConnectionError(f"Daytona cannot reach new sandbox {sandbox.id}: {error}") from error
 
 
-async def _require_no_egress(sandbox: AsyncSandbox) -> None:
+async def _require_no_egress(sandbox: AsyncSandbox, *, deadline: float | None = None) -> None:
     """Prove from inside the sandbox, as root, that public addresses refuse TCP connections.
 
     The provider applies a network policy asynchronously, so the probe repeats every ``CUTOFF_POLL`` seconds for
-    up to ``CUTOFF_TIMEOUT`` seconds. Only a completed probe that answers CLOSED passes.
+    up to ``CUTOFF_TIMEOUT`` seconds. If ``deadline`` arrives after a completed ``OPEN`` answer, that ``OPEN``
+    result is raised instead of a startup timeout. Only a completed probe that answers CLOSED passes.
     """
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + CUTOFF_TIMEOUT
-    while True:
-        probe = await _startup_command(sandbox, egress_probe(EGRESS_PROBE_TARGETS))
-        # The provider may print shell diagnostics, such as a failed getcwd, before the script's answer.
-        answer = (probe.result.strip().splitlines() or [""])[-1]
-        if (probe.exit_code == 0 and answer != PROBE_OPEN) or loop.time() >= deadline:
-            break
-        await asyncio.sleep(CUTOFF_POLL)
+    poll_deadline = loop.time() + CUTOFF_TIMEOUT
+    last_open_result: str | None = None
+    try:
+        async with asyncio.timeout_at(deadline):
+            while True:
+                probe = await _startup_command(sandbox, egress_probe(EGRESS_PROBE_TARGETS))
+                # The provider may print shell diagnostics, such as a failed getcwd, before the script's answer.
+                answer = (probe.result.strip().splitlines() or [""])[-1]
+                if probe.exit_code == 0 and answer == PROBE_OPEN:
+                    last_open_result = probe.result.strip()
+                if (probe.exit_code == 0 and answer != PROBE_OPEN) or loop.time() >= poll_deadline:
+                    break
+                await asyncio.sleep(CUTOFF_POLL)
+    except TimeoutError:
+        if last_open_result is not None:
+            raise _OpenEgress(
+                f"The Daytona sandbox has egress although its network is blocked: {last_open_result!r}"
+            ) from None
+        raise
     # The SDK reports a missing exit status as None, which is not a completed probe.
     if probe.exit_code != 0 or answer != PROBE_CLOSED:
-        raise MachineOperationFailed(
-            f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
-        )
+        message = f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
+        if probe.exit_code == 0 and answer == PROBE_OPEN:
+            raise _OpenEgress(message)
+        raise MachineOperationFailed(message)
 
 
 async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
@@ -1059,13 +1165,36 @@ class DaytonaMachineFactory(MachineFactory):
             backend=self.backend,
         )
 
-    @machine_errors("create")
+    @machine_errors(DAYTONA_CREATE_OPERATION)
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
+        timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        attempt = 0
+        while True:
+            try:
+                return await self._create_once(spec, timeout, deadline, attempt=attempt)
+            except _OpenEgress as error:
+                # Only replace a sandbox before it has been handed to the caller for setup.
+                timeout = deadline - loop.time()
+                if attempt == OPEN_EGRESS_RETRIES or timeout <= 0:
+                    raise MachineOperationFailed(str(error)) from None
+                attempt += 1
+
+    async def _create_once(
+        self,
+        spec: MachineSpec,
+        timeout: float,
+        deadline: float,
+        *,
+        attempt: int,
+    ) -> DaytonaMachine:
+        started = time.monotonic()
         network = self._network_parameters(spec)
+        loop = asyncio.get_running_loop()
         async with AsyncExitStack() as lifetime:
             client = await lifetime.enter_async_context(_open_client(self._clients()))
-            timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-            async with asyncio.timeout(timeout) as startup, AsyncExitStack() as build:
+            async with asyncio.timeout_at(deadline), AsyncExitStack() as build:
                 source = build.enter_context(stage_image(self._check_spec(spec)))
                 request = snapshot_request_for_spec(replace(spec, source=source))
                 name = f"shellbox-{uuid.uuid4().hex}"
@@ -1084,10 +1213,21 @@ class DaytonaMachineFactory(MachineFactory):
                     snapshot_name = await ensure_snapshot(client, request)
                     params = CreateSandboxFromSnapshotParams(snapshot=snapshot_name, **sandbox_fields)
                 else:
+                    retry_token = name if attempt > 0 else None
                     params = CreateSandboxFromImageParams(
-                        image=daytona_image(request.source), resources=request.resources, **sandbox_fields
+                        image=_declarative_image(request.source, retry_token),
+                        resources=request.resources,
+                        **sandbox_fields,
                     )
-                lifetime.push_async_callback(_delete_named_sandbox, client, name)
+                wait_for_destruction = False
+
+                async def cleanup() -> None:
+                    remaining = deadline - loop.time()
+                    wait = wait_for_destruction and remaining > 0
+                    delete_timeout = max(INTERRUPT_TIMEOUT, remaining) if wait else None
+                    await _delete_named_sandbox(client, name, wait=wait, timeout=delete_timeout)
+
+                lifetime.push_async_callback(cleanup)
                 try:
                     sandbox = await _create_sandbox(client, params, timeout=timeout)
                 except (ConnectionError, DaytonaError) as error:
@@ -1095,7 +1235,9 @@ class DaytonaMachineFactory(MachineFactory):
                     # must finish deleting it by name before Shellbox sees a startup refusal.
                     provider_error = error if isinstance(error, DaytonaError) else error.__cause__
                     if isinstance(provider_error, DaytonaError):
-                        failure = daytona_operation_failure(provider_error, operation="create")
+                        failure = daytona_operation_failure(
+                            provider_error, operation=DAYTONA_CREATE_OPERATION, elapsed=time.monotonic() - started
+                        )
                         if failure.retry_disposition is RetryDisposition.TRANSIENT:
                             raise MachineStartupRefused("Daytona sandbox creation failed", failure=failure) from error
                     raise
@@ -1103,21 +1245,28 @@ class DaytonaMachineFactory(MachineFactory):
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
             try:
-                async with asyncio.timeout_at(startup.when()):
-                    effective_spec = await _prepared_spec(sandbox, spec)
+                async with machine_errors("start", sandbox):
+                    async with asyncio.timeout_at(deadline):
+                        effective_spec = await _prepared_spec(sandbox, spec)
                     if self._offline(spec):
-                        await _require_no_egress(sandbox)
+                        try:
+                            await _require_no_egress(sandbox, deadline=deadline)
+                        except _OpenEgress:
+                            wait_for_destruction = attempt < OPEN_EGRESS_RETRIES
+                            await _log_open_egress(client, sandbox, name, deadline=deadline)
+                            raise
+                    machine = DaytonaMachine(
+                        sandbox,
+                        effective_spec,
+                        lifetime,
+                        output_collection_timeout=self.output_collection_timeout,
+                    )
+                    if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
+                        async with asyncio.timeout_at(deadline):
+                            await machine._require_user_switch()
             except TimeoutError as error:
                 raise ConnectionError(
                     f"Daytona sandbox {sandbox.id} did not answer before its startup deadline"
                 ) from error
-            machine = DaytonaMachine(
-                sandbox,
-                effective_spec,
-                lifetime,
-                output_collection_timeout=self.output_collection_timeout,
-            )
-            if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
-                await machine._require_user_switch()
             machine.resources = lifetime.pop_all()
             return machine

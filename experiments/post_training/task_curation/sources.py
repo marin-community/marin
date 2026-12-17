@@ -5,6 +5,7 @@
 
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
+    big_math,
     campaign_releases,
     facet_terminal,
     fweindel,
@@ -18,6 +19,7 @@ from experiments.post_training.task_curation.datasets import (
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
 from experiments.post_training.task_curation.datasets.lean import goedel as lean_goedel
+from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
@@ -58,6 +60,7 @@ def all_sources() -> dict[str, RlDataSource]:
     sources = [
         *evaluation_sources.values(),
         *skyrl_math.sources(),
+        *big_math.sources(),
         *skyrl_code.sources(),
         *skyrl_ifeval.sources(),
         *skyrl_mcq.sources(),
@@ -78,6 +81,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *lean_proofs.sources(),
         *lean_numina.sources(),
         *lean_goedel.sources(),
+        *lean_goedel_prover_v3.sources(),
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),

@@ -23,7 +23,7 @@ OPENBAO_PUBLIC_HOST = "openbao.oa.dev"
 FINELOG_PUBLIC_HOST = "finelog.oa.dev"
 LOOM_PUBLIC_HOST = "loom.oa.dev"
 
-IRIS_SESSION_DURATION = "8h"
+IRIS_SESSION_DURATION = "24h"
 GRAFANA_SESSION_DURATION = "8h"
 SERVICE_TOKEN_DURATION = "8760h"
 
@@ -58,6 +58,7 @@ class CloudflareAccessArgs:
     traefik_target: str
     iris_allowed_email_domain: str = "openathena.ai"
     iris_allowed_emails: tuple[str, ...] = ()
+    iris_allowed_idps: tuple[str, ...] = ()
     enable_dns_cutover: bool = False
     enable_grafana_cutover: bool = False
 
@@ -68,6 +69,8 @@ class CloudflareAccessArgs:
             raise ValueError("CloudflareAccessArgs.account_id must be non-empty")
         if not self.iris_allowed_email_domain:
             raise ValueError("CloudflareAccessArgs.iris_allowed_email_domain must be non-empty")
+        if not self.iris_allowed_idps:
+            raise ValueError("CloudflareAccessArgs.iris_allowed_idps must be non-empty")
         if (self.enable_dns_cutover or self.enable_grafana_cutover) and not self.traefik_target:
             raise ValueError(
                 "CloudflareAccessArgs.traefik_target is required when "
@@ -91,7 +94,7 @@ def build_iris_human_includes(
     for email in allowed_emails:
         includes.append(
             cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
-                email=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailArgs(email=email)
+                email=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailArgs(email=pulumi.Output.secret(email))
             )
         )
     return includes
@@ -142,6 +145,7 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             domain=IRIS_PUBLIC_HOST,
             type="self_hosted",
             session_duration=IRIS_SESSION_DURATION,
+            allowed_idps=list(args.iris_allowed_idps),
             http_only_cookie_attribute=True,
             same_site_cookie_attribute="lax",
             enable_binding_cookie=True,
@@ -182,7 +186,7 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                     precedence=1,
                     includes=build_iris_human_includes(
                         email_domain=args.iris_allowed_email_domain,
-                        allowed_emails=args.iris_allowed_emails,
+                        allowed_emails=(),
                     ),
                 ),
             ],

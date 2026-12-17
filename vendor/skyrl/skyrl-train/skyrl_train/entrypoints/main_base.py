@@ -38,13 +38,10 @@ from marinskyrl.speculative_decoding import (
     runai_model_uri,
 )
 from marinskyrl.runtime_options import (
-    EvaluationRunner,
     POLICY_MODEL_ID,
     RayTeardownOwner,
     WeightSyncTransport,
-    inference_engines_required,
 )
-from skyrlrecipe.rules import static_preference_pairs_requested
 from marinskyrl.resource_locator import RolloutModelLoading
 from marinskyrl.task_sources import PreparedTaskCacheSource
 
@@ -325,10 +322,6 @@ class BasePPOExp:
         """Create the client for the run's inference engines."""
         from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient  # noqa: PLC0415
 
-        if not inference_engines_required(self.cfg):
-            logger.info("Skipping inference engines: preference-pair training reads static completions")
-            return InferenceEngineClient([], self.tokenizer, self.cfg)
-
         logger.info("Starting inference engines")
         entrypoint = STANDARD_TRAINING_ENTRYPOINT if type(self) is BasePPOExp else type(self).__module__
         inference_engines = create_ray_wrapped_inference_engines_from_config(
@@ -375,17 +368,6 @@ class BasePPOExp:
         Returns:
             PromptDataset: The training dataset.
         """
-        if static_preference_pairs_requested(self.cfg):
-            from skyrl_train.dataset.preference_pairs import PreferencePairDataset, PreferencePairFormat  # noqa: PLC0415
-
-            return PreferencePairDataset(
-                tokenizer=self.tokenizer,
-                data_format=PreferencePairFormat(self.cfg.data.preference_pair_format),
-                datasets=self.cfg.data.train_data,
-                max_prompt_length=self.cfg.trainer.max_prompt_length,
-                num_workers=8,
-                max_completion_length=self.cfg.generator.sampling_params.max_generate_length,
-            )
         prompts_dataset = self.task_dataset(self.cfg.data.train_data)
         batch_size = self.cfg.trainer.train_batch_size
         if len(prompts_dataset) < batch_size:
@@ -450,7 +432,7 @@ class BasePPOExp:
         from skyrl_train.utils.utils import get_ray_pg_ready_with_timeout  # noqa: PLC0415
 
         timeout = int(self.cfg.trainer.distributed.placement_group_timeout_seconds) if timeout is None else timeout
-        if self.cfg.trainer.placement.colocate_all and inference_engines_required(self.cfg):
+        if self.cfg.trainer.placement.colocate_all:
             pg = placement_group(
                 [{"GPU": 1, "CPU": 1}] * num_rollout_gpus(self.cfg),
                 strategy="PACK",
@@ -508,25 +490,6 @@ class BasePPOExp:
         )
         return pg
 
-    def get_trajectory_runner(self, cfg, tokenizer, inference_engine_client):
-        """Run all task families through the common rollout worker.
-
-        Returns:
-            TrajectoryRunner: The runner.
-        """
-        if static_preference_pairs_requested(cfg):
-            from skyrl_train.dataset.preference_pairs import PreferencePairFormat  # noqa: PLC0415
-            from skyrl_train.trajectory_runners.preference_pairs import PreferencePairTrajectoryRunner  # noqa: PLC0415
-
-            return PreferencePairTrajectoryRunner(
-                tokenizer,
-                data_format=PreferencePairFormat(cfg.data.preference_pair_format),
-                max_generate_length=cfg.generator.sampling_params.max_generate_length,
-                max_input_length=cfg.generator.max_input_length,
-                generator_config=cfg.generator,
-            )
-        return self.get_task_runner(cfg, inference_engine_client)
-
     def get_task_runner(self, cfg, inference_engine_client):
         """Build the shared task worker pool for training or validation."""
         from skyrl_train.rollouts.workers import RolloutWorkerPool, RolloutWorkerResources  # noqa: PLC0415
@@ -573,11 +536,6 @@ class BasePPOExp:
             callbacks=create_default_callbacks(cfg, evaluation_profiles=self.evaluation_profiles),
             inference_engine_client=inference_engine_client,
             trajectory_runner=trajectory_runner,
-            eval_trajectory_runner=(
-                self.get_task_runner(cfg, inference_engine_client)
-                if EvaluationRunner(cfg.trainer.evaluation_runner) is not EvaluationRunner.TRAINING
-                else trajectory_runner
-            ),
             colocate_pg=colocate_pg,
             ray_teardown_owner=self._ray_teardown_owner,
             shutdown_watchdog_timeout=self._shutdown_watchdog_timeout,
@@ -621,7 +579,7 @@ class BasePPOExp:
         prepared_distillation = prepare_distillation_runtime(self.cfg, tokenizer)
         inference_engine_client = self.create_inference_engine_client()
 
-        trajectory_runner: TrajectoryRunner = self.get_trajectory_runner(self.cfg, tokenizer, inference_engine_client)
+        trajectory_runner: TrajectoryRunner = self.get_task_runner(self.cfg, inference_engine_client)
 
         trainer = self.get_trainer(
             cfg=self.cfg,
@@ -693,6 +651,8 @@ class BasePPOExp:
                             asyncio.run(trainer.shutdown())
                         except Exception as error:
                             logger.warning("Error shutting down trainer: {}", error)
+                        if self._shutdown_watchdog_timeout is not None:
+                            trainer.start_exit_watchdog()
         finally:
             if trainer is not None:
                 elapsed = time.monotonic() - started - trainer.evaluation_wall_time
@@ -713,9 +673,10 @@ class BasePPOExp:
                         runtime.get("attempt_id", "unknown"),
                         type(error).__name__,
                     )
+                finally:
+                    trainer.stop_exit_watchdog()
 
 
-# The shutdown watchdog stays armed until this worker exits.
 @ray.remote(num_cpus=1, max_retries=0, max_calls=1)
 def skyrl_entrypoint(cfg: DictConfig, *, ray_teardown_owner: RayTeardownOwner):
     exp = BasePPOExp(

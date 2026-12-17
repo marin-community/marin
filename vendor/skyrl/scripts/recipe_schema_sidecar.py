@@ -12,7 +12,6 @@ from skyrl_train.config.rollout_validation import BatchPolicy, Refill
 from skyrl_train.config.trajectory_selection import TrajectorySelectorKind
 from skyrl_train.config.weight_sync_pause import WeightSyncPauseMode
 from skyrl_train.curriculum import SamplingKind, WeightingKind
-from skyrl_train.dataset.preference_pairs import PreferencePairFormat
 from skyrl_train.dynamic_sampling import DynamicSamplingRewardSource, DynamicSamplingType
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.group_admission import GroupAdvantageKind
@@ -92,7 +91,6 @@ TYPES = MappingProxyType(
         "generator.chat_template": "ChatTemplate | None",
         "generator.chat_template.source": 'Literal["name", "file"]',
         "generator.error_handling.default_error_treatment": _literal(ErrorTreatment),
-        "generator.trajectory_retention.phases": 'tuple[Literal["train", "eval"], ...]',
         "trainer.step_phase_budgets.group_admission": "Annotated[int | float, Field(ge=0)]",
         "trainer.step_phase_budgets.batch_assembly": "Annotated[int | float, Field(ge=0)]",
         "trainer.step_phase_budgets.training_preparation": "Annotated[int | float, Field(ge=0)]",
@@ -180,15 +178,7 @@ TYPES = MappingProxyType(
         "trainer.algorithm.group_admission.stall_timeout": "int | float | None",
         "trainer.distillation_token_budget": "PositiveInt | None",
         "trainer.rope_theta": "int | float | None",
-        "generator.trajectory_retention.reward_below": "int | float | None",
-        "generator.trajectory_retention.reward_above": "int | float | None",
-        "generator.trajectory_retention.eval_sample_fraction": "Annotated[int | float, Field(ge=0, le=1)] | None",
-        "generator.trajectory_retention.max_bytes_per_step": "int | None",
-        "generator.trajectory_retention.max_bytes_per_run": "int | None",
-        "generator.trajectory_retention.model_checkpoint_step": "NonNegativeInt | None",
-        "trainer.evaluation_runner": _literal(runtime_options.EvaluationRunner),
         "generator.model_loading": _literal(RolloutModelLoading),
-        "data.preference_pair_format": _literal(PreferencePairFormat),
     }
 )
 
@@ -248,7 +238,7 @@ UNDECLARED = MappingProxyType(
         "generator.speculative_decoding.model.source_uri": ("str", Ellipsis),
         "generator.speculative_decoding.model.source_identity": ("str", Ellipsis),
         "generator.speculative_decoding.num_speculative_tokens": ("PositiveInt", Ellipsis),
-        "generator.speculative_decoding.training": ("SpeculatorTraining | None", None),
+        "generator.speculative_decoding.training": ("DraftTraining | None", None),
         "generator.speculative_decoding.training.interval_steps": ("PositiveInt", Ellipsis),
         "generator.speculative_decoding.training.max_tokens_per_update": ("PositiveInt", Ellipsis),
         "generator.speculative_decoding.training.max_window_tokens": ("PositiveInt", Ellipsis),
@@ -282,7 +272,7 @@ NAMES = MappingProxyType(
         "trainer.ref.megatron_config.torch_profiler_config": "RefTorchProfilerConfig",
         "trainer.policy.megatron_config.optimizer_config_kwargs": "OptimizerConfigKwargs",
         "trainer.ref.megatron_config.optimizer_config_kwargs": "RefOptimizerConfigKwargs",
-        "generator.speculative_decoding.model": "SpeculatorModel",
-        "generator.speculative_decoding.training": "SpeculatorTraining",
+        "generator.speculative_decoding.model": "DraftModel",
+        "generator.speculative_decoding.training": "DraftTraining",
     }
 )
