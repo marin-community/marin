@@ -400,6 +400,11 @@ def full_block(
         ]
     )
     limits = block1.slots(rows, families, SANDBOX_PLACES)
+    # The pilot oversamples TaskForge, so its accepted repairs can fill more than its pool-share allocation.
+    fixed = {family: count for family, count in pilot_counts.items() if count > limits[family]}
+    if fixed:
+        remaining = block1.slots(rows, families - fixed.keys(), SANDBOX_PLACES - sum(fixed.values()))
+        limits = {**remaining, **fixed}
     print(
         "BLOCK1_AGENTIC_SCALE",
         json.dumps({"pilot": pilot, "seed": pilot_counts, "limits": limits, "candidates": len(candidates)}),
