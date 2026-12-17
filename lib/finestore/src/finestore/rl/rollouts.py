@@ -84,6 +84,7 @@ class RolloutGrade(BaseModel):
     status: GradeStatus
     score: float | None
     verdict: GradeVerdict
+    """The grader's verdict, or the archive's full-credit verdict for an acceptance score it reported without one."""
     score_min: float | None = None
     score_max: float | None = None
     failure: GradeFailure | None = None

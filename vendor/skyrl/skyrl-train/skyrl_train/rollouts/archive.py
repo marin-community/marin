@@ -220,17 +220,10 @@ _ACCEPTANCE_SOURCES = frozenset({GraderSource.OUTPUT_CAPTURE, GraderSource.SUBMI
 
 
 def _verdict(grade: GradeResult, source: GraderSource) -> GradeVerdict:
-    """Return the recorded verdict: an explicit verdict wins, else a score at the maximum passes acceptance.
-
-    A submission failure fails whatever its verdict, so a failed submission never archives as a pass. Shaping
-    grades, relative group scores and grades without a score stay ``not_reported``.
-    """
-    if grade.passed is not None:
-        return GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
-    if grade.status is Outcome.SUBMISSION_FAILURE:
-        return GradeVerdict.FAIL
-    if source not in _ACCEPTANCE_SOURCES or grade.status is not Outcome.GRADED or grade.reward is None:
-        return GradeVerdict.NOT_REPORTED
+    """Fall back to full credit for a scored task-acceptance grade; a reported verdict or a failed submission wins."""
+    if grade.passed is None and grade.status is not Outcome.SUBMISSION_FAILURE:
+        if source not in _ACCEPTANCE_SOURCES or grade.status is not Outcome.GRADED or grade.reward is None:
+            return GradeVerdict.NOT_REPORTED
     return GradeVerdict.PASS if scored_passed(grade) else GradeVerdict.FAIL
 
 

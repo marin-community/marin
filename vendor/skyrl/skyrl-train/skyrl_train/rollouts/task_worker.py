@@ -120,6 +120,12 @@ from skyrl_train.trajectory_runners.types import (
 )
 
 
+def runner_chat_template_kwargs(config: DictConfig) -> dict[str, Any]:
+    """Resolve the runner's chat template arguments from its config."""
+    configured = config.get(CHAT_TEMPLATE_KWARGS)
+    return {} if configured is None else dict(OmegaConf.to_container(configured, resolve=True))
+
+
 async def _tokenize(
     inference: InferenceEngineClient, template_kwargs: Mapping[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
@@ -473,6 +479,7 @@ class TaskRolloutWorker:
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
         dataset_overrides: Mapping[str, Mapping[str, int | float]] | None = None,
+        chat_template_kwargs: Mapping[str, Any] | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
@@ -483,7 +490,13 @@ class TaskRolloutWorker:
         self.active_requests: set[asyncio.Task] = set()
         self.closing = False
         self.shutdown_timeout = shutdown_timeout
-        self.chat_template_kwargs = dict(trajectory_runner_cfg.get("chat_template_kwargs", {}))
+        # The spec resolves these once for generation, tokenization and the archive; a caller that owns the
+        # runner config can instead let the worker resolve them.
+        self.chat_template_kwargs = (
+            runner_chat_template_kwargs(trajectory_runner_cfg)
+            if chat_template_kwargs is None
+            else dict(chat_template_kwargs)
+        )
         self.agents = agents
         self.task_health_export = task_health_export
         self.archive = archive
@@ -876,11 +889,12 @@ class TaskRolloutWorkerSpec:
         client_config = OmegaConf.merge(self.config, {"generator": {"enable_http_endpoint": False}})
         inference = InferenceEngineClient(self.engines, tokenizer, client_config)
         client = DirectModelClient(inference)
+        chat_template_kwargs = runner_chat_template_kwargs(runner_config)
         agents = None
         if configured_agents := task_sessions.get("agent_harnesses"):
             agents = TaskAgentHarnesses(
                 AgentHarnessSettings.model_validate(OmegaConf.to_container(configured_agents, resolve=True)),
-                partial(_tokenize, inference, dict(runner_config.get("chat_template_kwargs", {}))),
+                partial(_tokenize, inference, chat_template_kwargs),
             )
         machines, evaluation_machines = machine_contexts(task_sessions)
         machine_task_limit = self.config.trajectory_runner.get("max_concurrent_training_machine_tasks")
@@ -911,7 +925,8 @@ class TaskRolloutWorkerSpec:
                 export_path,
                 str(runtime.attempt_id),
                 runtime.get("run_id"),
-                OmegaConf.to_container(runner_config.get("chat_template_kwargs", {}), resolve=True),
+                chat_template_kwargs,
             ),
             dataset_overrides=OmegaConf.select(self.config, DATASET_ROLLOUT_OVERRIDES, default={}),
+            chat_template_kwargs=chat_template_kwargs,
         )

@@ -64,7 +64,7 @@ def scored_passed(grade: GradeResult) -> bool:
     """Return whether the grade reaches the task's full credit.
 
     A failed submission never passes, and an explicit grader verdict wins over
-    the score. Without a verdict, a score passes only at the grade's maximum
+    the score. Without a verdict, a score at or above the grade's maximum passes
     within ``FULL_CREDIT_TOLERANCE``, so a grade that reports no score fails.
     """
     if grade.status is Outcome.SUBMISSION_FAILURE:
