@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -15,12 +16,30 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from rigging.task_errors import RetryDisposition
 from shellbox.deployment import ShellboxConfig
 from shellbox.http_service import HttpRequest, HttpResponse
-from shellbox.machine import Backend, Command, CommandSemantics, ExitReason, Result, UnsupportedMachineSpec
+from shellbox.machine import (
+    Backend,
+    Command,
+    CommandSemantics,
+    ExitReason,
+    MachineSpec,
+    PackageSpec,
+    Result,
+    UnsupportedMachineSpec,
+)
 from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.process_session import SubprocessSession
-from taskcompendium.models import ConversationInput, EnvironmentRequirements, ProviderRequirement, TextMessage
+from taskcompendium.models import (
+    AgentMachine,
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    ProviderRequirement,
+    ScriptGrader,
+    TextMessage,
+)
 
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
@@ -39,13 +58,16 @@ from rolloutengine.agents.pi.agent import (
     mcp_servers,
     pi_harness,
 )
+from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
     TOTAL_TURN_TIMEOUT_STOP_REASON,
+    ContextRejected,
     ContextWindowExceeded,
     ModelRequest,
     ModelTurn,
+    OverlappingModelRequest,
     Prompt,
     RolloutEnded,
     RolloutInterrupted,
@@ -63,12 +85,15 @@ from rolloutengine.test_support import (
     replay_rollout,
     replay_scenarios,
     rollout_limits,
+    rollout_spec,
+    tool_call,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "pi"
 RELAY_REPLAY = replay_scenarios(FIXTURES / "harbor_relay_replay.json")
 MODEL = REPLAY_MODEL
 INSTALLED_PI_VERSION = "0.87.0"
+requires_worker_pi = pytest.mark.skipif(shutil.which("pi") is None, reason="Requires the worker Pi installation")
 CONTEXT_REJECTION = (
     "This model's maximum context length is 32768 tokens. However, your request has 40000 input tokens. "
     "Please reduce the length of the input messages."
@@ -665,6 +690,79 @@ async def test_pi_harness_fails_the_attempt_with_the_error_of_a_failed_tokenizer
     assert machine.answers[-1].status_code == 502
 
 
+@pytest.mark.parametrize("recovers", [False, True])
+async def test_pi_harness_fails_the_attempt_when_the_host_rejects_pis_last_request(recovers):
+    """Pi resends a request that it gave up on while the host still runs it, so the host rejects the second one."""
+    running, release = asyncio.Event(), asyncio.Event()
+
+    class ResendingPi(SimulatedPiMachine):
+        async def run(self, command: Command) -> Result:
+            result = await super().run(command)
+            if "pi --print" not in command.argv[4]:
+                return result
+            messages = [
+                {"role": "user", "content": "Say done."},
+                {"role": "assistant", "content": "Done."},
+                {"role": "user", "content": "?"},
+            ]
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{self.port}", timeout=30) as client:
+
+                async def send() -> httpx.Response:
+                    return await client.post("/v1/chat/completions", json={"model": MODEL, "messages": messages})
+
+                # An earlier host failure must not hide the rejection, which is the last one.
+                self.answers.append(await client.post("/tokenize", json={"model": MODEL, "messages": messages}))
+                async with asyncio.TaskGroup() as requests:
+                    requests.create_task(send())
+                    await running.wait()
+                    self.answers.append(await send())
+                    # The first request completes after the rejection, and Pi no longer waits for it.
+                    release.set()
+                if recovers:
+                    self.answers.append(await send())
+            return result
+
+    async def model(request: ModelRequest) -> ModelTurn:
+        if len(request.messages) > 1 and not release.is_set():
+            running.set()
+            await release.wait()
+        return turn({"role": "assistant", "content": "Done."})
+
+    async def tokenize(payload: dict[str, Any]) -> Any:
+        if len(payload["messages"]) > 1:
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://vllm.test/tokenize"))
+        return {"count": 2, "tokens": [1, 2]}
+
+    machine = ResendingPi(available_port(), 1)
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=8192,
+        relay_port=machine.port,
+    )
+    attempt = harness_rollout(
+        pi_harness(options, tokenize),
+        task(),
+        model,
+        limits=rollout_limits(max_turns=None),
+        machine=machine,
+        trace=TraceMode.MESSAGES,
+    )
+
+    if recovers:
+        rollout = await attempt
+        assert rollout.failure is None
+        assert [answer.status_code for answer in machine.answers[2:]] == [502, 502, 200]
+        return
+    with pytest.raises(RolloutInterrupted) as interrupted:
+        await attempt
+    assert interrupted.value.rollout.conversations
+    assert isinstance(interrupted.value.__cause__, OverlappingModelRequest)
+    assert interrupted.value.rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
+    assert machine.answers[-1].status_code == 502
+
+
 @pytest.mark.parametrize(
     ("providers", "error"),
     [
@@ -692,6 +790,114 @@ def test_pi_harness_accepts_only_the_tasks_http_mcp_servers(providers, error):
     else:
         with pytest.raises(error):
             harness.check(spec, rollout_limits())
+
+
+async def worker_tokenizer(payload: dict[str, Any]) -> dict[str, list[int]]:
+    assert payload["model"] == MODEL
+    return {"tokens": [1, 2]}
+
+
+@requires_worker_pi
+async def test_worker_pi_edits_only_guest_files(tmp_path):
+    host_file = tmp_path / "answer"
+    host_file.write_text("worker")
+    actions = iter(
+        [
+            ("write", {"path": str(host_file), "content": "guest"}),
+            ("read", {"path": str(host_file)}),
+            ("edit", {"path": str(host_file), "oldText": "guest", "newText": "edited"}),
+            ("bash", {"command": f"cat {host_file}"}),
+        ]
+    )
+    observations = []
+
+    async def complete(prompt):
+        if prompt.messages[-1]["role"] == "tool":
+            observations.append(prompt.messages[-1]["content"])
+        action = next(actions, None)
+        if action is None:
+            return turn({"role": "assistant", "content": "done"})
+        name, args = action
+        call = tool_call(name, args, call_id=f"call_{name}")
+        return turn(call, "tool_calls")
+
+    options = PiOptions(
+        MODEL, PiThinkingFormat.CHAT_TEMPLATE, 32768, 4096, version=INSTALLED_PI_VERSION, setup_timeout=30
+    )
+    async with ShellboxConfig(order=(Backend.SHELLSIM,)).context() as context:
+        async with context.allocate_machine(MachineSpec(PackageSpec())) as machine:
+            rollout = await harness_rollout(
+                worker_pi_harness(options, worker_tokenizer),
+                task(),
+                complete,
+                machine=machine,
+                limits=rollout_limits(max_turns=6),
+                trace=TraceMode.MESSAGES,
+            )
+            assert rollout.failure is None, rollout.failure
+            assert sum(len(chat.steps) for chat in rollout.conversations) == 5
+            assert (await machine.run(Command(("cat", str(host_file))))).stdout == b"edited"
+    assert host_file.read_text() == "worker"
+    assert str(host_file) in observations[0]
+    assert observations[1] == "guest"
+    assert observations[3] == "edited"
+
+
+@requires_worker_pi
+@pytest.mark.parametrize("stop", ["length", "network_error", "context_limit"])
+async def test_worker_pi_grades_saved_work_after_reading_a_truncated_log(stop):
+    async def complete(prompt):
+        message = prompt.messages[-1]
+        if message["role"] == "user":
+            return turn(tool_call("bash", {"command": "echo 1 > /tmp/score; seq 1 300000"}, call_id="log"), "tool_calls")
+        output = message["content"]
+        if "Full output:" in output:
+            assert "300000" in output
+            match = re.search(r"Full output: (/tmp/pi-bash-[^\]]+)", output)
+            assert match, output[-120:]
+            return turn(tool_call("read", {"path": match[1], "limit": 1}, call_id="read"), "tool_calls")
+        assert output.startswith("1\n")
+        if stop == "context_limit":
+            raise ContextRejected(ValueError(CONTEXT_REJECTION), CONTEXT_REJECTION)
+        return turn({"role": "assistant", "content": "partial"}, stop)
+
+    options = PiOptions(MODEL, PiThinkingFormat.CHAT_TEMPLATE, 32768, 4096, setup_timeout=30)
+    spec = rollout_spec(
+        task(
+            environment_requirements=EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR),
+            answer_type=AnswerType.WORKSPACE_STATE,
+            grader=ScriptGrader(placement=AgentMachine(), argv=("cat", "/tmp/score"), answer_path=None),
+        ),
+        harness=WORKER_PI_HARNESS,
+        machine=machine_runtime(),
+        max_turns=4,
+        trace=TraceMode.MESSAGES,
+    )
+    async with ShellboxConfig(order=(Backend.SHELLSIM,)).context() as context:
+        engine = RolloutEngine(context, {WORKER_PI_HARNESS: worker_pi_harness(options, worker_tokenizer)})
+        record = await engine.run_task(spec, complete)
+    assert record.grade.reward == 1.0, record.grade
+    assert sum(len(chat.steps) for chat in record.rollout.conversations) >= 2
+
+
+@requires_worker_pi
+async def test_worker_pi_reports_provider_diagnostics_on_first_turn_failure():
+    async def failed_model(_request):
+        return turn({"role": "assistant", "content": ""}, "network_error")
+
+    options = PiOptions(MODEL, PiThinkingFormat.CHAT_TEMPLATE, 32768, 4096, setup_timeout=30)
+    async with ShellboxConfig(order=(Backend.SHELLSIM,)).context() as context:
+        async with context.allocate_machine(MachineSpec(PackageSpec())) as machine:
+            with pytest.raises(RolloutInterrupted) as interrupted:
+                await harness_rollout(
+                    worker_pi_harness(options, worker_tokenizer),
+                    task(),
+                    failed_model,
+                    machine=machine,
+                    limits=rollout_limits(),
+                    trace=TraceMode.MESSAGES,
+                )
+    assert "network_error" in str(interrupted.value.__cause__)
 
 
 async def test_pi_relay_extends_request_timeout_beyond_default_for_slow_model_turns(monkeypatch):

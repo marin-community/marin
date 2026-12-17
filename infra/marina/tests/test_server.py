@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from fastapi import FastAPI, Request, Response
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from marina.applet_mcp import ReleasedApplications
@@ -21,6 +22,7 @@ from marina.applets import (
     read_applet_package,
 )
 from marina.db import UrlDatabase
+from marina.http_encoding import API_GZIP_MIN_BYTES
 from marina.mcp import marina_mcp
 from marina.preview import install_preview_sources
 from marina.runtime import JobPermission, JobRunner, RuntimeConfig
@@ -36,6 +38,7 @@ from marina.server import (
     AgentPanelService,
     MarinaConfig,
     MarinaSurface,
+    call_applet_api,
     create_app,
 )
 from marina.sources import discover_apps, load_manifest
@@ -354,6 +357,53 @@ def test_static_file_and_spa_fallback(client: TestClient) -> None:
     assert route.status_code == 200 and "<title>TaskTrove</title>" in route.text
     assert "https://huggingface.co" in route.headers["content-security-policy"]
     assert client.get("/tasktrove", follow_redirects=False).headers["location"] == "/tasktrove/"
+
+
+@pytest.mark.parametrize(
+    ("accept_encoding", "size", "status", "extra_headers", "encoding", "varies"),
+    [
+        ("gzip", API_GZIP_MIN_BYTES + 1, 200, {}, "gzip", True),
+        ("br, *;q=1, gzip;q=0", API_GZIP_MIN_BYTES + 1, 200, {}, None, True),
+        ("gzip", API_GZIP_MIN_BYTES, 200, {}, None, False),
+        ("gzip", API_GZIP_MIN_BYTES + 1, 206, {"Content-Range": "bytes 0-1024/2048"}, None, False),
+        ("gzip", API_GZIP_MIN_BYTES + 1, 200, {"Content-Encoding": "gzip"}, "gzip", True),
+        ("gzip", API_GZIP_MIN_BYTES + 1, 200, {"ETag": '"revision"'}, None, False),
+        ("gzip", API_GZIP_MIN_BYTES + 1, 200, {"Cache-Control": "private, no-transform"}, None, False),
+        ("gzip", API_GZIP_MIN_BYTES + 1, 200, {"Content-Digest": "sha-256=:YWJj:"}, None, False),
+    ],
+)
+def test_applet_api_content_encoding(accept_encoding, size, status, extra_headers, encoding, varies):
+    body = b"x" * size
+    encoded = gzip.compress(body, compresslevel=1, mtime=0)
+    upstream = FastAPI()
+
+    @upstream.get("/payload")
+    async def payload():
+        headers = {"Vary": "Accept-Language", **extra_headers}
+        if "Content-Encoding" in extra_headers:
+            headers["Vary"] += ", Accept-Encoding"
+            return Response(encoded, status_code=status, headers=headers)
+        return Response(body, status_code=status, headers=headers)
+
+    kernel = FastAPI()
+
+    @kernel.get("/api/payload")
+    async def api(request: Request):
+        return await call_applet_api(upstream, request, "payload")
+
+    headers = {"Accept-Encoding": accept_encoding}
+    if status == 206:
+        headers["Range"] = "bytes=0-1024"
+    with TestClient(kernel) as client, client.stream("GET", "/api/payload", headers=headers) as response:
+        assert response.status_code == status
+        assert response.headers.get("Content-Encoding") == encoding
+        assert response.headers["Vary"] == ("Accept-Language, Accept-Encoding" if varies else "Accept-Language")
+        for name, value in extra_headers.items():
+            assert response.headers[name] == value
+        wire = b"".join(response.iter_raw())
+    assert (gzip.decompress(wire) if encoding else wire) == body
+    if "Content-Encoding" in extra_headers:
+        assert wire == encoded
 
 
 def test_precompressed_file_served_with_encoding(client: TestClient) -> None:

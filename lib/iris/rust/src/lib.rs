@@ -396,13 +396,10 @@ struct ProxyDecision {
     timeout: Duration,
 }
 
-struct ControllerHandoff {
-    secret: HeaderValue,
-    identity: Option<HeaderValue>,
-}
-
 enum ForwardMode {
-    Controller(ControllerHandoff),
+    Controller {
+        identity: Option<HeaderValue>,
+    },
     Proxy {
         proxy_prefix: Option<HeaderValue>,
         upstream_authorization: Option<HeaderValue>,
@@ -782,7 +779,7 @@ fn rewrite_location(location: &str, upstream: &Uri, proxy_prefix: &str) -> Optio
     Some(rewritten)
 }
 
-fn prepare_controller_request(headers: &mut HeaderMap, handoff: ControllerHandoff) {
+fn prepare_controller_request(headers: &mut HeaderMap, identity: Option<HeaderValue>) {
     remove_connection_headers(headers);
     headers.remove(header::AUTHORIZATION);
     headers.remove(header::COOKIE);
@@ -790,8 +787,7 @@ fn prepare_controller_request(headers: &mut HeaderMap, handoff: ControllerHandof
     headers.remove(CF_ACCESS_ASSERTION_HEADER);
     headers.remove(header::HOST);
     remove_internal_headers(headers);
-    headers.insert(DECISION_SECRET_HEADER, handoff.secret);
-    if let Some(identity) = handoff.identity {
+    if let Some(identity) = identity {
         headers.insert(IDENTITY_HEADER, identity);
     }
 }
@@ -979,25 +975,16 @@ fn identity_header(identity: &auth::VerifiedIdentity) -> Result<HeaderValue, Box
     )
 }
 
-fn controller_handoff(
-    state: &AppState,
-    outcome: VerifyOutcome,
-) -> Result<ControllerHandoff, Box<Response<Body>>> {
-    let identity = match outcome {
-        VerifyOutcome::Verified(identity) => Some(identity_header(&identity)?),
-        VerifyOutcome::Anonymous => Some(identity_header(&anonymous_identity())?),
-        VerifyOutcome::Missing => None,
-        VerifyOutcome::Invalid => {
-            return Err(Box::new(error_response(
-                StatusCode::UNAUTHORIZED,
-                "authentication failed",
-            )))
-        }
-    };
-    Ok(ControllerHandoff {
-        secret: state.decision_secret.clone(),
-        identity,
-    })
+fn controller_identity(outcome: VerifyOutcome) -> Result<Option<HeaderValue>, Box<Response<Body>>> {
+    match outcome {
+        VerifyOutcome::Verified(identity) => Ok(Some(identity_header(&identity)?)),
+        VerifyOutcome::Anonymous => Ok(Some(identity_header(&anonymous_identity())?)),
+        VerifyOutcome::Missing => Ok(None),
+        VerifyOutcome::Invalid => Err(Box::new(error_response(
+            StatusCode::UNAUTHORIZED,
+            "authentication failed",
+        ))),
+    }
 }
 
 fn authorize_mapping(
@@ -1293,8 +1280,8 @@ async fn send(
     let upstream_uri = uri.clone();
     *request.uri_mut() = uri;
     let (is_proxy, response_proxy_prefix, timeout) = match mode {
-        ForwardMode::Controller(handoff) => {
-            prepare_controller_request(request.headers_mut(), handoff);
+        ForwardMode::Controller { identity } => {
+            prepare_controller_request(request.headers_mut(), identity);
             (false, None, None)
         }
         ForwardMode::Proxy {
@@ -1382,8 +1369,8 @@ async fn forward_controller(
     if matches!(auth, VerifyOutcome::Missing) && decoded_path.starts_with(RPC_PATH_PREFIX) {
         return error_response(StatusCode::UNAUTHORIZED, "authentication required");
     }
-    let handoff = match controller_handoff(state, auth) {
-        Ok(handoff) => handoff,
+    let identity = match controller_identity(auth) {
+        Ok(identity) => identity,
         Err(response) => return *response,
     };
     let uri = match controller_uri(&state.controller_url, request.uri()) {
@@ -1394,7 +1381,7 @@ async fn forward_controller(
         &state.controller_client,
         request,
         uri,
-        ForwardMode::Controller(handoff),
+        ForwardMode::Controller { identity },
     )
     .await
 }
@@ -1830,12 +1817,16 @@ mod tests {
 
         let controller_hits = Arc::new(AtomicUsize::new(0));
         let recorded_identity = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let recorded_decision_secret =
+            Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
         let hits_clone = Arc::clone(&controller_hits);
         let identity_clone = Arc::clone(&recorded_identity);
+        let secret_clone = Arc::clone(&recorded_decision_secret);
 
         let controller_app = Router::new().fallback(any(move |request: Request| {
             let hits = Arc::clone(&hits_clone);
             let identities = Arc::clone(&identity_clone);
+            let secrets = Arc::clone(&secret_clone);
             async move {
                 hits.fetch_add(1, Ordering::SeqCst);
                 let identity = request
@@ -1844,6 +1835,12 @@ mod tests {
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_string);
                 identities.lock().unwrap().push(identity);
+                let decision_secret = request
+                    .headers()
+                    .get(DECISION_SECRET_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                secrets.lock().unwrap().push(decision_secret);
                 Response::builder()
                     .status(StatusCode::OK)
                     .header(UPSTREAM_AUTHORIZATION_HEADER, "Bearer leaked")
@@ -1941,16 +1938,26 @@ mod tests {
             "blocked requests must never reach the private controller"
         );
 
-        // Public routes still reach the controller without an identity header,
+        // Public routes still reach the controller without an identity header
+        // or the internal decision secret (even if the caller tries to spoof it),
         // and internal response headers are stripped before leaving the proxy.
-        let (status, raw_response) =
-            send_raw_http_request(proxy_addr, "GET", "/health", &forwarded).await;
+        let (status, raw_response) = send_raw_http_request(
+            proxy_addr,
+            "GET",
+            "/health",
+            &[
+                ("X-Forwarded-For", "203.0.113.10"),
+                (DECISION_SECRET_HEADER, "caller-spoof"),
+            ],
+        )
+        .await;
         assert_eq!(status, 200);
         assert!(!raw_response
             .to_ascii_lowercase()
             .contains(UPSTREAM_AUTHORIZATION_HEADER));
         assert_eq!(controller_hits.load(Ordering::SeqCst), 1);
         assert_eq!(recorded_identity.lock().unwrap().as_slice(), &[None]);
+        assert_eq!(recorded_decision_secret.lock().unwrap().as_slice(), &[None]);
 
         let _ = shutdown_tx.send(());
         let _ = proxy_task.await;
