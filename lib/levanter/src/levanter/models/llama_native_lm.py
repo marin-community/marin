@@ -23,7 +23,7 @@ from transformers import PreTrainedTokenizerBase
 from transformers import PretrainedConfig as HfConfig
 from transformers import LlamaConfig as HfLlamaConfig
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, RepoRef
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
 from levanter.compat.hf_config import hf_rope_config
 from levanter.data.text.examples import grug_attention_mask_from_named
 from levanter.grug.attention import AttentionMask as RawAttentionMask
@@ -197,8 +197,8 @@ class NativeLlamaLmConfig(LlamaConfig):
         ref_checkpoint: RepoRef | str | None = None,
         *,
         tokenizer: MarinTokenizer | PreTrainedTokenizerBase | None = None,
-    ) -> HFCheckpointConverter:
-        return HFCheckpointConverter(
+    ) -> HfLmCheckpointConverter:
+        return HfLmCheckpointConverter(
             type(self),
             reference_checkpoint=self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint,
             HfConfigClass=HfLlamaConfig,
@@ -211,14 +211,14 @@ class NativeLlamaLmConfig(LlamaConfig):
         tokenizer: MarinTokenizer | PreTrainedTokenizerBase,
         *,
         check_tokenizer: bool = False,
-    ) -> HFCheckpointConverter:
+    ) -> HfLmCheckpointConverter:
         # The data tokenizer is authoritative for native initialization. Only
         # compare against a tokenizer explicitly configured on the model.
         if check_tokenizer and self.tokenizer is not None:
             self.hf_checkpoint_converter().warn_if_tokenizer_mismatch(tokenizer)
         return self.hf_checkpoint_converter(ref, tokenizer=tokenizer)
 
-    def with_hf_architecture(self, converter: HFCheckpointConverter) -> "NativeLlamaLmConfig":
+    def with_hf_architecture(self, converter: HfLmCheckpointConverter) -> "NativeLlamaLmConfig":
         # Replace the architecture while preserving the caller's runtime and source settings.
         loaded = type(self).from_hf_config(converter.default_hf_config)
         return dataclasses.replace(

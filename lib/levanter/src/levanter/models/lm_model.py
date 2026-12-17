@@ -210,6 +210,15 @@ class LmConfig(draccus.PluginRegistry, abc.ABC, Generic[LmT], discover_packages_
         """Round a fresh model vocabulary to its parameter partition size."""
         return round_axis_for_partitioning(Vocab, placement.parameter_mapping)
 
+    def checkpoint_vocab(self, Vocab: Axis, metadata: Mapping[str, Any]) -> Axis:
+        """Use the stored vocabulary after validating the checkpoint architecture."""
+        size = self.checkpoint_vocab_size(metadata)
+        if size is None:
+            return Vocab
+        if Vocab.size > size:
+            raise ValueError("Tokenizer vocabulary exceeds the checkpoint vocabulary")
+        return Vocab.resize(size)
+
     def checkpoint_vocab_size(self, metadata: Mapping[str, Any]) -> int | None:
         """Return the complete checkpoint vocabulary when the model records it."""
         return None

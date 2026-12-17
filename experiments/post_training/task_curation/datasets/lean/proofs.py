@@ -52,7 +52,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 HERE = Path(__file__).resolve().parent
 LEAN_GRADE = grade_script(HERE / "lean_grade.py")
 LEAN_SCORER_TIMEOUT = DEADLINE_SECONDS + 30.0
-"""Above the grade script's own deadline for its four steps."""
+"""Above the grade script's own deadline, which covers all its steps."""
 LEAN_GRADER_MEMORY_MB = 8192
 """``lean-verify`` loads Mathlib next to the replayed proof; it peaked near 6 GB on a small proof."""
 
@@ -187,7 +187,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Lean kernel replay",
                 family="math-proof",
                 tags=("eval", "lean", "theorem-proving", "single-turn", "benchmark", "license:apache-2.0"),
-                count=367,
                 notes="Audited ProofNet statements for Lean and Mathlib v4.34; proofs are not public.",
             ),
             config=CurationRecipe(
@@ -199,7 +198,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.JSONL,
                 ),
                 convert=convert_proofnet_verified,
-                version="1",
+                version="3",
                 intended_use=IntendedUse.EVAL,
                 controls=LEAN_PROOF_CONTROLS,
                 grader=LEAN_KERNEL_GRADER_PACKAGES,

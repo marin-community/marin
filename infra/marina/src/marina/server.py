@@ -18,6 +18,7 @@ admits only GET and HEAD routes for applets whose stored mode is public, includi
 the named hosts it is configured to resolve.
 """
 
+import gzip
 import html
 import mimetypes
 import os
@@ -27,9 +28,11 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from email.utils import format_datetime
 from enum import StrEnum
 from typing import Literal
 from urllib.parse import urlencode, urlparse
+from xml.etree import ElementTree as ET
 
 import httpx
 import sqlalchemy
@@ -61,24 +64,33 @@ from marina.applets import (
     AppletMode,
     AppletNotFound,
     AppletPackage,
+    AppletRelease,
     AppletRuntime,
     AppletStore,
     IndexFallback,
     InvalidQuery,
     PublishResult,
     QueryLimitExceeded,
+    applet_revision_path,
     read_applet_package,
     validate_backend_import,
 )
 from marina.auth import build_policy, identity_for
 from marina.db import DatabaseSpec, database_from_env
 from marina.host_bindings import normalize_hostname
+from marina.http_encoding import API_GZIP_MIN_BYTES, accepts_encoding
 from marina.mcp import marina_mcp
 from marina.runtime import RuntimeConfig, load_runtime_config
 
 INDEX_FILE = "index.html"
 DIRECTORY_PAGE_SIZE = 50
 DIRECTORY_CACHE_CONTROL = "private, no-store"
+RSS_PATH = "/rss.xml"
+RSS_MEDIA_TYPE = "application/rss+xml"
+RSS_RELEASE_LIMIT = 50
+RSS_TITLE = "Marina app releases"
+# TOML string escapes can produce characters that XML 1.0 cannot represent.
+INVALID_XML_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 # A file committed as `x.gz` is served at `x` with a Content-Encoding header, so a large
 # static asset can live in the repository compressed.
 PRECOMPRESSED_SUFFIX = ".gz"
@@ -351,22 +363,6 @@ def applet_directory(
     ]
 
 
-def accepts_encoding(header: str, encoding: str) -> bool:
-    """Whether an HTTP Accept-Encoding value permits one named encoding."""
-    qualities: dict[str, float] = {}
-    for item in header.split(","):
-        name, *parameters = item.split(";")
-        name = name.strip().lower()
-        if name not in {encoding.lower(), "*"}:
-            continue
-        quality = next((value for value in parameters if value.strip().lower().startswith("q=")), "q=1")
-        try:
-            qualities[name] = float(quality.split("=", 1)[1])
-        except ValueError:
-            qualities[name] = 0
-    return qualities.get(encoding.lower(), qualities.get("*", 0)) > 0
-
-
 def index_fallback(accept: str) -> IndexFallback:
     accepted = {item.split(";", 1)[0].strip().lower() for item in accept.split(",")}
     if "text/html" in accepted:
@@ -393,6 +389,28 @@ async def request_json(request: Request) -> object:
 
 def directory_url(sort: str, order: str, page: int = 1) -> str:
     return "/?" + html.escape(urlencode({"sort": sort, "order": order, "page": page}))
+
+
+def release_feed(releases: list[AppletRelease], origin: str, applet_origin: str) -> bytes:
+    rss = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(rss, "channel")
+    ET.SubElement(channel, "title").text = RSS_TITLE
+    ET.SubElement(channel, "link").text = f"{origin}/"
+    ET.SubElement(channel, "description").text = "Recent app releases on Marina."
+    for release in releases:
+        link = (
+            f"{origin}/{release.name}/"
+            if release.name
+            else applet_origin + applet_revision_path(release.applet_id, release.version)
+        )
+        item = ET.SubElement(channel, "item")
+        title = INVALID_XML_CHARACTERS.sub("", release.title)
+        ET.SubElement(item, "title").text = f"{title} (v{release.version})"
+        ET.SubElement(item, "link").text = link
+        ET.SubElement(item, "guid", isPermaLink="false").text = f"marina:{release.applet_id}:{release.version}"
+        ET.SubElement(item, "pubDate").text = format_datetime(release.published_at.astimezone(UTC), usegmt=True)
+        ET.SubElement(item, "description").text = html.escape(INVALID_XML_CHARACTERS.sub("", release.description))
+    return ET.tostring(rss, encoding="utf-8", xml_declaration=True)
 
 
 def landing_page(
@@ -462,10 +480,12 @@ def landing_page(
     )
     count = f"Showing {start + 1}&ndash;{min(start + DIRECTORY_PAGE_SIZE, total)} of {total} apps" if total else "0 apps"
     return (
-        """<!doctype html>
+        f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Marina — Apps</title>
-<style>
+<link rel="alternate" type="{RSS_MEDIA_TYPE}" title="{RSS_TITLE}" href="{RSS_PATH}">
+"""
+        """<style>
 :root { color-scheme: light dark; --ink:#17181c; --paper:#fcfbf8; --panel:#fff;
   --edge:#e2ded2; --muted:#6d6a60; --mark:#1f5c4a; }
 * { box-sizing:border-box; }
@@ -506,7 +526,7 @@ td:first-child { width:52%; min-width:16rem; }
 </style></head><body><header><a class="wordmark" href="/">Marina</a></header>
 <main><div class="list-heading"><h1>All apps</h1><span class="count">"""
         + count
-        + '</span></div><p class="intro">Your team&#39;s tools, together in Marina.</p>'
+        + f'</span></div><p class="intro"><a href="{RSS_PATH}">RSS feed for app releases</a></p>'
         + directory
         + pagination
         + "</main></body></html>"
@@ -613,20 +633,36 @@ async def call_applet_api(app: ASGIApp, request: Request, path: str) -> Response
         for name, value in request.headers.items()
         if name.lower() not in {"content-length", "host", "transfer-encoding"}
     }
+    headers.setdefault("accept-encoding", "identity")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://applet") as client:
-        response = await client.request(
+        async with client.stream(
             request.method,
             f"/{path}",
             params=request.query_params,
             headers=headers,
             content=await request.body(),
-        )
+        ) as response:
+            body = b"".join([chunk async for chunk in response.aiter_raw()])
     forwarded = {
         name: value
         for name, value in response.headers.items()
-        if name.lower() not in {"content-length", "content-encoding", "transfer-encoding", "connection"}
+        if name not in {"content-length", "transfer-encoding", "connection"}
     }
-    return Response(response.content, status_code=response.status_code, headers=forwarded)
+    cache_directives = {value.strip().lower() for value in forwarded.get("cache-control", "").split(",")}
+    can_transform = (
+        response.status_code != 206
+        and not {"content-range", "content-encoding", "content-digest", "repr-digest", "content-md5"} & forwarded.keys()
+        and ("etag" not in forwarded or forwarded["etag"].startswith("W/"))
+        and "no-transform" not in cache_directives
+    )
+    if can_transform and (len(body) > API_GZIP_MIN_BYTES or response.status_code == 304):
+        vary = forwarded.get("vary", "")
+        if not {"accept-encoding", "*"}.intersection(value.strip().lower() for value in vary.split(",")):
+            forwarded["vary"] = ", ".join(filter(None, (vary, "Accept-Encoding")))
+        if len(body) > API_GZIP_MIN_BYTES and accepts_encoding(headers["accept-encoding"], "gzip"):
+            body = await run_in_threadpool(gzip.compress, body, compresslevel=6, mtime=0)
+            forwarded["content-encoding"] = "gzip"
+    return Response(body, status_code=response.status_code, headers=forwarded)
 
 
 async def uploaded_applet_package(request: Request) -> AppletPackage:
@@ -899,6 +935,18 @@ def create_app(config: MarinaConfig) -> ASGIApp:
             headers={"Cache-Control": DIRECTORY_CACHE_CONTROL},
         )
 
+    @api.get(RSS_PATH, include_in_schema=False)
+    @requires_auth
+    def app_release_feed(request: Request) -> Response:
+        origin = (config.canonical_origin or str(request.base_url)).rstrip("/")
+        applet_origin = (config.applet_origin or origin).rstrip("/")
+        releases = applet_store.recent_releases(RSS_RELEASE_LIMIT) if applet_store is not None else []
+        return Response(
+            release_feed(releases, origin, applet_origin),
+            media_type=RSS_MEDIA_TYPE,
+            headers={"Cache-Control": DIRECTORY_CACHE_CONTROL},
+        )
+
     @api.post("/api/marina/applets")
     @requires_auth
     async def publish_applet(request: Request, mode: AppletMode = AppletMode.PRIVATE) -> JSONResponse:
@@ -1092,7 +1140,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
         except AppletNotFound as error:
             raise HTTPException(status_code=404, detail="applet not found") from error
         return RedirectResponse(
-            f"/a/{applet_id}/v/{version}/",
+            applet_revision_path(applet_id, version),
             status_code=307,
             headers={"Cache-Control": "no-cache"},
         )

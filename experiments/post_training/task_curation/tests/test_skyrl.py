@@ -412,6 +412,12 @@ REJECTIONS = [
         ImportFailureKind.SOURCE_DEFECT,
         "invalid_test_cases",
     ),
+    (
+        "eurus2_code",
+        {"prompt": [{"role": "user", "content": "If there are several answers, print any of them."}]},
+        ImportFailureKind.SOURCE_DEFECT,
+        "needs_checker",
+    ),
     *(
         ("gretel_text_to_sql", changes, ImportFailureKind.UNSUPPORTED, "unsupported_sql_context")
         for changes in (

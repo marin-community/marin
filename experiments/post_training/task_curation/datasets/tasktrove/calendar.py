@@ -7,7 +7,9 @@ The archive's verifier (``tests/verifier.py``, run by ``tests/test.sh``) accepts
 meets the final event constraints. It needs only the Python standard library (the source ran it in
 ``python:3.11-slim``), so it runs as archived with the grader packages (``GRADER_PACKAGES``). The
 archive asks for the calendar in ``/app/answer.txt``; the task asks for it in the reply, which the
-runtime writes to that file for the verifier. A source witness (``solution/answer.json``) is the
+runtime writes to that file for the verifier. The task declares a JSON value answer, so the runtime asks
+for the list alone: the verifier scores 0 for a list that has prose around it
+and no Markdown fence. A source witness (``solution/answer.json``) is the
 golden control; an archive whose witness is not a nonempty JSON list of events is a source defect.
 """
 
@@ -22,7 +24,7 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
-    PlainText,
+    JsonValueAnswer,
     TaskSpec,
     TextMessage,
 )
@@ -141,8 +143,8 @@ def convert_calendar(row: RawRow, context: ConversionContext) -> TaskSpec | Norm
         context=ConversationInput(events=(TextMessage(role="user", content=instruction.replace(*DELIVERY)),)),
         environment_requirements=EnvironmentRequirements(),
         resources=archive_resources(row.data),
-        answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
+        answer_type=AnswerType.JSON,
+        answer_format=JsonValueAnswer(),
         grader=grader,
         tags=("tool-use", "calendar", "scheduling", "state-tracking", "nemotron"),
     )
@@ -175,7 +177,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="tool-use",
                 tags=("agentic", "multi-turn"),
-                count=2699,
                 notes="Deterministic schedule check. Templated; dedupe against calendar-v3.",
             ),
         ),
@@ -192,7 +193,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="instruction-following",
                 tags=("agentic", "multi-turn"),
-                count=5673,
                 notes=(
                     "Deterministic overlap and constraint check. Synthetic and templated; dedupe against "
                     "agent-calendar-v2."
@@ -208,7 +208,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name=name,
                 source=tasktrove_source(config),
                 convert=TaskTroveConverter(config, convert_calendar),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=rubric,
                 controls=Controls(golden=calendar_golden),

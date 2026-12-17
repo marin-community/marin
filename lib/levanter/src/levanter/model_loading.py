@@ -68,11 +68,7 @@ def load_levanter_checkpoint(
     """
     if model_config.owns_parameter_placement:
         resolved = resolve_checkpoint(checkpoint)
-        source_vocab = model_config.checkpoint_vocab_size(resolved.metadata)
-        if source_vocab is not None:
-            if Vocab.size > source_vocab:
-                raise ValueError("Tokenizer vocabulary exceeds the checkpoint vocabulary")
-            Vocab = Vocab.resize(source_vocab)
+        Vocab = model_config.checkpoint_vocab(Vocab, resolved.metadata)
         mesh = jax.sharding.get_mesh()
         model = eqx.filter_eval_shape(model_config.build, Vocab, key=key)
         return load_checkpoint(model, resolved.path, subpath="model", mesh=mesh)
@@ -117,22 +113,13 @@ def load_hf_checkpoint(
     resolved = resolve_cached_model_path(checkpoint, cache_ttl_days=cache_ttl_days, cache_prefix=_HF_CACHE_PREFIX)
     ref = RepoRef.from_string(resolved)
     converter = model_config.hf_checkpoint_converter_for_source(ref, tokenizer)
-    if model_config.owns_parameter_placement:
-        hf_config = converter.default_hf_config
-        Vocab = model_config.hf_checkpoint_vocab(hf_config, converter.Vocab)
-        template = eqx.filter_eval_shape(model_config.build, Vocab, key=jax.random.PRNGKey(0))
-        model = converter.load_pretrained(
-            model_config.model_type,
-            ref=ref,
-            config=model_config,
-            axis_mapping=axis_mapping,
-            dtype=jnp.float32,
-            model_template=template,
-        )
-    else:
-        model = converter.load_pretrained(
-            model_config.model_type, ref=ref, axis_mapping=axis_mapping, dtype=compute_dtype
-        )
+    model = converter.load_pretrained(
+        model_config.model_type,
+        ref=ref,
+        config=model_config if model_config.owns_parameter_placement else None,
+        axis_mapping=axis_mapping,
+        dtype=jnp.float32 if model_config.owns_parameter_placement else compute_dtype,
+    )
     # `load_pretrained` is typed as the broad `ModelWithHfSerializationMixin`, but loading a
     # config's `model_type` always yields an `LmHeadModel` at runtime.
     return cast(LmHeadModel, model)

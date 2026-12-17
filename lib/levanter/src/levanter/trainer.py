@@ -51,7 +51,6 @@ from optax import GradientTransformation
 
 import levanter.callbacks
 import levanter.callbacks._metrics
-import levanter.checkpoint
 import levanter.tracker
 import levanter.tracker.wandb
 import levanter.utils.logging
@@ -189,10 +188,6 @@ class ExplicitTrainingLayout:
 
     def compute_context(self):
         return nullcontext()
-
-    @property
-    def compute_mapping(self) -> None:
-        return None
 
     def jit_step(self, step):
         return jax.jit(step, donate_argnums=(0,))
@@ -465,7 +460,7 @@ class Trainer:
         return WrappedLossFunction(
             self._raw_loss_function,
             self.mp,
-            self.layout.compute_mapping,
+            self.layout.compute_mapping if isinstance(self.layout, NamedTrainingLayout) else None,
         )
 
     @property
@@ -516,14 +511,15 @@ class Trainer:
 
     @property
     def parameter_axis_mapping(self) -> ResourceMapping:
-        if isinstance(self.layout, NamedTrainingLayout):
-            return self.layout.parameter_mapping
-        return self.config.parameter_axis_mapping
+        if isinstance(self.layout, ExplicitTrainingLayout):
+            raise ValueError("Explicit training layouts have no Haliax parameter mapping")
+        return self.layout.parameter_mapping
 
     @property
     def compute_axis_mapping(self) -> ResourceMapping:
-        mapping = self.layout.compute_mapping
-        return self.config.compute_axis_mapping if mapping is None else mapping
+        if isinstance(self.layout, ExplicitTrainingLayout):
+            raise ValueError("Explicit training layouts have no Haliax compute mapping")
+        return self.layout.compute_mapping
 
     @property
     def device_mesh(self) -> Mesh:
@@ -612,14 +608,8 @@ class Trainer:
         model_init = _unify_model_and_model_init(model, model_init)
         assert model_init is not None
 
-        # first try to load a full trainer state checkpoint
-        checkpoint_search_paths, load_checkpoint = self.checkpoint_load_plan()
+        checkpoint = self.checkpoint_to_load
         explicit = isinstance(self.layout, ExplicitTrainingLayout)
-        if explicit:
-            checkpoint = self.explicit_checkpoint_to_load
-            load_checkpoint = checkpoint is not None
-            if checkpoint is not None:
-                checkpoint_search_paths = [checkpoint.path]
 
         def init_state_and_model(model_init, training_key):
             model = model_init()
@@ -636,7 +626,7 @@ class Trainer:
             )
             return state
 
-        if (model is not None or explicit) and not load_checkpoint:
+        if (model is not None or explicit) and checkpoint is None:
             # Explicit model initialization already owns its placement. Avoid a second
             # compiled initialization/merge that would donate its buffers.
             return init_state_and_model(model_init, training_key)
@@ -646,48 +636,40 @@ class Trainer:
 
         state = load_checkpoint_or_initialize(
             init_state_and_model,
-            checkpoint_search_paths,
-            discover_latest=not explicit,
+            [checkpoint.path] if checkpoint is not None else self.checkpoint_search_paths,
+            discover_latest=False,
             axis_mapping=self.parameter_axis_mapping if not explicit else None,
             mesh=self.device_mesh,
             donate_args=not explicit,
             is_checkpointed=saveable_train_state,
-            do_load=load_checkpoint,
+            do_load=checkpoint is not None,
             allow_partial=self.config.allow_partial_checkpoint,
         )(model_init, training_key)
 
         return state
 
     @cached_property
-    def explicit_checkpoint_to_load(self) -> CheckpointCandidate | None:
-        """Pin the checkpoint whose metadata defines the raw model template."""
-        paths, do_load = self.checkpoint_load_plan()
-        if not do_load:
-            return None
+    def checkpoint_to_load(self) -> CheckpointCandidate | None:
+        """Pin one checkpoint for both model construction and state restoration."""
+        paths = self.checkpoint_search_paths
+        load = self.config.load_checkpoint
+        if load is None:
+            load = any(is_checkpoint_path(path) for path in paths)
+        if not load:
+            source = self.config.initialize_from
+            if source is None:
+                return None
+            if not is_checkpoint_path(source):
+                raise ValueError(f"initialize_from must be a checkpoint path, got {source}")
+            logger.info(f"Initializing from {source}")
+            paths = [source]
+
+        if not paths:
+            raise ValueError("checkpoint_search_paths must contain at least one path")
         candidates = discover_checkpoint_candidates(*paths)
         if not candidates:
             raise FileNotFoundError(f"No complete checkpoint found in {paths}")
         return candidates[-1]
-
-    def checkpoint_load_plan(self) -> tuple[list[str], bool]:
-        """Resolve whether to restore a trainer checkpoint and where to find it."""
-        checkpoint_search_paths = self.checkpoint_search_paths
-        load_checkpoint = self.config.load_checkpoint
-        if load_checkpoint is True and not any(StoragePath(path).exists() for path in checkpoint_search_paths):
-            raise FileNotFoundError(f"Checkpoint search paths do not exist: {checkpoint_search_paths}")
-        elif load_checkpoint is None:
-            load_checkpoint = any(levanter.checkpoint.is_checkpoint_path(path) for path in checkpoint_search_paths)
-
-        if load_checkpoint is False and self.config.initialize_from is not None:
-            # we're not going to load a checkpoint from this run, so instead we can initialize from a different run
-            logger.info(f"Initializing from {self.config.initialize_from}")
-            load_checkpoint = True
-            checkpoint_path = self.config.initialize_from
-            checkpoint_search_paths = [checkpoint_path]
-            if not is_checkpoint_path(checkpoint_path):
-                raise ValueError(f"initialize_from must be a checkpoint path, got {checkpoint_path}")
-
-        return checkpoint_search_paths, load_checkpoint
 
     @property
     def checkpoint_search_paths(self) -> list[str]:

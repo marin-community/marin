@@ -56,7 +56,6 @@ Launch (a CPU coordinator job submits the training sub-job)::
 
     uv run iris --cluster=marin job run --job-name sft-coord --region us-east5 \\
       --cpu 1 --memory 2G --extra cpu --priority interactive --no-wait \\
-      -e HF_TOKEN "$HF_TOKEN" -e WANDB_API_KEY "$WANDB_API_KEY" \\
       -- python -m experiments.sft.configs.delphi_1e22 --accelerator v4-64
 
 CoreWeave H100 runs use an ``s3://`` ``MARIN_PREFIX``. Use the recipe's H100 resources or pass
@@ -238,7 +237,7 @@ def _levanter_train_config(
         hf_save_dtype=jnp.dtype(spec.hf_save_dtype) if spec.hf_save_dtype is not None else None,
         hf_save_chat_template=spec.chat_template,
         hf_generation_eos_token_ids=list(eos_token_ids),
-        z_loss_weight=0.0,
+        z_loss_weight=spec.z_loss_weight,
     )
 
 
@@ -402,21 +401,22 @@ class PreparedModel(_LevanterModelSource):
     """Init from a base checkpoint produced by a preparation :class:`ArtifactStep` (Levanter backend).
 
     ``step`` builds the base (e.g. the Delphi reserved-slot rename + embedding reinit); ``sft_step``
-    adds it as a dependency and resolves both ``initialize_from_hf`` and the tokenizer to its output
-    directory. Otherwise identical to :class:`HFModel` (verbatim ``initialize_from_hf`` +
-    ``use_hf_model_config``).
+    adds it as a dependency and resolves ``initialize_from_hf`` and, unless ``tokenizer_path`` names
+    another, the tokenizer to its output directory. Otherwise identical to :class:`HFModel` (verbatim
+    ``initialize_from_hf`` + ``use_hf_model_config``).
     """
 
     step: ArtifactStep[Artifact]
     model: LmConfig = field(default_factory=Qwen3Config)
     eos_token_ids: Sequence[int] = LLAMA3_CHAT_EOS_TOKEN_IDS
+    tokenizer_path: str | None = None  # defaults to the prepared checkpoint
 
     def tokenizer_cache_key(self) -> str:
         # The step's name is stable at graph-construction time; the output path is not yet known.
-        return self.step.name
+        return self.tokenizer_path or self.step.name
 
     def resolve_tokenizer(self, ctx: StepContext) -> str:
-        return ctx.artifact_path(self.step)
+        return self.tokenizer_path or ctx.artifact_path(self.step)
 
     def init_deps(self) -> tuple[ArtifactStep, ...]:
         return (self.step,)
@@ -578,6 +578,14 @@ class PreparedData:
     file: str
     tokenizer: str
 
+    def load(self, ctx: StepContext) -> LmDataConfig:
+        """Read the manifest, checking its declared tokenizer."""
+        with (StoragePath(ctx.artifact_path(self.step)) / self.file).open("r") as stream:
+            data = draccus.decode(LmDataConfig, json.load(stream))
+        if data.tokenizer != self.tokenizer:
+            raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
+        return data
+
 
 @dataclass(frozen=True)
 class SFTSpec:
@@ -605,6 +613,7 @@ class SFTSpec:
     num_train_steps: int | None = None
     num_train_epochs: int | None = None
     hf_save_dtype: str | None = None
+    field_dtype_overrides: Mapping[str, str] = field(default_factory=dict)
     wandb_project: str = "marin-sft-launcher"
     prepared_data: PreparedData | None = None
     per_device_parallelism: int = -1
@@ -622,6 +631,7 @@ class SFTSpec:
 
     timeout: Duration | None = None
     """Time limit for the training task when the backend supports it."""
+    z_loss_weight: float = 0.0
 
     def __post_init__(self) -> None:
         if self.per_device_parallelism != -1 and self.per_device_parallelism <= 0:
@@ -681,14 +691,24 @@ class SFTPreset[RecipeT: SFTRecipe]:
         )
 
 
+_COREWEAVE_CLUSTER_PREFIX = "cw-"
+
+
 def sft_child_resources(resources: ResourceConfig, coordinator_cluster: str | None) -> ResourceConfig:
-    """Route same-cluster SFT jobs through the coordinator's local Iris controller."""
+    """Route SFT jobs through the coordinator's local Iris controller.
+
+    CoreWeave clusters read each other's object storage without transfer fees, so a CoreWeave
+    coordinator also trains an SFT preset pinned to another CoreWeave cluster.
+    """
     if coordinator_cluster is None or resources.target_cluster is None:
         return resources
-    if resources.target_cluster != coordinator_cluster:
+    on_coreweave = coordinator_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    if resources.target_cluster != coordinator_cluster and not (
+        on_coreweave and resources.target_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    ):
         raise ValueError(f"SFT targets {resources.target_cluster}, but the RL coordinator targets {coordinator_cluster}")
     # A CoreWeave peer already places the coordinator and its children in one region.
-    regions = () if coordinator_cluster.startswith("cw-") else resources.regions
+    regions = () if on_coreweave else resources.regions
     return replace(resources, target_cluster=None, regions=regions)
 
 
@@ -814,6 +834,7 @@ def _trainer(
         steps_per_eval=500,
         jax_config=jax_config,
         mp=jmp.get_policy(_MARIN_PRECISION),
+        field_dtype_overrides={name: jnp.dtype(dtype) for name, dtype in spec.field_dtype_overrides.items()},
         per_device_parallelism=spec.per_device_parallelism,
         use_explicit_mesh_axes=use_explicit_mesh_axes,
         mesh=spec.mesh if spec.mesh is not None else MeshConfig(),
@@ -924,10 +945,7 @@ def sft_step(spec: SFTSpec, resources: ResourceConfig) -> ArtifactStep[LevanterC
             if ctx.is_fingerprint:
                 data_config = LmDataConfig(tokenizer=prepared.tokenizer, auto_build_caches=False)
                 return {"prepared_data_manifest": path, "training": train_config(ctx, data_config, spec.num_train_steps)}
-            with StoragePath(path).open("r") as stream:
-                data_config = draccus.decode(LmDataConfig, json.load(stream))
-            if data_config.tokenizer != prepared.tokenizer:
-                raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
+            data_config = prepared.load(ctx)
             if data_config.tokenizer != model.resolve_tokenizer(ctx):
                 raise ValueError("prepared_data file tokenizer must match the resolved SFT model tokenizer")
             return train_config(ctx, data_config, spec.num_train_steps)

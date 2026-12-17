@@ -14,10 +14,11 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from fsspec.spec import AbstractFileSystem
+from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, read_latest_checkpoint_step
 from marinskyrl.remote_io import filesystem_and_path, open_output_stream
 from marinskyrl.resource_locator import join_resource_path, relative_resource_path
 
-CHECKPOINT_MARKER_FILENAME = "latest_ckpt_global_step.txt"
+CHECKPOINT_MARKER_FILENAME = LATEST_CHECKPOINT_FILE
 SOURCE_MANIFEST_FILENAME = ".marinskyrl-source.json"
 FILE_COPY_WORKERS = 16
 
@@ -70,12 +71,11 @@ def read_json(uri: str) -> dict[str, Any] | None:
 
 def terminal_checkpoint_step(checkpoint_root: str) -> int:
     """Return the recovery step named by the checkpoint marker."""
-    marker_uri = join_resource_path(checkpoint_root, CHECKPOINT_MARKER_FILENAME)
-    filesystem, marker_path = fs_and_path(marker_uri)
-    if not filesystem.exists(marker_path):
-        raise ValueError(f"Successful Iris job did not commit a checkpoint marker: {marker_uri}")
-    with filesystem.open(marker_path, "r") as source:
-        return int(source.read().strip())
+    try:
+        return read_latest_checkpoint_step(checkpoint_root)
+    except FileNotFoundError:
+        marker_uri = join_resource_path(checkpoint_root, CHECKPOINT_MARKER_FILENAME)
+        raise ValueError(f"Successful Iris job did not commit a checkpoint marker: {marker_uri}") from None
 
 
 def file_inventory(filesystem: AbstractFileSystem, root: str) -> tuple[tuple[str, FileEntry], ...]:

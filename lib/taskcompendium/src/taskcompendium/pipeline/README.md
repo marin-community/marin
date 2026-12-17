@@ -86,13 +86,12 @@ pass `PhaseTelemetry` to the writer to retain counters and the execution ID.
    fresh machine satisfying the agent's requirements. Empty agent requirements
    use the grader environment. Its output files, or the contents of `answer_file`, become the
    submission, which the grader then grades in its own environment. Graders
-   that run outside the process get their machines from the campaign's
-   `GradingMachines`, which selects a bubblewrap sandbox on the worker for
-   `packages_lock` requirements and a sandbox of the pinned image for image
-   requirements. Shared runtime preparation validates the selected machine and
-   binds dependencies. Memory settings are advisory. Every grading machine has network
-   access denied. Without controls the stage is skipped and sandbox graders
-   stay unverified.
+   that run outside the process get their machines through Shellbox using the
+   campaign's `ShellboxContext`. Shellbox checks the declared requirements
+   against each factory and can advance when startup refuses the machine.
+   TaskCompendium prepares the environment and evaluates the control result.
+   Every control requests denied network access. Without controls the stage is
+   skipped and sandbox graders stay unverified.
 
    A judge-graded source runs its declared positive or negative control through the campaign's
    explicit judge endpoint, outside the grader sandbox. Endpoint credentials are runtime-only and

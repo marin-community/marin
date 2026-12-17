@@ -325,12 +325,12 @@ def main(config: TrainLmConfig):
             logger.info(f"Overriding data seed with {config.data_seed}")
             data_key = jrandom.PRNGKey(config.data_seed)
 
-        # We have two axis_mappings: one for storing the model and optimizer states, and one for compute
-        # This allows Zero-3-style parameter sharding, where we shard the parameters and optimizer state across the mesh
-        compute_axis_mapping = trainer.compute_axis_mapping
-        parameter_axis_mapping = trainer.parameter_axis_mapping
         if explicit:
             compute_axis_mapping = placement.evaluation_mapping(trainer.device_mesh)
+            parameter_axis_mapping = {}
+        else:
+            compute_axis_mapping = trainer.compute_axis_mapping
+            parameter_axis_mapping = trainer.parameter_axis_mapping
 
         # some axes we need
         EvalBatch = config.trainer.EvalBatch
@@ -358,22 +358,14 @@ def main(config: TrainLmConfig):
         if vocab_size != Vocab.size:
             logger.info(f"Rounding vocab size from {vocab_size} to {Vocab.size} for partitioning")
 
+        checkpoint = trainer.checkpoint_to_load
         if explicit:
-            checkpoint = trainer.explicit_checkpoint_to_load
-            initialization_source = (
-                config.initialize_from_checkpoint_path or config.initialize_model_from_checkpoint_path
-            )
-            source_metadata = (
-                checkpoint.metadata
-                if checkpoint is not None
-                else (resolve_checkpoint(initialization_source).metadata if initialization_source is not None else {})
-            )
-            if source_metadata:
-                source_vocab = config.model.checkpoint_vocab_size(source_metadata)
-                if source_vocab is not None:
-                    if vocab_size > source_vocab:
-                        raise ValueError("Tokenizer vocabulary exceeds native checkpoint vocabulary")
-                    Vocab = Vocab.resize(source_vocab)
+            if checkpoint is not None:
+                Vocab = config.model.checkpoint_vocab(Vocab, checkpoint.metadata)
+            elif config.initialize_from_checkpoint_path is not None:
+                source = resolve_checkpoint(config.initialize_from_checkpoint_path)
+                Vocab = config.model.checkpoint_vocab(Vocab, source.metadata)
+                config = replace(config, initialize_from_checkpoint_path=source.path)
 
         # Get the training dataset
         train_dataset = config.data.train_set(
@@ -397,7 +389,7 @@ def main(config: TrainLmConfig):
             parameter_axis_mapping=parameter_axis_mapping,
             trainer=trainer,
         )
-        resuming = trainer.explicit_checkpoint_to_load is not None if explicit else trainer.checkpoint_load_plan()[1]
+        resuming = checkpoint is not None
         weight_source = config.initialize_from_hf or config.initialize_model_from_checkpoint_path is not None
         if weight_source and not resuming:
             logger.info("Initializing trainer state directly from pretrained weights")

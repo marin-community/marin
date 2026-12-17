@@ -13,12 +13,13 @@ docstring). Run it from a Marin checkout against the files in ``PINNED_INPUTS``:
 
     uv run python -m experiments.post_training.task_curation.datasets.lean.eval_overlap \\
         train-00000-of-00001.parquet --minif2f Test.lean Valid.lean --proofnet proofnet-verified.jsonl \\
-        --putnam putnam.json
+        --putnam putnam.json --imo lean_proof_bench_v2.csv
 
 Each output line is one match; the file records each input's URL and SHA-256 and the overlapping uuids.
 """
 
 import argparse
+import csv
 import hashlib
 import json
 import re
@@ -39,6 +40,7 @@ from experiments.post_training.task_curation.datasets.lean.proofs import PROOFNE
 
 MINIF2F_REVISION = "f0a20e14c1eeccd859d51bb4c2b3ee487889c303"
 PUTNAMBENCH_REVISION = "f423c173cef31a61fc3e69cbe606c8bc31fcb229"
+IMO_BENCH_REVISION = "80b2527a0b4e4bfc6a8b28825fadbdcfdd6048a1"
 PINNED_INPUTS = {
     "train-00000-of-00001.parquet": (
         f"https://huggingface.co/datasets/project-numina/NuminaMath-LEAN/resolve/{NUMINA_REVISION}/{NUMINA_FILE}"
@@ -52,9 +54,18 @@ PINNED_INPUTS = {
     "putnam.json": (
         f"https://raw.githubusercontent.com/trishullab/PutnamBench/{PUTNAMBENCH_REVISION}/informal/putnam.json"
     ),
+    "lean_proof_bench_v2.csv": (
+        f"https://raw.githubusercontent.com/google-deepmind/superhuman/{IMO_BENCH_REVISION}/imobench/lean_proof_bench_v2.csv"
+    ),
 }
 """Where each input comes from, by file name: the dataset, then miniF2F as DeepMind maintains it, the
-ProofNet-Verified source and PutnamBench's informal statements."""
+ProofNet-Verified source, PutnamBench's informal statements and IMO-LeanProofBench's problems and Lean files."""
+
+REVIEWED_OVERLAPS = {
+    "62e924b4-6d70-563a-9c8e-191a2c7a2396": "IMO-LeanProofBench:PB-Basic-003",
+}
+"""Rows that state an eval problem but pass both tests, found by reading the pairs: this one is Balkan MO 2023 P1
+with ``x, y`` for ``a, b`` and the two sides swapped (Jaccard 0.1). They are added to the overlap as they are."""
 
 THRESHOLD = 0.2
 SHINGLE = 5
@@ -102,7 +113,7 @@ def lean_problems(path: Path) -> list[dict]:
     return problems
 
 
-def eval_problems(minif2f: list[Path], proofnet: Path, putnam: Path) -> list[dict]:
+def eval_problems(minif2f: list[Path], proofnet: Path, putnam: Path, imo: Path) -> list[dict]:
     problems = [problem for path in minif2f for problem in lean_problems(path)]
     for line in proofnet.read_text().splitlines():
         if line.strip():
@@ -114,6 +125,15 @@ def eval_problems(minif2f: list[Path], proofnet: Path, putnam: Path) -> list[dic
         problems.append(
             {"eval": f"PutnamBench:{row['problem_name']}", "formal": "", "informal": row["informal_statement"]}
         )
+    with imo.open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            problems.append(
+                {
+                    "eval": f"IMO-LeanProofBench:{row['Problem ID']}",
+                    "formal": row["Lean Statement"],
+                    "informal": row["Problem"],
+                }
+            )
     return problems
 
 
@@ -147,13 +167,14 @@ def main() -> None:
     parser.add_argument("--minif2f", type=Path, nargs="+", required=True)
     parser.add_argument("--proofnet", type=Path, required=True)
     parser.add_argument("--putnam", type=Path, required=True)
+    parser.add_argument("--imo", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=EVAL_OVERLAP_FILE)
     args = parser.parse_args()
     rows = [row for row in pq.read_table(args.numina).to_pylist() if is_human_proof_row(row, None)]
-    found = overlaps(rows, eval_problems(args.minif2f, args.proofnet, args.putnam))
+    found = overlaps(rows, eval_problems(args.minif2f, args.proofnet, args.putnam, args.imo))
     for match in found:
         print(json.dumps(match))
-    inputs = [args.numina, *args.minif2f, args.proofnet, args.putnam]
+    inputs = [args.numina, *args.minif2f, args.proofnet, args.putnam, args.imo]
     if unknown := [path.name for path in inputs if path.name not in PINNED_INPUTS]:
         parser.error(f"not a pinned input: {unknown}")
     record = {
@@ -162,7 +183,8 @@ def main() -> None:
             for path in inputs
         },
         "threshold": THRESHOLD,
-        "overlapping": sorted({match["uuid"] for match in found}),
+        "reviewed": REVIEWED_OVERLAPS,
+        "overlapping": sorted({match["uuid"] for match in found} | REVIEWED_OVERLAPS.keys()),
     }
     args.output.write_text(json.dumps(record, indent=1) + "\n")
 

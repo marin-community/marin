@@ -31,12 +31,13 @@ export type Block =
   | { kind: 'paragraph'; spans: Span[] }
   | { kind: 'quote'; spans: Span[] }
   | { kind: 'code'; language: string; text: string }
-  | { kind: 'list'; ordered: boolean; items: Span[][] }
+  /** `numbers` holds each item's number as written, so a list that starts at 3 or skips one still reads so. */
+  | { kind: 'list'; ordered: boolean; items: Span[][]; numbers?: number[] }
   | { kind: 'rule' }
 
 const HEADING = /^(#{1,6})\s+(.*)$/
 const BULLET = /^\s{0,3}[-*+]\s+(.*)$/
-const NUMBER = /^\s{0,3}\d+[.)]\s+(.*)$/
+const NUMBER = /^\s{0,3}(\d+)[.)]\s+(.*)$/
 const QUOTE = /^\s{0,3}>\s?(.*)$/
 const FENCE = /^\s{0,3}(`{3,}|~{3,})\s*(\S*)/
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/
@@ -103,8 +104,12 @@ export function blocks(source: string): Block[] {
     if (BULLET.test(line) || NUMBER.test(line)) {
       const ordered = !BULLET.test(line)
       const pattern = ordered ? NUMBER : BULLET
-      const items = run(pattern, (each) => pattern.exec(each)![1])
-      out.push({ kind: 'list', ordered, items: items.map(spans) })
+      const first = at
+      const text = ordered ? 2 : 1
+      const items = run(pattern, (each) => pattern.exec(each)![text])
+      const list: Block = { kind: 'list', ordered, items: items.map(spans) }
+      if (ordered) list.numbers = lines.slice(first, at).map((each) => Number(NUMBER.exec(each)![1]))
+      out.push(list)
       continue
     }
 
