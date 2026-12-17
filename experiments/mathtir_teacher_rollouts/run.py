@@ -287,6 +287,7 @@ async def run_shard(arguments: argparse.Namespace) -> None:
         return
     limits = asyncio.Semaphore(arguments.concurrency)
     done = 0
+    finished_tokens = 0
     started = time.monotonic()
     commit_sha, job = commit(), job_id()
     logger.info("commit %s job %s", commit_sha, job)
@@ -298,16 +299,21 @@ async def run_shard(arguments: argparse.Namespace) -> None:
             endpoint = replace(endpoint, model=await served_model(client, endpoint))
 
             async def one(task: common.SourceTask, attempt: int, spent: int) -> None:
-                nonlocal done
+                nonlocal done, finished_tokens
                 async with limits:
-                    await run_attempt(engine, client, endpoint, task, attempt, spent, commit_sha, job)
+                    record = await run_attempt(engine, client, endpoint, task, attempt, spent, commit_sha, job)
                 done += 1
+                finished_tokens += record.completion_tokens
                 if done % 10 == 0 or done == len(attempts):
+                    elapsed = time.monotonic() - started
                     logger.info(
-                        "progress %d/%d attempts finished, %.0fs elapsed",
+                        "progress %d/%d attempts, %.0fs elapsed, %.2f attempts/min, %d completion tokens, %.0f tokens/s",
                         done,
                         len(attempts),
-                        time.monotonic() - started,
+                        elapsed,
+                        done / elapsed * 60,
+                        finished_tokens,
+                        finished_tokens / elapsed,
                     )
 
             await asyncio.gather(*(one(task, attempt, spent) for task, attempt, spent in attempts))
@@ -315,6 +321,8 @@ async def run_shard(arguments: argparse.Namespace) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="[rollouts] %(levelname)s %(message)s")
+    for noisy in ("httpx", "httpcore", "daytona"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     parser = argparse.ArgumentParser()
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
