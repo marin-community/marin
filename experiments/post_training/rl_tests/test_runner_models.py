@@ -872,19 +872,23 @@ def test_scan_store_tracks_rollout_inputs(selection, tmp_path, monkeypatch):
     config = yaml.safe_load(spec.config_yaml)
     data = (replace(spec.validation_data[0], step=replace(selection, version="2026.12.17")),)
     config["trainer"]["policy"]["optimizer_config"] = {"lr": 0.125}
-    assert rl_compose.run_step(preset, replace(spec, validation_data=data)).path() == original
-    assert rl_compose.run_step(preset, replace(spec, config_yaml=yaml.safe_dump(config))).path() == original
+    modified = replace(spec, validation_data=data, config_yaml=yaml.safe_dump(config))
+    assert rl_compose.run_step(preset, modified).path() == original
     model = replace(spec.model, step=replace(spec.model.step, version="2026.12.17"))
     assert rl_compose.run_step(preset, replace(spec, model=model)).path() != original
     resolved = spec.model.resolve(StepContext.for_fingerprint(deps=spec.model.deps()))
     restaged = replace(resolved, local_path="/tmp/alternate-staging")
     assert rl_compose.run_step(preset, replace(spec, model=restaged)).path() == original
     timeout_key = "environment.task_sessions.task_spec.session.tool_turn_timeout"
+    default_timeout = rl_compose.get_path(
+        rl_compose._effective_scan_settings(config)["environment.task_sessions.task_spec"], "session.tool_turn_timeout"
+    )
     for key, value, same_store in (
         ("generator.eval_sampling_params.temperature", 0.25, False),
-        (timeout_key, 90, True),
-        (timeout_key, 91, False),
+        (timeout_key, default_timeout, True),
+        (timeout_key, default_timeout + 1, False),
         ("environment.task_sessions.task_spec.session.unset_option", None, True),
+        ("environment.task_sessions.task_spec.session.disabled_option", {"enabled": False}, True),
     ):
         changed = deepcopy(config)
         set_path(changed, key, value)

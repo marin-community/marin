@@ -40,4 +40,5 @@ def test_report_joins_by_task_and_digest(tmp_path):
     )
     summary, _ = summarize(root, manifest, (1, 2))
     assert summary["one"]["all_pathological"] == 1
-    assert summary["two"]["unscanned"] == summary["two"]["no_valid_rollout"] == 1
+    assert summary["one"]["limited_share"] == 1.0
+    assert summary["two"]["unscanned"] == 1

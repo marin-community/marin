@@ -38,14 +38,15 @@ async def scan(eval_dataloader, trajectory_runner, cfg):
     sampling = get_sampling_params_for_backend(generator.backend, generator.eval_sampling_params)
     capacity = cfg.trajectory_runner.max_concurrent_tasks
     machine_limit = max(1, (cfg.trajectory_runner.max_concurrent_training_machine_tasks or capacity) // size)
-    counts = Counter()
+    counts, failures = Counter(), []
 
     async def collect(index, pool):
         row = rows[index]
         rollouts = history.get(tasks[index], [])
         invalid = 0
+        # Stop this task for the launch once at least stages[0] rollouts fail for infrastructure reasons.
         while invalid < stages[0] and (remaining := scan_progress(rollouts, stages)[1]):
-            count = min(size, remaining, stages[0] - invalid)
+            count = min(size, remaining)
             request, _ = prepare_trajectory_request([row], count, sampling, "eval", None)
             group = uuid4().hex
             request = replace(
@@ -57,11 +58,15 @@ async def scan(eval_dataloader, trajectory_runner, cfg):
                 ),
             )
             machine = row["input"].spec.task_machine is not None
-            batch = await pool.run(
-                "machine" if machine else "local",
-                lambda: trajectory_runner.run(request),
-                limit=machine_limit if machine else None,
-            )
+            try:
+                batch = await pool.run(
+                    "machine" if machine else "local",
+                    lambda: trajectory_runner.run(request),
+                    limit=machine_limit if machine else None,
+                )
+            except Exception as error:
+                failures.append((tasks[index][0], error))
+                return
             validate_trajectory_batch(count, batch)
             counts["groups"] += 1
             counts["response_tokens"] += sum(map(len, batch["response_ids"]))
@@ -80,5 +85,7 @@ async def scan(eval_dataloader, trajectory_runner, cfg):
     ):
         for _ in rows:
             group.create_task(collect(order.next_index(), pool))
+    if failures:
+        raise ExceptionGroup("Scan failed for " + ", ".join(dict(failures)), [error for _, error in failures])
     tokens = counts.pop("response_tokens", 0)
     return {"eval/all/response_tokens": tokens, **{f"scan/{key}": value for key, value in counts.items()}}

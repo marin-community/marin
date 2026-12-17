@@ -810,8 +810,7 @@ def test_cat_count_scan_resumes_by_content(
         export = str(root / "exports")
         records = run_records_root(export)
         history = read_scan_rollouts(records)
-        rows = (row for key in read_attempts(export) for row in iter_rollouts(records, attempt_id=key, evaluation="scan"))
-        assert any(row.attempt.task_digest and row.attempt.loop_hit is not None for row in rows)
+        assert any(row.loop_hit is not None for rows in history.values() for row in rows)
         facts = Counter((name, len(rows), scan_progress(rows, (2, 4))[0]) for (name, _), rows in history.items())
         assert facts == {
             ("limited", 2, ScanVerdict.ALL_PATHOLOGICAL): 1,

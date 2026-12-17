@@ -32,8 +32,7 @@ from typing import Literal, Protocol
 import click
 import yaml
 from finestore.rl.rl_progress import Verdict
-from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, read_attempt_metrics, run_records_root
-from finestore.rl.task_scan import scan_rollout_counts
+from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, read_attempt_metrics, read_attempts
 from fray.types import JobTags
 from iris.cli.connect import open_iris_client
 from iris.cli.tracking import tracking_category_option
@@ -497,15 +496,14 @@ def _status(
         evaluation = {}
         if preset.recipe.config.generator.scan_stages:
             store = str(StoragePath(path) / EXPORTS_SUBDIRECTORY)
-            evaluation["scan_stored_rollouts"] = scan_rollout_counts(run_records_root(store)).total()
-        if receipt is not None and launch is not None:
-            if preset.recipe.config.generator.scan_stages:
+            evaluation["scan_launches"] = len(read_attempts(store))
+            if launch is not None:
                 metrics = read_attempt_metrics(launch.export_root, launch.attempt_id).get(0, {})
                 evaluation.update({key: value for key, value in metrics.items() if key.startswith("scan/")})
-            else:
-                status_rows = []
-                measured = evaluation_status(path, preset, receipt, launch, status_rows=status_rows)
-                evaluation = measured.cli_fields(status_rows)
+        if receipt is not None and launch is not None:
+            status_rows = []
+            measured = evaluation_status(path, preset, receipt, launch, status_rows=status_rows)
+            evaluation.update(measured.cli_fields(status_rows))
         rows.append(
             {
                 "name": step.name,

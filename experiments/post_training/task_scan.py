@@ -36,7 +36,7 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
         counts.update(tasks=1, unscanned=int(not rows), rollouts=len(rows))
         counts[verdict.value] += 1
         facts = dict(
-            reward=sum(row.reward for row in rows if row.valid),
+            reward_sum=sum(row.reward for row in rows if row.valid),
             valid=sum(row.valid for row in rows),
             limited=sum(row.hit_limit for row in rows),
             did_not_submit=sum(row.outcome.status == GradeStatus.SUBMISSION_FAILURE for row in rows),
@@ -56,9 +56,11 @@ def summarize(store: str, manifest: SelectionManifest, stages: tuple[int, ...]) 
             }
         )
     for counts in summaries.values():
-        counts["reward"] = counts["reward"] / counts["valid"] if counts["valid"] else None
+        reward_sum = counts.pop("reward_sum")
+        counts["mean_reward"] = reward_sum / counts["valid"] if counts["valid"] else None
         for key in ("limited", "did_not_submit", "loop_hit", "loop_not_judged", "infra_or_unavailable"):
-            counts[key] = counts[key] / counts["rollouts"] if counts["rollouts"] else None
+            count = counts.pop(key)
+            counts[f"{key}_share"] = count / counts["rollouts"] if counts["rollouts"] else None
     return dict(summaries), per_task
 
 

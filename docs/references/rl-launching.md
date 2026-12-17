@@ -113,37 +113,64 @@ builds do not run on macOS; export and training jobs run on Iris.
 
 ## Task scans
 
-Use `data-scan` in either launcher to diagnose every task in a locked selection:
+A task scan rolls out and grades each task in the training and validation splits
+of a locked selection with one policy checkpoint and no trainer. It runs in
+stages of 8, 32 and 64 valid rollouts per task. A rollout is valid when it was
+graded, recorded a missing submission, or the grader marked the task invalid.
+
+- At 8 or more valid rollouts, stop if all have zero or negative reward and hit
+  a limit, recorded a missing submission, or were marked invalid.
+- At 32 or more valid rollouts, stop if all rewards are equal. A missing reward
+  counts as zero.
+- At 64 valid rollouts, stop regardless of reward.
+
+The report uses these verdicts.
+
+- `all_pathological` means the task met the first stopping rule.
+- `same_reward` means the task met the second stopping rule.
+- `mixed` means the task reached 64 valid rollouts with varying rewards.
+- `unfinished` means the task has valid rollouts and has yet to meet a stopping rule.
+- `no_valid_rollout` means the store has no valid rollout for the task.
 
 ```bash
 uv run python -m experiments.post_training.snowball_rl --preset data-scan --tasks NAME --version YYYY.MM.DD --run
 ```
 
 Use `experiments.post_training.mochi_rl` for Mochi on two racks. `--init` selects
-the checkpoint. Scans cover the training and validation splits and refuse `--set`.
-The launch command without `--run` shows status, including counts once the scan finishes.
+the checkpoint. The launcher requires `--version`. The scan output always uses
+the mutable version `scan-dev`. Scan presets refuse `--set`. Without `--run`,
+the launcher prints the store prefix, run name, version and recorded launch count.
 
-Run `uv run python -m experiments.post_training.task_scan STORE --tasks NAME@VERSION`
-with the scan output's `exports` directory. Add `--output FILE` for one JSON line per task.
-The report prints rollout settings and each launch's code revision, vLLM build, seed and rollout count.
-Engine layout and cluster are recorded per launch.
-The store name under `rl-data/task-scans` includes the model family, checkpoint, scan generation,
-and a hash of the checkpoint identity and effective rollout settings.
-An unset option or a setting inside a disabled block counts as absent for the store key.
-Launch each scan campaign from one commit. Raise the scan generation to rescan after a change
-to prompts, limits or grading that the settings hash does not capture.
-Each rollout's attempt records its launch. Relaunching with the same model and rollout
-settings reuses rows by task ID and content digest. A family-label change alone does
-not rerun a task. A relaunch after a completed scan takes the full allocation.
-A second launch queued behind a running scan also takes the full allocation when it starts.
-Local and sandbox tasks queue separately. A scan stopped early may cover fewer sandbox tasks
-than local tasks.
+The store path is
+`<cluster prefix>/rl-data/task-scans/<family>-<last two segments of the checkpoint name>-g<generation>-<sha256>/scan-dev/exports`.
+The store hash includes the checkpoint, tokenizer and effective rollout settings.
+The store hash includes the defaults in `ppo_base_config.yaml` and
+`task_session_config/default.yaml`. Six of the last 44 commits to those files on
+main would have changed it. Unset options and disabled blocks count as absent.
+Launch one scan campaign from one commit. Launches from different commits can
+resolve different stores. Raise `SCAN_GENERATION` in
+`experiments/post_training/rl_compose.py` to rescan. It appears as `g1` in the
+current store name.
 
-Scans use the training harness, grader, limits, and sampling settings in the evaluation
-phase. Each task gets up to eight replacements for infrastructure failures per launch.
-A request exception ends the job. Prompts dropped by the length filter are unscanned.
-Scans omit task-health receipts, evaluation task rows, router replay, and training's
-engine-side behavior logprobs. On Mochi, the loop detector skips failed timeout rows.
+```bash
+uv run python -m experiments.post_training.task_scan STORE --tasks NAME@VERSION
+```
+
+Use the `exports` directory for `STORE`. Add `--output FILE` for one JSON line per
+task. The report shows rollout settings and each launch's code revision, vLLM
+build, seed and rollout count. The launch record also keeps engine layout and cluster.
+
+Relaunching reuses rollouts for unchanged task IDs and content digests. A family
+label change alone keeps those rollouts. Launches using the same store queue on
+its artifact lock and each takes the full allocation when it starts.
+A task stops for the rest of a launch after eight of its rollouts fail for
+infrastructure reasons. A request exception stops its task. Other tasks finish
+before the scan reports the exceptions and fails. The length filter can leave
+tasks unscanned. Local and sandbox tasks queue separately, and a scan stopped
+early may cover fewer sandbox tasks. Mochi's loop detector skips failed timeout rows.
+Scan mode uses one config key read by several launcher branches. A GB200 run is
+needed to confirm that each cross-host Mochi engine stays inside one rack.
+
 
 ## One Hydra launch document
 

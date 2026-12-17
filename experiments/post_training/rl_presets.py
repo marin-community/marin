@@ -582,7 +582,7 @@ def scan_preset(base: Preset) -> Preset:
     config = recipe.config.merge(
         RecipePatch(generator=sections.Generator(scan_stages=stages), trainer=sections.Trainer(policy=policy))
     )
-    profile = EvaluationProfile(n_samples_per_prompt=8, sampling_params=EvalSamplingParams(**sampling))
+    profile = EvaluationProfile(n_samples_per_prompt=stages[0], sampling_params=EvalSamplingParams(**sampling))
     return Preset(
         name="data-scan",
         model=base.model,

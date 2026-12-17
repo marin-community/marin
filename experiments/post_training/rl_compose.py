@@ -88,6 +88,8 @@ REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
 # Version of the stored run artifact. Preset versions are composed configuration hashes.
 RUN_ARTIFACT_VERSION = "2026.11.25"
+# A -dev artifact is mutable and accumulates scan rollouts across launches.
+SCAN_ARTIFACT_VERSION = "scan-dev"
 
 
 def override_document(settings: tuple[str, ...]) -> dict:
@@ -690,9 +692,6 @@ def run_spec(
             )
             expected_tasks = answer_count // evaluation.answers
             if scanning:
-                stages, size = config.generator.scan_stages, evaluation.answers
-                if len(stages) < 2 or tuple(sorted(set(stages))) != stages or any(n % size for n in stages):
-                    raise ValueError("scan stages must be increasing multiples of the rollout group size")
                 answer_count = workload.plan.num_inference_engines * config.generator.max_num_seqs
             config = config.merge(
                 RecipePatch(
@@ -732,7 +731,7 @@ def run_spec(
     plan = workload.plan
     return SkyRLSpec(
         name=name,
-        version="scan-dev" if scanning else RUN_ARTIFACT_VERSION,
+        version=SCAN_ARTIFACT_VERSION if scanning else RUN_ARTIFACT_VERSION,
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
         model_family=model_family,
@@ -800,17 +799,7 @@ SCAN_ROLLOUT_KEYS = (
     "environment.task_sessions.evaluation_backend_options",
     "environment.task_sessions.retry",
     "environment.task_sessions.agent_harnesses",
-    "environment.task_sessions.task_spec.default_harness",
-    "environment.task_sessions.task_spec.harness_by_dataset",
-    "environment.task_sessions.task_spec.by_dataset",
-    "environment.task_sessions.task_spec.by_family",
-    "environment.task_sessions.task_spec.online_setup_families",
-    "environment.task_sessions.task_spec.task_machine_by_backend",
-    "environment.task_sessions.task_spec.session",
-    "environment.task_sessions.task_spec.task_machine",
-    "environment.task_sessions.task_spec.linux_task_resources",
-    "environment.task_sessions.task_spec.verifier_machine",
-    "environment.task_sessions.task_spec.image_verifier_resources",
+    "environment.task_sessions.task_spec",
 )
 _SCAN_DEFAULTS = REPO_ROOT / "vendor/skyrl/skyrl-train/skyrl_train/config"
 

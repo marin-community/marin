@@ -56,7 +56,11 @@ from experiments.post_training.rl_tests.fixtures import (
 )
 from experiments.post_training.rl_tests.fixtures import write_json as _json
 from experiments.post_training.skyrl_test_support import read_skyrl_metrics, run_native_test
-from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME, VALIDATION_FILENAME
+from experiments.post_training.task_curation.selection import (
+    FULL_VALIDATION_FILENAME,
+    TRAIN_FILENAME,
+    VALIDATION_FILENAME,
+)
 
 pytestmark = RL_TEST_MARKS
 
@@ -195,9 +199,6 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
             result = CliRunner().invoke(snowball.command(table, argv=tuple(arguments)), arguments)
         assert result.exit_code == 0, (preset.name, result.output, result.exception)
         status = printed_status(result.stdout.partition("\nStepSpec(")[0])
-        if preset_name == "data-scan":
-            [scan_status] = status["runs"]
-            assert scan_status["scan_stored_rollouts"] == 0
         if preset.name == "eval-short":
             assert status["inputs"]["model"].partition(":")[0] == initializer
             assert status["updates"] == 0 and status["guards"] == []
@@ -219,7 +220,10 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
         launch = configs[name]
         store = launch["artifacts"]["export_root"]
         assert store.startswith(f'{recipe.artifact_prefix(launch["iris"]["cluster"])}/rl-data/task-scans/')
-        assert store.endswith("/scan-dev/exports")
+        selection_path = recipe.selection_artifact(SELECTION_IDENTITY).path()
+        assert {(source["uri"], source["relative_path"]) for source in launch["inputs"]["validation_data"]} == {
+            (selection_path, filename) for filename in (TRAIN_FILENAME, VALIDATION_FILENAME)
+        }
         authored = yaml.safe_load(Path(launch_paths[name]).read_text())["skyrl"]
         hashed = recipe._effective_scan_settings(authored)
         assert {key for key in hashed if recipe.get_path(launch["skyrl"], key) is recipe.MISSING} == {"context_budget"}
