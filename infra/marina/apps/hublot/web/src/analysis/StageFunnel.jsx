@@ -6,6 +6,18 @@ import { count, LOSS_STAGES, lossReason, share, stageName, STAGES, trendName } f
 const GENERATION_TIMEOUTS = 'generation_timeouts';
 const HATCH = '#8a98a6';
 const SMALL_SHARE = 0.025;
+const NO_SOURCES = [];
+
+const ReasonSources = memo(function ReasonSources({ sources, stage, reason, inspect }) {
+  const show = ({ name, rollouts, generated }) => <button type="button" key={name ?? ''} className="analysis-text-button"
+    title={name ?? undefined} onClick={() => inspect({ loss_stage: stage, loss_reasons: reason,
+      ...(name == null ? { missing_source: true } : { source: name }) })}>
+    {groupLabel(name)} · {count(rollouts)} ({share(rollouts, generated)} of source)
+  </button>;
+  return <div className="stage-sources">{sources.slice(0, 3).map(show)}
+    {sources.length > 3 && <details><summary>+{sources.length - 3} more</summary>{sources.slice(3).map(show)}</details>}
+  </div>;
+});
 
 function FunnelRow({ row, total, unit, inspect, records, missing }) {
   const measure = unit === 'rollouts' ? 0 : 1;
@@ -19,23 +31,14 @@ function FunnelRow({ row, total, unit, inspect, records, missing }) {
   const prominent = reasons.filter((item) => !small.includes(item));
   const hover = reasons.map(([key, size]) => lossReason(key) + ' · ' + count(size[measure])).join('\n');
   const open = (keys) => inspect({ loss_stage: row.stage, loss_reasons: keys.join(',') });
-  const displayReason = ([key, size], index) => {
-    const sources = records[key]?.sources ?? [];
-    const showSource = ({ name, rollouts, generated }) => <button type="button" key={name ?? ''} className="analysis-text-button"
-      title={name ?? undefined} onClick={() => inspect({ loss_stage: row.stage, loss_reasons: key,
-        ...(name == null ? { missing_source: true } : { source: name }) })}>
-      {groupLabel(name)} · {count(rollouts)} ({share(rollouts, generated)} of source)
-    </button>;
-    return <div key={key} className="stage-detail" data-missing={missing.has(key)}>
+  const displayReason = ([key, size], index) =>
+    <div key={key} className="stage-detail" data-missing={missing.has(key)}>
       <button type="button" className="stage-reason" style={{ '--reason-strength': (100 - index % 3 * 22) + '%' }}
         onClick={() => open([key])} aria-label={stageName(row.stage) + ' · ' + lossReason(key) + ' · ' + count(size[measure]) + ' ' + unit}>
         {lossReason(key)} <strong>{count(size[measure])}</strong>{missing.has(key) && <> · missing record</>}
       </button>
-      <div className="stage-sources">{sources.slice(0, 3).map(showSource)}
-        {sources.length > 3 && <details><summary>+{sources.length - 3} more</summary>{sources.slice(3).map(showSource)}</details>}
-      </div>
+      <ReasonSources sources={records[key]?.sources ?? NO_SOURCES} stage={row.stage} reason={key} inspect={inspect} />
     </div>;
-  };
   return <div className="stage-row" data-stage={row.stage} style={{ '--stage-color': STAGES[row.stage][1] }}>
     <div className="stage-row-heading"><h3>{stageName(row.stage)}</h3>
       <span>{(loss > 0 || gap === 0) && <><strong>{count(loss)}</strong> {isTrained ? unit : 'lost'} · {share(loss, generated)} of generated
@@ -130,38 +133,45 @@ function StageTrend({ funnel, findings, unit, boundaries, domain, inspect, produ
   </Panel>;
 }
 
+function Funnel({ data, inspect, unit, select }) {
+  const { funnel, findings } = data;
+  const stops = Object.entries(funnel.stops);
+  const missing = new Set(findings.missing.reasons.map(({ reason }) => reason));
+  const records = { ...findings.issues, ...Object.fromEntries(findings.missing.reasons.map((row) => [row.reason, row])) };
+  return <Panel id="analysis-funnel" title="Rollout stage funnel">
+    <div className="analysis-controls">
+      <div className="analysis-segments" aria-label="Funnel units">{['rollouts', 'tokens'].map((value) =>
+        <button key={value} type="button" aria-pressed={unit === value} onClick={() => select(value)}>{label(value)}</button>)}</div>
+      {unit === 'tokens' && <span className="analysis-note">Response tokens recorded for {count(funnel.token_coverage)} of {count(funnel.generated[0])} rollouts.</span>}
+    </div>
+    <p className="analysis-note">Each bar starts with what remains after earlier recorded losses. Select a reason to inspect its rollouts.</p>
+    {funnel.stages.map((row) => <div key={row.stage}>
+      {row.stage === 'trainer' && !funnel.trainer_recorded
+        ? <div className="stage-row" data-stage="trainer"><div className="stage-row-heading">
+          <h3>Trainer</h3><TrainerUnavailable producer={data.producer} />
+        </div></div>
+        : <FunnelRow row={row} unit={unit} total={funnel.generated} inspect={inspect} records={records} missing={missing} />}
+      {row.stage === 'generation' && stops.length > 0 && <p className="analysis-note stage-stops">Recorded generation stops · {' '}
+        {stops.map(([reason, amount]) => label(reason) + ' ' + count(amount)).join(' · ')}.
+        {funnel.stops.length > 0 && <> Length stops {share(findings.length_stop.rate, 1)}{' '}
+          <a className="finding-verdict" data-level={findings.length_stop.level}
+            title="ScaleRL length truncation reference · Watch from 5% · Act from 10%"
+            href="https://openreview.net/pdf?id=FMjeC9Msws#page=25">{findings.length_stop.level}</a></>}
+        {' '}Stops overlap the funnel.</p>}
+      {row.stage === 'trained' && <p className="analysis-note">Token yield {funnel.yield == null
+        ? 'requires complete response and trained loss-token counts' : share(funnel.yield, 1) + ' of generated response tokens used for loss'}.</p>}
+    </div>)}
+  </Panel>;
+}
+
 export const StageFunnel = memo(function StageFunnel({ data, inspect, domain }) {
   const [unit, select] = useState('rollouts');
   const { funnel, findings } = data;
-  const stops = Object.entries(funnel.stops);
   if (!funnel.generated[0]) return null;
-  const missing = new Set(findings.missing.reasons.map(({ reason }) => reason));
-  const records = { ...findings.issues, ...Object.fromEntries(findings.missing.reasons.map((row) => [row.reason, row])) };
   return <>
-    <Panel id="analysis-funnel" title="Rollout stage funnel">
-      <div className="analysis-controls">
-        <div className="analysis-segments" aria-label="Funnel units">{['rollouts', 'tokens'].map((value) =>
-          <button key={value} type="button" aria-pressed={unit === value} onClick={() => select(value)}>{label(value)}</button>)}</div>
-        {unit === 'tokens' && <span className="analysis-note">Response tokens recorded for {count(funnel.token_coverage)} of {count(funnel.generated[0])} rollouts.</span>}
-      </div>
-      <p className="analysis-note">Each bar starts with what remains after earlier recorded losses. Select a reason to inspect its rollouts.</p>
-      {funnel.stages.map((row) => <div key={row.stage}>
-        {row.stage === 'trainer' && !funnel.trainer_recorded
-          ? <div className="stage-row" data-stage="trainer"><div className="stage-row-heading">
-            <h3>Trainer</h3><TrainerUnavailable producer={data.producer} />
-          </div></div>
-          : <FunnelRow row={row} unit={unit} total={funnel.generated} inspect={inspect} records={records} missing={missing} />}
-        {row.stage === 'generation' && stops.length > 0 && <p className="analysis-note stage-stops">Recorded generation stops · {' '}
-          {stops.map(([reason, amount]) => label(reason) + ' ' + count(amount)).join(' · ')}.
-          {funnel.stops.length > 0 && <> Length stops {share(findings.length_stop.rate, 1)}{' '}
-            <a className="finding-verdict" data-level={findings.length_stop.level}
-              title="ScaleRL length truncation reference · Watch from 5% · Act from 10%"
-              href="https://openreview.net/pdf?id=FMjeC9Msws#page=25">{findings.length_stop.level}</a></>}
-          {' '}Stops overlap the funnel.</p>}
-        {row.stage === 'trained' && <p className="analysis-note">Token yield {funnel.yield == null
-          ? 'requires complete response and trained loss-token counts' : share(funnel.yield, 1) + ' of generated response tokens used for loss'}.</p>}
-      </div>)}
-    </Panel>
+    <DeferredPanel panel="analysis-funnel" placeholder={800}>
+      <Funnel data={data} inspect={inspect} unit={unit} select={select} />
+    </DeferredPanel>
     <DeferredPanel panel="analysis-source-matrix" placeholder={480}>
       <SourceMatrix findings={findings} runRates={data.run_stage_rates} inspect={inspect} trainerRecorded={funnel.trainer_recorded} />
     </DeferredPanel>

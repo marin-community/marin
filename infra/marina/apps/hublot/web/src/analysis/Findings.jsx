@@ -39,6 +39,7 @@ function Contributors({ rows, total, kind, filter }) {
 }
 
 function Issue({ issue, total, resume, window, inspect, change }) {
+  const [showSlices, setShowSlices] = useState(false);
   const { reason, stage, rollouts, seconds, tokens, timed, token_count: tokenCount, sources, families, trend } = issue;
   const top = sources[0];
   const topShare = sources.slice(0, 3).reduce((sum, row) => sum + row.rollouts, 0) / rollouts;
@@ -55,12 +56,12 @@ function Issue({ issue, total, resume, window, inspect, change }) {
     </dl>
     <p className="finding-trend">{resume != null && <>Resume {resume} <b>{rate(trend.before)} {direction || '→'} {rate(trend.after)}</b> · </>}
       Last {window} steps <b>{rate(trend.recent)}</b></p>
-    <details className="finding-slices">
+    <details className="finding-slices" onToggle={(event) => setShowSlices(event.currentTarget.open)}>
       <summary>{topShare > .5 ? `Concentrated · ${rate(topShare)} from ${Math.min(sources.length, 3)} ${sources.length === 1 ? 'source' : 'sources'}` : 'Sources and families'}
         {top?.name != null && <span title={top.name}>{sliceName(top.name)} · {share(top.rollouts, top.generated)} of its rollouts</span>}
       </summary>
-      <div><Contributors rows={sources} total={rollouts} kind="Top sources" filter={(source) => change({ source })} />
-        <Contributors rows={families} total={rollouts} kind="Top families" filter={(family) => change({ family })} /></div>
+      {showSlices && <div><Contributors rows={sources} total={rollouts} kind="Top sources" filter={(source) => change({ source })} />
+        <Contributors rows={families} total={rollouts} kind="Top families" filter={(family) => change({ family })} /></div>}
     </details>
     <div className="analysis-controls">
       <button type="button" onClick={() => inspect({ loss_stage: stage, loss_reasons: reason })}>Inspect rollouts</button>
@@ -97,7 +98,7 @@ export const Findings = memo(function Findings({ data, inspect, change }) {
 const MATRIX_STAGES = [...LOSS_STAGES, 'missing'];
 const matrixLabel = (stage) => stage === 'missing' ? 'Missing records' : stageName(stage);
 
-export function SourceMatrix({ findings, runRates, inspect, trainerRecorded }) {
+export const SourceMatrix = memo(function SourceMatrix({ findings, runRates, inspect, trainerRecorded }) {
   const [group, groupBy] = useState('source');
   const [expanded, showAll] = useState(false);
   const rows = findings.matrix[group];
@@ -134,4 +135,4 @@ export function SourceMatrix({ findings, runRates, inspect, trainerRecorded }) {
     {rows.length > 10 && <div className="analysis-controls"><button type="button" onClick={() => showAll(!expanded)}>
       {expanded ? 'Show top 10' : `Show all ${rows.length}`}</button></div>}
   </Panel>;
-}
+});
