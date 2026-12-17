@@ -48,14 +48,16 @@ local setup, or not checked.
    For CoreWeave Iris jobs, prefer personal OpenBao secrets under
    `secret/tasks/users/<your-email>/*` referenced at submission time via
    `--secret-ref` (see `lib/iris/docs/secrets.md#openbao-secret-references`).
-   One-time setup requires `bao` (`brew install openbao`) in an interactive human
-   session; subsequent job submissions do not need `bao` or `BAO_TOKEN`:
+   One-time login requires `bao` (`brew install openbao`) in an interactive human
+   session; `put` and `list` talk directly to OpenBao over HTTPS, and subsequent
+   job submissions do not need `bao` or `BAO_TOKEN`:
 
    ```bash
-   export BAO_ADDR=https://openbao.oa.dev
-   bao login -method=oidc -role=human-s3
-   bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
-   bao kv put secret/tasks/users/<your-email>/wandb WANDB_API_KEY=...
+   uv run iris --cluster=marin secret login
+   uv run iris --cluster=marin secret put hf HF_TOKEN         # prompts (hidden) for the HF_TOKEN value
+   uv run iris --cluster=marin secret put wandb WANDB_API_KEY # prompts (hidden) for the WANDB_API_KEY value
+   # Or non-interactively (inline KEY=VALUE is rejected): --from-file KEY=/path or --stdin KEY
+   uv run iris --cluster=marin secret list --keys
    ```
 
    For local runs, non-Kubernetes backends, or standalone workstation launchers

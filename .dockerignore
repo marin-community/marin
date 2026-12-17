@@ -92,7 +92,8 @@ celerybeat.pid
 
 # Environments. Patterns are context-root-anchored, so the `**/` forms are what exclude
 # nested venvs (lib/*/.venv and the ones inside sibling checkouts).
-.env
+**/.env
+**/.env.*
 .venv
 **/.venv
 env/

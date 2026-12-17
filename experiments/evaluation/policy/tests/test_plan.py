@@ -13,11 +13,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 from evalrecords.policy_runs import PolicyRunId, Verdict
 from evalrecords.records import EvaluationSelection, RunStatus, ServingParams, TaskMachineSettings, read_record
 from evalrecords.rollout_results import terminal_attempts
 from finestore.reader import ReadView
 from fray.local_backend import LocalClient
+from iris.client.client import IrisClient
+from iris.cluster.client import remote_client
+from iris.rpc import controller_pb2
 from marin.evaluation import dataset_evaluator, task_worker
 from marin.evaluation import runner as evaluation_runner
 from marin.evaluation.runner import _record, run_evaluation_steps
@@ -38,8 +42,10 @@ from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 from zephyr.context import ZephyrContext
 
+from experiments.evaluation import cli as eval_cli
 from experiments.evaluation import launch as evaluation_launch
 from experiments.evaluation.launch import build_evaluation_steps
+from experiments.evaluation.policy import commands as policy_cli
 from experiments.evaluation.policy.identity import CheckoutState, current_checkout
 from experiments.evaluation.policy.plan import (
     BlockedInvalid,
@@ -704,3 +710,65 @@ def test_run_evaluation_steps_leases_every_step_before_sessions_open_and_bounds_
     assert not errors
     assert sorted(ran) == sorted(eval_names)
     assert peak_active <= 2
+
+
+def test_policy_cli_launch_with_secret_refs_isolates_and_submits_without_insecure_opt_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("IRIS_ENABLE_INSECURE_SECRET", raising=False)
+    monkeypatch.setenv("HF_TOKEN", "hf_ambient_should_not_forward")
+    monkeypatch.setenv("TOGETHER_API_KEY", "together_ambient_should_not_forward")
+    requests = []
+
+    def submit(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
+    )
+    monkeypatch.setattr(policy_cli, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(policy_cli, "current_checkout", lambda _root: HEAD_CHECKOUT)
+    monkeypatch.setattr(policy_cli, "tagged_commit", lambda _version, _root: None)
+    monkeypatch.setattr(
+        policy_cli,
+        "open_iris_client",
+        lambda **_kwargs: IrisClient.remote("http://controller.invalid"),
+    )
+    records = str(tmp_path / "records")
+    real_plan_launch = policy_cli.plan_launch
+    monkeypatch.setattr(policy_cli, "plan_launch", partial(real_plan_launch, records_prefix=records))
+
+    result = CliRunner().invoke(
+        eval_cli.cli,
+        [
+            "policy",
+            "launch",
+            "--policy",
+            POLICY.version,
+            "--model",
+            QWEN_NAME,
+            "--evaluations",
+            "financebench",
+            "--priority",
+            "batch",
+            "--secret-ref",
+            "secret/tasks/users/me/hf",
+            "--secret-ref",
+            "secret/tasks/users/me/evals",
+            "--tracking-category",
+            "evaluation",
+            "--tracking-gh-issue",
+            "marin-community/marin#10197",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    (request,) = requests
+    assert dict(request.environment.secrets) == {}
+    assert list(request.environment.secret_refs) == [
+        "secret/tasks/users/me/hf",
+        "secret/tasks/users/me/evals",
+    ]
+    assert request.tags.category == "evaluation"
+    assert request.tags.gh_issue == "https://github.com/marin-community/marin/issues/10197"
