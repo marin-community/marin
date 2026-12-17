@@ -10,10 +10,10 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
-from rigging.task_errors import ErrorIdentity
-from shellbox.machine import NetworkPolicy
+from rigging.task_errors import ErrorIdentity, RetryDisposition
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, upgrade_task_payload
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.reasoning_markup import ReasoningViolation
 
@@ -21,11 +21,14 @@ CLEANUP_ERRORS_DIAGNOSTIC = "cleanup_errors"
 
 GRADING_SECONDS_METRIC = "timing/grading"
 SETUP_SECONDS_METRIC = "timing/setup"
+ATTEMPT_SECONDS_METRIC = "timing/attempt"
 SETUP_COMPLETED_METRIC = "setup_completed"
 TASK_TIMING_KEYS = (GRADING_SECONDS_METRIC, SETUP_SECONDS_METRIC)
 TASK_ROLLOUT_COLUMN = "task_rollout_spec"
 
 LENGTH_STOP_REASON = "length"
+REPETITION_STOP_REASON = "repetition"
+REPEAT_STALL_STOP_REASON = "repeat_stall"
 MAX_TURNS_STOP_REASON = "max_turns"
 TOTAL_TURN_TIMEOUT_STOP_REASON = "total_turn_timeout"
 BUDGET_STOP_REASON = "budget_reached"
@@ -99,6 +102,20 @@ class ModelRequestError(RuntimeError):
     """A request failure that can carry the tokens rendered by the transport."""
 
     prompt_token_ids: tuple[int, ...] | None = None
+
+
+class OverlappingModelRequest(RuntimeError):
+    """A harness asked for a model turn while its previous request was still running.
+
+    An agent whose HTTP client gave up on a slow turn and sent the request again does this. The turn that still runs
+    is not at fault, so another attempt can succeed, and evaluation retries the attempt as a transient failure.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("A harness sends only one model request at a time")
+
+    def retry_disposition(self) -> RetryDisposition:
+        return RetryDisposition.TRANSIENT
 
 
 class RenderedRequestFailure(ModelRequestError):
@@ -338,8 +355,8 @@ class RolloutStep:
     transition: Transition
     response_end: int
     """The index of the turn's last response token in the conversation's ``response_token_ids``."""
-    messages: tuple[dict[str, Any], ...]
-    """The chat at this step, through the turn's message."""
+    message_index: int
+    """The index of the turn's message in the conversation's ``messages``."""
     request_options: dict[str, Any] = field(default_factory=dict)
 
 
@@ -521,22 +538,6 @@ TRACE_METRIC = "trace"
 """``Rollout.metrics`` key that marks every ``TraceMode.MESSAGES`` record with the mode's value."""
 
 
-class MachineRuntimeSpec(BaseModel):
-    """Deployment settings for one Shellbox machine."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    backend: str = Field(min_length=1)
-    network: NetworkPolicy
-    cpus: int | None = Field(gt=0)
-    memory_mb: int | None = Field(gt=0)
-    storage_mb: int | None = Field(gt=0)
-    gpus: int = Field(ge=0)
-    user: str | None
-    startup_timeout: float | None = Field(gt=0)
-    cleanup_timeout: float | None = Field(gt=0)
-
-
 class RolloutLimits(BaseModel):
     """Turn, token, and time limits for one attempt.
 
@@ -557,6 +558,8 @@ class RolloutLimits(BaseModel):
     attempt_timeout: float | None = Field(gt=0)
     verifier_timeout: float | None = Field(gt=0)
     cleanup_timeout: float = Field(gt=0)
+    repeat_stall_copies: int | None = Field(default=None, ge=2)
+    """End a Shell rollout after this many identical copies of a tool cycle with an action beyond waiting."""
 
 
 class TaskRolloutSpec(BaseModel):
@@ -578,6 +581,29 @@ class TaskRolloutSpec(BaseModel):
     ``VERIFYIT_JUDGE_API_KEY``."""
     limits: RolloutLimits
     trace: TraceMode = TraceMode.EXACT_TOKENS
+
+    @classmethod
+    def from_artifact(cls, document: str) -> "TaskRolloutSpec":
+        """Read a lowered rollout, including published rows that carry a legacy backend and user."""
+        payload = json.loads(document)
+        for role in ("task_machine", "verifier_machine"):
+            runtime = payload.get(role)
+            if not isinstance(runtime, dict):
+                continue
+            runtime.pop("backend", None)
+            user = runtime.pop("user", None)
+            if user is None:
+                continue
+            task = payload["task"] = upgrade_task_payload(payload["task"])
+            environment = (
+                task.setdefault("environment_requirements", {})
+                if role == "task_machine"
+                else task["grader"]["placement"]["environment"]
+            )
+            if environment.get("execution_user") not in (None, user):
+                raise ValueError(f"{role} user conflicts with its declared execution user")
+            environment["execution_user"] = user
+        return cls.model_validate(payload)
 
     def __getstate__(self) -> dict[Any, Any]:
         # Pickle leaves out the judge connection and its API key, as JSON does. The state holds the live fields.

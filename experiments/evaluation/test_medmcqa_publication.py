@@ -6,8 +6,9 @@
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fray.local_backend import LocalClient
+from shellbox.machine import CommandSemantics
 from taskcompendium.evaluation.corpus import evaluation_cases
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, verifyit_spec
+from taskcompendium.models import EnvironmentRequirements, verifyit_spec
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from verifyit.spec import McqExtraction, McqSpec
 from zephyr.context import ZephyrContext

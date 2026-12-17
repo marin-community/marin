@@ -95,7 +95,7 @@ def test_tasktrove_archive_grader_scores_with_the_images_reasoning_gym(machines)
     row = {"path": "reasoning-gym-d9f956ecd029.tar.gz", "task_binary": TASKTROVE_ARCHIVE.read_bytes()}
     task = converted_task(pipeline, row)
     assert pipeline.controls is not None
-    report = run_controls(task, controls=pipeline.controls, machines=machines)
+    report = run_controls(task, controls=pipeline.controls, machines=machines.context())
     assert {check.check: check.status for check in report.checks} == {
         "empty": CheckStatus.PASS,
         "golden": CheckStatus.PASS,
