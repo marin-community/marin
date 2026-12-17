@@ -10,8 +10,8 @@ configurations, ``iter1`` (2,733 rows) and ``iter2`` (4,693 rows); only the trai
 splits are read.
 
 The source records a per-message ``loss`` of ``all`` on its assistant turns and null
-elsewhere, which becomes ``source_train_turns``. Min Li's audit of the pinned
-revision (#10842) removes three things from those rows:
+elsewhere, which becomes ``source_train_turns``. Min Li's audit of the pinned revision
+removes three things from those rows:
 
 - Four ``iter1`` rows restate miniF2F ``imo_1984_p6``, one of the frozen Lean eval
   problems. Their task key is in :data:`EVAL_OVERLAP_KEYS`, the list
@@ -24,6 +24,10 @@ revision (#10842) removes three things from those rows:
 - 6,494 trained assistant turns install network clients, name a benchmark, or recall
   a competition year. Their text stays in context, but they carry ``False`` in
   ``source_train_turns`` so a training mixture can leave them out of the loss.
+
+A row whose text the shared chat guards reject is quarantined with a
+``quarantined/<exception>`` counter rather than rewritten; the normalize step fails
+above its 5% health limit, so a systematic break surfaces.
 """
 
 import json
@@ -55,6 +59,7 @@ from marin.execution.step_spec import StepSpec
 REPOSITORY = "PrincetonPLI/Goedel-Prover-V3-train"
 REVISION = "2205e193110016515f81a5a799e2526910159add"
 ITERATIONS = ("iter1", "iter2")
+TRAIN_SPLIT_FILE = "train.parquet"
 SOURCE_PREFIX = "goedel-prover-v3"
 TRANSFORM_VERSION = "2026.12.17.1"
 
@@ -69,7 +74,9 @@ ANSWER_SEEKING_TURNS_FILE = "answer_seeking_turns.jsonl"
 # the pinned revision above. That scan compares every task's statement and informal
 # text with miniF2F, ProofNet-Verified, PutnamBench and IMO-LeanProofBench; rerun
 # ``experiments/post_training/task_curation/datasets/lean/goedel_overlap.py`` when an
-# eval set or the extraction changes and update this set with its output.
+# eval set or the extraction changes and update this set with its output. The audit's
+# eval-overlap rows are checked against this set, so lists that disagree fail the
+# conversion rather than leaving a held-out problem in the training rows.
 EVAL_OVERLAP_KEYS = frozenset({"numina/0b2f6c64-fb4a-5f57-bc8f-ab8b534a5d9f"})
 
 TRAINED_LOSS = "all"
@@ -259,38 +266,48 @@ def row_to_chat_doc(row: dict, *, iteration: str, row_index: int, audit: AuditLi
     return [document]
 
 
-def row_group_tasks(path: str) -> list[dict]:
+@dataclass(frozen=True)
+class RowGroupTask:
+    """One parquet row group and the absolute row index of its first row."""
+
+    path: str
+    row_group: int
+    start: int
+    rows: int
+
+
+def row_group_tasks(path: str) -> list[RowGroupTask]:
     """Split one parquet file into per-row-group tasks carrying their absolute row offsets."""
     with open_url(path, "rb") as source:
         metadata = pq.ParquetFile(source).metadata
-    tasks: list[dict] = []
+    tasks: list[RowGroupTask] = []
     start = 0
     for group in range(metadata.num_row_groups):
         rows = metadata.row_group(group).num_rows
-        tasks.append({"path": path, "row_group": group, "start": start, "rows": rows})
+        tasks.append(RowGroupTask(path=path, row_group=group, start=start, rows=rows))
         start += rows
     return tasks
 
 
-def _convert_row_group(task: dict, *, iteration: str, audit_path: str) -> Iterator[dict]:
+def _convert_row_group(task: RowGroupTask, *, iteration: str, audit_path: str) -> Iterator[dict]:
     audit = load_audit_lists(audit_path, iteration)
-    row_index = int(task["start"])
-    with open_url(task["path"], "rb") as source:
+    row_index = task.start
+    with open_url(task.path, "rb") as source:
         reader = pq.ParquetFile(source)
-        for batch in reader.iter_batches(batch_size=ROW_GROUP_BATCH_ROWS, row_groups=[task["row_group"]]):
+        for batch in reader.iter_batches(batch_size=ROW_GROUP_BATCH_ROWS, row_groups=[task.row_group]):
             for row in batch.to_pylist():
                 yield from row_to_chat_doc(row, iteration=iteration, row_index=row_index, audit=audit)
                 row_index += 1
-    expected = int(task["start"]) + int(task["rows"])
+    expected = task.start + task.rows
     if row_index != expected:
-        raise ValueError(f"{task['path']} row group {task['row_group']} ended at row {row_index}, expected {expected}")
+        raise ValueError(f"{task.path} row group {task.row_group} ended at row {row_index}, expected {expected}")
 
 
 def transform_chat(input_path: str, audit_path: str, output_path: str, *, iteration: str) -> None:
     """Convert one pinned iteration to chat documents and write parquet under ``output_path``."""
-    tasks = row_group_tasks(prefix_join(input_path, f"{iteration}/train.parquet"))
+    tasks = row_group_tasks(prefix_join(input_path, f"{iteration}/{TRAIN_SPLIT_FILE}"))
     audit = load_audit_lists(audit_path, iteration)
-    total_rows = sum(int(task["rows"]) for task in tasks)
+    total_rows = sum(task.rows for task in tasks)
     if not audit.rows:
         raise ValueError(f"The pinned audit lists no {iteration} rows")
     if max(audit.rows) >= total_rows:
@@ -332,7 +349,7 @@ def goedel_prover_v3_chat_normalize_steps() -> dict[str, tuple[StepSpec, ...]]:
             f"raw/{SOURCE_PREFIX}/{iteration}",
             hf_dataset_id=REPOSITORY,
             revision=REVISION,
-            hf_urls_glob=[f"{iteration}/train.parquet"],
+            hf_urls_glob=[f"{iteration}/{TRAIN_SPLIT_FILE}"],
         )
         processed = StepSpec(
             name=f"processed-chat/{SOURCE_PREFIX}/{iteration}",

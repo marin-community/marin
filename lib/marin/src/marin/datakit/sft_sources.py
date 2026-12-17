@@ -17,6 +17,8 @@ from marin.datakit.download.davinci_dev import davinci_dev_env_native_chat_norma
 from marin.datakit.download.glm53_compaction import glm53_compaction_chat_normalize_steps
 from marin.datakit.download.glm53_format_following import glm53_format_following_chat_normalize_steps
 from marin.datakit.download.glm_kernelgym_rollouts import glm_kernelgym_rollouts_chat_normalize_steps
+from marin.datakit.download.goedel_prover_v3 import ITERATIONS as GOEDEL_ITERATIONS
+from marin.datakit.download.goedel_prover_v3 import SOURCE_PREFIX as GOEDEL_SOURCE_PREFIX
 from marin.datakit.download.goedel_prover_v3 import goedel_prover_v3_chat_normalize_steps
 from marin.datakit.download.gpt_oss_rollouts import gpt_oss_rollouts_chat_normalize_steps
 from marin.datakit.download.massive import massive_chat_normalize_steps
@@ -72,6 +74,10 @@ _EXCLUDED_CHAT_SOURCES = frozenset(
     }
 )
 _ChatSourceRow = tuple[str, Callable[[], tuple[StepSpec, ...]]]
+
+# Sum of the rows' loss_tokens, less the dropped summary replies and the audited
+# answer-seeking turns.
+GOEDEL_ROUGH_TOKEN_COUNTS_B: Mapping[str, float] = MappingProxyType({"iter1": 0.205, "iter2": 0.304})
 
 
 # These rough mixture weights precede chat conversion and filtering. Safety-v1,
@@ -172,8 +178,6 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
         ("coderforge", coderforge_chat_normalize_steps),
         ("davinci-dev/env-native", davinci_dev_env_native_chat_normalize_steps),
         ("glm-5.2-kernelgym-rollouts", glm_kernelgym_rollouts_chat_normalize_steps),
-        ("goedel-prover-v3/iter1", lambda: goedel_steps()["goedel-prover-v3/iter1"]),
-        ("goedel-prover-v3/iter2", lambda: goedel_steps()["goedel-prover-v3/iter2"]),
         ("gpt-oss-rollouts", gpt_oss_rollouts_chat_normalize_steps),
         ("massive_function_calling", massive_chat_normalize_steps),
         ("nemotron-terminal", nemotron_terminal_chat_normalize_steps),
@@ -186,6 +190,13 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
         ("synthetic-1", synthetic1_chat_normalize_steps),
         ("synthetic-misconceptions-conversations", synthetic_misconceptions_chat_normalize_steps),
     ]
+    rows.extend(
+        (
+            f"{GOEDEL_SOURCE_PREFIX}/{iteration}",
+            lambda iteration=iteration: goedel_steps()[f"{GOEDEL_SOURCE_PREFIX}/{iteration}"],
+        )
+        for iteration in GOEDEL_ITERATIONS
+    )
     rows.extend(
         (name, lambda source_name=name: penfever_steps()[source_name])
         for name in all_sources()
@@ -216,9 +227,9 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
     token_counts["agenttrove-glm53-compactions"] = 0.25
     token_counts["wildchat-glm53-format-completions"] = 0.01
     token_counts["synthetic-misconceptions-conversations"] = 0.002
-    # Sum of the rows' loss_tokens, less the dropped summary replies and the audited answer-seeking turns.
-    token_counts["goedel-prover-v3/iter1"] = 0.205
-    token_counts["goedel-prover-v3/iter2"] = 0.304
+    token_counts.update(
+        {f"{GOEDEL_SOURCE_PREFIX}/{iteration}": size for iteration, size in GOEDEL_ROUGH_TOKEN_COUNTS_B.items()}
+    )
     # 09-21-tokenizer count of the relay rows plus a four-bytes-per-token estimate for the Kimi traces.
     token_counts[CALIBFORGE_RELAY_SOURCE] = 0.32
     return {

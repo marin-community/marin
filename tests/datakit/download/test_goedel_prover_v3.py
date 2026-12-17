@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from pathlib import Path
 from types import MappingProxyType
 
 import pyarrow as pa
@@ -10,6 +11,7 @@ import pytest
 from marin.datakit.chat_normalize import validate_chat_messages
 from marin.datakit.chat_render import render_chat_record
 from marin.datakit.download.goedel_prover_v3 import (
+    AUDIT_DIRECTORY,
     EVAL_OVERLAP_KEYS,
     AuditLists,
     AuditRow,
@@ -153,6 +155,25 @@ def test_eval_overlap_key_drops_the_whole_row():
     assert row_to_chat_doc(row, iteration="iter1", row_index=0, audit=audit) == []
 
 
+def test_command_with_reasoning_markup_is_quarantined():
+    row = _row(
+        [
+            _message("system", "You are a Lean 4 theorem-proving assistant."),
+            _message("user", "Prove `T` in Lean 4."),
+            _message(
+                "assistant",
+                "Retry.",
+                "The last answer was cut off.",
+                [_call("c1", "cat <<'PY'\nreturncode</think>\nPY")],
+            ),
+            _message("tool", OBSERVATION, call_id="c1"),
+            _message("assistant", "The proof is trivial.", "Use `trivial`."),
+        ]
+    )
+
+    assert row_to_chat_doc(row, iteration="iter1", row_index=0, audit=AuditLists(rows=MappingProxyType({}))) == []
+
+
 def test_audit_entry_for_a_different_row_fails_the_conversion():
     row = _row(_tool_trajectory())
     audit = _audit(row, task_id="t-2")
@@ -179,9 +200,14 @@ def test_compaction_prompt_joins_the_previous_user_turn():
     assert doc["source_train_turns"] == [False, False, True]
 
 
-def test_audit_files_merge_into_one_row_entry(tmp_path):
-    audit_dir = tmp_path / "goedel_prover_v3" / "pinned_2205e193"
+def _audit_directory(base: Path) -> Path:
+    audit_dir = base / AUDIT_DIRECTORY
     audit_dir.mkdir(parents=True)
+    return audit_dir
+
+
+def test_audit_files_merge_into_one_row_entry(tmp_path):
+    audit_dir = _audit_directory(tmp_path)
     identity = {
         "iter": "iter1",
         "row": 7,
@@ -218,7 +244,7 @@ def test_audit_files_merge_into_one_row_entry(tmp_path):
 
 def test_row_group_tasks_carry_the_audit_row_positions(tmp_path):
     kept = _row(_tool_trajectory(), key="kept")
-    dropped = _row(
+    summarized = _row(
         [
             _message("system", "You are a Lean 4 theorem-proving assistant."),
             _message("user", "Prove `T` in Lean 4."),
@@ -228,16 +254,15 @@ def test_row_group_tasks_carry_the_audit_row_positions(tmp_path):
             _message("assistant", "Summary."),
         ],
         summary=True,
-        key="dropped",
+        key="summarized",
     )
     path = tmp_path / "train.parquet"
-    pq.write_table(pa.Table.from_pylist([kept, kept, dropped]), path, row_group_size=2)
-    audit_dir = tmp_path / "audit" / "goedel_prover_v3" / "pinned_2205e193"
-    audit_dir.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([kept, kept, summarized]), path, row_group_size=2)
+    audit_dir = _audit_directory(tmp_path / "audit")
     identity = {
         "iter": "iter1",
         "row": 2,
-        "key": "dropped",
+        "key": "summarized",
         "task_id": "t-1",
         "run": "iter1-flash-short",
         "copy": 1,
@@ -248,7 +273,7 @@ def test_row_group_tasks_carry_the_audit_row_positions(tmp_path):
     (audit_dir / "answer_seeking_turns.jsonl").write_text("")
     tasks = row_group_tasks(str(path))
 
-    assert [(task["start"], task["rows"]) for task in tasks] == [(0, 2), (2, 1)]
+    assert [(task.start, task.rows) for task in tasks] == [(0, 2), (2, 1)]
     documents = [
         doc for task in tasks for doc in _convert_row_group(task, iteration="iter1", audit_path=str(tmp_path / "audit"))
     ]
