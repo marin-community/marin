@@ -725,6 +725,52 @@ def sources() -> list[RlDataSource]:
                 level=OversightLevel.NONE,
             ),
         ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="primeintellect-swe-lego-real-data-verified",
+                version="2026.12.07.1",
+                repo="open-athena/primeintellect-swe-lego-real-data-verified-qc-drop-20261207-v1",
+                revision="78363b4436893125567e0dab4e25eeeacf6e4cd5",
+                expected_rows=4301,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                upstream_name="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.PRIME_INTELLECT,
+                upstream_url=(
+                    "https://huggingface.co/datasets/PrimeIntellect/SWE-Lego-Real-Data-Verified/"
+                    "tree/0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d"
+                ),
+                family="swe-repo",
+                tags=("language:python", "agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop (7/4,308 defective tasks removed) followed by 100-task "
+                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 87 good, 5 some_issues, "
+                        "2 bad, 6 unknown (issue_rate=0.070)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "primeintellect-primeintellect-swe-lego-real-data-verified/sample/"
+                        "46a95a17-1667-4a20-8289-b265e813b309.parquet",
+                    ),
+                ),
+                notes=(
+                    "4,301 PrimeIntellect/SWE-Lego-Real-Data-Verified SWE tasks repaired by Atlas v2 "
+                    "qc-drop (4,308 -> 4,301 tasks; Sample QC converged to Good at 0.070 issue rate: "
+                    "87 good, 5 some_issues, 2 bad, 6 unknown; decontam NO ISSUES) and published in "
+                    "canonical TaskSpec layout to a private open-athena repository. Apache-2.0 "
+                    "license verified at "
+                    "hf://PrimeIntellect/SWE-Lego-Real-Data-Verified@0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d/LICENSE."
+                ),
+            ),
+        ),
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="unitsyn-python-v1-rebuilt",
