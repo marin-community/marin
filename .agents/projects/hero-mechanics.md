@@ -16,7 +16,7 @@ A part that can be removed at no cost is not fragile. It is waste, and is listed
 
 | Mechanic | Evidence | Open question | Candidate change |
 |---|---|---|---|
-| Layer 46 MLP writes a spike up to ~3,100 that layer 47 head 40 cancels | Hiding it from layer 47: +5.6. Head 40 at its mean: +9.9. Spike and cancellation correlate 0.9999 per token (measured without document masking) | What it is for. It follows uncertainty: median 39 to 3,078 from the easiest to the hardest decile | A scalar times a learned bias, or a temperature, at the output (`hero-spike-probe-65k-2`) |
+| Layer 46 MLP writes a spike up to ~3,100 that layer 47 head 40 cancels | Hiding it from layer 47: +5.6. Head 40 at its mean: +9.9. Spike and cancellation correlate 0.9999 per token (measured without document masking) | What it is for. It follows uncertainty: median 39 to 3,078 from the easiest to the hardest decile | A scalar times a learned bias, or a temperature, at the output. `hero-spike-probe-65k-2` did not test this fairly: the spike has a large part off its mean direction, which the edits left uncancelled |
 | One head carries layer 45, and maybe 46 | At their means: layer 45 head 8 +3.9, layer 46 head 36 +1.8. Whole layers zeroed: 45 +2.9, 46 +0.46, so the head 36 figure is inflated by the mean | Whether heads 45.8 and 46.36 belong to the same circuit as the spike | Depends on the first row |
 | Final dimension 1788 | Zeroed +0.125, mean +0.108. About 31% of the final squared norm on the prompt tokens | Whether it only sets the logit scale | Explicit logit scale |
 | End-of-text vector: norm ~75 against ~0.1 for other tokens after layer 0 | Harmless under document masking. Without it, one such token at position 0 or 2 takes median loss from 1.83 to 6.50 or 5.20 | Why position 1 is much milder (2.23) | Let training see across some document boundaries, or bound the vector |
@@ -42,6 +42,11 @@ Measured on experts 0, 100, 200 and 300 of layers 0, 1 and 30, from weights and 
   two. Below a norm of about 0.01 per projection the rescale always wins.
 - No neuron under 0.01 at step 108,778 came back. In layer 30 all neurons are alive.
 - Extrapolating back, most dead neurons of layers 0 and 1 stopped learning between steps 10,000 and 40,000.
+
+- The Newton-Schulz coefficients suit the matrix size: five steps map singular values from 0.0018 to 1 into 0.80-1.15,
+  and an even 3,072-wide matrix sits at 0.018. Layer 30 has 2,605 of 3,072 directions above that floor, layer 0 has 93.
+- About 25 steps would give layer 0's dead neurons full updates, and cut each live neuron's step to about a fifth. The
+  count must be a multiple of five, because the per-step coefficients repeat.
 
 Open: why they lose their gradient in the first place, and whether holding each neuron's norm would make early experts
 useful. Layers 0-2 can be removed at no cost, so removing them is the simpler fix to test.
