@@ -209,9 +209,13 @@ class ExplicitTrainingLayout:
     def microbatch_size(self, config: "TrainerConfig") -> int | None:
         if config.per_device_parallelism < 0:
             return None
+        return config.per_device_parallelism * self.data_axis_size
+
+    @property
+    def data_axis_size(self) -> int:
         entry = self.batch_axes
         axes = () if entry is None else (entry,) if isinstance(entry, str) else entry
-        return config.per_device_parallelism * math.prod(self.mesh.shape[axis] for axis in axes)
+        return math.prod(self.mesh.shape[axis] for axis in axes)
 
     def accumulate(self, grad_fn, size, _batch_name, batch, _batch_kwargs):
         if len(batch) != 1:
@@ -420,8 +424,15 @@ class Trainer:
         self.config = config
         self.optimizer = optimizer
         self._layout = layout
-        if isinstance(layout, ExplicitTrainingLayout) and config.quantization is not None:
-            raise ValueError("Explicit raw-array training does not yet support quantization")
+        if isinstance(layout, ExplicitTrainingLayout):
+            if config.quantization is not None:
+                raise ValueError("Explicit raw-array training does not yet support quantization")
+            shards = config.validated_data_axis_size
+            if shards is not None and shards != layout.data_axis_size:
+                raise ValueError(
+                    f"TrainerConfig initialized batch sizes for {shards} data shards, "
+                    f"but the explicit layout uses {layout.data_axis_size}"
+                )
         self._raw_loss_function = loss_fn
         self._checkpointer: Optional[Checkpointer] = None
         self._xla_dump_upload: Callable[[StepInfo], None] | None = None
@@ -535,6 +546,10 @@ class Trainer:
 
     @property
     def EvalBatch(self):
+        if isinstance(self.layout, ExplicitTrainingLayout):
+            return Axis(
+                self.config.batch_axis_name, self.config.per_device_eval_parallelism * self.layout.data_axis_size
+            )
         return self.config.EvalBatch
 
     def __enter__(self):
@@ -1141,6 +1156,7 @@ class TrainerConfig:
         return self.per_device_parallelism * self.data_axis_size
 
     def __post_init__(self):
+        self.validated_data_axis_size: int | None = None
         if self.wandb is not None:
             warnings.warn(
                 "wandb is deprecated. use tracker with type wandb instead",
@@ -1165,6 +1181,7 @@ class TrainerConfig:
             raise RuntimeError("No accelerator found. Please run on a TPU or GPU.")
 
         self._validate_and_set_defaults()
+        self.validated_data_axis_size = self.data_axis_size
 
         id = self._maybe_set_id()
         levanter.utils.logging.init_logging(self.log_dir, f"{id}.log")

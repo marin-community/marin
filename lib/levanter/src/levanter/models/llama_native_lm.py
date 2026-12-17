@@ -6,7 +6,7 @@
 import dataclasses
 import math
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, cast
+from typing import Any, Final, Mapping, Optional, cast
 
 import equinox as eqx
 import haliax as hax
@@ -46,13 +46,16 @@ from levanter.utils.mesh import DEFAULT_DP_AXES
 _LEVANTER_MODEL_METADATA_KEY = "levanter_model"
 _NATIVE_CHECKPOINT_VERSION = 1
 _NATIVE_MODEL_TYPE = "llama_native"
+_FSDP_AXIS = "data"
+_TENSOR_PARALLEL_AXIS = "model"
+_REFERENCE_ATTENTION: Final = "reference"
 
 
 def _native_llama_sharding(mesh: AbstractMesh) -> NativeLlamaSharding:
     return NativeLlamaSharding(
         batch_axes=tuple(axis for axis in DEFAULT_DP_AXES if axis in mesh.shape),
-        fsdp_axis="data" if "data" in mesh.shape else None,
-        model_axis="model" if "model" in mesh.shape else None,
+        fsdp_axis=_FSDP_AXIS if _FSDP_AXIS in mesh.shape else None,
+        model_axis=_TENSOR_PARALLEL_AXIS if _TENSOR_PARALLEL_AXIS in mesh.shape else None,
     )
 
 
@@ -138,11 +141,11 @@ class NativeLlamaLmConfig(LlamaConfig):
             raise ValueError("llama_native does not support sequence parallelism")
         if placement.compute_mapping.get("embed") is not None:
             raise ValueError("llama_native gathers the FSDP embed dimension for computation")
-        if placement.parameter_mapping.get("embed", "data") != "data":
+        if placement.parameter_mapping.get("embed", _FSDP_AXIS) != _FSDP_AXIS:
             raise ValueError("llama_native uses the data axis for FSDP")
         for mapping in (placement.compute_mapping, placement.parameter_mapping):
             for dimension in ("mlp", "heads", "kv_head", "vocab"):
-                if mapping.get(dimension, "model") != "model":
+                if mapping.get(dimension, _TENSOR_PARALLEL_AXIS) != _TENSOR_PARALLEL_AXIS:
                     raise ValueError(f"llama_native uses the model axis for {dimension}")
         return round_axis_for_partitioning(Vocab, {Vocab.name: sharding.model_axis})
 
@@ -370,7 +373,9 @@ class NativeLlamaLmConfig(LlamaConfig):
         return NativeLlamaConfig(
             vocab_size=vocab_size,
             rope=self.rope,
-            attention_implementation="tpu_splash" if self.attn_backend == AttentionBackend.SPLASH else "reference",
+            attention_implementation=(
+                "tpu_splash" if self.attn_backend == AttentionBackend.SPLASH else _REFERENCE_ATTENTION
+            ),
             **fields,
         )
 
@@ -450,7 +455,7 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
                     key = key.broadcast_to((*batch_axes, KeyPos))
                     mask = dataclasses.replace(mask, segment_ids=(query, key))
                 return grug_attention_mask_from_named(mask)
-        if self.native.config.attention_implementation != "reference":
+        if self.native.config.attention_implementation != _REFERENCE_ATTENTION:
             raise ValueError(
                 "Dense, offset and bidirectional attention masks require llama_native reference attention"
             )
