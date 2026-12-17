@@ -1721,6 +1721,7 @@ class RayPPOTrainer:
                 active = await self.context.pause_for_evaluation(overlap=self.cfg.trainer.overlap_eval_with_rollouts)
                 if self.global_step:
                     self.all_metrics["rollout/in_flight_groups_at_eval"] = active
+            self.context.raise_if_failed()
             async with evaluation_session(self.trajectory_runner, self.cfg, self.global_step) as pool:
                 if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
                     await self._sync_policy_for_rollouts(reason="evaluation")

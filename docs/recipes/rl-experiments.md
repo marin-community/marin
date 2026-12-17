@@ -485,7 +485,8 @@ candidate training tasks with four sampled answers each; it does not evaluate Ev
 
 With separate inference workers, set `--set trainer.overlap_eval_with_rollouts=true` to let active training
 requests finish during evaluation. New training requests wait until evaluation ends. The default drains
-active requests first. Compare `rollout/in_flight_groups_at_eval` and `timing/eval_drain` across runs.
+active requests first. Compare `timing/eval` across runs for total evaluation time, including the drain.
+Use `rollout/in_flight_groups_at_eval` and `timing/eval_drain` to see how much work was active and how long it took to drain.
 
 Speed-short measures 512 training tasks with four 4,096-token answers before its separate EvalLite pass.
 Learning/data medium evaluate at update 0 and 25; train-long evaluates before training and every ten updates.
