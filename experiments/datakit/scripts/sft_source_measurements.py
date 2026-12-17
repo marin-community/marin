@@ -108,8 +108,13 @@ def v3_problem_sets(download_root: str, workers: int) -> dict[str, dict]:
     def read_file(path):
         local: dict[str, dict] = defaultdict(lambda: {"rows": 0, "problems": set()})
         with open_file(str(path), "rt") as stream:
-            for line in stream:
-                metadata = decoder.decode(line)["metadata"]
+            for line_number, line in enumerate(stream, start=1):
+                record = decoder.decode(line)
+                metadata = record.get("metadata")
+                if not isinstance(metadata, dict) or not metadata.get("data_type") or not metadata.get("problem"):
+                    print(f"skipping untyped row {path}:{line_number}", flush=True)
+                    local["untyped"]["rows"] += 1
+                    continue
                 local[metadata["data_type"]]["rows"] += 1
                 local[metadata["data_type"]]["problems"].add(problem_digest(metadata["problem"]))
         return local
