@@ -4,6 +4,7 @@ import { phaseTypes } from './phases.js';
 const minute = 60000;
 const minInput = 1000000;
 const coverage = .9;
+const recoveryTolerance = .10;
 const valid = Number.isFinite;
 const sum = (rows, key) => rows.reduce((total, row) => total + row[key], 0);
 const mean = (rows, key) => sum(rows, key) / rows.length;
@@ -235,6 +236,7 @@ function reuse(rows) {
   if (queries >= minInput && rows.every((r) => paired(r) && r.queries > 0)) return sum(rows, 'hits') / queries;
 }
 
+// Return a warning only for measured drops or zero queries with substantial input.
 export function prefixEvidence(rows, baseline = []) {
   if (!rows.length || !rows.every(paired)) return;
   const queries = sum(rows, 'queries');
@@ -258,7 +260,7 @@ function weightSyncs(phases, events, window) {
   const syncs = phases.filter((p) => p.kind === 'weight_sync' && p.end >= window.start && p.start < window.end);
   for (const e of events) {
     if (e.kind !== 'sync_complete' || e.t < window.start || e.t >= window.end || !(e.duration > 0)) continue;
-    if (syncs.some((p) => p.step === e.step && p.start <= e.t && e.t <= p.end)) continue;
+    if (e.reason === 'training_step' && syncs.some((p) => p.kind === 'weight_sync' && p.step === e.step)) continue;
     syncs.push({ start: e.t - Math.round(e.duration * 1000), end: e.t, step: e.step,
       outcome: e.reason === 'training_step' ? 'success' : null });
   }
@@ -274,7 +276,7 @@ function recovery(fleet, markers) {
     if (baseline.length !== 2 || !adjacent(...baseline) ||
         !baseline.every((r) => valid(reuse([r])))) continue;
     const before = reuse(baseline);
-    if (before < .5 || baseline.some((r) => Math.abs(r.hits / r.queries - before) > .10)) continue;
+    if (before < .5 || baseline.some((r) => Math.abs(r.hits / r.queries - before) > recoveryTolerance)) continue;
     const rows = [];
     let low = 1, deficit = 0, recovered = false;
     for (const row of fleet) {
@@ -284,7 +286,7 @@ function recovery(fleet, markers) {
           !comparable(rows.at(-1) ?? baseline[1], row)) break;
       rows.push(row);
       low = Math.min(low, rate);
-      if (rate >= before - .10) {
+      if (rate >= before - recoveryTolerance) {
         recovered = true;
         break;
       }
@@ -293,7 +295,7 @@ function recovery(fleet, markers) {
     if (!rows.length) continue;
     const to = rows.at(-1).to;
     const seconds = Math.ceil((to - marker.end) / 1000);
-    const status = recovered ? `within 10 points by ${seconds} s` : `still below range at ${seconds} s`;
+    const status = recovered ? `within ${100 * recoveryTolerance} points by ${seconds} s` : `still below range at ${seconds} s`;
     const detail = `Step ${marker.step} · Prefix reuse after weight publication · ${pct(before)} baseline, ` +
       `${pct(low)} minimum, ${status} across ${fmt(sum(rows, 'queries'))} queried tokens.`;
     cycles.push({ from: marker.end, to, detail, rows: [...baseline, ...rows],
@@ -309,6 +311,13 @@ function recovery(fleet, markers) {
       next: 'Cold caches are expected. Compare the hit rate and query volume with the two minutes before publication.' };
   }
   return { summary: cycles.at(-1)?.detail };
+}
+
+function cacheSummary(models, markers) {
+  if (!markers.length) return 'No confirmed training publication in the engine window. Hit rates alone cannot show recovery.';
+  if (models.some((group) => group.cache.charts)) return null;
+  return models.find((group) => group.cache.summary)?.cache.summary ??
+    'Cache recovery needs comparable traffic on both sides of publication.';
 }
 
 function prefix({ fleet, cache }) {
@@ -414,9 +423,5 @@ export function assess(model, range, data) {
     for (const match of matches) incidents.splice(incidents.indexOf(match), 1);
     incidents.push({ from: Math.min(...items.map((i) => i.from)), to: Math.max(...items.map((i) => i.to)), items });
   }
-  const summary = models.find((group) => group.cache.summary)?.cache.summary;
-  const cacheNote = !markers.length ? 'No confirmed training publication in the engine window. Hit rates alone cannot show recovery.' :
-    summary ?? 'Cache recovery needs comparable traffic on both sides of publication.';
-  return { incidents: incidents.sort((a, b) => b.to - a.to),
-    cacheNote: models.some((group) => group.cache.charts) ? null : cacheNote };
+  return { incidents: incidents.sort((a, b) => b.to - a.to), cacheNote: cacheSummary(models, markers) };
 }

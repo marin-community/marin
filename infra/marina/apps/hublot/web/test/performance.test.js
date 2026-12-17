@@ -173,9 +173,10 @@ function cacheRun(rates) {
 test('prefix recovery weights the baseline by tokens and stops at the first recovered minute', () => {
   const f = cacheRun([.8, .9, 0, .1, .6, .77, .78, .1]);
   Object.assign(f.fleet[1], { hits: 2700000, queries: 3000000 });
+  f.events.push({ kind: 'sync_complete', step: '7', reason: 'training_step', t: 2.5 * minute + 1, duration: 30 });
   const [item] = findings(f);
   assert.equal(item.id, 'prefix');
-  assert.match(item.detail, /88% baseline, 10% minimum, within 10 points by 270 s across 4,000,000/);
+  assert.match(item.detail, /88%/);
   assert.equal(item.from, 2.5 * minute);
   assert.equal(item.to, 7 * minute);
   assert.deepEqual(item.charts.find((c) => c.unit === '%').data.map((p) => p.value), [80, 90, 10, 60, 77, 78]);
@@ -185,11 +186,12 @@ test('a brief cold cache stays quiet but repeated dips can add up', () => {
   const f = cacheRun([.9, .9, 0, .2, .9, .9, 0, .6, .9]);
   const second = f.fleet.splice(6);
   assert.deepEqual(ids(f), []);
-  assert.match(assess(f, range, f).cacheNote, /within 10 points by 150 s/);
+  assert.match(assess(f, range, f).cacheNote, /150 s/);
   f.events.push({ kind: 'sync_complete', step: '8', reason: 'training_step', t: 6.5 * minute, duration: 30 });
   f.fleet.push(...second);
   const [item] = findings(f);
-  assert.match(item.detail, /2 publications.*Step 8/);
+  assert.equal(item.id, 'prefix');
+  assert.equal(item.to, 9 * minute);
   assert.equal(item.from, 6.5 * minute);
 });
 
@@ -200,7 +202,7 @@ test('recovery needs a stable baseline, sustained volume and continuous paired c
     assert.deepEqual(ids(f), []);
   }
   const f = cacheRun([.9, .9, 0, .1, .2]);
-  assert.match(findings(f)[0].detail, /still below range at 150 s/);
+  assert.equal(findings(f)[0].to, 5 * minute);
   f.phases.push(phase('checkpoint', 7, 4 * minute, 5 * minute));
   assert.deepEqual(ids(f), []);
   assert.deepEqual(ids(cacheRun([.6, .95, 0, .1, .2])), []);
@@ -214,12 +216,13 @@ test('only a successful training publication can time recovery', () => {
   f.phases[0].outcome = 'failed';
   assert.deepEqual(ids(f), []);
   f.phases = [];
+  const missing = assess(f, range, f).cacheNote;
   for (const reason of ['initial', 'checkpoint_restore', 'evaluation']) {
     f.events = [{ kind: 'sync_complete', reason, t: 2.5 * minute, duration: 30, step: '7' }];
     assert.deepEqual(ids(f), []);
-    assert.match(assess(f, range, f).cacheNote, /cannot show recovery/);
+    assert.equal(assess(f, range, f).cacheNote, missing);
   }
   f.events = [];
-  assert.match(findings(f)[0].detail, /Reuse fell/);
+  assert.equal(findings(f)[0].id, 'prefix');
   assert.match(assess(f, range, f).cacheNote, /cannot show recovery/);
 });

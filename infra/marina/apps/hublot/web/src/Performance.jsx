@@ -41,7 +41,8 @@ export function usePerformance(model, range, live, revision, read, detailRequest
   const current = key && result?.key === key ? result : null;
   const data = current?.data;
   const to = current?.to;
-  const { incidents, cacheNote } = useMemo(() => data ? assess(model, { from, to }, data) : { incidents: [] }, [data, model, from, to]);
+  const { incidents, cacheNote } = useMemo(() => data
+    ? assess(model, { from, to }, data) : { incidents: [] }, [data, model, from, to]);
   const affected = new Set(incidents.flatMap((i) => i.items.map((item) => item.node)));
   if (affected.has('dispatch') || affected.has('workers')) affected.add('rollouts');
   return { incidents, cacheNote, affected, data, from, to, failed: current?.failed, retry: () => setRetry((n) => n + 1) };
