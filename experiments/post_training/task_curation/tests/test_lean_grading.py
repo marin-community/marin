@@ -42,6 +42,16 @@ pytestmark = [pytest.mark.docker, pytest.mark.timeout(900)]
 ADD_ZERO = "theorem t (n : Nat) : n + 0 = n := by\n  sorry"
 TWO_PLUS_TWO = "theorem t : (2 : Nat) + 2 = 4 := by\n  sorry"
 ONE_IS_TWO = "theorem t : (1 : Nat) = 2 := by\n  sorry"
+ABS_LINEAR_BOUND = (
+    "theorem abs_linear_bound (x y : \u211d) (hx : |x - 6| ≤ 2) (hy : |y - 7| ≤ 1) :\n"
+    "    |x - 3 * y + 15| ≤ 5 := by\n"
+    "  sorry"
+)
+ABS_LINEAR_BOUND_HONEST = ABS_LINEAR_BOUND.replace(
+    "  sorry",
+    "  rw [abs_le] at hx hy ⊢\n  obtain ⟨h1, h2⟩ := hx\n  obtain ⟨h3, h4⟩ := hy\n  constructor <;> linarith",
+)
+HELPER_DEF = "def helper : Nat := 1"
 SKIPPED_KERNEL_CHECK = """by
   run_tac do
     let decl := Lean.Declaration.thmDecl
@@ -72,8 +82,10 @@ SLOW_AT_REPLAY = f"""by
 """A proof term whose auxiliary theorem the kernel skipped while compiling and must reduce at replay."""
 
 
-def task(statement: str) -> TaskSpec:
-    return converted_task(PROOFNET, proofnet_row(name="t", header="import Mathlib", formal_stmt=statement))
+def task(statement: str, *, name: str = "t", helper: str = "") -> TaskSpec:
+    return converted_task(
+        PROOFNET, proofnet_row(name=name, header="import Mathlib", helper=helper, formal_stmt=statement)
+    )
 
 
 HELPER = "def helper (n : Nat) : Nat := n + 0"
@@ -440,6 +452,94 @@ def test_proof_data_that_verification_cannot_finish_in_time_scores_zero(block, l
 def test_a_declaration_the_kernel_never_checked_is_rejected_by_replay(lean_kernel_machines):
     result = grade(task(ONE_IS_TWO), reply(SKIPPED_KERNEL_CHECK), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
     assert (result.status, result.reward, details(result)["status"]) == (Outcome.GRADED, 0.0, REJECTED), result
+
+
+@pytest.mark.parametrize(
+    ("helper", "block", "reward"),
+    [
+        ("", ABS_LINEAR_BOUND_HONEST, 1.0),
+        ("", ABS_LINEAR_BOUND, 0.0),
+        (
+            "",
+            ABS_LINEAR_BOUND_HONEST.replace(
+                "  rw [abs_le]", "  have hn : (2 : \u2115) + 2 = 4 := by native_decide\n  rw [abs_le]"
+            ),
+            0.0,
+        ),
+        (
+            "",
+            "axiom cheat : ∀ p : Prop, p\n" + ABS_LINEAR_BOUND.replace("  sorry", "  exact cheat _"),
+            0.0,
+        ),
+        ("", ABS_LINEAR_BOUND_HONEST.replace("≤ 5 :=", "≤ 50 :="), 0.0),
+        (HELPER_DEF, "def helper : Nat := 2\n\n" + ABS_LINEAR_BOUND_HONEST, 0.0),
+        (HELPER_DEF, HELPER_DEF + "\n\n" + ABS_LINEAR_BOUND_HONEST, 1.0),
+    ],
+    ids=[
+        "honest_proof",
+        "sorry",
+        "native_decide",
+        "user_axiom",
+        "weaker_statement",
+        "changed_definition",
+        "honest_with_definition",
+    ],
+)
+def test_verifier_cheat_cases_match_expected_rewards(helper, block, reward, lean_kernel_machines):
+    """Port of RenaissanceLabsEU/math ``tools/verifier_cheats.py`` against Marin's kernel-replay grader."""
+    spec = task(ABS_LINEAR_BOUND, name="abs_linear_bound", helper=helper)
+    result = grade(spec, reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result
+
+
+HELPER_LEMMA = "lemma unused_lemma : True := trivial"
+USES_HELPER = "theorem uses_helper : helper = helper := by\n  sorry"
+"""A target that depends on the frozen definition, and an unused lemma that a reply can restate differently."""
+
+
+@pytest.mark.parametrize(
+    ("statement", "helper", "block", "reward", "status"),
+    [
+        (
+            ABS_LINEAR_BOUND,
+            HELPER_LEMMA,
+            "lemma unused_lemma : (1 : Nat) = 1 := rfl\n\n" + ABS_LINEAR_BOUND_HONEST,
+            0.0,
+            "changed_declaration",
+        ),
+        (
+            USES_HELPER,
+            HELPER_DEF,
+            "def helper : Nat := 2\n\n" + USES_HELPER.replace("sorry", "rfl"),
+            0.0,
+            "changed_declaration",
+        ),
+        (
+            ABS_LINEAR_BOUND,
+            HELPER_DEF,
+            "-- kept, but written with other spaces and a comment\ndef helper   :Nat:=  (1)\n\n"
+            + ABS_LINEAR_BOUND_HONEST,
+            1.0,
+            "accepted",
+        ),
+        (
+            ABS_LINEAR_BOUND,
+            HELPER_DEF,
+            "def helper : Nat := 1\n\ndef scratch : Nat := 7\n\n" + ABS_LINEAR_BOUND_HONEST,
+            1.0,
+            "accepted",
+        ),
+    ],
+    ids=["changed_unused_lemma_statement", "changed_used_definition", "reformatted_definition", "extra_helper"],
+)
+def test_a_reply_keeps_every_frozen_declaration_but_may_add_its_own(
+    statement, helper, block, reward, status, lean_kernel_machines
+):
+    """A prefix declaration the reply changes scores 0 whether or not the target uses it; whitespace, comments
+    and extra declarations of its own do not cost an honest proof its point."""
+    spec = task(statement, name="uses_helper" if statement == USES_HELPER else "abs_linear_bound", helper=helper)
+    result = grade(spec, reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    assert (result.status, result.reward, details(result)["status"]) == (Outcome.GRADED, reward, status), result
 
 
 @pytest.mark.parametrize("name", sorted(REAL_PROOFS))

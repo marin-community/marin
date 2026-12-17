@@ -31,6 +31,7 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     RM,
     STEP_MARGIN_SECONDS,
     STEP_SECONDS,
+    Change,
     Contract,
     GraderFailure,
     GraderSteps,
@@ -40,6 +41,7 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     accepted,
     blank_comments,
     candidate_source,
+    changed_declaration,
     copy_untrusted,
     declares_target,
     file_header,
@@ -878,9 +880,11 @@ def test_a_candidate_that_uses_up_the_free_inodes_is_graded_not_a_grader_failure
 
     def run_step(argv, cwd, stdout, **kwargs):
         cwd = Path(cwd)
-        if str(EXPORT_BIN) in argv:
+        if str(EXPORT_BIN) in argv and cwd.name == "reference":
+            (cwd / PROOF_DATA).write_text(json.dumps({"constants": [], "exprs": [], "levels": []}))
+        elif str(EXPORT_BIN) in argv:
             try:
-                (cwd / PROOF_DATA).write_text("{}")
+                (cwd / PROOF_DATA).write_text(json.dumps({"constants": [], "exprs": [], "levels": []}))
             except OSError:
                 return FinishedProcess(1)
             exhausted[0] = True
@@ -900,3 +904,152 @@ def test_a_candidate_that_uses_up_the_free_inodes_is_graded_not_a_grader_failure
     steps = GraderSteps(time.monotonic(), "lean", "", 20000)
     reward, details = grade(ADD_ZERO, b"```lean4\nby\n  simp\n```", steps)
     assert (reward, details["status"]) == (0.0, status)
+
+
+class ProofData:
+    """Proof data as ``lean-export`` writes it: declarations, and the expression and universe-level tables they
+    name by position, built from terms given as the rows ``lean-export`` writes for them."""
+
+    def __init__(self) -> None:
+        self.constants: list[dict] = []
+        self.expressions: list[list] = []
+        self.levels: list[list] = []
+
+    def expression(self, *row: object) -> int:
+        self.expressions.append(list(row))
+        return len(self.expressions) - 1
+
+    def definition(self, name: str, type_: int, value: int) -> None:
+        self.constants.append(
+            {
+                "name": name.split("."),
+                "params": [],
+                "kind": "def",
+                "type": type_,
+                "value": value,
+                "hints": ["regular", 1],
+                "safety": "safe",
+                "all": [],
+            }
+        )
+
+    def theorem(self, name: str, type_: int, value: int) -> None:
+        self.constants.append(
+            {"name": name.split("."), "params": [], "kind": "theorem", "type": type_, "value": value, "all": []}
+        )
+
+    def data(self) -> dict:
+        return {"constants": self.constants, "exprs": self.expressions, "levels": self.levels}
+
+
+def helper_module(*, first: str = "helper") -> dict:
+    """Proof data for ``def helper : Nat := 1`` and ``theorem t : True``, with ``first`` declared first."""
+    data = ProofData()
+    nat = data.expression("const", ["Nat"], [])
+    one = data.expression("nat", 1)
+    true = data.expression("const", ["True"], [])
+    trivial = data.expression("const", ["trivial"], [])
+    declarations = {"helper": lambda: data.definition("helper", nat, one), "t": lambda: data.theorem("t", true, trivial)}
+    for name in (first, "t" if first == "helper" else "helper"):
+        declarations[name]()
+    return data.data()
+
+
+def mutation(module: dict, declaration: int, **fields: object) -> dict:
+    """``module`` with the ``declaration``'s fields replaced."""
+    module["constants"][declaration].update(fields)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("changed", "field"),
+    [
+        (lambda module: mutation(module, 0, value=module["constants"][0]["value"] + 1), "value"),
+        (lambda module: mutation(module, 0, type=module["constants"][0]["value"]), "type"),
+        (lambda module: mutation(module, 0, kind="theorem"), "kind"),
+        (lambda module: mutation(module, 0, params=[["u"]]), "params"),
+        (lambda module: {**module, "constants": module["constants"][1:]}, "omitted"),
+    ],
+    ids=["changed_value", "changed_type", "changed_kind", "changed_universes", "omitted"],
+)
+def test_a_prefix_declaration_the_reply_changes_or_drops_is_a_mismatch(changed, field):
+    assert changed_declaration(helper_module(), changed(helper_module()), "t") == Change("helper", field)
+
+
+@pytest.mark.parametrize("first", ["helper", "t"], ids=["in_order", "reordered"])
+def test_a_prefix_declaration_the_reply_keeps_as_the_same_kernel_term_keeps_the_point(first):
+    assert changed_declaration(helper_module(), helper_module(first=first), "t") is None
+
+
+def test_a_prefix_lemma_may_be_proved_differently_but_not_restated():
+    def module(statement: str, proof: str) -> dict:
+        data = ProofData()
+        true, false = data.expression("const", ["True"], []), data.expression("const", ["False"], [])
+        statements = {"True": true, "False": false}
+        trivial = data.expression("const", ["trivial"], [])
+        absurd = data.expression("app", ["const", ["False", "elim"], []], ["const", ["absurd"], []])
+        data.theorem("lem", statements[statement], {"trivial": trivial, "absurd": absurd}[proof])
+        data.theorem("t", true, trivial)
+        return data.data()
+
+    assert changed_declaration(module("True", "trivial"), module("True", "absurd"), "t") is None
+    assert changed_declaration(module("True", "trivial"), module("False", "trivial"), "t") == Change("lem", "type")
+
+
+def test_a_reply_that_adds_a_declaration_keeps_the_point():
+    submission = helper_module()
+    extra = dict(submission["constants"][0], name=["extra"])
+    submission["constants"].append(extra)
+    assert changed_declaration(helper_module(), submission, "t") is None
+
+
+@pytest.mark.parametrize(
+    ("proof", "matcher"), [("_proof_1", "match_1"), ("_proof_9", "match_4")], ids=["plain", "renumbered"]
+)
+def test_a_reply_that_renumbers_the_auxiliary_declarations_keeps_the_point(proof, matcher):
+    def module(proof: str, matcher: str) -> dict:
+        data = ProofData()
+        nat = data.expression("const", ["Nat"], [])
+        x = data.expression("bvar", 0)
+        true = data.expression("const", ["True"], [])
+        data.theorem(proof, true, nat)
+        data.definition(matcher, nat, data.expression("lam", ["x"], nat, x, 0))
+        data.definition(
+            "helper",
+            nat,
+            data.expression("app", data.expression("const", [matcher], []), data.expression("const", [proof], [])),
+        )
+        data.theorem("t", true, nat)
+        return data.data()
+
+    assert changed_declaration(module("_proof_1", "match_1"), module(proof, matcher), "t") is None
+
+
+def test_a_reply_that_changes_an_auxiliary_declaration_it_uses_is_a_mismatch():
+    def module(matcher: str, identity: bool) -> dict:
+        data = ProofData()
+        nat = data.expression("const", ["Nat"], [])
+        body = data.expression("bvar", 0) if identity else nat
+        data.definition(matcher, nat, data.expression("lam", ["x"], nat, body, 0))
+        data.definition("helper", nat, data.expression("const", [matcher], []))
+        data.theorem("t", data.expression("const", ["True"], []), nat)
+        return data.data()
+
+    assert changed_declaration(module("match_1", True), module("match_4", True), "t") is None
+    change = changed_declaration(module("match_1", True), module("match_4", False), "t")
+    assert change is not None and (change.name, change.field) == ("helper", "value")
+
+
+@pytest.mark.parametrize(
+    "submission", [{}, {"constants": []}, {"constants": [], "exprs": []}, {"exprs": [], "levels": []}]
+)
+def test_proof_data_that_is_not_what_an_export_wrote_is_not_compared(submission):
+    with pytest.raises(ValueError):
+        changed_declaration(helper_module(), submission, "t")
+
+
+def test_a_declaration_name_the_export_could_not_have_written_is_not_compared():
+    submission = helper_module()
+    submission["constants"][0]["name"] = "helper"
+    with pytest.raises(ValueError):
+        changed_declaration(helper_module(), submission, "t")
