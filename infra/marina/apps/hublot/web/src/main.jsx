@@ -969,7 +969,7 @@ function App() {
                   cursor={activeCursor} point={point?.id === id ? point : null} onPoint={(next) => { if (next) selectRange(visibleRange); setPoint(next); }} onInspect={inspect}
                   onPin={(pin) => setPins((current) => current.includes(pin) ? current : [...current, pin])}
                   onClose={closeCard} onMove={moveCard} onFocusSpan={focusSpan}
-                  onBuffer={() => navigate(runViewLink(model.run.id, date, 'buffer'))}
+                  onBuffer={() => navigate(runViewLink(model.run.id, date, 'buffer', navigation.commitId))}
                   pinned={pins.includes(id)} pinIndex={pins.indexOf(id)} pinCount={pins.length}
                   active={selected === id} register={(node) => {
                     if (node) cardRefs.current.set(id, node);

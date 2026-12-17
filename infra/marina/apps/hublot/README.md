@@ -35,8 +35,8 @@ White chart backgrounds mark gaps between recorded phases.
 Open **Buffer** or choose **Replay rollout buffer** in Trainer. Scrub the
 timeline or pick a step. **Wait starts** shows which groups are missing.
 **Just before** and **Just after** show the batch leaving at admission.
-Each bar division represents one batch quota. Policy age counts updates
-since dispatch. Completed groups assigned to later batches cannot fill
+Each bar division represents one batch quota. Policy age is the next batch step
+minus the dispatch policy step. Groups held for later batches cannot fill
 the next one. Outstanding leases span all batches.
 
 Replay uses recorded SkyRL buffer snapshots for rolling and full-batch

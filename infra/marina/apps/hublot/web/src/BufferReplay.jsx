@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MAX_OVERVIEW_DAYS } from './contracts.js';
 import { LiveStatus, usePoll } from './Live.jsx';
 import { clock, elapsed, utc } from './display.js';
-import { atTime, counts, recordedTimeline, snapshots } from './buffer.js';
+import { atTime, counts, policyAges, recordedTimeline, snapshots } from './buffer.js';
 import './buffer.css';
 
 const overlap = 120000;
@@ -149,7 +149,7 @@ export default function BufferReplay({ resolved, read }) {
             : 'No complete snapshot at this point.'}</p>}
         <footer>
           {!!(gaps || restarts) && <p>Gaps or incomplete readings · {gaps} &nbsp; Restarts · {restarts}</p>}
-          <p>Age counts updates since dispatch. Stale drops so far · {frame?.stale ?? '—'}</p>
+          <p>Policy age is the next batch step minus the dispatch policy step. Stale drops so far · {frame?.stale ?? '—'}</p>
         </footer>
       </article>}
   </>;
@@ -234,7 +234,7 @@ function Breakdown({ frame, summary }) {
     </div>
     <section>
       <div className="buffer-line"><h3>Buffer by family</h3>
-        <div className="buffer-legend">Policy age in updates {['0', '1–3', '4–7', '8+'].map((label, i) =>
+        <div className="buffer-legend">Policy age in steps {policyAges.map(({ label }, i) =>
           <span key={i}><i className={'age-' + i} />{label}</span>)}</div>
       </div>
       <div className="buffer-table">

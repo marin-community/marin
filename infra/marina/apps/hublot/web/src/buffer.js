@@ -1,5 +1,11 @@
 const sampleGapMs = 45000;
 
+export const policyAges = [
+  { through: 0, label: '0' }, { through: 3, label: '1–3' },
+  { through: 7, label: '4–7' }, { through: Infinity, label: '8+' },
+];
+
+// Use the last reading at or before time. Earlier counts are unknown.
 export function atTime(frames, time) {
   let lo = 0, hi = frames.length;
   while (lo < hi) {
@@ -106,13 +112,13 @@ export function counts(frame) {
   if (!frame?.families) return null;
   const result = { total: 0, ready: 0, quota: 0, leased: 0, oldest: null, atLimit: 0, rows: [] };
   for (const [name, [quota, leased, cells]] of Object.entries(frame.families)) {
-    const row = { name, quota, leased, ready: 0, total: 0, oldest: null, ages: [0, 0, 0, 0] };
+    const row = { name, quota, leased, ready: 0, total: 0, oldest: null, ages: policyAges.map(() => 0) };
     for (const [batch, policy, n] of cells) {
       const age = frame.step - policy;
       if (batch === frame.step) row.ready += n;
       row.total += n;
       row.oldest = Math.max(row.oldest ?? 0, age);
-      row.ages[age === 0 ? 0 : age <= 3 ? 1 : age <= 7 ? 2 : 3] += n;
+      row.ages[policyAges.findIndex((bucket) => age <= bucket.through)] += n;
       if (age === frame.limit) result.atLimit += n;
     }
     result.rows.push(row);

@@ -22,6 +22,8 @@ test('only the assigned batch leaves at selection, including same-millisecond ar
   assert.equal(counts(atTime(frames, 200)).total, 1);
   assert.equal(counts(step.after).atLimit, 1);
   assert.equal(counts(step.after).ready, 1);
+  assert.deepEqual(counts(step.take).rows[0].ages, [0, 1, 1, 0]);
+  assert.deepEqual(counts(step.after).rows[0].ages, [0, 0, 0, 1]);
   assert.equal(step.after.step, 9);
 });
 
