@@ -8,7 +8,6 @@ from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
 from experiments.post_training.task_curation.source import (
-    DEPRECATED_TAG,
     EXCLUDED_TAG,
     RlDataSource,
     SourceInfo,
@@ -743,11 +742,12 @@ def sources() -> list[RlDataSource]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="instruction-following",
-                tags=("agentic", "multi-turn", DEPRECATED_TAG),
-                replacement_source_id="TaskTrove:laion__nemotron-gym-identity-following-v4@repaired-20261123",
+                tags=("agentic", "multi-turn", EXCLUDED_TAG),
                 notes=(
-                    "Deprecated: raw NVIDIA-persona rows are superseded by the repaired Marin cohort in "
-                    "datasets/tasktrove/identity_following.py."
+                    "Persona is NVIDIA's; judge-only. Rewrite with our identity and deterministic name/"
+                    "language checks, or skip. The repaired release in "
+                    "datasets/tasktrove/identity_following.py (variant repaired-20261123, 21,660 tasks) "
+                    "replaces this population's NVIDIA persona and is the source to use instead."
                 ),
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=1,
