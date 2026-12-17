@@ -11,6 +11,9 @@ the prediction, its divergence from the unedited prediction, and the size of the
 
 The spike is taken out of the stream exactly after layer 47's attention in every variant that changes it, so a variant
 differs only through what the heads read and write.
+
+It also asks whether a simpler output layer could do the same job. With the spike and the cancelling head's output both
+gone, it fits corrections to the logits on half of the rows (``FITS``) and scores them on the other half.
 """
 
 import dataclasses
@@ -28,6 +31,7 @@ import jax
 import jax.numpy as jnp
 import levanter.tracker
 import numpy as np
+import optax
 from haliax.partitioning import set_mesh
 from jax.sharding import PartitionSpec as P
 from levanter.grug.attention import AttentionMask, fa4_cute_segment_bounds
@@ -54,7 +58,6 @@ logger = logging.getLogger(__name__)
 
 _BATCH_SPEC = P(("replica_dcn", "data", "expert"), None)
 _STREAM_SPEC = P(*_BATCH_SPEC, None)
-TOP_TOKENS = 40
 HIGH_SPIKE = 3000.0
 LOW_SPIKE = 50.0
 
@@ -75,6 +78,8 @@ class Writes(StrEnum):
     """Only the part along the spike."""
     ACROSS = "across"
     """Only the part at right angles to the spike."""
+    FIXED = "fixed"
+    """Only the part along the head's own mean output across the spike: one vector times a scalar."""
     NOTHING = "nothing"
 
 
@@ -88,6 +93,7 @@ class Variant:
     """Take the spike's direction out of the stream after the attention. False leaves the model's own cancelling."""
 
 
+WITHOUT_MECHANISM = "canceller writes nothing"
 VARIANTS = {
     "unedited": Variant(remove_spike=False),
     "spike removed after": Variant(),
@@ -97,11 +103,35 @@ VARIANTS = {
     "canceller sees high": Variant(canceller_sees=Sees.HIGH),
     "all see low": Variant(canceller_sees=Sees.LOW, others_see=Sees.LOW),
     "all see high": Variant(canceller_sees=Sees.HIGH, others_see=Sees.HIGH),
-    "canceller writes nothing": Variant(canceller_writes=Writes.NOTHING),
+    "canceller writes one fixed vector": Variant(canceller_writes=Writes.FIXED),
+    "canceller writes across the spike only": Variant(canceller_writes=Writes.ACROSS),
+    WITHOUT_MECHANISM: Variant(canceller_writes=Writes.NOTHING),
     "canceller writes nothing, others see low": Variant(canceller_writes=Writes.NOTHING, others_see=Sees.LOW),
     "others write nothing": Variant(others_write=False),
     "no attention": Variant(canceller_writes=Writes.NOTHING, others_write=False),
 }
+
+
+@dataclass(frozen=True)
+class Fit:
+    """Which corrections to the logits are trained. ``s`` is the token's spike size over HIGH_SPIKE."""
+
+    scaled_bias: bool = False
+    """Add ``s`` times one vector, given as a hidden state that goes through the output projection."""
+    scaled_temperature: bool = False
+    """Multiply the logits by ``exp(t * s)``."""
+    sees_spike: bool = True
+    """False sets ``s`` to 1 for every token, which leaves a constant bias and temperature."""
+
+
+FITS = {
+    "scalar times bias": Fit(scaled_bias=True),
+    "scalar temperature": Fit(scaled_temperature=True),
+    "both": Fit(scaled_bias=True, scaled_temperature=True),
+    "both, constant": Fit(scaled_bias=True, scaled_temperature=True, sees_spike=False),
+}
+FIT_STEPS = 400
+FIT_LEARNING_RATE = 1e-2
 
 
 @dataclass(frozen=True)
@@ -174,7 +204,7 @@ def run_probe(config: SpikeProbeConfig) -> dict[str, np.ndarray]:
         return x + attn_out, mlp_out
 
     @functools.partial(jax.jit, static_argnames="variant")
-    def finish(params, before, mlp_out, ids, segment_ids, loss_weight, reference, variant: Variant):
+    def finish(params, before, mlp_out, ids, segment_ids, fixed, reference, variant: Variant):
         model = to_dropless(cast(params))
         block = jax.tree.map(lambda leaf: leaf[spike + 1], model.stacked_blocks.stacked)
         mask = last_layers_mask(segment_ids, True)
@@ -204,7 +234,16 @@ def run_probe(config: SpikeProbeConfig) -> dict[str, np.ndarray]:
         if variant.canceller_writes != Writes.NOTHING:
             out = attention(is_canceller, variant.canceller_sees).astype(jnp.float32)
             along = _along(out, u) * u
-            x = x + {Writes.ALL: out, Writes.ALONG: along, Writes.ACROSS: out - along}[variant.canceller_writes]
+            across = out - along
+            x = (
+                x
+                + {
+                    Writes.ALL: out,
+                    Writes.ALONG: along,
+                    Writes.ACROSS: across,
+                    Writes.FIXED: along + _along(across, fixed) * fixed,
+                }[variant.canceller_writes]
+            )
         if variant.remove_spike:
             # Leave the small amount along the spike that the stream held before it.
             x = x - ordinary * (_along(x, u) - _along(before, u)) * u
@@ -228,7 +267,7 @@ def run_probe(config: SpikeProbeConfig) -> dict[str, np.ndarray]:
         }
         if reference is not None:
             reads["kl"] = jnp.sum(jnp.exp(reference) * (reference - logp), axis=-1)
-        return {name: jax.sharding.reshard(value, P()) for name, value in reads.items()}, logp
+        return {name: jax.sharding.reshard(value, P()) for name, value in reads.items()}, logp, hidden
 
     @jax.jit
     def canceller_write(params, before, mlp_out, ids, segment_ids):
@@ -266,23 +305,80 @@ def run_probe(config: SpikeProbeConfig) -> dict[str, np.ndarray]:
             "norm_before": jax.sharding.reshard(jnp.linalg.norm(before.astype(jnp.float32), axis=-1), P()),
         }
 
+    def fit_logits(params, hidden, spike_size, ids, weight, fit: Fit):
+        """Train one Fit; per-token losses and entropies of every row, and what it learned."""
+        proj = jax.sharding.reshard(params.output_proj, P(None, None)).astype(jnp.float32)
+        labels = jnp.pad(ids[:, 1:], ((0, 0), (0, 1)))
+        scalar = spike_size if fit.sees_spike else jnp.ones_like(spike_size)
+        learned = {"bias": jnp.zeros(proj.shape[0]), "temperature": jnp.zeros(())}
+        trained = {"bias": float(fit.scaled_bias), "temperature": float(fit.scaled_temperature)}
+        optimizer = optax.adam(optax.cosine_decay_schedule(FIT_LEARNING_RATE, FIT_STEPS))
+
+        def log_probs(learned, proj, hidden, scalar):
+            logits = jnp.einsum("bsd,dv->bsv", hidden.astype(jnp.float32), proj, out_sharding=_STREAM_SPEC)
+            logits = logits * jnp.exp(learned["temperature"] * scalar)[..., None]
+            return jax.nn.log_softmax(logits + scalar[..., None] * jnp.einsum("d,dv->v", learned["bias"], proj))
+
+        def token_losses(logp, labels):
+            return -jnp.sum(logp * jax.nn.one_hot(labels, logp.shape[-1], dtype=jnp.float32), axis=-1)
+
+        @jax.jit
+        def step(learned, state, proj, hidden, scalar, labels, weight):
+            def objective(learned):
+                return jnp.sum(token_losses(log_probs(learned, proj, hidden, scalar), labels) * weight) / jnp.sum(weight)
+
+            grads = jax.grad(objective)(learned)
+            grads = {name: jax.sharding.reshard(grad, P()) * trained[name] for name, grad in grads.items()}
+            updates, state = optimizer.update(grads, state)
+            return optax.apply_updates(learned, updates), state
+
+        @jax.jit
+        def score(learned, proj, hidden, scalar, labels):
+            logp = log_probs(learned, proj, hidden, scalar)
+            entropy = -jnp.sum(jnp.exp(logp) * logp, axis=-1)
+            return jax.sharding.reshard(token_losses(logp, labels), P()), jax.sharding.reshard(entropy, P())
+
+        state = optimizer.init(learned)
+        for _ in range(FIT_STEPS):
+            learned, state = step(learned, state, proj, hidden, scalar, labels, weight)
+        losses, entropy = score(learned, proj, hidden, scalar, labels)
+        return np.asarray(losses), np.asarray(entropy), {name: np.asarray(value) for name, value in learned.items()}
+
     with set_mesh(mesh):
         params = load_checkpoint_params(base.model, base.checkpoint, mesh=mesh, mp=base.trainer.mp)
-        ids, segment_ids, loss_weight = (on_mesh(x) for x in (probe.tokens, probe.segment_ids, probe.loss_weight))
+        ids, segment_ids = on_mesh(probe.tokens), on_mesh(probe.segment_ids)
         before, mlp_out = stream_before_cancelling(params, ids, segment_ids)
         stats, per_token = canceller_write(params, before, mlp_out, ids, segment_ids)
         out = {"tokens": probe.tokens, "loss_weight": probe.loss_weight, "sets": np.asarray(probe.sets)}
         out |= {name: np.asarray(value) for name, value in (stats | per_token).items()}
+        fixed = jnp.asarray(out["across_mean"] / np.linalg.norm(out["across_mean"]))
+        spike_size = on_mesh(out["spike_size"] / HIGH_SPIKE)
+        # Neighbouring rows come from the same validation set, so both halves cover every set.
+        is_train = np.arange(len(probe.tokens)) % 2 == 0
+        out["is_train"] = is_train
         reference = None
         for name, variant in VARIANTS.items():
-            reads, logp = finish(params, before, mlp_out, ids, segment_ids, loss_weight, reference, variant)
+            reads, logp, hidden = finish(params, before, mlp_out, ids, segment_ids, fixed, reference, variant)
             if reference is None:
                 reference = logp
             del logp
+            if name == WITHOUT_MECHANISM:
+                hidden_without = hidden
             out |= {f"{key}/{name}": np.asarray(value) for key, value in reads.items()}
             loss = np.average(out[f"loss/{name}"], weights=probe.loss_weight)
             entropy = np.average(out[f"entropy/{name}"], weights=probe.loss_weight)
             logger.info("SPIKE %s loss %.4f entropy %.4f", name, loss, entropy)
+
+        del reference
+        train_weight = on_mesh(probe.loss_weight * is_train[:, None])
+        for name, fit in FITS.items():
+            losses, entropy, learned = fit_logits(params, hidden_without, spike_size, ids, train_weight, fit)
+            out |= {f"loss/fit {name}": losses, f"entropy/fit {name}": entropy}
+            out |= {f"fit {name}/{key}": value for key, value in learned.items()}
+            test = probe.loss_weight * ~is_train[:, None]
+            logger.info("SPIKE fit %s test loss %.4f", name, np.average(losses, weights=test))
+        for name in ("unedited", WITHOUT_MECHANISM):
+            logger.info("SPIKE %s test loss %.4f", name, np.average(out[f"loss/{name}"], weights=test))
 
         @jax.jit
         def own_losses(params, ids, segment_ids):
@@ -340,7 +436,7 @@ def main(run_id: str, means: str, checkpoint: str) -> ArtifactStep[HeroThroughpu
             spike_layer=46,
             canceller=40,
             means_path=means,
-            num_rows=64,
+            num_rows=128,
             output_path=ctx.output_path,
         )
 
