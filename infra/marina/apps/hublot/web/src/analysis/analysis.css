@@ -165,7 +165,7 @@
 .finding-missing { margin-top: 9px; border-left: 5px solid #657282; background: #f2f4f6; }
 .finding-matrix { min-width: 48rem; }
 .finding-matrix thead th { white-space: normal; }
-.finding-matrix tbody th { min-width: 10rem; max-width: 19rem; overflow-wrap: anywhere; }
+.finding-matrix tbody th { min-width: 10rem; max-width: 19rem; white-space: normal; overflow-wrap: anywhere; }
 .finding-matrix .finding-phone-cost { display: none; }
 .finding-matrix td > button, .finding-matrix td > span {
   display: block; min-width: 3.4rem; min-height: 2rem; padding: 5px; border: 1px solid transparent; border-radius: 4px;
