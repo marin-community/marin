@@ -2548,7 +2548,7 @@ async def test_queued_start_waits_outside_the_startup_budget():
     class QueuingFactory(DockerMachineFactory):
         backend = Backend.DOCKER
 
-        async def create_queued(self, spec, admitted_event):
+        async def create_queued(self, _spec, admitted_event):
             # The queue wait, longer than the whole startup budget.
             await asyncio.sleep(0.2)
             admitted_event.set()
@@ -2569,7 +2569,6 @@ async def test_queued_start_waits_outside_the_startup_budget():
         release.set()
         await asyncio.wait_for(closed.wait(), timeout=5)
     await pending
-    assert closed.is_set()
 
 
 async def test_start_after_the_queue_fails_within_the_startup_budget():
@@ -2579,7 +2578,7 @@ async def test_start_after_the_queue_fails_within_the_startup_budget():
     class QueuingFactory(DockerMachineFactory):
         backend = Backend.DOCKER
 
-        async def create_queued(self, spec, admitted_event):
+        async def create_queued(self, _spec, admitted_event):
             admitted_event.set()  # The start leaves the queue immediately.
             admitted.set()
             await asyncio.Event().wait()

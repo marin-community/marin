@@ -224,7 +224,7 @@ class Starts:
 
     total_wall: float
     succeeded: int
-    failed: int
+    errors: int
     latency: dict[str, float]
     queue_wait: dict[str, float]
     failures: list[str]
@@ -233,7 +233,7 @@ class Starts:
         return {
             "total_wall": round(self.total_wall, 3),
             "succeeded": self.succeeded,
-            "failed": self.failed,
+            "errors": self.errors,
             "latency": self.latency,
             "queue_wait": self.queue_wait,
             "failures": self.failures,
@@ -243,7 +243,8 @@ class Starts:
 async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concurrency: int) -> Starts:
     """Start ``concurrency`` machines at once and record each one's queue wait and start latency.
 
-    A start that fails records its latency only: it never reported a queue wait.
+    Every start contributes one latency sample; a start that fails before admission
+    has no queue wait to record, and its error is reported separately.
     """
     latencies: list[float] = []
     queue_waits: list[float] = []
@@ -306,7 +307,7 @@ async def _measure_starts(factory: LocalMachineFactory, spec: MachineSpec, concu
     return Starts(
         total_wall=time.monotonic() - started_all,
         succeeded=concurrency - len(failures),
-        failed=len(failures),
+        errors=len(failures),
         latency=percentiles(latencies),
         queue_wait=percentiles(queue_waits),
         failures=failures[:REPORTED_FAILURES],
@@ -349,8 +350,8 @@ async def main() -> int:
     prepared, cached = await _preflight(ImageCache(cache_directory, authfile=authfile), cache_directory, args.image)
     report["preflight"] = {"cached_rootfs": str(cached.root)}
 
-    # The cap is sized by the function a local deployment uses to size its own, so
-    # the queue boundary measured here is the one production applies.
+    # Size the cap the way a local deployment does: Shellbox's admission_limit over
+    # the node's cgroup limit and one machine's reservation.
     node_memory_mb = _cgroup_memory_mb()
     if args.max_concurrent is not None:
         admission_cap = args.max_concurrent
@@ -382,7 +383,7 @@ async def main() -> int:
         authfile.unlink(missing_ok=True)
     print(json.dumps(report, indent=2))
     print(f"\nreport written to {output}")
-    return 0 if not starts.failed else 1
+    return 0 if not starts.errors else 1
 
 
 if __name__ == "__main__":

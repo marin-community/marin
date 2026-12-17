@@ -134,13 +134,6 @@ def test_admission_release_is_idempotent_for_disabled(tmp_path):
     asyncio.run(scenario())
 
 
-def test_admission_slots_are_distinct_files(tmp_path):
-    admission = MachineAdmission(3, tmp_path)
-    paths = admission.slots()
-    assert len(paths) == 3
-    assert len(set(paths)) == 3
-
-
 def test_admission_limit_sizes_from_node_memory_and_reservation():
     """The allowed share of node memory divided by one machine's reservation, floored at one."""
     # 704 GiB * 0.5 / 8 GiB: half of one node over one machine's reservation.

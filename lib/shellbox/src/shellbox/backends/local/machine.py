@@ -1451,10 +1451,10 @@ class LocalMachineFactory(MachineFactory):
     machine starts from it with a private writable root: a bwrap ``--overlay``
     upper directory when the installed bwrap supports overlays, otherwise a clone.
     Registry inputs must be digest pinned. Only root image users are supported.
-    ``max_concurrent_machines`` caps concurrent machines per node: a start takes one
-    slot (a grouped task holds one, for its primary) before it begins and keeps it until
-    its machine is destroyed, and a start waiting for a slot is
-    not startup work. ``reflink_required`` refuses an image
+    ``max_concurrent_machines`` caps concurrent machines per image cache directory —
+    factories with different caches on one node do not share slots — and a start takes
+    one slot (a grouped task holds one, for its primary) before it begins and keeps it
+    until its machine is destroyed. A start waiting for a slot is not startup work. ``reflink_required`` refuses an image
     start on a host that can neither overlay nor reflink, because every such start
     would pay a full copy of the rootfs. ``ttl`` bounds the lifetime of a task.
     With delegated cgroups, command interruption preserves the task; without
@@ -1554,7 +1554,10 @@ class LocalMachineFactory(MachineFactory):
         if probed is None:
             support = _probe_overlay_support(bwrap)
             if support is None:
-                return False  # The probe could not run here; do not remember that.
+                # The probe could not run here, so this says nothing about the binary:
+                # start cloning and leave the question open for the next start.
+                logger.warning("The bwrap overlay probe could not run with %s; cloning image roots", bwrap)
+                return False
             self._overlay_probes[bwrap] = support
             return support
         return probed

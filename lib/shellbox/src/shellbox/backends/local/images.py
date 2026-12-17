@@ -123,9 +123,9 @@ def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> tuple[Path, s
 def _root_marker(root: Path) -> str | None:
     """The guest directory that identifies this root's mount, or None when it has neither.
 
-    Every OCI rootfs that runs commands has ``/etc`` or ``/bin``; the first present
-    one says the guest root is this image's tree (or its overlay), not the host root
-    an unpivoted bwrap would still show. A data-only image has neither, and only an
+    A rootfs normally has ``/etc`` or ``/bin``; the first present one says the guest
+    root is this image's tree (or its overlay), not the host root an unpivoted bwrap
+    would still show. A minimal data or single-binary image has neither, and only an
     overlay machine needs the marker.
     """
     for candidate in ("etc", "bin"):
@@ -168,7 +168,7 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
         if tree.exists():
             try:
                 root, marker = _verified_unpacked_root(tree, image.manifest_digest)
-            except (FileNotFoundError, ValueError, KeyError, json.JSONDecodeError):
+            except (FileNotFoundError, ValueError, KeyError, IndexError, json.JSONDecodeError):
                 # A killed owner can leave a partial tree it never verified: the
                 # lock holder that finds it wipes it and unpacks again, so one
                 # hard death never poisons the digest for every later start. A

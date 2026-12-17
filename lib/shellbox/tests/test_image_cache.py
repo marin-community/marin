@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from shellbox.backends.local import images as images_module
 from shellbox.backends.local.images import (
+    UNPACK_CACHE_SUBDIR,
     UNPACK_TREE_PREFIX,
     clone_rootfs,
     image_bundle_parent,
@@ -80,7 +81,7 @@ def layered_oci_image(oci_image):
     )
 
 
-def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_path, layered_oci_image, umoci_path):
+def test_local_image_unpack_applies_layers_and_keeps_each_unpack_independent(tmp_path, layered_oci_image, umoci_path):
     first = unpack_cached_rootfs(layered_oci_image, tmp_path / "first", umoci_path)
     second = unpack_cached_rootfs(layered_oci_image, tmp_path / "second", umoci_path)
     assert (first.root / "data/payload").read_bytes() == b"original"
@@ -94,7 +95,7 @@ def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_pat
 
 def test_local_image_refuses_nonroot_default_user_before_unpack(tmp_path, oci_image):
     image = oci_image((), {"User": "1000:1000"})
-    cache = tmp_path / "rootfs-cache"
+    cache = tmp_path / UNPACK_CACHE_SUBDIR
     with pytest.raises(UnsupportedMachineSpec):
         unpack_cached_rootfs(image, cache, umoci=tmp_path / "must-not-run")
     assert not (cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}").exists()
@@ -105,7 +106,7 @@ def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(
 ):
     """Two callers of one digest share one cached rootfs; only the first unpacks."""
     image = layered_oci_image
-    cache = tmp_path / "rootfs-cache"
+    cache = tmp_path / UNPACK_CACHE_SUBDIR
     calls = umoci_unpack_calls
     first = unpack_cached_rootfs(image, cache, umoci_path)
     second = unpack_cached_rootfs(image, cache, umoci_path)
@@ -128,7 +129,7 @@ def test_unpack_cache_failed_owner_removes_its_tree(tmp_path, layered_oci_image,
         raise RuntimeError("unpack exploded")
 
     monkeypatch.setattr(subprocess, "run", failed_unpack)
-    cache = tmp_path / "rootfs-cache"
+    cache = tmp_path / UNPACK_CACHE_SUBDIR
     with pytest.raises(RuntimeError, match="unpack exploded"):
         unpack_cached_rootfs(layered_oci_image, cache, tmp_path / "umoci")
     tree = cache / f"{UNPACK_TREE_PREFIX}{layered_oci_image.manifest_digest.replace(':', '-')}"
@@ -138,7 +139,7 @@ def test_unpack_cache_failed_owner_removes_its_tree(tmp_path, layered_oci_image,
 def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(tmp_path, layered_oci_image, umoci_path):
     """A SIGKILLed owner leaves an unverified tree; the next holder wipes it and unpacks."""
     digest = layered_oci_image.manifest_digest.replace(":", "-")
-    cache = tmp_path / "rootfs-cache"
+    cache = tmp_path / UNPACK_CACHE_SUBDIR
     tree = cache / f"{UNPACK_TREE_PREFIX}{digest}"
     # A killed owner's partial tree: files landed, but no umoci.json.
     (tree / "rootfs").mkdir(parents=True)
@@ -153,7 +154,7 @@ def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(tmp_path, layered
 
 
 def test_clone_rootfs_makes_a_private_writable_copy(tmp_path, layered_oci_image, umoci_path):
-    cached = unpack_cached_rootfs(layered_oci_image, tmp_path / "rootfs-cache", umoci_path)
+    cached = unpack_cached_rootfs(layered_oci_image, tmp_path / UNPACK_CACHE_SUBDIR, umoci_path)
     clone = clone_rootfs(cached.root, tmp_path / "clone")
     assert (clone / "data/payload").read_bytes() == b"original"
     (clone / "data/payload").write_bytes(b"changed")
