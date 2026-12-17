@@ -121,12 +121,9 @@ def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> tuple[Path, s
 
 
 def _root_marker(root: Path) -> str | None:
-    """The guest directory that identifies this root's mount, or None when it has neither.
+    """A guest directory that identifies this root's mount, or None when the image has neither.
 
-    A rootfs normally has ``/etc`` or ``/bin``; the first present one says the guest
-    root is this image's tree (or its overlay), not the host root an unpivoted bwrap
-    would still show. A minimal data or single-binary image has neither, and only an
-    overlay machine needs the marker.
+    ``/etc`` or ``/bin``, whichever is present; only an overlay machine needs it.
     """
     for candidate in ("etc", "bin"):
         if (root / candidate).exists():

@@ -255,6 +255,9 @@ def _overlaid_directories() -> tuple[str, ...]:
     )
 
 
+IMAGE_ROOT_SUBDIR = "root"
+"""A machine's own root directory, beside the cache clone or the overlay's upper layer."""
+
 OVERLAY_WORK_SUBDIR = "work"
 """A machine's overlay work directory, beside its writable upper layer."""
 
@@ -273,7 +276,7 @@ def _probe_overlay_support(bwrap: Path) -> bool | None:
     with tempfile.TemporaryDirectory(prefix="shellbox-overlay-probe-") as probe:
         parent = Path(probe)
         upper = parent / "upper"
-        work = parent / "work"
+        work = parent / OVERLAY_WORK_SUBDIR
         upper.mkdir()
         work.mkdir()
         try:
@@ -814,12 +817,7 @@ class LocalMachine(ProcessMachine):
         return self._overlay_identity(Path(f"/proc/{pid}/root"), actual)
 
     def _overlay_identity(self, guest_root: Path, actual: os.stat_result) -> bool:
-        """Whether ``guest_root`` is this overlay machine's pivoted root.
-
-        An overlay's ``/`` is an anonymous mount that matches neither layer, so the
-        check needs the marker visible through the guest root and a guest device that
-        differs from the host's.
-        """
+        """Whether ``guest_root`` is this overlay machine's pivoted root, not the host root."""
         marker = self.image.root_marker if self.image is not None else None
         if marker is None:
             return False
@@ -1529,11 +1527,7 @@ class LocalMachineFactory(MachineFactory):
 
     @property
     def overlay_supported(self) -> bool:
-        """Whether image machines start as private overlays of the cached rootfs.
-
-        False means each start clones the cached rootfs instead. Probed on the bwrap
-        binary this factory starts, preferring one an earlier start selected.
-        """
+        """Whether image machines start as overlays of the cached rootfs rather than clones."""
         candidates = _bwrap_candidates(self._bwrap_override)
         bwrap = self._selected_bwrap if self._selected_bwrap is not None else candidates[0]
         return self._overlay_supported(bwrap)
@@ -1777,7 +1771,7 @@ class LocalMachineFactory(MachineFactory):
 
     def _overlay_root(self, parent: Path) -> Path:
         """Make the machine's writable upper and work directories under an overlay root."""
-        root = parent / "root"
+        root = parent / IMAGE_ROOT_SUBDIR
         root.mkdir()
         (parent / OVERLAY_WORK_SUBDIR).mkdir()
         return root
@@ -1785,7 +1779,9 @@ class LocalMachineFactory(MachineFactory):
     def _clone_root(self, cached: PreparedLocalImage, parent: Path) -> asyncio.Task[Path]:
         """Start the clone of the cached tree that becomes the machine's private root."""
         return asyncio.create_task(
-            asyncio.to_thread(clone_rootfs, cached.root, parent / "root", require_reflink=self._reflink_required)
+            asyncio.to_thread(
+                clone_rootfs, cached.root, parent / IMAGE_ROOT_SUBDIR, require_reflink=self._reflink_required
+            )
         )
 
     async def _create_image(
