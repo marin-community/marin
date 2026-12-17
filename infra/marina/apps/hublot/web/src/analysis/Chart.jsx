@@ -27,9 +27,17 @@ export const percent = (value) => value == null ? '—' : display(100 * value) +
 export const label = (name) => name == null ? 'Unrecorded' : name.replaceAll('_', ' ');
 export const groupLabel = (name) => label(name?.replace(/^hf:\/\/datasets\//, '')?.split('@')[0]);
 
-export function Panel({ id, title, children }) {
+export function SectionReadout({ guide, takeaway, help }) {
+  return <div className="analysis-readout">
+    <p className="analysis-guide" title={help}>{guide}</p>
+    <p className="analysis-takeaway"><strong>{takeaway || 'Nothing stands out.'}</strong></p>
+  </div>;
+}
+
+export function Panel({ id, title, guide, takeaway, help, children }) {
   return <section id={id} className="inspect-card analysis-panel" aria-labelledby={id + '-heading'}>
     <div className="pane-heading"><h2 id={id + '-heading'}>{title}</h2></div>
+    {guide && <SectionReadout guide={guide} takeaway={takeaway} help={help} />}
     {children}
   </section>;
 }

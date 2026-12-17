@@ -17,32 +17,6 @@ const percentTooltip = ({ data, seriesName }) => data?.detail ?? seriesName;
 const gapName = (value) => ({ no_disposition: 'Finelog disposition missing', ambiguous_eligibility: 'training eligibility unclear',
   incomplete_rewards: 'incomplete group rewards', retry: 'retry without a disposition', in_flight: 'groups still in flight at capture' })[value] ?? label(value);
 
-export function FateSummary({ data }) {
-  const { count, fates, no_signal: noSignal, drops, gaps } = data.fate_totals;
-  if (!count) return <p className="analysis-note">No archived rollouts in this selection.</p>;
-  const top = Object.entries(drops).slice(0, 2).map(([name, n]) => label(name) + ' ' + share(n, count));
-  const dropped = data.worst_sources.dropped, flat = data.worst_sources.no_signal;
-  return <div className="analysis-answer">
-    <p><strong>{countText(count)} rollouts</strong> · {share(fates.trained ?? 0, count)} trained ·
-      {' '}{share(fates.no_signal ?? 0, count)} no signal
-      {' '}({share(noSignal.all_pass ?? 0, count)} all pass, {share(noSignal.all_fail ?? 0, count)} all fail)
-      {' '}· {share(fates.dropped ?? 0, count)} dropped{top.length ? ' (' + top.join(', ') + ')' : ''}
-      {' '}· {share(fates.unclassified ?? 0, count)} unclassified
-      {gaps.no_disposition > 0 && <> ({share(gaps.no_disposition, count)} of rollouts lack a Finelog disposition)</>}
-      {fates.unclassified > 0 && <> · <a href={data.producer}>#13560</a> records every fate</>}</p>
-    {(dropped || flat) && <p className="analysis-note">
-      {dropped && <>Highest dropped share <strong title={dropped.source}>{groupLabel(dropped.source)}</strong>
-        {' '}{share(dropped.count, dropped.total)} ({countText(dropped.count)}/{countText(dropped.total)})</>}
-      {dropped && flat && ' · '}
-      {flat && <>Highest no-signal share <strong title={flat.source}>{groupLabel(flat.source)}</strong>
-        {' '}{share(flat.count, flat.total)} ({countText(flat.count)}/{countText(flat.total)})</>}
-    </p>}
-    {Object.keys(gaps).length > 0 && <details className="analysis-gap"><summary>Why rollouts are unclassified</summary>
-      <p className="analysis-note">{Object.entries(gaps).map(([key, n]) => gapName(key) + ' ' + countText(n)).join(' · ')}</p>
-    </details>}
-  </div>;
-}
-
 const stepLabel = (row) => 'Step ' + row.first + (row.last === row.first ? '' : '–' + row.last);
 
 function fateSeries(data, unit) {
@@ -79,7 +53,10 @@ export const Waterfall = memo(function Waterfall({ data, inspect, domain }) {
   const [unit, setUnit] = useState('rollouts');
   const { bins, size } = data.fate_chart;
   const series = useMemo(() => fateSeries(data, unit), [data, unit]);
-  return <Panel id="analysis-fate" title="Rollout fate">
+  const { count, fates, gaps } = data.fate_totals;
+  return <Panel id="analysis-fate" title="What outcomes were recorded?"
+    guide="Bar colors show each recorded outcome’s share across sampling steps."
+    takeaway={count ? `${share(fates.trained ?? 0, count)} of archived rollouts reached training.` : null}>
     <div className="analysis-controls">
       <div className="analysis-segments" aria-label="Fate units">{['rollouts', 'tokens'].map((option) =>
         <button key={option} aria-pressed={unit === option} onClick={() => setUnit(option)}>{label(option)}</button>)}</div>
@@ -94,8 +71,9 @@ export const Waterfall = memo(function Waterfall({ data, inspect, domain }) {
           hatches={series.map((row) => row.itemStyle.hatch)} />
       </> : <p className="analysis-note">No rollout fates in this selection.</p>}
     </div>
-    {data.fate_totals.gaps.in_flight > 0 && <p className="analysis-note">
-      {countText(data.fate_totals.gaps.in_flight)} archived rollouts belong to groups still in flight at capture.</p>}
+    {Object.keys(gaps).length > 0 && <details className="analysis-gap"><summary>Why outcomes are missing</summary>
+      <p className="analysis-note">{Object.entries(gaps).map(([key, n]) => gapName(key) + ' ' + countText(n)).join(' · ')}</p>
+    </details>}
     {unit === 'tokens' && bins.some((bin) => bin.response_coverage < bin.rollouts) &&
       <p className="analysis-note">Token shares use archived response tokens. Some rollouts have no token record.</p>}
     {!bins.some((bin) => bin.yield !== null) &&
@@ -141,18 +119,23 @@ export function Slices({ slices, pending, error, filter, change, inspect }) {
   function sort(key) {
     if (key !== 'drop_reason') change({ sort: key, descending: filter.sort === key ? !filter.descending : key !== 'label', offset: 0 });
   }
-  return <Panel id="analysis-slices" title="Slices">
+  const standout = slices?.rows.reduce((best, row) => {
+    const dropped = row.fates.dropped ?? 0;
+    return dropped >= 5 && dropped / row.count > (best?.rate ?? 0) ? { label: row.label, rate: dropped / row.count } : best;
+  }, null);
+  return <Panel id="analysis-slices" title="How do rollout groups compare?"
+    guide="Group rows to compare outcomes, rewards, response lengths and lag."
+    help="The ± value is the wider side of the 95% Wilson interval. Source labels can identify different dataset revisions."
+    takeaway={standout && !pending && `${groupLabel(standout.label)} has the highest dropped share in this table at ${share(standout.rate, 1)}.`}>
     <div className="analysis-controls"><label>Group by
       <select aria-label="Group by" value={filter.group_by} onChange={(event) => change({ group_by: event.target.value, offset: 0 })}>
         {GROUPINGS.map(([key, title]) => <option key={key} value={key}>{title}</option>)}
       </select></label>
-      <span className="analysis-note">± shows the wider side of the 95% Wilson interval.</span>
     </div>
     {error && <p className="missing-line" role="alert">{error}</p>}
     {pending && <p className="analysis-note" role="status">Loading slices…</p>}
     {slices?.total ? <>
       <Keys names={MINI_KEYS.map(label)} colors={MINI_COLORS} hatches={[null, null, null, HATCH]} />
-      <p className="analysis-note analysis-scroll-hint">Scroll the table for more slice statistics.</p>
       <div className="analysis-table-scroll"><table className="analysis-table">
         <thead><tr>{COLUMNS.map(([key, title]) => <th key={key}
           aria-sort={filter.sort === key ? (filter.descending ? 'descending' : 'ascending') : undefined}>
@@ -178,9 +161,6 @@ export function Slices({ slices, pending, error, filter, change, inspect }) {
           </td>)}</tr>;
         })}</tbody>
       </table></div>
-      {filter.group_by === 'source' && <p className="analysis-note">
-        Selection and telemetry source labels can name different revisions of the same dataset. Rows preserve each recorded label.
-      </p>}
       <Pages total={slices.total} offset={filter.offset} limit={15} change={(offset) => change({ offset })} />
     </> : slices && <p className="analysis-note">No rollout slices in this selection.</p>}
   </Panel>;
@@ -221,9 +201,15 @@ export const Stops = memo(function Stops({ data, inspect, offset, page, domain }
   const byLength = metric === 'length' && matrix.columns.includes('length');
   const thresholds = reference(.05, 'ScaleRL · 5% generation truncation');
   thresholds.data.push({ yAxis: .1, name: 'ScaleRL · 10% generation truncation' });
-  return <Panel id="analysis-stops" title="Stop reasons and timeouts">
-    {limits.length > 0 && <p className="analysis-note">Recorded timeout limits · {limits.map(([source, kind, seconds]) =>
-      groupLabel(source) + ' ' + label(kind) + ' ' + countText(seconds) + '\u00a0s').join(' · ')}</p>}
+  let standout;
+  for (const row of matrix.rows) for (const reason of byLength ? ['length'] : reasons) {
+    const n = row.counts[reason] ?? 0;
+    if (n >= 5 && n > (standout?.n ?? 0)) standout = { source: row.source, reason, n, total: row.count };
+  }
+  return <Panel id="analysis-stops" title="Why did rollouts stop?"
+    guide="Cells compare stop rates by source. Bars show when those reasons occurred."
+    help={`Heat compares sources within each reason. Rows are sorted by non-finished share. ${data.fate_chart.size} sampling steps per bar.`}
+    takeaway={standout && `${groupLabel(standout.source)} recorded ${label(standout.reason)} stops on ${share(standout.n, standout.total)} of rollouts.`}>
     {!!matrix.rows.length && <>
       {matrix.columns.includes('length') && <div className="analysis-controls"><label>Metric
         <select value={metric} onChange={(event) => setMetric(event.target.value)}>
@@ -242,9 +228,6 @@ export const Stops = memo(function Stops({ data, inspect, offset, page, domain }
           boundaries={data.boundaries} tooltip={percentTooltip} select={openStop} />
         <Keys names={series.map((row) => row.name)} />
       </> : <p className="analysis-note">No non-finished stop reasons were recorded.</p>}
-      <p className="analysis-note">{data.fate_chart.size === 1 ? 'One lease step per bar.' : `${data.fate_chart.size} lease steps per bar.`}
-        {' '}Heat compares sources within each reason. Rows are ordered by non-finished share.</p>
-      <p className="analysis-note analysis-scroll-hint">Scroll the matrix for more stop reasons.</p>
       <div className="analysis-table-scroll"><table className="analysis-table analysis-stop-matrix">
         <thead><tr><th>Source</th><th>Rollouts</th>{matrixColumns.map((stop) => <th key={stop}>{stopName(stop)}</th>)}</tr></thead>
         <tbody>{matrix.rows.map((row) => <tr key={row.source ?? ''}>
@@ -259,6 +242,8 @@ export const Stops = memo(function Stops({ data, inspect, offset, page, domain }
       </table></div>
     </>}
     {total > 0 && <details className="analysis-details"><summary>Timeouts by step and source</summary>
+      {limits.length > 0 && <p className="analysis-note">Recorded limits · {limits.map(([source, kind, seconds]) =>
+        groupLabel(source) + ' ' + label(kind) + ' ' + countText(seconds) + '\u00a0s').join(' · ')}</p>}
       <div className="analysis-table-scroll"><table className="analysis-table">
         <thead><tr>{['Lease step', 'Source', 'Timeout kind', 'Count', 'Limit (s)', 'Deadline elapsed (s)', 'Attempt elapsed (s)', 'Loop hits'].map((name) =>
           <th key={name}>{name}</th>)}</tr></thead>
@@ -332,13 +317,25 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
   const threshold = useMemo(() => metric === 'kl_k1' ? reference(.1, 'verl · KL > 0.1')
     : metric === 'ess_fraction' ? reference(.3, 'verl · ESS < 0.3') : undefined, [metric]);
   const [, heading, units] = SIGNALS.find(([id]) => id === metric);
-  return <Panel id="analysis-mismatch" title="Lag and mismatch">
-    <p className="analysis-note">{data.unit_ppo_ratio
-      ? 'Recorded optimizer updates use one step per batch and a PPO ratio of 1. Mismatch compares trainer and vLLM log probabilities.'
-      : 'Trainer mismatch compares recorded behavior and trainer log probabilities across the update.'}</p>
+  const [older, consumed] = data.lag_events.reduce(([older, consumed], row) =>
+    [older + (Number.parseInt(row.lag, 10) > 0 ? row.count : 0), consumed + row.count], [0, 0]);
+  let maximum = 0, minimum = 1;
+  if (threshold) for (const chart of charts) for (const { value: [, value] } of chart.data) {
+    if (value == null) continue;
+    maximum = Math.max(maximum, value);
+    minimum = Math.min(minimum, value);
+  }
+  const takeaway = metric === 'kl_k1' && maximum > .1
+    ? `Trainer-to-sampler divergence reached ${display(maximum)} nats.`
+    : metric === 'ess_fraction' && minimum < .3
+      ? `Effective sample size fell to ${percent(minimum)} of the batch.`
+      : older > 0 ? `${share(older, consumed)} of consumed ${data.lag_unit} used an older model version.` : null;
+  return <Panel id="analysis-mismatch" title="How closely do sampling and training agree?"
+    guide="Lag counts model versions. Mismatch compares the sampler’s probabilities with the trainer’s."
+    help={data.unit_ppo_ratio ? 'Recorded updates use one optimizer step per batch and a PPO ratio of 1.' : undefined}
+    takeaway={takeaway}>
     <div className="analysis-subgrid">
-      {lagSeries.length > 0 && <div><h3>Policy lag</h3>
-        <p className="analysis-note">Consume step minus the rollout lease step, counted per {byRollout ? 'rollout' : 'group'}.</p>
+      {lagSeries.length > 0 && <div><h3 title="Consume step minus the sampling step">Policy lag</h3>
         <Chart title="Policy step lag distribution" series={lagSeries} y={byRollout ? 'Consumed rollouts' : 'Consumed groups'} domain={domain}
           tooltip={percentTooltip}
           boundaries={data.boundaries} select={byRollout ? ({ value, data }) =>
@@ -359,8 +356,7 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
           {threshold && <p className="analysis-note"><a href={VERL} title="verl · KL above 0.1 or ESS below 0.3">verl reference</a></p>}
         </> : <p className="analysis-note">{heading} has no observations for this bucket and range.</p>}
       </div>
-      {tokenAge.length > 0 && <div><h3>Loss-token age</h3>
-        <p className="analysis-note">Policy versions between generation and consumption, measured for loss-bearing tokens.</p>
+      {tokenAge.length > 0 && <div><h3 title="Model versions between generation and consumption, measured for loss-bearing tokens">Loss-token age</h3>
         <Chart title="Loss-token policy age" y="Policy versions" domain={domain} boundaries={data.boundaries}
           series={tokenAge} select={({ value }) => inspect({ step: value[0], consumed: true })} />
         <Keys names={tokenAge.map(({ name }) => name)} />
@@ -375,9 +371,8 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
       </div>}
       {data.scatter_available && scatter}
     </div>
-    {!tokenAge.length && <p className="analysis-note">Loss-token age requires the learner’s token-weighted policy-version metrics.</p>}
     <Missing fields={[!lagSeries.length && 'policy lag', !charts.length && heading, !data.tis_caps.length && 'recorded TIS cap',
-      !data.scatter_available && 'rollout scatter and flagged token traces']} producer={data.producer} />
+      !data.scatter_available && 'rollout scatter and flagged token traces', !tokenAge.length && 'loss-token age']} producer={data.producer} />
   </Panel>;
 });
 
@@ -398,12 +393,16 @@ export const Health = memo(function Health({ data, inspect, domain }) {
   const band = threshold ? { markArea: { itemStyle: { color: '#d8755840' }, silent: true,
     data: [[{ name: 'Robust z > 6 · marin#13540', yAxis: 6 }, { yAxis: top }]] } } : {};
   const open = (step) => inspect({ step, consumed: true, group_by: 'family' });
-  return <Panel id="analysis-health" title="Update health">
+  const invalid = spikes.find((row) => typeof row.raw_grad_norm === 'string');
+  const peak = spikes.reduce((best, row) => row.grad_norm_z > (best?.grad_norm_z ?? 0) ? row : best, null);
+  return <Panel id="analysis-health" title="Which training updates look unusual?"
+    guide="Select a step to inspect the rollouts behind its training metrics."
+    help="The gradient spike score compares the selected step with the previous 20 recorded updates."
+    takeaway={invalid ? `Step ${invalid.step} recorded an invalid gradient.` : peak ? `Step ${peak.step} had the largest gradient spike.` : null}>
     <div className="analysis-controls"><label>Metric
       <select aria-label="Update health metric" value={signal} onChange={(event) => setSignal(event.target.value)}>
         {HEALTH.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>
-      <span className="analysis-note">Robust z uses the previous 20 recorded updates</span>
     </div>
     {points.some(([, value]) => value !== null) && <Chart title={title} domain={domain} max={top} boundaries={data.boundaries} series={[
       line(title, points, { showSymbol: true, ...band }),

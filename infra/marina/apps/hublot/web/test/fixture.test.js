@@ -9,14 +9,25 @@ import {
 } from '../src/display.js';
 import { driverPhases, driverSetup } from '../src/phases.js';
 import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
-import { leverFor } from '../src/analysis/findingLabels.js';
+import { cardCopy, verdictContext } from '../src/analysis/findingCopy.js';
 
-test('loss findings point to the control or evidence relevant to the reason', () => {
-  assert.match(leverFor('all_pass'), /pass-rate curriculum/);
-  assert.match(leverFor('total_turn_timeout'), /limit.*elapsed P90.*resume/);
-  assert.match(leverFor('sandbox_error'), /environment and image/);
-  assert.match(leverFor('stale'), /staleness window/);
-  assert.match(leverFor('nonfinite'), /flagged token/);
+test('finding copy uses the selected cost and distinguishes deadline time from attempt time', () => {
+  const selection = { total: 100, generatedTokens: 1000, metric: 'tokens', resume: 55, window: 8, sourceLabel: (name) => name };
+  const issue = {
+    reason: 'total_turn_timeout', rollouts: 20, tokens: 200, token_count: 20, seconds: 7200,
+    trend: { before: .04, after: .12, recent: .10 }, verdict: { level: 'act', median: .035 },
+    sources: [{ name: 'Smartie', rollouts: 16, generated: 40 }, { name: 'Polaris', rollouts: 4, generated: 20 }],
+    decision: { limits: [2700], attempt_p90: 2800 },
+  };
+  const copy = cardCopy(issue, selection);
+  assert.match(copy.happened, /20 rollouts \(20\.0%\).*conversation.*training/);
+  assert.match(copy.matters, /200 recorded response tokens.*3× higher after resume 55/);
+  assert.match(copy.next, /Smartie \(40\.0%\) timed out.*2,700 s.*Whole-attempt P90 2,800 s/);
+  assert.equal(verdictContext(issue, selection.resume), '3× higher after resume 55');
+  assert.match(cardCopy(issue, { ...selection, metric: 'seconds' }).matters, /2 recorded rollout hours/);
+  assert.match(cardCopy({ ...issue, decision: { ...issue.decision, deadline_p90: 2680 } }, selection).next,
+    /Deadline P90 2,680 s/);
+  assert.match(cardCopy({ ...issue, reason: 'all_pass' }, selection).next, /Smartie \(40\.0%\) and Polaris \(20\.0%\)/);
 });
 
 test('tool arguments show multiline commands and preserve incomplete payloads', () => {

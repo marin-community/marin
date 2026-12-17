@@ -10,7 +10,8 @@ from math import isfinite
 from statistics import median
 
 from .analysis_funnel import Stage, StageOutcome, Volume
-from .analysis_records import RolloutFate
+from .analysis_records import Reason, RolloutFate
+from .analysis_stats import describe
 
 _WINDOW = 8
 _LIMIT = 6
@@ -52,6 +53,35 @@ def _contributors(counts: Counter, totals: Counter) -> list[dict]:
         {"name": name, "rollouts": count, "generated": totals[name]}
         for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0] or ""))
     ]
+
+
+def _decision_evidence(outcome: StageOutcome, rows: Sequence[RolloutFate]) -> dict:
+    if (kind := outcome.timeout_kind) is not None:
+        scoped = [row for row in rows if row.timeout_kind is kind]
+        limits = [
+            value for row in scoped if (value := row.timeout_limit_seconds) is not None and isfinite(value) and value > 0
+        ]
+        deadline = describe(row.timeout_elapsed_seconds for row in scoped)
+        attempt = describe(row.elapsed_seconds for row in rows)
+        return {
+            "limits": sorted(set(limits)),
+            "limit_count": len(limits),
+            "deadline_p90": deadline["p90"],
+            "deadline_count": deadline["count"],
+            "attempt_p90": attempt["p90"],
+            "attempt_count": attempt["count"],
+        }
+    if outcome.reason == Reason.STALE:
+        lag = describe(
+            row.disposition_step - row.step
+            for row in rows
+            if row.disposition_step is not None and row.step is not None and row.disposition_step >= row.step
+        )
+        return {"rejection_p90": lag["p90"], "rejection_count": lag["count"]}
+    if outcome.reason == Reason.BELOW_MINIMUM_GROUP_SIZE:
+        sizes = describe(row.group_size for row in rows)
+        return {"median_group_size": sizes["median"], "group_size_count": sizes["count"]}
+    return {}
 
 
 @dataclass(frozen=True)
@@ -120,6 +150,7 @@ def summarize_findings(
     costs: dict[StageOutcome, Cost] = defaultdict(Cost)
     gap_cost = Cost()
     reason_steps: dict[StageOutcome, dict[int, Volume]] = defaultdict(lambda: defaultdict(Volume))
+    decision_rows: dict[StageOutcome, dict[str | None, list[RolloutFate]]] = defaultdict(lambda: defaultdict(list))
     totals: list[Counter] = [Counter(), Counter()]
     contributors: list[dict[StageOutcome, Counter]] = [defaultdict(Counter), defaultdict(Counter)]
     matrix_counts: list[dict[str | None, Counter]] = [defaultdict(Counter), defaultdict(Counter)]
@@ -136,6 +167,8 @@ def summarize_findings(
             gap_cost.add(row)
         elif row.step is not None:
             reason_steps[outcome][row.step].add(row.response_tokens or 0)
+        if outcome.timeout_kind is not None or outcome.reason in {Reason.STALE, Reason.BELOW_MINIMUM_GROUP_SIZE}:
+            decision_rows[outcome][row.source].append(row)
         for index, name in enumerate((row.source, row.family)):
             contributors[index][outcome][name] += 1
             matrix_counts[index][name]["missing" if missing else outcome.stage] += 1
@@ -155,11 +188,12 @@ def summarize_findings(
     ranked_costs = {}
     for outcome, cost in costs.items():
         stage, reason = outcome
+        sources = _contributors(contributors[0][outcome], totals[0])
         record = {
             "stage": stage,
             "reason": reason,
             **cost.record(),
-            "sources": _contributors(contributors[0][outcome], totals[0]),
+            "sources": sources,
             "families": _contributors(contributors[1][outcome], totals[1])[:3],
         }
         if outcome.missing_record:
@@ -168,7 +202,9 @@ def summarize_findings(
         counts = {step: volume.rollouts for step, volume in reason_steps[outcome].items()}
         trend = windows.compare(counts)
         verdict = length_verdict if reason == "length" else windows.verdict(counts, trend["recent"])
-        issues[reason] = record | {"trend": trend, "verdict": verdict}
+        primary_source = next((row["name"] for row in sources if row["name"] is not None), None)
+        evidence = _decision_evidence(outcome, decision_rows.get(outcome, {}).get(primary_source, ()))
+        issues[reason] = record | {"trend": trend, "verdict": verdict, "decision": evidence}
         trends[reason] = trend
         ranked_costs[reason] = (cost, verdict["level"] == "act")
 

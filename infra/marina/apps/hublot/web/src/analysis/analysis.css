@@ -50,17 +50,6 @@
 .analysis-table td:first-child { min-width: 6rem; }
 #analysis-slices tbody td:first-child { min-width: 12rem; }
 .analysis-panel .legend-item { max-width: 100%; overflow-wrap: anywhere; }
-.analysis-answer {
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--blue);
-  background: #f6faff;
-  border-radius: 6px;
-  margin: 2px 0 12px;
-  padding: 11px 13px;
-  font-size: .9rem;
-  line-height: 1.5;
-}
-.analysis-answer .analysis-note { margin-top: 4px; }
 .analysis-gap, .analysis-coverage { font-size: .82rem; color: #435b73; }
 .analysis-gap { margin-top: 4px; }
 .analysis-chart-frame { position: relative; min-width: 0; }
@@ -98,7 +87,6 @@
 .analysis-stop-matrix { min-width: 45rem; }
 .analysis-stop-matrix tbody th { min-width: 11rem; white-space: normal; }
 .analysis-stop-matrix td { white-space: nowrap; }
-.analysis-panel .analysis-scroll-hint { display: none; }
 #analysis-findings, #analysis-funnel, .analysis-recorded-fates { grid-column: 1 / -1; }
 #analysis-funnel { content-visibility: auto; contain-intrinsic-size: auto 800px; }
 #analysis-stage-trend { content-visibility: auto; contain-intrinsic-size: auto 360px; }
@@ -144,19 +132,21 @@
 .finding-card { border-top: 3px solid var(--stage-color); }
 .finding-card header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .finding-card h3, .finding-missing h3 { margin: 0; }
-.finding-lever, .finding-missing p { margin: 5px 0; }
+.analysis-readout p { margin: 0 0 5px; overflow-wrap: anywhere; }
+.analysis-guide { color: var(--muted); font-size: .8rem; }
+.analysis-takeaway { font-size: .84rem; }
+.finding-copy, .finding-missing p { margin: 5px 0; overflow-wrap: anywhere; }
 .finding-verdict { display: inline-block; border-radius: 3px; padding: 2px 5px; background: #e5f3ef; color: #125643;
-  font-size: .72rem; font-weight: 600; text-transform: uppercase; }
+  font-size: .72rem; }
+.finding-verdict b, a.finding-verdict { text-transform: uppercase; }
 .finding-verdict[data-level="watch"] { background: #fff1cf; color: #714707; }
 .finding-verdict[data-level="act"] { background: #8d3022; color: #fff; }
 .finding-cost { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 6px; margin: 8px 0 4px; }
-.finding-cost dt, .finding-trend, .finding-contributors span { color: var(--muted); font-size: .76rem; }
+.finding-cost dt, .finding-contributors span { color: var(--muted); font-size: .76rem; }
 .finding-cost dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .finding-cost small { font-weight: 400; }
-.finding-trend { margin: 5px 0; }
 .finding-slices { margin: 5px 0 8px; }
 .finding-slices summary { color: var(--blue); cursor: pointer; overflow-wrap: anywhere; }
-.finding-slices summary span { display: block; color: var(--muted); font-size: .75rem; }
 .finding-slices > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .finding-contributors h4 { margin: 5px 0 2px; font-size: .76rem; }
 .finding-contributors ul { margin: 0; padding: 0; list-style: none; }
@@ -177,14 +167,12 @@
 #analysis-source-matrix .analysis-controls:last-child { margin-top: 7px; }
 @media (max-width: 820px) {
   .analysis-subgrid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .analysis-answer { padding: 8px 9px; }
   .analysis-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analysis-filters label select { max-width: 100%; }
   .finding-matrix { width: 39rem; min-width: 39rem; table-layout: fixed; }
   .finding-matrix tr > :first-child { position: sticky; left: 0; width: 7.5rem; min-width: 0; background: white; }
   .finding-matrix tr > :nth-child(2) { display: none; }
   .finding-matrix .finding-phone-cost { display: block; }
-  .analysis-panel .analysis-scroll-hint { display: block; }
   .stage-row-heading { column-gap: 8px; }
   .stage-row-heading h3 { width: auto; }
   #analysis-slices tbody td:first-child { min-width: 9.5rem; }

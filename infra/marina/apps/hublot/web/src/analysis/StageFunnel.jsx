@@ -88,7 +88,7 @@ function StageTrend({ funnel, findings, unit, boundaries, domain, inspect, produ
         const lost = (custom ? change.points[row.step]?.[index] : row[stage]?.[index]) ?? 0;
         const total = denominator(row);
         return {
-          value: [row.step, total ? lost / total : null], step: row.step, stage, lost,
+          value: [row.step, total ? lost / total : null], step: row.step, stage, lost, total,
           detail: 'Lease step ' + row.step + ' · ' + trendName(stage) + '\n' +
             count(lost) + '/' + count(total) + ' ' + unit + (unknownView ? '' : ' with stage evidence') + ' · ' + share(lost, total),
         };
@@ -105,6 +105,22 @@ function StageTrend({ funnel, findings, unit, boundaries, domain, inspect, produ
     });
     return lines;
   }, [funnel, focus, index, unit, unknownView, custom, change]);
+  let shift;
+  if (findings.resume != null) {
+    for (const line of series.filter(({ type }) => type === 'line')) {
+      const totals = [[0, 0], [0, 0]];
+      for (const { step, lost, total } of line.data) {
+        if (!total || step < findings.resume - findings.window || step >= findings.resume + findings.window) continue;
+        const window = totals[Number(step >= findings.resume)];
+        window[0] += lost;
+        window[1] += total;
+      }
+      const [before, after] = totals.map(([lost, total]) => total ? lost / total : null);
+      if (before != null && after != null && share(before, 1) !== share(after, 1) && Math.abs(after - before) > (shift?.size ?? 0)) {
+        shift = { name: line.name, before, after, size: Math.abs(after - before) };
+      }
+    }
+  }
   function drill({ data: point }) {
     if (!point.lost) return;
     const timeout = point.stage === GENERATION_TIMEOUTS;
@@ -114,22 +130,22 @@ function StageTrend({ funnel, findings, unit, boundaries, domain, inspect, produ
       missing_record: point.stage === 'unknown',
     });
   }
-  return <Panel id="analysis-stage-trend" title="Stage losses by lease step">
+  return <Panel id="analysis-stage-trend" title="When did losses change?"
+    guide={unknownView ? 'The line shows how much evidence was missing at each sampling step.' : 'Lines show loss rates. Hollow points mark limited evidence.'}
+    help="Loss rates use rollouts with stage evidence. Hollow points mark steps where over half lack that evidence."
+    takeaway={shift && `${shift.name} ${shift.after > shift.before ? 'rose' : 'fell'} from ${share(shift.before, 1)} to ${share(shift.after, 1)} after resume ${findings.resume}.`}>
     <div className="analysis-controls"><label>Show <select value={focus} onChange={(event) => select(event.target.value)}>
       <option value="">All loss stages</option>
       {[...LOSS_STAGES, GENERATION_TIMEOUTS, 'unknown', ...(change?.points ? [change.key] : [])].map((stage) =>
         <option key={stage} value={stage}>{trendName(stage)}</option>)}
     </select></label></div>
-    {change && focus === change.key && <p className="analysis-note">Largest rise across resume {findings.resume} · {share(change.before, 1)} to {share(change.after, 1)} of evidenced rollouts in the adjacent {findings.window}-step windows.</p>}
     {focus === 'trainer' && !funnel.trainer_recorded ? <TrainerUnavailable producer={producer} /> : series.length ? <>
       <Chart title="Stage loss share by lease step" series={series} domain={domain} boundaries={boundaries}
         labelResumes ratio y={unit === 'tokens' ? 'Share of recorded response tokens' : 'Share of rollouts'}
         tooltip={({ data }) => data?.detail} select={drill} />
       <Keys names={series.map((row) => row.name)} colors={series.map((row) => row.itemStyle.color)}
         hatches={series.map((row) => row.name === 'Unknown stage' ? HATCH : null)} />
-      {!unknownView && <p className="analysis-note">Loss shares use {unit === 'tokens' ? 'recorded response tokens from ' : ''}
-        rollouts with stage evidence. Hollow points mark steps where over half of rollouts lack stage evidence.</p>}
-    </> : <p className="analysis-note">No recorded losses in this selection.</p>}
+    </> : null}
   </Panel>;
 }
 
@@ -138,13 +154,20 @@ function Funnel({ data, inspect, unit, select }) {
   const stops = Object.entries(funnel.stops);
   const missing = new Set(findings.missing.reasons.map(({ reason }) => reason));
   const records = { ...findings.issues, ...Object.fromEntries(findings.missing.reasons.map((row) => [row.reason, row])) };
-  return <Panel id="analysis-funnel" title="Rollout stage funnel">
+  const index = unit === 'tokens' ? 1 : 0;
+  const leading = funnel.stages.filter(({ stage }) => LOSS_STAGES.includes(stage)).reduce((best, row) => {
+    const lost = Object.entries(row.reasons).reduce((sum, [reason, volume]) => sum + (missing.has(reason) ? 0 : volume[index]), 0);
+    return lost > (best?.lost ?? 0) ? { stage: row.stage, lost } : best;
+  }, null);
+  return <Panel id="analysis-funnel" title="Where do rollouts stop?"
+    guide="Each bar shows what entered a stage and what was lost there."
+    help="Select a reason to inspect its rollouts. Generation stop counts can overlap the funnel."
+    takeaway={leading && `${stageName(leading.stage)} accounts for the most losses at ${count(leading.lost)} ${unit === 'tokens' ? 'recorded tokens' : 'rollouts'}.`}>
     <div className="analysis-controls">
       <div className="analysis-segments" aria-label="Funnel units">{['rollouts', 'tokens'].map((value) =>
         <button key={value} type="button" aria-pressed={unit === value} onClick={() => select(value)}>{label(value)}</button>)}</div>
       {unit === 'tokens' && <span className="analysis-note">Response tokens recorded for {count(funnel.token_coverage)} of {count(funnel.generated[0])} rollouts.</span>}
     </div>
-    <p className="analysis-note">Each bar starts with what remains after earlier recorded losses. Select a reason to inspect its rollouts.</p>
     {funnel.stages.map((row) => <div key={row.stage}>
       {row.stage === 'trainer' && !funnel.trainer_recorded
         ? <div className="stage-row" data-stage="trainer"><div className="stage-row-heading">
@@ -157,9 +180,9 @@ function Funnel({ data, inspect, unit, select }) {
           <a className="finding-verdict" data-level={findings.length_stop.level}
             title="ScaleRL length truncation reference · Watch from 5% · Act from 10%"
             href="https://openreview.net/pdf?id=FMjeC9Msws#page=25">{findings.length_stop.level}</a></>}
-        {' '}Stops overlap the funnel.</p>}
-      {row.stage === 'trained' && <p className="analysis-note">Token yield {funnel.yield == null
-        ? 'requires complete response and trained loss-token counts' : share(funnel.yield, 1) + ' of generated response tokens used for loss'}.</p>}
+      </p>}
+      {row.stage === 'trained' && <p className="analysis-note" title="Token yield requires complete response and trained loss-token counts.">
+        Token yield · {funnel.yield == null ? 'Unrecorded' : share(funnel.yield, 1)}</p>}
     </div>)}
   </Panel>;
 }

@@ -45,6 +45,10 @@ class StageOutcome(NamedTuple):
     def missing_record(self) -> bool:
         return self.stage is Stage.UNKNOWN or self.reason in {"incomplete_rewards", "reason_unrecorded"}
 
+    @property
+    def timeout_kind(self) -> Timeout | None:
+        return _OUTCOME_TIMEOUTS.get(self)
+
 
 _ORDER = {stage: index for index, stage in enumerate(Stage)}
 _TIMEOUT_SITES = {
@@ -56,6 +60,7 @@ _TIMEOUT_SITES = {
     Timeout.GRADER: Stage.REWARD,
 }
 _TIMEOUT_OUTCOMES = {kind: StageOutcome(stage, f"{kind}_timeout") for kind, stage in _TIMEOUT_SITES.items()}
+_OUTCOME_TIMEOUTS = {outcome: kind for kind, outcome in _TIMEOUT_OUTCOMES.items()}
 _GENERATION_TIMEOUTS = {outcome.reason for outcome in _TIMEOUT_OUTCOMES.values() if outcome.stage is Stage.GENERATION}
 _GENERATION_STOPS = ("length", "max_turns", "repetition", "repeat_stall")
 _FATE_STAGES = {

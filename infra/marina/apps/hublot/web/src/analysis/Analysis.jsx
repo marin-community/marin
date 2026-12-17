@@ -2,9 +2,9 @@ import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, use
 import { LiveStatus, usePoll } from '../Live.jsx';
 import { utc } from '../display.js';
 import { attemptLink } from '../rolloutLinks.js';
-import { Chart, DeferredPanel, display, groupLabel, label, Missing } from './Chart.jsx';
-import { FateSummary, Health, Mismatch, Pages, SliceDetails, Slices, Stops, Waterfall } from './Panels.jsx';
-import { Findings, FindingSummary } from './Findings.jsx';
+import { Chart, DeferredPanel, display, groupLabel, label, Missing, SectionReadout } from './Chart.jsx';
+import { Health, Mismatch, Pages, SliceDetails, Slices, Stops, Waterfall } from './Panels.jsx';
+import { Findings } from './Findings.jsx';
 import { StageFunnel } from './StageFunnel.jsx';
 import { lossReason, stageName } from './findingLabels.js';
 import './analysis.css';
@@ -177,13 +177,15 @@ function Inspector({ read, base, selected, close, run, date, commit, followLink,
   const families = data?.families ?? [];
   const sources = data?.sources ?? [];
   return <aside className="inspector analysis-inspector" aria-labelledby={labelledBy}>
-    <div className="pane-heading"><h2 id={labelledBy}>Inspector</h2>
+    <div className="pane-heading"><h2 id={labelledBy}>Which rollouts match this selection?</h2>
       {selected.step != null && <span>Step {selected.step}</span>}
       {selected.loss_stage && <span>{stageName(selected.loss_stage)}</span>}
       {selected.missing_record && <span>Missing records</span>}
       <button className="fold-button" type="button" onClick={close}>Close</button>
     </div>
     <div className="inspect-card">
+      <SectionReadout guide="Open a rollout to see its outcome, timing and any recorded token trace."
+        takeaway={rollout ? `Showing rollout ${rollout.rollout_id}.` : data ? `${display(data.total)} rollouts match these filters.` : null} />
       {selected.slice && <SliceDetails slice={selected.slice} />}
       {rollout ? <TokenInspector key={rollout.rollout_id} read={read} base={paramsFrom(base, { offset: null })}
         row={rollout} commit={commit} run={run} date={date} followLink={followLink} close={() => setRollout(null)} producer={producer} />
@@ -203,7 +205,6 @@ function Inspector({ read, base, selected, close, run, date, commit, followLink,
           </div>}
           {result.error && <p className="missing-line" role="alert">{result.error}</p>}
           {result.pending && <p className="analysis-note" role="status">Finding matching rollouts…</p>}
-          {data && !rows.length && <p className="missing-line">No matching rollouts were recorded.</p>}
           {!!rows.length && <div className="analysis-table-scroll"><table className="analysis-table">
             <thead><tr>{['Task', 'Group', 'Rollout', 'Fate', ...(stageEvidence ? ['Stage evidence'] : []),
               'Reward', 'Response tokens', 'Attempt elapsed (s)'].map((name) =>
@@ -322,7 +323,6 @@ export default function Analysis({ run, window, date, search, navigate, followLi
           <button type="button" onClick={() => refresh((value) => value + 1)}>Check latest</button>
         </div>
       </div>
-      {data && <FindingSummary findings={data.findings} total={data.funnel.generated} />}
       <div className="analysis-controls analysis-filters">
         <label>First step <input type="number" min="0" value={filter.first} placeholder={data?.available_steps?.[0]}
           onChange={(event) => change({ first: event.target.value, offset: 0 })} /></label>
@@ -352,7 +352,7 @@ export default function Analysis({ run, window, date, search, navigate, followLi
         <StageFunnel data={data} inspect={inspect} domain={stepDomain} />
         <details className="analysis-details analysis-recorded-fates" onToggle={(event) => setShowFates(event.currentTarget.open)}>
           <summary>Recorded fates by lease step</summary>
-          {showFates && <><FateSummary data={data} /><Waterfall data={data} inspect={inspect} domain={stepDomain} /></>}
+          {showFates && <Waterfall data={data} inspect={inspect} domain={stepDomain} />}
         </details>
         <Health data={data} inspect={inspect} domain={stepDomain} />
         <DeferredPanel panel="analysis-slices">

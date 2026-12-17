@@ -143,6 +143,7 @@ def test_findings_rank_measured_costs_and_compare_covered_steps():
                     attempt_id="a" if step < 11 else "b",
                     rollout_id=f"{step}-{index}",
                     lease_policy_step=step,
+                    disposition_step=step + 3 if stale else None,
                     source=("alpha", "beta", "gamma")[index % 3],
                     family="code" if index % 3 == 0 else "math",
                     fate="dropped" if stale or tool_error else "no_signal" if solved else "trained",
@@ -181,6 +182,7 @@ def test_findings_rank_measured_costs_and_compare_covered_steps():
         {"name": "gamma", "rollouts": 8, "generated": 54},
     ]
     assert stale["families"][0] == {"name": "code", "rollouts": 26, "generated": 72}
+    assert stale["decision"] == {"rejection_p90": 3, "rejection_count": 26}
     assert result["resume"] == 11 and result["change"]["key"] == "stale"
     assert stale["trend"] == {"before": 0.1, "after": 0.5, "recent": 0.5}
     assert stale["verdict"]["level"] == "act" and result["issues"]["all_pass"]["verdict"]["level"] == "ok"
@@ -436,6 +438,14 @@ def test_analysis_keeps_fate_denominators_and_reads_one_flagged_trace():
         findings = report["findings"]
         timeout = findings["issues"]["total_turn_timeout"]
         assert timeout["sources"][0]["name"] == "tools" and timeout["rollouts"] == 1 and timeout["tokens"] == 20
+        assert timeout["decision"] == {
+            "limits": [45],
+            "limit_count": 1,
+            "deadline_p90": 44,
+            "deadline_count": 1,
+            "attempt_p90": 68,
+            "attempt_count": 1,
+        }
         gaps = api.get("/analysis/rollouts", params=KEY | pin | {"missing_record": True}).json()
         assert gaps["total"] == findings["missing"]["rollouts"] == 1
         stage_matches = api.get(

@@ -22,33 +22,3 @@ export const trendName = (key) => stageName(key) ?? lossReason(key);
 const integer = new Intl.NumberFormat('en-US');
 export const count = (number) => integer.format(number);
 export const share = (part, total) => !total ? '—' : part && part / total < .001 ? '<0.1%' : (100 * part / total).toFixed(1) + '%';
-
-const timeout = 'Compare the limit with elapsed P90, then check inference throughput and sandbox latency around the resume.';
-const numeric = 'Open a matching rollout in Inspector and trace the flagged token or rejected update.';
-const groupSize = 'Check which sibling rollouts failed and whether the group size matches the admission rule.';
-const lengths = 'Check response budgets and the named sources’ completion lengths.';
-const levers = {
-  all_pass: 'Review the pass-rate curriculum for sources the policy already solves.',
-  all_fail: 'Check task difficulty and grader results on the sources the policy fails.',
-  all_equal: 'Check reward variance and grader outputs within these groups.',
-  total_turn_timeout: timeout, model_turn_timeout: timeout, tool_turn_timeout: timeout, attempt_timeout: timeout,
-  sandbox_error: 'Check the environment and image used by these sources.',
-  sandbox_start_timeout: 'Check startup latency and the image for these sources.',
-  stale: 'Check the staleness window and rollout throughput for these sources.',
-  nonfinite: numeric, rejected_update: numeric,
-  below_minimum_group_size: groupSize,
-  duplicate_uid: 'Check prompt identity and retries for duplicate admissions.',
-  dynamic_sampling: 'Check the reward and sampling rule that rejects these groups.',
-  fully_masked: 'Check the loss masks and recorded trainer-to-rollout mismatch.',
-  grader_error: 'Check grader errors and output parsing on the named sources.',
-  grader_timeout: 'Compare grader runtime with its configured limit.',
-  tool_error: 'Check the failing tool calls and the environment used by these sources.',
-  model_error: 'Check the serving errors for the named sources.',
-  cancelled: 'Check cancellation events around this run segment.',
-  prompt_too_long: 'Compare prompt sizes for these sources with the configured context limit.',
-  length: lengths, max_turns: lengths,
-  repetition: 'Inspect repeated responses and the stopping rule for these sources.',
-  repeat_stall: 'Inspect repeated tool calls and the stopping rule for these sources.',
-};
-
-export const leverFor = (reason) => levers[reason] ?? 'Inspect the recorded failures and their source mix.';
