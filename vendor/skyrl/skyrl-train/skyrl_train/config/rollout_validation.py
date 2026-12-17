@@ -20,6 +20,13 @@ class BatchPolicy(StrEnum):
     ROLLING = "rolling"
 
 
+class RolloutWorkerPlacement(StrEnum):
+    """Where Ray schedules the rollout worker pool."""
+
+    DRIVER = "driver"
+    SPREAD = "spread"
+
+
 class Refill(StrEnum):
     """When generation capacity becomes available for another prompt."""
 

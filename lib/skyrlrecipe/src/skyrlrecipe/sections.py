@@ -826,6 +826,8 @@ class Environment(Section):
 
 
 class RolloutWorkers(Section):
+    placement: Literal["driver", "spread"] = field("driver")
+    "Pin workers to the driver or spread their working sets across Ray nodes."
     num_workers: int = field(4)
     cpus_per_worker: int = field(8)
     executor_threads: int = field(256)
@@ -845,7 +847,7 @@ class TrajectoryRunner(Section):
     max_concurrent_training_machine_tasks: PositiveInt | None = field(None)
     "Training machine trajectories across the rollout worker pool, with at least one slot per worker."
     rollout_workers: RolloutWorkers = Field(default_factory=RolloutWorkers)
-    "One worker pool executes all task families on the trainer's node."
+    "One worker pool executes all task families."
 
 
 class RecipeSections(Section):

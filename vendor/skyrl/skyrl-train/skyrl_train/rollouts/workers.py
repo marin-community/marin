@@ -15,6 +15,7 @@ from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from transformers import PreTrainedTokenizerBase
 
+from skyrl_train.config.rollout_validation import RolloutWorkerPlacement
 from skyrl_train.rollout_observability import RolloutTimings, current_rollout_observation, measure_rollout
 from skyrl_train.rollouts.activity import ResponseActivity, Snapshot
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter
@@ -74,11 +75,13 @@ class RolloutWorkerResources:
     executor_threads: int
     progress_timeout_seconds: float
     start_interval_seconds: float
+    placement: RolloutWorkerPlacement = RolloutWorkerPlacement.DRIVER
 
     @classmethod
     def from_config(cls, config: DictConfig) -> RolloutWorkerResources:
         workers = config.trajectory_runner.rollout_workers
         return cls(
+            placement=RolloutWorkerPlacement(workers.placement),
             num_workers=int(workers.num_workers),
             cpus_per_worker=int(workers.cpus_per_worker),
             executor_threads=int(workers.executor_threads),
@@ -149,7 +152,7 @@ class RolloutWorkerPool:
     new training submissions wait until evaluation finishes. A request fails with
     ``RolloutWorkerStalledError`` when its worker completes nothing for the progress timeout.
 
-    Workers run on the driver's node beside the rollout buffer actor.
+    Workers default to the driver node. Spread placement distributes their memory use across Ray nodes.
     """
 
     def __init__(self, spec: RunnerSpec, resources: RolloutWorkerResources):
@@ -184,8 +187,12 @@ class RolloutWorkerPool:
             logger.info("Rollout worker {}/{} started", index + 1, count)
 
     def _launch_worker(self, index: int) -> ActorHandle:
-        node = NodeAffinitySchedulingStrategy(node_id=ray.get_runtime_context().get_node_id(), soft=False)
-        worker = RolloutWorker.options(num_cpus=self._resources.cpus_per_worker, scheduling_strategy=node)
+        strategy = (
+            "SPREAD"
+            if self._resources.placement is RolloutWorkerPlacement.SPREAD
+            else NodeAffinitySchedulingStrategy(node_id=ray.get_runtime_context().get_node_id(), soft=False)
+        )
+        worker = RolloutWorker.options(num_cpus=self._resources.cpus_per_worker, scheduling_strategy=strategy)
         return worker.remote(self._spec, WorkerShard(index, self._resources.num_workers), self._resources.executor_threads)
 
     async def shutdown(self) -> None:
