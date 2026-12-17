@@ -5,8 +5,11 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
 from rolloutengine.agents.model_relay import PromptTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, PiThinkingFormat, pi_harness
+from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, WORKER_PI_VERSION, worker_pi_harness
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS, TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.harness.core import Harness
+
+from marinskyrl.runtime_options import POLICY_MODEL_ID
 
 class PiSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -15,6 +18,10 @@ class PiSettings(BaseModel):
     thinking: PiThinking
     thinking_format: PiThinkingFormat
     setup_timeout: PositiveFloat
+
+
+class WorkerPiSettings(PiSettings):
+    version: str = WORKER_PI_VERSION
 
 
 class TerminusSettings(BaseModel):
@@ -28,22 +35,27 @@ class AgentHarnessSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     pi: PiSettings | None = None
+    worker_pi: WorkerPiSettings | None = Field(default=None, alias=WORKER_PI_HARNESS)
     terminus: TerminusSettings | None = Field(default=None, alias=TERMINUS_HARNESS)
 
 
 @dataclass(frozen=True)
 class TaskAgentHarnesses:
     settings: AgentHarnessSettings
-    model: str
     tokenize: PromptTokenizer
 
     def bind(self, context_window: int, max_output_tokens: int) -> dict[str, Harness]:
         """Bind the launch settings to the model budget for this batch."""
         harnesses: dict[str, Harness] = {}
-        if pi := self.settings.pi:
-            harnesses[PI_HARNESS] = pi_harness(
+        for name, pi, factory in (
+            (PI_HARNESS, self.settings.pi, pi_harness),
+            (WORKER_PI_HARNESS, self.settings.worker_pi, worker_pi_harness),
+        ):
+            if pi is None:
+                continue
+            harnesses[name] = factory(
                 PiOptions(
-                    model=self.model,
+                    model=POLICY_MODEL_ID,
                     thinking_format=pi.thinking_format,
                     max_input_tokens=context_window,
                     max_output_tokens=max_output_tokens,

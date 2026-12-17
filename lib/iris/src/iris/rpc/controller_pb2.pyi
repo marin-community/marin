@@ -442,6 +442,36 @@ class Controller(_message.Message):
         expires_at: _time_pb2.Timestamp
         capability_url: str
         def __init__(self, token: _Optional[str] = ..., expires_at: _Optional[_Union[_time_pb2.Timestamp, _Mapping]] = ..., capability_url: _Optional[str] = ...) -> None: ...
+    class MintStorageCredentialsRequest(_message.Message):
+        __slots__ = ("duration_seconds",)
+        DURATION_SECONDS_FIELD_NUMBER: _ClassVar[int]
+        duration_seconds: int
+        def __init__(self, duration_seconds: _Optional[int] = ...) -> None: ...
+    class MintStorageCredentialsResponse(_message.Message):
+        __slots__ = ("access_key_id", "secret_access_key", "expiration", "session_token")
+        ACCESS_KEY_ID_FIELD_NUMBER: _ClassVar[int]
+        SECRET_ACCESS_KEY_FIELD_NUMBER: _ClassVar[int]
+        EXPIRATION_FIELD_NUMBER: _ClassVar[int]
+        SESSION_TOKEN_FIELD_NUMBER: _ClassVar[int]
+        access_key_id: str
+        secret_access_key: str
+        expiration: str
+        session_token: str
+        def __init__(self, access_key_id: _Optional[str] = ..., secret_access_key: _Optional[str] = ..., expiration: _Optional[str] = ..., session_token: _Optional[str] = ...) -> None: ...
+    class MintOpenBaoTokenRequest(_message.Message):
+        __slots__ = ()
+        def __init__(self) -> None: ...
+    class MintOpenBaoTokenResponse(_message.Message):
+        __slots__ = ("openbao_jwt", "openbao_addr", "auth_path", "secret_refs")
+        OPENBAO_JWT_FIELD_NUMBER: _ClassVar[int]
+        OPENBAO_ADDR_FIELD_NUMBER: _ClassVar[int]
+        AUTH_PATH_FIELD_NUMBER: _ClassVar[int]
+        SECRET_REFS_FIELD_NUMBER: _ClassVar[int]
+        openbao_jwt: str
+        openbao_addr: str
+        auth_path: str
+        secret_refs: _containers.RepeatedScalarFieldContainer[str]
+        def __init__(self, openbao_jwt: _Optional[str] = ..., openbao_addr: _Optional[str] = ..., auth_path: _Optional[str] = ..., secret_refs: _Optional[_Iterable[str]] = ...) -> None: ...
     class RegisterEndpointResponse(_message.Message):
         __slots__ = ("endpoint_id", "lease_duration")
         ENDPOINT_ID_FIELD_NUMBER: _ClassVar[int]

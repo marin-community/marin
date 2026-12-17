@@ -338,6 +338,7 @@ class DockerMachineFactory(MachineFactory):
             | MachineCapability.CUSTOM_USER
             | MachineCapability.ISOLATED_LOOPBACK,
             image_reference=reference,
+            backend=self.backend,
         )
 
     async def create(self, spec: MachineSpec) -> DockerMachine:
