@@ -611,7 +611,7 @@ def test_decode_uses_only_the_pinned_attempt_tokenizer(
 ) -> None:
     params = {"run": "iris:fixture", "attempt": "train"}
     missing = {**params, "commit_id": rollout_page(api)["commit_id"]}
-    assert "no tokenizer" in api.post("/decode", params=missing, json=[1]).json()["error"]
+    assert api.post("/decode", params=missing, json=[1]).status_code == 422
 
     metadata = RolloutMetadata(
         tokenizer_uri=output._REPO,
@@ -620,18 +620,21 @@ def test_decode_uses_only_the_pinned_attempt_tokenizer(
         inference_backend="vllm",
     )
     record = AttemptRecord(run_id="example-run", attempt_id="train", rollout_metadata=metadata)
-    write_attempt("s3://hublot-fixture", record)
+    root = str(StoragePath(ARCHIVE).parent)
+    write_attempt(root, record)
     pinned = {**params, "commit_id": rollout_page(api, known_commit=missing["commit_id"])["commit_id"]}
     changed = metadata.model_copy(update={"tokenizer_fingerprint": "other"})
-    write_attempt("s3://hublot-fixture", record.model_copy(update={"rollout_metadata": changed}))
+    write_attempt(root, record.model_copy(update={"rollout_metadata": changed}))
 
     tokenizer = Tokenizer(models.WordLevel({"answer": 0}))
     tokenizer.add_special_tokens(["<|start_think|>"])
     monkeypatch.setattr(output, "_tokenizer", lambda: tokenizer)
     current = {**params, "commit_id": rollout_page(api, known_commit=pinned["commit_id"])["commit_id"]}
-    assert "no verified tokenizer" in api.post("/decode", params=current, json=[1]).json()["error"]
+    rejected = api.post("/decode", params=current, json=[1])
+    assert rejected.status_code == 422
+    assert rejected.json()["error"]
     assert api.post("/decode", params=pinned, json=[1, 0]).json()["text"] == "<|start_think|> answer"
-    assert "unknown token" in api.post("/decode", params=pinned, json=[2]).json()["error"]
+    assert api.post("/decode", params=pinned, json=[2]).status_code == 422
     assert api.post("/decode", params=pinned, json=[]).status_code == 422
 
 

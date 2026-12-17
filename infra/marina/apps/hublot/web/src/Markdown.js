@@ -5,7 +5,7 @@ import MarkdownIt from 'markdown-it';
 // and render image descriptions without ever creating an image element.
 const markdown = new MarkdownIt({ html: false });
 markdown.validateLink = (url) => /^https?:\/\//i.test(url);
-markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
+markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
   tokens[index].attrSet('rel', 'noreferrer');
   return renderer.renderToken(tokens, index, options);
 };

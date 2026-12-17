@@ -23,6 +23,8 @@ function recordedReasoning(message) {
   }
 }
 
+// "blank" describes the stored turn even after we decode a preview. "inspect"
+// means its tokens may add evidence. Only decoded output can confirm a cutoff.
 export function messageParts({ message, generation, invalid_message_json: invalid }, decoded) {
   const role = message?.role ?? (generation ? 'assistant' : 'unparsed');
   const content = message?.content;
