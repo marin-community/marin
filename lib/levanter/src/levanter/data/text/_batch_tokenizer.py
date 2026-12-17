@@ -1,6 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from enum import StrEnum
 from typing import Sequence, Any
 
 import regex
@@ -15,6 +16,19 @@ ws = regex.compile(r"\s")
 # (" word") there, so encoding the text on either side separately gives the same ids as encoding it whole.
 # A whitespace character inside indentation or after punctuation ("):\n") is not such a boundary.
 word_boundary = regex.compile(r"(?<=[\p{L}\p{N}]) (?=\p{L})")
+
+
+class LongStringSplit(StrEnum):
+    """Where the long-string workaround cuts a text into pieces."""
+
+    WHITESPACE = "whitespace"
+    """The first whitespace character past each piece length; existing caches were built this way."""
+    WORD_BOUNDARY = "word_boundary"
+    """A word boundary within one more piece length, else the first whitespace.
+
+    Cuts at word boundaries keep the ids of whole-text encoding; whitespace cuts may not.
+    """
+
 
 # When the long-string workaround triggers, encode each over-long text in
 # sub-batches of this many pieces. Caps in-flight memory at one sub-batch
@@ -44,6 +58,7 @@ class BatchTokenizer(BatchProcessor[dict, dict]):
         override_resources=None,
         _workaround_len: int = LONG_STRING_WORKAROUND,
         long_string_workaround: bool = False,
+        long_string_split: LongStringSplit = LongStringSplit.WHITESPACE,
         return_attention_mask: bool = False,
         padding=False,
         max_length: int | None = None,
@@ -55,6 +70,7 @@ class BatchTokenizer(BatchProcessor[dict, dict]):
         self.padding = padding
         self.max_length = max_length
         self._long_string_workaround = long_string_workaround
+        self._long_string_split = long_string_split
 
         self._append_bos = enforce_bos and tokenizer.bos_token_id is not None
         self._append_eos = enforce_eos and tokenizer.eos_token_id is not None
@@ -147,8 +163,11 @@ class BatchTokenizer(BatchProcessor[dict, dict]):
                 # ``search`` scans from ``pos`` without copying; only the emitted
                 # piece is materialized below.
                 start = pos + self._workaround_len
-                # Prefer a word boundary within one more piece length; past that, any whitespace keeps pieces short.
-                match = word_boundary.search(text, start, start + self._workaround_len) or ws.search(text, start)
+                match = None
+                if self._long_string_split == LongStringSplit.WORD_BOUNDARY:
+                    # Prefer a word boundary within one more piece length; past that, any whitespace keeps pieces short.
+                    match = word_boundary.search(text, start, start + self._workaround_len)
+                match = match or ws.search(text, start)
                 split = match.start() if match is not None else n
             else:
                 split = n
@@ -164,7 +183,7 @@ class BatchTokenizer(BatchProcessor[dict, dict]):
 
     @property
     def metadata(self) -> dict[str, Any]:
-        return {
+        metadata = {
             "tokenizer": self.tokenizer.name_or_path,
             "vocab_size": self.tokenizer.vocab_size,
             "return_attention_mask": self.return_attention_mask,
@@ -173,6 +192,10 @@ class BatchTokenizer(BatchProcessor[dict, dict]):
             "append_bos": self._append_bos,
             "append_eos": self._append_eos,
         }
+        # Recorded only when it differs from the split existing caches were built with, so their metadata still matches.
+        if self._long_string_split != LongStringSplit.WHITESPACE:
+            metadata["long_string_split"] = self._long_string_split.value
+        return metadata
 
     @property
     def output_exemplar(self) -> dict:

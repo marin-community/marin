@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, NotRequired, TypedDict
 
 import numpy as np
@@ -11,7 +11,7 @@ from draccus import PluginRegistry
 from levanter.data._preprocessor import BatchProcessor
 from levanter.tokenizers import MarinTokenizer, chat_template_has_generation_block
 
-from ._batch_tokenizer import BatchTokenizer
+from ._batch_tokenizer import BatchTokenizer, LongStringSplit
 
 
 class TokenSeqDict(TypedDict):
@@ -44,11 +44,21 @@ class TextLmDatasetFormat(LmDatasetFormatBase):
     """Dataset configuration for raw text examples."""
 
     text_key: str = "text"  # key for the text field in the jsonl file
+    # Existing caches were built with WHITESPACE; config fingerprints leave the field out at that value.
+    long_string_split: LongStringSplit = field(
+        default=LongStringSplit.WHITESPACE, metadata={"fingerprint_omit_value": LongStringSplit.WHITESPACE}
+    )
 
     def build_preprocessor(
         self, tokenizer: MarinTokenizer, *, enforce_eos: bool = True, enforce_bos: bool = True
     ) -> BatchProcessor[dict, dict]:
-        return BatchTokenizer(tokenizer, enforce_bos=enforce_bos, enforce_eos=enforce_eos, text_field=self.text_key)
+        return BatchTokenizer(
+            tokenizer,
+            enforce_bos=enforce_bos,
+            enforce_eos=enforce_eos,
+            text_field=self.text_key,
+            long_string_split=self.long_string_split,
+        )
 
 
 @LmDatasetFormatBase.register_subclass("chat")

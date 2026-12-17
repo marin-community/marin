@@ -14,9 +14,10 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from levanter.data.text.formats import PrebuiltLmDatasetFormat, TextLmDatasetFormat
+from levanter.data.text.formats import LongStringSplit, PrebuiltLmDatasetFormat, TextLmDatasetFormat
 from levanter.store.cache import CacheLedger, TreeCache
 from marin.datakit.normalize import NormalizedData, generate_id
+from marin.execution.step_spec import StepSpec
 from marin.processing.tokenize import _core as tokenize_core
 from marin.processing.tokenize._core import IdPreservingPreprocessor, attach_id, split_oversized_token_record
 from marin.processing.tokenize.attributes import (
@@ -289,6 +290,20 @@ def test_split_pipeline_matches_legacy_tokenize(tmp_path, monkeypatch):
 def test_tokenize_attributes_step_requires_at_least_one_source():
     with pytest.raises(ValueError, match="at least one"):
         tokenize_attributes_step(name="x", tokenizer="gpt2")
+
+
+def test_word_boundary_split_gets_its_own_tokenize_step_hash():
+    source = StepSpec(name="datakit/normalize/fixture", fn=lambda output_path: None)
+
+    def step_hash(data_format: TextLmDatasetFormat | None) -> str:
+        step = tokenize_attributes_step(
+            name="fixture/tokenize", train_normalize=source, tokenizer="gpt2", data_format=data_format
+        )
+        return step.hash_id
+
+    default = step_hash(None)
+    assert step_hash(TextLmDatasetFormat(long_string_split=LongStringSplit.WHITESPACE)) == default
+    assert step_hash(TextLmDatasetFormat(long_string_split=LongStringSplit.WORD_BOUNDARY)) != default
 
 
 def test_build_levanter_store_step_requires_at_least_one_source():

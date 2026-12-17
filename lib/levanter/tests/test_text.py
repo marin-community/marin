@@ -14,7 +14,7 @@ import pytest
 
 import haliax as hax
 
-from levanter.data.text._batch_tokenizer import BatchTokenizer
+from levanter.data.text._batch_tokenizer import BatchTokenizer, LongStringSplit
 from levanter.data.text.cache import build_lm_dataset_cache
 from levanter.data.text.datasets import (
     CausalLmDataset,
@@ -417,7 +417,7 @@ def test_batch_tokenizer_bos_survives_long_string_split(marin_tokenizer_with_bos
     assert ids.count(bos_id) == 1
 
 
-def test_long_string_workaround_keeps_code_whitespace_tokens(marin_tokenizer_with_bos):
+def test_word_boundary_split_keeps_code_whitespace_tokens(marin_tokenizer_with_bos):
     """Indented code keeps the ids of whole-string encoding across piece boundaries.
 
     Llama 3's pre-tokenizer joins a newline to the punctuation before it ("):\\n") and keeps an indentation run in
@@ -434,7 +434,12 @@ def test_long_string_workaround_keeps_code_whitespace_tokens(marin_tokenizer_wit
         "\n\n"
     )
     batch = [{"text": code * 200}]
-    split_tok = BatchTokenizer(marin_tokenizer_with_bos, _workaround_len=500, long_string_workaround=True)
+    split_tok = BatchTokenizer(
+        marin_tokenizer_with_bos,
+        _workaround_len=500,
+        long_string_workaround=True,
+        long_string_split=LongStringSplit.WORD_BOUNDARY,
+    )
     whole_tok = BatchTokenizer(marin_tokenizer_with_bos, _workaround_len=10**9, long_string_workaround=True)
 
     assert split_tok(batch) == whole_tok(batch)
