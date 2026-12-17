@@ -181,7 +181,7 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     name, version = "tests/evaluation-init", "2026.11.17"
     initializer = f"{name}@{version}"
     write_published_artifact(tmp_path, name, version, Artifact, source=str(tmp_path / name / version))
-    for preset_name in ("speed-short", "eval-short", "learning-medium", "train-long"):
+    for preset_name in ("speed-short", "eval-short", "learning-medium", "train-long", "scan"):
         preset = table.by_name[preset_name]
         arguments = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION]
         if preset.tasks_input == "required":
@@ -204,9 +204,20 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     launch_path = tmp_path / f"{mochi.name}.yaml"
     launch_path.write_text(materialized_config(mochi_step, str(tmp_path)).launch_config_yaml)
     launch_paths[mochi.name] = str(launch_path)
+    scan = MOCHI.by_name["big-mochi-scan"]
+    [scan_step] = snowball.build_experiment(scan, table=MOCHI, tasks=recipe.selection_artifact(SELECTION_IDENTITY)).runs
+    launch_path = tmp_path / f"{scan.name}.yaml"
+    launch_path.write_text(materialized_config(scan_step, str(tmp_path)).launch_config_yaml)
+    launch_paths[scan.name] = str(launch_path)
     composed = gate.compose_configs(list(launch_paths.values()), validate_driver=True)
     configs = dict(zip(launch_paths, composed, strict=True))
-    for name in ("speed-short", "eval-short"):
+    assert configs[scan.name]["iris"]["allocation"]["num_nodes"] == 32
+    for name in ("scan", scan.name):
+        launch = configs[name]
+        store = launch["artifacts"]["export_root"]
+        assert store.startswith(f'{recipe.artifact_prefix(launch["iris"]["cluster"])}/rl-data/task-scans/')
+        assert "tmp/ttl=" not in store
+    for name in ("speed-short", "eval-short", "scan", scan.name):
         assert configs[name]["runtime"]["entrypoint"] == "skyrl_train.entrypoints.main_generate"
 
     for name, key in (("speed-short", "evaluation_data"), ("learning-medium", "validation_data")):

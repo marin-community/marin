@@ -11,6 +11,7 @@ from pathlib import Path
 from multiprocessing.context import ForkServerContext
 
 from finestore.rl.rollouts import iter_rollouts
+from finestore.rl.task_scan import ScanVerdict, read_scan_rollouts, scan_progress
 from finestore.rl.run_records import EVAL_ONLY_STEP, read_attempts, read_evaluations, run_records_root
 from rolloutengine.models import TASK_ROLLOUT_COLUMN
 from marinskyrl.environment_contract import RUN_MODEL_ENV
@@ -516,14 +517,7 @@ def test_cat_count_final_profile_skips_zero_progress(tmp_path, cat_count_policy,
     assert any(row["name"] == "generation_tokens_total" for row in cat_count_session)
 
 
-@pytest.mark.timeout(RUN_TIMEOUT_SECONDS)
-def test_cat_count_generate_preserves_task_ids_and_token_metrics(
-    tmp_path, cat_count_policy, cat_count_session, forkserver_context
-):
-    root = tmp_path / "generate"
-    cfg = cat_count_config(root, cat_count_policy)
-    cfg.trainer.logger = "records"
-    OmegaConf.update(cfg, "runtime.model", "cat-count-model", force_add=True)
+def _scan_canary_tasks(cfg):
     environment_configs = OmegaConf.to_container(cfg.environment.task_sessions, resolve=True)
 
     def task(n, identifier, extra_info):
@@ -547,6 +541,19 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
             )
             return lowered_task(spec, max_turns=1)
         return lowered.model_copy(update={"task": spec})
+
+    return task
+
+
+@pytest.mark.timeout(RUN_TIMEOUT_SECONDS)
+def test_cat_count_generate_preserves_task_ids_and_token_metrics(
+    tmp_path, cat_count_policy, cat_count_session, forkserver_context
+):
+    root = tmp_path / "generate"
+    cfg = cat_count_config(root, cat_count_policy)
+    cfg.trainer.logger = "records"
+    OmegaConf.update(cfg, "runtime.model", "cat-count-model", force_add=True)
+    task = _scan_canary_tasks(cfg)
 
     expected = {f"stable-cat-count-{n}": PROMPT.format(N=n) for n in (7, 1, 4, 2)}
     tasks = [task(n, f"stable-cat-count-{n}", {}) for n in (7, 1, 4, 2)]
@@ -772,3 +779,40 @@ def test_cat_count_async_resumes_and_converges(tmp_path, cat_count_policy, cat_c
     assert any(sum(pair) / 2 >= max(0.65, initial_mean + 0.3) for pair in scores(resumed))
     checkpoint = torch.load(root / "ckpts/global_step_100/policy/rank_0.pt", weights_only=False)
     assert {state["step"].item() for state in checkpoint["optimizer"]["state"].values()} == {200}
+
+
+@pytest.mark.timeout(2 * RUN_TIMEOUT_SECONDS)
+def test_cat_count_scan_resumes_by_content(
+    tmp_path, cat_count_policy, cat_count_session, forkserver_context, monkeypatch
+):
+    root = tmp_path / "scan"
+    cfg = cat_count_config(root, cat_count_policy)
+    task = _scan_canary_tasks(cfg)
+    cfg.generator.scan_stages = [2, 4]
+    cfg.generator.max_num_seqs = 4
+    cfg.generator.eval_n_samples_per_prompt = 2
+    cfg.generator.eval_sampling_params.ignore_eos = True
+    cfg.generator.eval_sampling_params.max_generate_length = 8
+    path = root / "data" / "scan.parquet"
+    cfg.data.val_data = [str(path)]
+    tasks = [task(7, "limited", {}), task(1, "passing", {}), task(2, "invalid", {"n": "invalid"})]
+    for attempt in range(2):
+        monkeypatch.setenv("SKYRL_EXECUTION_UID", f"cat-count-scan-{attempt}")
+        write_tasks(path, tasks)
+        write_selection_panel(
+            path.parent,
+            [row.task for row in tasks],
+            "cat-count",
+            f"scan-{attempt}",
+            lambda _: {"family": "scan", "source": "cat-count", "agentic": False},
+        )
+        run_process(forkserver_context, root, cfg, run_cat_count_generate)
+        history = read_scan_rollouts(run_records_root(str(root / "exports")))
+        facts = Counter((name, len(rows), scan_progress(rows, (2, 4))[0]) for (name, _), rows in history.items())
+        assert facts == {
+            ("limited", 2, ScanVerdict.ALWAYS_LIMITED): 1,
+            ("passing", 4, ScanVerdict.SAME_REWARD): 1 + attempt,
+            ("invalid", 2, ScanVerdict.NO_VALID_ROLLOUT): 1,
+        }
+        tasks[1] = tasks[1].model_copy(update={"task": tasks[1].task.model_copy(update={"tags": ("changed",)})})
+        tasks = tasks[:2]

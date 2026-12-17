@@ -449,6 +449,7 @@ generator:
     skip_special_tokens: true
 
   eval_n_samples_per_prompt: 1
+  scan_stages: []
 
   loop_judge:
     enabled: false

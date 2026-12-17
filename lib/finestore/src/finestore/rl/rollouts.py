@@ -209,6 +209,7 @@ class RolloutAttempt(BaseModel):
     retry_index: int
     finished_at_ms: int
     task_id: str
+    task_digest: str | None = None
     native_uid: str
     harness: str
     input_row: TaskInputRow | None = None

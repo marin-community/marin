@@ -465,7 +465,7 @@ def build_record(
         dirty=index.dirty if index is not None else provenance.get("dirty"),
         pr_number=index.pr_number if index is not None else None,
         cluster=launch.cluster,
-        issue=lineage_issue(launch.export_root),
+        issue=lineage_issue(launch.export_root, run_id=attempt.run_id),
         run_date=started or tracking.get("started_at") or (index.submitted_at if index is not None else None),
         started_at=started,
         completed_at=finished if terminal else None,
@@ -509,9 +509,15 @@ class IssueConflict(ValueError):
     """The native output already has a different assigned issue."""
 
 
-def lineage_issue(export_root: str, requested: int | None = None, *, view: ReadView | None = None) -> int | None:
+def lineage_issue(
+    export_root: str, requested: int | None = None, *, run_id: str | None = None, view: ReadView | None = None
+) -> int | None:
     """Read the run's issue and verify a proposed value against stored assignments."""
-    issues = {attempt.issue for attempt in read_attempts(export_root, view=view).values() if attempt.issue is not None}
+    issues = {
+        attempt.issue
+        for attempt in read_attempts(export_root, view=view).values()
+        if attempt.issue is not None and (run_id is None or attempt.run_id == run_id)
+    }
     if requested is not None:
         issues.add(requested)
     if len(issues) > 1:
@@ -523,7 +529,7 @@ def assign_issue(export_root: str, run_id: str, attempt_id: str, requested: int 
     with DataStore.open(run_records_root(export_root)) as store:
         while True:
             view = store.read_view()
-            issue = lineage_issue(export_root, requested, view=view)
+            issue = lineage_issue(export_root, requested, run_id=run_id, view=view)
             if issue is None:
                 return None
             try:
@@ -549,10 +555,12 @@ def publish_running(
     service_url: str | None,
     published: dict[tuple[str, str], AttemptSummary],
     eval_cache: dict[str, EvalRunRecord] | None = None,
+    store: tuple[str, str] | None = None,
 ) -> None:
     """Upsert the prepared attempt for this coordinator while native work runs."""
     try:
-        _, stored = read_stored_skyrl_attempts(path)
+        export_root, run_id = store or (None, None)
+        _, stored = read_stored_skyrl_attempts(path, export_root=export_root, run_id=run_id)
         for attempt in _coordinator_attempts(stored, coordinator).values():
             key = (attempt.index_run_id, attempt.attempt_id)
             if attempt.native.result.state.is_terminal or attempt.interruption is not None:
@@ -579,8 +587,10 @@ def _prepare_publication_attempts(
     coordinator: str | None,
     interrupted: bool,
     cached_attempt: str | None,
+    store: tuple[str, str] | None = None,
 ) -> _OutputAttempts:
-    current, stored = read_stored_skyrl_attempts(path)
+    export_root, run_id = store or (None, None)
+    current, stored = read_stored_skyrl_attempts(path, export_root=export_root, run_id=run_id)
     if coordinator is None:
         return _OutputAttempts(current, stored)
     attempts = _coordinator_attempts(stored, coordinator)
@@ -627,6 +637,7 @@ def publish_runs(
     interrupted: bool = False,
     submitted_gate: gate.GateAddress | None = None,
     allow_unprepared: bool = False,
+    stores: Mapping[str, tuple[str, str]] | None = None,
     iris_client: IrisClient | None = None,
 ) -> PublicationOutcome:
     """Rebuild and upsert terminal or interrupted attempts, isolating publication failures."""
@@ -637,7 +648,9 @@ def publish_runs(
     snapshots = {}
     for path in outputs:
         try:
-            snapshots[path] = _prepare_publication_attempts(path, coordinator, interrupted, cache.get(path))
+            snapshots[path] = _prepare_publication_attempts(
+                path, coordinator, interrupted, cache.get(path), (stores or {}).get(path)
+            )
         except Exception as error:
             result.unserved_records.append(path)
             result.errors.append(str(error))

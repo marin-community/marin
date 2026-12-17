@@ -592,3 +592,28 @@ does not establish correctness for every message size or topology. Check resolve
 role settings and the effective `NCCL_BUFFSIZE` in worker INIT logs before scaling
 a new configuration. Reference workers now retain larger buffers, so include that
 memory in colocated-role capacity estimates.
+
+## Task scans
+
+Use `python -m experiments.post_training.snowball_rl --preset scan --tasks NAME --run`
+to scan a locked training selection with Snowball. The Mochi launcher provides
+`big-mochi-scan` on two racks. `--init` selects the starting model.
+The launch plan shows the scan store under the cluster's `rl-data/task-scans`
+prefix. Relaunch with the same model and rollout settings to continue. A task
+with identical content reuses its stored rollouts, including across selection
+versions. Concurrent scans can collect extra samples for the same task.
+
+Run `python -m experiments.post_training.task_scan STORE --tasks NAME`
+for a family summary. Add `--output FILE` for JSON Lines with one row per task.
+The launcher shows group and verdict counts in `--status`.
+
+Scans draw groups of eight with the training sampler. They stop a task after
+eight valid limit failures, after 32 valid rollouts with equal rewards, or
+after 64 valid rollouts. Infrastructure failures get a bounded number of
+retries per task per launch. Tasks dropped by the prompt-length filter have
+no rollouts.
+
+Scans run the evaluation phase. They use the training task limits, harness,
+grader and prompt settings. They write rollout attempts without evaluation
+task rows or task-health receipts, and run without router replay or training's
+engine-side behavior logprob options.

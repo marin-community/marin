@@ -760,6 +760,10 @@ class TaskRolloutWorker:
         async with self._record_group(request, group_id) as (group, request):
             outputs = await self._generate(request, group, finish_response)
             batch = await self.training_batch(request, outputs)
+            if hits := batch.get("reward_shaping_loop_family_hits"):
+                loop_ids = {item.to_string() for item, hit in zip(batch["trajectory_ids"], hits, strict=True) if hit}
+                for index, finished in group.rollouts.items():
+                    group.rollouts[index] = replace(finished, loop_hit=finished.trajectory_id.to_string() in loop_ids)
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
         return batch

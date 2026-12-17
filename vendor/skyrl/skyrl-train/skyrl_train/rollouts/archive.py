@@ -31,6 +31,7 @@ from finestore.rl.rollouts import (
     UnansweredRequest,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
+from finestore.rl.task_scan import SCAN_LOOP_METRIC
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord, ModelRequest
 from skyrl_gym.task_records import StepReward, step_reward
@@ -59,6 +60,7 @@ class CompletedRollout:
     finished_at_ms: int
     machine_wait: float | None = None
     task_wait: float | None = None
+    loop_hit: bool = False
 
 
 class RolloutArchive:
@@ -126,7 +128,7 @@ class RolloutArchive:
                     unanswered_request=_unanswered_request(request, context_rejected=True),
                 )
             )
-        metrics = dict(rollout.metrics)
+        metrics = {**rollout.metrics, SCAN_LOOP_METRIC: float(finished.loop_hit)}
         if finished.machine_wait is not None:
             metrics["timing/training_machine_slot_wait"] = finished.machine_wait
         if finished.task_wait is not None:
@@ -144,6 +146,7 @@ class RolloutArchive:
             retry_index=finished.retry_index,
             finished_at_ms=finished.finished_at_ms,
             task_id=rollout.task_id,
+            task_digest=task.metadata.evaluation_identity.task_digest if task.metadata.evaluation_identity else None,
             native_uid=task.metadata.uid,
             harness=task.spec.harness,
             input_row=task.input_row,

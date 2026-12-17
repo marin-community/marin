@@ -31,7 +31,7 @@ from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
 from experiments.evaluation.pipeline import EvaluationResult
-from experiments.post_training import rl, rl_compose, rl_gate, rl_hublot, rl_mini, task_sets
+from experiments.post_training import rl, rl_compose, rl_gate, rl_hublot, rl_mini, rl_publication, task_sets
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_compose import artifact_prefix
 from experiments.post_training.rl_measurements import read_run_inputs
@@ -862,3 +862,25 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
         assert completed.exit_code == 0, (completed.output, completed.exception)
         saved = run_path / "checkpoint-scores" / "final" / "cached-mini" / "3.json"
         assert json.loads(saved.read_text())["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
+
+
+def test_scan_store_tracks_rollout_inputs_and_run_issue(selection, tmp_path, monkeypatch):
+    monkeypatch.setattr(rl_compose, "artifact_prefix", lambda _: str(tmp_path))
+    preset = MOCHI.by_name["big-mochi-scan"]
+    spec = rl_compose.run_spec(preset, name="scan-run", tasks=selection)
+
+    config = yaml.safe_load(spec.config_yaml)
+    original = rl_compose.scan_store(preset, spec, config)
+    plan = replace(spec.topology.role_plan, num_inference_engines=12)
+    topology = replace(spec.topology, num_nodes=plan.num_nodes, role_plan=plan)
+    data = (replace(spec.validation_data[0], step=replace(selection, version="2026.12.17")),)
+    config["trainer"]["policy"]["optimizer_config"] = {"lr": 0.125}
+    assert rl_compose.scan_store(preset, replace(spec, topology=topology, validation_data=data), config) == original
+    model = replace(spec.model, step=replace(spec.model.step, version="2026.12.17"))
+    assert rl_compose.scan_store(preset, replace(spec, model=model), config) != original
+    config["generator"]["eval_sampling_params"]["temperature"] = 0.25
+    assert rl_compose.scan_store(preset, spec, config) != original
+    rl_publication.assign_issue(original, "scan-run", "first", 1)
+    with pytest.raises(rl_publication.IssueConflict):
+        rl_publication.assign_issue(original, "scan-run", "second", 2)
+    assert rl_publication.assign_issue(original, "other-run", "third", 2) == 2

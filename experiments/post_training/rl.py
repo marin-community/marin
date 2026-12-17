@@ -311,6 +311,7 @@ def build_experiment(
     if (
         tasks is not None
         and preset.tasks_input == "required"
+        and not preset.recipe.config.generator.scan_stages
         and summary["recipe"]["heldout"] != recipe.selection_summary(default)["recipe"]["heldout"]
         and not _full_validation_exclusions(summary, default)
     ):
@@ -491,9 +492,13 @@ def _status(
                 )
         evaluation = {}
         if receipt is not None and launch is not None:
-            status_rows = []
-            measured = evaluation_status(path, preset, receipt, launch, status_rows=status_rows)
-            evaluation = measured.cli_fields(status_rows)
+            if preset.recipe.config.generator.scan_stages:
+                metrics = read_attempt_metrics(launch.export_root, launch.attempt_id).get(0, {})
+                evaluation = {key: value for key, value in metrics.items() if key.startswith("scan/")}
+            else:
+                status_rows = []
+                measured = evaluation_status(path, preset, receipt, launch, status_rows=status_rows)
+                evaluation = measured.cli_fields(status_rows)
         rows.append(
             {
                 "name": step.name,
@@ -525,7 +530,11 @@ def _status(
                     "disk": execution.disk,
                 },
                 "output": path,
-                "issue": rl_publication.lineage_issue(launch.export_root, issue) if launch is not None else issue,
+                "issue": (
+                    rl_publication.lineage_issue(launch.export_root, issue, run_id=receipt.run_id)
+                    if launch is not None
+                    else issue
+                ),
                 "rl_progress_url": (publication_urls or {}).get(path),
             }
         )
@@ -696,6 +705,7 @@ class _PublicationWatch(BaseModel):
     preset: str
     outputs: tuple[str, ...]
     cached_attempts: dict[str, str]
+    stores: dict[str, tuple[str, str]] = {}
     gate: rl_gate.GateAddress | None
     timeout_seconds: float
     service_url: str | None
@@ -712,7 +722,13 @@ def _publication_watch(
 ) -> _PublicationWatch:
     run = _from_handles(handles)
     prefix = recipe.run_prefix(preset)
+    stores = {}
+    if preset.recipe.config.generator.scan_stages:
+        for step in run.runs:
+            config = step.build_config(StepContext.for_fingerprint(step.runtime_args, step.deps))
+            stores[step.path(prefix)] = (config.output.export_root, config.run_id)
     return _PublicationWatch(
+        stores=stores,
         job=str(job),
         preset=preset.name,
         outputs=tuple(step.path(prefix) for step in run.runs),
@@ -749,7 +765,7 @@ def _watch_publication(
             state = parent.state_only()
             for output in watch.outputs:
                 rl_publication.publish_running(
-                    output, preset, table, watch.job, watch.service_url, published, eval_cache
+                    output, preset, table, watch.job, watch.service_url, published, eval_cache, watch.stores.get(output)
                 )
             if is_job_finished(state):
                 break
@@ -770,6 +786,7 @@ def _watch_publication(
                 cached_attempts=watch.cached_attempts,
                 interrupted=state != JobState.SUCCEEDED,
                 submitted_gate=watch.gate,
+                stores=watch.stores,
                 issue=watch.issue,
                 iris_client=client,
             )
@@ -971,9 +988,14 @@ def _launch_issue(run: RLExperiment, preset: presets.Preset, issue: int | None) 
     prefix = recipe.run_prefix(preset)
     stored = set()
     for step in run.runs:
-        export = str(StoragePath(step.path(prefix)) / EXPORTS_SUBDIRECTORY)
+        config = step.build_config(StepContext.for_fingerprint(step.runtime_args, step.deps))
+        export = (
+            config.output.export_root
+            if preset.recipe.config.generator.scan_stages
+            else str(StoragePath(step.path(prefix)) / EXPORTS_SUBDIRECTORY)
+        )
         try:
-            stored.add(rl_publication.lineage_issue(export, issue))
+            stored.add(rl_publication.lineage_issue(export, issue, run_id=config.run_id))
         except rl_publication.IssueConflict as error:
             raise click.BadParameter(str(error), param_hint="--tracking-gh-issue") from None
     stored.discard(None)

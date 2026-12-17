@@ -183,17 +183,20 @@ def read_skyrl_attempt_config(run_output: str, record: AttemptRecord | None) -> 
         return None
 
 
-def read_stored_skyrl_attempts(run_output: str) -> tuple[str | None, dict[str, AttemptRecord]]:
+def read_stored_skyrl_attempts(
+    run_output: str, *, export_root: str | None = None, run_id: str | None = None
+) -> tuple[str | None, dict[str, AttemptRecord]]:
     """Read the current ID and native training attempts without querying Iris."""
     current = read_stored_skyrl_attempt(run_output)
     config = read_skyrl_attempt_config(run_output, current)
     if config is None:
         # Indexed attempts are prepared before the native coordinator writes its resolved launch.
-        attempts = read_attempts(prefix_join(run_output, EXPORTS_SUBDIRECTORY))
+        attempts = read_attempts(export_root or prefix_join(run_output, EXPORTS_SUBDIRECTORY))
         return None, {
             key: record
             for key, record in attempts.items()
-            if record.index is not None
+            if (run_id is None or record.run_id == run_id)
+            and record.index is not None
             and record.config is not None
             and record.config["run"]["mode"] != "checkpoint_export"
         }

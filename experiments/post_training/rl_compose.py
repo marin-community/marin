@@ -76,6 +76,7 @@ from experiments.post_training.task_curation.selection import (
     SUMMARY_FILENAME,
     TASK_MANIFEST_FILENAME,
     TASK_SPEC_COLUMN,
+    VALIDATION_FILENAME,
     GraderKind,
     curriculum_holdout_step,
 )
@@ -657,6 +658,7 @@ def run_spec(
     evaluation_data = []
     profiles = {}
     expected_tasks = 0
+    scanning = bool(config.generator.scan_stages)
     for index, evaluation in enumerate(chosen):
         evaluation_tasks = evaluation_source(
             evaluation, selection if holdout is None else training_selection, default, preset.held_out_tasks
@@ -677,12 +679,17 @@ def run_spec(
         sampling = evaluation.profile.sampling_params
         if index == 0:
             validation_data = sources
+            if scanning and summary.get("validation_rows"):
+                _refuse_judged(summary, "validation")
+                validation_data += (ArtifactDataSource(tasks_for_evaluation, relative_path=VALIDATION_FILENAME),)
             answer_count = (
                 holdout.count * evaluation.answers
                 if holdout is not None
                 else evaluation_answer_count(evaluation, evaluation_tasks)
             )
             expected_tasks = answer_count // evaluation.answers
+            if scanning:
+                answer_count = workload.plan.num_inference_engines * config.generator.max_num_seqs
             config = config.merge(
                 RecipePatch(
                     trainer=sections.Trainer(eval_num_prompts=None, dump_eval_results=True),
@@ -762,12 +769,45 @@ def _recipe_env(value: object) -> Iterator[str]:
             yield from _recipe_env(child)
 
 
+_SCAN_ROLLOUT_KEYS = (
+    "context_budget",
+    "data.shuffle",
+    "environment",
+    "trajectory_runner.max_concurrent_training_machine_tasks",
+    "trainer.max_prompt_length",
+    "trainer.policy.model",
+    "trainer.policy.megatron_config.moe_router_replay",
+)
+
+
+def scan_store(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
+    model = spec.model
+    if isinstance(model, ResolvedModelLocator):
+        identity, name = asdict(model), model.local_path
+    else:
+        identity = (
+            artifact_identity(model.step),
+            getattr(model, "relative_path", None),
+            getattr(model, "tokenizer_uri", None),
+            getattr(model, "tokenizer_revision", None),
+        )
+        name = model.step.name
+    rollout = {key: value for key in _SCAN_ROLLOUT_KEYS if (value := get_path(config, key)) is not MISSING}
+    rollout["generator"] = {key: value for key, value in config["generator"].items() if key != "num_inference_engines"}
+    digest = canonical_sha256({"model": identity, "seed": spec.seed, "config": rollout})
+    return prefix_join(
+        artifact_prefix(preset.recipe.layout.cluster),
+        f"rl-data/task-scans/{preset.name}/{PurePosixPath(name).name}-{digest}",
+    )
+
+
 def run_step(
     preset: presets.Preset, spec: SkyRLSpec, *, wandb_entity: str | None = None, forward_env: tuple[str, ...] = ()
 ) -> ArtifactStep[SkyRLRun]:
     """Bind an RL specification to its declared execution resources."""
     layout = preset.recipe.layout
     config = yaml.safe_load(spec.config_yaml)
+    export_root = scan_store(preset, spec, config) if config.get("generator", {}).get("scan_stages") else None
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)
@@ -797,6 +837,7 @@ def run_step(
             role_topology=layout.role_topology,
         ),
         export_hf=preset.export != "none",
+        export_root=export_root,
     )
 
 

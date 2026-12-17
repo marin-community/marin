@@ -813,6 +813,7 @@ class Generator(Section):
     temperature-only sampling."""
     eval_sampling_params: EvalSamplingParams = Field(default_factory=EvalSamplingParams)
     eval_n_samples_per_prompt: int = field(1)
+    scan_stages: tuple[PositiveInt, ...] = field(())
     loop_judge: LoopJudge = Field(default_factory=LoopJudge)
     trajectory_reward_shaping: TrajectoryRewardShaping = Field(default_factory=TrajectoryRewardShaping)
     apply_overlong_filtering: bool = field(False)

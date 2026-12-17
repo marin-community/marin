@@ -29,6 +29,7 @@ from skyrl_train.metric_names import (
 from skyrl_train.utils.utils import initialize_ray
 from skyrl_train.config.placement_geometry import num_rollout_gpus
 from skyrl_train.evaluate import evaluate
+from skyrl_train.task_scan import scan
 from skyrl_train.utils.trainer_utils import build_eval_dataloader
 
 
@@ -87,7 +88,8 @@ class EvalOnlyEntrypoint(BasePPOExp):
         try:
             await trajectory_runner.startup()
             started = time.perf_counter()
-            results: dict[str, Any] = await evaluate(
+            collect = scan if self.cfg.generator.scan_stages else evaluate
+            results: dict[str, Any] = await collect(
                 eval_dataloader=build_eval_dataloader(self.cfg, self.eval_dataset),
                 trajectory_runner=trajectory_runner,
                 cfg=self.cfg,
