@@ -162,7 +162,7 @@ vanilla Track's (1.1% at either without the 1% floor on a gain).
 Both `prepare` commands mark the train cache's documents with the Datakit catalog's decontamination steps
 ([`experiments/datakit/decontam/`](../datakit/decontam/)) at its cutoff (0.6). The steps write under `decon/` in the
 cache directory and resume from it. The command prints, and the cache manifest records, the fraction of documents that
-match an item of each verdict group. The item table does not hold Paloma, TriviaQA, TruthfulQA, WinoGrande, MBPP+ or
+match a scored item of each verdict group. The item table does not hold Paloma, TriviaQA, TruthfulQA, WinoGrande, MBPP+ or
 CRUXEval, so a gain on those is not checked, and the output names them. The scan can miss edited or reformatted copies
 ([measured here](../datakit/decontam/encoder/README.md)).
 

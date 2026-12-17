@@ -115,6 +115,8 @@ def test_marks_missing_a_shard_fail_instead_of_reading_clean(tmp_path):
         main_output_dir=str(main), flagged_output_dir=str(tmp_path / "flagged"), num_partitions=2, counters={}
     )
     assert marked_items(attributes, documents=2) == [[], ["piqa-0"]]
+    with pytest.raises(ValueError, match="marks 2 rows for 3 documents"):
+        marked_items(attributes, documents=3)
 
     (main / "part-00001.parquet").unlink()
     with pytest.raises(ValueError, match="1 mark files for 2 partitions"):
