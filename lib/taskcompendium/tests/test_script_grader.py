@@ -15,7 +15,6 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 import pytest
-from rigging.task_errors import VERIFIER_RUNTIME_ERROR
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -555,17 +554,13 @@ def test_grading_failures_have_an_error_identity(failure):
         (GradingFailure.TIMEOUT, "VerifierSetupTimeoutError"),
         (GradingFailure.GRADER_TIMEOUT, "VerifierTimeoutError"),
         (GradingFailure.VERIFIER_DEADLINE, "VerifierTimeoutError"),
+        (GradingFailure.GRADER_EXIT, "VerifierRuntimeError"),
     ],
 )
-def test_grading_timeouts_name_the_step_that_timed_out(failure, exception_type):
-    identity = grading_failure_identity(GradeResult(Outcome.INFRA_ERROR, reward=None, failure=failure))
-    assert identity is not None and identity.exception_type == exception_type
-
-
-def test_grader_exit_counts_as_a_verifier_runtime_error():
-    grade = GradeResult(Outcome.INFRA_ERROR, reward=None, failure=GradingFailure.GRADER_EXIT)
+def test_an_infra_grade_names_the_step_that_failed(failure, exception_type):
+    grade = GradeResult(Outcome.INFRA_ERROR, reward=None, failure=failure)
     identity = grading_failure_identity(grade)
-    assert identity is not None and identity.exception_type == VERIFIER_RUNTIME_ERROR
+    assert identity is not None and identity.exception_type == exception_type
 
 
 @pytest.mark.asyncio
