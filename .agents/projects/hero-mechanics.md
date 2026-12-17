@@ -26,11 +26,15 @@ A part that can be removed at no cost is not fragile. It is waste, and is listed
 | Part | Evidence | Open question |
 |---|---|---|
 | Routed experts, layers 0-2 | All three zeroed: +0.0006 | Where the useful depth starts: first 8 zeroed +0.017, first 12 +0.090 |
-| Attention, layers 0-16 | Any one layer zeroed: +0.004 or less. Heads write under 1% of the stream | Cost of zeroing them together (`hero-early-attn-65k-1`) |
+| Attention, layers 0-1 | Both zeroed: -0.0002 | None |
+| Global attention, layers 3, 7, 11, 15 | All four zeroed: +0.0012 at 4K context | Cost at 65K context |
 | Routed neurons with norm below 0.3 | 16.5% of them zeroed: no change in 65K Paloma or Uncheatable loss | None |
 
 ## Looks healthy
 
+- Attention in layers 0-16, as a group. Any one layer zeroed costs +0.004 or less, but they back each other up: first 8
+  zeroed +0.055, first 12 +0.310, first 17 +0.866. Nearly all of it is the local layers (+0.631 without the global ones).
+- Experts per token: 9 and 10 gain 0.001 to 0.002, 12 loses at 65K (+0.003), 16 loses 0.01. Eight is close to the best.
 - Copying: loss 0.05 on repeated random tokens, 0.09 from ~3,800 tokens back. No single copy head in layers 42-47
   matters much, so they back each other up.
 - Rounding of the spike costs nothing measurable in bf16. Lower-precision formats are untested.
@@ -39,7 +43,6 @@ A part that can be removed at no cost is not fragile. It is waste, and is listed
 
 - Gated norms and short convolutions: `hero-gate-probe-65k-1`.
 - Copy attention against distance and context length: `hero-copy-distance-65k-1`.
-- 9 to 16 experts per token: `hero-early-attn-65k-1`.
 
 ## From finding to change
 
