@@ -16,7 +16,7 @@ test('tool turns use saved thinking and keep the exact original', () => {
   assert.equal(parts.thinking, 'work');
   assert.equal(parts.answer, answer);
   assert.equal(parts.inspect, false);
-  assert.equal(messageParts({ message: { ...message, content: null }, generation }).blank, false);
+  assert.equal(messageParts({ message: { ...message, content: null }, generation }).missingAnswer, false);
 });
 
 test('decoding fills missing thinking without replacing or repeating the graded answer', () => {
@@ -34,16 +34,24 @@ test('decoding fills missing thinking without replacing or repeating the graded 
 test('only the decoded output establishes that thinking never closed', () => {
   const message = { role: 'assistant', content_json: 'null', attributes_json: '{' };
   const entry = { message, generation };
-  assert.equal(messageParts(entry).blank, true);
+  assert.equal(messageParts(entry).missingAnswer, true);
   assert.equal(messageParts(entry).unclosed, false);
   assert.equal(messageParts(entry, 'plain text').unclosed, false);
   assert.equal(messageParts(entry, prefix).unclosed, false);
   const partial = '<|start_think|>work';
-  assert.equal(messageParts({ message: { ...message, content: partial }, generation }).unclosed, false);
+  const saved = { message: { ...message, content: partial }, generation };
+  assert.equal(messageParts(saved).unclosed, false);
+  assert.equal(messageParts(saved, partial).missingAnswer, true);
+  assert.equal(messageParts(saved, partial).unclosed, true);
   const parts = messageParts(entry, partial);
   assert.equal(parts.unclosed, true);
   assert.equal(parts.thinking, 'work');
-  assert.equal(parts.original, partial);
+  assert.ok(!parts.original);
+  const notes = { ...message, attributes_json: '{"reasoning":"work"}' };
+  const recorded = messageParts({ message: notes, generation });
+  assert.equal(recorded.missingAnswer, true);
+  assert.equal(recorded.inspect, true);
+  assert.equal(recorded.thinking, 'work');
 });
 
 test('unparsed messages and tools stay plain, and user text can quote thinking tags', () => {

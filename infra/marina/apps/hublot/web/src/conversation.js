@@ -23,14 +23,14 @@ function recordedReasoning(message) {
   }
 }
 
-// "blank" describes the stored turn even after we decode a preview. "inspect"
-// means its tokens may add evidence. Only decoded output can confirm a cutoff.
+// A turn can have saved thinking but no answer. Its tokens can still tell us
+// whether the model closed the block. Keep decoded text separate from the original.
 export function messageParts({ message, generation, invalid_message_json: invalid }, decoded) {
   const role = message?.role ?? (generation ? 'assistant' : 'unparsed');
   const content = message?.content;
   const wire = generation?.response_text;
   const json = message?.content_json === 'null' ? null : message?.content_json;
-  const original = content || json || wire || invalid || decoded;
+  const original = content || json || wire || invalid;
   if (role !== 'assistant') return { role, original, answer: original, markdown: role === 'user' && !!content };
 
   const inline = splitThinking(content);
@@ -38,8 +38,9 @@ export function messageParts({ message, generation, invalid_message_json: invali
   const saved = inline ?? transport;
   const reasoning = recordedReasoning(message);
   const answer = inline?.answer ?? (content || json || (transport?.answer ?? wire) || invalid);
-  const blank = !answer?.trim() && !message?.tool_calls?.length && !saved?.thinking && !reasoning;
-  const inspect = !!generation?.response_token_ids?.length && !reasoning && (!saved || saved.partial);
+  const missingAnswer = !answer?.trim() && !message?.tool_calls?.length;
+  const needsTokens = !saved || saved.partial;
+  const inspect = !!generation?.response_token_ids?.length && needsTokens && (missingAnswer || !reasoning);
 
   // Keep the grader's answer verbatim. A decoded suffix can also include
   // transport tokens or a serialized tool call.
@@ -47,7 +48,7 @@ export function messageParts({ message, generation, invalid_message_json: invali
   const block = saved?.partial ? output ?? saved : saved ?? output;
   const thinking = block?.thinking ?? splitThinking(reasoning)?.thinking ?? reasoning;
   return {
-    role, original, answer, thinking, inspect, blank, unclosed: !!output?.partial,
+    role, original, answer, thinking, inspect, missingAnswer, unclosed: !!output?.partial,
     markdown: !json && !invalid,
   };
 }

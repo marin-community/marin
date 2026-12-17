@@ -23,6 +23,7 @@ function messageLink(location, turn) {
   return '?' + params;
 }
 
+const previewLength = 2048;
 const Markdown = lazy(() => import('./Markdown.js'));
 
 function MessageText({ text, markdown, selected }) {
@@ -33,11 +34,12 @@ function MessageText({ text, markdown, selected }) {
   if (text.length <= 800 || selected) return render();
   return <details onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary>{text.slice(0, 160)}…</summary>
-    {expanded && render()}
+    {expanded ? render() : <pre>{text}</pre>}
   </details>;
 }
 
 async function decode(query, ids, signal) {
+  if (ids.length > 262_144) throw new Error('This response exceeds the limit of 262,144 tokens.');
   const response = await fetch(import.meta.env.BASE_URL + 'api/decode?' + query, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ids), signal,
   });
@@ -54,13 +56,14 @@ function Message({ entry, index, turn, selected, location, followLink, decodeQue
   const [error, setError] = useState('');
   const { message, generation } = entry;
   const ids = generation?.response_token_ids;
-  const { role, original, answer, markdown, thinking, inspect, blank, unclosed } = messageParts(entry, decoded);
+  const { role, original, answer, markdown, thinking, inspect, missingAnswer, unclosed } = messageParts(entry, decoded);
   useEffect(() => {
     if (selected) target.current.scrollIntoView({ block: 'start' });
   }, [selected]);
 
+  const requested = inspect && (open || missingAnswer);
   useEffect(() => {
-    if (!inspect || decoded !== null || error || !(open || blank)) return;
+    if (!requested || decoded !== null || error) return;
     const pending = new AbortController();
     const load = () => decode(decodeQuery, ids, pending.signal)
       .then(setDecoded)
@@ -71,33 +74,37 @@ function Message({ entry, index, turn, selected, location, followLink, decodeQue
       observer.disconnect();
       load();
     });
-    if (open) load();
-    else observer.observe(target.current);
+    if (missingAnswer) observer.observe(target.current);
+    else load();
     return () => { observer.disconnect(); pending.abort(); };
-  }, [inspect, decoded, error, open, blank, decodeQuery, ids]);
+  }, [requested, decoded, error, missingAnswer, decodeQuery, ids]);
 
-  const body = thinking || (blank && decoded);
-  const preview = blank && !open && body ? Array.from(body.slice(0, 4096)).slice(0, 2048) : null;
+  const body = thinking || (missingAnswer && decoded);
+  // A Unicode code point can take two UTF-16 units.
+  const preview = missingAnswer && !open && body
+    ? Array.from(body.slice(0, 2 * previewLength)).slice(0, previewLength) : null;
   return <article ref={target} className="rollout-message" data-role={role} aria-current={selected || undefined}>
     <header>
       <strong>{role}</strong>
       <a href={messageLink(location, turn)} onClick={followLink}>Message {index + 1}</a>
       {generation && <span>{ids.length.toLocaleString()} tokens · Stop reason <code>{generation.stop_reason || 'unknown'}</code></span>}
       {message?.tool_call_id && <code>{message.tool_call_id}</code>}
-      {markdown && original && <button type="button" onClick={() => { setRaw(!raw); setOpen(false); }}>
-        {raw ? 'Formatted' : blank ? 'Decoded text' : 'Original text'}
+      {markdown && (original || decoded) && <button type="button" onClick={() => { setRaw(!raw); setOpen(false); }}>
+        {raw ? 'Formatted' : original ? 'Original text' : 'Decoded text'}
       </button>}
     </header>
-    {raw ? <pre>{original}</pre> : <>
-      {blank && <p className="rollout-note">
-        {generation?.stop_reason === 'length' && 'The model reached its token limit. '}
-        {unclosed && 'It stopped before closing its thinking block. '}
+    {raw ? <pre>{original || decoded}</pre> : <>
+      {missingAnswer && <p className="rollout-note">
+        {(unclosed || generation?.stop_reason === 'length') && <>
+          {generation?.stop_reason === 'length' ? 'The model reached its token limit' : 'The model stopped'}
+          {unclosed && ' before closing its thinking block'}.{' '}
+        </>}
         No answer or tool call was saved.
       </p>}
       {error && <p className="rollout-note" role="status">Cannot decode output. {error}</p>}
       {(thinking || (inspect && !error)) && <details className="rollout-thinking"
         onToggle={event => setOpen(event.currentTarget.open)}>
-        <summary>{thinking ? 'Thinking' : blank ? 'Full output' : 'Check for thinking'}</summary>
+        <summary>{thinking ? 'Thinking' : missingAnswer ? 'Full output' : 'Check for thinking'}</summary>
         {open && (body ? <pre>{body}</pre> : <p>{decoded === null ? 'Decoding…' : 'No thinking block found.'}</p>)}
       </details>}
       {preview && <div className="rollout-preview">
