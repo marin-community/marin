@@ -130,13 +130,13 @@ def test_admission_release_is_idempotent_for_disabled(tmp_path):
         admission = MachineAdmission(None, tmp_path)
         assert await admission.acquire() is None
         admission.release(None)
+        admission.release(None)
 
     asyncio.run(scenario())
 
 
 def test_admission_limit_sizes_from_node_memory_and_reservation():
     """The allowed share of node memory divided by one machine's reservation, floored at one."""
-    # 704 GiB * 0.5 / 8 GiB: half of one node over one machine's reservation.
     assert admission_limit(704 * 1024, 8192, 0.5) == 44
     assert admission_limit(1024, 8192, 0.5) == 1  # A tiny node still admits one machine.
     assert admission_limit(None, 8192, 0.5) is None  # No readable node limit disables the cap.

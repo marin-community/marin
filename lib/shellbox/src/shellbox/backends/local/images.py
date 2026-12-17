@@ -134,7 +134,8 @@ def _root_marker(root: Path) -> str | None:
     return None
 
 
-def _try_lock(descriptor: int) -> bool:
+def try_lock(descriptor: int) -> bool:
+    """Take an exclusive flock without blocking, or report that another holder has it."""
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return True
@@ -161,7 +162,7 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
     # on creating the lock file.
     descriptor = os.open(lock_path, os.O_CREAT | os.O_APPEND | os.O_RDWR)
     try:
-        if not _try_lock(descriptor):
+        if not try_lock(descriptor):
             # Another process owns this digest's unpack. Wait for it to finish,
             # then reuse or rebuild what landed.
             fcntl.flock(descriptor, fcntl.LOCK_EX)

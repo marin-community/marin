@@ -9,7 +9,6 @@ writable directories such as ``/app``, ``/tmp``, and ``HOME``.
 """
 
 import asyncio
-import errno
 import fcntl
 import io
 import json
@@ -47,6 +46,7 @@ from shellbox.backends.local.images import (
     clone_rootfs,
     image_bundle_parent,
     reflink_supported,
+    try_lock,
     unpack_cached_rootfs,
 )
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
@@ -254,6 +254,9 @@ def _overlaid_directories() -> tuple[str, ...]:
         if path not in PRIVATE_SYSTEM_DIRECTORIES and os.path.isdir(path) and not os.path.islink(path)
     )
 
+
+OVERLAY_WORK_SUBDIR = "work"
+"""A machine's overlay work directory, beside its writable upper layer."""
 
 OVERLAY_PROBE_MARKER = "etc/shellbox-overlay-probe"
 """The upper-layer file the overlay probe writes and the host then looks for."""
@@ -654,7 +657,7 @@ class LocalMachine(ProcessMachine):
                     str(self.overlay_source),
                     "--overlay",
                     str(self.root),
-                    str(self.root.parent / "work"),
+                    str(self.root.parent / OVERLAY_WORK_SUBDIR),
                     "/",
                 ]
             arguments += [
@@ -813,11 +816,9 @@ class LocalMachine(ProcessMachine):
     def _overlay_identity(self, guest_root: Path, actual: os.stat_result) -> bool:
         """Whether ``guest_root`` is this overlay machine's pivoted root.
 
-        An overlay machine's ``/`` is an anonymous overlay mount, which matches
-        neither layer's inode: the check instead requires a lower-layer entry to be
-        visible through the guest root and the guest root's device to differ from the
-        host's, which only the pivoted overlay satisfies (the host root has these
-        entries too).
+        An overlay's ``/`` is an anonymous mount that matches neither layer, so the
+        check needs the marker visible through the guest root and a guest device that
+        differs from the host's.
         """
         marker = self.image.root_marker if self.image is not None else None
         if marker is None:
@@ -1354,16 +1355,11 @@ def admission_limit(
 class MachineAdmission:
     """Bound concurrent local machines so starts queue instead of overcommitting node memory.
 
-    The rollout workers that share a local backend run as separate processes, so a slot is
-    an exclusive kernel file lock: a worker that dies — an OOM kill included — frees its
-    slots without any cleanup path running. Waiting is asynchronous and takes no lock, so a
-    cancelled waiter leaves every slot as it found it, and freeing a slot is two immediate
-    syscalls that never queue behind a busy executor.
-
-    The cap is advisory headroom, not a reservation: the local backend cannot reserve
-    memory, so admission only prevents the startup-storm pattern where in-flight sandboxes
-    accumulate faster than timeouts and cleanup reclaim them. A ``None`` limit disables
-    admission entirely.
+    Workers on one node run as separate processes, so a slot is a kernel file lock that a
+    dead worker releases without cleanup. Waiting takes no lock, so a cancelled waiter
+    leaves every slot as it found it. The cap is advisory headroom, not a reservation: it
+    only prevents starts from accumulating faster than timeouts and cleanup reclaim them.
+    A ``None`` limit disables admission entirely.
     """
 
     SLOT_PREFIX = "admission-"
@@ -1390,12 +1386,10 @@ class MachineAdmission:
         return [self.directory / f"{self.slot_prefix}{index}.lock" for index in range(self.limit)]
 
     async def acquire(self):
-        """Take one admission slot, waiting asynchronously until a slot frees; None disables admission.
+        """Take one admission slot, waiting until a slot frees; None disables admission.
 
-        The returned handle owns the slot: callers close it (directly or via ``release``) to free
-        the slot, and the kernel drops the lock if the holder process dies. Cancellation is
-        safe by construction — a cancelled waiter is asleep between sweeps, holding no lock,
-        so every slot is exactly as it found it.
+        The returned handle owns the slot until ``release``, and the kernel drops the lock
+        if the holder dies. A cancelled acquire changes nothing.
         """
         if self.limit is None:
             return None
@@ -1403,13 +1397,9 @@ class MachineAdmission:
         while True:
             for slot in self.slots():
                 handle = open(slot, "a+b")  # noqa: SIM115 - the slot handle outlives this acquire call
-                try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if try_lock(handle.fileno()):
                     return handle
-                except OSError as error:
-                    handle.close()
-                    if error.errno != errno.EWOULDBLOCK:
-                        raise
+                handle.close()
             await asyncio.sleep(delay)
             delay = min(delay * 2, self.MAX_POLL_DELAY)
 
@@ -1789,7 +1779,7 @@ class LocalMachineFactory(MachineFactory):
         """Make the machine's writable upper and work directories under an overlay root."""
         root = parent / "root"
         root.mkdir()
-        (parent / "work").mkdir()
+        (parent / OVERLAY_WORK_SUBDIR).mkdir()
         return root
 
     def _clone_root(self, cached: PreparedLocalImage, parent: Path) -> asyncio.Task[Path]:

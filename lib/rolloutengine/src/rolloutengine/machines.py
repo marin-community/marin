@@ -7,6 +7,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 from functools import partial
 
 from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
@@ -95,17 +96,23 @@ async def _prepare_machine(
         return None
     user = requirements.execution_user
 
-    async with asyncio.timeout(runtime.startup_timeout):
+    deadline = None
+    if runtime.startup_timeout is not None:
+        deadline = asyncio.get_running_loop().time() + runtime.startup_timeout
+    async with asyncio.timeout_at(deadline):
         spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities, resources=resources)
         environment = dict(os.environ) if host_environment is None else host_environment
         spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, environment)
 
-    # The machine's own startup budget starts when its start leaves the node's
-    # admission queue, so the queue wait is not startup work. Shellbox bounds the
-    # start; bounding it here as well would count the queue against the budget.
+    # The whole start shares one startup budget, but its admission-queue wait does
+    # not spend it: Shellbox bounds the start from the moment its machine leaves the
+    # node's queue, so the budget the machine is given is what the preparation above
+    # left. A timed-out or cancelled creation is closed by its lease.
+    remaining = None if deadline is None else max(0.0, deadline - asyncio.get_running_loop().time())
+    spec = replace(spec, startup_timeout=remaining)
     machine = await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup))
 
-    async with asyncio.timeout(runtime.startup_timeout):
+    async with asyncio.timeout_at(deadline):
         for resource in resources:
             await machine.upload_resource(resource)
         for command in setup_commands(requirements, spec, timeout=runtime.startup_timeout):

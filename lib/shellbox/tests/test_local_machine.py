@@ -1824,7 +1824,7 @@ def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oc
             right = await second.run(Command(("sh", "-c", "cat shared.txt 2>/dev/null || echo missing")))
             return left, right
         finally:
-            await asyncio.gather(first.close(), second.close(), return_exceptions=True)
+            await asyncio.gather(first.close(), second.close())
 
     left, right = asyncio.run(scenario())
     assert left.exit_code == 0, left.stderr
