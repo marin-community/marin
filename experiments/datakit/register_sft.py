@@ -15,12 +15,7 @@ from finestore.sft import (
     SftRecord,
     SftStage,
 )
-from marin.datakit.decon import (
-    ScoreWorkers,
-    decon_mark_step,
-    decon_scan_step,
-    decon_score_step,
-)
+from marin.datakit.decon import ScoreWorkers
 from marin.datakit.sft_registration import (
     TRAINING_MANIFEST_FILENAME,
     PreparedSftData,
@@ -40,10 +35,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.datakit.decontam.config import (
     CPU_SCORE_WORKERS,
-    CUTOFF,
-    FLAGGED_SAMPLE_SIZE,
     GPU_SCORE_WORKERS,
-    decon_models,
     require_decon_models,
 )
 from experiments.datakit.decontam.items import prepared_items_step
@@ -51,7 +43,9 @@ from experiments.datakit.decontam.required_binding import required_eval_binding
 from experiments.datakit.reference_pipeline import (
     CATALOG_KEYS_STEP_NAME,
     DEFAULT_SCALE,
+    MarkStepNames,
     catalog_keys_step,
+    catalog_mark_steps,
     require_prebuilt_inputs,
     select_sources,
 )
@@ -177,39 +171,26 @@ def registration_step(
             max_workers=max_workers,
             output_prefix=output_prefix,
         )
-    scan = decon_scan_step(
-        name=f"datakit/sft-decontam-scan/{request.registry_source}",
-        normalized=source.normalized,
-        keys=keys,
+    steps = catalog_mark_steps(
+        source.normalized,
+        keys,
+        MarkStepNames(
+            f"datakit/sft-decontam-scan/{request.registry_source}",
+            f"datakit/sft-decontam-score/{request.registry_source}",
+            f"datakit/sft-decontamination/{request.registry_source}",
+        ),
         worker_resources=worker_resources,
         max_workers=max_workers,
-        output_path_prefix=output_prefix,
-    )
-    scores = decon_score_step(
-        name=f"datakit/sft-decontam-score/{request.registry_source}",
-        scan=scan,
-        keys=keys,
-        scorer=decon_models(),
         score_workers=score_workers,
-        output_path_prefix=output_prefix,
-    )
-    marks = decon_mark_step(
-        name=f"datakit/sft-decontamination/{request.registry_source}",
-        normalized=source.normalized,
-        scores=scores,
-        cutoff=CUTOFF,
-        flagged_sample_size=FLAGGED_SAMPLE_SIZE,
-        worker_resources=worker_resources,
-        max_workers=max_workers,
-        output_path_prefix=output_prefix,
+        output_prefix=output_prefix,
     )
     stages.update(
         {
             SftStage.EVAL_ITEMS: items,
             SftStage.DECON_KEYS: keys,
-            SftStage.DECON_SCAN: scan,
-            SftStage.DECON_SCORE: scores,
-            SftStage.DECONTAM: marks,
+            SftStage.DECON_SCAN: steps.scan,
+            SftStage.DECON_SCORE: steps.score,
+            SftStage.DECONTAM: steps.marks,
         }
     )
     preparation = SftPreparationInput(
