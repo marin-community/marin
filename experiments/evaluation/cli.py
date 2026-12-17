@@ -4,8 +4,9 @@
 """Command-line entry point for the eval launcher.
 
 ``uv run python -m experiments.evaluation.cli launch --model qwen3-8b --evals smoke``.
-``launch`` submits runs and optionally waits for their object-store records; ``scores`` prints the
-records and derived scores of finished runs. Fleet-wide archive sweeps are administrative and live in
+``launch`` submits ad-hoc runs and optionally waits for their object-store records; ``scores`` prints the
+records and derived scores of finished runs; ``policy`` shows, launches, verifies, and releases eval
+policies. Fleet-wide archive sweeps are administrative and live in
 :mod:`experiments.evaluation.migrations.cli`.
 """
 
@@ -32,6 +33,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
 from shellbox.machine import Backend
 
+from experiments.evaluation.cli_options import secret_ref_option
 from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.evals import EvaluationDefinition, HarborDefinition, resolve_evaluations
 from experiments.evaluation.launch import (
@@ -42,6 +44,7 @@ from experiments.evaluation.launch import (
     prepare_evaluation_batch,
 )
 from experiments.evaluation.models import models
+from experiments.evaluation.policy.commands import cli as policy_cli
 from experiments.evaluation.policy_finalization import load_policy_finalization
 
 logger = logging.getLogger(__name__)
@@ -294,13 +297,7 @@ def cli() -> None:
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="Frozen judge configuration; enabled by the policy campaign launcher.",
 )
-@click.option(
-    "--secret-ref",
-    "secret_refs",
-    multiple=True,
-    help="OpenBao KV v2 secret ref to fetch at orchestrator startup with SecretBehavior.ISOLATE "
-    "(for example --secret-ref secret/tasks/users/me/together). Repeatable.",
-)
+@secret_ref_option
 @tracking_options
 def launch(
     model: str | None,
@@ -423,6 +420,9 @@ def scores(runs: tuple[str, ...]) -> None:
     configure_coreweave_s3()
     for run in runs:
         print_record(read_record(run if run.endswith(RECORD_FILE) else prefix_join(run, RECORD_FILE)))
+
+
+cli.add_command(policy_cli, name="policy")
 
 
 def main() -> None:

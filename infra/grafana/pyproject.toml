@@ -33,7 +33,7 @@ dependencies = [
 grafana-bridge = "server:main"
 
 [dependency-groups]
-dev = ["pytest >= 8.4", "pyyaml >= 6"]
+dev = ["jmespath >= 1.0", "pytest >= 8.4", "pyyaml >= 6"]
 
 [tool.uv]
 # if-necessary (not allow): take prereleases only for packages with no stable
