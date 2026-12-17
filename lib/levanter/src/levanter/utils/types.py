@@ -43,6 +43,10 @@ def aux_metrics(aux: _MetricsT | WeightedLossAux[_MetricsT]) -> _MetricsT:
     return aux.metrics if isinstance(aux, WeightedLossAux) else aux
 
 
+LossAux = LossMetrics | WeightedLossAux[LossMetrics]
+LossValueAndGrad = tuple[tuple[Scalar, LossAux], PyTree]
+
+
 class ComputeLossFunction(Protocol[M_con, X]):
     """
     Function signature for "compute_loss" functions in Levanter: these

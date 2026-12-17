@@ -11,17 +11,15 @@ import jax
 import jax.numpy as jnp
 from haliax import Axis
 from haliax.partitioning import ResourceAxis
-from haliax.types import Scalar
 from haliax.util import is_named_array
 from jax.lax import with_sharding_constraint
 from jax.sharding import PartitionSpec
-from jaxtyping import PyTree
 
 from levanter.metrics import Metric
 from levanter.metrics import fold as fold_metric
 from levanter.pipeline import reshape_array_into_microbatches
 from levanter.utils.jax_utils import zeros_like_tree
-from levanter.utils.types import WeightedLossAux, aux_metrics
+from levanter.utils.types import LossValueAndGrad, WeightedLossAux, aux_metrics
 
 Args = ParamSpec("Args")
 R = TypeVar("R")
@@ -98,10 +96,7 @@ def microbatched(
         )
 
     def weighted_value_and_grad(*args, **kwargs):
-        (loss, aux), grads = cast(
-            tuple[tuple[Scalar, dict[str, Metric] | WeightedLossAux[dict[str, Metric]]], PyTree],
-            fn(*args, **kwargs),
-        )
+        (loss, aux), grads = cast(LossValueAndGrad, fn(*args, **kwargs))
         if isinstance(aux, WeightedLossAux):
             weight = jnp.asarray(aux.weight, dtype=jnp.result_type(aux.weight, jnp.float32))
             loss = loss * weight
