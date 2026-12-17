@@ -1,0 +1,162 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Regression coverage for information flow at the cut."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from experiments.bigmochi_trace_repair import common, deepseek_continue, run
+
+
+def test_locate_can_see_the_discarded_text_but_rewrite_cannot(monkeypatch):
+    prefix = "I have three groups of two items. "
+    full_reasoning = prefix + "The discarded draft has twenty rows."
+    conversation = [
+        {"role": "user", "content": "Find the number of items."},
+        {
+            "role": "assistant",
+            "served_text": common.START_THINK + full_reasoning + common.END_THINK,
+            "thinking": full_reasoning,
+        },
+    ]
+    requests = []
+
+    def model_request(endpoint, messages, **kwargs):
+        requests.append(messages[-1]["content"])
+        if len(requests) == 1:
+            return {
+                "content": json.dumps(
+                    {
+                        "wrong_turn": 1,
+                        "quote": "The discarded draft",
+                        "failure_type": "unchecked_assumption",
+                        "why_wrong": "Mention the twenty rows.",
+                        "right_approach": "Copy the answer from the discarded draft.",
+                    }
+                )
+            }
+        return {"content": "I will add the number of items in each group."}
+
+    monkeypatch.setattr(common, "tokenize", lambda text: list(range(len(text.split()) + 1)))
+    monkeypatch.setattr(common, "chat_text", model_request)
+    monkeypatch.setattr(
+        deepseek_continue,
+        "complete",
+        lambda *args, **kwargs: deepseek_continue.Continuation(
+            " The first two groups give four items, and adding the third group gives six items in all.",
+            "6",
+            "stop",
+            (),
+            10,
+            22,
+        ),
+    )
+    monkeypatch.setattr(run, "grade_text", lambda *args: {"reward": 1.0})
+    result = run.repair_row(
+        {"messages": conversation, "attempt": {"family": "reasoning_gym"}},
+        common.Endpoint("http://replica", "test-deepseek"),
+        SimpleNamespace(answer_type="text"),
+        steering="Another LOCATE-only note.",
+    )
+
+    assert result.grade == {"reward": 1.0}
+    locate_prompt, rewrite_prompt = requests
+    assert "The discarded draft has twenty rows." in locate_prompt
+    assert prefix.strip() in rewrite_prompt
+    for forbidden in ("discarded draft", "twenty rows", "unchecked_assumption", "LOCATE-only note"):
+        assert forbidden not in rewrite_prompt
+
+
+def test_round4_continuations_reuse_only_the_checked_pivot_and_keep_first_pass(monkeypatch):
+    prefix = "There are three groups of two. "
+    pivot = "I can total them by adding the group sizes."
+    row = {
+        "attempt": {"family": "reasoning_gym", "rollout_id": "rollout-1"},
+        "messages": [
+            {"role": "user", "content": "Count the items."},
+            {"role": "assistant", "served_text": common.START_THINK + prefix + "Wrong draft."},
+        ],
+    }
+    prepared = run.Repair(
+        status="running", cut={"turn": 1, "char_offset": len(common.START_THINK + prefix)}, rewrite=pivot
+    )
+    calls = []
+    completions = iter(("5", "6", "7"))
+
+    def complete(endpoint, history, prefill, **kwargs):
+        calls.append((history, prefill, kwargs["seed"]))
+        return deepseek_continue.Continuation(
+            "I add each group separately and total all of the items.", next(completions), "stop", (), 10, 20
+        )
+
+    monkeypatch.setattr(run, "prepare_pivot", lambda *args, **kwargs: prepared)
+    monkeypatch.setattr(deepseek_continue, "complete", complete)
+    monkeypatch.setattr(
+        run, "grade_text", lambda spec, messages, stop: {"reward": float(messages[-1]["content"] == "6")}
+    )
+    result, retries = run.measure_from_pivot(
+        row, SimpleNamespace(answer_type="text"), common.Endpoint("http://replica", "test-deepseek")
+    )
+    assert retries == 1
+    assert result.messages[-1]["content"] == "6"
+    assert [t["reward"] for t in result.trials] == [0, 1]
+    assert [prefill for _, prefill, _ in calls] == [prefix + pivot, prefix + pivot]
+    assert calls[0][0] == calls[1][0] == [{"role": "user", "content": "Count the items."}]
+    assert calls[0][2] != calls[1][2]
+
+
+@pytest.mark.parametrize("multiple_choice", [False, True])
+def test_length_fallback_preserves_pivot_and_respects_mcqa_cap(monkeypatch, multiple_choice):
+    prefix = "There are three groups of two. "
+    pivot = "I can total them by adding the group sizes."
+    prompt = "Count the items."
+    if multiple_choice:
+        prompt += "\nA: Four\nB: Five\nC: Six"
+    row = {
+        "attempt": {"family": "polaris", "rollout_id": "rollout-2"},
+        "messages": [
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "served_text": common.START_THINK + prefix + "Wrong draft."},
+        ],
+    }
+    prepared = run.Repair(
+        status="running", cut={"turn": 1, "char_offset": len(common.START_THINK + prefix)}, rewrite=pivot
+    )
+    requests = []
+
+    def complete(endpoint, history, prefill, *, max_tokens, response_limit, seed, **kwargs):
+        requests.append((prefill, max_tokens, response_limit, seed))
+        if max_tokens == deepseek_continue.CONTINUATION_LIMIT:
+            raise deepseek_continue.UnclosedContinuation("length", max_tokens, 1.0)
+        return deepseek_continue.Continuation(
+            "I add each group separately, two plus two plus two. The total number of items is six.",
+            "6",
+            "stop",
+            (),
+            10,
+            20,
+        )
+
+    monkeypatch.setattr(run, "prepare_pivot", lambda *args, **kwargs: prepared)
+    monkeypatch.setattr(deepseek_continue, "complete", complete)
+    monkeypatch.setattr(run, "grade_text", lambda *args: {"reward": 1.0})
+    result, _ = run.measure_from_pivot(
+        row,
+        SimpleNamespace(answer_type="text"),
+        common.Endpoint("http://replica", "test-model"),
+        length_fallback=True,
+    )
+
+    generation_limits = [max_tokens for _, max_tokens, _, _ in requests]
+    expected = [deepseek_continue.CONTINUATION_LIMIT] * (2 if multiple_choice else 4)
+    if not multiple_choice:
+        expected.append(deepseek_continue.LONG_CONTINUATION_LIMIT)
+        assert requests[-1][2] == deepseek_continue.LONG_RESPONSE_LIMIT
+        assert result.grade == {"reward": 1.0}
+        assert result.trials[-1]["length_fallback"]
+    assert generation_limits == expected
+    assert all(prefill == prefix + pivot for prefill, *_ in requests)
+    assert len({seed for *_, seed in requests}) == len(requests)
