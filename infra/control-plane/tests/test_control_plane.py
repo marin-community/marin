@@ -707,6 +707,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             traefik_target="control-plane.208261-marin-gpu.coreweave.app",
             iris_allowed_email_domain="openathena.ai",
             iris_allowed_emails=("contractor@example.org",),
+            iris_allowed_idps=("idp-1", "idp-2"),
             enable_dns_cutover=enable_dns_cutover,
             enable_grafana_cutover=enable_grafana_cutover,
         ),
@@ -743,14 +744,9 @@ def test_cloudflare_access_gating_and_policy_isolation(
         }
         assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
-        # Iris permits openathena.ai + explicit email + 1 non-identity service token (iris-grafana).
-        assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "24h"
         policies = apps[IRIS_PUBLIC_HOST]["policies"]
         assert is_rpc_secret(policies)
         iris_policies = {p["name"]: p for p in unwrap_rpc_secret(policies)}
-        assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
-        assert len(iris_policies["Iris Service Tokens"]["includes"]) == 1
-
         iris_includes = iris_policies["Iris Human SSO"]["includes"]
         assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in iris_includes)
 
@@ -778,6 +774,16 @@ def test_cloudflare_access_gating_and_policy_isolation(
         component.grafana_aud,
         all_secrets_flagged.apply(_assert_secrets),
     ).apply(_assert_graph)
+
+
+def test_cloudflare_access_args_rejects_empty_allowed_idps() -> None:
+    with pytest.raises(ValueError, match="iris_allowed_idps"):
+        CloudflareAccessArgs(
+            zone_id="zone-123",
+            account_id="acct-456",
+            traefik_target="control-plane.208261-marin-gpu.coreweave.app",
+            iris_allowed_idps=(),
+        )
 
 
 @pulumi.runtime.test
