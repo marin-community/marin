@@ -9,7 +9,7 @@ import pytest
 
 from rolloutengine.agents.terminus.agent import TerminusParser, terminus_stall_actions
 from rolloutengine.harness.external import AgentHarness, ReplyMatch, default_stall_actions
-from rolloutengine.models import Prompt
+from rolloutengine.models import ModelTurn, Prompt
 from rolloutengine.test_support import ReplayModel, arithmetic_task, engine, rollout_spec, tool_call
 
 TURNS = 8
@@ -154,10 +154,11 @@ async def test_empty_annotations_keep_one_conversation_without_a_stall_limit():
 @pytest.mark.parametrize("arguments", ["not json", '{"command": "cat notes.txt"'])
 def test_unparsable_arguments_have_their_own_identity(arguments):
     """A malformed call and a valid one that spells the same text stay different actions."""
-    [action] = default_stall_actions(
-        {"role": "assistant", "tool_calls": [{"function": {"name": "bash", "arguments": arguments}}]}
-    )
-    [other] = default_stall_actions(
-        {"role": "assistant", "tool_calls": [{"function": {"name": "bash", "arguments": json.dumps(arguments)}}]}
-    )
+
+    def turn(arguments):
+        message = {"role": "assistant", "tool_calls": [{"function": {"name": "bash", "arguments": arguments}}]}
+        return ModelTurn(message, (10,), (20,), (-0.5,), "stop")
+
+    [action] = default_stall_actions(turn(arguments))
+    [other] = default_stall_actions(turn(json.dumps(arguments)))
     assert action.arguments_json != other.arguments_json

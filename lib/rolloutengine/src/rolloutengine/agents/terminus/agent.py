@@ -55,7 +55,7 @@ from rolloutengine.harness.external import (
     ReplyMatch,
     StallActions,
 )
-from rolloutengine.models import RolloutEnded
+from rolloutengine.models import LENGTH_STOP_REASON, ModelTurn, RolloutEnded
 from rolloutengine.tool_stall import ToolAction, is_wait_command
 
 logger = logging.getLogger(__name__)
@@ -152,8 +152,11 @@ def terminus_stall_actions(kind: TerminusParser) -> StallActions:
     """Return the reader of the commands in one Terminus reply for response format ``kind``."""
     parser = terminus_parser(kind)
 
-    def actions(message: Mapping[str, Any]) -> tuple[ToolAction, ...]:
-        content = message.get("content")
+    def actions(turn: ModelTurn) -> tuple[ToolAction, ...]:
+        if turn.stop_reason == LENGTH_STOP_REASON:
+            # A reply cut by its output limit asks for a reissued batch, so no command ran.
+            return ()
+        content = turn.message.get("content")
         if not isinstance(content, str) or not content.strip():
             return ()
         result = parser.parse_response(content)

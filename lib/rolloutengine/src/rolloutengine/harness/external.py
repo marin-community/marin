@@ -29,8 +29,8 @@ class AgentCompletion(Protocol):
 AgentRun = Callable[[HarnessContext, AgentCompletion], Coroutine[Any, Any, None]]
 """An agent: it gets the attempt's context and a completion function, and sends one prompt at a time."""
 
-StallActions = Callable[[Mapping[str, Any]], tuple[ToolAction, ...]]
-"""The actions of one assistant message, for the optional stall limit."""
+StallActions = Callable[[ModelTurn], tuple[ToolAction, ...]]
+"""The actions of one model turn, for the optional stall limit."""
 
 
 class LengthStopPolicy(StrEnum):
@@ -83,8 +83,9 @@ def _normalized_tool_call(call: dict[str, Any]) -> dict[str, Any]:
     return {**call, "function": {**function, "arguments": arguments}}
 
 
-def default_stall_actions(message: Mapping[str, Any]) -> tuple[ToolAction, ...]:
+def default_stall_actions(turn: ModelTurn) -> tuple[ToolAction, ...]:
     """The tool calls of one assistant message, or its normalized text when it has none."""
+    message = turn.message
     actions = []
     for call in message.get("tool_calls") or ():
         if not isinstance(call, Mapping):
@@ -183,8 +184,8 @@ async def complete_agent_prompt(
     ``ReplyMatch.NORMALIZED``, so is one whose messages match after normalization and that pins no tokens,
     unless that turn was cut by its output limit. ``length_stop`` decides whether a prompt that extends a cut
     turn exactly is a reply, which ends the attempt, or a new conversation. A request that answers the last
-    turn reports that turn's calls. When stall detection is on and the turn has actions, it also reports the
-    messages the agent added, even on the new-conversation path.
+    turn reports that turn's calls for the stall limit and the messages the agent added. On the
+    new-conversation path the prompt already holds those messages.
     """
     if last is None:
         return await session.start(prompt)
@@ -196,7 +197,7 @@ async def complete_agent_prompt(
     cut = turn.stop_reason == LENGTH_STOP_REASON
     extends_history = _messages_equal(prefix, history)
     observations = prompt.messages[len(history) :] if extends_history else ()
-    actions = stall_actions(turn.message) if extends_history and stall_actions is not None else ()
+    actions = stall_actions(turn) if extends_history and stall_actions is not None else ()
     exact_reply = (
         prefix == history
         and prompt.options == previous.options

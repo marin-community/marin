@@ -96,8 +96,8 @@ class ModelSession(Protocol):
 
         A later ``start`` replaces the chat, for example after the harness makes its history shorter or
         changes its tools. The rollout keeps the earlier conversations. ``observations`` are messages that the
-        model never receives, such as the ones a restarting agent already put in ``prompt``, and they end the
-        last turn's step. ``tool_actions`` are the calls of the completed turn that this request answers, for
+        engine does not send as new observations, such as ones a restarting agent already put in ``prompt``;
+        they end the last turn's step. ``tool_actions`` are the calls of the completed turn that this request answers, for
         the optional stall limit.
         """
         ...
