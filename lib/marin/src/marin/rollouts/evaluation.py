@@ -61,6 +61,7 @@ from rolloutengine.models import (
     ModelRequest,
     ModelResponseError,
     ModelTurn,
+    ModelTurnTimeout,
     OverlappingModelRequest,
     Rollout,
     RolloutLimits,
@@ -1044,9 +1045,10 @@ async def _score_rollout(
     # and a trial whose verifier, which runs what the agent left, outlasts its timeout.
     failed_attempt = False
     # Harbor runs the verifier after a classified agent failure, such as a nonzero agent exit or a provider's context
-    # rejection. The engine grades the turns before a failed model request, and when the provider rejected a later
-    # request's content, that grade stands.
-    graded_after_rejection = False
+    # rejection. The engine grades the turns before a failed model request. That grade stands when the provider
+    # rejected a later request's content, or when a later reply outlasted the model-turn deadline: a reply too long to
+    # finish in time is the model's failure, and a retry would score the item again.
+    graded_after_model_failure = False
     verifier_ran = True
     try:
         result = await engine.run_task(spec, policy_model)
@@ -1064,13 +1066,13 @@ async def _score_rollout(
         elif isinstance(cause, APIError):
             failure_evidence = {"provider_error": cause.body}
         provider_serialization_failed = _provider_serialization_failed(cause)
-        graded_after_rejection = (
+        graded_after_model_failure = (
             isinstance(operation, AgentEpisode)
             and not provider_serialization_failed
-            and _rejected_request(cause)
+            and (_rejected_request(cause) or isinstance(cause, ModelTurnTimeout))
             and any(conversation.steps for conversation in rollout.conversations)
         )
-        verifier_ran = graded_after_rejection or error.operation is RolloutOperation.GRADE
+        verifier_ran = graded_after_model_failure or error.operation is RolloutOperation.GRADE
         if provider_serialization_failed:
             grade = GradeResult(Outcome.INFRA_ERROR, None, "The model endpoint could not serialize the request")
         elif isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
@@ -1084,7 +1086,9 @@ async def _score_rollout(
         # backend failures before the harness starts are retryable infrastructure; another unexpected error is
         # retried, and stops the run only when a pass's first attempts all repeat it.
         elif (
-            not graded_after_rejection and isinstance(cause, Exception) and error.operation is not RolloutOperation.START
+            not graded_after_model_failure
+            and isinstance(cause, Exception)
+            and error.operation is not RolloutOperation.START
         ):
             if _permanent_api_error(cause):
                 permanent_error = cause
@@ -1098,7 +1102,7 @@ async def _score_rollout(
     if isinstance(operation, AgentEpisode) and verifier_ran and _verifier_timed_out(grade):
         failed_attempt = True
         grade = dataclasses.replace(grade, status=Outcome.SUBMISSION_FAILURE, reward=0.0)
-    interrupted = rollout.failure is not None and not graded_after_rejection
+    interrupted = rollout.failure is not None and not graded_after_model_failure
     if failed_attempt:
         outcome = Outcome.SUBMISSION_FAILURE
     elif unsupported:

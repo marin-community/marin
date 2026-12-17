@@ -40,6 +40,7 @@ from rolloutengine.models import (
     ModelRequestError,
     ModelTurn,
     ModelTurnCompleted,
+    ModelTurnTimeout,
     OverlappingModelRequest,
     Prompt,
     RenderedRequestFailure,
@@ -433,7 +434,7 @@ class _Recorder:
             self.model_call = None
         if call.expired():
             # Also when the transport caught the deadline's cancellation and answered or failed in another way.
-            outcome = TimeoutError("The model turn deadline expired")
+            outcome = ModelTurnTimeout("The model turn deadline expired")
         if self._ended():
             raise RolloutEnded("The harness ended, or a deadline expired, while the model generated")
         cause = outcome.error if isinstance(outcome, ContextRejected) else outcome

@@ -1504,11 +1504,11 @@ def convert_episode_row(row: RawRow, _context: ConversionContext):
     return task.model_copy(update={"tags": ("eval",), "environment_requirements": environment})
 
 
-def episode_item(task, agent=ShellAgent(), verifier_timeout=None):
+def episode_item(task, agent=ShellAgent(), verifier_timeout=None, model_turn_timeout=20):
     limits = EpisodeLimits(
         max_turns=4,
         max_total_tokens=None,
-        model_turn_timeout=20,
+        model_turn_timeout=model_turn_timeout,
         total_turn_timeout=20,
         verifier_timeout=10,
         attempt_timeout=60,
@@ -1535,7 +1535,9 @@ def convert_keyed_episode_row(row: RawRow, context: ConversionContext):
     return task.model_copy(update={"environment_requirements": environment})
 
 
-def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row, verifier_timeout=None):
+def publish_episodes(
+    tmp_path, questions, agent, convert=convert_episode_row, verifier_timeout=None, model_turn_timeout=20
+):
     source = tmp_path / "episodes"
     source.mkdir()
     (source / "rows.jsonl").write_text("".join(json.dumps({"question": question}) + "\n" for question in questions))
@@ -1562,7 +1564,9 @@ def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row, ve
     client = LocalClient()
     try:
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
-            item = partial(episode_item, agent=agent, verifier_timeout=verifier_timeout)
+            item = partial(
+                episode_item, agent=agent, verifier_timeout=verifier_timeout, model_turn_timeout=model_turn_timeout
+            )
             publish_evaluation_corpus(recipe, protocol, item, context, str(source), str(output))
     finally:
         client.shutdown()
@@ -2538,6 +2542,37 @@ async def test_vllm_serialization_error_disregards_the_grade_of_partial_agent_wo
     assert finished["outcome"] == "infra_error"
     assert raw["grade"]["reward"] is None
     assert raw["failure_evidence"] == {"provider_error": provider_error}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stuck_request", "outcome", "reward"), [(1, "graded", 1.0), (0, "infra_error", None)])
+async def test_a_reply_that_outlasts_the_model_turn_deadline_is_graded_after_the_first_turn(
+    tmp_path, run_config, stuck_request, outcome, reward
+):
+    corpus = publish_episodes(
+        tmp_path, ("episode/stuck",), ShellAgent(), convert=convert_score_file_episode_row, model_turn_timeout=0.2
+    )
+    answer, _ = rejecting_model(None, 400, f"echo 1 > {SCORE_PATH}")
+
+    async def model(request):
+        if sum(message["role"] == "tool" for message in request.messages) == stuck_request:
+            await asyncio.Future()
+        return await answer(request)
+
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    try:
+        await run_evaluation(
+            (corpus,), output, config, model, factory=ShellSimMachineFactory(), **SHELL_EPISODE_ARGUMENTS
+        )
+    except EvaluationInfrastructureError:
+        assert outcome == "infra_error"
+
+    reader = ReadView(output)
+    (finished,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    result = json.loads(reader.read_blob(finished["result_blob"]))
+    assert (finished["outcome"], result["grade"]["reward"]) == (outcome, reward)
+    assert (result["failure"]["operation"], result["failure"]["exception_type"]) == ("model", "ModelTurnTimeout")
 
 
 @pytest.mark.asyncio
