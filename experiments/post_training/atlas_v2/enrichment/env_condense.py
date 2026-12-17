@@ -271,7 +271,6 @@ def run_env_condense(
         run_id=effective_run_id,
         iris_job_id=iris_job_id,
         stage_commit_sha=stage_commit_sha,
-        runtime_mode=child_source.modes.runtime_mode,
         storage_root=storage_root,
     )
     if isinstance(rt_result, SourceInfraBlock):

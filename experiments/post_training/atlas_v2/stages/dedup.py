@@ -22,6 +22,11 @@ from taskcompendium.models import (
     PlainText,
     Source,
     TextMessage,
+    grader_collects_task_machine,
+    grader_environment,
+    grades_in_agent_machine,
+    grades_in_process,
+    grades_with_judge,
 )
 from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 from taskcompendium.pipeline.fingerprints import deduplication_key
@@ -155,6 +160,7 @@ def _to_taskcompendium_spec(task: TaskSpec) -> TaskCompendiumSpec:
 def qc_drop_task_digest(task: TaskSpec) -> str:
     """Bind an explicit QC drop to the task content, independent of import provenance."""
     row = task.to_row()
+    del row["task_json"]
     if TASKCOMPENDIUM_SPEC_KEY in task.grader_config:
         grader_config = dict(task.grader_config)
         grader_config[TASKCOMPENDIUM_SPEC_KEY] = _to_taskcompendium_spec(task).model_dump(
@@ -238,22 +244,71 @@ def compute_grading_environment_evidence(
     *,
     evidence_url: str,
 ) -> GradingEnvironmentEvidence:
-    """Summarize grading environments for the supplied task population."""
+    """Compare required and declared grading placements for the retained population."""
     required_counts: Counter[str] = Counter()
     declared_counts: Counter[str] = Counter()
     status_counts: Counter[str] = Counter()
+    reason_counts: Counter[str] = Counter()
+    missing_artifact_counts: Counter[str] = Counter()
+    package_lock_exists: dict[str, bool] = {}
     for task in tasks:
-        env_kind = _task_grading_environment_kind(task)
-        required_counts[env_kind] += 1
-        declared_counts[env_kind] += 1
-        status_counts["assessed"] += 1
+        if TASKCOMPENDIUM_SPEC_KEY not in task.grader_config:
+            required_counts[_task_grading_environment_kind(task)] += 1
+            declared_counts["unavailable"] += 1
+            status_counts["unavailable"] += 1
+            reason_counts["missing_taskcompendium_grader"] += 1
+            continue
+
+        spec = _to_taskcompendium_spec(task)
+        grader = spec.grader
+        if isinstance(grader, NoGrader) or grades_in_process(grader):
+            kind = "none" if isinstance(grader, NoGrader) else "in_process"
+            required_counts[kind] += 1
+            declared_counts[kind] += 1
+            status_counts["matched"] += 1
+            reason_counts[kind] += 1
+            continue
+
+        shared = grades_in_agent_machine(grader)
+        environment = spec.environment_requirements if shared else grader_environment(grader)
+        if environment is None and grades_with_judge(grader):
+            required_counts["judge"] += 1
+            declared_counts["judge"] += 1
+            status_counts["matched"] += 1
+            reason_counts["judge_service"] += 1
+            continue
+
+        requires_shared = spec.answer_type == AnswerType.WORKSPACE_STATE and not grader_collects_task_machine(grader)
+        required_counts["shared" if requires_shared else "separate"] += 1
+        if environment is None or environment == EnvironmentRequirements():
+            declared_counts["unavailable"] += 1
+            status_counts["unavailable"] += 1
+            reason_counts["missing_grader_environment"] += 1
+            continue
+
+        declared_counts["shared" if shared else "separate"] += 1
+        if (lock := environment.packages_lock) is not None:
+            if lock not in package_lock_exists:
+                package_lock_exists[lock] = StoragePath.parse(lock).exists()
+            if not package_lock_exists[lock]:
+                missing_artifact_counts[lock] += 1
+                status_counts["unavailable"] += 1
+                reason_counts["missing_grader_package_lock"] += 1
+                continue
+        if requires_shared and not shared:
+            status_counts["mismatch"] += 1
+            reason_counts["workspace_state_requires_shared_grader"] += 1
+        else:
+            status_counts["matched"] += 1
+            reason_counts["declared_grader_placement"] += 1
     return GradingEnvironmentEvidence(
         assessed_tasks=sum(required_counts.values()),
         required_counts=dict(sorted(required_counts.items())),
         declared_counts=dict(sorted(declared_counts.items())),
         status_counts=dict(sorted(status_counts.items())),
-        reason_counts={},
+        reason_counts=dict(sorted(reason_counts.items())),
         evidence_url=evidence_url,
+        missing_artifact_counts=dict(sorted(missing_artifact_counts.items())),
     )
 
 
@@ -313,12 +368,6 @@ def dedup_output_ref(
         "requires_image": dedup_out.metadata.requires_image,
         "grader_type": dedup_out.metadata.grader_type,
         "shared_vs_separate_grader": dedup_out.metadata.shared_vs_separate_grader,
-        "grading_environment": (
-            compute_grading_environment_evidence(
-                dedup_out.unique_tasks,
-                evidence_url=tasks_uri,
-            ).model_dump(mode="json")
-        ),
         "has_oracle": dedup_out.metadata.has_oracle,
         "backend_capabilities": dedup_out.metadata.backend_capabilities,
         "assigned_backend": dedup_out.metadata.assigned_backend,

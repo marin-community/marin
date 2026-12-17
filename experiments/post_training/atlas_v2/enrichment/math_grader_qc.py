@@ -1,22 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Per-task math-grader reply QC (PR #12956 protocol) for Atlas v2 qc_drop.
-
-Evaluates in-process Verifyit math tasks with per-task control replies — empty
-reply, boxed reference, equivalent respelling / anchored sentence variant,
-scalar perturbation, and last-user-message prompt echo — delegating directly to
-``taskcompendium.pipeline.verification.math_answer_controls`` when PR #12956 is
-present and falling back to the identical protocol otherwise.
-"""
+"""Check in-process math graders with valid and invalid control replies."""
 
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-import taskcompendium.pipeline.verification as tc_verification
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     EnvironmentRequirements,
@@ -48,12 +40,9 @@ class AnswerControl(NamedTuple):
     expected_reward: float
 
 
-type _MathControlsFn = Callable[[TaskCompendiumSpec, MathSpec], Iterable[tuple[str, str, float]]]
-
-
 @dataclass(frozen=True)
 class MathGraderTaskFailure:
-    """One math task that failed one or more PR #12956 per-task reply checks."""
+    """A math task with failing grader controls."""
 
     task_key: str
     task_id: str
@@ -94,8 +83,8 @@ def _math_perturbation(verifier: MathSpec, expected: str) -> str | None:
     return None
 
 
-def _fallback_math_answer_controls(task: TaskCompendiumSpec, verifier: MathSpec) -> Iterator[AnswerControl]:
-    """Build PR #12956 math replies and expected rewards from the reference and last user message."""
+def _math_answer_controls(task: TaskCompendiumSpec, verifier: MathSpec) -> Iterator[AnswerControl]:
+    """Build control replies from the reference and last user message."""
     reference = positive_candidate(verifier)
     assert reference is not None
     yield AnswerControl(name="empty", answer="", expected_reward=0.0)
@@ -126,19 +115,12 @@ def _fallback_math_answer_controls(task: TaskCompendiumSpec, verifier: MathSpec)
             break
 
 
-def math_answer_controls(task: TaskCompendiumSpec, verifier: MathSpec) -> tuple[tuple[str, str, float], ...]:
-    """Return PR #12956 per-task math control replies, preferring upstream taskcompendium when present."""
-    upstream: _MathControlsFn | None = getattr(tc_verification, "math_answer_controls", None)
-    controls_fn = upstream if upstream is not None else _fallback_math_answer_controls
-    return tuple((name, answer, expected) for name, answer, expected in controls_fn(task, verifier))
-
-
 def evaluate_math_grader_replies(
     *,
     source_id: str,
     tasks: Sequence[TaskSpec],
 ) -> MathGraderQcReport:
-    """Run PR #12956 per-task math-grader reply checks over eligible in-process math tasks.
+    """Run reply controls for eligible in-process math graders.
 
     Non-math tasks, tasks without a serialized TaskCompendium spec, and tasks requiring an
     isolated/remote grading environment are skipped without failing. Eligible math tasks whose
@@ -185,7 +167,7 @@ def evaluate_math_grader_replies(
             continue
 
         checked += 1
-        controls = math_answer_controls(tc_spec, verifier)
+        controls = tuple(_math_answer_controls(tc_spec, verifier))
         checks = answer_checks(tc_spec, controls)
         rejected = [check for check in checks if check.status in REJECTING_CHECK_STATUSES]
         if rejected:

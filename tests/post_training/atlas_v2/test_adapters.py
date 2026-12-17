@@ -566,12 +566,11 @@ def test_main_converter_and_verifyit_grader_roundtrip(
     assert receipt["raw_rows"] == 2
     assert receipt["converted_rows"] == receipt["rejected_rows"] == 1
     assert receipt["rejection_reasons"] == {"missing_final_answer": 1}
-    tasks = [
-        TaskSpec.from_row(row)
-        for row in object_store.read_parquet_verified(
-            receipt["converted_uri"], expected_sha256=receipt["converted_sha256"]
-        )
-    ]
+    rows = object_store.read_parquet_verified(receipt["converted_uri"], expected_sha256=receipt["converted_sha256"])
+    (row,) = rows
+    assert json.loads(row["task_json"])["id"] == row["task_id"]
+    assert TASKCOMPENDIUM_SPEC_KEY not in json.loads(row["grader_config_json"])
+    tasks = [TaskSpec.from_row(row)]
     assert tasks[0].reference_solution is not None
 
     executor = ConcurrentRuntimeControlExecutor(MainTaskGraderBackend())

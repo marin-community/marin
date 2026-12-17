@@ -263,7 +263,6 @@ def _run_one_stage(
             run_id=ctx.run_id,
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
-            runtime_mode=source.modes.runtime_mode,
             storage_root=ctx.storage_root,
         )
     if stage == StageName.QC_REVIEW:

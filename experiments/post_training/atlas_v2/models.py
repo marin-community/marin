@@ -19,6 +19,7 @@ from finestore.rl.status_taxonomy import SourceStatus
 
 _T = TypeVar("_T")
 TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
+ATLAS_TASK_ROW_VERSION = "task-json-v1"
 OVERLAP_GROUP_PREFIX = "overlap:"
 
 
@@ -427,11 +428,14 @@ class TaskSpec:
         return sha256_bytes(self.dockerfile.encode("utf-8"))
 
     def to_row(self) -> dict[str, Any]:
+        grader_config = dict(self.grader_config)
+        task_spec = grader_config.pop(TASKCOMPENDIUM_SPEC_KEY, None)
         return {
             "task_id": self.task_id,
             "prompt": self.prompt,
             "grader_type": self.grader_type.value,
-            "grader_config_json": json.dumps(self.grader_config, sort_keys=True),
+            "task_json": json.dumps(task_spec, sort_keys=True) if task_spec is not None else None,
+            "grader_config_json": json.dumps(grader_config, sort_keys=True),
             "reference_solution": self.reference_solution,
             "dockerfile": self.dockerfile,
             "env_digest": self.env_digest,
@@ -442,11 +446,14 @@ class TaskSpec:
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "TaskSpec":
+        grader_config = json.loads(row.get("grader_config_json") or "{}")
+        if task_json := row.get("task_json"):
+            grader_config[TASKCOMPENDIUM_SPEC_KEY] = json.loads(task_json)
         return cls(
             task_id=str(row["task_id"]),
             prompt=str(row["prompt"]),
             grader_type=GraderType(row["grader_type"]),
-            grader_config=json.loads(row.get("grader_config_json") or "{}"),
+            grader_config=grader_config,
             reference_solution=row.get("reference_solution"),
             dockerfile=row.get("dockerfile"),
             declared_startup_timeout=(

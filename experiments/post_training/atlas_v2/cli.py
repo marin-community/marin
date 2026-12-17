@@ -180,7 +180,7 @@ def improve_cmd(dsn: str, source_id: str, from_stage: str, reason: str) -> None:
     type=click.Choice([a.value for a in QcDropApproach]),
     default=QcDropApproach.QC_PANEL.value,
     show_default=True,
-    help="Drop-QC approach: stored Stage 7 QC panel verdicts or PR #12956 per-task math grader reply checks.",
+    help="Drop-QC approach: stored Stage 7 QC panel verdicts or per-task math grader reply checks.",
 )
 @click.option(
     "--drop-verdicts",

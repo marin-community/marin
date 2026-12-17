@@ -213,7 +213,7 @@ def _commit_runtime_outcome(
                 "oracle_status": "tested" if results.oracle_tested else "not_available",
                 "oracle_pass_rate": results.oracle_pass_rate,
                 "dropped_task_ids": dropped_ids,
-                "concurrency_tested": max_concurrency,
+                "concurrency_limit": max_concurrency,
                 "report_uri": report_uri,
                 "report_sha256": report_sha256,
             },
@@ -232,12 +232,12 @@ def run_runtime_check(
     run_id: UUID,
     iris_job_id: str | None,
     stage_commit_sha: str,
-    runtime_mode: ExecutionMode = ExecutionMode.PERMISSIVE,
     max_concurrency: int = DEFAULT_CONCURRENCY,
     sample_size: int = DEFAULT_CONTROL_SAMPLE_SIZE,
     storage_root: str,
 ) -> StageReceipt | SourceInfraBlock:
     """Execute Stage 6 (runtime_check) atomically for a single source."""
+    runtime_mode = source.modes.runtime_mode
     with db.stage_lease(
         source_id=source.source_id,
         stage=StageName.RUNTIME_CHECK,

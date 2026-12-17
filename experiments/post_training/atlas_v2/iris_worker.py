@@ -6,7 +6,7 @@
 import json
 import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,10 @@ import click
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection
+from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
+from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.post_training.atlas_v2.adapters.datakit_decontamination import (
     DEFAULT_TEXT_FIELD,
@@ -292,6 +296,8 @@ def main(
     start_prober: BackendStartProber
     triage_judge: FailureTriageJudge
     qc_judge: QcJudgeClient
+    open_control_machines: Callable[[], ShellboxContext] | None = None
+    grader_judge: JudgeConnection | None = None
     if dry_run:
         env_builder = NoopEnvBuilder()
         start_prober = NoopBackendStartProber()
@@ -318,10 +324,16 @@ def main(
         env_builder = DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=daytona_client_factory))
         from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
 
-        start_prober = DaytonaStartProber(DaytonaMachineFactory(client_factory=daytona_client_factory))
+        daytona_factory = DaytonaMachineFactory(client_factory=daytona_client_factory)
+        start_prober = DaytonaStartProber(daytona_factory)
         triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
         qc_judge = QcPanelJudge(chat_client, model_id=llm_model)
+        grader_judge = JudgeConnection(llm_base_url, effective_llm_key, default_model=llm_model)
 
+        def control_context() -> ShellboxContext:
+            return ShellboxContext((ShellSimMachineFactory(), daytona_factory, LocalMachineFactory()))
+
+        open_control_machines = control_context
     specs = [convert_rl_data_source(selected_raw[sid], spec_commit_sha=git_sha) for sid in source_ids]
     licenses_by_repo = {spec.upstream.repo: declaration_license_ids(selected_raw[spec.source_id]) for spec in specs}
 
@@ -342,7 +354,11 @@ def main(
         upstream_fetcher=upstream_fetcher,
         env_builder=env_builder,
         start_prober=start_prober,
-        runtime_runner=TaskCompendiumControlExecutor(controls_by_source=controls_by_source),
+        runtime_runner=TaskCompendiumControlExecutor(
+            controls_by_source=controls_by_source,
+            open_machines=open_control_machines,
+            judge_connection=grader_judge,
+        ),
         triage_judge=triage_judge,
         qc_judge=qc_judge,
         decontaminator=decontaminator,

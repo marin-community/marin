@@ -8,7 +8,7 @@ Supports two drop-QC approaches:
   verdicts, joins each evidence row to its task row by canonical ``TaskKey``
   (``<source_id>::<task_id>``), and drops rows matching ``drop_verdicts``
   (default ``bad`` / ``some_issues``).
-- ``math_grader_replies``: runs PR #12956 per-task math-grader reply checks
+- ``math_grader_replies``: runs per-task math-grader reply checks
   over eligible in-process Verifyit math tasks in ``tasks.parquet`` and drops
   rows whose grader fails any control check.
 

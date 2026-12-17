@@ -22,6 +22,11 @@ reference keys step directory with `--decon-keys-path`. The keys, pinned
 must exist under `s3://marin-us-east-02a/marin` before ingestion starts. Datakit
 schedules scoring on H100 workers in the same cluster.
 
+The worker requires a registered conversion recipe and an explicit storage
+root. Converted Parquet stores the TaskCompendium task in `task_json`.
+Sandbox grader controls use a fresh Shellbox context for each trial. Judge
+controls use the configured LLM endpoint.
+
 `--decon-text-field` selects the task column and defaults to `prompt`. The
 decontamination receipt records the column, keys, scorer version, and cutoff.
 Permissive mode removes flagged tasks. Strict mode excludes a source with any
