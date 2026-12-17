@@ -129,21 +129,27 @@ def _pinned(tmp_path, contracts: list[Contract | None]):
     return paths
 
 
-def test_build_refuses_a_file_that_is_not_the_pinned_source(tmp_path, monkeypatch):
+def test_a_file_that_is_not_the_pinned_source_is_refused(tmp_path, monkeypatch):
     paths = _pinned(tmp_path, [("import Mathlib", "theorem goal : True :=")])
     monkeypatch.setattr(release, "SOURCE_SHA256", tuple((name, "0" * 64) for name in paths))
-    with pytest.raises(ValueError, match="differs from the pinned upstream file"):
-        release.build(paths, tmp_path / "tasks.parquet", convert=convert)
+    with pytest.raises(ValueError):
+        release.cohort_rows_for(paths, convert=convert)
 
 
-def test_building_the_same_rows_twice_writes_the_same_bytes(tmp_path, monkeypatch):
+def test_the_same_rows_convert_to_the_same_cohort(tmp_path, monkeypatch):
     paths = _pinned(tmp_path, [("import Mathlib", "theorem goal : True :=")])
     monkeypatch.setattr(
-        release, "SOURCE_SHA256", {name: release.file_sha256(StoragePath(str(path))) for name, path in paths.items()}
+        release,
+        "SOURCE_SHA256",
+        tuple((name, release.file_sha256(StoragePath(str(path)))) for name, path in paths.items()),
     )
-    first, second = tmp_path / "one.parquet", tmp_path / "two.parquet"
-    assert release.build(paths, first, convert=convert) == len(release.ITERATIONS)
-    release.build(paths, second, convert=convert)
-    assert release.file_sha256(StoragePath(str(first))) == release.file_sha256(StoragePath(str(second)))
-    assert pq.read_table(first).to_pylist()[0]["id"] == "goedel-iter1-0"
-    assert pq.read_table(first).schema.names == ["id", "path", "task_spec", "task_sha256", "runtime"]
+    first = release.cohort_rows_for(paths, convert=convert)
+    second = release.cohort_rows_for(paths, convert=convert)
+    assert first == second
+    assert [row.id for row in first] == ["goedel-iter1-0", "goedel-iter2-0"]
+
+
+def test_a_cohort_that_is_not_the_published_release_is_refused(tmp_path):
+    pq.write_table(pa.Table.from_pylist([], schema=release.COHORT_SCHEMA), tmp_path / "tasks.parquet")
+    with pytest.raises(ValueError):
+        release.verify_pin(tmp_path / "tasks.parquet")

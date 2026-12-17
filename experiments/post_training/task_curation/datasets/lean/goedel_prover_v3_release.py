@@ -36,6 +36,8 @@ from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 impo
     REPO,
     REVISION,
     convert_goedel_prover_v3,
+    input_sha256,
+    source_file,
 )
 from experiments.post_training.task_curation.datasets.lean.lean_grade import Contract
 
@@ -44,11 +46,8 @@ COHORT_REVISION = "34f5a366b19f84ccd2f0b25374b5a35bdb5e5197"
 COHORT_ROWS = 1229
 COHORT_SHA256 = "ffa14536ddf33a9bb0e21936e81bc9051975ed210b20efe669c94cba596342eb"
 
-SOURCE_SHA256 = (
-    ("iter1/train.parquet", "2b9a3280c5fdc95a6c6fe5a8a0bf475f149f479c82fd157f7ce14bafe7e4a16d"),
-    ("iter2/train.parquet", "94428e3cfd49a97f81c8dd8d6c565d038ae3cb1aa5d6742bf7ed7ef2adab4e2c"),
-)
-"""The pinned upstream files and their sha256, as ``goedel_prover_v3_overlap.json`` records them."""
+SOURCE_SHA256 = tuple(input_sha256().items())
+"""The pinned upstream files' sha256, as ``goedel_prover_v3_overlap.json`` records them."""
 IMPORTER_REVISION = RECIPE_VERSION
 """The converter recipe version this cohort records as its importer revision."""
 LEAN_GRADER_IMAGE = (
@@ -65,7 +64,7 @@ COHORT_SCHEMA = pa.schema(
     ]
 )
 ROW_BATCH = 8
-"""Rows converted at once: an upstream row holds a whole agent trajectory."""
+"""Rows of the upstream parquet read at once: a row holds a whole agent trajectory."""
 
 
 def conversion_context() -> ConversionContext:
@@ -79,11 +78,6 @@ def conversion_context() -> ConversionContext:
 def contract_of(task: TaskSpec) -> Contract:
     """The frozen contract the task's grader replays."""
     return Contract.from_config(grader_config(task))
-
-
-def source_file(iteration: str) -> str:
-    """The upstream file of one split, relative to the dataset root."""
-    return f"{iteration}/train.parquet"
 
 
 def raw_row(iteration: str, index: int, data: dict) -> RawRow:
@@ -145,15 +139,14 @@ def records(path: Path) -> Iterable[tuple[int, dict]]:
             index += 1
 
 
-def build(
+def cohort_rows_for(
     sources: Mapping[str, Path],
-    destination: Path,
     convert: Callable[[RawRow, ConversionContext], TaskSpec | ImportRejection] = convert_goedel_prover_v3,
-) -> int:
-    """Write the cohort for the pinned ``sources`` to ``destination`` and return its row count.
+) -> list[CohortRow]:
+    """The cohort's rows for ``sources``, which map each split's relative path to a local copy of it.
 
-    ``sources`` maps each split's relative path to a local copy of it. A file that is not the
-    pinned byte sequence fails here: the cohort is only reproducible from those exact rows.
+    A file whose bytes are not the pinned ones fails here: the cohort is only reproducible from
+    those exact rows.
     """
     pins = dict(SOURCE_SHA256)
     if set(sources) != set(pins):
@@ -169,8 +162,23 @@ def build(
     ]
     if len({row.id for row in rows}) != len(rows):
         raise ValueError("The cohort repeats a task ID")
+    return rows
+
+
+def build(
+    sources: Mapping[str, Path],
+    destination: Path,
+    convert: Callable[[RawRow, ConversionContext], TaskSpec | ImportRejection] = convert_goedel_prover_v3,
+) -> int:
+    """Write the cohort for the pinned ``sources`` to ``destination`` and return its row count.
+
+    The written file must be the published release: its sha256 and row count are checked here, so
+    drifting inputs, converter or column layout fail in this call.
+    """
+    rows = cohort_rows_for(sources, convert)
     destination.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.Table.from_pylist([asdict(row) for row in rows], schema=COHORT_SCHEMA), destination)
+    verify_pin(destination)
     return len(rows)
 
 

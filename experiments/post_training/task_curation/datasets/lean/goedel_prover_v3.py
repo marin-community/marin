@@ -57,13 +57,24 @@ EVAL_OVERLAP = frozenset(json.loads(EVAL_OVERLAP_FILE.read_text())["overlapping"
 IMO-LeanProofBench), as ``goedel_overlap.py`` finds them at the pinned revisions; rerun it, and bump
 the recipe's ``version``, when an eval set changes."""
 
+
+def source_file(iteration: str) -> str:
+    """The upstream file of one split, relative to the dataset root."""
+    return f"{iteration}/train.parquet"
+
+
+def input_sha256() -> dict[str, str]:
+    """The pinned upstream files' sha256, as ``goedel_prover_v3_overlap.json`` records them."""
+    inputs = json.loads(EVAL_OVERLAP_FILE.read_text())["inputs"]
+    return {source_file(iteration): inputs[source_file(iteration)]["sha256"] for iteration in ITERATIONS}
+
+
 PROTECTED_DECLARATION = re.compile(r"The protected declaration is ([^\s.]+(?:\.[^\s.]+)*)\.")
 MAIN_LEAN_MENTION = re.compile(r"(?<![\w.-])(?:/work/)?Main\.lean\b")
 MAIN_LEAN_WRITE = re.compile(
     r"(?:>>?\s*(?:/work/)?Main\.lean|\btee\b[^;&|]*Main\.lean|\bsed\s+-i\b|\bpython3?\b|\bperl\b|"
     r"\bmv\b[^;&|]*Main\.lean|\bcp\b[^;&|]*Main\.lean)"
 )
-MAIN_LEAN_READ = re.compile(r"\b(?:cat|nl|sed|head|tail|awk|less|more)\b[^;&|]*Main\.lean")
 MAIN_LEAN = r"(?:\./|/work/)?Main\.lean"
 NUMBERED_VIEW = re.compile(
     rf"(?:\bnl\s+-ba|\bcat\s+-n)\s+{MAIN_LEAN}"
@@ -141,10 +152,7 @@ def _whole_file(command: str, output: str, sizes: list[int]) -> str | None:
     start = len(data) - sizes[-1]
     if start < 0 or (start > 0 and data[start - 1 : start] != b"\n"):
         return None
-    try:
-        return data[start:].decode()
-    except UnicodeDecodeError:
-        return None
+    return data[start:].decode()
 
 
 def _slice_statement(text: str, target: str) -> tuple[str, str] | None:
@@ -188,8 +196,6 @@ def _extract_main_lean(messages: list[dict[str, Any]], target: str) -> tuple[str
             if output is None:
                 continue
             sizes.extend(int(size) for size in LS_SIZE.findall(output))
-            if not MAIN_LEAN_READ.search(command):
-                continue
             if (text := _whole_file(command, output, sizes)) is not None:
                 return _slice_statement(text, target)
     return None
@@ -262,7 +268,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 source=HfSource(
                     REPO,
                     REVISION,
-                    (f"{iteration}/train.parquet",),
+                    (source_file(iteration),),
                     SourceFormat.PARQUET,
                     select=_is_initial_segment,
                 ),
