@@ -773,17 +773,16 @@ def _recipe_env(value: object) -> Iterator[str]:
 
 
 _SCAN_ROLLOUT_KEYS = """
-    context_budget environment trajectory_runner.command_timeout trainer.max_prompt_length
-    trainer.policy.model trainer.policy.megatron_config.moe_router_replay
-    generator.model_dtype generator.timeout_multiplier generator.error_handling
-    generator.chat_template generator.chat_template_kwargs generator.sampling_params
+    context_budget environment trajectory_runner.command_timeout trainer.max_prompt_length trainer.policy.model
+    trainer.policy.megatron_config.moe_router_replay generator.model_dtype generator.timeout_multiplier
+    generator.error_handling generator.chat_template generator.chat_template_kwargs generator.sampling_params
     generator.eval_sampling_params generator.eval_n_samples_per_prompt generator.loop_judge
-    generator.trajectory_reward_shaping generator.apply_overlong_filtering
-    generator.rope_scaling generator.rope_theta generator.speculative_decoding
+    generator.trajectory_reward_shaping generator.apply_overlong_filtering generator.rope_scaling generator.rope_theta
+    generator.speculative_decoding
 """.split()
 
 
-def scan_store(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
+def _scan_name(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
     model = spec.model
     if not isinstance(model, ResolvedModelLocator):
         model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
@@ -792,10 +791,7 @@ def scan_store(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
         {"model": asdict(model), "fixed_reply_tokens": preset.recipe.fixed_reply_tokens, "config": rollout}
     )
     model_name = "-".join(PurePosixPath(model.identity.partition("@")[0]).parts[-2:])
-    return prefix_join(
-        artifact_prefix(preset.recipe.layout.cluster),
-        f"rl-data/task-scans/{spec.model_family or 'model'}-{model_name}-{digest}",
-    )
+    return f"{spec.model_family or 'model'}-{model_name}-{digest}"
 
 
 def run_step(
@@ -806,8 +802,8 @@ def run_step(
     config = yaml.safe_load(spec.config_yaml)
     scan_prefix = None
     if config.get("generator", {}).get("scan_stages"):
-        scan_prefix, name = scan_store(preset, spec, config).rsplit("/", 1)
-        spec = replace(spec, name=name)
+        scan_prefix = prefix_join(artifact_prefix(layout.cluster), "rl-data/task-scans")
+        spec = replace(spec, name=_scan_name(preset, spec, config))
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)

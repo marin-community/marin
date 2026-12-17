@@ -1159,6 +1159,7 @@ def skyrl_step(
                 ttl_days=spec.retention.temporary_storage_ttl_days,
             )
         attempts_root = prefix_join(temporary_root, "attempts")
+        receipt_prefix = f"{EXPORTS_SUBDIRECTORY}/{attempt_id}/" if spec.version == "scan-dev" else ""
         output = SkyRLOutputPaths(
             checkpoint_root=prefix_join(
                 ctx.output_path if spec.retention.checkpoints_in_run_output else temporary_root, "checkpoints"
@@ -1166,7 +1167,7 @@ def skyrl_step(
             export_root=prefix_join(ctx.output_path, EXPORTS_SUBDIRECTORY),
             attempts_root=attempts_root,
             resolved_config_uri=prefix_join(ctx.output_path, RESOLVED_LAUNCH_FILENAME),
-            terminal_manifest_uri=prefix_join(ctx.output_path, TERMINAL_RECEIPT_FILENAME),
+            terminal_manifest_uri=prefix_join(ctx.output_path, receipt_prefix + TERMINAL_RECEIPT_FILENAME),
             # Judge traces must outlive the attempts root, which sits under the
             # TTL-managed temporary root; keep them with the durable run output.
             trace_jobs_root=prefix_join(ctx.output_path, _TRACE_JOBS_SUBDIR),

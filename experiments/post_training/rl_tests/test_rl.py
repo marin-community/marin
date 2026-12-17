@@ -217,6 +217,7 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
         store = launch["artifacts"]["export_root"]
         assert store.startswith(f'{recipe.artifact_prefix(launch["iris"]["cluster"])}/rl-data/task-scans/')
         assert store.endswith("/scan-dev/exports")
+        assert launch["artifacts"]["terminal_manifest_uri"] == f'{store}/{launch["run"]["attempt_id"]}/terminal.json'
     for name in ("speed-short", "eval-short", "data-scan", "mochi-data-scan"):
         assert configs[name]["runtime"]["entrypoint"] == "skyrl_train.entrypoints.main_generate"
 
