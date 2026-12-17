@@ -98,6 +98,8 @@ def report(chosen: list[records.RolloutRecord]) -> dict[str, Any]:
     tasks_solved = {record.task_id for record in solved}
     unsolved = sorted(task for task in by_task if task not in tasks_solved)
     counts = Counter(record.stop_reason or "none" for record in chosen)
+    solves_per_task = Counter(sum(1 for record in items if record.solved) for items in by_task.values())
+    complete = [items for items in by_task.values() if len(items) == common.ATTEMPTS_PER_TASK]
     statuses = Counter(record.grade_status for record in chosen)
     return {
         "tasks": len(by_task),
@@ -107,6 +109,17 @@ def report(chosen: list[records.RolloutRecord]) -> dict[str, Any]:
         "solve_rate": len(solved) / attempts if attempts else 0.0,
         "tasks_solved": len(tasks_solved),
         "solve_at_8": len(tasks_solved) / len(by_task) if by_task else 0.0,
+        "solve_at_8_complete_tasks": (
+            sum(1 for items in complete if any(record.solved for record in items)) / len(complete) if complete else 0.0
+        ),
+        "complete_tasks": len(complete),
+        "mean_solves_per_task": (
+            statistics.mean([sum(1 for record in items if record.solved) for items in by_task.values()])
+            if by_task
+            else 0.0
+        ),
+        "tasks_per_solve_count": {str(count): total for count, total in sorted(solves_per_task.items())},
+        "tasks_with_zero_solves": len(unsolved),
         "attempts_with_tool_calls": sum(1 for record in chosen if record.tool_calls),
         "tool_calls_total": sum(record.tool_calls for record in chosen),
         "tool_calls_per_attempt": statistics.mean([record.tool_calls for record in chosen]) if chosen else 0.0,
