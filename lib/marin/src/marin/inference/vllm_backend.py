@@ -167,6 +167,7 @@ class VllmBackend:
                 router_port=self.port,
                 wait_for_ready=False,
                 on_compilation_cache_ready=on_compilation_cache_ready,
+                log_forwarding=self.config.log_forwarding,
             ) as environment,
         ):
             yield environment
