@@ -16,6 +16,7 @@ import numpy as np
 import tensorstore as ts
 from levanter.compat.hf_checkpoints import DEFAULT_MAX_SHARD_SIZE, _shard_hf_checkpoint
 from levanter.compat.hf_export import save_host_hf_shards
+from levanter.compat.hf_generation_config import GenerationConfigDict
 from levanter.tensorstore_serialization import ARRAY_DRIVER, KVSTORE_DRIVER, build_kvstore_spec
 from levanter.utils.jax_utils import leaf_key_paths
 from rigging.filesystem.cross_region import record_transfer
@@ -31,11 +32,12 @@ from experiments.grug.moe_hero_ep.model import (
     grugmoe_inference_weight_specs,
 )
 from experiments.grug.moe_hero_ep.ops.export_metadata import (
-    EXPORT_VERSION,
     MANIFEST_FILENAME,
+    ExportImplementation,
     artifact_config,
     bf16_hf_config,
     execution_config,
+    export_request,
     prepare_export,
     split_expert_names,
     write_export_metadata,
@@ -61,6 +63,8 @@ class CpuExportConfig:
     model: GrugModelConfig
     destination: str
     source_revision: str
+    generation_config: GenerationConfigDict
+    """The generation config written with the export; it must pin the base model's EOS stop ids."""
     read_host_budget_bytes: int = DEFAULT_READ_HOST_BUDGET_BYTES
     export_host_budget_bytes: int = DEFAULT_EXPORT_HOST_BUDGET_BYTES
     max_concurrent_shards: int = 2
@@ -250,12 +254,7 @@ def export(config: CpuExportConfig, *, accept_completed: bool = False) -> None:
     """Export the checkpoint or accept a matching committed manifest on retry."""
     hf_config = bf16_hf_config(config.model)
     encoded = draccus.encode(config)
-    request = {
-        "export_version": EXPORT_VERSION,
-        "implementation": "cpu",
-        "config": artifact_config(encoded),
-        "hf_config": hf_config,
-    }
+    request = export_request(ExportImplementation.CPU, artifact_config(encoded), hf_config)
     try:
         resume = prepare_export(config.destination, request)
     except FileExistsError:

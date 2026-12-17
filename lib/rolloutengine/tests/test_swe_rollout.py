@@ -35,7 +35,9 @@ class LocalGitMachine(ShellboxMachine):
     async def run(self, command):
         if self.closed:
             raise RuntimeError("Machine is closed")
-        argv = [str(self.path(value)) if value.startswith("/") else value for value in command.argv]
+        # The program is the host's; absolute paths among its arguments are under the machine root.
+        program, *arguments = command.argv
+        argv = [program, *(str(self.path(value)) if value.startswith("/") else value for value in arguments)]
         result = await asyncio.to_thread(
             subprocess.run,
             argv,

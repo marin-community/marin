@@ -165,6 +165,7 @@ def test_contract_defects_fail_closed():
     assert rejected({**NATIVE, "question": ""}).reason.startswith("incomplete_acecode_contract")
     assert rejected({**NATIVE, "test_cases": []}).reason.startswith("invalid_test_cases")
     assert rejected({**NATIVE, "test_cases": ["x = 1"]}).reason.startswith("non_assert_test_case")
+    assert rejected({**NATIVE, "test_cases": ["assert ("]}).reason.startswith("unparseable_test_case")
     assert rejected({**NATIVE, "id": ""}).reason.startswith("invalid_acecode_metadata")
     assert rejected({"question": NATIVE["question"]}).reason.startswith("incomplete_acecode_contract")
 

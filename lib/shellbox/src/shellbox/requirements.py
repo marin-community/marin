@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from shellbox.image import DockerBuildContext, DockerfileSource, RegistryImage, TaskResource
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
+    Backend,
     CommandSemantics,
     HostImage,
     MachineCapability,
@@ -92,12 +93,20 @@ class MachineRequirements(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     capabilities: tuple[str, ...] = ()
+    required_backend: Backend | None = Field(default=None, exclude_if=lambda value: value is None)
     command_semantics: CommandSemantics | None = None
     docker_image: str | None = Field(default=None, pattern=DOCKER_IMAGE_PATTERN)
     docker_build: DockerBuildContext | None = None
     working_directory: str | None = None
     execution_user: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     network: NetworkPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    offline_after_setup: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Allow the network only for setup: the machine's egress is blocked before the agent's first turn.
+
+    The oracle and grader run offline too. A test command that downloads something on its first run (a module cache
+    in another user's home, a package manager fetched by corepack) then fails and is graded 0, not left ungraded, so
+    setup must prefetch everything the tests need where the grader can read it.
+    """
     cpus: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     memory_mb: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     storage_mb: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
@@ -129,6 +138,8 @@ class MachineRequirements(BaseModel):
             raise ValueError("Capabilities must be unique")
         if self.working_directory is not None:
             validate_workspace_path(self.working_directory)
+        if self.offline_after_setup and self.network is not NetworkPolicy.ALLOW:
+            raise ValueError("Blocking the network after setup requires a task that allows network for setup")
         if self.services:
             if self.docker_image is None and self.docker_build is None:
                 raise ValueError("Services require a primary image or build context")
@@ -168,6 +179,8 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
     capabilities = MachineCapability.from_names((*requirements.capabilities, requirements.command_semantics.value))
     if requirements.network is NetworkPolicy.ALLOW:
         capabilities |= MachineCapability.NETWORK
+    if requirements.offline_after_setup:
+        capabilities |= MachineCapability.NETWORK_CUTOFF
     return replace(
         spec,
         source=requirements.package_spec if requirements.package_spec is not None else spec.source,
@@ -179,6 +192,8 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
         required_command_user=requirements.execution_user,
         capabilities=spec.capabilities | capabilities,
         required_image=requirements.docker_image,
+        required_backend=requirements.required_backend,
+        offline_after_setup=requirements.offline_after_setup,
     )
 
 

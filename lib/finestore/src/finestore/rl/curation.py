@@ -184,11 +184,13 @@ class SourceOrigin(StrEnum):
     POLARIS_PROJECT = "POLARIS-Project"
     PRIME_RL = "PRIME-RL"
     PRIME_INTELLECT = "PrimeIntellect"
+    PRINCETON_PLI = "PrincetonPLI"
     PROJECT_NUMINA = "project-numina"
     REASONING_GYM = "Reasoning Gym"
     RST = "RST"
     SCALE_AI = "ScaleAI"
     SWE_REBENCH = "SWE-rebench"
+    SYNTHLABS = "SynthLabs"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
     TEVATRON = "Tevatron"
@@ -205,6 +207,7 @@ class SourceOrigin(StrEnum):
     MIROVERSE = "MiroVerse"
     OPENGCUA = "OpenGCUA"
     PAFITIS = "pafitis"
+    DLAB_SPP = "dlab-spp"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:

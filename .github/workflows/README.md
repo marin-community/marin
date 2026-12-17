@@ -2,36 +2,11 @@
 
 This directory contains thin trigger YAML around behavior implemented in `scripts/ci/`. See the design at `.agents/projects/workflow_scripts/design.md` and contracts at `.agents/projects/workflow_scripts/spec.md`.
 
-## Pulumi service rollouts
-
-`ops-pulumi-rollout.yaml` runs
-`uv run --all-packages --extra deploy --frozen marin-deploy <service> rollout` for
-registered service projects after their source paths change on `main`.
-`scripts/ci/pulumi_rollouts.py` maps each service to its Pulumi directory, deploy
-identity, tests, and additional source roots.
-The registry currently covers Ducky, Echo, EvalDash, Grafana, and XProf. Add one `Rollout` entry when
-another service should deploy through this workflow.
-
-For an `IrisService`, every registered shared source root must also be present in that
-service's `code_paths`. The rollout selector starts the shared deploy command;
-`code_paths` changes the `command.local.Command` input that resubmits the Iris job.
-
-Pull requests run each affected service's registered pytest path. Manual dispatch selects one
-registered service and accepts a deploy-generation override for Ducky and XProf. Ducky and
-XProf still read their runtime credentials from GitHub Actions secrets; the rollout job exposes
-those values only to the matching matrix entry.
-
-Run one stack manually from `main` with:
-
-```bash
-gh workflow run ops-pulumi-rollout.yaml --ref main -f service=echo
-```
-
 ## Pull request reviews
 
 The GitHub App webhook starts Loom sessions for holistic review and agentic
-lint. The rules and rollout steps live in the
-[Loom deployment guide](../../infra/loom/README.md#pull-request-webhook-rules).
+lint. Deployment and manifest reconciliation steps live in the
+[Loom CoreWeave guide](../../infra/loom-cw/README.md).
 
 Agentic lint runs when a PR from this repository opens, reopens, or becomes
 ready for review without the `agentic-lint` label. Draft PRs are eligible.
@@ -210,10 +185,8 @@ dependencies, or CI tooling changes. It checks the nested lock and runs the
 packaging, launcher, and verifier tests in SkyRL's CPU environment. GPU smoke
 tests run separately; see `docs/dev-guide/skyrl.md`.
 
-`Marin - SkyRL Nightly` runs OPD, Grug/Megatron and asynchronous GPU CatCount
-at 09:00 UTC. The Grug CUTLASS case runs weekly or by manual selection.
 `Marin - SkyRL CPU Nightly` runs CatCount learning and checkpoint/resume gates
-at 06:00 UTC. Both use the checked-out nested runtime and its independent lock.
+at 06:00 UTC using the checked-out nested runtime and its independent lock.
 
 ## External dependency updates
 

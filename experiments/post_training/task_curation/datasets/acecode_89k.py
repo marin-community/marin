@@ -26,7 +26,7 @@ SHARD_COUNT = 11
 FILES = tuple(f"data/train-{index:05d}-of-{SHARD_COUNT:05d}.parquet" for index in range(SHARD_COUNT))
 REVISION = "13216309a9f6cb40b60cb1a9750071efeac414ad"
 SOURCE_ID = "Tiger-lab:AceCode-89K"
-VERSION = "acecode-assert-grader-v3"
+VERSION = "acecode-assert-grader-v4"
 GRADER_IMAGE = (
     "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab"
 )
@@ -35,9 +35,17 @@ COMPLETION_INSTRUCTION = "\nReturn the complete Python solution in this format:\
 ACECODE_GRADE = grade_script(HERE / "acecode_grade.py")
 
 
-def checks_only_none(case: str) -> bool:
-    """Whether the case is ``assert <call> == None`` or ``assert <call> is None``."""
-    body = ast.parse(case).body
+def parsed_case(case: str) -> ast.Module | None:
+    """The case parsed as Python, or ``None`` when it does not parse."""
+    try:
+        return ast.parse(case)
+    except SyntaxError:
+        return None
+
+
+def checks_only_none(module: ast.Module) -> bool:
+    """Whether the parsed case is one ``assert <call> == None`` or ``assert <call> is None``."""
+    body = module.body
     test = body[0].test if len(body) == 1 and isinstance(body[0], ast.Assert) else None
     return (
         isinstance(test, ast.Compare)
@@ -60,9 +68,15 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
     for case in cases:
         if not case.lstrip().startswith("assert"):
             return source_defect("non_assert_test_case", "Every test case must be an assert statement")
+    modules = []
+    for case in cases:
+        module = parsed_case(case)
+        if module is None:
+            return source_defect("unparseable_test_case", "Every test case must parse as Python")
+        modules.append(module)
     if not isinstance(native["id"], str) or not native["id"].strip():
         return source_defect("invalid_acecode_metadata", "The id must be a nonempty string")
-    if all(checks_only_none(case) for case in cases):
+    if all(checks_only_none(module) for module in modules):
         return source_defect("none_only_test_cases", "Every case accepts a no-op function returning None")
     config = {"test_cases": cases, "task_id": native["id"], "answer_path": DEFAULT_OUTPUT}
     package = script_package(

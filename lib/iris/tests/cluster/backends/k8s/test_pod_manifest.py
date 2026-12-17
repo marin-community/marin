@@ -21,7 +21,7 @@ from iris.cluster.constraints import Constraint, ConstraintOp
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.task_state import RunningTaskEntry
 from iris.cluster.egress import parse_egress_rules
-from iris.cluster.platforms.k8s.constants import EGRESS_LABEL, RDMA_RESOURCE
+from iris.cluster.platforms.k8s.constants import EGRESS_LABEL, RDMA_RESOURCE, SECRET_FILE_MODE, SECRET_GROUP
 from iris.cluster.platforms.k8s.coreweave_topology import (
     COSCHEDULE_NVLINK_DOMAIN,
     CW_LABEL_NVLINK_DOMAIN,
@@ -218,7 +218,7 @@ def test_task_output_policy_adds_uploader_and_dedicated_volume() -> None:
     request.environment.secrets.update({"CW_KEY_ID": "user-key", "CW_KEY_SECRET": "user-secret"})
     manifest = _build_pod_manifest(
         request,
-        pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy(), require_coreweave_credentials=True),
+        pod_config(logship_image="iris-controller", task_outputs=TaskOutputPolicy()),
     )
 
     uploader = next(container for container in manifest["spec"]["containers"] if container["name"] == "output-uploader")
@@ -1176,6 +1176,44 @@ def test_privileged_profile_applied_to_pod_manifest():
     assert manifest["spec"]["containers"][0]["securityContext"]["privileged"] is True
 
 
+def test_userns_pod_uses_user_namespace_without_host_network():
+    """USERNS isolates the pod in a user namespace, drops hostNetwork, and keeps cluster resources."""
+    req = make_run_req("/my-job/task-0")
+    req.container_profile = job_pb2.CONTAINER_PROFILE_USERNS
+    req.environment.env_vars["TASK_VAR"] = "1"
+    config = pod_config(
+        controller_address="http://ctrl:8080",
+        task_env={"MARIN_PREFIX": "s3://bucket/prefix"},
+        task_outputs=TaskOutputPolicy(),
+        service_account="iris-task",
+        host_network=True,
+    )
+    manifest = _build_pod_manifest(req, config)
+    spec = manifest["spec"]
+    task = spec["containers"][0]
+    ctx = task["securityContext"]
+    env = {e["name"]: e.get("value") for e in task["env"]}
+
+    assert spec["hostUsers"] is False
+    assert "hostNetwork" not in spec
+    assert "dnsPolicy" not in spec
+    assert "runtimeClassName" not in spec
+    assert "privileged" not in ctx
+    assert ctx["procMount"] == "Unmasked"
+    assert ctx["allowPrivilegeEscalation"] is False
+    assert ctx["seccompProfile"] == {"type": "Unconfined"}
+    assert ctx["appArmorProfile"] == {"type": "Unconfined"}
+    assert {"SYS_PTRACE", "SYS_ADMIN", "NET_ADMIN"} <= set(ctx["capabilities"]["add"])
+    assert env["TASK_VAR"] == "1"
+    assert env["MARIN_PREFIX"] == "s3://bucket/prefix"
+    assert env["IRIS_CONTROLLER_ADDRESS"] == "http://ctrl:8080"
+    assert spec["serviceAccountName"] == "iris-task"
+    cache_mount = next(m for m in task["volumeMounts"] if m["mountPath"] == env["UV_CACHE_DIR"])
+    assert any(v["name"] == cache_mount["name"] and "hostPath" in v for v in spec["volumes"])
+    assert {c["name"] for c in spec["containers"]} == {"task", "output-uploader"}
+    assert any(c["name"] == "log-shipper" for c in spec["initContainers"])
+
+
 def test_legacy_gvisor_pod_preserves_runtime_and_cluster_resources():
     req = make_run_req("/my-job/task-0")
     req.container_profile = 5
@@ -1228,7 +1266,6 @@ def test_sandbox_pod_carries_nothing_from_the_cluster(egress, label):
         controller_address="http://ctrl:8080",
         task_env={"MARIN_PREFIX": "s3://bucket/prefix"},
         task_outputs=TaskOutputPolicy(),
-        require_coreweave_credentials=True,
         service_account="iris-task",
         host_network=True,
     )
@@ -2175,12 +2212,6 @@ def test_pod_manifest_floors_an_unset_band_at_interactive():
     assert manifest["spec"]["priorityClassName"] == "iris-interactive"
 
 
-def test_coreweave_retry_without_stored_keys_is_rejected() -> None:
-    request = make_run_req("/user/queued-before-upgrade/0", attempt_id=1)
-    update = _rejected_dispatch(request, pod_config(require_coreweave_credentials=True))
-    assert "https://console.coreweave.com/object-storage/access-keys" in update.error
-
-
 @pytest.mark.parametrize("disk_bytes", [512 * 1024**2, 2305 * 1024**2])
 def test_sandbox_pod_enforces_exact_declared_disk_and_cpu(disk_bytes: int) -> None:
     req = make_run_req("/storage/0", cpu_mc=1500)
@@ -2317,3 +2348,158 @@ def test_pod_workdir_mount_preserves_prepared_sandbox_image(sandbox: bool, stage
     assert any(mount["mountPath"] == "/app" for mount in mounts) is expects_workdir
     volumes = manifest["spec"]["volumes"]
     assert any(volume["name"] == "workdir" for volume in volumes) is expects_workdir
+
+
+def test_openbao_secrets_mount_memory_emptydir_without_etcd_secret_or_jwt() -> None:
+    req = make_run_req("/alice/openbao-job/0")
+    req.task_token = "iris-task-jwt-token"
+    req.environment.secret_refs.extend(
+        [
+            "secret/tasks/teams/research/wandb",
+            "secret/tasks/users/alice@openathena.ai/hf",
+        ]
+    )
+
+    updates, resources = _dispatch(
+        req,
+        pod_config(
+            logship_image="ghcr.io/marin/iris-controller:test",
+            controller_address="http://iris-controller:8080",
+        ),
+    )
+    assert updates == []
+    assert len(resources[K8sResource.PODS]) == 1
+    pod = resources[K8sResource.PODS][0]
+    spec = pod["spec"]
+
+    volumes = {v["name"]: v for v in spec["volumes"]}
+    assert volumes["job-secrets"]["emptyDir"]["medium"] == "Memory"
+    assert "secret" not in volumes["job-secrets"]
+    assert "openbao-jwt" not in volumes
+    assert "job-inline-secrets" not in volumes
+    assert spec["securityContext"] == {"fsGroup": SECRET_GROUP}
+
+    init_by_name = {c["name"]: c for c in spec["initContainers"]}
+    fetch = init_by_name["fetch-secrets"]
+    assert fetch["image"] == "ghcr.io/marin/iris-controller:test"
+    assert fetch["terminationMessagePolicy"] == "FallbackToLogsOnError"
+    assert fetch["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
+    assert fetch["command"] == [
+        ".venv/bin/python",
+        "-m",
+        "iris.cluster.fetch_secrets",
+        "--output-dir",
+        "/run/rigging/secrets",
+        "--file-mode",
+        f"{SECRET_FILE_MODE:04o}",
+    ]
+    fetch_env = {e["name"]: e["value"] for e in fetch["env"]}
+    assert fetch_env == {
+        "IRIS_CONTROLLER_ADDRESS": "http://iris-controller:8080",
+        "IRIS_TASK_TOKEN": "iris-task-jwt-token",
+    }
+    fetch_mounts = {m["name"]: m for m in fetch["volumeMounts"]}
+    assert fetch_mounts == {"job-secrets": {"name": "job-secrets", "mountPath": "/run/rigging/secrets"}}
+
+    # Main task container mounts ONLY /run/rigging/secrets (tmpfs) and exports all native AWS/HF vars.
+    main_container = spec["containers"][0]
+    main_mounts = {m["name"]: m for m in main_container["volumeMounts"]}
+    assert main_mounts["job-secrets"] == {"name": "job-secrets", "mountPath": "/run/rigging/secrets", "readOnly": True}
+    script = main_container["command"][2]
+    assert "HF_TOKEN_PATH" in script
+    assert "AWS_SHARED_CREDENTIALS_FILE" in script
+    assert "AWS_CONFIG_FILE" in script
+
+    # No legacy/broker secrets and no custom egress policy => zero K8s Secrets created in etcd.
+    assert resources[K8sResource.SECRETS] == []
+
+
+def test_openbao_secrets_merge_broker_secrets_without_exposing_secret_volume_to_main_container() -> None:
+    req = make_run_req("/alice/openbao-with-broker/0")
+    req.task_token = "iris-task-jwt-token"
+    req.environment.secret_refs.append("secret/tasks/users/alice@openathena.ai/hf")
+    req.environment.secrets["CW_KEY_ID"] = "cw-key"
+    req.environment.secrets["CW_KEY_SECRET"] = "cw-secret"
+
+    updates, resources = _dispatch(
+        req,
+        pod_config(
+            logship_image="ghcr.io/marin/iris-controller:test",
+            controller_address="http://iris-controller:8080",
+        ),
+    )
+    assert updates == []
+    spec = resources[K8sResource.PODS][0]["spec"]
+    fetch = next(c for c in spec["initContainers"] if c["name"] == "fetch-secrets")
+    assert "--merge-dir" in fetch["command"]
+    assert fetch["command"][fetch["command"].index("--merge-dir") + 1] == "/run/rigging/inline-secrets"
+    fetch_mounts = {m["name"]: m for m in fetch["volumeMounts"]}
+    assert fetch_mounts["job-inline-secrets"] == {
+        "name": "job-inline-secrets",
+        "mountPath": "/run/rigging/inline-secrets",
+        "readOnly": True,
+    }
+    main_mounts = {m["name"]: m for m in spec["containers"][0]["volumeMounts"]}
+    assert "job-inline-secrets" not in main_mounts
+
+    assert len(resources[K8sResource.SECRETS]) == 1
+    assert "openbao-jwt" not in resources[K8sResource.SECRETS][0]["data"]
+    assert "CW_KEY_ID" in resources[K8sResource.SECRETS][0]["data"]
+
+
+@pytest.mark.parametrize(
+    ("mutate_req", "controller_address", "expected_error"),
+    [
+        (lambda _req: None, "http://iris-controller:8080", "task_token"),
+        (lambda req: setattr(req, "task_token", "tok"), None, "controller_address"),
+        (
+            lambda req: (
+                setattr(req, "task_token", "tok"),
+                setattr(req, "egress_policy", job_pb2.EGRESS_POLICY_NONE),
+            ),
+            "http://iris-controller:8080",
+            "CLUSTER or ALLOWLIST",
+        ),
+        (
+            lambda req: (
+                setattr(req, "task_token", "tok"),
+                setattr(req, "egress_policy", job_pb2.EGRESS_POLICY_INTERNET),
+            ),
+            "http://iris-controller:8080",
+            "CLUSTER or ALLOWLIST",
+        ),
+        (
+            lambda req: (
+                setattr(req, "task_token", "tok"),
+                setattr(req, "container_profile", job_pb2.CONTAINER_PROFILE_SANDBOX),
+            ),
+            "http://iris-controller:8080",
+            "CLUSTER or ALLOWLIST",
+        ),
+    ],
+)
+def test_openbao_secrets_fail_closed_on_missing_prerequisites_or_isolated_egress(
+    mutate_req,
+    controller_address: str | None,
+    expected_error: str,
+) -> None:
+    req = make_run_req("/alice/openbao-invalid/0")
+    req.environment.secret_refs.append("secret/tasks/users/alice@openathena.ai/hf")
+    mutate_req(req)
+
+    updates, resources = _dispatch(
+        req,
+        pod_config(
+            logship_image="ghcr.io/marin/iris-controller:test",
+            controller_address=controller_address,
+        ),
+    )
+    assert len(updates) == 1
+    assert updates[0].new_state == job_pb2.TASK_STATE_FAILED
+    assert expected_error in (updates[0].error or "")
+    assert resources[K8sResource.PODS] == []

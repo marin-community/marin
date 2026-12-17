@@ -45,7 +45,8 @@ SUPERHUMAN_REVISION = "9b620a92886b3a7655b30ddcfe36e725e9596509"
 ANSWERBENCH_SHA256 = "275877a9d988d85278fad3a5f8a41d7f83393a60bf259531ec0a5161e6b21cf9"
 # proofbench_v2 (2025-05-29) fixes a typo in PB-Advanced-022.
 PROOFBENCH_SHA256 = "aa8b813dbd4068137e3d165e5da228f6e0e1cc85a91c37883e1791b954e43af0"
-VERSION = "2026.11.24"
+ANSWERBENCH_VERSION = "2026.11.24"
+PROOFBENCH_VERSION = "2026.12.14.1"
 PROOF_SCORE = Metric(name="score", kind=MetricKind.CONTINUOUS, higher_is_better=True)
 
 
@@ -55,6 +56,7 @@ def _source(
     benchmark: str,
     filename: str,
     sha256: str,
+    version: str,
     select: RowSelector | None,
     convert: Converter,
     item_builder: Callable[[TaskSpec], EvaluationItem],
@@ -83,13 +85,13 @@ def _source(
                     select=select,
                 ),
                 convert=convert,
-                version=VERSION,
+                version=version,
                 intended_use=IntendedUse.EVAL,
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
                 requires_judge=True,
-                version=VERSION,
+                version=version,
                 operation=OperationKind.CHAT_GENERATION,
                 # The paper does not publish solver sampling; keep each model's served defaults and
                 # let the run's token budget bound generation.
@@ -119,6 +121,7 @@ def answerbench_source(*, trials: int) -> RlDataSource[EvaluationCorpusRecipe]:
         benchmark="IMO-AnswerBench",
         filename="answerbench_v2.csv",
         sha256=ANSWERBENCH_SHA256,
+        version=ANSWERBENCH_VERSION,
         select=answerbench_row_selected,
         convert=convert_answerbench,
         item_builder=answerbench_item,
@@ -134,6 +137,7 @@ def proofbench_source(*, trials: int) -> RlDataSource[EvaluationCorpusRecipe]:
         benchmark="IMO-ProofBench",
         filename="proofbench_v2.csv",
         sha256=PROOFBENCH_SHA256,
+        version=PROOFBENCH_VERSION,
         select=None,
         convert=convert_proofbench,
         item_builder=proofbench_item,
