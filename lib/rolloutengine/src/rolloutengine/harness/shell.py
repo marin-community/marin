@@ -251,18 +251,12 @@ class ShellHarness(Harness):
             if transition.done:
                 session.record(observations=transition.observations, metrics=transition.metrics)
                 return
-            batch = (
-                tuple(
-                    zip(
-                        (_tool_action(call, shell_tool) for call in message.calls),
-                        (observation["content"] for observation in transition.observations),
-                        strict=True,
-                    )
-                )
+            actions = (
+                tuple(_tool_action(call, shell_tool) for call in message.calls)
                 if context.limits.repeat_stall_copies is not None
-                else None
+                else ()
             )
-            turn = await session.reply(transition.observations, tool_batch=batch)
+            turn = await session.reply(transition.observations, tool_actions=actions)
 
 
 class _ShellToolSession:

@@ -1468,10 +1468,7 @@ async def test_rollout_limits_win_on_the_tool_stall_boundary(limits, reason, mon
                     with pytest.raises(asyncio.CancelledError):
                         await asyncio.Future()
                 turn = await session.reply(
-                    observations,
-                    tool_batch=(
-                        (ToolAction("shell", '{"command": "cat notes.txt"}', is_wait=False), "unchanged output"),
-                    ),
+                    observations, tool_actions=(ToolAction("shell", '{"command": "cat notes.txt"}', is_wait=False),)
                 )
 
     class Model(ReplayModel):

@@ -267,7 +267,6 @@ class TerminusResponseParser(Protocol):
 
 
 def terminus_parser(kind: TerminusParser) -> TerminusResponseParser:
-    """The parser for one Terminus response format."""
     match kind:
         case TerminusParser.JSON:
             return TerminusJSONPlainParser()

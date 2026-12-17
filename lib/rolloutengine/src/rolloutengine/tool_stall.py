@@ -3,6 +3,7 @@
 
 """Detect repeated batches of tool actions and observations."""
 
+import json
 import re
 from collections import deque
 from dataclasses import dataclass
@@ -40,6 +41,24 @@ class ToolAction:
 
 type ToolBatch = tuple[tuple[ToolAction, str], ...]
 """The ordered calls and exact result contents of one completed tool turn."""
+
+
+def completed_batch(
+    actions: tuple[ToolAction, ...],
+    observations: tuple[dict, ...],
+) -> ToolBatch | None:
+    """Pair a turn's calls with its results, or with the turn's joined observations.
+
+    A harness that returns one result per call gets one batch entry per call. An agent harness reports the
+    messages that answered its turn, so every call shares the exact contents of those messages.
+    """
+    if not actions:
+        return None
+    contents = [observation.get("content") for observation in observations]
+    if len(contents) == len(actions):
+        return tuple(zip(actions, contents, strict=True))
+    joined = json.dumps(contents, default=str)
+    return tuple((action, joined) for action in actions)
 
 
 class ToolStallWindow:

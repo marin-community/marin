@@ -16,7 +16,7 @@ from shellbox.machine import Machine, MachineCapability
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.models import ContextRecovery, EventSink, ModelTurn, Prompt, RolloutLimits
-from rolloutengine.tool_stall import ToolBatch
+from rolloutengine.tool_stall import ToolAction
 
 OUTPUT_LIMIT_OPTION_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
@@ -85,12 +85,12 @@ class ModelSession(Protocol):
     raises, so a harness that asks again in a loop does not stop other attempts.
     """
 
-    async def start(self, prompt: Prompt, *, tool_batch: ToolBatch | None = None) -> ModelTurn:
+    async def start(self, prompt: Prompt, *, tool_actions: tuple[ToolAction, ...] = ()) -> ModelTurn:
         """Start a new conversation with ``prompt`` and return the model's turn.
 
         A later ``start`` replaces the chat, for example after the harness makes its history shorter or
-        changes its tools. The rollout keeps the earlier conversations. ``tool_batch`` is the completed
-        turn that this request answers, when the harness has one; the optional stall limit checks it.
+        changes its tools. The rollout keeps the earlier conversations. ``tool_actions`` are the calls of
+        the completed turn that this request answers, for the optional stall limit.
         """
         ...
 
@@ -100,14 +100,14 @@ class ModelSession(Protocol):
         *,
         token_ids: tuple[int, ...] | None = None,
         options: dict[str, Any] | None = None,
-        tool_batch: ToolBatch | None = None,
+        tool_actions: tuple[ToolAction, ...] = (),
     ) -> ModelTurn:
         """Send ``observations`` after the model's last message, and return the next turn.
 
         ``token_ids`` pins the exact tokens of the next prompt. They must start with the tokens served so far:
         under ``TraceMode.EXACT_TOKENS``, other tokens break the token contract before the request is sent.
         ``options`` supplies the full options for the request. Only the output limits may change.
-        ``tool_batch`` is the completed turn's calls and result contents, to apply the optional stall limit.
+        ``tool_actions`` are the completed turn's calls, to apply the optional stall limit.
         """
         ...
 

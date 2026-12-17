@@ -55,7 +55,7 @@ from rolloutengine.models import (
     Transition,
     TransitionCompleted,
 )
-from rolloutengine.tool_stall import ToolBatch, ToolStallWindow
+from rolloutengine.tool_stall import ToolAction, ToolBatch, ToolStallWindow, completed_batch
 from rolloutengine.trace import _token_trace
 
 ADVANCE_INCOMPLETE = "advance_incomplete"
@@ -251,7 +251,7 @@ class _Recorder:
             return conversation.record(self._incomplete())
         return next((record for record in reversed(self.earlier) if record.steps), None)
 
-    async def start(self, prompt: Prompt, *, tool_batch: ToolBatch | None = None) -> ModelTurn:
+    async def start(self, prompt: Prompt, *, tool_actions: tuple[ToolAction, ...] = ()) -> ModelTurn:
         await self._enter()
         current = self.conversation
         if current is not None and (
@@ -259,11 +259,12 @@ class _Recorder:
         ):
             # The turn and token limits end the attempt before a new conversation. A length stop does not.
             self._stop_at_limit(self.step_observations, None)
-        self._check_stall(self.step_observations, None, tool_batch)
+        batch = completed_batch(tool_actions, self.step_observations)
+        self._check_stall(self.step_observations, None, batch)
         if current is None:
             self.begin_turn_budget()
         conversation = _Conversation(prompt, self.mode)
-        request = _Request(self.step_observations, None, conversation, self._waited(), tool_batch)
+        request = _Request(self.step_observations, None, conversation, self._waited(), batch)
         return await self._send(request, conversation.request((), prompt.token_ids))
 
     def begin_turn_budget(self) -> None:
@@ -278,7 +279,7 @@ class _Recorder:
         *,
         token_ids: tuple[int, ...] | None = None,
         options: dict[str, Any] | None = None,
-        tool_batch: ToolBatch | None = None,
+        tool_actions: tuple[ToolAction, ...] = (),
     ) -> ModelTurn:
         await self._enter()
         conversation = self.conversation
@@ -301,8 +302,9 @@ class _Recorder:
             self._end_step(done=False, observations=observations, token_ids=token_ids, waited=self._waited())
             self.model_error = RolloutContractError("Pinned prompt tokens must start with the tokens served so far")
             raise RolloutEnded("The pinned prompt broke the token contract") from self.model_error
-        self._check_stall(observations, token_ids, tool_batch)
-        request = _Request(observations, token_ids, None, self._waited(), tool_batch)
+        batch = completed_batch(tool_actions, observations)
+        self._check_stall(observations, token_ids, batch)
+        request = _Request(observations, token_ids, None, self._waited(), batch)
         model_request = conversation.request(observations, token_ids)
         if options is not None:
             model_request = replace(model_request, options=options)

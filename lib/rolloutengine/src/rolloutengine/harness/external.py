@@ -5,7 +5,7 @@
 
 import asyncio
 import json
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
@@ -16,7 +16,7 @@ from rolloutengine.cleanup import _retain_task
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, reply_options_match
 from rolloutengine.harness.shell import task_prompt
 from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, ModelTurn, Prompt, RolloutEnded, RolloutLimits
-from rolloutengine.tool_stall import ToolAction, ToolBatch, is_wait_command
+from rolloutengine.tool_stall import ToolAction, is_wait_command
 
 _SHELL_TOOL_NAMES = frozenset({"bash", "execute_bash", "execute_command", "shell"})
 """Tool names whose ``command`` argument decides whether the action only waits."""
@@ -81,19 +81,6 @@ def _normalized_tool_call(call: dict[str, Any]) -> dict[str, Any]:
     except json.JSONDecodeError:
         return call
     return {**call, "function": {**function, "arguments": arguments}}
-
-
-def _completed_batch(
-    message: Mapping[str, Any],
-    observations: Sequence[Mapping[str, Any]],
-    stall_actions: StallActions,
-) -> ToolBatch | None:
-    """The calls of one assistant message and the exact contents of the messages that answer them."""
-    actions = stall_actions(message)
-    if not actions:
-        return None
-    observed = json.dumps([[message.get("role", ""), message.get("content")] for message in observations], default=str)
-    return tuple((action, observed) for action in actions)
 
 
 def default_stall_actions(message: Mapping[str, Any]) -> tuple[ToolAction, ...]:
@@ -192,11 +179,12 @@ async def complete_agent_prompt(
 ) -> ModelTurn:
     """Serve an external agent's prompt as a repeat, reply, or new conversation.
 
-    A prompt that extends the last turn exactly is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose
-    messages match it after normalization, unless that turn was cut by its output limit. ``length_stop``
-    decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
-    conversation. A request that answers the last turn carries that turn's calls and the messages the agent
-    added, so the session's optional stall limit sees them even when the prompt restarts the conversation.
+    A prompt that repeats the last turn's messages exactly, with the same options, is a reply. Under
+    ``ReplyMatch.NORMALIZED``, so is one whose messages match after normalization, unless that turn was cut by
+    its output limit. ``length_stop`` decides whether a prompt that extends a cut turn exactly is a reply,
+    which ends the attempt, or a new conversation. A request that answers the last turn reports that turn's
+    calls and, on the new-conversation path, records the messages the agent added, so the session's optional
+    stall limit sees them even when the prompt restarts the conversation.
     """
     if last is None:
         return await session.start(prompt)
@@ -208,7 +196,7 @@ async def complete_agent_prompt(
     cut = turn.stop_reason == LENGTH_STOP_REASON
     extends_history = _messages_equal(prefix, history)
     observations = prompt.messages[len(history) :] if extends_history else ()
-    batch = _completed_batch(turn.message, observations, stall_actions) if extends_history and stall_actions else None
+    actions = stall_actions(turn.message) if extends_history and stall_actions is not None else ()
     exact_reply = (
         prefix == history
         and prompt.options == previous.options
@@ -222,8 +210,12 @@ async def complete_agent_prompt(
         and extends_history
     )
     if exact_reply or text_reply:
-        return await session.reply(observations, token_ids=prompt.token_ids, options=prompt.options, tool_batch=batch)
-    return await session.start(prompt, tool_batch=batch)
+        return await session.reply(
+            observations, token_ids=prompt.token_ids, options=prompt.options, tool_actions=actions
+        )
+    if observations and actions:
+        session.record(observations=observations)
+    return await session.start(prompt, tool_actions=actions)
 
 
 class _Completions:

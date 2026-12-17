@@ -12,7 +12,13 @@ from rolloutengine.harness.external import AgentHarness, ReplyMatch, default_sta
 from rolloutengine.models import Prompt
 from rolloutengine.test_support import ReplayModel, arithmetic_task, engine, rollout_spec, tool_call
 
-STALL = {"repeat_stall_copies": 3}
+TURNS = 8
+
+
+def stall_limits() -> dict:
+    return {"repeat_stall_copies": 3}
+
+
 TERMINUS_JSON = terminus_stall_actions(TerminusParser.JSON)
 TERMINUS_XML = terminus_stall_actions(TerminusParser.XML)
 
@@ -58,33 +64,33 @@ async def run_agent(agent, model, limits, *, actions=default_stall_actions, repl
     ],
 )
 async def test_agent_stall_stop_fires_on_repeated_actions(actions, content):
-    model = ReplayModel([{"role": "assistant", "content": content}] * 8)
-    result = await run_agent(replay_agent(8, model.messages), model, STALL, actions=actions)
+    model = ReplayModel([{"role": "assistant", "content": content}] * TURNS)
+    result = await run_agent(replay_agent(TURNS, model.messages), model, stall_limits(), actions=actions)
 
     assert result.rollout.stop_reason == "repeat_stall"
     assert len(model.requests) == 3
 
 
 async def test_stopped_agent_is_still_graded():
-    model = ReplayModel([{"role": "assistant", "content": "12"}] * 8)
-    result = await run_agent(replay_agent(8, model.messages), model, STALL)
+    model = ReplayModel([{"role": "assistant", "content": "12"}] * TURNS)
+    result = await run_agent(replay_agent(TURNS, model.messages), model, stall_limits())
 
     assert result.rollout.stop_reason == "repeat_stall"
     assert result.grade.reward == 1.0
 
 
 async def test_changed_observation_prevents_a_stall():
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * 8)
+    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
 
     async def agent(_context, completion):
         messages = [{"role": "user", "content": "What is six plus six?"}]
-        for index in range(8):
+        for index in range(TURNS):
             turn = await completion(Prompt(tuple(messages), {}))
             messages.extend([dict(turn.message), {"role": "user", "content": f"output {index}"}])
 
-    result = await run_agent(agent, model, STALL, actions=TERMINUS_JSON)
+    result = await run_agent(agent, model, stall_limits(), actions=TERMINUS_JSON)
     assert result.rollout.stop_reason == "stop"
-    assert len(model.requests) == 8
+    assert len(model.requests) == TURNS
 
 
 @pytest.mark.parametrize(
@@ -99,37 +105,37 @@ async def test_changed_observation_prevents_a_stall():
     ],
 )
 async def test_wait_only_actions_never_stall(actions, message):
-    model = ReplayModel([message] * 8)
-    result = await run_agent(replay_agent(8, model.messages), model, STALL, actions=actions)
+    model = ReplayModel([message] * TURNS)
+    result = await run_agent(replay_agent(TURNS, model.messages), model, stall_limits(), actions=actions)
     assert result.rollout.stop_reason == "stop"
 
 
 async def test_repeated_tool_actions_stall():
-    model = ReplayModel([tool_call("bash", {"command": "cat notes.txt"}, call_id="0")] * 8)
-    result = await run_agent(replay_agent(8, model.messages), model, STALL)
+    model = ReplayModel([tool_call("bash", {"command": "cat notes.txt"}, call_id="0")] * TURNS)
+    result = await run_agent(replay_agent(TURNS, model.messages), model, stall_limits())
     assert result.rollout.stop_reason == "repeat_stall"
 
 
 async def test_stall_is_off_by_default():
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * 8)
-    result = await run_agent(replay_agent(8, model.messages), model, {}, actions=TERMINUS_JSON)
+    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
+    result = await run_agent(replay_agent(TURNS, model.messages), model, {}, actions=TERMINUS_JSON)
     assert result.rollout.stop_reason == "stop"
-    assert len(model.requests) == 8
+    assert len(model.requests) == TURNS
 
 
 async def test_budget_reaches_before_the_stall():
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * 8)
+    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
     result = await run_agent(
-        replay_agent(8, model.messages), model, {**STALL, "max_total_tokens": 1}, actions=TERMINUS_JSON
+        replay_agent(TURNS, model.messages), model, {**stall_limits(), "max_total_tokens": 1}, actions=TERMINUS_JSON
     )
     assert result.rollout.stop_reason == "budget_reached"
 
 
 async def test_empty_annotations_keep_one_conversation_without_a_stall_limit():
     """A reply that only adds empty annotations matches the history, whatever the stall limit."""
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * 8)
+    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
     result = await run_agent(
-        replay_agent(8, model.messages, annotated=True),
+        replay_agent(TURNS, model.messages, annotated=True),
         model,
         {},
         actions=TERMINUS_JSON,
@@ -138,13 +144,15 @@ async def test_empty_annotations_keep_one_conversation_without_a_stall_limit():
 
     assert result.rollout.stop_reason == "stop"
     assert len(result.rollout.conversations) == 1
-    assert len(result.rollout.conversations[0].steps) == 8
+    assert len(result.rollout.conversations[0].steps) == TURNS
 
 
 async def test_restarted_conversation_counts_for_the_stall():
     """An agent that resends its history as a new conversation still stalls on the same actions."""
-    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * 8)
-    result = await run_agent(replay_agent(8, model.messages, annotated=True), model, STALL, actions=TERMINUS_JSON)
+    model = ReplayModel([{"role": "assistant", "content": terminus("cat notes.txt")}] * TURNS)
+    result = await run_agent(
+        replay_agent(TURNS, model.messages, annotated=True), model, stall_limits(), actions=TERMINUS_JSON
+    )
 
     assert result.rollout.stop_reason == "repeat_stall"
     assert len(model.requests) == 3
