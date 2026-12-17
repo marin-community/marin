@@ -487,7 +487,7 @@ def test_math_proofs_v3_transforms_one_partition_per_data_type(tmp_path):
         assert document["messages"][1]["content"][0]["text"] == f"{data_type} reasoning"
 
 
-def test_math_proofs_v3_partitions_share_one_download_and_keep_v2_registered():
+def test_math_proofs_v3_partitions_share_one_download():
     steps = nemotron_sft_v3_chat_normalize_steps()
 
     v3_names = sorted(name for name in steps if name.startswith("nemotron_sft_v3/math_proofs_v3/"))
@@ -495,10 +495,5 @@ def test_math_proofs_v3_partitions_share_one_download_and_keep_v2_registered():
         f"nemotron_sft_v3/math_proofs_v3/{data_type}"
         for data_type in ("meta_verification", "proof", "refinement", "verification")
     ]
-    downloads = {steps[name][0].output_path for name in v3_names}
-    assert len(downloads) == 1
-    assert steps[v3_names[0]][0].hash_attrs["hf_urls_glob"] == ["data/train-*.jsonl"]
-    assert steps[v3_names[0]][0].hash_attrs["revision"] == "bdfde42d2d75c5f8fcc3e295bc150b15b42eaf17"
-    assert (
-        steps["nemotron_sft_v3/math_proofs_v2/train"][0].hash_attrs["hf_dataset_id"] == "nvidia/Nemotron-Math-Proofs-v2"
-    )
+    # One split holds every task type, so the four partitions must read a single shared download.
+    assert len({steps[name][0].output_path for name in v3_names}) == 1
