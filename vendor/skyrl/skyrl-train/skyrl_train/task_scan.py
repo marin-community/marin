@@ -80,4 +80,5 @@ async def scan(eval_dataloader, trajectory_runner, cfg):
     ):
         for _ in rows:
             group.create_task(collect(order.next_index(), pool))
-    return {"eval/all/response_tokens": counts.pop("response_tokens", 0), **{f"scan/{key}": value for key, value in counts.items()}}
+    tokens = counts.pop("response_tokens", 0)
+    return {"eval/all/response_tokens": tokens, **{f"scan/{key}": value for key, value in counts.items()}}

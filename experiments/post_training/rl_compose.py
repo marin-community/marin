@@ -806,8 +806,7 @@ def run_step(
     config = yaml.safe_load(spec.config_yaml)
     scan_prefix = None
     if config.get("generator", {}).get("scan_stages"):
-        store = scan_store(preset, spec, config)
-        scan_prefix, name = store.rsplit("/", 1)
+        scan_prefix, name = scan_store(preset, spec, config).rsplit("/", 1)
         spec = replace(spec, name=name)
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
