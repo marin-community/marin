@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
-from shellbox.machine import UnsupportedMachineSpec
+from shellbox.machine import MachineStartupRefused, UnsupportedMachineSpec
 
 ROOT_IMAGE_USERS = ("0", "0:0", "root", "root:root")
 
@@ -88,8 +88,8 @@ def image_process_defaults(image: PreparedImage) -> PreparedLocalImage:
     )
 
 
-def _verified_unpacked_root(directory: Path, manifest_digest: str) -> Path:
-    """The directory's unpacked root, or an error naming what is wrong with it."""
+def _verified_unpacked_root(directory: Path, manifest_digest: str) -> tuple[Path, str | None]:
+    """The directory's unpacked root and its mount marker, or an error naming what is wrong with it."""
     metadata = directory / "umoci.json"
     if not metadata.is_file():
         raise FileNotFoundError(f"The cached unpack has no umoci.json: {directory}")
@@ -99,10 +99,10 @@ def _verified_unpacked_root(directory: Path, manifest_digest: str) -> Path:
     root = directory / "rootfs"
     if not root.is_dir():
         raise FileNotFoundError(f"The cached unpack has no rootfs: {directory}")
-    return root
+    return root, _root_marker(root)
 
 
-def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> Path:
+def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> tuple[Path, str | None]:
     """Unpack a pinned image into a new ``directory`` with rootless umoci and verify it."""
     if directory.exists() or directory.is_symlink():
         raise FileExistsError(directory)
@@ -113,24 +113,25 @@ def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> Path:
             capture_output=True,
         )
     except FileNotFoundError as error:
-        raise FileNotFoundError(
+        raise MachineStartupRefused(
             f"OCI image preparation requires umoci ({umoci}); install it on the host "
             "or pass LocalMachineFactory(umoci=Path(...))"
         ) from error
     return _verified_unpacked_root(directory, image.manifest_digest)
 
 
-def _root_marker(root: Path) -> str:
-    """A guest path that exists in an unpacked rootfs, for mount-identity checks.
+def _root_marker(root: Path) -> str | None:
+    """The guest directory that identifies this root's mount, or None when it has neither.
 
-    Every usable OCI rootfs has ``/etc`` or ``/bin``; the first present one is
-    a stable marker that the guest root is this image's tree (or its overlay),
-    not the host root an unpivoted bwrap would still show.
+    Every OCI rootfs that runs commands has ``/etc`` or ``/bin``; the first present
+    one says the guest root is this image's tree (or its overlay), not the host root
+    an unpivoted bwrap would still show. A data-only image has neither, and only an
+    overlay machine needs the marker.
     """
     for candidate in ("etc", "bin"):
         if (root / candidate).exists():
             return candidate
-    raise ValueError(f"The unpacked image has no /etc or /bin: {root}")
+    return None
 
 
 def _try_lock(descriptor: int) -> bool:
@@ -166,7 +167,7 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
             fcntl.flock(descriptor, fcntl.LOCK_EX)
         if tree.exists():
             try:
-                root = _verified_unpacked_root(tree, image.manifest_digest)
+                root, marker = _verified_unpacked_root(tree, image.manifest_digest)
             except (FileNotFoundError, ValueError, KeyError, json.JSONDecodeError):
                 # A killed owner can leave a partial tree it never verified: the
                 # lock holder that finds it wipes it and unpacks again, so one
@@ -174,13 +175,13 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
                 # failed removal propagates here, where the tree is the subject.
                 shutil.rmtree(tree)
             else:
-                return replace(defaults, root=root, root_marker=_root_marker(root))
+                return replace(defaults, root=root, root_marker=marker)
         try:
-            root = _unpack(image, tree, umoci)
+            root, marker = _unpack(image, tree, umoci)
         except BaseException:
             shutil.rmtree(tree, ignore_errors=True)
             raise
-        return replace(defaults, root=root, root_marker=_root_marker(root))
+        return replace(defaults, root=root, root_marker=marker)
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)

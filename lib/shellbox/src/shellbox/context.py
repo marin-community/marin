@@ -289,12 +289,7 @@ class _TaskLease(_Lease[Task, TaskSpec]):
         spec = replace(self.spec, containers=containers)
         for factory in self._context._factories:
             if factory.matches_task(spec):
-                yield factory.backend, partial(_create_task_admitted, factory, spec)
-
-
-async def _create_task_admitted(factory: MachineFactory, spec: TaskSpec, admitted: asyncio.Event) -> Task:
-    """Start a grouped task, reporting admission when its primary leaves the queue."""
-    return await factory.create_task_queued(spec, admitted)
+                yield factory.backend, partial(factory.create_task_queued, spec)
 
 
 def _with_cpu_limit_env(spec: MachineSpec) -> MachineSpec:

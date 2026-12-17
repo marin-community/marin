@@ -2582,7 +2582,7 @@ async def test_start_after_the_queue_fails_within_the_startup_budget():
         async def create_queued(self, spec, admitted_event):
             admitted_event.set()  # The start leaves the queue immediately.
             admitted.set()
-            await asyncio.Event().wait()  # Never finishes, so it never returns a machine.
+            await asyncio.Event().wait()
 
     spec = rollout_spec(
         arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),

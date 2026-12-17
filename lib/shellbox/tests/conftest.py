@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -86,3 +87,12 @@ def umoci_unpack_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
     monkeypatch.setattr(subprocess, "run", counting_run)
     return calls
+
+
+@pytest.fixture
+def umoci_path() -> Path:
+    """The host's ``umoci``, skipping the test when the host has none."""
+    found = shutil.which("umoci")
+    if found is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    return Path(found)

@@ -1804,19 +1804,13 @@ def test_overlay_keeper_identity_accepts_a_directory_root_marker(tmp_path):
     assert not machine._overlay_identity(tmp_path / "elsewhere", pivoted)
 
 
-def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oci_image, tmp_path, umoci_unpack_calls):
+def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oci_image, umoci_unpack_calls, umoci_path):
     """Two machines of one digest share one node unpack and keep private writes.
 
     The first create unpacks the digest into the node cache; the second reuses that
     tree, and each machine's writes land in its own layer, not in the shared cache.
     """
-    busybox = shutil.which("busybox")
-    if busybox is None:
-        pytest.skip("The offline executable image requires busybox-static; the Shellbox CI lane installs it")
-    umoci = shutil.which("umoci")
-    if umoci is None:
-        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
-    factory = make_factory(umoci=Path(umoci))
+    factory = make_factory(umoci=umoci_path)
     image = executable_oci_image
     spec = MachineSpec(image, workdir="/app", network=NetworkPolicy.DENY)
 

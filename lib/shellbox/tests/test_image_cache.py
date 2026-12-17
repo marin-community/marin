@@ -80,12 +80,9 @@ def layered_oci_image(oci_image):
     )
 
 
-def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_path, layered_oci_image):
-    umoci = shutil.which("umoci")
-    if umoci is None:
-        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
-    first = unpack_cached_rootfs(layered_oci_image, tmp_path / "first", Path(umoci))
-    second = unpack_cached_rootfs(layered_oci_image, tmp_path / "second", Path(umoci))
+def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_path, layered_oci_image, umoci_path):
+    first = unpack_cached_rootfs(layered_oci_image, tmp_path / "first", umoci_path)
+    second = unpack_cached_rootfs(layered_oci_image, tmp_path / "second", umoci_path)
     assert (first.root / "data/payload").read_bytes() == b"original"
     assert not (first.root / "data/deleted").exists()
     (first.root / "data/payload").write_bytes(b"changed")
@@ -103,16 +100,15 @@ def test_local_image_refuses_nonroot_default_user_before_unpack(tmp_path, oci_im
     assert not (cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}").exists()
 
 
-def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(tmp_path, layered_oci_image, umoci_unpack_calls):
+def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(
+    tmp_path, layered_oci_image, umoci_unpack_calls, umoci_path
+):
     """Two callers of one digest share one cached rootfs; only the first unpacks."""
-    umoci = shutil.which("umoci")
-    if umoci is None:
-        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
     image = layered_oci_image
     cache = tmp_path / "rootfs-cache"
     calls = umoci_unpack_calls
-    first = unpack_cached_rootfs(image, cache, Path(umoci))
-    second = unpack_cached_rootfs(image, cache, Path(umoci))
+    first = unpack_cached_rootfs(image, cache, umoci_path)
+    second = unpack_cached_rootfs(image, cache, umoci_path)
     assert len(calls) == 1, "the second caller must reuse the digest-keyed tree, not unpack again"
     tree = cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}"
     assert first.root == second.root == tree / "rootfs"
@@ -139,31 +135,25 @@ def test_unpack_cache_failed_owner_removes_its_tree(tmp_path, layered_oci_image,
     assert not tree.exists(), "the failed owner's partial tree must be removed before the lock releases"
 
 
-def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(tmp_path, layered_oci_image):
+def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(tmp_path, layered_oci_image, umoci_path):
     """A SIGKILLed owner leaves an unverified tree; the next holder wipes it and unpacks."""
-    umoci = shutil.which("umoci")
-    if umoci is None:
-        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
     digest = layered_oci_image.manifest_digest.replace(":", "-")
     cache = tmp_path / "rootfs-cache"
     tree = cache / f"{UNPACK_TREE_PREFIX}{digest}"
     # A killed owner's partial tree: files landed, but no umoci.json.
     (tree / "rootfs").mkdir(parents=True)
     (tree / "rootfs" / "partial").write_text("half-written")
-    cached = unpack_cached_rootfs(layered_oci_image, cache, Path(umoci))
+    cached = unpack_cached_rootfs(layered_oci_image, cache, umoci_path)
     # The holder re-unpacked rather than trusting the partial tree.
     assert not (cached.root / "partial").exists()
     assert (tree / "umoci.json").is_file()
     # The rebuilt tree verifies as this digest.
-    verified = unpack_cached_rootfs(layered_oci_image, cache, Path(umoci))
+    verified = unpack_cached_rootfs(layered_oci_image, cache, umoci_path)
     assert verified.root == cached.root
 
 
-def test_clone_rootfs_makes_a_private_writable_copy(tmp_path, layered_oci_image):
-    umoci = shutil.which("umoci")
-    if umoci is None:
-        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
-    cached = unpack_cached_rootfs(layered_oci_image, tmp_path / "rootfs-cache", Path(umoci))
+def test_clone_rootfs_makes_a_private_writable_copy(tmp_path, layered_oci_image, umoci_path):
+    cached = unpack_cached_rootfs(layered_oci_image, tmp_path / "rootfs-cache", umoci_path)
     clone = clone_rootfs(cached.root, tmp_path / "clone")
     assert (clone / "data/payload").read_bytes() == b"original"
     (clone / "data/payload").write_bytes(b"changed")
