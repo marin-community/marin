@@ -337,7 +337,7 @@ class GrugModelConfig:
     sliding_window: int = 2048
     global_every: int = 4
     capacity_factor: float | None = 1.0
-    """Use None to derive dropless capacity from the transport and mesh."""
+    """For ragged all-to-all, None pools all local experts with dropless capacity from the mesh."""
     layer_norm_eps: float = 1e-5
     initializer_std: float = 0.02
     qk_mult: float = 1.3
