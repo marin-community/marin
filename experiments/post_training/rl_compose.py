@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import asdict, fields, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -16,6 +16,7 @@ import click
 import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
+from finestore.rl.run_records import AttemptRecord
 from finestore.rl.strata import MembershipState, SelectionTaskRow, read_selection_manifest
 from finestore.schema import arrow_schema
 from iris.rpc import job_pb2
@@ -772,7 +773,7 @@ def _recipe_env(value: object) -> Iterator[str]:
             yield from _recipe_env(child)
 
 
-_SCAN_ROLLOUT_KEYS = (
+SCAN_ROLLOUT_KEYS = (
     "context_budget",
     "environment",
     "trajectory_runner.command_timeout",
@@ -796,11 +797,31 @@ _SCAN_ROLLOUT_KEYS = (
 )
 
 
+SCAN_REPORT_KEYS = (
+    *(key for key in SCAN_ROLLOUT_KEYS if key != "environment"),
+    "environment.task_sessions.agent_harnesses",
+    "generator.max_turns",
+    "generator.max_input_length",
+    "generator.engine_init_kwargs.max_model_len",
+    "generator.sampling_params.max_generate_length",
+)
+
+
+def scan_launches(attempts: Collection[AttemptRecord]) -> tuple[AttemptRecord | None, list[dict]]:
+    """Find the latest configured scan attempt and project launch provenance."""
+    latest = max((row for row in attempts if row.config is not None), key=lambda row: row.started_at or "", default=None)
+    return latest, [
+        row.model_dump(include={"attempt_id", "started_at", "vllm_version"})
+        | (row.index.model_dump(include={"source_revision", "branch"}) if row.index is not None else {})
+        for row in attempts
+    ]
+
+
 def _scan_name(preset: Preset, spec: SkyRLSpec, config: dict) -> str:
     model = spec.model
     if not isinstance(model, ResolvedModelLocator):
         model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
-    rollout = {key: value for key in _SCAN_ROLLOUT_KEYS if (value := get_path(config, key)) is not MISSING}
+    rollout = {key: value for key in SCAN_ROLLOUT_KEYS if (value := get_path(config, key)) is not MISSING}
     digest = canonical_sha256(
         {
             "model": (model.identity, model.uri, model.tokenizer_uri, model.tokenizer_revision),
