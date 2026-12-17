@@ -39,6 +39,7 @@ MEDMCQA_FINAL_ANSWER = re.compile(r"Final Answer:\s*(?:\*\*)?\s*([A-D])(?![A-Za-
 MAX_OPTIONS = len(string.ascii_uppercase)
 
 _LATEX_TEXT_WRAPPERS = (r"\textbf", r"\text", r"\mathbf", r"\mathrm", r"\mathit", r"\mbox")
+_ENCLOSING_COMMANDS = (*_LATEX_TEXT_WRAPPERS, r"\boxed")
 _CLAIM_BODY = r"(?:the\s+)?(?:final\s+)?(?:correct\s+)?(?:answer|option|choice)(?:\s+is\s*:?|\s*:)"
 _CHOICE_CLAIM = re.compile(
     rf"(?:^|[.?!,;]\s+)(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
@@ -46,6 +47,11 @@ _CHOICE_CLAIM = re.compile(
     re.IGNORECASE,
 )
 _ENCLOSED_LETTER = re.compile(r"^(?:\(\s*([A-Za-z])\s*\)|\[\s*([A-Za-z])\s*\]|([A-Za-z]))[.)]?$")
+_CONJUNCTIONS = r"(?i:or|and|not|but|instead|rather)"
+_CONJUNCTED_LETTER = re.compile(rf"\b{_CONJUNCTIONS}\b(?:\s+(?:option|choice|answer)\b)?[^\w]*([A-Z])(?![A-Za-z0-9])")
+"""An uppercase letter joined to a conjunction, as in `\\boxed{D} or B`: a second stated answer."""
+_LEADING_CONJUNCTED_LETTER = re.compile(rf"([A-Z])(?![A-Za-z0-9])[^\w]*{_CONJUNCTIONS}\b")
+"""An uppercase letter joined to a following conjunction, as in `B or \\boxed{D}`."""
 _LABELED_CHOICE_PREFIX = re.compile(
     r"^(?:\(\s*([A-Za-z])\s*\)|\[\s*([A-Za-z])\s*\]|([A-Za-z])[.)])\s*(?:[~:]|\\[\s,;:]|\s)*(.+)$",
     re.DOTALL,
@@ -67,18 +73,39 @@ def _closing_brace(text: str, body: int) -> int:
     return -1
 
 
-def _all_boxed(text: str) -> list[str]:
-    """Brace-balanced contents of every ``\\boxed{...}`` in ``text``, in order."""
-    results: list[str] = []
+def _boxed_spans(text: str) -> list[tuple[int, int]]:
+    """Start and end index of each outermost brace-balanced ``\\boxed{...}`` in ``text``, in order."""
+    spans: list[tuple[int, int]] = []
     pos = 0
     while (start := text.find(BOXED, pos)) >= 0:
-        body = start + len(BOXED)
-        end = _closing_brace(text, body)
+        end = _closing_brace(text, start + len(BOXED))
         if end < 0:
             break
-        results.append(text[body:end].strip())
+        spans.append((start, end + 1))
         pos = end + 1
-    return results
+    return spans
+
+
+def _all_boxed(text: str) -> list[str]:
+    """Brace-balanced contents of each outermost ``\\boxed{...}`` in ``text``, in order."""
+    return [text[start + len(BOXED) : end - 1].strip() for start, end in _boxed_spans(text)]
+
+
+def _strip_boxed(text: str) -> str:
+    """``text`` with every ``\\boxed{...}`` removed."""
+    pieces: list[str] = []
+    pos = 0
+    for start, end in _boxed_spans(text):
+        pieces.append(text[pos:start])
+        pos = end
+    pieces.append(text[pos:])
+    return "".join(pieces)
+
+
+def _leading_letter(text: str) -> str | None:
+    """The letter ``text`` opens with, ignoring surrounding punctuation, or ``None``."""
+    match = re.match(r"[\s,.;:()\[\]{}$*_\\]*([A-Za-z])(?![A-Za-z0-9])", text)
+    return match.group(1).upper() if match else None
 
 
 def _unwrap_latex_group(text: str, prefix: str) -> tuple[str, str] | None:
@@ -92,11 +119,25 @@ def _unwrap_latex_group(text: str, prefix: str) -> tuple[str, str] | None:
     return text[body:end].strip(), text[end + 1 :].strip()
 
 
+def _unboxed_choices(text: str) -> set[str]:
+    """Option letters ``text`` states outside a box: one it claims, or one joined to a conjunction."""
+    letters: set[str] = set()
+    if claim := _CHOICE_CLAIM.search(text):
+        if (claimed := _leading_letter(claim.group(2))) is not None:
+            letters.add(claimed)
+    letters.update(match.group(1) for match in _CONJUNCTED_LETTER.finditer(text))
+    letters.update(match.group(1) for match in _LEADING_CONJUNCTED_LETTER.finditer(text))
+    return letters
+
+
 def _strip_choice_wrappers(text: str) -> str:
-    """Strip enclosing math delimiters, Markdown emphasis, and LaTeX text commands."""
+    """Strip enclosing math delimiters, Markdown emphasis, LaTeX text commands, and boxes."""
     value = text.strip()
     changed = True
     while changed:
+        # A sentence-ending mark sits outside the wrapper, so it would hide the wrapper
+        # from the checks below: `The answer is $D$.` and `\textbf{(D)}.` are answers.
+        value = value.rstrip(".,;:").strip()
         changed = False
         unwrapped = unwrap_bold_answer(strip_math_delimiters(value))
         for marker in EMPHASIS:
@@ -106,13 +147,13 @@ def _strip_choice_wrappers(text: str) -> str:
             value = unwrapped
             changed = True
             continue
-        for command in _LATEX_TEXT_WRAPPERS:
+        for command in _ENCLOSING_COMMANDS:
             group = _unwrap_latex_group(value, command)
             if group is not None and not group[1]:
                 value = group[0]
                 changed = True
                 break
-    return value.rstrip(".,;:").strip()
+    return value
 
 
 def _normalize_option_text(text: str) -> str:
@@ -183,7 +224,12 @@ def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tupl
         if any(choice is None for choice in parsed):
             return None
         unique = set(parsed)
-        return parsed[0] if len(unique) == 1 else None
+        if len(unique) != 1:
+            return None
+        # A different option letter stated outside the boxes contradicts the boxed answer
+        # (`\boxed{D} or B`, `Answer: B, not \boxed{D}.`), so the line is ambiguous.
+        stated = _unboxed_choices(_strip_boxed(line)) & set(letters)
+        return parsed[0] if stated <= {parsed[0]} else None
     # 2. Explicit answer/option claim on the final line (e.g. `The answer is (D).`, `Answer: **D**`).
     if claim := _CHOICE_CLAIM.search(line):
         return _parse_choice_expression(claim.group(2), letters, option_texts)

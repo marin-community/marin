@@ -266,6 +266,7 @@ FINAL_CHOICE_SPEC = McqSpec(
         (r"\boxed{\mathbf{D}}", 1.0, "D"),
         (r"\boxed{\mathrm{(D)}}", 1.0, "D"),
         (r"\boxed{D}", 1.0, "D"),
+        (r"\boxed{\boxed{D}}", 1.0, "D"),
         ("D", 1.0, "D"),
         ("(D)", 1.0, "D"),
         ("**D**", 1.0, "D"),
@@ -278,6 +279,10 @@ FINAL_CHOICE_SPEC = McqSpec(
         (r"\boxed{182}", 1.0, "D"),
         ("The answer is 182.", 1.0, "D"),
         ("(D) 182", 1.0, "D"),
+        # A sentence-ending mark outside the wrapper does not hide it.
+        (r"The answer is $D$.", 1.0, "D"),
+        (r"The answer is \textbf{(D)}.", 1.0, "D"),
+        (r"\boxed{D} A quick check confirms it.", 1.0, "D"),
         ("Maybe A.</think>\n" + r"The answer is \boxed{\textbf{(D)}}", 1.0, "D"),
         ("First I wrote \\boxed{A}.\nActually, the answer is D.", 1.0, "D"),
         # Wrong option letter or wrong option text.
@@ -290,6 +295,12 @@ FINAL_CHOICE_SPEC = McqSpec(
         ("Answer: A, B", 0.0, None),
         (r"\boxed{A, B}", 0.0, None),
         (r"The answer is \boxed{A} or \boxed{B}", 0.0, None),
+        # A second option letter outside the box contradicts the boxed answer.
+        (r"\boxed{D} or B", 0.0, None),
+        (r"\boxed{D} or option B", 0.0, None),
+        ("B or " + r"\boxed{D}", 0.0, None),
+        ("Answer: B, not " + r"\boxed{D}.", 0.0, None),
+        ("Answer: (B), not " + r"\boxed{D}.", 0.0, None),
         (r"\boxed{\textbf{(D)}~93}", 0.0, None),
         ("Answer: F", 0.0, None),
         ("Option D is tempting, though option B is also close.", 0.0, None),
