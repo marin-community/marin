@@ -7,7 +7,9 @@ import asyncio
 import hashlib
 import importlib
 import json
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
@@ -17,6 +19,7 @@ from daytona.common.errors import DaytonaError
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.secrets import get_secret, require_secret
+from rolloutengine.machines import _Cleanup, _prepare_machine
 from shellbox.backends.daytona.machine import MachineTerminated
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.machine import Command, Machine, NetworkPolicy
@@ -42,7 +45,16 @@ from taskcompendium.runtime.shell import upload_resources
 from taskforge.sandbox.image_builder import RegistryCredential
 from verifyit.modes.grade_judge import JudgeConnection
 
-from experiments.post_training.task_curation.acceptance_controls import daytona_task_machine, grader_deadline
+from experiments.post_training.task_curation.acceptance_controls import (
+    DEFAULT_CLEANUP_TIMEOUT,
+    TaskMachineControls,
+    TaskMachineUnavailable,
+    control_runtime,
+    daytona_task_machine,
+    grader_deadline,
+    grader_environment,
+    setup_staging_resources,
+)
 from experiments.post_training.task_curation.backend_capabilities import build_survey
 from experiments.post_training.task_curation.backend_census_manifest import (
     MeasurementRow,
@@ -352,7 +364,9 @@ def sampled_task_controls(
         # golden passes it, noop fails it — instead of a judge-reachable grader.
         return oracle_bearing, asyncio.run(native_package_control_checks(task, oracle_bearing=oracle_bearing))
     if grader_collects_from_task(task):
-        return oracle_bearing, asyncio.run(task_machine_control_checks(task, controls, oracle_bearing=oracle_bearing))
+        return oracle_bearing, asyncio.run(
+            task_machine_control_checks(task, controls, oracle_bearing=oracle_bearing, machines=machines)
+        )
     golden_available = controls.golden is not None and controls.golden(task) is not None
     positive = (
         run_controls(task, controls=controls, machines=machines, judge_connection=judge)
@@ -449,8 +463,37 @@ def grader_collects_from_task(task: TaskSpec) -> bool:
     return isinstance(grader, ScriptGrader) and bool(grader.collect or grader.artifacts)
 
 
-async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, oracle_bearing: bool) -> list[CheckResult]:
-    """Run the sampled controls for a collect/artifact grader through a Daytona task machine.
+@asynccontextmanager
+async def package_task_machine(
+    task: TaskSpec, *, machines: CampaignMachines, memory_mb: int
+) -> AsyncIterator[TaskMachineControls]:
+    """Prepare the declared package-backed actor and preserve the grader's own backend."""
+    actor = task.environment_requirements
+    actor_factory, actor_spec = machines.machine(actor, memory_mb)
+    runtime = control_runtime(task, allow_network=False).model_copy(
+        update={"backend": actor_factory.backend.value, "cpus": actor_spec.cpus, "memory_mb": memory_mb}
+    )
+    grading = grader_environment(task)
+    assert grading is not None
+    grading_factory, grading_spec = machines.machine(grading, memory_mb)
+    async with AsyncExitStack() as owned:
+        machine = await _prepare_machine(
+            actor,
+            runtime,
+            setup_staging_resources(task),
+            {runtime.backend: actor_factory},
+            _Cleanup(DEFAULT_CLEANUP_TIMEOUT),
+            owned,
+        )
+        if machine is None:
+            raise TaskMachineUnavailable("the package-backed task machine did not start")
+        yield TaskMachineControls(machine, grading_factory, grading_spec)
+
+
+async def task_machine_control_checks(
+    task: TaskSpec, controls: Controls, *, oracle_bearing: bool, machines: CampaignMachines | None = None
+) -> list[CheckResult]:
+    """Run the sampled controls for a grader that collects from the actor workspace.
 
     The maintained acceptance-controls construction stages the task's own
     environment as the task machine; the oracle command and the grader's collect
@@ -468,12 +511,18 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
     checks: list[CheckResult] = []
     golden = controls.golden
     contract = task.integrity_contract
+    actor = task.environment_requirements
+    task_machine = daytona_task_machine
+    if actor.docker_image is None and actor.docker_build is None:
+        task_machine = partial(
+            package_task_machine, machines=machines or CampaignMachines(), memory_mb=controls.memory_mb
+        )
     if oracle_bearing:
         if golden is None:
             raise ValueError("reference control is missing for a sampled task")
         command = golden(task)
         try:
-            async with daytona_task_machine(task) as handle:
+            async with task_machine(task) as handle:
                 if isinstance(contract, SharedIntegrityContract):
                     checks.append(await shared_source_protection_check(handle.machine, contract))
                 try:
@@ -514,7 +563,7 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
             checks.append(CheckResult(check="golden", status=CheckStatus.INFRA_ERROR, detail=str(error)[:400]))
             return checks
     try:
-        async with daytona_task_machine(task) as handle:
+        async with task_machine(task) as handle:
             if not oracle_bearing and isinstance(contract, SharedIntegrityContract):
                 checks.append(await shared_source_protection_check(handle.machine, contract))
             try:
