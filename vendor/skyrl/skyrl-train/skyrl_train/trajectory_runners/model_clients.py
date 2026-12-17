@@ -378,6 +378,7 @@ class DirectModelClient:
     def _chat_options(options: dict[str, Any]) -> dict[str, Any]:
         result = dict(options)
         result.pop("input", None)
+        result.pop("model", None)
         if not result.get("tools"):
             result.pop("tools", None)
         for key in OUTPUT_LIMIT_OPTION_KEYS:
@@ -416,7 +417,6 @@ class DirectModelClient:
             tokenize_options = {key: value for key, value in chat_options.items() if key in CHAT_TOKENIZE_FIELDS}
             render_request = {
                 "json": {
-                    "model": self._client.model_name,
                     "messages": messages,
                     **tokenize_options,
                     "add_generation_prompt": True,
@@ -430,7 +430,6 @@ class DirectModelClient:
                 chat_options["max_completion_tokens"] = token_budget
 
             body = {
-                "model": self._client.model_name,
                 "messages": messages,
                 "session_id": session_id,
                 **{key: value for key, value in sampling_params.items() if key not in _CHAT_SAMPLING_EXCLUSIONS},
