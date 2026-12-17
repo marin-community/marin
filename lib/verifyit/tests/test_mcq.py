@@ -74,6 +74,21 @@ def test_mcq_scores_a_standalone_letter_or_stated_answer(tmp_path, text, reward)
     assert grade_mcq.grade(McqSpec(expected="C"), tmp_path, tmp_path).reward == reward
 
 
+@pytest.mark.parametrize(
+    "text, reward",
+    [
+        ('The example says "Answer: B".', 0.0),
+        ("Do not answer: B.", 0.0),
+        ("ANSWER: B", 1.0),
+        ("  Answer: B", 1.0),
+        ("B", 1.0),
+    ],
+)
+def test_mcq_requires_answer_label_at_line_start(tmp_path, text, reward):
+    _answer(tmp_path, text)
+    assert grade_mcq.grade(McqSpec(expected="B"), tmp_path, tmp_path).reward == reward
+
+
 def test_mcq_missing_answer_file_scores_zero(tmp_path):
     result = grade_mcq.grade(McqSpec(expected="C"), tmp_path, tmp_path)
     assert result.reward == 0.0
