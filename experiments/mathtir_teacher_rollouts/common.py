@@ -12,7 +12,6 @@ from typing import Any
 
 import pyarrow.parquet as pq
 from iris.client.client import iris_ctx
-from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.models import RolloutLimits, TaskRolloutSpec, TraceMode
 from shellbox.machine import NetworkPolicy
@@ -117,12 +116,6 @@ def read_endpoint(prefix: str = SHARED_SERVING_PREFIX) -> Endpoint:
         endpoint_name=endpoint.name,
         record_url=record_url,
     )
-
-
-def presigned_read(url: str, seconds: int = 12 * 60 * 60) -> str:
-    """A time-limited HTTPS GET for one object, so a laptop needs no cluster credentials."""
-    filesystem, path = url_to_fs(url)
-    return filesystem.sign(path, expiration=seconds)
 
 
 def load_source_tasks(url: str = SOURCE_TASKS) -> list[SourceTask]:

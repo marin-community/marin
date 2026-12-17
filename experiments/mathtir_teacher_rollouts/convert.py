@@ -180,7 +180,6 @@ def main() -> None:
         with StoragePath(url).open("wb") as handle:
             handle.write(buffer.getvalue())
         logger.info("wrote %s (%d rows)", url, table.num_rows)
-        print(f"PRESIGNED {common.presigned_read(url)}", flush=True)
     if args.verify:
         ordered = sorted(chosen, key=lambda record: record.started_at)
         step = max(1, len(ordered) // args.verify)
