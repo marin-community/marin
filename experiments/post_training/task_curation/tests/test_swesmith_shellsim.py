@@ -7,7 +7,7 @@ from pathlib import Path
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import write_resources
 
-from experiments.post_training.task_curation.swesmith_shellsim import SmithRow, shellsim_task
+from experiments.post_training.task_curation.swesmith_shellsim import SmithRow, SnapshotInputs, shellsim_task
 
 
 def test_swesmith_mutation_is_visible_only_until_oracle_restore(tmp_path: Path) -> None:
@@ -35,7 +35,7 @@ def test_swesmith_mutation_is_visible_only_until_oracle_restore(tmp_path: Path) 
         FAIL_TO_PASS=("test_calc.py::test_answer",),
         PASS_TO_PASS=(),
     )
-    task = shellsim_task(row, repository=repository, commit=commit, dataset_revision="a" * 40, packages=())
+    task = shellsim_task(SnapshotInputs(row=row, repository=repository, commit=commit, dataset_revision="a" * 40))
     restored = TaskSpec.model_validate_json(task.model_dump_json())
     workspace = tmp_path / "machine"
     write_resources(restored.resources.worker, workspace)
