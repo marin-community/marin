@@ -236,7 +236,7 @@ def probe_batch(data: LmDataConfig, num_rows: int, seq_len: int) -> ProbeBatch:
 
 def run_arms(config: BranchAblationConfig) -> None:
     base = config.base
-    num_layers, hidden_dim = base.model.num_layers, base.model.hidden_dim
+    num_layers, hidden_dim, num_heads = base.model.num_layers, base.model.hidden_dim, base.model.num_heads
     probe = probe_batch(base.data, config.probe_rows, PROBE_SEQ_LEN)
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
     to_dropless = functools.partial(_to_dropless_local, implementation=base.dropless_moe_implementation)
@@ -251,7 +251,7 @@ def run_arms(config: BranchAblationConfig) -> None:
     def branch_means(params, ids, segment_ids) -> dict[str, jax.Array]:
         is_bos = ids == BOS_ID
         weights = jnp.stack([~is_bos, is_bos]).astype(jnp.float32)
-        nothing = jax.tree.map(lambda x: jnp.asarray(x[0]), LayerEdits.none(1, hidden_dim))
+        nothing = jax.tree.map(lambda x: jnp.asarray(x[0]), LayerEdits.none(1, hidden_dim, num_heads))
 
         def layer(x, block, mask, is_global):
             x, _, outputs = edited_layer(block, nothing, is_bos, x, mask, is_global, is_global)
@@ -297,7 +297,7 @@ def run_arms(config: BranchAblationConfig) -> None:
                 f.write(buffer.getvalue())
 
         def arm_model(arm: EditArm) -> EditedTransformer:
-            edits = LayerEdits.none(num_layers, hidden_dim)
+            edits = LayerEdits.none(num_layers, hidden_dim, num_heads)
             arm.edit(edits, means)
             replicated = jax.sharding.NamedSharding(mesh, P())
             edits = jax.tree.map(

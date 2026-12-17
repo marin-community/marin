@@ -93,7 +93,7 @@ def behind_bos(tokens: np.ndarray) -> np.ndarray:
 
 def trace(config: CollapseProbeConfig) -> dict[str, np.ndarray]:
     base, spike = config.base, config.spike_layer
-    num_layers, hidden_dim = base.model.num_layers, base.model.hidden_dim
+    num_layers, hidden_dim, num_heads = base.model.num_layers, base.model.hidden_dim, base.model.num_heads
     with fsspec.open(config.means_path, "rb") as f:
         saved = np.load(io.BytesIO(f.read()))
         means = BranchMeans(**{field.name: saved[field.name] for field in dataclasses.fields(BranchMeans)})
@@ -126,7 +126,7 @@ def trace(config: CollapseProbeConfig) -> dict[str, np.ndarray]:
     @jax.jit
     def spike_reads(params, ids):
         is_bos = ids == BOS_ID
-        nothing = jax.tree.map(lambda x: jnp.asarray(x[0]), LayerEdits.none(1, hidden_dim))
+        nothing = jax.tree.map(lambda x: jnp.asarray(x[0]), LayerEdits.none(1, hidden_dim, num_heads))
 
         def along(x):
             return jnp.einsum("bsd,d->bs", x.astype(jnp.float32), jnp.asarray(direction))
@@ -154,7 +154,7 @@ def trace(config: CollapseProbeConfig) -> dict[str, np.ndarray]:
 
     with set_mesh(mesh):
         params = load_checkpoint_params(base.model, base.checkpoint, mesh=mesh, mp=base.trainer.mp)
-        edits = LayerEdits.none(num_layers, hidden_dim)
+        edits = LayerEdits.none(num_layers, hidden_dim, num_heads)
         without(("routed", (spike,)), ("shared", (spike,)), ("attn", (spike + 1,)), mean=True)(edits, means)
         replicas = jax.sharding.NamedSharding(mesh, P())
         edits = jax.tree.map(lambda x: jax.make_array_from_callback(x.shape, replicas, lambda index: x[index]), edits)

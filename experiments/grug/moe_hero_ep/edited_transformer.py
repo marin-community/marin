@@ -31,6 +31,8 @@ class LayerEdits(eqx.Module):
     tokens only.
     """
 
+    head_scale: jax.Array  # [H], on each attention head's output
+    heads_fill: jax.Array  # [2, D], added after head_scale, before attention's short conv
     attn_scale: jax.Array
     routed_scale: jax.Array
     shared_scale: jax.Array
@@ -45,11 +47,13 @@ class LayerEdits(eqx.Module):
     stream_fill: jax.Array
 
     @staticmethod
-    def none(num_layers: int, hidden_dim: int) -> "LayerEdits":
+    def none(num_layers: int, hidden_dim: int, num_heads: int) -> "LayerEdits":
         """Host arrays stacked over layers, so an arm can edit them in place."""
         ones, vectors = np.ones(num_layers, np.float32), np.zeros((num_layers, hidden_dim), np.float32)
         fill = np.zeros((num_layers, 2, hidden_dim), np.float32)
         return LayerEdits(
+            head_scale=np.ones((num_layers, num_heads), np.float32),
+            heads_fill=fill.copy(),
             attn_scale=ones.copy(),
             routed_scale=ones.copy(),
             shared_scale=ones.copy(),
@@ -84,13 +88,17 @@ def edited_layer(
     ordinary = jnp.where(is_bos, 0.0, 1.0)[..., None]
 
     attn_in = (x.astype(jnp.float32) + ordinary * edits.attn_read_offset).astype(x.dtype)
-    attn_out = block.attn(
+    # A head's output enters the stream through its own rows of w_o.
+    rows_scale = jnp.repeat(edits.head_scale, block.attn.cfg.inferred_head_dim)[:, None]
+    attn = dataclasses.replace(block.attn, w_o=block.attn.w_o * rows_scale.astype(block.attn.w_o.dtype))
+    attn_out = attn(
         block.attn_gated_norm(block.rms_attn(attn_in)),
         mask,
         disable_rope=disable_rope,
         is_global=is_global,
         global_query_scale=global_query_scale,
     )
+    attn_out = _filled(attn_out, jnp.float32(1.0), edits.heads_fill, is_bos)
     if block.sconv_attn is not None:
         attn_out = block.sconv_attn(attn_out, segment_ids)
     outputs = {"attn": attn_out}
