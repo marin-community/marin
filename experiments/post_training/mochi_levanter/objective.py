@@ -115,32 +115,6 @@ def policy_token_losses(
     return values * lax.stop_gradient(loss_mask)
 
 
-def policy_loss_sum(
-    current: jax.Array,
-    *,
-    advantages: jax.Array,
-    loss_mask: jax.Array,
-    rollout_logprobs: jax.Array,
-    old_logprobs: jax.Array | None,
-    correction_weights: jax.Array | None,
-    config: PolicyConfig,
-    head: HeadScores | None = None,
-) -> jax.Array:
-    """Sum one partition's numerator. Divide once by global mask weight across the whole optimizer batch."""
-    return jnp.sum(
-        policy_token_losses(
-            current,
-            advantages=advantages,
-            loss_mask=loss_mask,
-            rollout_logprobs=rollout_logprobs,
-            old_logprobs=old_logprobs,
-            correction_weights=correction_weights,
-            config=config,
-            head=head,
-        )
-    )
-
-
 def selected_logprobs(
     hidden: jax.Array, projection: jax.Array, ids: jax.Array, *, loss_mask: jax.Array, temperature: float
 ) -> jax.Array:

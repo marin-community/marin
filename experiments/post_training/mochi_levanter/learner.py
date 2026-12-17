@@ -190,6 +190,12 @@ def _reload_after_backward(host_tree, grad_norm: jax.Array):
     return _tree_to_memory_kind(ready, "device")
 
 
+def _gradient_norm(grads) -> tuple[jax.Array, jax.Array]:
+    """Return ``optax.global_norm`` and the count of parameter arrays whose squared gradient sum is nonfinite."""
+    squares = [jnp.sum(jnp.square(leaf)) for leaf in jax.tree.leaves(grads)]
+    return jnp.sqrt(sum(squares)), jnp.count_nonzero(~jnp.isfinite(jnp.stack(squares)))
+
+
 def loss_totals(mask: jax.Array) -> tuple[jax.Array, jax.Array]:
     """Return the normalization weight and exact count of scored actions."""
     # Fractional weights affect normalization. FP32 cannot represent every count above 2**24.
@@ -254,7 +260,7 @@ def batch_gradients(weights: Transformer, batch: PackedBatch, config: LearnerCon
         loss = values.sum()
         drops = overflow.sum(axis=0)
 
-    grad_norm = optax.global_norm(grads)
+    grad_norm, nonfinite_grad = _gradient_norm(grads)
     metrics = {"grad_norm": grad_norm, "loss": loss, "dropped": drops, "loss_tokens": loss_tokens}
     if statistics is not None:
         actions, entropy_sums, replayed, nonfinite_loss = statistics
@@ -263,13 +269,7 @@ def batch_gradients(weights: Transformer, batch: PackedBatch, config: LearnerCon
         metrics["policy_entropy"] = entropy_sums.sum() / denominator
         metrics["nonfinite_loss"] = jax.sharding.reshard(nonfinite_loss, P(None, _BATCH_AXES, "context"))
         metrics["nonfinite_loss_tokens"] = jnp.count_nonzero(nonfinite_loss)
-        # A finite norm proves every gradient element finite. Only a nonfinite norm rereads the gradient.
-        # The float32 count is exact up to 2**24 elements; larger counts only need their magnitude.
-        metrics["nonfinite_grad"] = jax.lax.cond(
-            jnp.isfinite(grad_norm),
-            lambda: jnp.float32(0),
-            lambda: sum(jnp.sum(~jnp.isfinite(g), dtype=jnp.float32) for g in jax.tree.leaves(grads)),
-        )
+        metrics["nonfinite_grad"] = nonfinite_grad
     return grads, metrics
 
 
