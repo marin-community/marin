@@ -5,6 +5,7 @@ from dataclasses import asdict
 
 import pytest
 import torch
+from loguru import logger
 from omegaconf import open_dict
 
 from skyrl_train.config.utils import get_default_config
@@ -235,9 +236,15 @@ async def test_failed_transfer_waits_for_other_receivers_before_repair(outcome):
     await client.engines[1].pause_generation()
     sync = trainer._expert_block_sync
     async with asyncio.timeout(5):
+        failure_logged = asyncio.Event()
+        sink = logger.add(
+            lambda _: failure_logged.set(), level="ERROR", filter=lambda msg: "lost broadcast" in msg["message"]
+        )
         install = asyncio.create_task(sync.sync(1))
-        await started.wait()
         try:
+            await started.wait()
+            await failure_logged.wait()
+            assert not install.done()
             with pytest.raises(RuntimeError, match="incomplete expert-block"):
                 await client.resume_generation(policy_step=2)
             with pytest.raises(RuntimeError, match="still be in flight"):
@@ -257,6 +264,7 @@ async def test_failed_transfer_waits_for_other_receivers_before_repair(outcome):
                     await sync.sync(1)
                 return
         finally:
+            logger.remove(sink)
             release.set()
         with pytest.raises(ConnectionError):
             await install

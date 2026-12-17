@@ -4,9 +4,28 @@ import asyncio
 from contextlib import contextmanager
 from enum import Enum, auto
 
+from skyrl_train.utils.logging_utils import log_exception_as_text
+
+
+async def gather_rank_transfers(method: str, *calls):
+    """Log each RPC failure while other ranks may still be blocked in a collective."""
+
+    async def transfer(index, call):
+        try:
+            return await call
+        except Exception as exc:
+            log_exception_as_text(f"Expert-block {method} failed on participant {index}", exc)
+            raise
+
+    return await gather_transfers(*(transfer(i, call) for i, call in enumerate(calls)))
+
 
 async def gather_transfers(*calls):
-    """Drain sibling transfers before reporting an error and allowing a repair."""
+    """Drain sibling transfers before allowing a repair.
+
+    If a blocked collective outlasts the sync deadline, cancellation leaves
+    generation paused until restart because remote writes may still be in flight.
+    """
     results = await asyncio.gather(*calls, return_exceptions=True)
     failures = [result for result in results if isinstance(result, BaseException)]
     if failures:

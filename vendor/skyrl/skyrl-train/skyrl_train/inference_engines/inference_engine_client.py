@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from skyrl_train.trajectory_runners.routed_experts import decode_routed_experts
-from skyrl_train.weight_sync.expert_block.publication import ExpertBlockPublication, gather_transfers
+from skyrl_train.weight_sync.expert_block.publication import ExpertBlockPublication, gather_rank_transfers
 import base64
 import io
 import numpy as np
@@ -267,7 +267,7 @@ class InferenceEngineClient(InferenceEngineInterface):
 
         awaitables = [getattr(engine, method_name)(*args, **kwargs) for engine in live_engines]
         if method_name == "expert_block_rpc" and args[0] in ("receive_weights", "verify"):
-            return await gather_transfers(*awaitables)
+            return await gather_rank_transfers(args[0], *awaitables)
         return await asyncio.gather(*awaitables)
 
     async def _run_on_all_engines_before_deadline(self, method_name: str, *args):

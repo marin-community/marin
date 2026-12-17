@@ -14,7 +14,7 @@ import time
 
 from marinskyrl.inference_placement import InferenceReplicaPlacement
 from skyrl_train.weight_sync.expert_block.groups import RendezvousStore
-from skyrl_train.weight_sync.expert_block.publication import gather_transfers
+from skyrl_train.weight_sync.expert_block.publication import gather_rank_transfers, gather_transfers
 from skyrl_train.weight_sync.expert_block.schedule import (
     DenseSlice,
     ExpertEntry,
@@ -145,7 +145,7 @@ class ExpertBlockSync:
     async def _policy(self, method: str, *args) -> list:
         refs = self.policy_model.async_run_ray_method("pass_through", "expert_block_rpc", method, *args)
         if method in ("send_weights", "verify"):
-            return await gather_transfers(*refs)
+            return await gather_rank_transfers(method, *refs)
         return list(await asyncio.gather(*refs))
 
     async def _receivers(self, method: str, *args) -> list:
