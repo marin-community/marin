@@ -30,6 +30,8 @@ FAMILY = "terminal-action"
 INVALID_ANSWER = "invalid_expected_action"
 HARNESSES = tuple(SCHEMAS)
 """The harness names the shipped scorer knows how to grade."""
+SIMILARITY_THRESHOLD = 0.9
+"""The keystroke-similarity score the shipped scorer accepts as a match."""
 ANSWER_PATH = "/app/answer.txt"
 """Where the runtime writes the final reply, for the oracle and the grader script."""
 REFERENCE_PATH = "solution/reference.json"
@@ -65,7 +67,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
         {
             "expected": expected,
             "harness": harness,
-            "threshold": row.data.get("threshold", 0.9),
+            "threshold": row.data.get("threshold", SIMILARITY_THRESHOLD),
             "answer_path": ANSWER_PATH,
         },
         environment=required_grader_environment(context),
@@ -99,10 +101,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
                     "Frozen next-action replies with the native string-only NeMo scorer. "
-                    "No terminal environment is executed. The 0.9 keystroke-similarity reward can reject valid "
-                    "alternative command strings; adding a harmless shell comment to gold commands changes "
-                    "reward from 1 to 0. Evidence: s3://marin-rno2a/marin/rl-data/atlas/ingest-a/"
-                    "2026.11.15.1/pivot-weak-grader-v1/evidence.json."
+                    f"No terminal environment is executed. The {SIMILARITY_THRESHOLD} keystroke-similarity "
+                    "reward can reject valid alternative command strings; adding a harmless shell comment to "
+                    "gold commands changes reward from 1 to 0. Evidence: s3://marin-rno2a/marin/rl-data/"
+                    "atlas/ingest-a/2026.11.15.1/pivot-weak-grader-v1/evidence.json."
                 ),
             ),
             config=CurationRecipe(
@@ -113,9 +115,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 intended_use=IntendedUse.TRAIN,
                 grader=GRADER_PACKAGES,
                 controls=CONTROLS,
-                rubric="""Inspect the visible terminal history and requested next action against the private reference.
+                rubric=f"""Inspect the visible terminal history and requested next action against the private reference.
 Check whether the context supports the action, preserves the original task, and avoids exposing future turns.
-The native grader checks JSON schema, required completion, and concatenated keystroke similarity at 0.9.
+The native grader checks JSON schema, required completion, and concatenated keystroke similarity
+at {SIMILARITY_THRESHOLD}.
 Flag valid alternate actions that this reference comparison would reject and reference actions that are wrong.
 These are frozen reply tasks; no terminal actor, live tools or workspace is required.""",
             ),

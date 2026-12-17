@@ -70,14 +70,8 @@ when the teacher acted, unsafe or destructive commands, unsupported completion d
 and replies without a parsable action fail. Transport, parse and ambiguity failures fail closed."""
 
 
-def regraded_task(
-    task: TaskSpec, context: ConversionContext, *, task_id: str | None = None, source: Source | None = None
-) -> TaskSpec:
-    """The v2 task: same pivot, judge grader, next_action answer contract.
-
-    The row's supplied identity is retained by default; a release mint may name the
-    pinned task id and upstream locator it wants the payload to carry.
-    """
+def regraded_task(task: TaskSpec, context: ConversionContext, *, task_id: str, source: Source) -> TaskSpec:
+    """The v2 task: same pivot, judge grader, next_action answer contract, under the row's own identity."""
     reference = reference_action(task)
     package = verifyit_package(
         judge_spec(task.context, reference),
@@ -85,8 +79,8 @@ def regraded_task(
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
     return TaskSpec(
-        id=task_id or task.id,
-        source=source or task.source,
+        id=task_id,
+        source=source,
         context=task.context,
         environment_requirements=task.environment_requirements,
         final_tools=(NEXT_ACTION_TOOL,),
@@ -148,14 +142,13 @@ def sources() -> list[RlDataSource]:
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.NEMOTRON,
                 upstream_dataset=UPSTREAM.name,
-                upstream_name="Nemotron-RL-Agentic-Terminal-Pivot-v1 · v2",
+                upstream_name="Nemotron-RL-Agentic-Terminal-Pivot-v1",
                 build_path="NeMo terminal pivot repair",
                 variant=VARIANT,
                 family=FAMILY,
                 tags=("license:cc-by-4.0", "judge"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 upstream_url=UPSTREAM.url,
-                dataset=SourceReference(DATASET, REVISION, f"https://huggingface.co/datasets/{DATASET}/tree/{REVISION}"),
                 notes=(
                     "Repairs the v1 pivot source: filters wait/leak/degenerate pivots (DROPPED.md) and "
                     "replaces the 0.9 keystroke-similarity grader with the standing Together GLM "
