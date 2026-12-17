@@ -36,7 +36,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 | `query-finelog` | Log and telemetry queries, schemas, counter semantics, and forwarding diagnosis | Iris remains the source of job liveness and execution operations |
 | `use-fsutil` | Object-storage operations through Marin bucket routing | Accessing storage does not require launching compute |
 | `manage-hero-run` | Production run identity, retention, recovery, monitoring, cutovers, and closure | Domain skills own recipes; code-cutover trial gates override ordinary recovery |
-| `run-ferries` | Canary and daily ferry recipes, interpretation, and closure | Uses Iris for execution; CI failure diagnosis follows its diagnosis-only procedure |
+| `run-ferries` | Canary ferry operation and interpretation | Uses Iris for execution; CI failure diagnosis follows its diagnosis-only procedure |
 | `ab-test-zephyr` | Controlled Zephyr comparisons with equivalent workloads | Measures stage efficiency and latency; monitoring belongs to Iris |
 | `profile-training` | Training-profile capture and interpretation | Measures bottlenecks; implementation changes use the relevant domain workflow |
 | `audit-grader` | Audits of programmatic checkers, LLM judges, RL rewards, and agent-task verifiers against their task text, with score effects and a blinded error-rate estimate | Recommends admitting the grader, fixing it, or replacing the benchmark; the fix is ordinary implementation, and routine grader changes need no audit |
@@ -58,6 +58,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 | `refresh-fork` | External fork refresh and validated adoption | Fork-specific references govern source promotion and release |
 | `add-dataset` | Dataset registration with verified schema and content mapping | Uses existing dataset builders; general graph design belongs to `write-pipeline` |
 | `add-eval` | Curated non-agentic benchmarks, including source pins, prompts, scorers, protocols, reference comparisons, and smoke runs | Follow the [evaluation task reference](../references/evaluation-tasks.md) for curated agent benchmarks. Judge audits belong to `audit-grader`. |
+| `document-eval-policy` | Public code-backed evaluation policy docs, baseline model cards, benchmark family cards, and release-time doc freezes under `docs/evaluations/` | Benchmark implementation belongs to `add-eval`; PR publication belongs to `manage-pr` |
 | `add-pallas-kernel` | Kernel implementation, reference parity, and requested tuning | Uses profiling evidence; does not own production deployment |
 | `change-grug` | Grug variants and promotion into the base template | Launch-only operation and hero cutovers have separate workflows |
 | `launch-rl` | RL artifact recipe, role geometry, validation, and submission | Iris owns execution mechanics; hero management owns production lifecycle |

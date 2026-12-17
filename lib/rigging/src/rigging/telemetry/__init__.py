@@ -19,6 +19,7 @@ from typing import Any, Protocol
 import requests
 import zstandard
 
+from rigging.auth import TokenProvider
 from rigging.telemetry import serialization
 from rigging.timing import ExponentialBackoff
 
@@ -84,6 +85,7 @@ class _Config:
     request_timeout: float
     retry_initial: float
     retry_maximum: float
+    token_provider: TokenProvider | None
 
     def validate(self) -> None:
         if not self.endpoint.startswith(("http://", "https://")):
@@ -161,7 +163,8 @@ class _Transport(Protocol):
 
 
 class _RequestsTransport:
-    def __init__(self) -> None:
+    def __init__(self, token_provider: TokenProvider | None) -> None:
+        self._token_provider = token_provider
         self._session = requests.Session()
         self._compressor = zstandard.ZstdCompressor(level=_FINELOG_ZSTD_LEVEL)
         self._server_request_encodings: frozenset[str] | None = None
@@ -206,6 +209,8 @@ class _RequestsTransport:
             "Content-Type": "application/json",
             "Idempotency-Key": batch_id,
         }
+        if self._token_provider is not None and (token := self._token_provider.get_token()):
+            headers["Authorization"] = f"Bearer {token}"
         if content_encoding is not None:
             headers["Content-Encoding"] = content_encoding
             body = self._compressor.compress(body)
@@ -514,8 +519,13 @@ def configure(
     request_timeout: float = 5.0,
     retry_initial: float = 0.1,
     retry_maximum: float = 5.0,
+    token_provider: TokenProvider | None = None,
 ) -> None:
-    """Configure the process-wide exporter; the first valid configuration wins."""
+    """Configure the process-wide exporter; the first valid configuration wins.
+
+    ``token_provider`` supplies a bearer token for each request, for a Finelog
+    that admits writers by JWT instead of by network address.
+    """
     global _runtime
     try:
         config = _Config(
@@ -530,6 +540,7 @@ def configure(
             request_timeout=request_timeout,
             retry_initial=retry_initial,
             retry_maximum=retry_maximum,
+            token_provider=token_provider,
         )
         config.validate()
     except Exception as error:
@@ -541,7 +552,7 @@ def configure(
                 _warn("telemetry is already configured; keeping the first configuration")
             return
         try:
-            _runtime = _Runtime(config, _RequestsTransport())
+            _runtime = _Runtime(config, _RequestsTransport(config.token_provider))
         except Exception as error:
             _warn(f"telemetry export could not start: {error}")
 
