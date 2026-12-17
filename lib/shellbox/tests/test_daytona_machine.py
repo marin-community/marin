@@ -2692,6 +2692,9 @@ def test_daytona_failed_snapshot_closes_client_without_starting_sandbox() -> Non
             snapshot.error_reason = "COPY input was missing"
             return snapshot
 
+        async def delete(self, snapshot):
+            self.snapshots.pop(snapshot.name, None)
+
     client.snapshot = FailedSnapshots()
     with pytest.raises(RuntimeError, match="COPY input was missing"):
         asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(source=RegistryImage("ubuntu:24.04"))))
