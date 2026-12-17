@@ -17,6 +17,7 @@ MINUTE = 60_000
 FLEET_MINUTES = 15
 STEP_LIMIT = 2000
 SNAPSHOT_LIMIT = 1200
+SNAPSHOT_BYTES = 512_000
 GAUGES = {
     "running": "num_requests_running",
     "waiting": "num_requests_waiting",
@@ -40,6 +41,8 @@ METRICS = {
     "cycle": "async/performance/cycle_seconds",
     "policy": "async/performance/configured_policy_gpus",
     "inference": "async/performance/configured_inference_gpus",
+    "trials": "generate/num_trials",
+    "failures": "generate/outcome/submission_failure",
 }
 
 
@@ -90,6 +93,12 @@ WITH readings AS (
     SELECT t, model, {_ENGINE}, engine, {", ".join(columns)}
     FROM changes GROUP BY t, model, {_ENGINE}, engine
     HAVING MAX(timestamp_ms) - MIN(timestamp_ms) >= 30000
+), cohorts AS (
+    SELECT *, t - t % {4 * MINUTE} AS block_start,
+           COUNT(*) FILTER (WHERE decode_pair AND decode IS NOT NULL AND tokens > 0
+              AND prompt IS NOT NULL AND running IS NOT NULL)
+           OVER (PARTITION BY t - t % {4 * MINUTE}, model, {_ENGINE}, engine) = 4 AS matched
+    FROM engines
 )
 SELECT t, model, COUNT(*) AS engines,
        AVG(running) AS running, MAX(waiting) AS waiting,
@@ -98,13 +107,17 @@ SELECT t, model, COUNT(*) AS engines,
        COUNT(*) FILTER (WHERE waiting >= 1) AS queued,
        COUNT(*) FILTER (WHERE kv >= 0.90 AND (capacity >= 1 OR preemptions > 0)) AS pressure,
        MAX(kv) AS kv, SUM(preemptions) AS preemptions, SUM(capacity) AS capacity,
-       SUM(prompt) AS prompt, COUNT(prompt) AS inputs,
+       SUM(prompt) FILTER (WHERE cache_pair AND hits <= queries) AS prompt,
+       COUNT(prompt) FILTER (WHERE cache_pair AND hits <= queries) AS inputs,
        SUM(hits) FILTER (WHERE cache_pair AND hits <= queries) AS hits,
        SUM(queries) FILTER (WHERE cache_pair AND hits <= queries) AS queries,
        COUNT(*) FILTER (WHERE cache_pair AND hits <= queries) AS pairs,
-       SUM(decode) FILTER (WHERE decode_pair AND tokens > 0) AS decode,
-       SUM(tokens) FILTER (WHERE decode_pair AND decode IS NOT NULL AND tokens > 0) AS tokens
-FROM engines GROUP BY t, model ORDER BY t LIMIT {FLEET_MINUTES * 4 + 1}"""
+       block_start, COUNT(*) FILTER (WHERE matched) AS matched_engines,
+       AVG(running) FILTER (WHERE matched) AS matched_running,
+       SUM(prompt) FILTER (WHERE matched) AS matched_prompt,
+       SUM(decode) FILTER (WHERE matched) AS decode,
+       SUM(tokens) FILTER (WHERE matched) AS tokens
+FROM cohorts GROUP BY t, model, block_start ORDER BY t DESC LIMIT {FLEET_MINUTES * 4 + 1}"""
 
 
 def _waits(scope: str) -> str:
@@ -128,7 +141,9 @@ def _steps(scope: str) -> str:
         f"CASE WHEN COUNT(*) FILTER (WHERE metric = '{name}') = 1 "
         f"THEN MAX(value) FILTER (WHERE metric = '{name}') END AS {key}"
         for key, name in METRICS.items()
+        if key not in {"failures", "trials"}
     ]
+    columns.append("MAX(value) FILTER (WHERE name = 'work_completed') AS consumed")
     return f"""
 WITH facts AS (
     SELECT timestamp_ms, name, value, try_cast(json_get(attributes_json,'step') AS BIGINT) AS step,
@@ -136,6 +151,7 @@ WITH facts AS (
            try_cast(json_get(body_json,'response_tokens') AS BIGINT) AS tokens,
            try_cast(json_get(body_json,'dwell_seconds') AS DOUBLE) AS dwell_seconds
     {scope} AND (name = 'rollout_group_disposition' OR
+      (name = 'work_completed' AND json_get(attributes_json,'work_kind') = 'consumed_loss_token') OR
       (name = 'training_metric_value' AND json_get(attributes_json,'metric') IN ({_names(tuple(METRICS.values()))})))
 )
 SELECT step, MIN(timestamp_ms) AS t, MAX(timestamp_ms) AS last_ms, {", ".join(columns)},
@@ -145,38 +161,43 @@ SELECT step, MIN(timestamp_ms) AS t, MAX(timestamp_ms) AS last_ms, {", ".join(co
 FROM facts WHERE step IS NOT NULL GROUP BY step ORDER BY step DESC LIMIT {STEP_LIMIT + 1}"""
 
 
-def nonzero_sql(execution: Execution, window: Window) -> str:
-    """Return only the small scalar fragments from potentially large driver mirrors."""
+def mirror_sql(execution: Execution, window: Window) -> str:
+    """Extract only the scalar fragments we need. Never return the full driver log."""
     marker = "WANDB_MIRROR kind=train step="
+    columns = [f"""substr(data, strpos(data, '"{name}"'), 88) AS {key}""" for key, name in METRICS.items()]
     return f"""
-SELECT key, epoch_ms, substr(data, strpos(data, '{marker}'), 68) AS header,
-       substr(data, strpos(data, '"policy/loss_tokens"'), 50) AS loss,
-       substr(data, strpos(data, '"rollout/nonzero_advantage_tokens"'), 64) AS nonzero
+SELECT key, epoch_ms, substr(data, strpos(data, '{marker}'), 68) AS header, {", ".join(columns)}
 FROM "{LOG_NAMESPACE}"
 WHERE epoch_ms >= {window.start} AND epoch_ms < {window.end} AND cluster = {_literal(execution.cluster)}
   AND prefix(key, {_literal(execution.job + TASK_ZERO_SUFFIX)})
-  AND contains(data, '{marker}') AND contains(data, '"rollout/nonzero_advantage_tokens"')
+  AND contains(data, '{marker}') AND contains(data, '"policy/loss_tokens"')
 LIMIT {STEP_LIMIT + 1}"""
 
 
-def match_tokens(steps: list[dict[str, Any]], logs: list[dict[str, Any]]) -> None:
+def match_metrics(steps: list[dict[str, int | float | None]], logs: list[dict[str, str | int]]) -> None:
     """Only use an unambiguous driver record agreeing with the execution-scoped loss count."""
     if len(logs) > STEP_LIMIT or len({r["key"] for r in logs}) != 1:
         return
     by_step = {}
     for row in logs:
-        step = re.match(r"WANDB_MIRROR kind=train step=(\d+) metrics=", row["header"])
+        step = re.match(r"WANDB_MIRROR kind=train step=(\d+) metrics=", str(row["header"]))
         if step:
             n = int(step[1])
             by_step[n] = None if n in by_step else row
     for item in steps:
         log = by_step.get(item["step"])
-        if not log or abs(log["epoch_ms"] - item["last_ms"]) > MINUTE or item["nonzero"] is not None:
+        if not log or not item["loss"] or abs(int(log["epoch_ms"]) - (item["last_ms"] or 0)) > MINUTE:
             continue
-        loss = re.match(r'"policy/loss_tokens":\s*(\d+)(?:\.0+)?[,}]', log["loss"])
-        nonzero = re.match(r'"rollout/nonzero_advantage_tokens":\s*(\d+)(?:\.0+)?[,}]', log["nonzero"])
-        if loss and nonzero and int(loss[1]) == item["loss"] and int(nonzero[1]) <= item["loss"]:
-            item["nonzero"] = int(nonzero[1])
+        values = {}
+        for key, name in METRICS.items():
+            match = re.match(rf'"{re.escape(name)}":\s*(\d+(?:\.\d+)?)(?=[,}}])', str(log[key]))
+            if match:
+                values[key] = float(match[1])
+        if values.get("loss") != item["loss"] or values.get("nonzero", 0) > item["loss"]:
+            continue
+        for key, value in values.items():
+            if item.get(key) is None:
+                item[key] = value
 
 
 def evidence(read: Callable[[str, int], list[dict[str, Any]]], execution: Execution, window: Window) -> dict[str, Any]:
@@ -187,6 +208,9 @@ def evidence(read: Callable[[str, int], list[dict[str, Any]]], execution: Execut
     start = max((window.start + MINUTE - 1) // MINUTE * MINUTE, end - FLEET_MINUTES * MINUTE)
     dense = _scope(execution, Window(start, end))
     steps = read(_steps(scope), STEP_LIMIT + 1)
+    for step in steps:
+        if step["loss"] is None:
+            step["loss"] = step["consumed"]
     snapshots = read(
         f"""SELECT body_json {scope} AND name = 'rollout_buffer_snapshot'
                       ORDER BY timestamp_ms DESC, seq DESC LIMIT {SNAPSHOT_LIMIT + 1}""",
@@ -194,17 +218,27 @@ def evidence(read: Callable[[str, int], list[dict[str, Any]]], execution: Execut
     )
     # Limit snapshot bytes even if the producer sends a long list of families.
     readings = []
+    invalid = False
     size = 0
     for row in snapshots[:SNAPSHOT_LIMIT]:
-        size += len(row["body_json"])
-        if size > 512_000:
+        raw = row["body_json"]
+        if not isinstance(raw, str):
+            invalid = True
+            continue
+        size += len(raw.encode())
+        if size > SNAPSHOT_BYTES:
             break
         try:
-            body = json.loads(row["body_json"])
-        except (TypeError, ValueError):
-            continue
-        if isinstance(body, dict):
+            body = json.loads(raw)
+            if not isinstance(body, dict):
+                raise ValueError("Invalid snapshot")
+            if body.get("families") is not None:
+                body["families"] = json.loads(body["families"])
+                if not isinstance(body["families"], dict):
+                    raise ValueError("Invalid family counts")
             readings.append(body)
+        except (TypeError, ValueError):
+            invalid = True
     fleet = read(_fleet(dense), FLEET_MINUTES * 4 + 1) if start < end else []
     waits = read(_waits(dense), FLEET_MINUTES + 1) if start < end else []
     return {
@@ -215,5 +249,11 @@ def evidence(read: Callable[[str, int], list[dict[str, Any]]], execution: Execut
         "start": start,
         "end": end,
         "history": history,
-        "partial": len(steps) > STEP_LIMIT or len(readings) < len(snapshots) or len(fleet) > FLEET_MINUTES * 4,
+        "invalid": invalid,
+        "partial": (
+            len(steps) > STEP_LIMIT
+            or len(snapshots) > SNAPSHOT_LIMIT
+            or size > SNAPSHOT_BYTES
+            or len(fleet) > FLEET_MINUTES * 4
+        ),
     }

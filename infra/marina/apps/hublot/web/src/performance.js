@@ -2,6 +2,8 @@ import { signals } from './contracts.js';
 import { phaseTypes } from './phases.js';
 
 const minute = 60000;
+const minInput = 1000000;
+const coverage = .9;
 const valid = Number.isFinite;
 const sum = (rows, key) => rows.reduce((total, row) => total + row[key], 0);
 const mean = (rows, key) => sum(rows, key) / rows.length;
@@ -29,7 +31,8 @@ function recent(rows, n, check) {
 }
 
 function adjacent(a, b) {
-  if (a.step == null) return b.t - a.t === minute && a.engines === b.engines && a.model === b.model;
+  if (a.step == null) return b.t - a.t === minute && a.model === b.model &&
+    (a.engines == null || Math.min(a.engines, b.engines) >= .85 * Math.max(a.engines, b.engines));
   return b.step === a.step + 1 && a.to <= b.from && b.from - a.to < 5 * minute && !b.breakBefore;
 }
 
@@ -52,7 +55,9 @@ function updates(phases, steps, range, submissions) {
         pauses.some((s) => overlap(span(s), { from: p.start, to: train.end }))) return [];
     const metrics = facts.get(step);
     const failure = failures.get(step);
-    const f = metrics?.t < p.start - minute ? null : metrics;
+    const f = metrics?.last_ms < p.start ? null : metrics;
+    const trials = failure ? failure.trials : f?.trials;
+    const failed = failure ? failure.failures : f?.failures;
     const wait = (p.end - p.start) / 1000;
     const duration = (train.end - train.start) / 1000;
     const from = p.start;
@@ -60,12 +65,34 @@ function updates(phases, steps, range, submissions) {
     return [{ ...f, step, from, to, t: p.end, wait, training: duration,
       breakBefore: pauses.some((s) => s.end <= from && s.end > from - 5 * minute),
       share: wait / (duration + wait), gpus: f?.policy + f?.inference,
-      failures: failure?.failures, trials: failure?.trials,
-      failureRate: valid(failure?.rate) ? failure.rate / 100 : null }];
+      failures: failed, trials,
+      failureRate: trials > 0 && valid(failed) ? failed / trials : null }];
   });
 }
 
-function learner({ batches }) {
+// Only the last continuous run of samples after a recorded wait is evidence
+// of an open wait. Never extend through a take, restart or silent period.
+function unfinished(snapshots, phases, range) {
+  const latest = snapshots[0];
+  if (latest?.stage !== 'sample' || latest.time_ms >= range.to || range.to - latest.time_ms > 30000) return;
+  let last = latest;
+  for (const row of snapshots.slice(1)) {
+    if (row.epoch !== latest.epoch || row.step !== latest.step || row.ordinal !== last.ordinal - 1 ||
+        last.time_ms - row.time_ms > 30000 || row.time_ms < range.from || row.stage === 'take') return;
+    last = row;
+    if (row.stage !== 'wait') continue;
+    const from = row.time_ms, to = latest.time_ms;
+    if (to - from < minute || phases.some((p) =>
+      (Number(p.step) === row.step && ['rollout_wait', 'training'].includes(p.kind)) ||
+      (p.end > from && p.start < to))) return;
+    return { step: row.step, from, to, t: to - 1, wait: (to - from) / 1000, pending: true };
+  }
+}
+
+function learner({ batches, pending }) {
+  if (pending) return { ...pending, level: observed,
+    detail: 'Step ' + pending.step + ' waited at least ' + fmt(pending.wait) + ' s through the last buffer sample.',
+    charts: [trace([pending], 'wait')] };
   return recent(batches, 1, ([b]) => b.wait >= 60 && b.share >= .3 && {
     level: observed, detail: `Step ${b.step} waited ${fmt(b.wait)} s for a batch (${pct(b.share)} of wait + training).`,
     charts: [trace([b], 'wait'), trace([{ ...b, t: b.to - 1 }], 'training')],
@@ -74,8 +101,7 @@ function learner({ batches }) {
 
 function shortage(s) {
   if (!s.families) return null;
-  let families;
-  try { families = Object.entries(JSON.parse(s.families)); } catch { return null; }
+  const families = Object.entries(s.families);
   if (families.length < 2) return null;
   const short = [];
   for (const [name, cell] of families) {
@@ -90,10 +116,10 @@ function shortage(s) {
   return short.length === 1 ? short[0] : null;
 }
 
-function family({ batches, snapshots }) {
+function family({ batches, snapshots, pending }) {
   const samples = snapshots.filter((s) => s?.epoch && ['sample', 'wait'].includes(s.stage))
     .sort((a, b) => a.time_ms - b.time_ms);
-  return recent(batches, 2, (pair) => {
+  return recent(pending ? [...batches, pending] : batches, 2, (pair) => {
     const points = pair.map((b) => {
       const rows = samples.filter((s) => s.step === b.step && s.time_ms >= b.from && s.time_ms < b.t);
       if (rows[0]?.stage !== 'wait' || rows[0].time_ms > b.from + 15000 || b.wait < 60) return;
@@ -164,7 +190,7 @@ function overhead({ phases, range }) {
       const prev = trains[index - 1];
       if (!prev || Number(next.step) !== Number(prev.step) + 1) continue;
       const gaps = costs.filter((c) => c.kind === kind && c.start >= range.from && c.end <= range.to && c.start >= prev.end && c.end <= next.start &&
-        c.end - c.start >= 60000 && !phases.some((p) => p !== c && overlap(span(c), span(p))));
+        c.end - c.start >= minute && !phases.some((p) => p !== c && overlap(span(c), span(p))));
       if (gaps.length !== 1) continue;
       const [gap] = gaps;
       const seconds = (gap.end - gap.start) / 1000;
@@ -176,18 +202,19 @@ function overhead({ phases, range }) {
   }
 }
 
-function full(r) {
-  return r.engines > 0 && r.active_samples === r.engines && r.queue_samples === r.engines;
+function covered(r) {
+  return r.engines > 0 && r.active_samples >= coverage * r.engines && r.queue_samples >= coverage * r.engines;
 }
 
-function starvation({ fleet, phases }) {
+function starvation({ fleet, phases, pending }) {
   return recent(fleet, 4, (rows) => {
     const [a, b, c, d] = rows;
-    const demand = phases.some((p) => p.kind === 'rollout_wait' && p.start <= c.from && p.end >= d.to);
-    if (!demand || !rows.every(full) || Math.min(a.running, b.running) < 1 ||
+    const demand = (pending && pending.from <= c.from && pending.to >= d.to) ||
+      phases.some((p) => p.kind === 'rollout_wait' && p.start <= c.from && p.end >= d.to);
+    if (!demand || !rows.every(covered) || Math.min(a.running, b.running) < 1 ||
         ![c, d].every((r) => r.waiting === 0 && r.running <= .5 * Math.min(a.running, b.running))) return;
     const dispatch = [c, d].some((r) => r.slot >= 1 || r.promptWait >= 1);
-    return { from: c.from, detail: `Running requests per engine fell from ${fmt(b.running)} to ${fmt(d.running)} with empty queues during batch wait. ${dispatch ? 'Dispatch also waited.' : 'Dispatch delay is unconfirmed.'}`,
+    return { from: c.from, detail: `Running requests per engine fell from ${fmt(b.running)} to ${fmt(d.running)} with sampled queues empty during batch wait. ${dispatch ? 'Dispatch also waited.' : 'Dispatch delay is unconfirmed.'}`,
       charts: [trace(rows, 'running', 'Running per engine'), trace(rows, 'waiting', 'Longest queue'),
         trace(rows, 'slot', signals.slotWait.label, 's'), trace(rows, 'promptWait')] };
   });
@@ -195,14 +222,14 @@ function starvation({ fleet, phases }) {
 
 // Input here is already differenced within each counter series, never a mean of rates.
 export function prefixEvidence(rows, baseline = []) {
-  if (!rows.length || !rows.every((r) => r.pairs > 0 && r.pairs === r.engines && valid(r.hits) &&
+  if (!rows.length || !rows.every((r) => r.pairs > 0 && r.pairs >= coverage * r.engines && valid(r.hits) &&
       valid(r.queries) && r.hits >= 0 && r.hits <= r.queries)) return;
   const hits = sum(rows, 'hits'), queries = sum(rows, 'queries');
-  if (queries === 0 && rows.every((r) => r.inputs === r.engines && r.prompt > 0) && sum(rows, 'prompt') >= 1000000) {
-    return `Zero cache queries for ${fmt(sum(rows, 'prompt'))} input tokens. Check prefix caching and counter support.`;
+  if (queries === 0 && rows.every((r) => r.inputs >= coverage * r.engines && r.prompt > 0) && sum(rows, 'prompt') >= minInput) {
+    return `Zero cache queries for ${fmt(sum(rows, 'prompt'))} input tokens on reporting engines. Check cache settings and counters.`;
   }
-  if (queries < 1000000 || !baseline.length || !baseline.every((r) => r.pairs === r.engines &&
-      r.queries > 0 && valid(r.hits) && r.hits <= r.queries) || sum(baseline, 'queries') < 1000000) return;
+  if (queries < minInput || !baseline.length || !baseline.every((r) => r.pairs >= coverage * r.engines &&
+      r.queries > 0 && valid(r.hits) && r.hits <= r.queries) || sum(baseline, 'queries') < minInput) return;
   const before = sum(baseline, 'hits') / sum(baseline, 'queries');
   if (before >= .5 && hits / queries <= before - .25)
     return `Reuse fell from ${pct(before)} to ${pct(hits / queries)} across ${fmt(queries)} queried tokens.`;
@@ -222,20 +249,21 @@ function prefix({ fleet }) {
 
 function prefill({ fleet }) {
   return recent(fleet, 4, (rows) => {
-    if (!rows.every((r) => r.active_samples === r.engines && r.running > 0 && r.inputs === r.engines &&
-        r.prompt > 0 && r.tokens >= 10000 && r.decode > 0) ||
-        Math.max(...rows.map((r) => r.running)) > 1.25 * Math.min(...rows.map((r) => r.running))) return;
+    if (!rows.every((r) => r.block_start === rows[0].t && r.matched_engines >= Math.min(16, r.engines) &&
+        r.matched_running > 0 && r.matched_prompt > 0 &&
+        r.tokens >= 10000 && r.decode > 0) ||
+        Math.max(...rows.map((r) => r.matched_running)) > 1.25 * Math.min(...rows.map((r) => r.matched_running))) return;
     const before = rows.slice(0, 2), after = rows.slice(2);
     const rate = (pair) => 1000 * sum(pair, 'decode') / sum(pair, 'tokens');
-    if (!after.every((r) => r.prompt >= 2 * mean(before, 'prompt') && r.ms >= 1.3 * rate(before))) return;
-    return { from: after[0].from, detail: `Decode rose from ${fmt(rate(before))} to ${fmt(rate(after))} ms/token as input more than doubled at similar concurrency.`,
-      charts: [trace(rows, 'ms', 'Request decode', 'ms/token'), trace(rows, 'prompt', 'Input', 'tokens'),
-        trace(rows, 'running', 'Running per engine')] };
+    if (!after.every((r) => r.matched_prompt >= 2 * mean(before, 'matched_prompt') && r.ms >= 1.3 * rate(before))) return;
+    return { from: after[0].from, detail: `Decode rose from ${fmt(rate(before))} to ${fmt(rate(after))} ms/token as input at least doubled on ${rows[0].matched_engines} matched engines.`,
+      charts: [trace(rows, 'ms', 'Request decode', 'ms/token'), trace(rows, 'matched_prompt', 'Matched input', 'tokens'),
+        trace(rows, 'matched_running', 'Matched running', 'requests/engine')] };
   });
 }
 
 function imbalance({ fleet }) {
-  return recent(fleet, 2, (rows) => rows.every((r) => full(r) && r.idle >= .1 * r.engines &&
+  return recent(fleet, 2, (rows) => rows.every((r) => covered(r) && r.idle >= .1 * r.engines &&
     r.queued >= .1 * r.engines) && {
     detail: `At least ${Math.min(...rows.map((r) => r.queued))} engines queued while ${Math.min(...rows.map((r) => r.idle))} were nearly idle for two minutes.`,
     charts: [trace(rows, 'queued', 'With queues', 'engines'), trace(rows, 'idle', 'Nearly idle', 'engines')],
@@ -269,15 +297,15 @@ export const rules = [
   ['family', family, 'Family bottleneck', 'buffer', 'Inspect quota shortfalls. Leases do not count as ready groups.'],
   ['starvation', starvation, 'Inference starved', 'inference', 'Check lease and prompt waits before changing capacity.'],
   ['prefix', prefix, 'Prefix reuse', 'inference', 'Compare prompt overlap and model settings. Zero queries alone cannot prove caching is off.'],
-  ['prefill', prefill, 'Prefill interference', 'inference', 'Compare request lengths. Completion mix can also change decode time.'],
+  ['prefill', prefill, 'Prefill interference', 'inference', 'Compare request lengths. Completion mix can also change decode time.', 's'],
   ['imbalance', imbalance, 'Uneven load', 'inference', 'Check routing and engine capacity within the same model.'],
-  ['pressure', pressure, 'KV cache pressure', 'inference', 'Check capacity waits and request lengths.'],
+  ['pressure', pressure, 'KV cache pressure', 'inference', 'Check capacity waits and request lengths.', '%'],
   ['sandbox', sandbox, 'Sandbox queueing', 'environment', 'Compare execution and model waits. Attempt summaries cannot locate worker placement delays.'],
   ['lookahead', lookahead, 'Excess lookahead', 'buffer', 'Check admission quotas. Mean dwell cannot establish a missed slot.'],
   ['waste', waste, 'Rejected or unsubmitted work', 'workers', 'Check long attempts in Rollouts. Trial counts do not measure their tokens or learning value.'],
   ['efficiency', efficiency, 'Training yield fell', 'trainer', 'Compare two pairs of updates. Output covers recorded groups. Token counts cannot measure learning.'],
   ['overhead', overhead, 'Training overhead', 'trainer', 'Check the schedule. Time outside training may be intentional.'],
-].map(([id, check, title, node, next]) => ({ check, id, title, node, next }));
+].map(([id, check, title, node, next, unit = 'requests']) => ({ check, id, title, node, next, unit }));
 
 export function assess(model, range, data) {
   const phases = model.phases.filter((p) => p.start < range.to && p.end > range.from);
@@ -286,15 +314,19 @@ export function assess(model, range, data) {
     .filter((r) => r.from >= range.from && r.to <= range.to && !phases.some((p) =>
       ['startup', 'evaluation', 'checkpoint', 'weight_sync'].includes(p.kind) && overlap(r, span(p))));
   const waits = intervals(data.waits);
-  const fleet = intervals(data.fleet).sort((a, b) => String(a.model).localeCompare(String(b.model)) || a.t - b.t).map((r) => {
+  const fleet = intervals(data.fleet).sort((a, b) => a.t - b.t).map((r) => {
     const dispatch = waits.find((w) => w.t === r.t);
     return { ...r, slot: dispatch?.slot, promptWait: dispatch?.prompt, occupancy: valid(r.kv) ? r.kv * 100 : null,
       ms: r.tokens > 0 && valid(r.decode) ? 1000 * r.decode / r.tokens : null };
   });
-  const context = { range, phases, batches, fleet, waits, snapshots: data.snapshots };
+  const pending = unfinished(data.snapshots, phases, range);
+  const context = { range, phases, batches, pending, fleet, waits, snapshots: data.snapshots };
+  const models = [...new Set(fleet.map((r) => r.model))].map((name) => fleet.filter((r) => r.model === name));
   const incidents = [];
   for (const rule of rules) {
-    const result = rule.check(context);
+    const result = rule.node === 'inference'
+      ? models.map((rows) => rule.check({ ...context, fleet: rows })).filter(Boolean).sort((a, b) => b.to - a.to)[0]
+      : rule.check(context);
     if (!result) continue;
     const item = { ...rule, level: possible, ...result, charts: result.charts.filter((c) => c.data.length) };
     const matches = incidents.filter((i) => overlap(item, i));

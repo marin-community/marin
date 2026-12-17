@@ -14,6 +14,7 @@ function fixture() {
   const steps = indices.map((step) => ({ step, trials: 100, failures: 1, generated: 100000, rejected: 100,
     loss: 60000, core: 150, cycle: 155, inference: 8, policy: 8, token_age: 1, group_age: 2, dwell: 10 }));
   const fleet = indices.map((i) => ({ t: i * minute, engines: 10, active_samples: 10, queue_samples: 10,
+    block_start: 0, matched_running: 5, matched_prompt: 1000000, matched_engines: 10,
     model: 'a', running: 5, waiting: 0, idle: 0, queued: 0, kv: .95, pressure: 0,
     pairs: 10, inputs: 10, queries: 1000000, hits: 900000, prompt: 1000000, tokens: 100000, decode: 1000 }));
   const waits = indices.map((i) => ({ t: i * minute, env_queue: 1, env_exec: 5, calls: 100,
@@ -31,7 +32,7 @@ function starve(f) {
     f.phases[2 * i + 1].end += 90000;
     for (let j = 0; j < 3; j++) f.snapshots.push({ epoch: 'one', ordinal: i * 3 + j, step: i,
       stage: j ? 'sample' : 'wait', time_ms: i * 300000 + j * 15000,
-      families: JSON.stringify({ full: [1, 0, [[i, 0, 1]]], short: [2, 8, [[i + 1, 0, 5]]] }) });
+      families: { full: [1, 0, [[i, 0, 1]]], short: [2, 8, [[i + 1, 0, 5]]] } });
   }
 }
 
@@ -44,7 +45,7 @@ const cases = {
     after(f.fleet, { running: 1 });
   },
   prefix: (f) => after(f.fleet, { hits: 0 }),
-  prefill: (f) => after(f.fleet, { prompt: 2500000, decode: 1500 }),
+  prefill: (f) => after(f.fleet, { matched_prompt: 2500000, decode: 1500 }),
   imbalance: (f) => after(f.fleet, { idle: 2, queued: 2 }),
   pressure: (f) => after(f.fleet, { pressure: 2, capacity: 2 }),
   sandbox: (f) => after(f.waits, { env_queue: 8 }),
@@ -74,7 +75,7 @@ test('a family is only short when repeated complete readings agree in one epoch'
   f.snapshots[4].epoch = 'two';
   assert.deepEqual(ids(f), ['learner']);
   f.snapshots[4].epoch = 'one';
-  f.snapshots[4].families = '{"full":[1,0,[]],"short":[2,0,[]]}';
+  f.snapshots[4].families = { full: [1, 0, []], short: [2, 0, []] };
   assert.deepEqual(ids(f), ['learner']);
   f.snapshots[4].families = null;
   assert.deepEqual(ids(f), ['learner']);
@@ -82,7 +83,9 @@ test('a family is only short when repeated complete readings agree in one epoch'
 
 test('compare paired token deltas and distinguish no traffic, absent counters, zero queries and low reuse', () => {
   const row = { pairs: 2, engines: 2, inputs: 2, prompt: 3000000, queries: 0, hits: 0 };
-  assert.match(prefixEvidence([row]), /Zero cache queries/);
+  assert.ok(prefixEvidence([row]));
+  assert.ok(prefixEvidence([{ ...row, engines: 100, pairs: 96, inputs: 95 }]));
+  assert.equal(prefixEvidence([{ ...row, engines: 100, pairs: 96, inputs: 10 }]), undefined);
   for (const patch of [{ prompt: 0 }, { pairs: 1 }, { queries: null }, { hits: 5 }, { queries: 3000000 }])
     assert.equal(prefixEvidence([{ ...row, ...patch }]), undefined);
   const f = fixture();
@@ -100,7 +103,7 @@ test('gaps, restarts, changing concurrency, intentional pauses and overlap inval
   }
   const f = fixture();
   cases.prefill(f);
-  f.fleet[3].running = 20;
+  f.fleet[3].matched_running = 20;
   assert.deepEqual(ids(f), []);
   cases.efficiency(f);
   f.steps[3].step = 1;
@@ -118,17 +121,44 @@ test('no inference demand, stale arrivals, rising completions and failed submiss
   assert.deepEqual(ids(f), []);
   f.series = { submissionRate: [{ data: [{ step: '3', t: 1060000, failures: 12, trials: 100, rate: 12 }] }] };
   assert.deepEqual(ids(f), ['waste']);
-  assert.match(findings(f)[0].detail, /12 of 100/);
+  assert.equal(findings(f)[0].charts[0].data[0].value, 12);
 });
 
 test('prefer nonzero credit when available and never compare mixed measures or allocations', () => {
   const f = fixture();
   for (const s of f.steps) s.nonzero = s.step < 2 ? 50000 : 10000;
-  assert.match(findings(f)[0].detail, /Nonzero/);
+  assert.equal(findings(f)[0].charts[0].data[1].value, 20000 / (310 * 16 / 3600));
   f.steps[1].nonzero = null;
   assert.deepEqual(ids(f), []);
   cases.efficiency(f);
-  assert.match(findings(f)[0].detail, /proxy/);
+  assert.equal(findings(f)[0].charts[0].data[1].value, 40000 / (310 * 16 / 3600));
   f.steps[1].policy = 4;
+  assert.deepEqual(ids(f), []);
+});
+
+test('an unfinished wait stops at the latest continuous sample and expires on a gap, restart or take', () => {
+  const f = fixture();
+  f.phases = [];
+  const view = { from: 0, to: 75000 };
+  f.snapshots = [4, 3, 2, 1, 0].map((i) => ({
+    step: 1, epoch: 'a', ordinal: i, stage: i ? 'sample' : 'wait', time_ms: i * 15000,
+  }));
+  const [result] = findings(f, view);
+  assert.equal(result.id, 'learner');
+  assert.equal(result.to, 60000);
+  assert.deepEqual(ids(f), []);
+  for (const patch of [{ stage: 'take' }, { ordinal: 9 }, { epoch: 'b' }]) {
+    const rows = f.snapshots.map((s, i) => i === 1 ? { ...s, ...patch } : s);
+    assert.deepEqual(ids({ ...f, snapshots: rows }, view), []);
+  }
+});
+
+test('prefill compares complete cohorts and stays quiet if timing coverage disappears', () => {
+  const f = fixture();
+  cases.prefill(f);
+  f.fleet[2].matched_engines = 0;
+  assert.deepEqual(ids(f), []);
+  f.fleet[2].matched_engines = 10;
+  f.fleet[3].block_start = 4 * minute;
   assert.deepEqual(ids(f), []);
 });

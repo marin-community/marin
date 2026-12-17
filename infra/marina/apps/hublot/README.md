@@ -104,16 +104,10 @@ Checks use complete updates and fixed minutes, independent of the
 Inspector. Engine and environment checks use the latest 15 complete
 minutes in view. Batch records cover up to 24 hours and 2,000 steps.
 Family checks require recorded snapshots. Hublot reads up to 1,200
-snapshots or 512,000 characters. Zoom to check an earlier interval. A missing signal
+snapshots or 512 KB. Zoom to check an earlier interval. A missing signal
 can prevent a warning. Only **Measure failed attempts in archive** opens
 the archive index for these checks. Its totals cover saved completions
 during the interval. Admission can happen much later.
-
-To add a check, write a function in `web/src/performance.js` and register
-its stage and explanation in `rules`. Return an interval and chart series
-when the evidence meets the threshold. Reuse `signals` for chart units.
-Cover a positive case, a healthy control and missing data in
-`web/test/performance.test.js`.
 
 ## Finelog reads
 

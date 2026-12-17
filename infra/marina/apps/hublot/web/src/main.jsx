@@ -1010,7 +1010,7 @@ function App() {
               {focus && <Evidence run={model.run.id} read={readForeground} focus={focus} origin={origin} range={visibleRange} cursor={cursor}
                 setHover={setHover} onPoint={setPoint} available={availableCards}
                 back={() => selectRange(focus.previous)} inspect={(item) => {
-                  if (item.node === 'inference') setInferenceUnit(({ pressure: '%', prefill: 's' })[item.id] ?? 'requests');
+                  if (item.node === 'inference') setInferenceUnit(item.unit);
                   inspect(item.node);
                   requestAnimationFrame(() => cardRefs.current.get(item.node)?.scrollIntoView({ block: 'nearest' }));
                 }} />}

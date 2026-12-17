@@ -503,7 +503,7 @@ def test_task_summary_separates_samples_retries_and_evaluations(api: TestClient,
     assert (worst["failures"], worst["attempts"], worst["retries"], worst["samples"]) == (3, 5, 1, 4)
     assert worst["submission_failures"] == 1
     estimates = rollout_page(api, "/failed-submissions", run=f"fixture@iris:fixture@{JOB}", **{"from": START, "to": END})
-    assert estimates == {"count": 1, "tokens": 12, "longest": 12, "writers": 1}
+    assert estimates == {"count": 1, "tokens": 12, "longest": 12}
     assert ungraded["failures"] == 0
     assert worst["conversation_seconds"] is None
     assert not tasks["has_timing"]
@@ -861,7 +861,7 @@ def recorded_history(telemetry: Table, finelog_url: str) -> dict[str, tuple[int,
 
 
 def test_performance_evidence(api: TestClient, telemetry: Table, finelog_url: str) -> None:
-    t = END - END % 60000
+    t = END - END % 240000 + 240000
     with closing(LogServiceClientSync(finelog_url)) as logs:
         logs.push_logs(
             logging_pb2.PushLogsRequest(
@@ -878,7 +878,7 @@ def test_performance_evidence(api: TestClient, telemetry: Table, finelog_url: st
             )
         )
     rows = [
-        Telemetry(t, "training_metric_value", '{"step":"41","metric":"policy/loss_tokens"}', value=600),
+        Telemetry(t, "work_completed", '{"step":"41","work_kind":"consumed_loss_token"}', value=600),
         Telemetry(t, "training_metric_value", '{"step":"41","metric":"async/staleness_tokens_mean"}', value=5),
         Telemetry(
             t,
@@ -892,12 +892,18 @@ def test_performance_evidence(api: TestClient, telemetry: Table, finelog_url: st
         Telemetry(t, "rollout_waits", '{"wait":"env_await"}', value=20),
     ]
     for engine, hits, requests in [(1, 1, 10), (2, 90, 100), (3, 40, 100)]:
-        for i in range(8):
+        for i in range(-1, 16):
             for name, value in [
-                ("prefix_cache_hits_total", hits * i if engine != 3 or i < 6 else 0),
-                ("prefix_cache_queries_total", requests * i),
+                ("prefix_cache_hits_total", hits * (i + 1) if engine != 3 or i < 14 else 0),
+                ("prompt_tokens_total", 400 * (i + 1)),
+                ("request_generation_tokens_sum", 100 * (i + 1)),
+                ("request_decode_time_seconds_sum", engine * (i + 1)),
+                ("prefix_cache_queries_total", requests * (i + 1)),
                 ("num_requests_running", engine),
             ]:
+                # A missing timing counter in one minute excludes this engine from all four.
+                if engine == 1 and i == 7 and name == "request_decode_time_seconds_sum":
+                    continue
                 rows.append(
                     Telemetry(
                         t + i * 15000, name, '{"metric_source":"vllm","engine":"0"}', process_index=engine, value=value
@@ -905,7 +911,7 @@ def test_performance_evidence(api: TestClient, telemetry: Table, finelog_url: st
                 )
     telemetry.write(rows + [replace(row, execution_uid="iris:other") for row in rows])
     telemetry.flush(timeout=10)
-    params = {"run": f"fixture@iris:fixture@{JOB}", "from": t, "to": t + 120000}
+    params = {"run": f"fixture@iris:fixture@{JOB}", "from": t - 60000, "to": t + 240000}
     response = api.get("/performance", params=params)
     assert response.status_code == 200, response.text
     data = response.json()
@@ -915,7 +921,9 @@ def test_performance_evidence(api: TestClient, telemetry: Table, finelog_url: st
     assert (step["token_age"], step["dwell"], step["generated"], step["rejected"]) == (5, 200, 1000, 100)
     assert data["waits"][0]["env_queue"] == 7
     assert data["waits"][0]["calls"] == 20
-    minute = data["fleet"][-1]
+    assert [(m["matched_engines"], m["decode"], m["tokens"]) for m in data["fleet"]] == [(2, 20, 800)] * 4
+    minute = data["fleet"][0]
+    assert (minute["inputs"], minute["prompt"]) == (2, 3200)
     assert (minute["engines"], minute["running"], minute["pairs"], minute["hits"], minute["queries"]) == (
         3,
         2,

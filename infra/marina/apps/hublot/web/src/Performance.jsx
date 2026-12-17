@@ -52,8 +52,9 @@ export function WarningList({ report, onChoose, origin }) {
   const menu = useRef(null);
   const count = incidents.length;
   const missing = data && [!data.steps.length && 'batch metrics', !data.snapshots.length && 'family snapshots',
-    !data.fleet.length && 'engines', !data.waits.length && 'environment waits',
-    !data.fleet.some((row) => row.pairs) && 'paired cache counters'].filter(Boolean);
+    !data.fleet.length && 'engines', !data.waits.some((row) => row.attempts) && 'environment waits',
+    !data.fleet.some((row) => row.pairs) && 'paired cache counters',
+    !data.fleet.some((row) => row.matched_engines) && 'matched decode timings'].filter(Boolean);
   return <details className="performance-menu" ref={menu}
     onToggle={(event) => {
       const left = event.currentTarget.getBoundingClientRect().left;
@@ -69,7 +70,7 @@ export function WarningList({ report, onChoose, origin }) {
     <summary className={count ? 'has-warnings' : ''}>{failed ? 'Checks unavailable' : !data ? 'Checking performance…' :
       count ? count + (count === 1 ? ' warning' : ' warnings') : 'Performance checks'}</summary>
     <div className="performance-list">
-      <strong>Performance · visible range</strong>
+      <strong>Performance checks</strong>
       {failed ? <button type="button" onClick={retry}>Retry performance checks</button> : data && <>
         {incidents.map((incident) => <button type="button" key={incident.from} onClick={() => {
           menu.current.open = false;
@@ -86,6 +87,7 @@ export function WarningList({ report, onChoose, origin }) {
         {data.start < data.end && <p>Engine and environment checks cover {times({ from: data.start, to: data.end })}. Zoom to check earlier minutes.</p>}
         {missing.length > 0 && <p>Missing {missing.join(', ')}.</p>}
         {data.history > report.from && <p>Batch and family checks cover the latest 24 hours in view.</p>}
+        {data.invalid && <p>Some buffer snapshots were unreadable.</p>}
         {data.partial && <p>Some records exceeded the read limit. Narrow the range.</p>}
       </>}
     </div>
@@ -100,7 +102,11 @@ export function Evidence({ run, read, focus, origin, range, cursor, setHover, on
     const groups = new Map();
     for (const item of focus.items) for (const series of item.charts) {
       const entries = groups.get(series.unit) ?? [];
-      if (!entries.some((s) => s.id === series.id)) entries.push(series);
+      const existing = entries.find((s) => s.id === series.id);
+      if (existing) {
+        const points = new Map([...existing.data, ...series.data].map((p) => [p.t, p]));
+        existing.data = [...points.values()].sort((a, b) => a.t - b.t);
+      } else entries.push({ ...series });
       groups.set(series.unit, entries);
     }
     return [...groups];

@@ -818,13 +818,13 @@ def hublot_api(
         with _archive_errors(), closing(sqlite3.connect(f"{index.path.as_uri()}?mode=ro", uri=True)) as db:
             # A shared archive can contain several writers. Never assign a completion
             # to a particular training batch from its policy step.
-            count, tokens, longest, writers = db.execute(
-                """SELECT count(*), sum(generated_tokens), max(generated_tokens), count(DISTINCT attempt_id)
+            count, tokens, longest = db.execute(
+                """SELECT count(*), sum(generated_tokens), max(generated_tokens)
                    FROM attempts WHERE phase = 'train' AND outcome = 'submission_failure'
                    AND finished_at_ms >= ? AND finished_at_ms < ?""",
                 (visible.start, visible.end),
             ).fetchone()
-            return _window_response({"count": count, "tokens": tokens, "longest": longest, "writers": writers})
+            return _window_response({"count": count, "tokens": tokens, "longest": longest})
 
     @api.get("/performance")
     def performance_evidence(
@@ -839,11 +839,11 @@ def hublot_api(
             if execution.job.startswith("/") and any(s["loss"] and s["nonzero"] is None for s in steps):
                 logs = Window(payload["history"], visible.end)
                 try:
-                    performance.match_tokens(
-                        steps, read(performance.nonzero_sql(execution, logs), performance.STEP_LIMIT + 1)
+                    performance.match_metrics(
+                        steps, read(performance.mirror_sql(execution, logs), performance.STEP_LIMIT + 1)
                     )
                 except (StatsError, ConnectError, OSError, RunError) as error:
-                    logger.warning("Hublot could not read advantage counts (%s)", type(error).__name__)
+                    logger.warning("Hublot could not read trainer metrics (%s)", type(error).__name__)
             return _window_response(payload)
 
     @api.get("/rollout-tasks")
