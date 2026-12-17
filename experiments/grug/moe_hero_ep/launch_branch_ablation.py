@@ -216,6 +216,13 @@ def build_arms(num_layers: int, num_heads: int, global_every: int, spike_layer: 
         arms.append(
             EditArm(f"attn-routed-first{n}-zero", without(("attn", every[:n]), ("routed", every[:n]), mean=False))
         )
+    both = (("attn", every[:2]), ("routed", every[:2]))
+    arms += [
+        EditArm("early-attn2", without(("attn", every[:2]), mean=False), full=True),
+        EditArm("early-attn2-routed2", without(*both, mean=False), full=True),
+        EditArm("early-attn2-routed3", without(both[0], ("routed", every[:3]), mean=False), full=True),
+        EditArm("early-attn2-routed2-layer1", without(*both, ("shared", (1,)), mean=False), full=True),
+    ]
     for label, kept in (("largest", CANCELLING_HEADS[:1]), ("largest4", CANCELLING_HEADS)):
         others = tuple(h for h in range(num_heads) if h not in kept)
         arms.append(EditArm(f"spike-canceller-only-{label}", without_heads(spike_layer + 1, others), full=True))
