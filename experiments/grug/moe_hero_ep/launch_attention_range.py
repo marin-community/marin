@@ -381,7 +381,12 @@ def run_attention_range(config: AttentionRangeConfig) -> None:
 @click.command()
 @click.option("--run-id", required=True, help="Run identifier for the artifact name.")
 @click.option("--checkpoint", default=MERGED_65K_CHECKPOINT, show_default=True, help="Checkpoint directory (step-N).")
-@click.option("--cutoff", type=click.Choice(list(Cutoff)), required=True, help="What happens to keys beyond the cutoff.")
+@click.option(
+    "--cutoff",
+    type=click.Choice([str(c) for c in Cutoff]),
+    required=True,
+    help="What happens to keys beyond the cutoff.",
+)
 @build_options
 def main(run_id: str, checkpoint: str, cutoff: str) -> ArtifactStep[HeroThroughputResult]:
     step = build_neuron_ablation(run_id=run_id, checkpoint=checkpoint, arms=())
