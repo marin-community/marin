@@ -20,6 +20,12 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 
+# Build provenance for the Atlas v2 qc-drop cohorts below: the qc-drop pass and the canonical
+# republish are not part of this repository. They run at 031a5471db on benfeuer/atlas-v2-core:
+# experiments/post_training/atlas_v2/enrichment/qc_drop.py prunes the defective tasks and revokes
+# and re-runs dedup over the survivors, and experiments/post_training/atlas_v2/stages/qc_review.py
+# records the Sample QC panels cited below.
+
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -33,6 +39,7 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
+from rigging.filesystem.storage_path import prefix_join
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
@@ -49,12 +56,15 @@ from experiments.post_training.task_curation.source import (
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
 TASKTROVE_UPSTREAM_URL = f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}"
+TASK_TROVE_RELEASE_REVISION = "ec049a4fb541ffbe5bbccb803e826563f5718dbf"
+TASK_TROVE_RELEASE_URL = f"https://huggingface.co/datasets/{TASK_TROVE_PUBLIC}/tree/{TASK_TROVE_RELEASE_REVISION}"
 PUBLIC_STAGED_REVISION = "5d6a5c9cbbf1541ae7325cbdba290a102ab05ca0"
 CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
 MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
+ATLAS_QC_EVIDENCE_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas/qc"
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -1252,6 +1262,49 @@ def sources() -> list[RlDataSource]:
         ),
         _canonical_cohort(
             config=PrebuiltCohort(
+                name="tasktrove-gair__openswe__openswe_oss",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-gair-openswe-oss-qc-drop-20261207-v1",
+                revision="3fcf18750b228034b408da396d9b5c80fe0f0e9a",
+                expected_rows=36715,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="GAIR__OpenSWE__openswe_oss",
+                upstream_name="GAIR/OpenSWE__openswe_oss",
+                subset=None,
+                upstream_url=TASK_TROVE_RELEASE_URL,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="swe",
+                tags=("agentic", "multi-turn", "license:other", "language:unknown", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 3 passes (44/36,759 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 70 good, 6 some_issues, "
+                        "24 unknown, 0 bad (issue_rate=0.060)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-gair__openswe__openswe_oss/sample/172d411b-186a-45a1-8973-574e3670371a.parquet",
+                    ),
+                ),
+                notes=(
+                    "Repaired via Atlas v2 qc-drop across 3 passes: 44 defective tasks dropped from the "
+                    "36,759-task deduped pool, leaving 36,715 tasks published in canonical TaskSpec layout "
+                    "to a private open-athena repository. Post-drop 100-task Sample QC improved "
+                    "monotonically from 0.280 (Some issues) -> 0.200 -> 0.140 -> 0.100 -> 0.060 (Good, 0 bad). "
+                    "Native runtime controls cover one selected OSS task; a separate OTHER-configuration "
+                    "control reproduced a native grading false positive in the shared harness, which is "
+                    "cross-configuration evidence rather than an executed OSS bypass or a prevalence estimate."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
                 name="tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music",
                 version="2026.12.07.1",
                 repo="open-athena/tasktrove-mimo-v2-6-rl-oss-music-qc-drop-20261207-v1",
@@ -1263,6 +1316,7 @@ def sources() -> list[RlDataSource]:
                 upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__music",
                 upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__music",
                 subset=None,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
                 family="music",
@@ -1284,15 +1338,16 @@ def sources() -> list[RlDataSource]:
                         "4 unknown, 0 bad (issue_rate=0.050)."
                     ),
                     reviewed=100,
-                    evidence_url=(
-                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
                         "tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music/sample/"
-                        "ae971e6b-646d-4277-93f5-43d7cfd39e40.parquet"
+                        "ae971e6b-646d-4277-93f5-43d7cfd39e40.parquet",
                     ),
                 ),
                 daytona_snapshot_count=1000,
                 daytona_count_basis=(
-                    "production snapshot_identity over the pinned release payloads; task.toml environment config"
+                    "Measured on the 1,000-task parent release this cohort is dropped from: production "
+                    "snapshot_identity over its payloads; task.toml environment config"
                 ),
                 notes=(
                     "Canonical prompts with the complete native ABC-to-MIDI continuous scorer; no shipped "

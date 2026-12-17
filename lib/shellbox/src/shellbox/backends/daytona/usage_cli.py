@@ -6,10 +6,11 @@
 import argparse
 import asyncio
 import json
-import os
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import TypedDict
+
+from rigging.secrets import get_secret
 
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, DAYTONA_TARGET, Account, DaytonaConnection
 from shellbox.backends.daytona.usage import (
@@ -112,10 +113,10 @@ async def _run(arguments: argparse.Namespace) -> None:
     profile = _profile(arguments)
     reports: dict[str, AccountReport | SkippedAccount] = {}
     for account, key_env in _selected_accounts(arguments).items():
-        api_key = os.environ.get(key_env)
+        api_key = get_secret(key_env)
         if not api_key:
             if not arguments.all:
-                raise SystemExit(f"Missing Daytona credential environment variable: {key_env}")
+                raise SystemExit(f"Missing Daytona credential: {key_env}")
             reports[account] = {"skipped": f"missing {key_env}"}
             if not arguments.json:
                 print(f"{account}: skipped (missing {key_env})")

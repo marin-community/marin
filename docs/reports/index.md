@@ -157,6 +157,7 @@ One-off analysis pages published to durable public hosting (see
 
 ### Text Extraction and Formatting
 
+- [Stack v3 transform and normalization validation](../experiments/stack-v3-validation.md)
 - Compare HTML -> text methods [![#246](https://img.shields.io/github/issues/detail/state/marin-community/marin/246)](https://github.com/marin-community/marin/issues/246)
     - [GitHub Issue #246](https://github.com/marin-community/marin/issues/246)
     - [WandB Report](https://wandb.ai/marin-community/marin/reports/246-Web-Extraction-Method-Comparison--Vmlldzo5OTg4MTAw?accessToken=8t7elz382va7ftc1uttuo43ccpej2yg220y33y6i9ek7q81q5xfmp9vzcw7av6ih)

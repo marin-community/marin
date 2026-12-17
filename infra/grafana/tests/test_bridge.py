@@ -17,6 +17,7 @@ from cache import TtlCache
 from config import ClusterTarget
 from conftest import (
     FINELOG_DEPLOYMENTS_PATH,
+    FINELOG_RELAY_ENV,
     absent_namespace_error,
     bridge_config,
     deployment,
@@ -1530,7 +1531,9 @@ def test_finelog_fleet_alert_marks_slow_and_unresponsive_servers():
         )
     )
     routes = healthy_k8s_routes()
-    routes[FINELOG_DEPLOYMENTS_PATH] = [deployment("iris", "finelog-cw-a", ready=0, containers=("finelog",))]
+    routes[FINELOG_DEPLOYMENTS_PATH] = [
+        deployment("iris", "finelog-cw-a", ready=0, containers=("finelog",), env=FINELOG_RELAY_ENV)
+    ]
     fleet = K8sFleet([make_k8s_source(k8s_api(routes))])
 
     assert _client(slow_hub, k8s_fleet=fleet).get("/finelog/marin/alerts/fleet_health").json() == [
