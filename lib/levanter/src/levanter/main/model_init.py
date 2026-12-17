@@ -12,8 +12,7 @@ import haliax as hax
 from levanter.checkpoint import latest_checkpoint_path, load_checkpoint
 from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig
 from levanter.field_dtype_overrides import hf_load_dtype
-from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
-from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
+from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.utils.jax_utils import use_cpu_device
 
 
@@ -51,7 +50,6 @@ def load_model_from_source(
     model_key,
     parameter_axis_mapping,
     mp: jmp.Policy,
-    placement: ModelPlacement | None = None,
     hf_ref: bool | str = False,
     checkpoint_path: str | None = None,
 ) -> LmHeadModel:
@@ -61,19 +59,6 @@ def load_model_from_source(
     if hf_ref:
         if context.converter is None:
             raise ValueError("HF model loading requires a HF-compatible model configuration.")
-
-        if context.model.owns_parameter_placement:
-            source = hf_ref if isinstance(hf_ref, str) else str(context.converter.reference_checkpoint)
-            return mp.cast_to_param(
-                load_hf_checkpoint(
-                    context.model,
-                    source,
-                    axis_mapping=parameter_axis_mapping,
-                    tokenizer=context.converter.tokenizer,
-                    compute_dtype=hf_load_dtype(mp),
-                    placement=placement,
-                )
-            )
 
         converter_config = None
         if not context.use_hf_model_config:
@@ -90,18 +75,6 @@ def load_model_from_source(
 
     if checkpoint_path is None:
         raise ValueError("Either hf_ref or checkpoint_path must be provided.")
-
-    if context.model.owns_parameter_placement:
-        return mp.cast_to_param(
-            load_levanter_checkpoint(
-                context.model,
-                checkpoint_path,
-                Vocab=Vocab,
-                axis_mapping=parameter_axis_mapping,
-                key=model_key,
-                placement=placement,
-            )
-        )
 
     resolved_checkpoint_path = latest_checkpoint_path(checkpoint_path)
     with use_cpu_device():

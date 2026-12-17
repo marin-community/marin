@@ -1,9 +1,10 @@
 # Native model sharding
 
-Native Llama uses JAX arrays on a mesh with explicit axes. Its placement
-follows the configured batch axis, the `embed` parameter mapping for FSDP, and
-the `mlp` compute mapping for tensor parallelism. The tensor-parallel axis is
-distinct from the batch and FSDP axes. The FSDP axis can also shard the batch.
+Native Llama uses JAX arrays on a mesh with explicit axes. Direct callers pass
+`NativeLlamaSharding(batch_axes=..., fsdp_axis=..., model_axis=...)`. Training and
+evaluation use the mesh axes directly. The batch spans `replica_dcn`, `replica`,
+and `data` when present. The `data` axis shards parameter storage and the
+`model` axis provides tensor parallelism.
 
 | Tensor | Axis order | Storage sharding | Compute sharding |
 | --- | --- | --- | --- |

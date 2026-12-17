@@ -34,7 +34,8 @@ from levanter.data.text.datasets import LmDataConfig
 from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
-from levanter.main.model_init import ModelInitContext, prepare_model_init_context, load_model_from_source
+from levanter.main.model_init import prepare_model_init_context
+from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from jax.sharding import PartitionSpec as P
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, ModelPlacement, split_activations
 from levanter.models.snowball import SnowballConfig
@@ -128,6 +129,8 @@ def preserve_hf_runtime_settings(reloaded: LmConfig, requested: LmConfig) -> LmC
     return replace(
         reloaded,
         router_dot_fp32=requested.router_dot_fp32,
+        router_combine_fp32=requested.router_combine_fp32,
+        attention_implementation=requested.attention_implementation,
         moe_implementation=requested.moe_implementation,
         moe_capacity_factor=requested.moe_capacity_factor,
         fp32_activations=requested.fp32_activations,
@@ -145,23 +148,27 @@ def _load_lm_model_from_configured_source(
     adapter_key,
     parameter_axis_mapping,
     trainer: Trainer,
-    placement: ModelPlacement | None = None,
 ) -> LmHeadModel:
     if config.model.owns_parameter_placement:
-        assert placement is not None
-        source = config.initialize_from_checkpoint_path or config.initialize_model_from_checkpoint_path
-        if config.initialize_from_hf or source is not None:
-            return load_model_from_source(
-                context=ModelInitContext(config.model, converter, config.use_hf_model_config),
-                Vocab=Vocab,
-                model_key=model_key,
-                parameter_axis_mapping=parameter_axis_mapping,
-                placement=placement,
-                mp=trainer.mp,
-                hf_ref=config.initialize_from_hf,
-                checkpoint_path=source,
+        if config.initialize_from_hf:
+            assert converter is not None
+            model = load_hf_checkpoint(
+                config.model,
+                str(converter.reference_checkpoint),
+                axis_mapping=parameter_axis_mapping,
+                tokenizer=converter.tokenizer,
+                compute_dtype=hf_load_dtype(trainer.mp),
             )
-        return config.model.build_for_mesh(Vocab, key=model_key, placement=placement)
+        else:
+            assert config.initialize_model_from_checkpoint_path is not None
+            model = load_levanter_checkpoint(
+                config.model,
+                config.initialize_model_from_checkpoint_path,
+                Vocab=Vocab,
+                axis_mapping=parameter_axis_mapping,
+                key=model_key,
+            )
+        return trainer.mp.cast_to_param(model)
     if config.initialize_from_hf:
         assert converter is not None
         model = converter.load_pretrained(
@@ -294,7 +301,7 @@ def main(config: TrainLmConfig):
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
-        return model.compute_next_token_loss(example, key=key, logsumexp_weight=config.z_loss_weight)
+        return model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
 
     # Using the trainer as a context manager does 3 things:
     # 1. Sets the device mesh
@@ -389,7 +396,6 @@ def main(config: TrainLmConfig):
             adapter_key=adapter_key,
             parameter_axis_mapping=parameter_axis_mapping,
             trainer=trainer,
-            placement=placement,
         )
         resuming = trainer.explicit_checkpoint_to_load is not None if explicit else trainer.checkpoint_load_plan()[1]
         weight_source = config.initialize_from_hf or config.initialize_model_from_checkpoint_path is not None
@@ -404,7 +410,7 @@ def main(config: TrainLmConfig):
         elif isinstance(config.adapter, NoAdaptorConfig):
             state = trainer.initial_state(
                 training_key,
-                model_init=lambda: config.model.build_for_mesh(Vocab, key=model_key, placement=placement),
+                model_init=lambda: config.model.build(Vocab, key=model_key),
             )
         else:
             initial_model = config.adapter.apply(

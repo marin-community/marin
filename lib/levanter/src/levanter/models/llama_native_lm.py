@@ -40,6 +40,7 @@ from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaModel, Na
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, ModelPlacement
 from levanter.tokenizers import MarinTokenizer
 from levanter.utils.activation import ActivationFunctionEnum
+from levanter.utils.mesh import DEFAULT_DP_AXES
 
 
 _LEVANTER_MODEL_METADATA_KEY = "levanter_model"
@@ -47,26 +48,12 @@ _NATIVE_CHECKPOINT_VERSION = 1
 _NATIVE_MODEL_TYPE = "llama_native"
 
 
-def _native_llama_sharding(placement: ModelPlacement) -> NativeLlamaSharding:
-    batch = placement.batch_axes
-    batch_axes = () if batch is None else (batch,) if isinstance(batch, str) else tuple(batch)
-    fsdp_axis = placement.parameter_mapping.get("embed")
-    model_axis = placement.compute_mapping.get("mlp")
-    if fsdp_axis is not None and not isinstance(fsdp_axis, str):
-        raise ValueError("llama_native requires one FSDP axis in mesh.param_mapping.embed")
-    if model_axis is not None and not isinstance(model_axis, str):
-        raise ValueError("llama_native requires one tensor-parallel axis in mesh.compute_mapping.mlp")
-    if model_axis is not None and (model_axis in batch_axes or model_axis == fsdp_axis):
-        raise ValueError("llama_native tensor-parallel placement must be distinct from batch/FSDP axes")
-    if placement.compute_mapping.get("position") is not None:
-        raise ValueError("llama_native does not support sequence parallelism")
-    if placement.compute_mapping.get("embed") is not None:
-        raise ValueError("llama_native gathers the FSDP embed dimension for computation")
-    for mapping in (placement.compute_mapping, placement.parameter_mapping):
-        for dimension in ("mlp", "heads", "kv_head", "vocab"):
-            if dimension in mapping and mapping[dimension] != model_axis:
-                raise ValueError(f"llama_native requires {dimension} to use the tensor-parallel axis {model_axis}")
-    return NativeLlamaSharding(batch_axes=batch_axes, fsdp_axis=fsdp_axis, model_axis=model_axis)
+def _native_llama_sharding(mesh: AbstractMesh) -> NativeLlamaSharding:
+    return NativeLlamaSharding(
+        batch_axes=tuple(axis for axis in DEFAULT_DP_AXES if axis in mesh.shape),
+        fsdp_axis="data" if "data" in mesh.shape else None,
+        model_axis="model" if "model" in mesh.shape else None,
+    )
 
 
 def _checkpoint_architecture(config: NativeLlamaConfig) -> dict[str, Any]:
@@ -124,6 +111,10 @@ class NativeLlamaLmConfig(LlamaConfig):
             raise ValueError("llama_native supports vanilla/reference or splash attention")
         if self.flash_attention_block_size is not None:
             raise ValueError("llama_native does not support flash_attention_block_size")
+        if not isinstance(
+            self.rope, (DefaultRotaryEmbeddingsConfig, Llama3RotaryEmbeddingsConfig, YarnRotaryEmbeddingsConfig)
+        ):
+            raise ValueError(f"Unsupported llama_native RoPE configuration: {type(self.rope).__name__}")
         self.native_config(1)
 
     @property
@@ -134,13 +125,25 @@ class NativeLlamaLmConfig(LlamaConfig):
     def owns_parameter_placement(self) -> bool:
         return True
 
-    def build_for_mesh(  # pyrefly: ignore[bad-override]  # This config selects a different LmHeadModel.
-        self, Vocab: Axis, *, key: PRNGKeyArray, placement: ModelPlacement
-    ) -> "NativeLlamaLmHeadModel":
-        return NativeLlamaLmHeadModel.init(Vocab, self, key=key, placement=placement)
-
     def vocab_axis_for_mesh(self, Vocab: Axis, placement: ModelPlacement) -> Axis:
-        sharding = _native_llama_sharding(placement)
+        mesh = get_abstract_mesh()
+        sharding = _native_llama_sharding(mesh)
+        batch = placement.batch_axes
+        batch_axes = (batch,) if isinstance(batch, str) else batch or ()
+        if tuple(axis for axis in batch_axes if mesh.shape[axis] > 1) != tuple(
+            axis for axis in sharding.batch_axes if mesh.shape[axis] > 1
+        ):
+            raise ValueError("llama_native requires the standard data-parallel batch axes")
+        if placement.compute_mapping.get("position") is not None:
+            raise ValueError("llama_native does not support sequence parallelism")
+        if placement.compute_mapping.get("embed") is not None:
+            raise ValueError("llama_native gathers the FSDP embed dimension for computation")
+        if placement.parameter_mapping.get("embed", "data") != "data":
+            raise ValueError("llama_native uses the data axis for FSDP")
+        for mapping in (placement.compute_mapping, placement.parameter_mapping):
+            for dimension in ("mlp", "heads", "kv_head", "vocab"):
+                if mapping.get(dimension, "model") != "model":
+                    raise ValueError(f"llama_native uses the model axis for {dimension}")
         return round_axis_for_partitioning(Vocab, {Vocab.name: sharding.model_axis})
 
     @property
@@ -414,11 +417,10 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         config: NativeLlamaLmConfig,
         *,
         key: PRNGKeyArray,
-        placement: ModelPlacement | None = None,
     ) -> "NativeLlamaLmHeadModel":
-        sharding = NativeLlamaSharding() if placement is None else _native_llama_sharding(placement)
-        if placement is not None:
-            config.validate_sharding(sharding, get_abstract_mesh(), Vocab.size)
+        mesh = get_abstract_mesh()
+        sharding = _native_llama_sharding(mesh)
+        config.validate_sharding(sharding, mesh, Vocab.size)
         return cls(config.native_config(Vocab.size).build(key=key, sharding=sharding), config)
 
     def _attention_mask(

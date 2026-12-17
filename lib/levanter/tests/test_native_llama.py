@@ -24,7 +24,7 @@ from levanter.models.loss import next_token_ids
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
 from levanter.tracker import NoopTracker, current_tracker
 from levanter.utils.mesh import MeshConfig
-from levanter.models.lm_model import LmExample, ModelPlacement
+from levanter.models.lm_model import LmExample
 
 
 pytestmark = pytest.mark.tpu
@@ -126,7 +126,6 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
         log_jaxprs=False,
         log_xla_hlo=False,
     )
-    placement = ModelPlacement({k: v for k, v in mapping.items() if k != "batch"}, mapping)
     layout = ExplicitTrainingLayout(mesh, P("data", None))
     examples = []
     with jax.set_mesh(mesh), hax.axis_mapping({}):
@@ -167,9 +166,7 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
     ):
         initial = trainer.initial_state(
             jax.random.PRNGKey(2),
-            model_init=lambda: config.build_for_mesh(
-                hax.Axis("vocab", 32), key=jax.random.PRNGKey(1), placement=placement
-            ),
+            model_init=lambda: config.build(hax.Axis("vocab", 32), key=jax.random.PRNGKey(1)),
         )
         initial_loss = evaluator.evaluate(initial.model).micro_avg_loss
         initial_key = np.array(initial.training_key)
@@ -202,9 +199,7 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
         assert vocab_size == 32
         restored = trainer.initial_state(
             jax.random.PRNGKey(99),
-            model_init=lambda: config.build_for_mesh(
-                hax.Axis("vocab", vocab_size), key=jax.random.PRNGKey(98), placement=placement
-            ),
+            model_init=lambda: config.build(hax.Axis("vocab", vocab_size), key=jax.random.PRNGKey(98)),
         )
         actual_arrays = jax.tree.leaves(eqx.filter(restored, eqx.is_array))
         assert len(actual_arrays) == len(expected_arrays)
@@ -217,7 +212,6 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
             checkpoint,
             Vocab=hax.Axis("vocab", 19),
             axis_mapping=trainer.parameter_axis_mapping,
-            placement=placement,
             key=jax.random.PRNGKey(3),
         )
         assert loaded.Vocab.size == 32
