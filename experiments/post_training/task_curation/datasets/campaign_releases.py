@@ -4,9 +4,11 @@
 """Published campaign cohorts and runnable rebuilt releases.
 
 Each entry pins an immutable Hugging Face revision in the RL Data Atlas.
-Rebuilt TaskCompendium cohorts use ``prebuilt.import_prebuilt`` to validate and
-admit their published tasks without repeating conversion. Their qualification
-evidence and oversight levels describe the checks behind admission.
+Rebuilt TaskCompendium cohorts use ``prebuilt.import_prebuilt`` (or
+``import_canonical_prebuilt`` where the release publishes canonical task specs
+instead of lowered envelopes) to validate and admit their published tasks
+without repeating conversion. Their qualification evidence and oversight
+levels describe the checks behind admission.
 
 Legacy Snowball Smartie releases remain inventory pointers: their host-local
 image locators, absent image bytes and omitted verifier material cannot be used
@@ -20,8 +22,12 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 
-import json
-import re
+# Build provenance for the Atlas v2 qc-drop cohorts below: the qc-drop pass and the canonical
+# republish are not part of this repository. They run at 031a5471db on benfeuer/atlas-v2-core:
+# experiments/post_training/atlas_v2/enrichment/qc_drop.py prunes the defective tasks and revokes
+# and re-runs dedup over the survivors, and experiments/post_training/atlas_v2/stages/qc_review.py
+# records the Sample QC panels cited below.
+
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -35,13 +41,13 @@ from finestore.rl.curation import (
 )
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
+from rigging.filesystem.storage_path import prefix_join
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS, ULTRA_REPO, ULTRA_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
-from experiments.post_training.task_curation.selection import ReleasedSource
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -50,7 +56,6 @@ from experiments.post_training.task_curation.source import (
     SourceReference,
     TaskFormat,
 )
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
 TASKTROVE_UPSTREAM_URL = f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}"
@@ -62,6 +67,7 @@ MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
+ATLAS_QC_EVIDENCE_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas/qc"
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -180,16 +186,10 @@ def _cohort(
     )
 
 
-RIMA_TASK_PARQUET_PIN = re.compile(r"hf://datasets/([^/@]+/[^/@]+)@([0-9a-f]{40})/tasks\.parquet")
-"""A released RiMA tasks.parquet must pin a 40-hex Hugging Face revision."""
-
-
-def _released_rima_source() -> ReleasedSource:
-    """The Big Mochi manifest's released RiMA cohort, whose tasks.parquet pin carries the converted rows."""
-    manifest = json.loads((TASK_SETS_DIRECTORY / "big-mochi.json").read_text())
-    releases = [ReleasedSource.model_validate(release) for release in manifest["released"]]
-    (rima_release,) = (release for release in releases if release.family == "stem_mcqa_rima")
-    return rima_release
+RIMA_REPAIRED_REPO = "open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1"
+RIMA_REPAIRED_REVISION = "8f0dd9fff863edca06abc7110a837bab446d0936"
+RIMA_REPAIRED_VERSION = "2026.12.13.1"
+RIMA_REPAIRED_ROWS = 2061
 
 
 def sources() -> list[RlDataSource]:
@@ -203,27 +203,26 @@ def sources() -> list[RlDataSource]:
         MATHTIR_DEDUP_REVISION,
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
-    rima_release = _released_rima_source()
-    rima_pin = RIMA_TASK_PARQUET_PIN.fullmatch(rima_release.uri)
-    if rima_pin is None:
-        raise ValueError(f"Big Mochi RiMA must pin a Hugging Face tasks.parquet revision: {rima_release.uri}")
     return [
         _canonical_cohort(
             config=PrebuiltCohort(
-                name="nemotron-ultra-rlvr2-stem-mcqa-rima-big-mochi",
-                version=rima_release.version,
-                repo=rima_pin[1],
-                revision=rima_pin[2],
-                expected_rows=rima_release.rows,
+                name="nemotron-ultra-rlvr2-stem-mcqa-rima-repaired",
+                version=RIMA_REPAIRED_VERSION,
+                repo=RIMA_REPAIRED_REPO,
+                revision=RIMA_REPAIRED_REVISION,
+                expected_rows=RIMA_REPAIRED_ROWS,
             ),
             info=replace(
                 BLENDS["rlvr2"]["ultra_sft_step3200_stem_mcqa_cot_rima_new"],
-                variant="big-mochi",
+                variant="repaired-20261213",
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 upstream_url=huggingface_dataset_url(ULTRA_REPO, ULTRA_REVISION),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release", "converted"),
-                notes="RiMA multiple-choice tasks from Big Mochi with repaired answer instructions and prompts.",
+                notes=(
+                    "RiMA multiple-choice tasks with the answer instruction rendered and the reasoning "
+                    "annotation removed."
+                ),
             ),
         ),
         RlDataSource(
@@ -262,13 +261,16 @@ def sources() -> list[RlDataSource]:
                 oracle_validation=OracleValidation.SKIPPED,
             )
         ),
-        _rebuilt_cohort(
+        _canonical_cohort(
+            # The release publishes the canonical task_spec rows the rollout consumes
+            # (derived from the rebuild's lowered envelopes at publish time), so it
+            # imports through the canonical reader instead of the lowered-envelope one.
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.12.04.1",
-                repo="open-athena/calibforge-v3-rebuilt-taskcompendium-20261204",
-                revision="41eb4e300b959ab388d6788619dcb896aa6dd79d",
-                expected_rows=1347,
+                version="2026.12.16.1",
+                repo="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
+                revision="883c460ade70afd067d2bca64886e754638368bd",
+                expected_rows=1294,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -280,33 +282,32 @@ def sources() -> list[RlDataSource]:
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
-                daytona_snapshot_count=7,
+                daytona_snapshot_count=17,
                 daytona_count_basis=(
-                    "production snapshot_identity over the V3 lowered task specs at the pinned revision: "
-                    "1,347 specs, seven distinct identities, zero snapshot-build failures (release README)"
+                    "Daytona's production snapshot naming function measured 17 distinct image and "
+                    "resource identities across all 1,294 released rows. The release manifest records the counts."
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.VERIFIER_EXECUTED,
                 oversight=OversightEvidence(
                     campaign="Snowball Smartie RL",
-                    recipe_revision=(
-                        "experiments/post_training/task_curation/calibforge_rebuild.py @ "
-                        "b23070b880a7e17b8d15031e841735eda110aa09 (PR #12758)"
-                    ),
+                    recipe_revision="experiments/post_training/task_curation/calibforge_rebuild.py @ 95386bc10a",
                     verification=(
-                        "Release README qualification: 50 stratified untouched workspaces graded through the "
-                        "rollout engine with Daytona machines; 48 graded exactly 0 with 491 executed tests "
-                        "recorded through the artifact path, zero pristine 1.0s; the policy leg produced "
-                        "graded 1.0s with tool calls and byte-diffed workspaces. Ten defect tasks excluded."
+                        "Every rebuilt tb2 row matched its native agent Python and resolved grader packages "
+                        "independently. With online setup and an offline cutoff, all 563 untouched tb2 workspaces "
+                        "graded exactly 0 with exit code 0 and 5,868 executed tests. Earlier offline receipts "
+                        "cover sampled non-tb2 tasks whose task specs are unchanged. The private release contains "
+                        "the per-task qualification receipts and rebuild manifest."
                     ),
-                    reviewed=1347,
-                    admitted=1347,
+                    reviewed=563,
+                    admitted=1294,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "1,347 CalibForge V3 rebuilt tasks (2026-12-04 lowered TaskCompendium release) "
-                    "updating smartie-calibforge-rebuilt-v1 in place. The V3 rebuild excludes the ten "
-                    "defect tasks that kept V1 out of the mix; importer_revision 5."
+                    "The 2026.12.16.1 release contains 1,294 tasks. It preserves the native tb2 "
+                    "agent interpreter and installs grader dependencies into separate virtual environments. "
+                    "Grading stays offline after recipe setup. Five audited contract failures were removed. "
+                    "The in-place grader shares the agent machine, where the agent retains root access."
                 ),
             ),
         ),
@@ -391,6 +392,61 @@ def sources() -> list[RlDataSource]:
                 campaign="RL Data Atlas",
                 recipe_revision="datasets/tasktrove/code.py @ e6be97168d",
                 level=OversightLevel.NONE,
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-mimo-v2-6-rl-oss-music-qc-drop-20261207-v1",
+                revision="7994dbf91202035a8b85fbd3ab7c3905d84bab08",
+                expected_rows=992,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__music",
+                upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__music",
+                subset=None,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="music",
+                tags=(
+                    "agentic",
+                    "multi-turn",
+                    "license:apache-2.0",
+                    "language:zh",
+                    "language:en",
+                    "campaign-release",
+                    "converted",
+                ),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop (8/1,000 defective tasks removed) followed by 100-task "
+                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 91 good, 5 some_issues, "
+                        "4 unknown, 0 bad (issue_rate=0.050)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-xiaomimimo__mimo-v2.6-rl-oss__music/sample/"
+                        "ae971e6b-646d-4277-93f5-43d7cfd39e40.parquet",
+                    ),
+                ),
+                daytona_snapshot_count=1000,
+                daytona_count_basis=(
+                    "Measured on the 1,000-task parent release this cohort is dropped from: production "
+                    "snapshot_identity over its payloads; task.toml environment config"
+                ),
+                notes=(
+                    "Canonical prompts with the complete native ABC-to-MIDI continuous scorer; no shipped "
+                    "solutions. Repaired via Atlas v2 qc-drop: 8 defective tasks dropped from the "
+                    "1,000-task deduped pool, leaving 992 tasks published in canonical TaskSpec layout to "
+                    "a private open-athena repository. Post-drop 100-task Sample QC improved "
+                    "from 0.130 (Some issues) to 0.050 (Good, 0 bad)."
+                ),
             ),
         ),
         _rebuilt_cohort(
@@ -514,6 +570,59 @@ def sources() -> list[RlDataSource]:
                 level=OversightLevel.NONE,
             ),
         ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-swe-gym__swe-gym",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-swe-gym-qc-drop-20261207-v1",
+                revision="5ee0ad172c5fd208247ee10dcc887676cfc861d7",
+                expected_rows=2401,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="SWE-Gym__SWE-Gym",
+                upstream_name="SWE-Gym/SWE-Gym",
+                subset=None,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="swe",
+                tags=(
+                    "agentic",
+                    "multi-turn",
+                    "license:mit",
+                    "language:python",
+                    "campaign-release",
+                    "converted",
+                ),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop (9/2,410 defective tasks removed) followed by 100-task "
+                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 87 good, 4 some_issues, "
+                        "9 unknown, 0 bad (issue_rate=0.040)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-swe-gym__swe-gym/sample/54371858-652d-4256-b95b-47df87d33678.parquet",
+                    ),
+                ),
+                daytona_snapshot_count=2163,
+                daytona_count_basis=(
+                    "Measured on the 2,410-task parent release: production snapshot_identity over pinned "
+                    "shard contexts; one Dockerfile but 2,163 distinct per-task setup_repo.sh payloads"
+                ),
+                notes=(
+                    "Canonical SWE-Gym tasks with native test selection and grading; oracle patches "
+                    "remain separate. Repaired via Atlas v2 qc-drop: 9 defective tasks dropped from the "
+                    "2,410-task deduped pool, leaving 2,401 tasks published in canonical TaskSpec layout "
+                    "to a private open-athena repository. Post-drop 100-task Sample QC improved "
+                    "from 0.150 (Some issues) to 0.040 (Good, 0 bad)."
+                ),
+            ),
+        ),
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="e2egit-v2-rebuilt",
@@ -635,6 +744,51 @@ def sources() -> list[RlDataSource]:
                 level=OversightLevel.NONE,
             ),
         ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-laion__nemotron-gym-math-advanced-calculations-v4",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-nemotron-math-adv-calc-v4-qc-drop-20261207-v1",
+                revision="50f60372d9a391c07866adbfb28005ec7bee3753",
+                expected_rows=5213,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="laion__nemotron-gym-math-advanced-calculations-v4",
+                upstream_name="laion/nemotron-gym-math-advanced-calculations-v4",
+                subset=None,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="math-answer",
+                tags=("agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 3 passes (50/5,263 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 92 good, "
+                        "8 some_issues, 0 unknown, 0 bad (issue_rate=0.080)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-laion__nemotron-gym-math-advanced-calculations-v4/sample/"
+                        "0443c201-0cc2-4812-a3de-504a23773863.parquet",
+                    ),
+                ),
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
+                ),
+                notes=(
+                    "Repaired via Atlas v2 qc-drop across 3 passes: 50 defective tasks dropped from the "
+                    "5,263-task deduped pool, leaving 5,213 tasks published in canonical TaskSpec layout "
+                    "to a private open-athena repository. Post-drop 100-task Sample QC issued 92 good and "
+                    "0 bad verdicts at issue rates 0.160 -> 0.210 -> 0.130 -> 0.080, ending Good."
+                ),
+            ),
+        ),
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="pymethods2test-v1-rebuilt",
@@ -750,6 +904,52 @@ def sources() -> list[RlDataSource]:
                 campaign="RL Data Atlas",
                 recipe_revision="datasets/tasktrove/python_tests.py @ e6be97168d",
                 level=OversightLevel.NONE,
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="primeintellect-swe-lego-real-data-verified",
+                version="2026.12.07.1",
+                repo="open-athena/primeintellect-swe-lego-real-data-verified-qc-drop-20261207-v1",
+                revision="78363b4436893125567e0dab4e25eeeacf6e4cd5",
+                expected_rows=4301,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                upstream_name="PrimeIntellect/SWE-Lego-Real-Data-Verified",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.PRIME_INTELLECT,
+                upstream_url=(
+                    "https://huggingface.co/datasets/PrimeIntellect/SWE-Lego-Real-Data-Verified/"
+                    "tree/0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d"
+                ),
+                family="swe-repo",
+                tags=("language:python", "agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop (7/4,308 defective tasks removed) followed by 100-task "
+                        "Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 87 good, 5 some_issues, "
+                        "2 bad, 6 unknown (issue_rate=0.070)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "primeintellect-primeintellect-swe-lego-real-data-verified/sample/"
+                        "46a95a17-1667-4a20-8289-b265e813b309.parquet",
+                    ),
+                ),
+                notes=(
+                    "4,301 PrimeIntellect/SWE-Lego-Real-Data-Verified SWE tasks repaired by Atlas v2 "
+                    "qc-drop (4,308 -> 4,301 tasks; Sample QC converged to Good at 0.070 issue rate: "
+                    "87 good, 5 some_issues, 2 bad, 6 unknown; decontam NO ISSUES) and published in "
+                    "canonical TaskSpec layout to a private open-athena repository. Apache-2.0 "
+                    "license verified at "
+                    "hf://PrimeIntellect/SWE-Lego-Real-Data-Verified@0a1b227ec41f0e96cb8f5c7a1c225258a80edb8d/LICENSE."
+                ),
             ),
         ),
         _rebuilt_cohort(
@@ -1024,13 +1224,13 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _rebuilt_cohort(
+        _canonical_cohort(
             config=PrebuiltCohort(
                 name="taco-built-image",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-taco-taskcompendium-20261112",
-                revision="c96a95bc94e4824fae425811f246501f64abfadd",
-                expected_rows=5116,
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1",
+                revision="eaaf91e9180bc6fbead91e8ee3cd63b117d205f4",
+                expected_rows=5092,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1043,17 +1243,32 @@ def sources() -> list[RlDataSource]:
                 family="competitive-programming",
                 tags=("language:python", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 2 passes (24/5,116 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 92 good, "
+                        "5 some_issues, 3 bad, 0 unknown (issue_rate=0.080)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-tasktrove-taco-built-image/sample/8bb2cd37-7dc2-47bc-b634-610cb87b8400.parquet",
+                    ),
+                ),
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
-                    "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
-                    "all 5116 specs: one identity across actor and grader, at 2 CPU / 4096 MB / 10240 MB. "
-                    "Zero identity failures and execution-requirement refusals; within the ten-identity budget"
+                    "Measured on the 5,116-task lowered parent release using production daytona_identity, "
+                    "Harbor machine_spec and Shellbox snapshot_identity. One identity covered actor and grader "
+                    "at 2 CPU / 4096 MB / 10240 MB, within the ten-identity budget. "
+                    "The parent had zero identity failures and execution-requirement refusals."
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.SKIPPED,
                 notes=(
-                    "5,116 tasks retain the built output of their archived environment for both actor and grader "
-                    "(converter version 3; pending Stage 6 runtime verification)."
+                    "Two qc-drop passes removed 24 defective tasks from the 5,116-task lowered parent release. "
+                    "Published in canonical TaskSpec layout to a private open-athena repository; "
+                    "Stage 6 runtime verification is pending for the repaired release."
                 ),
             ),
         ),
@@ -1318,10 +1533,9 @@ def sources() -> list[RlDataSource]:
                         "24 unknown, 0 bad (issue_rate=0.060)."
                     ),
                     reviewed=100,
-                    evidence_url=(
-                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
-                        "tasktrove-gair__openswe__openswe_oss/sample/"
-                        "172d411b-186a-45a1-8973-574e3670371a.parquet"
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-gair__openswe__openswe_oss/sample/172d411b-186a-45a1-8973-574e3670371a.parquet",
                     ),
                 ),
                 notes=(
@@ -1332,6 +1546,50 @@ def sources() -> list[RlDataSource]:
                     "Native runtime controls cover one selected OSS task; a separate OTHER-configuration "
                     "control reproduced a native grading false positive in the shared harness, which is "
                     "cross-configuration evidence rather than an executed OSS bypass or a prevalence estimate."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-laion__exp_rpt_stack-php-large-v9",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-stack-php-large-v9-qc-drop-20261207-v1",
+                revision="da222819e63582de8f7f6d91d14681523b7cbe84",
+                expected_rows=412,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="laion__exp_rpt_stack-php-large-v9",
+                upstream_name="laion/exp_rpt_stack-php-large-v9",
+                subset=None,
+                upstream_url=TASKTROVE_UPSTREAM_URL,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="unit-test-gen",
+                tags=("agentic", "multi-turn", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 3 passes (50/462 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 88 good, "
+                        "9 some_issues, 3 unknown, 0 bad (issue_rate=0.090)."
+                    ),
+                    reviewed=100,
+                    evidence_url=prefix_join(
+                        ATLAS_QC_EVIDENCE_ROOT,
+                        "tasktrove-laion__exp_rpt_stack-php-large-v9/sample/a5dae622-32e9-4fed-b412-7e3039ca6912.parquet",
+                    ),
+                ),
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
+                ),
+                notes=(
+                    "Repaired via Atlas v2 qc-drop across 3 passes: 50 defective tasks dropped from the "
+                    "462-task deduped pool, leaving 412 tasks published in canonical TaskSpec layout to a "
+                    "private open-athena repository. Post-drop 100-task Sample QC improved from "
+                    "0.280 (Some issues) -> 0.210 -> 0.160 -> 0.090 (Good, 0 bad)."
                 ),
             ),
         ),
