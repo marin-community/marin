@@ -94,16 +94,17 @@ async def _prepare_machine(
     if runtime is None:
         return None
     user = requirements.execution_user
+    spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities, resources=resources)
+    startup_timeout = spec.startup_timeout
 
-    async with asyncio.timeout(runtime.startup_timeout):
-        spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities, resources=resources)
+    async with asyncio.timeout(startup_timeout):
         environment = dict(os.environ) if host_environment is None else host_environment
         spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, environment)
 
         machine = await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup))
         for resource in resources:
             await machine.upload_resource(resource)
-        for command in setup_commands(requirements, spec, timeout=runtime.startup_timeout):
+        for command in setup_commands(requirements, spec, timeout=startup_timeout):
             result = await machine.run(command)
             if result.reason == ExitReason.TIMED_OUT:
                 raise MachineSetupTimeout(command.argv[-1], result)
@@ -113,7 +114,7 @@ async def _prepare_machine(
         await finish_setup(machine, spec)
         machine = with_user(machine, user)
         if user is not None:
-            result = await machine.run(Command(("true",), timeout=runtime.startup_timeout))
+            result = await machine.run(Command(("true",), timeout=startup_timeout))
             if result.reason == ExitReason.TIMED_OUT:
                 raise TimeoutError("Execution user startup probe timed out")
             if result.exit_code != 0:

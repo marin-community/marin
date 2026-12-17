@@ -33,7 +33,7 @@ flowchart TD
 ## Task and runtime specs
 
 `TaskSpec` contains the task definition: public context, tools, output paths, answer type, answer format, grader, environment requirements, resources, source, tags, and labels.
-Its `environment_requirements` includes command semantics, capability names, software, a working directory, an optional execution user, setup commands, variables, and tool-provider contracts.
+Its `environment_requirements` includes command semantics, capability names, software, a working directory, an optional execution user, setup commands, variables, an optional `startup_timeout`, and tool-provider contracts.
 A `ScriptGrader`, or a `VerifyitGrader` with a placement, names the machine it grades in with `grader.placement`.
 `AgentMachine` grades in the task machine after the harness returns.
 `GraderMachine` grades in a fresh verifier machine built from its own `environment`; its `collect` commands and `artifacts` carry agent state into that machine.
@@ -73,7 +73,12 @@ SkyRL sets the enabled backends and their order with
 `environment.task_sessions.factory_order`, which defaults to ShellSim and Docker.
 Evaluation can override settings for those backends.
 The launch supplies resource, network, and timeout settings under `task_machine` and
-`verifier_machine`. Image verifiers take unset CPU, memory, and disk sizes from
+`verifier_machine`. An environment that declares `startup_timeout` raises its machine's start
+deadline to the larger of that value and the launch's, for the task machine and for a grader
+environment's verifier alike. The effective deadline must stay below `attempt_timeout`, the
+attempt that holds the machine: a longer one expires as a failed attempt instead of a failed
+start.
+Image verifiers take unset CPU, memory, and disk sizes from
 `image_verifier_resources`. A machine whose environment declares
 `required_backend` takes its settings from `task_machine_by_backend[backend]`
 instead of its default template, and its factory must serve that backend: the
@@ -706,7 +711,7 @@ so call it off the event loop, and call it before the client closes.
 
 | Field | Boundary |
 | --- | --- |
-| Machine `startup_timeout` | Machine creation, resource upload, setup commands, and the explicit execution-user probe |
+| Machine `startup_timeout` | Machine creation, resource upload, setup commands, and the explicit execution-user probe; an environment's declared `startup_timeout` raises it, within `attempt_timeout` |
 | `model_turn_timeout` | One model request |
 | `ShellHarness(command_timeout=...)` | Each shell-tool command, including separate calls within one model turn |
 | `tool_turn_timeout` | The time from a model turn to the harness's next request or its end, including its tool operations; a cancelled request starts it again |
