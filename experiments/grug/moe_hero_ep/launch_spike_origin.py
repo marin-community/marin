@@ -50,9 +50,8 @@ logger = logging.getLogger(__name__)
 _BATCH_SPEC = P(("replica_dcn", "data", "expert"), None)
 TRACED_NEURONS = 8
 FULL_SIZE_QUANTILE = 0.95
-WITH_ABOVE = 5 / 6
-WITHOUT_BELOW = 1 / 15
-"""Token classes, as fractions of the size at FULL_SIZE_QUANTILE."""
+CLASS_SHARE = 0.2
+"""Tokens are compared in two classes: this share with the smallest spike and this share with the largest."""
 
 
 @dataclass(frozen=True)
@@ -202,10 +201,9 @@ def trace_checkpoint(config: SpikeOriginConfig, checkpoint: SpikeCheckpoint, pro
     before, tokens, weights = measure(params, ids, segment_ids, on_mesh(ordinary))
     out = {name: np.asarray(value) for name, value in (tokens | weights).items()}
     full = np.quantile(out["size"][ordinary > 0], FULL_SIZE_QUANTILE)
-    has = np.stack([ordinary > 0, out["size"] < WITHOUT_BELOW * full, out["size"] > WITH_ABOVE * full], axis=1)
+    low, high = np.quantile(out["size"][ordinary > 0], [CLASS_SHARE, 1 - CLASS_SHARE])
+    has = np.stack([ordinary > 0, out["size"] <= low, out["size"] >= high], axis=1)
     classes = (has * ordinary[:, None]).astype(np.float32)
-    if not classes.sum((0, 2)).all():
-        raise ValueError(f"{checkpoint.name} has an empty token class: {classes.sum((0, 2))}")
     means = np.asarray(neuron_means(params, before, on_mesh(classes)))
     contribution = means * out["write_along"]
     neurons = np.argsort(-(contribution[2] - contribution[1]))[:TRACED_NEURONS]
