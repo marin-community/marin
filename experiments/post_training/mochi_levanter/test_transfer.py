@@ -183,7 +183,9 @@ def test_hero_sender_installs_two_versions_and_detects_corruption():
                     sender.send_weights({"version": version + 1}, model=model, version=version)
                 (sent,) = sender.send_weights({"version": version}, model=model, version=version)
                 assert sent["wire_bytes"] == dict(plan.receiver_bytes)[1]
-                sender.verify({"version": version}, model=model, version=version)
+                (verified,) = sender.verify({"version": version}, model=model, version=version)
+                assert verified["replicas"]["source_bytes"] == dict(plan.receiver_bytes)[1]
+                assert verified["replicas"]["compared_bytes"] == 0
             sender.verify({"version": version}, model=model, version=version)
             reports, corrupted = result.result(timeout=30)
         for version, report in zip((0, 0, 1), reports, strict=True):
