@@ -1053,7 +1053,13 @@ def drop_table(
 ) -> tuple[pa.Table, list[ReviewedDrop]]:
     """Return the base table plus the release spec of each drop it lacks, and those drops."""
     base_ids = {task_id(spec) for spec in base.column(TASK_SPEC_COLUMN).to_pylist()}
-    specs = dict(zip(release.column("id").to_pylist(), release.column("task_spec").to_pylist(), strict=True))
+    specs = dict(
+        zip(
+            release.column(RELEASE_ID_COLUMN).to_pylist(),
+            release.column(TASK_SPEC_COLUMN).to_pylist(),
+            strict=True,
+        )
+    )
     added = [drop for drop in drops if drop.task_id not in base_ids]
     for drop in added:
         row = json.loads(specs[drop.task_id])["source"]["row"]
@@ -1074,7 +1080,9 @@ def main() -> None:
     base_path = root / args.base_version / DROPS_FILENAME
     new_dir = root / args.new_version
     base = pq.read_table(io.BytesIO(base_path.read_bytes()))
-    release = pq.read_table(io.BytesIO(StoragePath(drop_source.release).read_bytes()), columns=["id", TASK_SPEC_COLUMN])
+    release = pq.read_table(
+        io.BytesIO(StoragePath(drop_source.release).read_bytes()), columns=[RELEASE_ID_COLUMN, TASK_SPEC_COLUMN]
+    )
     table, added = drop_table(base, release, drop_source.drops)
     already = sorted({drop.task_id for drop in drop_source.drops} - {drop.task_id for drop in added})
     print(f"base {base.num_rows} rows, adding {len(added)}, already dropped {len(already)}: {already}")
