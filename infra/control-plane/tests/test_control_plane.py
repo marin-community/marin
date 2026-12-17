@@ -707,6 +707,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             traefik_target="control-plane.208261-marin-gpu.coreweave.app",
             iris_allowed_email_domain="openathena.ai",
             iris_allowed_emails=("contractor@example.org",),
+            iris_allowed_idps=("idp-1", "idp-2"),
             enable_dns_cutover=enable_dns_cutover,
             enable_grafana_cutover=enable_grafana_cutover,
         ),
@@ -743,16 +744,37 @@ def test_cloudflare_access_gating_and_policy_isolation(
         }
         assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
-        # Iris permits openathena.ai + explicit email + 1 non-identity service token (iris-grafana).
-        assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "24h"
-        policies = apps[IRIS_PUBLIC_HOST]["policies"]
-        assert is_rpc_secret(policies)
-        iris_policies = {p["name"]: p for p in unwrap_rpc_secret(policies)}
-        assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
-        assert len(iris_policies["Iris Service Tokens"]["includes"]) == 1
+        reusable_policies = {
+            r.inputs["name"]: r
+            for r in mocks.resources
+            if r.typ == "cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy"
+        }
+        assert set(reusable_policies.keys()) == {
+            "iris - Allow humans (openathena.ai)",
+            "iris - Service Auth (machine callers)",
+        }
 
-        iris_includes = iris_policies["Iris Human SSO"]["includes"]
-        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in iris_includes)
+        human_policy = reusable_policies["iris - Allow humans (openathena.ai)"]
+        assert human_policy.inputs["decision"] == "allow"
+        human_includes = human_policy.inputs["includes"]
+        assert is_rpc_secret(human_includes)
+        assert any(
+            inc.get("email", {}).get("email") == "contractor@example.org" for inc in unwrap_rpc_secret(human_includes)
+        )
+
+        service_policy = reusable_policies["iris - Service Auth (machine callers)"]
+        assert service_policy.inputs["decision"] == "non_identity"
+        assert len(service_policy.inputs["includes"]) == 1
+
+        # Iris attaches both reusable policies by ID and pins allowed_idps.
+        assert apps[IRIS_PUBLIC_HOST]["name"] == "iris"
+        assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "24h"
+        assert apps[IRIS_PUBLIC_HOST]["allowedIdps"] == ["idp-1", "idp-2"]
+        iris_policy_refs = apps[IRIS_PUBLIC_HOST]["policies"]
+        assert iris_policy_refs == [
+            {"id": f"{human_policy.name}-id", "precedence": 1},
+            {"id": f"{service_policy.name}-id", "precedence": 2},
+        ]
 
         # Grafana keeps domain-only SSO.
         assert apps[GRAFANA_PUBLIC_HOST]["sessionDuration"] == "8h"

@@ -136,7 +136,24 @@ rm -f /tmp/state.json
    [the hub config](../../lib/iris/config/marin.yaml). Preview and apply read the hub's
    synced principal directory using the stack's Kubernetes context. For a fresh cluster,
    use an empty list until VSO syncs the directory. Set scheduling limits on the hub
-   and grant submission separately on each approved spoke.
+   and grant submission separately on each approved spoke. If adopting existing live
+   reusable Cloudflare Access policies on `cw-us-east-02a`, import them into Pulumi state
+   before running `pulumi up` so `access-app-iris` preserves their IDs:
+
+```bash
+PARENT_URN="urn:pulumi:cw-us-east-02a::marin-control-plane::marin:control-plane:CloudflareAccess::cloudflare-access"
+PROVIDER_URN="cloudflare=urn:pulumi:cw-us-east-02a::marin-control-plane::marin:control-plane:CloudflareAccess\$pulumi:providers:cloudflare::cloudflare"
+
+pulumi -C infra/control-plane import --stack cw-us-east-02a \
+  --parent "${PARENT_URN}" --provider "${PROVIDER_URN}" \
+  cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy access-policy-iris-human \
+  "74981a43be0de7712369306c7b19133d/4fe247fa-ffb2-4645-85cc-d3746fc1ff1a"
+
+pulumi -C infra/control-plane import --stack cw-us-east-02a \
+  --parent "${PARENT_URN}" --provider "${PROVIDER_URN}" \
+  cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy access-policy-iris-service \
+  "74981a43be0de7712369306c7b19133d/d4743f70-3162-4aa2-8a9d-940af876aa35"
+```
 2. Preview and apply with `enableDnsCutover: false`:
 
 ```bash
