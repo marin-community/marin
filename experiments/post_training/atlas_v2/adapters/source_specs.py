@@ -143,7 +143,6 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
             name=f"{source_id}:env",
             version=str(daytona_safety),
             dockerfile=None,
-            declared_startup_timeout=60.0,
         )
 
     grader = GraderSpec(

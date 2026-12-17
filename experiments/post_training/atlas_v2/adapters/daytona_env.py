@@ -86,7 +86,7 @@ def _build_snapshot_sandbox_params(snapshot_name: str) -> Any:
 
 
 class DaytonaSdkBuildBackend:
-    """Concrete DaytonaBuildBackend reusing shellbox.backends.daytona.snapshot.ensure_snapshot."""
+    """Build a Dockerfile as a Daytona snapshot and time a cold start."""
 
     def __init__(
         self,
@@ -156,7 +156,7 @@ class DaytonaSdkBuildBackend:
 
 
 class DaytonaEnvBuilder:
-    """Stage 5 EnvBuilder adapter delegating to a DaytonaBuildBackend."""
+    """Report Daytona build and cold-start timing for an Atlas environment."""
 
     def __init__(self, backend: DaytonaBuildBackend) -> None:
         self._backend = backend

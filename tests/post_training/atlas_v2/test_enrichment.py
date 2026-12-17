@@ -99,7 +99,7 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
     # Guard: editing a prompt or adding a brand-new task MUST raise IntegrityError.
     tampered_task = TaskSpec(
         task_id="t1",
-        prompt="EDITED prompt alpha",
+        prompt="fix Bug alpha",
         grader_type=GraderType.RULE_BASED,
         grader_config={"answer": "patch_a"},
         dockerfile=shared_dockerfile,

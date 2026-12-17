@@ -118,54 +118,8 @@ PER_SOURCE_STAGES: tuple[StageName, ...] = (
 
 REQUIRED_COMMIT_STAGES: tuple[StageName, ...] = PER_SOURCE_STAGES[:-1]
 
-# QC and decontamination both consume the retained population from build and runtime checks.
 DOWNSTREAM_CASCADE: Mapping[StageName, tuple[StageName, ...]] = MappingProxyType(
-    {
-        StageName.LICENSE_CHECK: (
-            StageName.ARCHIVE,
-            StageName.CONVERT,
-            StageName.DEDUP,
-            StageName.BUILD_ENV,
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.ARCHIVE: (
-            StageName.CONVERT,
-            StageName.DEDUP,
-            StageName.BUILD_ENV,
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.CONVERT: (
-            StageName.DEDUP,
-            StageName.BUILD_ENV,
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.DEDUP: (
-            StageName.BUILD_ENV,
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.BUILD_ENV: (
-            StageName.RUNTIME_CHECK,
-            StageName.QC_REVIEW,
-            StageName.DECONTAMINATE,
-            StageName.COMMIT_DB,
-        ),
-        StageName.RUNTIME_CHECK: (StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB),
-        StageName.QC_REVIEW: (StageName.DECONTAMINATE, StageName.COMMIT_DB),
-        StageName.DECONTAMINATE: (StageName.COMMIT_DB,),
-        StageName.COMMIT_DB: (),
-    }
+    {stage: PER_SOURCE_STAGES[index + 1 :] for index, stage in enumerate(PER_SOURCE_STAGES)}
 )
 
 PLAYWRIGHT_ROUTES: tuple[str, ...] = (

@@ -17,7 +17,7 @@ import tempfile
 import time
 import uuid
 from asyncio import sleep
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -485,13 +485,13 @@ def _sandbox_errors(
     operation: str,
 ) -> Callable[
     [Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]]],
-    Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]],
+    Callable[Concatenate["DaytonaMachine", _P], Coroutine[None, None, _T]],
 ]:
     """``machine_errors`` for a machine method, recording the machine's sandbox in the failure."""
 
     def decorate(
         method: Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]],
-    ) -> Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]]:
+    ) -> Callable[Concatenate["DaytonaMachine", _P], Coroutine[None, None, _T]]:
         @wraps(method)
         async def wrapper(machine: "DaytonaMachine", *args: _P.args, **kwargs: _P.kwargs) -> _T:
             async with machine_errors(operation, machine.sandbox):

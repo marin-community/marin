@@ -4,7 +4,7 @@
 """Async enrichment: env_condense (Dockerfile condensation / derived-source fork)."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID, uuid4
 
 from rigging.filesystem.storage_path import StoragePath
@@ -20,7 +20,6 @@ from experiments.post_training.atlas_v2.models import (
     StageName,
     StageReceipt,
     TaskSpec,
-    sha256_bytes,
     slug,
 )
 from experiments.post_training.atlas_v2.stages.build_env import EnvBuilder, run_build_env
@@ -33,7 +32,6 @@ from experiments.post_training.atlas_v2.stages.dedup import (
     DedupOutput,
     dedup_fingerprint_and_tag,
     dedup_output_ref,
-    normalize_prompt,
     write_dedup_outputs,
 )
 from experiments.post_training.atlas_v2.stages.runtime_check import (
@@ -83,14 +81,8 @@ def verify_condensed_subset_integrity(
         if parent is None:
             raise IntegrityError(f"Child task_id {child.task_id!r} does not exist in parent source")
 
-        parent_sha = sha256_bytes(normalize_prompt(parent.prompt).encode("utf-8"))
-        child_sha = sha256_bytes(normalize_prompt(child.prompt).encode("utf-8"))
-        if parent_sha != child_sha:
-            raise IntegrityError(f"Child task {child.task_id!r} modified prompt text (forbidden in env_condense)")
-        if child.reference_solution != parent.reference_solution:
-            raise IntegrityError(f"Child task {child.task_id!r} modified reference_solution (forbidden in env_condense)")
-        if child.grader_type != parent.grader_type or child.grader_config != parent.grader_config:
-            raise IntegrityError(f"Child task {child.task_id!r} modified grader contract (forbidden in env_condense)")
+        if replace(child, dockerfile=parent.dockerfile) != parent:
+            raise IntegrityError(f"Condensed task {child.task_id!r} differs from its parent outside the Dockerfile.")
 
 
 def _inherit_and_stage_child_receipts(

@@ -81,7 +81,7 @@ def convert_raw_rows_with_main_recipe(
     revision: str,
     importer_revision: str,
 ) -> ConversionResult:
-    """Convert raw dataset rows using origin/main's CurationRecipe.convert directly."""
+    """Convert raw rows against the supplied source's task-curation recipe."""
     if not isinstance(source.config, CurationRecipe):
         raise ValueError(
             f"Source {source.info.id!r} does not expose a CurationRecipe (got {type(source.config).__name__})"
@@ -144,7 +144,7 @@ def convert_raw_rows_with_main_recipe(
 
 
 class MainRecipeRowConverter:
-    """Stage 3 RowConverter delegating to origin/main CurationRecipe.convert for registered sources."""
+    """Convert registered sources from their task-curation recipes."""
 
     def __init__(self, raw_sources: Mapping[str, RlDataSource[Any]]) -> None:
         self._raw_sources = raw_sources
