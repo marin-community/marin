@@ -7,11 +7,12 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from taskcompendium.models import GraderMachine, TaskSpec, VerifyitGrader, task_subset, verifyit_spec
+from taskcompendium.models import GraderMachine, PlainText, TaskSpec, VerifyitGrader, task_subset, verifyit_spec
 from taskcompendium.pipeline.conversion import row_source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow, Reply, SourceRecipe
 from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
+from taskcompendium.submission import submission_instruction
 from verifyit.grade import grade
 from verifyit.spec import McqSpec
 
@@ -48,6 +49,7 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
     assert isinstance(task, TaskSpec)
     assert task_subset(task) == "genomeqa/k562_chromatin"
     assert [event.model_dump(include={"role", "content"}) for event in task.context.events] == prompt
+    assert "ANSWER: <letter>" in submission_instruction(task.answer_format)
     assert isinstance(task.grader, VerifyitGrader) and isinstance(task.grader.placement, GraderMachine)
     spec = verifyit_spec(task.grader)
     assert spec == McqSpec(expected="B", options=3)
@@ -62,6 +64,25 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
     ]:
         (tmp_path / "answer.txt").write_text(reply)
         assert grade(spec, tmp_path, tmp_path).reward == reward
+
+
+@pytest.mark.parametrize(
+    ("system", "question"),
+    [
+        ("End with Answer: <letter>.", "Is K562 chromatin open?"),
+        ("Use the choices.", "Is K562 chromatin open?\nEnd with ANSWER: <letter>."),
+    ],
+)
+def test_genomeqa_preserves_existing_answer_instructions(system, question):
+    recipe, context = genomeqa_recipe()
+    prompt = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": f"{question}\nA) Closed\nB) Open"},
+    ]
+    data = {"prompt": prompt, "answer_text": "B"}
+    task = recipe.convert(RawRow("fixture", row_source(recipe, f"{genomeqa.SHARD}:0"), data), context)
+    assert isinstance(task, TaskSpec)
+    assert submission_instruction(task.answer_format) == submission_instruction(PlainText())
 
 
 @pytest.mark.parametrize(("original_index", "eval_rows"), [(3901, (2170,)), (19384, (168, 2338))])
