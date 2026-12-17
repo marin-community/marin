@@ -28,6 +28,23 @@ R = TypeVar("R")
 ArrayGradientResult = tuple[tuple[jax.Array, dict[str, Metric]], PyTree[jax.Array]]
 
 
+def _accumulate_microbatch(accumulator, result):
+    (acc_loss, acc_metrics), acc_gradients = accumulator
+    (loss, metrics), gradients = result
+    metrics = jax.tree.map(fold_metric, acc_metrics, metrics, is_leaf=lambda leaf: isinstance(leaf, Metric))
+    return (acc_loss + loss, metrics), hq.accumulate_gradients(acc_gradients, gradients)
+
+
+def _average_microbatches(total, count: int):
+    (loss, metrics), gradients = total
+    gradients = jax.tree.map(
+        lambda leaf: leaf if isinstance(leaf, hq.CustomGradientAccumulation) else leaf / count,
+        gradients,
+        is_leaf=lambda leaf: isinstance(leaf, hq.CustomGradientAccumulation),
+    )
+    return (loss / count, metrics), gradients
+
+
 def microbatched_arrays(
     fn: Callable[..., ArrayGradientResult], microbatch_size: int
 ) -> Callable[..., ArrayGradientResult]:
@@ -104,19 +121,10 @@ def microbatched_arrays(
         )
 
         def accumulate(accumulator, inputs):
-            (loss, metrics), gradients = evaluate(*inputs)
-            (acc_loss, acc_metrics), acc_gradients = accumulator
-            metrics = jax.tree.map(fold_metric, acc_metrics, metrics, is_leaf=lambda leaf: isinstance(leaf, Metric))
-            gradients = hq.accumulate_gradients(acc_gradients, gradients)
-            return ((acc_loss + loss, metrics), gradients), None
+            return _accumulate_microbatch(accumulator, evaluate(*inputs)), None
 
-        ((loss, metrics), gradients), _ = jax.lax.scan(accumulate, initial, (mapped, keys))
-        gradients = jax.tree.map(
-            lambda leaf: leaf if isinstance(leaf, hq.CustomGradientAccumulation) else leaf / num_microbatches,
-            gradients,
-            is_leaf=lambda leaf: isinstance(leaf, hq.CustomGradientAccumulation),
-        )
-        return (loss / num_microbatches, metrics), gradients
+        total, _ = jax.lax.scan(accumulate, initial, (mapped, keys))
+        return _average_microbatches(total, num_microbatches)
 
     return wrapped
 
@@ -224,24 +232,7 @@ def microbatched(
                 this_r = cast(tuple[tuple[Any, Any], Any], fn(*microbatch, **microbatch_kwargs))
 
             with jax.named_scope("accum"):
-                # Unpack structure: ((loss, metrics_dict), grads)
-                (this_loss, this_metrics), this_grads = this_r
-                (acc_loss, acc_metrics), acc_grads = acc
-
-                # Accumulate loss (scalar)
-                new_loss = acc_loss + this_loss
-
-                new_metrics = jax.tree_util.tree_map(
-                    lambda a, b: fold_metric(a, b),
-                    acc_metrics,
-                    this_metrics,
-                    is_leaf=lambda x: isinstance(x, Metric),
-                )
-
-                new_grads = hq.accumulate_gradients(acc_grads, this_grads)
-
-                # Repack and shard
-                acc = ((new_loss, new_metrics), new_grads)
+                acc = _accumulate_microbatch(acc, this_r)
                 acc = hax.shard_with_axis_mapping(acc, accum_axis_mapping)
 
             return acc
@@ -249,17 +240,7 @@ def microbatched(
         with jax.named_scope("microbatched"):
             acc = hax.fold(loop, AccumStep)(acc, (batched_inputs, key))
 
-            # Average loss and grads over microbatches. Metrics handle their own reduction internally.
-            (loss, metrics), grads = acc
-            loss = loss / num_micro_steps
-            grads = jax.tree_util.tree_map(
-                lambda x: x if isinstance(x, hq.CustomGradientAccumulation) else x / num_micro_steps,
-                grads,
-                is_leaf=lambda x: isinstance(x, hq.CustomGradientAccumulation),
-            )
-            acc = ((loss, metrics), grads)
-
-        return cast(R, acc)
+            return cast(R, _average_microbatches(acc, num_micro_steps))
 
     return wrapped_fn
 
