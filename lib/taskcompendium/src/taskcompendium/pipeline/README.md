@@ -77,7 +77,10 @@ verified replacement becomes the input to the next detector. Failed repairs
 leave the row unchanged for that step. The caller owns audit staging, retries,
 and release publication. The [Taskforge stage](../../../../../experiments/post_training/task_curation/taskforge_controls_repair.py)
 binds the authored-control repair to a release envelope without converting it
-to a public TaskSpec.
+to a public TaskSpec. The [TaskSpec stages](task_spec_repair_stages.py) bind
+the pytest and dropped-verdict repairs to saved observations and private
+controls keyed by the canonical TaskSpec digest. After a row changes, an
+observation for its old digest cannot drive a later repair.
 
 ### Missing pytest submission imports
 
