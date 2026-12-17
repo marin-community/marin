@@ -1,9 +1,10 @@
 # grafana
 
 > **Status:** Grafana runs on CoreWeave `cw-us-east-02a` (namespace `grafana`)
-> from [`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). It has no public URL
-> at this time. To open it, run
-> `kubectl --context marin-gpu_US-EAST-02A -n grafana port-forward svc/grafana 8080:8080`.
+> from [`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). Open it at
+> https://grafana.oa.dev after the first exposure steps in [Access](#access).
+> Grafana accepts only requests with a Cloudflare Access JWT, so a port-forward
+> gets 401.
 > Slack delivery is off until the token in `secret/grafana/slack-alerts` exists.
 
 The Marin infra dashboard: Grafana plus a bridge that fronts four sources for its
@@ -963,7 +964,10 @@ To put Grafana on `grafana.oa.dev` the first time:
    ```
 
 2. In the Cloudflare dashboard, change the `grafana` DNS record to a proxied
-   CNAME to `control-plane.208261-marin-gpu.coreweave.app`.
+   CNAME to `control-plane.208261-marin-gpu.coreweave.app`. `infra/control-plane`
+   has the same record behind `enableGrafanaCutover`, which stays `false`
+   because the stack is not applied at this time. When its Pulumi state is
+   repaired, import the record and set the flag.
 3. Open https://grafana.oa.dev and log in. Then make sure that a request that
    does not go through Cloudflare gets 403 from the allowlist:
 

@@ -40,7 +40,9 @@ if [ -n "${DATABASE_SOCKET_DIR:-}" ]; then
 fi
 
 # Apply Marin-owned database migrations before Grafana or its permission cache starts.
-# The first migration upgrades IAP accounts created as Viewer by older revisions.
+# The first migration (from the IAP deployment) changes Viewer memberships to Editor
+# only in a database that already has Grafana users. On a new database it changes
+# nothing. JWT login sets the role of each user again at each login.
 /opt/bridge/venv/bin/python -m grafana_migrations
 
 # Grafana verifies the Cloudflare Access JWT (auth.jwt in the manifest) and sets

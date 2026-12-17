@@ -6,6 +6,7 @@ datasource UIDs and refIds, every rule's query URL answers on the bridge, and
 dashboard datasources exist. These files only otherwise fail inside a deployed
 Grafana, which is the most expensive place to find out."""
 
+import ast
 import json
 import os
 import re
@@ -148,6 +149,21 @@ def test_ingress_routes_the_public_host_through_the_cloudflare_allowlist_to_graf
     assert path["backend"]["service"]["port"]["name"] in {port["name"] for port in service["spec"]["ports"]}
     assert rule["host"] == urlsplit(env["GF_SERVER_ROOT_URL"]).hostname
     assert tls["hosts"] == [rule["host"]]
+
+
+def test_cloudflare_allowlist_matches_the_iris_hub_list():
+    """Cloudflare publishes one list of edge ranges, so the Grafana and Iris hub allowlists must not drift."""
+    source = (ROOT.parent / "control-plane" / "iris_hub.py").read_text()
+    (assignment,) = [
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "CLOUDFLARE_IP_RANGES"
+    ]
+
+    sources = _manifest_item("Middleware")["spec"]["ipAllowList"]["sourceRange"]
+    assert sources == list(ast.literal_eval(assignment.value))
 
 
 def test_image_build_starts_for_each_file_that_the_image_copies():
