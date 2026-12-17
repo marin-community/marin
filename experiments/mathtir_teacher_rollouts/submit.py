@@ -59,7 +59,7 @@ def submit(
         "--secret-behavior",
         "isolate",
         "--egress-policy",
-        "allowlist",
+        "EGRESS_POLICY_ALLOWLIST",
         "--tracking-category",
         "evaluation",
         f"--job-name={name}",
