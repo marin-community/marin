@@ -172,7 +172,8 @@ def test_reward_mean_uses_compensated_totals(token_rewards):
     assert metrics["reward/avg_raw_reward"] == 0.2
 
 
-def test_informative_groups_and_final_advantages_weight_only_loss_tokens():
+@pytest.fixture
+def reward_trainer():
     cfg = get_default_config()
     cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = 4
     cfg.generator.n_samples_per_prompt = 2
@@ -190,6 +191,29 @@ def test_informative_groups_and_final_advantages_weight_only_loss_tokens():
         callbacks=[],
     )
     trainer.policy_model = SimpleNamespace(actor_infos=[SimpleNamespace(rank=SimpleNamespace(dp_size=3))])
+    return trainer
+
+
+def test_step_wise_informative_tokens_include_earlier_turns(reward_trainer):
+    reward_trainer.cfg.trainer.step_wise_training = True
+    trajectory = {
+        "response_ids": [[2, 3, 4], [2], [2], [2, 3], [2], [2]],
+        "loss_masks": [[1, 1, 1], [1], [1], [1, 0], [1], [1]],
+        "is_last_step": [False, True, True, False, True, True],
+        "rewards": [0.0, 1.0, 0.0, 0.0, 1.0, 1.0],
+    }
+    reward_trainer.postprocess_trajectory_batch(trajectory, ["a", "a", "a", "b", "b", "b"])
+
+    # Group b's earlier zero reward leaves its two equal final rewards uninformative.
+    metrics = reward_trainer.all_metrics
+    assert metrics["reward/avg_raw_reward"] == 0.75
+    assert metrics["reward/informative_group_fraction"] == 0.5
+    assert metrics["reward/informative_tokens"] == 5
+    assert metrics["reward/informative_token_fraction"] == 5 / 8
+
+
+def test_informative_groups_and_final_advantages_weight_only_loss_tokens(reward_trainer):
+    trainer = reward_trainer
     trajectory = {
         "prompt_token_ids": [[1]] * 4,
         "response_ids": [[2, 3, 4, 5]] * 4,

@@ -145,7 +145,9 @@ def _domain_reward_metrics(data_sources: List[str | None], rewards: List[float])
     return metrics
 
 
-def reward_metrics(facts: Sequence[RowFacts], uids: Sequence[str], *, n_samples_per_prompt: int) -> dict[str, float]:
+def reward_metrics(
+    facts: Sequence[RowFacts], uids: Sequence[str], *, n_samples_per_prompt: int, step_wise: bool = False
+) -> dict[str, float]:
     """Report graded reward, pass, verifier, and domain values from row facts."""
     token_rewards = any(group.fields.token_rewards for group in facts)
     has_unshaped = any("unshaped_rewards" in group.fields.present for group in facts)
@@ -161,7 +163,8 @@ def reward_metrics(facts: Sequence[RowFacts], uids: Sequence[str], *, n_samples_
             if empty_promoted and not has_unshaped and group.verifier_task_pass[row] is None:
                 passed = False
             passes.append(passed)
-            graded.append(group.graded[row])
+            # Final turns determine group rewards, but every turn contributes rollout tokens.
+            graded.append(group.graded[row] and (not step_wise or group.is_last_step[row]))
             scores.append(group.verifier_scores[row] if group.verifier_scores is not None else None)
             agents.append(group.verifier_agents[row] if group.verifier_agents is not None else None)
             sources.append(group.data_sources[row] if group.data_sources is not None else None)
