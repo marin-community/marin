@@ -430,5 +430,5 @@ def test_task_without_a_grader_is_unavailable_with_its_reason():
 
 
 def test_a_tool_call_schema_grader_accepts_the_replys_final_action():
-    spec = JsonSchemaSpec(response=SchemaResponse.TOOL_CALL)
+    spec = JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json")
     assert ActionSubmission in accepted_submission_types(spec)
