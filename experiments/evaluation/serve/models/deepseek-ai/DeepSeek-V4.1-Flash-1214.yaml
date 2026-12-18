@@ -1,0 +1,44 @@
+# DeepSeek V4.1 Flash (1214): multimodal MoE (552B total, 8B active prefill / 16B decode) with native
+# FP8 weights (475.3 GiB), MIT license, 1M native context, and engram n-gram memory. Adapted from
+# DeepSeek-V4.1-Flash-1017: config.json is identical and chat_template.jinja adds multimodal
+# tool-result content-block handling while keeping deepseek_v41 tokenizer mode, parsers, and
+# enable_thinking / reasoning_effort support. Served text-only on one 8x H100 node at TP8 with
+# engram CPU offload and bounded prefill batch. Weights are staged to local disk because the 98.3 GB
+# engram tensor defeats object-store streaming on H100.
+name: deepseek-v4.1-flash-1214
+location: deepseek-ai/DeepSeek-V4.1-Flash-1214
+revision: 1589ebaad349c28fa53ee02584ff0b48c1728522
+apply_chat_template: true
+resource_hint:
+  gpu:
+    H100: 8
+  memory: 1600g
+  disk: 700g
+# Long reasoning at 262,144 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 8
+  max_model_len: 262144
+  max_num_batched_tokens: 4096
+  limit_mm_per_prompt: '{"image":0,"video":0}'
+  object_store_load_mode: stage_local
+  reasoning_parser: deepseek_v41
+  tool_call_parser: deepseek_v41
+  vllm_extra_args:
+  - --enable-prefix-caching
+  - --tokenizer-mode
+  - deepseek_v41
+  - --engram-config
+  - '{"cpu_offload":true}'
+  # DeepSeek evaluates V4.1 Flash at effort max (100); the template defaults to high (75). As a
+  # server default it reaches agent harnesses too; per-request arguments such as enable_thinking=false win.
+  - --default-chat-template-kwargs
+  - '{"reasoning_effort":"max"}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    # DeepSeek's encoding preserves thinking whenever tools are declared; disable drop_thinking in agent
+    # harnesses (such as Terminus, which sends no tool schemas) so multi-turn agent reasoning stays intact.
+    extra_body: '{"chat_template_kwargs":{"enable_thinking":true,"drop_thinking":false}}'
+    interleaved_thinking: true

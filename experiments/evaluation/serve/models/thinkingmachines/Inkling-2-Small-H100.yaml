@@ -1,0 +1,40 @@
+# Inkling 2 Small (H100): 594B-A17B multimodal MoE, Apache-2.0 license, 1M native context, in its
+# native mixed-precision checkpoint (366.5 GiB: NVFP4 experts in layers 0-39, MXFP8 in layers 40-47).
+# No separate community AWQ/GPTQ/W4A16 quant exists on HF; per the vLLM recipe, Hopper has no FP4/FP8
+# block-scaled tensor cores so vLLM runs the native checkpoint's experts as W4A16/W8A16 GEMMs with
+# BF16 activations. Served text-only on one 8x H100 node at TP8 (which also shards MoE experts EP8)
+# with 131,072 context on upstream vLLM 0.35.0. The repo ships mtp.safetensors outside its weight
+# index, so weights are staged to local disk.
+name: inkling-2-small-h100
+location: thinkingmachines/Inkling-2-Small
+revision: 885d78bfca61a7e9a498e33cfa7ad35850533b8c
+apply_chat_template: true
+generation:
+  thinking_off_template_kwargs:
+    reasoning_effort: none
+resource_hint:
+  gpu:
+    H100: 8
+  memory: 1024g
+  disk: 600g
+# Long reasoning outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 8
+  max_model_len: 131072
+  limit_mm_per_prompt: '{"image":0}'
+  object_store_load_mode: stage_local
+  reasoning_parser: inkling
+  tool_call_parser: inkling
+  vllm_source: upstream
+  vllm_version: 0.35.0
+  # Inkling's template defaults to high (0.9); serve xhigh (0.99) by default so agent harnesses use it too,
+  # while per-request overrides such as reasoning_effort=none still win.
+  vllm_extra_args:
+  - --default-chat-template-kwargs
+  - '{"reasoning_effort":"xhigh"}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true
