@@ -402,14 +402,23 @@ def check_repair_preservation(
             f"{list(original.environment_requirements.capabilities)}; "
             f"got {list(revised.environment_requirements.capabilities)}."
         )
-    if (
-        not isinstance(original.grader, NoGrader)
-        and judge_spec(original.grader) is None
-        and judge_spec(revised.grader) is not None
-    ):
+    original_is_deterministic = not isinstance(original.grader, NoGrader) and judge_spec(original.grader) is None
+    if original_is_deterministic and judge_spec(revised.grader) is not None:
         findings.append(
             "Repair must not replace a deterministic grader with an LLM judge grader; "
             "fix the original deterministic grader or reference answer instead."
+        )
+    if (
+        original_is_deterministic
+        and isinstance(original.grader, VerifyitGrader)
+        and not isinstance(revised.grader, VerifyitGrader)
+    ):
+        findings.append(
+            f"Repair must keep grader kind 'verifyit' for a deterministic VerifyitGrader "
+            f"(got {revised.grader.kind!r}); fix expected, math_type, or mode within deterministic verifyit, "
+            "or clarify prompt formatting. If the source task genuinely cannot be graded by deterministic "
+            "verifyit (for example, an open-ended proof, missing figure, or characterization), call finish "
+            "explaining why."
         )
     findings.extend(
         _conversation_preservation_findings(original, revised, min_prompt_token_overlap=min_prompt_token_overlap)

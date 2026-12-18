@@ -59,7 +59,7 @@ always gets *modify*, since controls are how review checks the grader. On *modif
 there is no `proposal.json`. Later rounds run in the chosen arm with the same solver trials as generation, except
 repaired tasks accept directly when above the configured solve-rate band (when `band.accept_too_easy` is enabled
 and `repair.harden_too_easy` is `false`) rather than running a hardening round, and `submit`/`validate` enforce
-preservation checks (`answer_type`, `capabilities`, deterministic-to-judge swaps, prompt expansion, and token
+preservation checks (`answer_type`, `capabilities`, deterministic `verifyit` grader kind, deterministic-to-judge swaps, prompt expansion, and token
 overlap) against the source task held in `Workpiece.origin` (`original_task.json` is its workspace reference). The modify after
 the first review isn't charged against `budget.max_modify_rounds`, so a source task gets as many author sessions
 as a proposal, and when it asks for missing controls it also reports the measured solve rate.

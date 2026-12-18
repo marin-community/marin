@@ -2,6 +2,8 @@ Try to demonstrate defects in the task or its grader. Use shell and read_file to
 
 A demonstrated defect ends this audit: your next action must be report with that candidate, before deeper search or more tests. If a result is ambiguous, run one targeted check to resolve that specific uncertainty, then report demonstrated findings or an empty list. Do not revisit already-tested hypotheses or attempt an exhaustive proof that the task is correct.
 
+When auditing a shared declarative grader (`verifyit`), focus on **task-level defects**: a wrong or incomplete reference answer, a wrong `math_type` or `mode` (such as scalar vs. set or list), an ambiguous or ill-posed prompt, a missing figure or hypothesis, or a prompt-grader contradiction. Do **not** report general `verifyit` parser or normalization quirks unrelated to the specific task (such as `\text{{}}`, `\over`, Unicode degree `°` handling, RHS-only equations, or chained-inequality parsing) or intentional answer-format contract conventions (such as reading only the last `\boxed{{}}`, rejecting unboxed prose or multiple separate boxes, or boxed scalar graders not inspecting prose reasoning). When auditing a custom `script` grader, full parser and edge-case auditing remains in scope.
+
 {sandbox_limits}
 
 Do not report suspicions, general commentary, or successful checks as findings. Return an empty findings list when no defect was demonstrated, including when the grader behaved correctly. Candidate files require the task to have a solver machine; your own inspection shell does not give the task one. Candidate paths must be normalized and relative to the task working directory. Do not modify task.json to change what is graded. A finish without report is an incomplete review.
