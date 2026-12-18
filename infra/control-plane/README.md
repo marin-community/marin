@@ -139,11 +139,12 @@ rm -f /tmp/state.json
 
 ## Deploy Procedure
 
-1. For external Iris access, list approved directory IDs under `irisAllowedPrincipals` in
-   `Pulumi.cw-us-east-02a.yaml`. Each ID needs an explicit `user` role in
+1. In `Pulumi.cw-us-east-02a.yaml`, list approved directory IDs separately under
+   `irisAllowedPrincipals` for Iris and `marinaAllowedPrincipals` for Marina. Each ID
+   in either list needs an explicit `user` role in
    [the hub config](../../lib/iris/config/marin.yaml). Preview and apply read the hub's
    synced principal directory using the stack's Kubernetes context. For a fresh cluster,
-   use an empty list until VSO syncs the directory. Set scheduling limits on the hub
+   leave both lists empty until VSO syncs the directory. Set scheduling limits on the hub
    and grant submission separately on each approved spoke.
 2. Preview and apply with `enableDnsCutover: false`:
 

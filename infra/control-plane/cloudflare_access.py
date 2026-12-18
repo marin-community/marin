@@ -95,6 +95,7 @@ class CloudflareAccessArgs:
     traefik_target: str
     iris_allowed_email_domain: str = "openathena.ai"
     iris_allowed_emails: tuple[str, ...] = ()
+    marina_allowed_emails: tuple[str, ...] = ()
     iris_allowed_idps: tuple[str, ...] = ()
     enable_dns_cutover: bool = False
     enable_grafana_cutover: bool = False
@@ -268,7 +269,7 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                     precedence=1,
                     includes=build_iris_human_includes(
                         email_domain=args.iris_allowed_email_domain,
-                        allowed_emails=args.iris_allowed_emails,
+                        allowed_emails=args.marina_allowed_emails,
                     ),
                 ),
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(
