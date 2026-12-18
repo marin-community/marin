@@ -46,6 +46,7 @@ from daytona import (
     SandboxState,
 )
 from daytona._async import snapshot as daytona_async_snapshot
+from daytona._async.object_storage import AsyncObjectStorage
 from daytona._utils.errors import intercept_errors
 from daytona_api_client_async import SnapshotState
 from daytona_toolbox_api_client_async.exceptions import ApiException as ToolboxApiException
@@ -67,6 +68,7 @@ from shellbox.backends.daytona.machine import (
 )
 from shellbox.backends.daytona.snapshot import (
     SnapshotRequest,
+    _context_key,
     list_snapshots,
     purge_stale_snapshots,
     snapshot_name,
@@ -2781,6 +2783,60 @@ def test_snapshot_identity_tracks_rounded_resources_and_image_source() -> None:
     assert name != snapshot_name(image, snapshot_resources(cpus=2, memory_mb=3073, storage_mb=2048, gpus=0))
     assert name != snapshot_name(image, snapshot_resources(cpus=2, memory_mb=3072, storage_mb=2049, gpus=0))
     assert name != snapshot_name(image, snapshot_resources(cpus=2, memory_mb=3072, storage_mb=2048, gpus=1))
+
+
+class _RecordingStore:
+    """Stands in for the SDK's S3 store: nothing exists yet, and every put is recorded."""
+
+    def __init__(self) -> None:
+        self.puts: list[str] = []
+
+    async def head_async(self, key: str) -> None:
+        raise FileNotFoundError(key)
+
+    async def put_async(self, key: str, chunks) -> None:
+        async for _ in chunks:
+            pass
+        self.puts.append(key)
+
+
+def _upload_key(path: Path, archive_path: str) -> str:
+    """Upload ``path`` through the SDK and return the context key that reached object storage."""
+    storage = AsyncObjectStorage.__new__(AsyncObjectStorage)
+    store = _RecordingStore()
+    storage.store = store
+    returned = asyncio.run(storage.upload(str(path), "org", archive_path))
+    assert store.puts == [f"org/{returned}/context.tar"]
+    return returned
+
+
+def test_context_upload_key_covers_file_type_and_mode(tmp_path: Path) -> None:
+    """A context differing only in what its tar records must not reuse another's upload."""
+    regular = tmp_path / "regular" / "data"
+    regular.mkdir(parents=True)
+    (regular / "raw.smi").write_text("CCO\n")
+    (regular / "raw.smi").chmod(0o644)
+    linked = tmp_path / "linked" / "data"
+    linked.mkdir(parents=True)
+    (tmp_path / "linked" / "blob").write_text("CCO\n")
+    (linked / "raw.smi").symlink_to(tmp_path / "linked" / "blob")
+
+    key = _upload_key(regular, "data")
+    assert key == _context_key(regular, "data")
+    assert key == _upload_key(regular, "data")
+    assert key != _upload_key(linked, "data")
+    assert key != _upload_key(regular, "other")
+    (regular / "raw.smi").chmod(0o664)
+    assert key != _upload_key(regular, "data")
+
+
+def test_dockerfile_snapshot_name_tracks_context_key_version(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "Dockerfile").write_text("FROM fixture\n")
+    source = DockerfileSource(tmp_path, tmp_path / "Dockerfile")
+    resources = snapshot_resources(cpus=1, memory_mb=1024, storage_mb=1024, gpus=0)
+    name = snapshot_name(source, resources)
+    monkeypatch.setattr("shellbox.backends.daytona.snapshot.CONTEXT_KEY_VERSION", "next")
+    assert snapshot_name(source, resources) != name
 
 
 def test_machine_spec_uses_known_snapshot_identity() -> None:
