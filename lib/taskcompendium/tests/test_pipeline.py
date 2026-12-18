@@ -40,6 +40,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
+from taskcompendium.pipeline import review as review_module
 from taskcompendium.pipeline.audit_schema import TASK_SCHEMA
 from taskcompendium.pipeline.filtering import task_decision
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
@@ -812,7 +813,14 @@ def test_review_retry_submits_only_failed_parts_with_bounded_attempts(
         task = svamp_row_task(RawRow(str(index), source, {**apple_row, "Body": f"Person {index} has 2 apples."}))
         assert isinstance(task, TaskSpec)
         tasks.append(task)
-    reviewer = BatchReviewer(service, "model", "deployment", max_attempts=3, query_cache_root=str(tmp_path / "cache"))
+    reviewer = BatchReviewer(
+        service,
+        "model",
+        "deployment",
+        max_attempts=3,
+        retry_backoff_seconds=0.0,
+        query_cache_root=str(tmp_path / "cache"),
+    )
     records = reviewer.review(tasks, SVAMP_RUBRIC).reviews
     assert all(record.status == ReviewStatus.REVIEWED for record in records)
     expected = {
@@ -1313,3 +1321,20 @@ def test_unicode_public_prompt_uses_character_budget_and_oversized_prompt_is_not
     )
     assert reviewer.review([oversized], SVAMP_RUBRIC).reviews[0].status == ReviewStatus.UNAVAILABLE
     assert len(service.batches) == 1
+
+
+def test_oversized_prompt_does_not_wait_for_a_retry_backoff(monkeypatch, apple_row):
+    source = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
+    task = svamp_row_task(RawRow("oversized", source, apple_row))
+    assert isinstance(task, TaskSpec)
+    prompt = "漢字" * 50000
+    oversized = task.model_copy(
+        update={"context": ConversationInput(events=(TextMessage(role="user", content=prompt),))}
+    )
+    waits: list[float] = []
+    monkeypatch.setattr(review_module.time, "sleep", waits.append)
+    reviewer = BatchReviewer(
+        BatchService(), "fixture-model", "fixture-deployment", max_prompt_characters=len(prompt) // 2
+    )
+    assert reviewer.review([oversized], SVAMP_RUBRIC).reviews[0].status == ReviewStatus.UNAVAILABLE
+    assert waits == []
