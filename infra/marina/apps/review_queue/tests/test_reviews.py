@@ -180,8 +180,8 @@ def test_sync_backfills_review_commits_for_cached_open_pull(database_url: str) -
             asyncio.run(sync(connection))
             snapshot = app.queue_payload(connection)
             assert snapshot["prs"][0]["reviewed_reviewers"] == [
-                {"login": "alice", "changes_since_review": False},
-                {"login": "bob", "changes_since_review": True},
+                {"login": "alice", "submitted_at": updated, "changes_since_review": False},
+                {"login": "bob", "submitted_at": updated, "changes_since_review": True},
             ]
     finally:
         engine.dispose()

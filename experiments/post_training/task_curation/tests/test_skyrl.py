@@ -11,7 +11,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.convert.answers import EVIDENCE_PATH
+from taskcompendium.convert.answers import EVIDENCE_PATH, source_evidence
 from taskcompendium.grader import grader_config
 from taskcompendium.models import (
     ConversationTrace,
@@ -250,6 +250,24 @@ def test_in_process_grader_scores_the_known_answer(name):
     assert grade_reply(task, wrong).reward == 0.0
 
 
+def test_deepscaler_relabels_a_hand_verified_wrong_label():
+    row = {**ROWS["deepscaler"], "problem": "What multiple of 15 is closest to 3500?", "answer": "3510"}
+    task = converted_task(RECIPES["deepscaler"], row)
+    assert source_evidence(task)["shipped_reference"] == "3510"
+    assert grade_reply(task, "\\boxed{3495}").reward == 1.0
+    assert grade_reply(task, "\\boxed{3510}").reward == 0.0
+
+
+def test_deepscaler_rejects_an_ill_posed_maximum():
+    row = {
+        **ROWS["deepscaler"],
+        "problem": "Among all triangles $ABC,$ find the maximum value of $\\cos A + \\cos B \\cos C.$",
+    }
+    result = convert_row(RECIPES["deepscaler"], row)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "ill_posed_reference")
+
+
 def test_hardmath_symbolic_nondimensionalization_states_domain_and_grades_regrouping():
     row = {
         **ROWS["hardmath"],
@@ -411,6 +429,12 @@ REJECTIONS = [
         {"reward_model": {"ground_truth": json.dumps({"inputs": ["1 2"], "outputs": ["3"], "fn_name": "add"})}},
         ImportFailureKind.SOURCE_DEFECT,
         "invalid_test_cases",
+    ),
+    (
+        "eurus2_code",
+        {"prompt": [{"role": "user", "content": "If there are several answers, print any of them."}]},
+        ImportFailureKind.SOURCE_DEFECT,
+        "needs_checker",
     ),
     *(
         ("gretel_text_to_sql", changes, ImportFailureKind.UNSUPPORTED, "unsupported_sql_context")

@@ -1,30 +1,35 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { hasRolloutDetail } from './rolloutLinks.js';
+import { LiveStatus, usePoll } from './Live.jsx';
 import { Flow } from './Flow.jsx';
 import { InspectorCard, MetricsProgress } from './Inspector.jsx';
 import { NodeInfo } from './NodeInfo.jsx';
 import { ChartLegend, FlowLegend, TimeLegend } from './Legends.jsx';
 import {
-  BACKGROUND_READ_PAUSE_MS, cards, deferredCards, FIRST_SAMPLE_BATCH_SIZE, FLEET_CARD,
-  flowGraph, GRAPH_SAMPLE_LIMIT, inferenceMetricCards, inferenceTabGroups, metricCards, MIN_WINDOW_MS,
-  RAW_METRIC_WINDOW_MS, SAMPLE_BATCH_SIZE,
+  BACKGROUND_READ_PAUSE_MS, cards, deferredCards, DISPATCH_DETAIL_CARD, FIRST_SAMPLE_BATCH_SIZE, FLEET_CARD,
+  flowGraph, GRAPH_SAMPLE_LIMIT, inferenceMetricCards, inferenceTabGroups, metricCards, MAX_WINDOW_ROWS, MIN_WINDOW_MS,
+  RAW_METRIC_WINDOW_MS, ROLLOUT_CARD, rolloutCards, SAMPLE_BATCH_SIZE,
 } from './contracts.js';
 import { cardsWithSamples, elapsed, hasValues, shortName, utc } from './display.js';
 import {
-  createDetailSeries, createSampledSeries, createSummarySeries, MIN_SUMMARY_BUCKET_MS, sampleEnds,
+  createSampledSeries, createSummarySeries, MIN_SUMMARY_BUCKET_MS, sampleEnds,
 } from './measurements.js';
+import { appendDetailPage, detailPrefix, refreshStart, replaceTail, retainDetails, sameRange } from './refresh.js';
 import { createRunModel } from './run.js';
 import './style.css';
 
 const minRange = MIN_WINDOW_MS;
 const appBase = import.meta.env.BASE_URL;
+const Rollouts = lazy(() => import('./Rollouts.jsx'));
 const metricSettleMs = 350;
 const busyRetryLimitMs = 30_000;
 const metricCacheSize = 3;
+const rulerWidth = 1000;
 const sampledPrefix = 'sampled:';
 const runReadSteps = 2;
-const dashboardReadSteps = runReadSteps + metricCards.size;
-const metricOrder = Object.values(inferenceTabGroups).flat();
+const metricOrder = [...Object.values(inferenceTabGroups).flat(), ROLLOUT_CARD];
+const dashboardReadSteps = runReadSteps + metricOrder.length;
 const metricGroupByCard = Object.fromEntries(Object.entries(inferenceTabGroups)
   .flatMap(([group, ids]) => ids.map((id) => [id, group])));
 const metricNames = {
@@ -32,7 +37,31 @@ const metricNames = {
   [inferenceMetricCards['%']]: 'KV cache',
   inferenceDefaults: 'Requests and token rates',
   inferenceOtherTabs: 'Timing and KV cache',
+  [ROLLOUT_CARD]: 'Rollout activity',
+  [DISPATCH_DETAIL_CARD]: 'Dispatch waits',
 };
+
+async function readOverview(result, signal, previous, since, onRetry) {
+  const execution = result.run;
+  const query = runParams(execution.id, result.window);
+  if (execution.start_ms != null) query.set('run_start', execution.start_ms);
+  if (execution.end_ms != null) query.set('run_end', execution.end_ms);
+  const reuse = previous && since > result.window.from;
+  if (reuse) {
+    query.set('since', since);
+    if (previous.run.phasesOnly) query.set('view', 'phases');
+  }
+  const timeline = await readTimeline(query, signal, onRetry);
+  if (signal.aborted) return null;
+  const rows = replaceTail(query.has('since') ? previous.rows : null, timeline.rows, since);
+  if (query.has('since') && !timeline.phasesOnly && rows.length > MAX_WINDOW_ROWS) {
+    return readOverview(result, signal, previous, result.window.from, onRetry);
+  }
+  const driverRows = timeline.driverRows ?? previous?.driverRows;
+  const run = { ...execution, ...timeline.runSettings, phasesOnly: timeline.phasesOnly,
+    driverReadFailed: timeline.driverRows === null };
+  return { ...createRunModel({ ...result, ...timeline, rows, driverRows, run }), rows, driverRows };
+}
 
 function runParams(run, window) {
   const params = new URLSearchParams({ run });
@@ -40,6 +69,12 @@ function runParams(run, window) {
     params.set('from', window.from);
     params.set('to', window.to);
   }
+  return params;
+}
+
+function lookupParams(run, date) {
+  const params = runParams(run);
+  if (date) params.set('date', date);
   return params;
 }
 
@@ -67,7 +102,7 @@ function retryDelayMs(error) {
   return error instanceof RunRequestError && error.retryMs > 0 ? error.retryMs + Math.random() * 250 : 0;
 }
 
-async function readForeground(path, search, { signal, active = () => true } = {}) {
+async function readForeground(path, search, { signal, active = () => true, onRetry } = {}) {
   const retryUntil = performance.now() + busyRetryLimitMs;
   while (!signal?.aborted && active()) {
     try {
@@ -75,10 +110,36 @@ async function readForeground(path, search, { signal, active = () => true } = {}
     } catch (error) {
       const wait = retryDelayMs(error);
       if (!wait || signal?.aborted || performance.now() + wait > retryUntil) throw error;
+      onRetry?.();
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
   }
   return null;
+}
+
+async function readTimeline(search, signal, onRetry) {
+  const read = () => readForeground('window', search, { signal, onRetry });
+  if (!search.has('view')) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof RunRequestError) || ![422, 504].includes(error.status)) throw error;
+      search.delete('since');
+      search.set('view', 'phases');
+    }
+  }
+  const phases = await read();
+  if (!phases) return null;
+  const rows = phases.rows.slice();
+  let cursor = phases.nextPhase;
+  while (cursor) {
+    search.set('phase_cursor', cursor);
+    const page = await read();
+    if (!page) return null;
+    rows.push(...page.rows);
+    cursor = page.nextPhase;
+  }
+  return { ...phases, rows, phasesOnly: true };
 }
 
 async function readSamplePage(query, ends) {
@@ -89,17 +150,13 @@ async function readSamplePage(query, ends) {
   return page;
 }
 
-function sameRange(left, right) {
-  return left?.from === right?.from && left?.to === right?.to;
-}
-
 function covers(view, range) {
   return view && range && view.window.from <= range.from && view.window.to >= range.to;
 }
 
 function coversDetail(view, range) {
-  return covers(view, range) && (view.bucketMs == null || sameRange(view.window, range) ||
-    (view.bucketMs === MIN_SUMMARY_BUCKET_MS && range.to - range.from > RAW_METRIC_WINDOW_MS));
+  return covers(view, range) && (sameRange(view.window, range) || (!view.rangeSpecific &&
+    (view.bucketMs == null || (view.bucketMs === MIN_SUMMARY_BUCKET_MS && range.to - range.from > RAW_METRIC_WINDOW_MS))));
 }
 
 function appendSamplePage(page, previous, window, card, gpus) {
@@ -107,20 +164,6 @@ function appendSamplePage(page, previous, window, card, gpus) {
   const buckets = previous ? [...previous.buckets, ...page.buckets] : page.buckets;
   const series = createSampledSeries(buckets, samples, card, gpus);
   return { window, sampled: true, samples, buckets, series };
-}
-
-function appendDetailPage(page, previous, window, card, gpus) {
-  const { bucketMs, next } = page;
-  if (page.rows) return { window, bucketMs, series: createDetailSeries(page.rows, window, card, gpus) };
-  const buckets = previous ? [...previous.buckets, ...page.buckets] : page.buckets;
-  if (next != null) return { window, bucketMs, next, buckets };
-  const group = inferenceTabGroups[card];
-  if (group) {
-    const seriesByCard = Object.fromEntries(group.map((id) =>
-      [id, createSummarySeries(buckets, window, bucketMs, id, gpus)]));
-    return { window, bucketMs, seriesByCard };
-  }
-  return { window, bucketMs, series: createSummarySeries(buckets, window, bucketMs, card, gpus) };
 }
 
 function deferBackgroundRetry(error, pace, key, range) {
@@ -140,6 +183,7 @@ function sampledKey(card) {
 }
 
 function sampledGroup(card) {
+  if (card === ROLLOUT_CARD || card === DISPATCH_DETAIL_CARD) return null;
   return deferredCards.has(card) ? FLEET_CARD : card;
 }
 
@@ -157,8 +201,10 @@ function metricError(errors, key, range) {
   return sameRange(error?.range, range) ? error?.message : null;
 }
 
-function metricCard(id, inferenceUnit) {
-  return id === 'inference' ? inferenceMetricCards[inferenceUnit] : id;
+function metricCard(id, inferenceUnit, range) {
+  if (id === 'inference') return inferenceMetricCards[inferenceUnit];
+  if (id === 'dispatch' && range && range.to - range.from > RAW_METRIC_WINDOW_MS) return DISPATCH_DETAIL_CARD;
+  return rolloutCards.has(id) ? ROLLOUT_CARD : id;
 }
 
 function OpeningRun() {
@@ -170,14 +216,42 @@ function OpeningRun() {
 }
 
 function runLocation() {
+  const search = window.location.search;
+  const params = new URLSearchParams(search);
   return {
-    id: new URLSearchParams(window.location.search).get('run') ?? '',
-    date: history.state?.hublotDate ?? '',
+    id: params.get('run') ?? '',
+    date: params.get('date') ?? '',
+    commitId: params.get('commit_id'),
+    detail: hasRolloutDetail(params),
+    view: params.get('view') === 'rollouts' ? 'rollouts' : 'overview',
+    search,
   };
+}
+
+function runViewLink(run, date, view, commitId) {
+  const params = lookupParams(run, date);
+  if (view === 'rollouts') params.set('view', view);
+  if (commitId) params.set('commit_id', commitId);
+  return '?' + params;
+}
+
+function rulerWaits(waits, duration) {
+  if (waits.length <= rulerWidth) return waits;
+  const marks = [];
+  for (const wait of waits) {
+    const previous = marks.at(-1);
+    if (previous && wait.start <= previous.end + duration / rulerWidth) {
+      previous.end = Math.max(previous.end, wait.end);
+    } else {
+      marks.push({ ...wait });
+    }
+  }
+  return marks;
 }
 
 function TimeBar({ loaded, range, setRange, cursor, waits, origin, hasRunStart, reset }) {
   const duration = loaded.to - loaded.from;
+  const waitMarks = useMemo(() => rulerWaits(waits, duration), [waits, duration]);
   const left = (range.from - loaded.from) / duration * 100;
   const right = (range.to - loaded.from) / duration * 100;
   const zoomed = range.from !== loaded.from || range.to !== loaded.to;
@@ -196,7 +270,7 @@ function TimeBar({ loaded, range, setRange, cursor, waits, origin, hasRunStart, 
       <div className="time-ruler">
         <div className="ruler-track" aria-hidden="true">
           <i className="ruler-range" style={{ left: left + '%', right: (100 - right) + '%' }} />
-          {waits.map((span) => {
+          {waitMarks.map((span) => {
             const start = (Math.max(span.start, loaded.from) - loaded.from) / duration * 100;
             const end = (Math.min(span.end, loaded.to) - loaded.from) / duration * 100;
             return <i key={span.id} className="ruler-wait" style={{ left: start + '%', width: (end - start) + '%' }} />;
@@ -240,7 +314,9 @@ function RunHeading({ model }) {
             <dt>Iris job</dt><dd>{model.run.job_id || 'Unavailable'}</dd>
             <dt>Source</dt><dd>Finelog · {model.deployment} · {model.namespace}</dd>
             {start_ms != null && <><dt>Run started</dt><dd>{utc(start_ms)}</dd></>}
-            {end_ms != null && <><dt>Run ended</dt><dd>{utc(end_ms)} · {elapsed(end_ms, start_ms)} elapsed</dd></>}
+            {end_ms != null && <><dt>Run ended</dt><dd>
+              {utc(end_ms)}{start_ms != null && ' · ' + elapsed(end_ms, start_ms) + ' elapsed'}
+            </dd></>}
             {(inferenceGpus || policyGpus) && <>
               <dt>Configured GPUs</dt>
               <dd>{[inferenceGpus && inferenceGpus + ' inference', policyGpus && policyGpus + ' trainer']
@@ -263,12 +339,54 @@ function RunHeading({ model }) {
   );
 }
 
+function useRunRefresh(resolved, overview, navigation, enabled, detailRequest, onRefresh) {
+  const [status, setStatus] = useState(null);
+  const [retrying, setRetrying] = useState(false);
+  const { view, date, detail } = navigation;
+  const key = resolved && view + resolved.run.id + date;
+  const follow = enabled && resolved && resolved.run.end_ms == null && !(view === 'rollouts' && detail);
+  useEffect(() => setStatus(null), [key]);
+  const busy = usePoll(follow ? key : null, view === 'rollouts' ? 60000 : 15000, async (signal) => {
+    try {
+      await detailRequest.current?.done;
+      if (signal.aborted) return;
+      const query = lookupParams(resolved.run.id, date);
+      if (view === 'overview') {
+        query.set('overview', 'true');
+        if (resolved.cursor != null) query.set('after_seq', resolved.cursor);
+      }
+      const onRetry = () => setRetrying(true);
+      const result = await readForeground('run', query, { signal, onRetry });
+      if (signal.aborted) return;
+      const since = view === 'overview' ? refreshStart(resolved, result) : null;
+      const next = since != null || overview?.run.driverReadFailed
+        ? await readOverview(result, signal, overview, since ?? result.window.from, onRetry) : null;
+      if (signal.aborted) return;
+      onRefresh(result, next, since);
+      setStatus({ checked: Date.now() });
+    } catch (error) {
+      if (!signal.aborted) setStatus((previous) => ({ ...previous, error: error.message }));
+    } finally {
+      setRetrying(false);
+    }
+  });
+  return { ...status, busy, retrying: busy && retrying };
+}
+
 function App() {
   const [navigation, setNavigation] = useState(runLocation);
+  const { id, date, view: runView } = navigation;
   const [runInput, setRunInput] = useState(navigation.id);
   const [dateHint, setDateHint] = useState(navigation.date);
   const [inputError, setInputError] = useState('');
+  const [runRequest, setRunRequest] = useState(0);
+  const [rolloutLocation, setRolloutLocation] = useState(null);
+  const [paused, setPaused] = useState(false);
+  const [checked, setChecked] = useState(null);
   const [overview, setOverview] = useState(null);
+  const [resolution, setResolution] = useState(null);
+  const resolved = resolution?.id === id && resolution.date === date && resolution.runView === runView
+    ? resolution.result : null;
   const [load, setLoad] = useState(() => ({ state: navigation.id ? 'finding' : 'idle' }));
   const [metricCache, setMetricCache] = useState({});
   const [metricErrors, setMetricErrors] = useState({});
@@ -278,7 +396,8 @@ function App() {
   const detailInterest = useRef(null);
   const backgroundPace = useRef({ nextStart: 0, retry: null });
   const [expanded, setExpanded] = useState(false);
-  const [range, setRange] = useState(null);
+  const pendingUpdate = useRef(null);
+  const [{ range, since }, setChartWindow] = useState({ range: null });
   const [hover, setHover] = useState(null);
   const [point, setPoint] = useState(null);
   const activeCursor = hover ?? point;
@@ -295,7 +414,7 @@ function App() {
   const chartOrder = useMemo(() => selected && !pins.includes(selected) ? [selected, ...pins] : pins, [selected, pins]);
   const fineViews = useMemo(() => {
     if (!range) return {};
-    const complete = (id) => metricCache[id]?.find((entry) => entry.next == null && coversDetail(entry, range));
+    const complete = (id) => metricCache[id]?.find((entry) => !entry.cached && entry.next == null && coversDetail(entry, range));
     return Object.fromEntries([...metricCards].map((id) => {
       const shared = complete(metricGroupByCard[id]);
       return [id, complete(id) ?? (shared && {
@@ -316,17 +435,32 @@ function App() {
     [FLEET_CARD, inferenceMetricCards.s, inferenceMetricCards['%']].map((id) =>
       [id, sampledView(metricCache[sampledKey(id)], range)]),
   ) : {}, [metricCache, range]);
+  const cachedRolloutView = useMemo(() => {
+    if (!range || fineViews[ROLLOUT_CARD]) return null;
+    const view = metricCache[ROLLOUT_CARD]?.find((entry) => !entry.cached && entry.series && covers(entry, range));
+    if (!view) return null;
+    const series = Object.fromEntries(Object.entries(view.series)
+      .filter(([id]) => id !== 'batchGroups' && id !== 'batchTokens'));
+    return { ...view, cached: true, series };
+  }, [fineViews, metricCache, range]);
   const metricViews = useMemo(() => {
     return Object.fromEntries([...metricCards].flatMap((id) => {
+      // Keep completed curves visible while the next window loads.
+      const prior = (key) => metricCache[key]?.find((entry) =>
+        entry.next == null && (entry.cached || (entry.window.from === range?.from && entry.window.to < range.to)));
+      const cached = prior(id) ?? prior(metricGroupByCard[id]);
       const preview = sampledViews[sampledGroup(id)];
-      const view = fineViews[id] ?? (preview && cards[id] ? {
+      const view = fineViews[id] ?? (id === ROLLOUT_CARD ? cachedRolloutView : null) ?? (preview && cards[id] ? {
         ...preview,
         series: Object.fromEntries(cards[id].series.filter((name) => name in preview.series)
           .map((name) => [name, preview.series[name]])),
-      } : preview);
+      } : preview) ?? (cached && {
+        window: cached.window, cached: true, bucketMs: cached.bucketMs,
+        series: cached.seriesByCard?.[id] ?? cached.series,
+      });
       return view ? [[id, view]] : [];
     }));
-  }, [fineViews, sampledViews]);
+  }, [cachedRolloutView, fineViews, metricCache, range, sampledViews]);
   const model = useMemo(() => {
     if (!overview) return null;
     const series = Object.assign({ ...overview.series }, ...Object.values(metricViews).map((result) => result.series));
@@ -336,26 +470,28 @@ function App() {
     if (!overview || !range) return {};
     return Object.fromEntries([...metricCards].flatMap((id) => {
       const page = partialDetails[id];
-      if (!page || fineViews[id]) return [];
+      if (!page || metricViews[id]?.cached || fineViews[id] || (id === ROLLOUT_CARD && cachedRolloutView)) return [];
       const loaded = { from: range.from, to: page.next };
-      const series = createSummarySeries(page.buckets, loaded, page.bucketMs, id, overview.run.inferenceGpus);
+      const series = createSummarySeries(page.buckets, loaded, page.bucketMs, id, overview.run.inferenceGpus,
+        { complete: false });
       if (!Object.values(series).some((curves) => curves.some((curve) => hasValues(curve, loaded)))) return [];
       return [[id, { window: range, bucketMs: page.bucketMs, series, partial: true }]];
     }));
-  }, [fineViews, overview, partialDetails, range]);
+  }, [cachedRolloutView, fineViews, metricViews, overview, partialDetails, range]);
   const inspectorModel = useMemo(() => model && ({
     ...model, series: Object.assign({ ...model.series }, ...Object.values(partialViews).map((view) => view.series)),
   }), [model, partialViews]);
   const run = overview?.run;
+  const ended = resolved?.run.end_ms != null;
   const samplePlan = useMemo(() => overview && range ? sampleEnds(range, overview.phases) : [], [overview, range]);
   const fleetKey = sampledKey(FLEET_CARD);
   const fleetReady = [...deferredCards].every((id) => fineViews[id]);
   const fleetError = !fleetReady && metricError(metricErrors, fleetKey, range);
   const detailBusy = detailLoad != null;
-  const openMetrics = inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit))
+  const openMetrics = inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit, range))
     .filter((id) => metricCards.has(id)) : [];
   const missingMetrics = metricOrder.filter((id) => !fineViews[id]);
-  const focusedMetric = inspectorOpen ? metricCard(selected, inferenceUnit) : null;
+  const focusedMetric = inspectorOpen ? metricCard(selected, inferenceUnit, range) : null;
   const nextAutomaticMetric = [focusedMetric, ...openMetrics, ...missingMetrics].find((id) =>
     metricCards.has(id) && !fineViews[id] && !metricError(metricErrors, id, range));
   const automaticGroup = metricGroupByCard[nextAutomaticMetric];
@@ -367,21 +503,24 @@ function App() {
   const chartUsesFleet = !readTogether && openMetrics.some((id) =>
     sampledGroup(id) === FLEET_CARD && !fineViews[id] && !partialViews[id]);
   const fleetSampleLimit = chartUsesFleet ? samplePlan.length : graphSampleLimit;
-  const loadingFleet = fleetSamplesRead < fleetSampleLimit && !fleetError;
+  const loadingFleet = since == null && fleetSamplesRead < fleetSampleLimit && !fleetError;
   const nextDetail = detailRequests.find(({ card, window }) =>
     !fineViews[card] && sameRange(window, range) &&
     !metricError(metricErrors, card, range))?.card;
-  const nextSample = readTogether ? undefined : openMetrics.filter((id) => !fineViews[id] && !partialViews[id])
-    .map(sampledGroup).find((id) => id !== FLEET_CARD && samplesRead(sampledViews[id], range) < samplePlan.length &&
+  const nextSample = readTogether || since != null ? undefined : openMetrics.filter((id) => !fineViews[id] && !partialViews[id])
+    .map(sampledGroup).find((id) => id && id !== FLEET_CARD && samplesRead(sampledViews[id], range) < samplePlan.length &&
       !metricError(metricErrors, sampledKey(id), range));
   const nextRead = nextDetail ?? (loadingFleet && fleetSamplesRead === 0 ? fleetKey : null)
     ?? (nextSample && sampledKey(nextSample)) ?? (loadingFleet ? fleetKey : null) ?? nextAutomaticDetail;
-  const loadingCards = loadingFleet && fleetSamplesRead < graphSampleLimit ? deferredCards
-    : new Set(detailLoad ? [detailLoad.card] : []);
+  const loadingCards = new Set(loadingFleet && fleetSamplesRead < graphSampleLimit ? deferredCards : []);
+  if (!fineViews[ROLLOUT_CARD] && !metricError(metricErrors, ROLLOUT_CARD, range)) {
+    for (const id of rolloutCards) loadingCards.add(id);
+  }
+  if (detailLoad) loadingCards.add(detailLoad.card);
   const availableCards = useMemo(() => {
     if (!model) return new Set();
-    return new Set([...cardsWithSamples(model), ...deferredCards]);
-  }, [model]);
+    return new Set([...cardsWithSamples(model), ...deferredCards, ...(fineViews[ROLLOUT_CARD] ? [] : rolloutCards)]);
+  }, [fineViews, model]);
   const edgeMap = useMemo(() => model
     ? new Map(flowGraph(expanded, model.run.separateGrading).edges.map((edge) => [edge.id, edge]))
     : new Map(), [expanded, model]);
@@ -393,11 +532,15 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const { id, date } = navigation;
     setRunInput(id);
     setDateHint(date);
     setInputError('');
+    const sameRun = resolution && (id === resolution.result.run.id || id === resolution.id) && date === resolution.date;
+    const heldRange = sameRun && paused ? range : null;
+    if (!sameRun) setPaused(false);
+    setChecked(null);
     setOverview(null);
+    setResolution(null);
     setMetricCache({});
     setMetricErrors({});
     setDetailRequests([]);
@@ -405,20 +548,21 @@ function App() {
     setDetailLoad(null);
     setHover(null);
     setPoint(null);
-    setExpanded(false);
-    setPins([]);
-    setSelected(null);
-    setInferenceUnit('requests');
-    setInfoNode(null);
-    setInspectorOpen(false);
+    if (!sameRun) {
+      setExpanded(false);
+      setPins([]);
+      setSelected(null);
+      setInferenceUnit('requests');
+      setInfoNode(null);
+      setInspectorOpen(false);
+    }
     if (!id) {
       setLoad({ state: 'idle' });
       return;
     }
-    const params = runParams(id);
-    const link = '?' + params;
-    if (window.location.search !== link) history.replaceState({ hublotDate: date }, '', link);
-    if (date) params.set('date', date);
+    const params = lookupParams(id, date);
+    if (runView === 'overview') params.set('overview', 'true');
+    pendingUpdate.current = null;
     setLoad({ state: 'finding' });
     const pending = new AbortController();
     (async () => {
@@ -430,16 +574,19 @@ function App() {
         if (pending.signal.aborted) return;
         locating = false;
         const execution = result.run;
-        const linkId = id === execution.execution_uid ? id : execution.id;
-        history.replaceState({ hublotDate: date }, '', '?' + runParams(linkId));
+        setResolution({ id, date, runView, result });
+        if (runView === 'rollouts') {
+          setLoad({ state: 'ready' });
+          return;
+        }
+        const linkId = !date && id === execution.execution_uid ? id : execution.id;
+        history.replaceState(null, '', runViewLink(linkId, date, runView, navigation.commitId));
         setLoad({ state: 'overview' });
-        const windowQuery = runParams(execution.id, result.window);
-        if (execution.start_ms != null) windowQuery.set('run_start', execution.start_ms);
-        if (execution.end_ms != null) windowQuery.set('run_end', execution.end_ms);
-        const timeline = await readForeground('window', windowQuery, { signal: pending.signal });
-        if (pending.signal.aborted) return;
-        setOverview(createRunModel({ ...result, ...timeline, run: { ...execution, ...timeline.runSettings } }));
-        setRange(result.window);
+        const next = await readOverview(result, pending.signal);
+        if (!next) return;
+        setChecked(Date.now());
+        setOverview(next);
+        setChartWindow({ range: heldRange && covers(result, heldRange) ? heldRange : result.window });
         setLoad({ state: 'ready' });
       } catch (error) {
         if (!pending.signal.aborted) {
@@ -447,7 +594,7 @@ function App() {
             state: 'error',
             message: error instanceof RunRequestError ? error.message : 'Hublot could not load the run from Marina.',
             choices: error.choices,
-            canSearchDate: locating && [404, 504].includes(error.status),
+            canSearchDate: locating && [404, 502, 504].includes(error.status),
           });
         }
       }
@@ -457,20 +604,45 @@ function App() {
       // Let Finelog finish the current page before resolving a different run.
       if (detailRequest.current) detailRequest.current.cancelled = true;
     };
-  }, [navigation]);
+  }, [id, date, runView, runRequest]);
+
+  const refresh = useRunRefresh(resolved, overview, navigation,
+    load.state === 'ready' && (runView === 'rollouts' || !paused), detailRequest, (result, next, start) => {
+      if (next) {
+        if (start != null) {
+          const earliest = Math.min(pendingUpdate.current ?? start, start);
+          pendingUpdate.current = overview.run.inferenceGpus === next.run.inferenceGpus ? earliest : result.window.from;
+        }
+        setOverview(next);
+      }
+      setResolution({ id, date, runView, result });
+    });
+
+  // Finish the current metric pass before advancing. A later poll may bring
+  // an older record, so retain the earliest change across all pending polls.
+  useEffect(() => {
+    if (paused || !overview || pendingUpdate.current == null || (!ended && (nextRead || detailBusy))) return;
+    const start = pendingUpdate.current;
+    pendingUpdate.current = null;
+    setMetricCache((current) => retainDetails(current, range, start));
+    setMetricErrors({});
+    setDetailRequests([]);
+    setChartWindow({ range: overview.window, since: start });
+  }, [overview, range, nextRead, detailBusy, ended, paused]);
 
   useEffect(() => {
-    detailInterest.current = { range, cards: inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit)) : [] };
+    detailInterest.current = { range, cards: inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit, range)) : [] };
   }, [chartOrder, inferenceUnit, inspectorOpen, range]);
 
   useEffect(() => {
-    if (!overview || !range || !nextRead || detailBusy) return;
+    if (runView !== 'overview' || !overview || !range || !nextRead || detailBusy || refresh.busy) return;
     const sampled = nextRead.startsWith(sampledPrefix);
     const background = nextRead !== nextDetail;
     const card = sampled ? nextRead.slice(sampledPrefix.length) : nextRead;
     const view = sampledViews[card];
     const offset = sampled ? samplesRead(view, range) : 0;
-    const partial = partialDetails[card];
+    const cached = metricCache[card]?.find((entry) => entry.cached);
+    const partial = partialDetails[card] ?? detailPrefix(cached, range, cached?.since, card);
     const delay = background
       ? Math.max(offset || partial ? 0 : metricSettleMs, backgroundPace.current.nextStart - performance.now())
       : 0;
@@ -486,10 +658,11 @@ function App() {
         return !request.cancelled && sameRange(range, interest.range) &&
           (!sampled || card === FLEET_CARD || interest.cards.includes(card));
       };
+      const onRetry = () => setDetailLoad({ key: nextRead, card, retrying: true });
       const remember = (entry) => setMetricCache((current) => ({
         ...current,
         [nextRead]: [entry, ...(current[nextRead] ?? []).filter((earlier) =>
-          !sameRange(earlier.window, range))].slice(0, metricCacheSize),
+          earlier.cached ? entry.next != null : !sameRange(earlier.window, range))].slice(0, metricCacheSize),
       }));
       request.done = (async () => {
         try {
@@ -503,19 +676,26 @@ function App() {
             remember(appendSamplePage(page, offset ? view : null, range, card, inferenceGpus));
             return;
           }
-          if (partial) windowQuery.set('after', partial.next);
+          if (partial?.next != null) windowQuery.set('after', partial.next);
+          if (partial?.since != null) windowQuery.set('since', partial.since);
           if (background) windowQuery.set('background', 'true');
           const page = background ? await readApi('window', windowQuery)
-            : await readForeground('window', windowQuery, { active });
+            : await readForeground('window', windowQuery, { active, onRetry });
           if (background) backgroundPace.current.retry = null;
           if (request.cancelled || !page) return;
-          const entry = appendDetailPage(page, partial, range, card, inferenceGpus);
-          if (entry.series && active()) {
-            setPoint((current) => metricCard(current?.id, inferenceUnit) === card ? null : current);
+          if (partial?.rows && page.rows && partial.rows.length + page.rows.length > MAX_WINDOW_ROWS) {
+            // Reapply the full read limit and allow dense rollouts to fall back to buckets.
+            windowQuery.delete('since');
+            windowQuery.delete('background');
+            const full = await readForeground('window', windowQuery, { active, onRetry });
+            if (full && !request.cancelled) remember(appendDetailPage(full, null, range, card, overview.run));
+            return;
           }
+          const entry = appendDetailPage(page, partial, range, card, overview.run);
           remember(entry);
         } catch (error) {
           if (background && active() && deferBackgroundRetry(error, backgroundPace.current, nextRead, range)) return;
+          if (background) backgroundPace.current.retry = null;
           if (!request.cancelled) setMetricErrors((current) => ({
             ...current,
             [nextRead]: { range, message: error instanceof RunRequestError ? error.message : 'Hublot could not load these metrics.' },
@@ -532,7 +712,7 @@ function App() {
     }, delay);
     return () => clearTimeout(timer);
   }, [detailBusy, fleetSampleLimit, inferenceUnit, nextDetail, nextRead, overview, partialDetails, range,
-    sampledViews, samplePlan]);
+    sampledViews, samplePlan, runView, refresh.busy, metricCache]);
 
   useEffect(() => {
     if (!inspectorOpen || !selected) return;
@@ -546,17 +726,26 @@ function App() {
       setInputError('Enter a run ID.');
       return;
     }
-    const link = '?' + runParams(id);
-    const state = { hublotDate: date };
-    if (window.location.search === link) history.replaceState(state, '', link);
-    else history.pushState(state, '', link);
-    setNavigation({ id, date });
+    navigate(runViewLink(id, date, runView));
+    setRunRequest((count) => count + 1);
+  }
+
+  function navigate(link) {
+    if (window.location.search !== link) history.pushState(null, '', link);
+    setNavigation(runLocation());
+  }
+
+  function followLink(event) {
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    navigate(event.currentTarget.search);
   }
 
   function selectRange(next) {
+    if (!ended) setPaused(true);
     setHover(null);
     setPoint((current) => current && current.time >= next.from && current.time < next.to ? current : null);
-    setRange((current) => sameRange(current, next) ? current : next);
+    setChartWindow((current) => sameRange(current.range, next) ? current : { range: next });
   }
 
   function focusSpan(span) {
@@ -596,25 +785,29 @@ function App() {
     setSideWidth(Math.max(322, Math.min(width, size - 445)));
   }
 
-  const waits = model?.phases.filter(({ kind, start, end }) =>
-    kind === 'rollout_wait' && start < model.window.to && end >= model.window.from) ?? [];
+  const waits = useMemo(() => overview?.phases.filter(({ kind, start, end }) =>
+    kind === 'rollout_wait' && start < overview.window.to && end >= overview.window.from) ?? [], [overview]);
   const origin = model?.run.start_ms ?? model?.window.from;
   function detailForCard(id) {
-    if (!deferredCards.has(id)) return null;
-    const card = metricCard(id, inferenceUnit);
-    const view = partialViews[card] ?? metricViews[card];
+    const rollout = rolloutCards.has(id);
+    if (!rollout && !deferredCards.has(id)) return null;
+    const card = metricCard(id, inferenceUnit, range);
+    const view = partialViews[card] ?? metricViews[card] ??
+      (card === DISPATCH_DETAIL_CARD ? partialViews[ROLLOUT_CARD] ?? metricViews[ROLLOUT_CARD] : null);
     const fine = !!fineViews[card];
     const sampleCount = samplesRead(sampledViews[sampledGroup(card)], range);
-    const covered = fine || sampleCount >= samplePlan.length;
+    const covered = fine || (rollout ? card === DISPATCH_DETAIL_CARD && !!fineViews[ROLLOUT_CARD] :
+      sampleCount >= samplePlan.length);
     const wantsDetail = !fine && detailRequests.some((request) => request.card === card && sameRange(request.window, range));
-    const key = sampledKey(sampledGroup(card));
+    const key = rollout ? card : sampledKey(sampledGroup(card));
     const detailError = fine ? null : metricError(metricErrors, card, range);
     const error = detailError ?? (fine || wantsDetail ? null : metricError(metricErrors, key, range));
     return {
-      card, key, fine, covered, wantsDetail, error, detailError,
+      card, key, fine, covered, wantsDetail, error, detailError, rollout,
       unit: id === 'inference' ? inferenceUnit : null,
       window: view?.window,
       bucketMs: view?.bucketMs,
+      cached: !!view?.cached,
       sampled: !!view?.sampled,
       partial: !!view?.partial,
     };
@@ -636,27 +829,35 @@ function App() {
       if (load.state === 'overview') return { label: 'Loading timeline', percent: Math.floor(100 / dashboardReadSteps) };
       return null;
     }
-    if (!missingMetrics.length) return { label: 'Chart data loaded', percent: 100 };
-    // Each metric group contributes the share of the selected range that has been read.
-    let completed = dashboardReadSteps - missingMetrics.length;
-    for (const id of missingMetrics) {
+    function fractionRead(id) {
       const page = partialDetails[id];
-      if (page) completed += (page.next - range.from) / (range.to - range.from);
+      return page ? (page.next - range.from) / (range.to - range.from) : 0;
     }
-    const percent = Math.min(99, Math.floor(100 * completed / dashboardReadSteps));
     if (nextDetail) {
       const queued = detailLoad && detailLoad.key !== nextDetail;
       const title = metricNames[nextDetail] ?? cards[nextDetail].title;
-      return { label: (queued ? 'Detail queued · ' : 'Loading detail · ') + title, percent };
+      const label = (queued ? 'Detail queued · ' : 'Loading detail · ') + title;
+      return { label, percent: partialDetails[nextDetail] ? Math.floor(100 * fractionRead(nextDetail)) : undefined };
     }
-    const loading = detailLoad?.key ?? nextRead;
-    if (loading) {
-      const title = metricNames[loading] ?? cards[loading]?.title;
-      return { label: title ? 'Loading · ' + title : 'Loading chart data', percent };
+    const loadingMetric = detailLoad?.key ?? nextRead;
+    if (!missingMetrics.length) return null;
+    // Each metric group contributes the share of the selected range that has been read.
+    let completed = dashboardReadSteps - missingMetrics.length;
+    for (const id of missingMetrics) completed += fractionRead(id);
+    const percent = Math.min(99, Math.floor(100 * completed / dashboardReadSteps));
+    if (loadingMetric) {
+      const title = metricNames[loadingMetric] ?? cards[loadingMetric]?.title;
+      const retrying = backgroundPace.current.retry?.key === loadingMetric;
+      const verb = retrying ? 'Retrying' : since != null ? 'Updating' : 'Loading';
+      return { label: verb + ' · ' + (title ?? 'Chart samples'), percent };
     }
-    return { label: 'Chart data incomplete', percent, onRetry: () => missingMetrics.forEach(retryMetrics) };
+    return { label: 'Chart data incomplete', percent, onRetry: () => {
+      setChartWindow({ range });
+      missingMetrics.forEach(retryMetrics);
+    } };
   }
 
+  const visibleRange = !paused && !ended && model ? model.window : range;
   const metricsProgress = progressForMetrics();
   return (
     <div className="app">
@@ -679,7 +880,17 @@ function App() {
         </div>
       </header>
       {inputError && <div className="form-error" role="alert">{inputError}</div>}
-      {!model && <main className="empty">
+      {resolved && <div className="run-banner">
+        <RunHeading model={model ?? resolved} />
+        <nav className="run-navigation" aria-label="Run views">
+          {[['overview', 'Overview'], ['rollouts', 'Rollouts']].map(([key, label]) =>
+            <a key={key} href={key === runView ? navigation.search
+              : key === 'rollouts' && rolloutLocation?.run === resolved.run.id
+                ? rolloutLocation.search : runViewLink(resolved.run.id, date, key, navigation.commitId)} onClick={followLink}
+              aria-current={runView === key ? 'page' : undefined}>{label}</a>)}
+        </nav>
+      </div>}
+      {load.state !== 'ready' && <main className="empty">
         {load.state === 'idle' && <div className="empty-box">
           <h2>Open a run</h2>
           <p>Paste an exact run ID, Iris job path, or execution UID to inspect activity across the loop.</p>
@@ -705,9 +916,28 @@ function App() {
           </ul>}
         </div>}
       </main>}
-      {model && range && <main className="dashboard">
-        <RunHeading model={model} />
-        <TimeBar loaded={model.window} range={range} setRange={selectRange} cursor={cursor}
+      {runView === 'rollouts' && resolved && <main className="rollouts-page">
+        <Suspense fallback={<p role="status">Opening Rollouts…</p>}>
+          <Rollouts setRolloutLocation={setRolloutLocation} ended={ended} runError={refresh.error} key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
+            read={readForeground} navigate={navigate} followLink={followLink} />
+        </Suspense>
+      </main>}
+      {runView === 'overview' && model && range && resolved && <main className="dashboard">
+        <LiveStatus ended={ended} paused={paused} checked={refresh.checked ?? checked} latest={resolved.latest_ms}
+          retrying={refresh.retrying || detailLoad?.retrying || Boolean(nextRead && backgroundPace.current.retry)}
+          partial={!!missingMetrics.length || model.run.driverReadFailed || model.run.phasesOnly || resolved.activity?.unavailable}
+          activity={resolved.activity}
+          refreshing={refresh.busy} error={refresh.error}
+          waiting={!model.phases.length && resolved.latest_ms === model.run.start_ms} onPause={() => selectRange(visibleRange)}
+          onResume={ended ? null : () => {
+            setPaused(false);
+            setPoint(null);
+            setChartWindow((current) => sameRange(current.range, model.window) ? current : { range: model.window });
+          }}>
+          {model.run.driverReadFailed && <span role="alert">Driver timings unavailable</span>}
+          {model.run.phasesOnly && <span>Timeline only</span>}
+        </LiveStatus>
+        <TimeBar loaded={model.window} range={visibleRange} setRange={selectRange} cursor={cursor}
           waits={waits} origin={origin} hasRunStart={model.run.start_ms != null}
           reset={() => selectRange(model.window)} />
         <div className={'workspace' + (resizing ? ' resizing' : '') + (inspectorOpen ? '' : ' inspector-folded')} ref={workspace}
@@ -718,7 +948,7 @@ function App() {
               <FlowLegend />
             </div>
             <Flow model={model} availableCards={availableCards} loadingCards={loadingCards} expanded={expanded} setExpanded={setExpanded} selected={selected}
-              onInspect={inspect} onInfo={setInfoNode} range={range} cursor={cursor} resizing={resizing} />
+              onInspect={inspect} onInfo={setInfoNode} range={visibleRange} cursor={cursor} resizing={resizing} />
             <div className="flow-foot">
               <span>{cursor === null ? 'Latest point in view' : 'At ' + elapsed(cursor, origin) + ' elapsed'}</span>
               {fleetError ? <div className="fleet-error">
@@ -727,6 +957,8 @@ function App() {
                   onClick={() => retryMetrics(fleetKey)}>Retry summary</button>
               </div> : <span>Click a node or stream to inspect it</span>}
             </div>
+            {model.run.phasesOnly && <p className="missing-line">Finelog could not load the full step history.
+              The timeline and rollout charts remain available.</p>}
           </section>
           {inspectorOpen && <div className="sidebar-handle" role="separator" aria-label="Resize inspector"
             aria-orientation="vertical" aria-valuemin={322} aria-valuenow={sideWidth}
@@ -761,10 +993,10 @@ function App() {
               {chartOrder.map((id) => {
                 const detail = detailForCard(id);
                 return <InspectorCard key={id} id={id} edge={edgeMap.get(id)}
-                  model={inspectorModel} availableCards={availableCards} range={range} origin={origin} hover={hover} setHover={setHover}
+                  model={inspectorModel} availableCards={availableCards} range={visibleRange} origin={origin} hover={hover} setHover={setHover}
                   detail={detail} metricsProgress={metricsProgress} onSelectUnit={setInferenceUnit}
                   onLoadDetail={() => loadDetail(detail.card)} onRetryMetrics={() => retryMetrics(detail.key)}
-                  cursor={activeCursor} point={point?.id === id ? point : null} onPoint={setPoint} onInspect={inspect}
+                  cursor={activeCursor} point={point?.id === id ? point : null} onPoint={(next) => { if (next) selectRange(visibleRange); setPoint(next); }} onInspect={inspect}
                   onPin={(pin) => setPins((current) => current.includes(pin) ? current : [...current, pin])}
                   onClose={closeCard} onMove={moveCard} onFocusSpan={focusSpan}
                   pinned={pins.includes(id)} pinIndex={pins.indexOf(id)} pinCount={pins.length}
@@ -778,7 +1010,7 @@ function App() {
         </div>
         {infoNode && <NodeInfo id={infoNode} model={model} onClose={() => setInfoNode(null)} />}
       </main>}
-      {metricsProgress && <MetricsProgress {...metricsProgress} />}
+      {runView === 'overview' && metricsProgress && <MetricsProgress {...metricsProgress} />}
     </div>
   );
 }

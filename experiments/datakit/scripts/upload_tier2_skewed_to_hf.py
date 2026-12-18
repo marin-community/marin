@@ -9,29 +9,23 @@ directory, then uploads them to ``--repo-id`` on HuggingFace via
 ``HfApi.upload_folder``. Also writes a dataset-card README that propagates the
 upstream FineWeb-Edu attribution and ODC-By license.
 
-Token resolution order:
-  1. ``--token`` CLI arg
-  2. ``HF_TOKEN`` env var
-  3. ``env.HF_TOKEN`` from the ``~/projects/marin/.marin.yaml`` (or
-     ``--marin-yaml`` override) — the same file iris reads
+Use a named HF_TOKEN credential with write access to the destination dataset.
 """
 
 import argparse
 import io
 import logging
-import os
 import shutil
 import tempfile
 from pathlib import Path
 
 import gcsfs
-import yaml
 from huggingface_hub import HfApi
 from rigging.log_setup import configure_logging
+from rigging.secrets import require_secret
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MARIN_YAML = "~/projects/marin/.marin.yaml"
 
 DATASET_CARD_TEMPLATE = """\
 ---
@@ -93,24 +87,6 @@ include attribution to:
 """
 
 
-def _resolve_token(args: argparse.Namespace) -> str:
-    """Resolve the HF token from CLI / env / ~/.marin.yaml."""
-    if args.token:
-        return args.token
-    env_tok = os.environ.get("HF_TOKEN")
-    if env_tok:
-        return env_tok
-    path = Path(os.path.expanduser(args.marin_yaml))
-    if not path.exists():
-        raise RuntimeError(f"No HF token: --token not set, HF_TOKEN env empty, and {path} not found.")
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    tok = (data.get("env") or {}).get("HF_TOKEN")
-    if not tok:
-        raise RuntimeError(f"No HF_TOKEN under 'env.HF_TOKEN' in {path}.")
-    return tok
-
-
 def _list_shards(source_path: str) -> tuple[gcsfs.GCSFileSystem, list[str]]:
     """Return ``(gcsfs, sorted_parquet_paths)`` under *source_path*."""
     fs = gcsfs.GCSFileSystem()
@@ -140,14 +116,11 @@ def main() -> None:
         required=True,
         help="GCS prefix containing parquet shards from generate_tier2_skewed.py.",
     )
-    parser.add_argument("--marin-yaml", default=DEFAULT_MARIN_YAML)
-    parser.add_argument("--token", default=None)
     parser.add_argument("--private", action="store_true", help="Create the HF repo as private.")
     args = parser.parse_args()
 
     configure_logging()
-    token = _resolve_token(args)
-    api = HfApi(token=token)
+    api = HfApi(token=require_secret("HF_TOKEN"))
 
     fs, remote_paths = _list_shards(args.source_path)
     logger.info("Found %d shards under %s", len(remote_paths), args.source_path)
