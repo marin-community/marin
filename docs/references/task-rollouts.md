@@ -741,17 +741,24 @@ With a budget set, a turn that reports neither `usage` nor prompt token IDs, whi
 raises `RolloutContractError` rather than charging nothing.
 Final grading receives the conversation through the last response, without its observations.
 
-`repeat_stall_copies` sets how many identical copies of a completed tool
-cycle end a Shell rollout. A cycle spans one to eight turns. Eight copies
+`repeat_stall_copies` sets how many identical copies of a completed action
+cycle end a rollout. A cycle spans one to eight turns. Eight copies
 of an alternating pair take 16 tool turns. The recorder compares the ordered
-calls and exact results and ignores per-call IDs. Wait-only cycles can
+calls and exact results and ignores per-call IDs. A harness reports each
+completed turn's calls with its next request: the shell harness reports each
+tool call and its result, and an agent harness reports the turn's tool calls,
+Terminus commands, or repeated text with the messages the agent added.
+Wait-only cycles can
 continue polling, including simple `sleep`, `ps -p "$TARGET_PID"`, and
 `jobs` listings. Compound commands, command substitutions, and `jobs -x`
 count as actions.
 
 The limit defaults to `None`. When it fires, the recorder keeps the last
 tool results and refuses the next model request with `repeat_stall`. The
-engine grades the resulting state.
+engine grades the resulting state. The stall check runs after the turn limit,
+the token budget and a length stop, so a request that also reaches one of
+those records that stop reason instead, and a deadline that expires while the
+request is pending ends the attempt with its own reason.
 
 When a model reports `stop_reason="repetition"`, the recorder completes
 the sampled turn and stops the harness before it executes any action from
