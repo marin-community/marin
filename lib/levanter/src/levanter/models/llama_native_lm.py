@@ -6,7 +6,7 @@
 import dataclasses
 import math
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, cast
+from typing import Any, Final, Mapping, Optional, cast
 
 import equinox as eqx
 import haliax as hax
@@ -23,7 +23,7 @@ from transformers import PreTrainedTokenizerBase
 from transformers import PretrainedConfig as HfConfig
 from transformers import LlamaConfig as HfLlamaConfig
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, RepoRef
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
 from levanter.compat.hf_config import hf_rope_config
 from levanter.data.text.examples import grug_attention_mask_from_named
 from levanter.grug.attention import AttentionMask as RawAttentionMask
@@ -40,33 +40,23 @@ from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaModel, Na
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, ModelPlacement
 from levanter.tokenizers import MarinTokenizer
 from levanter.utils.activation import ActivationFunctionEnum
+from levanter.utils.mesh import DEFAULT_DP_AXES
 
 
 _LEVANTER_MODEL_METADATA_KEY = "levanter_model"
 _NATIVE_CHECKPOINT_VERSION = 1
 _NATIVE_MODEL_TYPE = "llama_native"
+_FSDP_AXIS = "data"
+_TENSOR_PARALLEL_AXIS = "model"
+_REFERENCE_ATTENTION: Final = "reference"
 
 
-def _native_llama_sharding(placement: ModelPlacement) -> NativeLlamaSharding:
-    batch = placement.batch_axes
-    batch_axes = () if batch is None else (batch,) if isinstance(batch, str) else tuple(batch)
-    fsdp_axis = placement.parameter_mapping.get("embed")
-    model_axis = placement.compute_mapping.get("mlp")
-    if fsdp_axis is not None and not isinstance(fsdp_axis, str):
-        raise ValueError("llama_native requires one FSDP axis in mesh.param_mapping.embed")
-    if model_axis is not None and not isinstance(model_axis, str):
-        raise ValueError("llama_native requires one tensor-parallel axis in mesh.compute_mapping.mlp")
-    if model_axis is not None and (model_axis in batch_axes or model_axis == fsdp_axis):
-        raise ValueError("llama_native tensor-parallel placement must be distinct from batch/FSDP axes")
-    if placement.compute_mapping.get("position") is not None:
-        raise ValueError("llama_native does not support sequence parallelism")
-    if placement.compute_mapping.get("embed") is not None:
-        raise ValueError("llama_native gathers the FSDP embed dimension for computation")
-    for mapping in (placement.compute_mapping, placement.parameter_mapping):
-        for dimension in ("mlp", "heads", "kv_head", "vocab"):
-            if dimension in mapping and mapping[dimension] != model_axis:
-                raise ValueError(f"llama_native requires {dimension} to use the tensor-parallel axis {model_axis}")
-    return NativeLlamaSharding(batch_axes=batch_axes, fsdp_axis=fsdp_axis, model_axis=model_axis)
+def _native_llama_sharding(mesh: AbstractMesh) -> NativeLlamaSharding:
+    return NativeLlamaSharding(
+        batch_axes=tuple(axis for axis in DEFAULT_DP_AXES if axis in mesh.shape),
+        fsdp_axis=_FSDP_AXIS if _FSDP_AXIS in mesh.shape else None,
+        model_axis=_TENSOR_PARALLEL_AXIS if _TENSOR_PARALLEL_AXIS in mesh.shape else None,
+    )
 
 
 def _checkpoint_architecture(config: NativeLlamaConfig) -> dict[str, Any]:
@@ -124,6 +114,10 @@ class NativeLlamaLmConfig(LlamaConfig):
             raise ValueError("llama_native supports vanilla/reference or splash attention")
         if self.flash_attention_block_size is not None:
             raise ValueError("llama_native does not support flash_attention_block_size")
+        if not isinstance(
+            self.rope, (DefaultRotaryEmbeddingsConfig, Llama3RotaryEmbeddingsConfig, YarnRotaryEmbeddingsConfig)
+        ):
+            raise ValueError(f"Unsupported llama_native RoPE configuration: {type(self.rope).__name__}")
         self.native_config(1)
 
     @property
@@ -134,13 +128,25 @@ class NativeLlamaLmConfig(LlamaConfig):
     def owns_parameter_placement(self) -> bool:
         return True
 
-    def build_for_mesh(  # pyrefly: ignore[bad-override]  # This config selects a different LmHeadModel.
-        self, Vocab: Axis, *, key: PRNGKeyArray, placement: ModelPlacement
-    ) -> "NativeLlamaLmHeadModel":
-        return NativeLlamaLmHeadModel.init(Vocab, self, key=key, placement=placement)
-
     def vocab_axis_for_mesh(self, Vocab: Axis, placement: ModelPlacement) -> Axis:
-        sharding = _native_llama_sharding(placement)
+        mesh = get_abstract_mesh()
+        sharding = _native_llama_sharding(mesh)
+        batch = placement.batch_axes
+        batch_axes = (batch,) if isinstance(batch, str) else batch or ()
+        if tuple(axis for axis in batch_axes if mesh.shape[axis] > 1) != tuple(
+            axis for axis in sharding.batch_axes if mesh.shape[axis] > 1
+        ):
+            raise ValueError("llama_native requires the standard data-parallel batch axes")
+        if placement.compute_mapping.get("position") is not None:
+            raise ValueError("llama_native does not support sequence parallelism")
+        if placement.compute_mapping.get("embed") is not None:
+            raise ValueError("llama_native gathers the FSDP embed dimension for computation")
+        if placement.parameter_mapping.get("embed", _FSDP_AXIS) != _FSDP_AXIS:
+            raise ValueError("llama_native uses the data axis for FSDP")
+        for mapping in (placement.compute_mapping, placement.parameter_mapping):
+            for dimension in ("mlp", "heads", "kv_head", "vocab"):
+                if mapping.get(dimension, _TENSOR_PARALLEL_AXIS) != _TENSOR_PARALLEL_AXIS:
+                    raise ValueError(f"llama_native uses the model axis for {dimension}")
         return round_axis_for_partitioning(Vocab, {Vocab.name: sharding.model_axis})
 
     @property
@@ -194,8 +200,8 @@ class NativeLlamaLmConfig(LlamaConfig):
         ref_checkpoint: RepoRef | str | None = None,
         *,
         tokenizer: MarinTokenizer | PreTrainedTokenizerBase | None = None,
-    ) -> HFCheckpointConverter:
-        return HFCheckpointConverter(
+    ) -> HfLmCheckpointConverter:
+        return HfLmCheckpointConverter(
             type(self),
             reference_checkpoint=self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint,
             HfConfigClass=HfLlamaConfig,
@@ -208,14 +214,14 @@ class NativeLlamaLmConfig(LlamaConfig):
         tokenizer: MarinTokenizer | PreTrainedTokenizerBase,
         *,
         check_tokenizer: bool = False,
-    ) -> HFCheckpointConverter:
+    ) -> HfLmCheckpointConverter:
         # The data tokenizer is authoritative for native initialization. Only
         # compare against a tokenizer explicitly configured on the model.
         if check_tokenizer and self.tokenizer is not None:
             self.hf_checkpoint_converter().warn_if_tokenizer_mismatch(tokenizer)
         return self.hf_checkpoint_converter(ref, tokenizer=tokenizer)
 
-    def with_hf_architecture(self, converter: HFCheckpointConverter) -> "NativeLlamaLmConfig":
+    def with_hf_architecture(self, converter: HfLmCheckpointConverter) -> "NativeLlamaLmConfig":
         # Replace the architecture while preserving the caller's runtime and source settings.
         loaded = type(self).from_hf_config(converter.default_hf_config)
         return dataclasses.replace(
@@ -367,7 +373,9 @@ class NativeLlamaLmConfig(LlamaConfig):
         return NativeLlamaConfig(
             vocab_size=vocab_size,
             rope=self.rope,
-            attention_implementation="tpu_splash" if self.attn_backend == AttentionBackend.SPLASH else "reference",
+            attention_implementation=(
+                "tpu_splash" if self.attn_backend == AttentionBackend.SPLASH else _REFERENCE_ATTENTION
+            ),
             **fields,
         )
 
@@ -414,11 +422,10 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         config: NativeLlamaLmConfig,
         *,
         key: PRNGKeyArray,
-        placement: ModelPlacement | None = None,
     ) -> "NativeLlamaLmHeadModel":
-        sharding = NativeLlamaSharding() if placement is None else _native_llama_sharding(placement)
-        if placement is not None:
-            config.validate_sharding(sharding, get_abstract_mesh(), Vocab.size)
+        mesh = get_abstract_mesh()
+        sharding = _native_llama_sharding(mesh)
+        config.validate_sharding(sharding, mesh, Vocab.size)
         return cls(config.native_config(Vocab.size).build(key=key, sharding=sharding), config)
 
     def _attention_mask(
@@ -448,7 +455,7 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
                     key = key.broadcast_to((*batch_axes, KeyPos))
                     mask = dataclasses.replace(mask, segment_ids=(query, key))
                 return grug_attention_mask_from_named(mask)
-        if self.native.config.attention_implementation != "reference":
+        if self.native.config.attention_implementation != _REFERENCE_ATTENTION:
             raise ValueError(
                 "Dense, offset and bidirectional attention masks require llama_native reference attention"
             )

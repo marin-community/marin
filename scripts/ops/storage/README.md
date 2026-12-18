@@ -55,76 +55,69 @@ reachable `marin` controller, and the channel webhook for `--discord`.
 
 ## CoreWeave storage telemetry
 
-`coreweave_usage.py` reads two CoreWeave metrics and writes their current
-values to the Finelog `storage.usage` table:
+Grafana reads CoreWeave object-storage usage and quotas directly from the
+CoreWeave Prometheus API (`https://observe.coreweave.com`). The
+`coreweave-observe` datasource sends a token that has the Observability Viewer
+role. The token is in OpenBao at `secret/grafana/coreweave-observe` (key
+`COREWEAVE_OBSERVE_TOKEN`). No collector writes these values to Finelog.
+
+The rules and the Storage dashboard use 2 metrics:
 
 - `billing:object_storage_used_bytes:total` gives the used bytes for each
   bucket, zone, and storage class.
-- `cwobject_quota_info` gives the active quota for each zone and storage class.
+- `cwobject_quota_info` gives the active quota for each zone (`quota_zone`
+  label) and storage class.
 
-Each row has these fields:
+The queries use only the `STANDARD` storage class. They add the bucket bytes
+for each zone and compare the sum with the zone quota. The group
+`coreweave-storage` in `infra/grafana/provisioning/alerting/rules.yaml` has the
+queries.
 
-```text
-provider       coreweave
-metric         used_bytes or quota_bytes
-zone           CoreWeave availability zone
-bucket         bucket name for used_bytes; empty for quota_bytes
-storage_class  CoreWeave storage class
-value_bytes    raw metric value in bytes
-observed_at    time of the CoreWeave metric sample
-collected_at   time of the collector run
-```
+| Rule | Fires when | Delivery |
+|---|---|---|
+| `CoreWeaveStorageQuotaExceeded` | Usage is above the zone quota for 5 minutes | Critical, `#marin-alerts` |
+| `CoreWeaveStorageQuotaPredicted` | The usage trend gets above the quota in 24 hours | Warning, `#marin-alerts`, again after 4 hours |
+| `CoreWeaveStorageHeadroomLow` | The usage trend gets above the quota in 72 hours, and usage is below the quota | Warning, `#marin-alerts`, daily 15:00–16:00 `America/Los_Angeles` |
+| `CoreWeaveStorageTelemetryMissing` | The usage metric has no samples for 12 hours, a zone has usage but no active quota, or the API returns an error | Warning, `#marin-alerts` |
 
-The collector does not calculate storage cost. It keeps the source byte values
-so Grafana can compare used storage with the current CoreWeave quota. It fails
-if a used zone has no quota series. It does not use a fixed quota value.
+The trend is the faster positive slope (`deriv`) of the zone usage over the
+last 24 hours and over the last 72 hours, with one point each hour. If the
+slope is not positive, the forecast is the current usage. The slope needs at
+least 2 of these hourly points. Until a new zone has them, it has no forecast,
+and the 2 forecast rules do not evaluate it. Forecasts assume that recent growth
+continues. New writes and cleanup make them less accurate.
 
-Run a local check with a CoreWeave token that has the Observability Viewer
-role:
+The `storage-afternoon` interval and the `storage-daily` policy in
+`infra/grafana/provisioning/alerting/` own the daily schedule. The 23-hour
+repeat lets the next afternoon get a reminder after daylight saving time starts.
 
-```bash
-COREWEAVE_API_TOKEN=... \
-  uv run python -m scripts.ops.storage.coreweave_usage --dry-run
-```
+When a storage warning fires:
 
-`.github/workflows/ops-coreweave-storage.yaml` runs the collector hourly at
-minute 17. The workflow writes to the `marin` Finelog server through the
-standard GCP SSH tunnel. It needs the repository secret
-`COREWEAVE_API_TOKEN` and fails without it, because a green run that collects
-nothing hides a frozen dashboard. The collector does not run on an Iris
-CoreWeave controller or worker, so restarting those services does not restart
-collection.
+1. Open the Storage dashboard and find the zones and buckets that grow.
+2. Open the [CoreWeave size-over-time viewer](https://cw-s3.oa.dev/?v=time).
+   Compare its scan time with the dashboard.
+3. Trace the growing prefixes to jobs or experiment records before you name a
+   person. Mention an owner in the alert thread only after you verify the
+   evidence and their Slack user ID.
+4. Arrange cleanup, or move new writes to a different zone.
 
-The Grafana `Storage` dashboard shows bucket bytes and quota use for each zone.
-The `CoreWeaveStorageQuotaExceeded` rule pages after usage stays above the live
-zone quota for five minutes. The critical notification reaches Slack and opens
-the Loom ops agent on that alert thread. The rule reads the quota metric, so it
-also follows a later quota change.
-
-The `CoreWeaveStorageTelemetryMissing` rule sends one Slack warning when the
-newest collector timestamp is more than 24 hours old. It reads `collected_at`,
-so the warning reports whether the workflow delivered telemetry without
-creating one alert for every bucket and quota series. Check the workflow
-history first:
-
-```bash
-gh run list --workflow ops-coreweave-storage.yaml --limit 10
-```
-
-If GitHub did not create a run during the window, restore collection with
-`gh workflow run ops-coreweave-storage.yaml`. If a run failed, inspect it with
-`gh run view <run-id> --log-failed`. `collected_at` is when the workflow fetched
-a row, while `observed_at` is the CoreWeave metric timestamp. Compare them in
-Finelog when the workflow succeeds but the Storage dashboard appears frozen.
-
-For a quota warning, check the zone values in the Storage dashboard and in the
+For a quota warning, also compare the zone values with the
 [CoreWeave quota page].
 
-Both rules read the `storage.usage` namespace, which exists only after the
-collector writes its first rows. Until then Finelog reports the namespace as
-missing, and both rules alert on that non-retryable query error. Run the
-collector once when you add a rule that reads a new namespace. A retryable
-Finelog service failure returns no data and stays normal; `FinelogFleetUnhealthy`
-reports the outage instead.
+When `CoreWeaveStorageTelemetryMissing` fires, first do a check of the token
+and the API:
+
+```bash
+TOKEN=$(bao kv get -field=COREWEAVE_OBSERVE_TOKEN secret/grafana/coreweave-observe)
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  'https://observe.coreweave.com/api/v1/query?query=count(billing:object_storage_used_bytes:total)'
+```
+
+A 302 to `console.coreweave.com/login` shows that CoreWeave rejected the token.
+Cloudflare in front of the API rejects the `Python-urllib` User-Agent (error
+1010). `curl` and Grafana do not have this problem.
+
+When the alert has the label `missing="quota"`, the quota alerts cannot evaluate
+that zone. Compare the zone with the active quotas on the [CoreWeave quota page].
 
 [CoreWeave quota page]: https://docs.coreweave.com/products/storage/object-storage/manage-quotas

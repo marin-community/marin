@@ -97,8 +97,14 @@ allocatable capacity, scheduling, and Pod state; hardware history remains in
 `telemetry_v1`. `K8sTaskProvider.schedule()` and `autoscale()` are no-ops.
 Capacity and task state come from Kubernetes nodes, Pods, and Kueue workloads.
 
-GPU Pods request `nvidia.com/gpu`. On clusters with `host_network: true`, they
-also request `rdma/ib` and use `ClusterFirstWithHostNet`. H100 nodes on
+GPU Pods request `nvidia.com/gpu`. For privileged GPU tasks, Iris reads the
+NVIDIA device plugin's allocation and uses `nvidia-smi` to set
+`CUDA_VISIBLE_DEVICES` in PCI bus order before setup and the task command run.
+Startup fails if Iris cannot match the allocation to the requested number of
+GPUs. Privileged processes retain host device access even with this CUDA mask.
+
+On clusters with `host_network: true`, GPU Pods also request `rdma/ib` and use
+`ClusterFirstWithHostNet`. H100 nodes on
 `cw-us-east-02a` and `cw-rno2a` and GB200 nodes on `cw-us-east-08a` also carry a
 front-end Ethernet NIC whose RoCE functions (`mlx5_0`–`mlx5_8`) a pod sees beside
 the InfiniBand rails (`ibp0`–`ibp7` on H100, `ibp0`–`ibp3` on GB200) when it runs
@@ -203,17 +209,18 @@ then checks whether removing lower-priority candidates creates a compatible
 topology before admitting the waiting Workload.
 
 Each Iris band has three Kueue admission tiers. The controller reconciles the
-twelve `WorkloadPriorityClass` objects at startup.
+fifteen `WorkloadPriorityClass` objects at startup.
 
 | Iris band | Ordinary CPU | Standalone accelerator | Co-scheduled group |
 | --- | ---: | ---: | ---: |
-| batch | 0 | 1 | 2 |
+| scavenger | 0 | 1 | 2 |
+| batch | 5 | 6 | 7 |
 | interactive | 10 | 11 | 12 |
 | production | 1000 | 1000 | 1000 |
 | system | 10000 | 10000 | 10000 |
 
-Batch and interactive workloads are ordered CPU < accelerator < co-scheduled
-group within their band. Kueue can reclaim same-band CPU reservations for one
+Scavenger, batch, and interactive workloads are ordered CPU < accelerator <
+co-scheduled group within their band. Kueue can reclaim same-band CPU reservations for one
 accelerator Pod, or both lower tiers for a co-scheduled GPU group. SYSTEM and
 PRODUCTION workloads share one Kueue priority within their respective bands, so
 request shape cannot cause same-band preemption. A higher band still outranks
@@ -221,15 +228,15 @@ every tier in the band below it. Pod `priorityClassName` remains the ordinary
 Iris band, so this ordering affects Kueue admission and preemption but does not
 change kube-scheduler priority within an admitted workload.
 
-For example, a `batch` CPU coordinator uses tier `0`, its separately admitted
-accelerator child uses tier `1`, and a co-scheduled CPU/GPU group uses tier `2`.
+For example, a `batch` CPU coordinator uses tier `5`, its separately admitted
+accelerator child uses tier `6`, and a co-scheduled CPU/GPU group uses tier `7`.
 Choose the Iris band for operational importance; Iris derives the tier from the
 request shape.
 
-The lowest batch Workload priority is `0`. CoreWeave node-health-check Pods use
-Kubernetes priority `-1`, bypass Kueue, and carry Kueue's unconstrained-topology
-annotation so they do not consume TAS capacity. Iris batch Pods use priority `0`
-with `PreemptLowerPriority`. Kueue can therefore admit Iris work against that
+The lowest scavenger Workload priority is `0`. CoreWeave node-health-check Pods
+use Kubernetes priority `-1`, bypass Kueue, and carry Kueue's unconstrained-topology
+annotation so they do not consume TAS capacity. Iris scavenger Pods use priority
+`0` and batch Pods use priority `5`, both with `PreemptLowerPriority`. Kueue can therefore admit Iris work against that
 capacity, after which kube-scheduler preempts only the lower-priority health-check
 Pods needed for placement. Iris does not delete verification Pods directly.
 
@@ -256,11 +263,9 @@ flowchart TD
 ```
 
 Accelerator-free jobs prefer the physical CPU pool through the `iris-cpu`
-ResourceFlavor and may spill onto accelerator nodes through `cw-tas`. The 02a
-sandbox RuntimeClass adds a `cpu-genoa` selector, so those pods cannot spill
-onto H100 nodes. Iris does not expose a general CPU-only placement constraint
-for other jobs. GPU and RDMA resource requests exclude CPU nodes without an
-additional selector.
+ResourceFlavor and may spill onto accelerator nodes through `cw-tas`. Iris does
+not expose a CPU-only placement constraint. GPU and RDMA resource requests
+exclude CPU nodes without an additional selector.
 
 Kueue requires every topology label key to exist on a Node; an empty value is
 valid in Kueue v0.18.3. CoreWeave supplies physical fabric, superpod, leafgroup
@@ -294,6 +299,22 @@ Iris `region` constraints match the backend's advertised region. They do not
 become a Node selector: CoreWeave's `US-EAST-08A` backend has Nodes labelled
 `topology.kubernetes.io/region=US-EAST-08`. A required region mismatch is
 rejected before Pod creation; preferred regions do not restrict placement.
+Task pods receive `IRIS_WORKER_REGION` from the backend's single advertised
+region. This value overrides user and cluster environment values. Backends with
+no region or multiple advertised regions remove supplied values and leave it
+unset because they cannot attest one physical region. Consumers that require
+worker-region attestation must dispatch through a controller that maps the
+backend's advertised region into task pods.
+Child jobs inherit the parent's region by default, as worker-backed tasks
+already do. An explicit region or the ANY marker overrides this default.
+
+An NVLink-domain exclusion (`nvlink.domain` with a required NE constraint)
+becomes a required node-affinity `NotIn` on `ds.coreweave.com/nvlink.domain`.
+Kubernetes compares that value byte-exactly against Node labels, and CoreWeave
+writes them uppercase (`DH1-136-US-EAST-08A` on `cw-us-east-08a`): supply the
+spelling shown by `kubectl get nodes -L ds.coreweave.com/nvlink.domain`. Iris
+keeps that spelling on the wire; constraint matching inside Iris remains
+case-insensitive.
 
 TAS admission pins each Pod to a hostname from Kueue's capacity snapshot. The
 same-cycle recomputation gate prevents two newly admitted Workloads from keeping
@@ -305,8 +326,8 @@ resource failure and Iris returns the attempt to `PENDING` for fresh admission.
 
 | Resource | Owner |
 | --- | --- |
-| CKS cluster and operator kubeconfig | CoreWeave and the cluster operator |
-| Namespace, RBAC, NodePools, configured sandbox RuntimeClass, Kueue operator, ClusterQueue, ResourceFlavor, ingress, and DNS | `infra/pulumi` |
+| CKS cluster, operator kubeconfig, and sandbox RuntimeClasses | CoreWeave and the cluster operator |
+| Namespace, RBAC, NodePools, Kueue operator, ClusterQueue, ResourceFlavor, ingress, and DNS | `infra/pulumi` |
 | Pod and Workload priority classes, Kueue LocalQueue, controller ConfigMap, Deployment, Service, PDB, state volume, and Secrets | `K8sControllerProvider` |
 | Task Pods and their lifecycle | `K8sTaskProvider` |
 | Node scheduling and provisioning | Kubernetes and CoreWeave |
@@ -354,6 +375,7 @@ their Kubernetes service account inside the cluster.
 | `kubernetes_provider.controller_address` | In-cluster controller address injected into task Pods. |
 | `kubernetes_provider.kueue.cluster_queue` | Pulumi-owned ClusterQueue to which Iris binds its LocalQueue. This is required. |
 | `kubernetes_provider.kueue.topologies` | Optional `group_by` to CoreWeave node-label mappings. |
+| `kubernetes_provider.sandbox_runtime_class` | RuntimeClass for SANDBOX pods; defaults to `gvisor`. See [Sandbox runtime](#sandbox-runtime). |
 
 An empty `kubernetes_provider.kubeconfig` means in-cluster authentication. That
 is the normal CoreWeave controller configuration.
@@ -398,22 +420,12 @@ The cluster config carries two endpoints for the same S3-compatible store:
 
 Both domains require virtual-hosted bucket addressing. Let Iris, Rigging, or
 [`fsutil`](../../../docs/references/fsutil.md) derive it; do not build endpoint
-URLs by hand. Create a personal object-storage access key on the
-[CoreWeave console Access Keys page](https://console.coreweave.com/object-storage/access-keys)
-and export both values before submitting jobs:
-
-```bash
-export CW_KEY_ID=<key-id>
-export CW_KEY_SECRET=<key-secret>
-uv run fsutil buckets
-```
-
-The submitting client forwards these keys into the job's file-delivered secret
-bundle. Iris configures native AWS credential discovery for the task and mounts
-only its storage file into the output uploader. Missing or incomplete keys
-reject a normal CoreWeave submission before replacing an existing job.
-During deployment, the operator's keys go into `iris-storage-secrets` for the
-controller and node health agents alone. Sandboxes receive only explicit secrets.
+URLs by hand. For local access, use [temporary CoreWeave S3 credentials](../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
+Iris gets temporary keys for the submitter. The task and output uploader share
+the [current S3 key](secrets.md#coreweave-storage-keys).
+The controller and node health agents read the cluster's own key pair from
+`iris-storage-secrets`, a volume that tasks do not mount. Sandboxes receive only
+explicit secrets.
 
 Task working directories and caches are node-local:
 
@@ -453,18 +465,10 @@ The node-agent emits `uv_cache_recovery_observed` and `uv_cache_cleared`
 telemetry events for these transitions. Repair-loop errors increment
 `iris_uv_cache_recovery_failures`.
 
-`/cache` is unclaimed node-local scratch: a task that needs a real directory on
-the node instead of a bucket picks its own subdirectory there. The node-agent
-reclaims those subdirectories under the same policy, so treat anything written
-there as recoverable. `iris.jax.compile_cache` uses `/cache/xla` for XLA's
-per-fusion autotune results on GPU tasks, because XLA opens that directory from
-C++ and cannot read an object-store URL. Iris warms one local leader per node
-from a FineStore file-set snapshot and has global rank 0 publish newly created
-files in bounded transactions. The remote root is keyed by the launch tree hash
-under 30-day temporary storage; a storage failure starts cold and does not block
-JAX initialization. JAX's own compilation cache stays on object storage under
-the Marin prefix: JAX writes it only from process 0, so a node-local copy would
-leave every other node permanently cold.
+`/cache` is recoverable node-local scratch. The node-agent removes inactive
+subdirectories after seven days. Iris stores XLA autotune files in a daily
+`/cache/xla-per-fusion-autotune-YYYY-MM-DD` subdirectory; its remote copy uses
+the existing 14-day bucket lifecycle.
 
 ### Controller state
 
@@ -499,15 +503,34 @@ Credentials have separate owners and scopes:
 | --- | --- |
 | `~/.kube/coreweave-iris` | Operator access to CKS. It is not copied into Pods. |
 | Checkout-local `.marin.yaml` or explicit job environment | Nonsecret job configuration. |
-| Operator `CW_KEY_ID` and `CW_KEY_SECRET` | Input used when deploying the cluster-managed object-storage Secret. |
-| `iris-storage-secrets` Secret | Operator object-storage access for the controller and node health agents alone. |
-| Per-attempt Secret | Submitted and inherited application secrets, including personal CoreWeave keys. The output uploader mounts only the derived storage file. |
-| `iris-controller-secrets` Secret | Controller-only credentials such as the cluster signing key; task Pods do not mount it. |
+| `controller.coreweave.synced_secrets` | Names of the Secrets that VSO syncs from OpenBao: signing key, principal directory, and S3 key pair. The deploy mounts them and never writes or deletes them. |
+| `controller.coreweave.storage_credentials_ref` | Without `synced_secrets`: a reference the deploy operator resolves and writes into the `iris-storage-secrets` Secret. |
+| `iris-storage-secrets` volume | Object-storage access for the controller and node health agents alone. |
+| Per-attempt Secret | Submitted and inherited application secrets, plus controller-issued temporary CoreWeave keys. The output uploader has read-only access to the storage profile and key. |
+| `iris-controller-secrets` volume | Controller-only credentials such as the cluster signing key; node agents and task Pods do not mount it. |
 | `defaults.task_env` | Non-secret cluster defaults written into task Pod environments. |
+
+Production CoreWeave spokes set `synced_secrets`. OpenBao holds each spoke's
+signing key and S3 pair under `secret/iris/spokes/<cluster>/` and the shared
+principal directory under `secret/shared/principal-directory`. VSO refreshes
+the Secrets every five minutes. The deploy reads them with the operator's
+Kubernetes access; it needs no Secret Manager access.
+
+To rotate the S3 pair:
+
+1. Validate a new pair against the controller-state, bundle, and node-health
+   paths.
+2. Write both `CW_KEY_ID` and `CW_KEY_SECRET` to OpenBao and wait for the sync.
+3. Run `cluster controller restart`. The controller's bundle store keeps the
+   pair it read at startup, and the restart also rolls the node agents.
+4. Revoke the old pair only after the restart.
+
+Development configs can supply the pair through the operator's Rigging secret
+files or environment.
 
 The Iris CLI loads `.marin.yaml` only when run from that checkout. SDK
 submissions and commands from another directory must pass checkout-local values
-explicitly; the SDK forwards exported CoreWeave credentials. The deploy path
+explicitly. The deploy path
 rejects literal secrets before writing
 `iris-cluster-config`: references remain in the ConfigMap, while resolved values
 go through the two Secrets above. See [secret delivery](secrets.md) for consumers,
@@ -592,10 +615,12 @@ For a new CoreWeave cluster, follow the ownership boundary in order:
 2. Add `lib/iris/config/<cluster>.yaml` from live cluster facts and the schema in
    [`config.py`](../src/iris/cluster/config.py). Do not copy fleet sizes from a
    document.
-3. Provision the controller signing key with `iris cluster init-keys` and
-   reference its private half from `auth.signing_key`. Add each parent
-   controller's public key under `auth.federation_peers` so the CoreWeave
-   controller can verify handoffs. Signing keys stay out of Pulumi state. See
+3. Generate the controller signing key with `iris cluster init-keys --out-file`
+   and store its private half, the principal directory, and the cluster's S3 key
+   pair in OpenBao. Sync them into the namespace with VSO and name the Secrets
+   under `controller.coreweave.synced_secrets`. Add each parent controller's
+   public key under `auth.federation_peers` so the CoreWeave controller can
+   verify handoffs. Signing keys stay out of Pulumi state. See
    [federation credentials](federation.md#credentials-do-not-travel).
 4. Follow the [Pulumi guide](../../../infra/pulumi/README.md) to create or adopt
    RBAC, NodePools, Kueue, Traefik, TLS, and DNS. Stop on any NodePool replacement
@@ -614,40 +639,12 @@ reference](federation.md) for cross-cluster job semantics, the [Pulumi
 guide](../../../infra/pulumi/README.md) for infrastructure, and
 [`OPS.md`](../OPS.md) for live diagnosis.
 
-### cw-us-east-02a sandbox runtime
+### Sandbox runtime
 
-The default CoreWeave `gvisor` RuntimeClass selects nodes marked
-`node.coreweave.cloud/gvisor=true`. On cw-us-east-02a it admits H100 nodes where
-the NVIDIA gVisor wrapper fails during sandbox creation. A CPU-pool probe also
-failed through that wrapper, and an independent CPU probe reported the same
-`cannot read client sync file: waiting for sandbox to start: EOF` as the H100
-failure. The wrapper's underlying cause is unknown. The 02a config selects the
-Pulumi-owned `iris-gvisor-cpu` RuntimeClass, which requests the direct
-`cw-gvisor-cpu` handler and restricts placement to `cpu-genoa` nodes marked
-gVisor-capable and labelled for that handler. The direct CPU handler started a
-bounded probe on cw-us-west-04a, but it has not been verified on 02a. See
-[incidents 631](https://marina.oa.dev/echo/wiki/631) and
-[976](https://marina.oa.dev/echo/wiki/976).
-
-```mermaid
-flowchart TD
-    request[CPU SANDBOX request] --> pod[Iris sets runtimeClassName<br/>iris-gvisor-cpu]
-    pod --> selector[RuntimeClass selects cpu-genoa<br/>gVisor and cw-gvisor-cpu nodes]
-    selector --> admission[Kueue prefers iris-cpu<br/>hostname-only flavor]
-    admission --> fit{CPU node fits?}
-    fit -- No --> spill[Check cw-tas spill admission]
-    fit -- Yes --> node[Kubernetes assigns cpu-genoa node]
-    node --> handler[kubelet invokes cw-gvisor-cpu]
-    handler --> runsc{runsc starts sandbox?}
-    runsc -- Yes --> running[Pod reaches Running]
-    runsc -- No --> diagnose[Capture node runtime logs<br/>repair CoreWeave handler]
-```
-
-The RuntimeClass is a placement and handler request. It does not install or
-repair a containerd handler on the node. Follow
-[02a sandbox runtime rollout](../OPS.md#02a-sandbox-runtime-rollout) before
-deploying a controller that selects this class. The 02a RuntimeClass selects
-only CPU nodes; a sandbox task that requests a GPU cannot run there.
+SANDBOX pods use the RuntimeClass named by `kubernetes_provider.sandbox_runtime_class`;
+CoreWeave owns these classes and their handlers. Every CoreWeave cluster uses the
+`gvisor` class, which CoreWeave has deprecated;
+[#11343](https://github.com/marin-community/marin/issues/11343) tracks its replacement.
 
 ## Source map
 
@@ -735,7 +732,8 @@ Setup preserves the provider's NVIDIA runtime and other options, saves the
 original configuration beside the log directory, and replaces the config
 atomically. It refuses placement on the same filesystem as the host config
 directory, so a missing NVMe mount cannot silently put logs back on root.
-Nodes without a runsc config skip this step. Configuration failures leave the
+Nodes without a runsc config, or whose config comments out both log settings
+so shims log through containerd, skip this step. Configuration failures leave the
 init container failed for Kubernetes to retry; inspect its logs before changing
 the provider configuration.
 
@@ -745,8 +743,8 @@ reprovisioning. Deploy the updated DaemonSet to enable it. This does not remove
 historical logs or impose retention on the NVMe directory.
 
 Task `/tmp`, workdirs, and outputs use private Kubernetes `emptyDir` volumes.
-CoreWeave puts kubelet/containerd storage on NVMe, including for Shellbox's
-gVisor sandbox profile. Shared caches use the configured NVMe `cache_dir`;
+CoreWeave puts kubelet/containerd storage on NVMe, including for SANDBOX
+pods. Shared caches use the configured NVMe `cache_dir`;
 sandbox tasks never receive those shared caches.
 
 For `NodeRuntimeFilesystemAlmostFull` or runtime ENOSPC, check bytes and inodes
@@ -958,6 +956,32 @@ the node lifecycle state to `production`, and both the cordon and any
 `node.coreweave.cloud/reserved` taint are gone. Restore singleton controllers
 and original replica counts first, wait for them to become Ready, then remove
 temporary capacity or placement changes.
+
+### Default task egress
+
+On the CoreWeave spokes, eligible new root jobs default to
+`EGRESS_POLICY_ALLOWLIST`. Each spoke adds its CoreWeave Object Storage
+endpoints, including the node-local LOTA cache. See
+[container profiles](container-profiles.md#egress-policy) for the base
+allowlist, job overrides, and exceptions.
+
+On `cw-us-east-02a`, the load balancer for `openbao.oa.dev:443` sends requests
+to local Traefik pods on TCP 8443. The Cilium policy permits this destination
+for task secret references. If Traefik changes, compare the service selector
+and the `websecure` port in its EndpointSlices with `cilium.egress_endpoints`.
+The storage broker uses the internal OpenBao service. Before you activate the
+broker, make sure that `openbao-allow-control-plane` permits TCP 8200 from
+`app=iris-controller` in `iris` and blocks direct access from task pods.
+
+The CoreWeave `infra/pulumi` stacks manage the controller's permission to
+create and patch Cilium policies. Iris installs the namespace policy at
+controller deploy and creates job-specific policies as needed. Before
+deploying, verify that Cilium enforces policy on task nodes and that the LOTA
+selector matches the running cache pods. For an in-place ConfigMap update,
+preserve the other live settings and install the namespace policy before
+rolling the controller. Verify package installs, LOTA reads and writes, and
+Finelog delivery from a new job. Use a controlled external endpoint to verify
+that unlisted DNS names and destination IPs are blocked.
 
 ### Rolling back the egress allowlist
 

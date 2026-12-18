@@ -5,12 +5,22 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import shutil
+import ssl
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
+import pg8000
 import pytest
 import sqlalchemy
+from click.testing import CliRunner
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from sqlalchemy.pool import StaticPool
 
 from infra.codehealth import refinement_sync, refinement_tools, review_store, rule_probe
@@ -27,6 +37,53 @@ from infra.lint.catalog import DEFAULT_CATALOG_DIR, load_catalog, render_lane
 
 REPOSITORY = "marin-community/marin"
 NOW = dt.datetime(2026, 8, 31, 12, tzinfo=dt.UTC)
+
+
+def test_rule_activity_excludes_other_review_tools_and_unselected_lanes(monkeypatch: pytest.MonkeyPatch) -> None:
+    catalog = load_catalog()
+    sha = refinement_tools.catalog_sha(catalog)
+    invocations = [
+        SimpleNamespace(
+            invocation_id=invocation_id,
+            tool=tool,
+            lint_catalog_sha=sha,
+            variant=variant,
+            diff_added_lines=1,
+            diff_removed_lines=0,
+        )
+        for invocation_id, tool, variant in (
+            ("catalog", "pre-commit-review", "compose"),
+            ("prose-only", "pre-commit-review", "lane:prose"),
+            ("other-review", "review-pr", None),
+        )
+    ]
+    findings = [
+        SimpleNamespace(code="ml-slop-test", invocation_id=invocation_id)
+        for invocation_id in ("catalog", "other-review")
+    ]
+
+    @contextmanager
+    def fake_engine(_config: object):
+        yield object()
+
+    monkeypatch.setattr(refinement_tools, "database_config_from_environment", lambda: None)
+    monkeypatch.setattr(refinement_tools, "database_engine", fake_engine)
+    monkeypatch.setattr(
+        refinement_tools,
+        "lint_activity",
+        lambda *_args, **_kwargs: SimpleNamespace(invocations=invocations, findings=findings),
+    )
+    monkeypatch.setattr(refinement_tools, "catalog_snapshot_shas", lambda _engine: {sha})
+
+    result = CliRunner().invoke(refinement_tools.cli, ["rule-activity"])
+
+    assert result.exit_code == 0, result.output
+    activity = json.loads(result.output)
+    rules = {rule["code"]: rule for rule in activity["rules"]}
+    assert activity["successful_runs_current_catalog"] == 2
+    assert rules["ml-slop-test"]["current_catalog_eligible_runs"] == 1
+    assert rules["ml-slop-test"]["current_catalog_findings"] == 1
+    assert rules["ml-impl-narration-docstring"]["current_catalog_eligible_runs"] == 2
 
 
 @pytest.fixture
@@ -744,3 +801,111 @@ def test_rule_probe_records_failure_and_rejects_idempotency_key_reuse(
     assert stored is not None
     assert stored.status == review_store.ProbeStatus.FAILED
     assert "model unavailable" in str(stored.error)
+
+
+def test_codehealth_database_config_uses_direct_url_and_requires_env(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="CODEHEALTH_DATABASE_URL"):
+        review_store.database_config_from_environment({})
+
+    sqlite_path = tmp_path / "codehealth.db"
+    config = review_store.database_config_from_environment(
+        {"CODEHEALTH_DATABASE_URL": f"sqlite+pysqlite:///{sqlite_path}"}
+    )
+    assert config == review_store.DatabaseConfig(url=f"sqlite+pysqlite:///{sqlite_path}", sslrootcert=None)
+    with review_store.database_engine(config) as engine:
+        review_store.create_schema(engine)
+        run = review_store.start_or_resume_sync(engine, REPOSITORY, now=NOW)
+        assert run.attempt_count == 1
+
+    pg_config = review_store.database_config_from_environment(
+        {
+            "CODEHEALTH_DATABASE_URL": "postgresql://codehealth@pg.internal:5432/context",
+            "CODEHEALTH_DATABASE_SSLROOTCERT": "/etc/ssl/ca.crt",
+            "CODEHEALTH_DATABASE_SSLCERT": "/etc/ssl/tls.crt",
+            "CODEHEALTH_DATABASE_SSLKEY": "/etc/ssl/tls.key",
+        }
+    )
+    assert pg_config == review_store.DatabaseConfig(
+        url="postgresql://codehealth@pg.internal:5432/context",
+        sslrootcert="/etc/ssl/ca.crt",
+        sslcert="/etc/ssl/tls.crt",
+        sslkey="/etc/ssl/tls.key",
+    )
+
+    pg_fallback = review_store.database_config_from_environment(
+        {
+            "CODEHEALTH_DATABASE_URL": "postgresql://codehealth@pg.internal:5432/context",
+            "PGSSLROOTCERT": "/etc/ssl/ca.crt",
+            "PGSSLCERT": "/etc/ssl/tls.crt",
+            "PGSSLKEY": "/etc/ssl/tls.key",
+        }
+    )
+    assert pg_fallback == pg_config
+
+
+def test_codehealth_mtls_reloads_rotated_client_cert_on_do_connect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def write_self_signed(cert_path: Path, key_path: Path, serial: int) -> None:
+        key = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "codehealth")])
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(subject)
+            .public_key(key.public_key())
+            .serial_number(serial)
+            .not_valid_before(NOW - dt.timedelta(days=1))
+            .not_valid_after(NOW + dt.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256())
+        )
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        key_path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+
+    ca_file = tmp_path / "ca.crt"
+    ca_key_file = tmp_path / "ca.key"
+    cert_file = tmp_path / "tls.crt"
+    key_file = tmp_path / "tls.key"
+    write_self_signed(ca_file, ca_key_file, 1)
+    write_self_signed(cert_file, key_file, 11)
+
+    observed: list[ssl.SSLContext] = []
+
+    class _StopConnect(Exception):
+        pass
+
+    def capture_connect(*_args: object, **kwargs: object) -> None:
+        ctx = kwargs["ssl_context"]
+        assert isinstance(ctx, ssl.SSLContext)
+        observed.append(ctx)
+        raise _StopConnect()
+
+    monkeypatch.setattr(pg8000, "connect", capture_connect)
+    config = review_store.DatabaseConfig(
+        url="postgresql://codehealth@pg.internal:5432/context",
+        sslrootcert=str(ca_file),
+        sslcert=str(cert_file),
+        sslkey=str(key_file),
+    )
+    with review_store.database_engine(config) as engine:
+        for _ in range(2):
+            with pytest.raises(_StopConnect):
+                engine.connect()
+        assert observed[0] is observed[1]
+
+        old_cert_mtime = os.stat(cert_file).st_mtime_ns
+        old_key_mtime = os.stat(key_file).st_mtime_ns
+        write_self_signed(cert_file, key_file, 22)
+        os.utime(cert_file, ns=(old_cert_mtime + 1_000_000, old_cert_mtime + 1_000_000))
+        os.utime(key_file, ns=(old_key_mtime + 1_000_000, old_key_mtime + 1_000_000))
+
+        with pytest.raises(_StopConnect):
+            engine.connect()
+        assert observed[2] is not observed[0]

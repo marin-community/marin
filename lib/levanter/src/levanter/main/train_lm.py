@@ -29,21 +29,24 @@ from levanter.callbacks.labeled_eval import LabeledLmEvalConfig, add_labeled_lm_
 from levanter.adaptor import AdaptorConfig, AdaptorExportConfig, NoAdaptorConfig
 from levanter.callbacks.tensorstore_callbacks import install_tensorstore_metrics_hook_if_enabled
 from levanter.checkpoint import latest_checkpoint_path, load_checkpoint, resolve_checkpoint
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig, build_generation_config
+from levanter.compat.hf_checkpoints import HFCompatConfig, build_generation_config
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
 from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
-from levanter.main.model_init import ModelInitContext, prepare_model_init_context, load_model_from_source
+from levanter.main.model_init import prepare_model_init_context
+from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from jax.sharding import PartitionSpec as P
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, ModelPlacement, split_activations
+from levanter.models.loss import next_token_loss_weight
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.training_control import TrainingDashboard
 from levanter.utils.jax_utils import parameter_count
+from levanter.utils.types import LossAux
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +89,11 @@ class TrainLmConfig:
     merged_hf_upload: Optional[str] = None
 
     data_seed: Optional[int] = None  # if provided, will override the data seed from the trainer
+    token_weighted_accumulation: bool = field(default=False, metadata={"fingerprint_omit_value": False})
+    """Weight each microbatch by its loss-weighted token count when accumulating gradients, so the step
+    optimizes the token-weighted mean over the full batch. By default each microbatch counts equally.
+    Use this with next-token objectives. Auxiliary losses such as MoE router loss are also scaled
+    by the supervised-token weight."""
     initialize_from_checkpoint_path: Optional[str] = None
     """
     If provided, will initialize from this checkpoint, used for llama style ablation. This resets the data loader.
@@ -129,6 +137,8 @@ def preserve_hf_runtime_settings(reloaded: LmConfig, requested: LmConfig) -> LmC
     return replace(
         reloaded,
         router_dot_fp32=requested.router_dot_fp32,
+        router_combine_fp32=requested.router_combine_fp32,
+        attention_implementation=requested.attention_implementation,
         moe_implementation=requested.moe_implementation,
         moe_capacity_factor=requested.moe_capacity_factor,
         fp32_activations=requested.fp32_activations,
@@ -146,23 +156,27 @@ def _load_lm_model_from_configured_source(
     adapter_key,
     parameter_axis_mapping,
     trainer: Trainer,
-    placement: ModelPlacement | None = None,
 ) -> LmHeadModel:
     if config.model.owns_parameter_placement:
-        assert placement is not None
-        source = config.initialize_from_checkpoint_path or config.initialize_model_from_checkpoint_path
-        if config.initialize_from_hf or source is not None:
-            return load_model_from_source(
-                context=ModelInitContext(config.model, converter, config.use_hf_model_config),
-                Vocab=Vocab,
-                model_key=model_key,
-                parameter_axis_mapping=parameter_axis_mapping,
-                placement=placement,
-                mp=trainer.mp,
-                hf_ref=config.initialize_from_hf,
-                checkpoint_path=source,
+        if config.initialize_from_hf:
+            assert converter is not None
+            model = load_hf_checkpoint(
+                config.model,
+                str(converter.reference_checkpoint),
+                axis_mapping=parameter_axis_mapping,
+                tokenizer=converter.tokenizer,
+                compute_dtype=hf_load_dtype(trainer.mp),
             )
-        return config.model.build_for_mesh(Vocab, key=model_key, placement=placement)
+        else:
+            assert config.initialize_model_from_checkpoint_path is not None
+            model = load_levanter_checkpoint(
+                config.model,
+                config.initialize_model_from_checkpoint_path,
+                Vocab=Vocab,
+                axis_mapping=parameter_axis_mapping,
+                key=model_key,
+            )
+        return trainer.mp.cast_to_param(model)
     if config.initialize_from_hf:
         assert converter is not None
         model = converter.load_pretrained(
@@ -192,19 +206,6 @@ def _load_lm_model_from_configured_source(
         model = config.adapter.apply(model, key=adapter_key, axis_mapping=parameter_axis_mapping)
 
     return model
-
-
-def _native_local_export_converter(
-    model: HFCompatConfig,
-    converter: HFCheckpointConverter,
-    path: str,
-    initialize_from_hf: bool | str,
-) -> HFCheckpointConverter:
-    if StoragePath(path).is_remote:
-        raise ValueError("llama_native HF export requires a local save path")
-    # Validate the resolved architecture before training starts.
-    model.to_hf_config(converter.Vocab.size)
-    return converter if initialize_from_hf else converter.without_reference_checkpoint()
 
 
 def main(config: TrainLmConfig):
@@ -272,8 +273,12 @@ def main(config: TrainLmConfig):
         converter = context.converter
         if config.hf_save_path is not None:
             assert isinstance(config.model, HFCompatConfig) and converter is not None
-            converter = _native_local_export_converter(
-                config.model, converter, config.hf_save_path, config.initialize_from_hf
+            if StoragePath(config.hf_save_path).is_remote:
+                raise ValueError("llama_native HF export requires a local save path")
+            # Validate the resolved architecture and tokenizer before the first training step.
+            config.model.to_hf_config(converter.Vocab.size)
+            converter = converter.for_export(
+                reference_checkpoint=converter.reference_checkpoint if config.initialize_from_hf else None
             )
     elif config.initialize_from_hf:
         assert isinstance(config.model, HFCompatConfig)
@@ -312,7 +317,12 @@ def main(config: TrainLmConfig):
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
-        return model.compute_next_token_loss(example, key=key, logsumexp_weight=config.z_loss_weight)
+        loss, metrics = model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+        if config.token_weighted_accumulation:
+            Pos = example.tokens.resolve_axis(model.Pos.name)
+            weights = next_token_loss_weight(Pos, example.loss_weight).broadcast_to(example.tokens.axes)
+            return loss, LossAux(metrics, hax.sum(weights.astype(loss.dtype)).scalar())
+        return loss, metrics
 
     # Using the trainer as a context manager does 3 things:
     # 1. Sets the device mesh
@@ -336,12 +346,12 @@ def main(config: TrainLmConfig):
             logger.info(f"Overriding data seed with {config.data_seed}")
             data_key = jrandom.PRNGKey(config.data_seed)
 
-        # We have two axis_mappings: one for storing the model and optimizer states, and one for compute
-        # This allows Zero-3-style parameter sharding, where we shard the parameters and optimizer state across the mesh
-        compute_axis_mapping = trainer.compute_axis_mapping
-        parameter_axis_mapping = trainer.parameter_axis_mapping
         if explicit:
             compute_axis_mapping = placement.evaluation_mapping(trainer.device_mesh)
+            parameter_axis_mapping = {}
+        else:
+            compute_axis_mapping = trainer.compute_axis_mapping
+            parameter_axis_mapping = trainer.parameter_axis_mapping
 
         # some axes we need
         EvalBatch = config.trainer.EvalBatch
@@ -369,22 +379,14 @@ def main(config: TrainLmConfig):
         if vocab_size != Vocab.size:
             logger.info(f"Rounding vocab size from {vocab_size} to {Vocab.size} for partitioning")
 
+        checkpoint = trainer.checkpoint_to_load
         if explicit:
-            checkpoint = trainer.explicit_checkpoint_to_load
-            initialization_source = (
-                config.initialize_from_checkpoint_path or config.initialize_model_from_checkpoint_path
-            )
-            source_metadata = (
-                checkpoint.metadata
-                if checkpoint is not None
-                else (resolve_checkpoint(initialization_source).metadata if initialization_source is not None else {})
-            )
-            if source_metadata:
-                source_vocab = config.model.checkpoint_vocab_size(source_metadata)
-                if source_vocab is not None:
-                    if vocab_size > source_vocab:
-                        raise ValueError("Tokenizer vocabulary exceeds native checkpoint vocabulary")
-                    Vocab = Vocab.resize(source_vocab)
+            if checkpoint is not None:
+                Vocab = config.model.checkpoint_vocab(Vocab, checkpoint.metadata)
+            elif config.initialize_from_checkpoint_path is not None:
+                source = resolve_checkpoint(config.initialize_from_checkpoint_path)
+                Vocab = config.model.checkpoint_vocab(Vocab, source.metadata)
+                config = replace(config, initialize_from_checkpoint_path=source.path)
 
         # Get the training dataset
         train_dataset = config.data.train_set(
@@ -407,9 +409,8 @@ def main(config: TrainLmConfig):
             adapter_key=adapter_key,
             parameter_axis_mapping=parameter_axis_mapping,
             trainer=trainer,
-            placement=placement,
         )
-        resuming = trainer.explicit_checkpoint_to_load is not None if explicit else trainer.checkpoint_load_plan()[1]
+        resuming = checkpoint is not None
         weight_source = config.initialize_from_hf or config.initialize_model_from_checkpoint_path is not None
         if weight_source and not resuming:
             logger.info("Initializing trainer state directly from pretrained weights")
@@ -422,7 +423,7 @@ def main(config: TrainLmConfig):
         elif isinstance(config.adapter, NoAdaptorConfig):
             state = trainer.initial_state(
                 training_key,
-                model_init=lambda: config.model.build_for_mesh(Vocab, key=model_key, placement=placement),
+                model_init=lambda: config.model.build(Vocab, key=model_key),
             )
         else:
             initial_model = config.adapter.apply(

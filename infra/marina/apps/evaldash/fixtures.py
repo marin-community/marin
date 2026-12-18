@@ -297,6 +297,32 @@ def _mcq_sample(task: str, doc_id: str, *, model_choice: int, target_choice: int
     )
 
 
+def _attempt_evidence(index: int, score: float) -> dict:
+    """A curated attempt's evidence blob: the exchange, with reasoning and usage on the model's turn."""
+    answer = f"The answer is {42 if score else 0}."
+    reply = {"role": "assistant", "content": answer}
+    messages = [{"role": "user", "content": f"Solve problem {index}. Give the final answer."}, reply]
+    return {
+        "conversations": [
+            {
+                "messages": messages,
+                "steps": [
+                    {
+                        "message_index": 1,
+                        "turn": {
+                            "message": reply,
+                            "text": answer,
+                            "metadata": {"reasoning": f"Problem {index} asks for a sum; adding the terms."},
+                            "usage": {"prompt_tokens": 16, "completion_tokens": 8},
+                            "stop_reason": "stop",
+                        },
+                    }
+                ],
+            }
+        ]
+    }
+
+
 def _generation_sample(task: str, doc_id: str, *, extracted: str, target: str) -> EvalSample:
     correct = extracted.strip() == target.strip()
     score = 1.0 if correct else 0.0
@@ -329,16 +355,31 @@ def _write_trajectory(fs, results_path: str, task: str, doc_id: str, *, reward: 
     steps = [
         {
             "step_id": 0,
+            "timestamp": "2026-07-20T12:00:00Z",
             "source": "user",
             "message": f"[{task}] Task {doc_id}: compute the requested value in the sandbox.",
         },
         {
             "step_id": 1,
             "source": "agent",
+            "timestamp": "2026-07-20T12:00:42Z",
             "model_name": "snowball",
+            "reasoning_content": "The task needs one multiplication; record the result before checking it.",
             "message": "I'll compute it step by step and run the check.",
-            "tool_calls": [{"tool_call_id": "c1", "function_name": "python", "arguments": {"code": "print(6*7)"}}],
-            "observation": {"results": [{"source_call_id": "c1", "content": "42\n"}]},
+            "tool_calls": [
+                {"tool_call_id": "c1", "function_name": "python", "arguments": {"code": "print(6*7)"}},
+                {
+                    "tool_call_id": "c1b",
+                    "function_name": "edit_file",
+                    "arguments": {"path": "answer.txt", "old_str": "TODO", "new_str": "42"},
+                },
+            ],
+            "observation": {
+                "results": [
+                    {"source_call_id": "c1", "content": "42\n"},
+                    {"source_call_id": "c1b", "content": "edited answer.txt"},
+                ]
+            },
             "metrics": {"prompt_tokens": 120.0, "completion_tokens": 44.0},
         },
         {
@@ -394,6 +435,27 @@ def _write_samples(fs, results_path: str, task: str, samples: list[EvalSample]) 
     fs.makedirs(results_path, exist_ok=True)
     dest = f"{results_path}/{SAMPLES_PREFIX}{task}_20260720{SAMPLES_SUFFIX}"
     write_sample_parquet(fs, dest, samples)
+
+
+def _write_harbor_trials(fs, results_path: str, samples: list[EvalSample]) -> None:
+    """Archive agentic samples as Harbor trials, each with the verifier output of its selected attempt."""
+    with EvaluationStore.open(results_path, writer_id="harbor") as store:
+        for sample in samples:
+            trial_id = f"{sample.task}-{sample.doc_id}__fixture"
+            store.add_sample(sample, trial_id=trial_id)
+            trial_dir = f"{results_path}/harbor_jobs/harbor_{sample.task}_fixture/{trial_id}"
+            verifier_dir = f"{trial_dir}/attempts/000/verifier"
+            fs.makedirs(verifier_dir, exist_ok=True)
+            with fs.open(f"{trial_dir}/result.json", "w") as handle:
+                handle.write(json.dumps({"trial_relpath": f"{trial_id}/attempts/000"}))
+            outcome = "PASSED" if sample.correct else "FAILED"
+            with fs.open(f"{verifier_dir}/test-stdout.txt", "w") as handle:
+                handle.write(
+                    "tests/test_outputs.py::test_answer_file_exists PASSED\n"
+                    f"tests/test_outputs.py::test_answer_matches {outcome}\n"
+                    f"reward: {sample.metrics['reward']}\n"
+                )
+        store.seal()
 
 
 def _write_broken_record(fs, dest: str) -> str:
@@ -643,10 +705,9 @@ def build_fixtures(dest: str) -> list[str]:
             ),
         )
     )
-    _write_samples(
+    _write_harbor_trials(
         fs,
         results_of(r),
-        "aime",
         [
             _agentic_sample(fs, results_of(r), "aime", "1", reward=1.0),
             _agentic_sample(fs, results_of(r), "aime", "2", reward=0.0),
@@ -1022,7 +1083,6 @@ def build_native_fixtures(dest: str) -> list[str]:
             primary_metric=metric,
             num_fewshot=shots,
             summary="mean",
-            expected_population=3,
             likelihood_metrics=(LikelihoodMetric(name=metric, normalization="raw"),) if likelihood else (),
         )
         with DataStore.open(root) as store:
@@ -1068,6 +1128,12 @@ def build_native_fixtures(dest: str) -> list[str]:
                             reference_tokens=None,
                         ).model_dump(mode="json")
                     )
+                    result_blob = None
+                    if not likelihood:
+                        result_blob = f"evaluation/attempts/{dataset}-{index}.json"
+                        # The last attempt recorded no conversation, as a continuation-likelihood attempt does.
+                        evidence = _attempt_evidence(index, score) if index < 2 else {"scores": []}
+                        transaction.write_object(result_blob, json.dumps(evidence).encode())
                     attempt = Attempt(
                         dataset=dataset,
                         task_id=str(index),
@@ -1078,7 +1144,7 @@ def build_native_fixtures(dest: str) -> list[str]:
                         seed=0,
                         outcome="graded",
                         error=None,
-                        result_blob=None,
+                        result_blob=result_blob,
                         prompt_tokens=16,
                         completion_tokens=8,
                     )

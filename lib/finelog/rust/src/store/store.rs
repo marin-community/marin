@@ -40,6 +40,7 @@ use crate::store::catalog::projection::{floor_persisted_high_water, namespace_ca
 use crate::store::catalog::{
     Catalog, ForwardingSettlement, PublishedObjectSegment, RegisteredNamespace, SpecLifecycle,
 };
+use crate::store::column_bounds::ColumnBounds;
 use crate::store::ipc::decode_one_record_batch;
 use crate::store::namespace_name::validate_namespace_name;
 use crate::store::object_store::{
@@ -149,8 +150,9 @@ pub fn log_registered_schema() -> Schema {
             Column::new("source", ColumnType::COLUMN_TYPE_STRING, false),
             // Substring-searched via contains()/LIKE.
             Column::new("data", ColumnType::COLUMN_TYPE_STRING, false).with_trigram_index(),
-            // Each segment covers a short time span, but the key column is
-            // `key`, so key bounds say nothing about time.
+            // Each segment covers a short time span, so per-segment bounds in
+            // the catalog drop most segments for a time-bounded search; the
+            // key column is `key`, so key bounds cannot.
             Column::new("epoch_ms", ColumnType::COLUMN_TYPE_INT64, false).with_catalog_bounds(),
             Column::new("level", ColumnType::COLUMN_TYPE_INT32, false),
             Column::new("cluster", ColumnType::COLUMN_TYPE_STRING, true),
@@ -175,6 +177,7 @@ pub struct NamespaceSnapshot {
     pub key_column: String,
     pub paths: Vec<String>,
     pub key_bounds: BTreeMap<String, (String, String)>,
+    pub column_bounds: BTreeMap<String, ColumnBounds>,
     pub seq_bounds: BTreeMap<String, (i64, i64)>,
     pub row_counts: BTreeMap<String, u64>,
     pub partitions: BTreeMap<String, crate::partition_policy::SegmentPartition>,
@@ -1034,14 +1037,18 @@ impl Store {
         self.namespace_dir(name)?;
         validate_index_policies(&schema)?;
         resolve_key_column(&schema)?;
+        let request_schema = schema.clone();
         let stored = stored_form(schema);
         let registration_lock = self.tables.registration_lock(name);
         let _registration_guard = registration_lock.lock().unwrap();
-        let evolved_spec = match table_spec {
+        let derived_spec = match table_spec {
             Some(_) => None,
-            None => self.spec_for_legacy_schema_evolution(name, &stored, registration)?,
+            None => match self.spec_for_legacy_schema_evolution(name, &stored, registration)? {
+                Some(evolved) => Some(evolved),
+                None => self.initial_spec_for_new_table(name, &request_schema, &policy)?,
+            },
         };
-        let table_spec = table_spec.or(evolved_spec.as_ref());
+        let table_spec = table_spec.or(derived_spec.as_ref());
         self.validate_registration_spec(name, &stored, &policy, registration, table_spec)?;
         let stored_for_merge = stored.clone();
         let had_engine = self.tables.contains(name);
@@ -1063,6 +1070,73 @@ impl Store {
         self.sync_registered_runtime(name, &effective_schema, effective_policy, had_engine)?;
         let spec_lifecycle = self.commit_registered_spec(name, table_spec)?;
         Ok((effective_schema, spec_lifecycle))
+    }
+
+    /// Under object-store acknowledgement the local disk is not a recovery
+    /// authority, so a table created without a specification starts
+    /// object-backed. A legacy table would acknowledge rows that exist only on
+    /// local disk, and lose them and its catalog when the disk is replaced.
+    fn initial_spec_for_new_table(
+        &self,
+        name: &str,
+        schema: &Schema,
+        policy: &StoragePolicy,
+    ) -> Result<Option<ValidatedTableSpec>, StatsError> {
+        if self.tables.ack_durability() != AckDurability::ObjectStore || self.catalog.contains(name)
+        {
+            return Ok(None);
+        }
+        ValidatedTableSpec::initial_object_backed(schema, policy).map(Some)
+    }
+
+    /// Under object-store acknowledgement, give every legacy table that was
+    /// never written its first object-backed specification, and warn about each
+    /// legacy table that holds rows. Returns the converted namespaces.
+    ///
+    /// Run after [`Store::recover_tables`]: a recovered table already carries
+    /// its specification. On a fresh local disk this converts the `log` table
+    /// that opening the store creates. A legacy table with rows or a forwarding
+    /// cursor keeps its format, because converting it needs the migration tool
+    /// and, on a relay, a cursor preflight.
+    pub fn convert_unwritten_legacy_tables(&self) -> Result<Vec<String>, StatsError> {
+        if self.tables.ack_durability() != AckDurability::ObjectStore {
+            return Ok(Vec::new());
+        }
+        let mut converted = Vec::new();
+        for namespace in self.catalog.snapshot_live() {
+            let lifecycle = self.catalog.spec_lifecycle(&namespace.name)?;
+            if lifecycle.active.is_some() || lifecycle.desired.is_some() {
+                continue;
+            }
+            let stats = self.catalog.aggregate_namespace_stats(&namespace.name)?;
+            let unwritten = stats.segment_count == 0
+                && self.catalog.forward_cursors(&namespace.name)?.is_empty();
+            if !unwritten {
+                tracing::warn!(
+                    namespace = %namespace.name,
+                    rows = stats.row_count,
+                    "legacy table acknowledges rows that exist only on local disk; \
+                     migrate it with lib/finelog/scripts/migrate_table.py"
+                );
+                continue;
+            }
+            // The specification declares the pre-implicit schema; `stored_form`
+            // prepends the implicit `seq` again on registration.
+            let mut schema = namespace.schema;
+            schema
+                .columns
+                .retain(|column| column.name != IMPLICIT_SEQ_COLUMN);
+            let spec = ValidatedTableSpec::initial_object_backed(&schema, &namespace.policy)?;
+            self.register_table_with(
+                &namespace.name,
+                schema,
+                namespace.policy,
+                SchemaRegistration::Additive,
+                Some(&spec),
+            )?;
+            converted.push(namespace.name);
+        }
+        Ok(converted)
     }
 
     fn validate_registration_spec(
@@ -1404,6 +1478,7 @@ impl Store {
             .with_segment_indexes_enabled(segment_indexes_enabled_for(name))
             .with_exact_postings_policy(snapshot.exact_postings_policy)
             .with_segment_key_bounds(snapshot.key_column, snapshot.key_bounds)
+            .with_segment_column_bounds(snapshot.column_bounds)
             .with_segment_seq_bounds(snapshot.seq_bounds)
             .with_segment_row_counts(snapshot.row_counts)
             .with_segment_partitions(physical_partition_policy_for(name), snapshot.partitions);
@@ -1427,6 +1502,7 @@ impl Store {
             key_column: engine.key_column().to_string(),
             paths: segments.paths,
             key_bounds: segments.key_bounds,
+            column_bounds: segments.column_bounds,
             seq_bounds: segments.seq_bounds,
             row_counts: segments.row_counts,
             partitions: segments.partitions,
@@ -1766,6 +1842,10 @@ mod tests {
 
     use arrow::array::{Int64Array, StringArray};
     use buffa::{Message, MessageField, MessageView};
+    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+    use datafusion::datasource::physical_plan::FileScanConfig;
+    use datafusion::datasource::source::DataSourceExec;
+    use datafusion::physical_plan::metrics::MetricValue;
 
     use super::*;
     use crate::levanter_metrics_policy::levanter_metrics_schema;
@@ -2752,6 +2832,133 @@ mod tests {
         recovered_store.shutdown(Duration::from_secs(1)).await;
         std::fs::remove_dir_all(data_dir).ok();
         std::fs::remove_dir_all(empty_data_dir).ok();
+        std::fs::remove_dir_all(remote_dir).ok();
+    }
+
+    fn object_ack_store(data_dir: &Path, remote_dir: &Path) -> Store {
+        let store = Store::new(
+            Some(data_dir.to_path_buf()),
+            remote_dir.to_string_lossy().into_owned(),
+            crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
+            ServeMode::Shadow,
+        )
+        .unwrap();
+        store
+            .configure_ack_durability(AckDurability::ObjectStore)
+            .unwrap();
+        store.bootstrap_maintenance();
+        store
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn object_ack_creates_new_tables_that_survive_an_empty_disk() {
+        let data_dir = crate::test_support::unique_dir("object_ack_new_table_data");
+        let remote_dir = crate::test_support::unique_dir("object_ack_new_table_remote");
+        let store = object_ack_store(&data_dir, &remote_dir);
+        // A registration without a specification, as every client sends by default.
+        store
+            .register_table("iris.worker", worker_schema(), StoragePolicy::default())
+            .unwrap();
+        assert_eq!(
+            store
+                .spec_lifecycle("iris.worker")
+                .unwrap()
+                .active_version(),
+            1
+        );
+        let (_, last_seq) = write_worker_rows(&store, &[("w-1", 128, 1), ("w-2", 256, 2)]).await;
+        store.shutdown(Duration::from_secs(1)).await;
+        drop(store);
+
+        // The replacement starts on an empty local disk.
+        let (replacement, replacement_dir) =
+            recover_on_empty_disk(&remote_dir, "object_ack_new_table_replacement").await;
+        assert_eq!(
+            replacement.namespace_persisted_seq("iris.worker").unwrap(),
+            last_seq,
+            "acknowledged rows are recovered from object state"
+        );
+        assert_eq!(
+            replacement
+                .query_snapshot("iris.worker")
+                .unwrap()
+                .paths
+                .len(),
+            1
+        );
+        replacement.shutdown(Duration::from_secs(1)).await;
+        std::fs::remove_dir_all(data_dir).ok();
+        std::fs::remove_dir_all(replacement_dir).ok();
+        std::fs::remove_dir_all(remote_dir).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn object_ack_converts_only_unwritten_legacy_tables() {
+        let data_dir = crate::test_support::unique_dir("object_ack_convert_data");
+        let remote_dir = crate::test_support::unique_dir("object_ack_convert_remote");
+        let store = Store::new(
+            Some(data_dir.clone()),
+            remote_dir.to_string_lossy().into_owned(),
+            crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
+            ServeMode::Shadow,
+        )
+        .unwrap();
+        store.bootstrap_maintenance();
+        // Under local-disk acknowledgement a new table is legacy; this one has rows.
+        store
+            .register_table("iris.worker", worker_schema(), StoragePolicy::default())
+            .unwrap();
+        write_worker_rows(&store, &[("w-1", 128, 1)]).await;
+        assert_eq!(
+            store
+                .spec_lifecycle("iris.worker")
+                .unwrap()
+                .active_version(),
+            0
+        );
+
+        store
+            .configure_ack_durability(AckDurability::ObjectStore)
+            .unwrap();
+        assert_eq!(
+            store.convert_unwritten_legacy_tables().unwrap(),
+            vec![LOG_NAMESPACE_NAME.to_string()]
+        );
+        assert_eq!(
+            store
+                .spec_lifecycle(LOG_NAMESPACE_NAME)
+                .unwrap()
+                .active_version(),
+            1
+        );
+        assert_eq!(
+            store
+                .spec_lifecycle("iris.worker")
+                .unwrap()
+                .active_version(),
+            0,
+            "a legacy table with rows needs the migration tool"
+        );
+        store
+            .publish_object_catalog(LOG_NAMESPACE_NAME)
+            .await
+            .unwrap();
+        store.shutdown(Duration::from_secs(1)).await;
+        drop(store);
+
+        let (replacement, replacement_dir) =
+            recover_on_empty_disk(&remote_dir, "object_ack_convert_replacement").await;
+        assert_eq!(
+            replacement
+                .spec_lifecycle(LOG_NAMESPACE_NAME)
+                .unwrap()
+                .active_version(),
+            1,
+            "the adopted log table recovers from object state"
+        );
+        replacement.shutdown(Duration::from_secs(1)).await;
+        std::fs::remove_dir_all(data_dir).ok();
+        std::fs::remove_dir_all(replacement_dir).ok();
         std::fs::remove_dir_all(remote_dir).ok();
     }
 
@@ -4098,7 +4305,8 @@ mod tests {
     /// Retirement is a catalog operation. It drops every pre-fence legacy row,
     /// the archive-only ones included, and deletes no file: the archived objects
     /// stay in the bucket where `finelog gcs-query` finds them by listing, just
-    /// as the uploaded copies of the retired local segments do.
+    /// as the uploaded copies of the retired local segments do. Retirement
+    /// releases no archive key, so collection never deletes an archive file.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retiring_a_version_zero_import_keeps_the_archive() {
         let table = archived_legacy_table("import_retires_archive", &["archived", "live"]).await;
@@ -4138,6 +4346,41 @@ mod tests {
             "retirement deletes no archive object"
         );
         assert_eq!(scan_table(store, "iris.worker").await, 1);
+
+        store.publish_object_catalog("iris.worker").await.unwrap();
+        let state_store = ObjectTableStateStore::new(Arc::new(
+            build_remote_object_store(table.remote_dir.to_str().unwrap())
+                .unwrap()
+                .unwrap(),
+        ));
+        let published = state_store.load("iris.worker").await.unwrap().unwrap();
+        assert!(
+            !published
+                .pending_releases
+                .iter()
+                .filter_map(|released| released.object.as_option()?.object_id.clone())
+                .any(|object_id| !crate::store::object_store::ObjectId::is_table_key(&object_id)),
+            "retirement releases no archive key"
+        );
+        store
+            .tables
+            .controller("iris.worker")
+            .gc_published(
+                i64::MAX,
+                crate::store::state_store::object::StateGcPolicy {
+                    pin_retention_ms: 0,
+                    state_retention_ms: 0,
+                    orphan_grace_ms: 0,
+                    sweep_orphans: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            archived_objects(&table.remote_dir),
+            archived_before,
+            "collection deletes no archive object"
+        );
 
         store.shutdown(Duration::from_secs(1)).await;
         table.cleanup();
@@ -5331,7 +5574,8 @@ mod tests {
         assert_eq!(fingerprint(flagged), fingerprint(plain));
     }
 
-    /// `iris.worker` keyed on `worker_id`, with catalog bounds on `timestamp_ms`.
+    /// `iris.worker` keyed on `worker_id`, with catalog bounds on `timestamp_ms`:
+    /// its key bounds cannot prune by time, so only the column bounds can.
     fn time_bounded_worker_spec() -> ValidatedTableSpec {
         let mut schema = worker_schema_keyed_on("worker_id");
         for column in &mut schema.columns {
@@ -5341,6 +5585,11 @@ mod tests {
         }
         ObjectSpec::new(1).schema(schema).validated()
     }
+
+    /// The unconverted time filter OPS.md allows: `extract(epoch ...) * 1000`
+    /// is a Float64, so the comparison casts `timestamp_ms` to a float.
+    const FLOAT_EPOCH_FILTER: &str =
+        "timestamp_ms > extract(epoch from TIMESTAMP '1970-01-01 00:00:02') * 1000 - 400";
 
     struct TimeBoundedTable {
         store: Store,
@@ -5413,6 +5662,135 @@ mod tests {
                         .and_then(|record| record.column_bounds.get("timestamp_ms").copied())
                 })
                 .collect()
+        }
+
+        fn provider(&self, with_column_bounds: bool) -> crate::query::provider::NamespaceProvider {
+            let mut snapshot = self.store.query_snapshot("iris.worker").unwrap();
+            if !with_column_bounds {
+                snapshot.column_bounds.clear();
+            }
+            self.store
+                .namespace_provider("iris.worker", snapshot)
+                .unwrap()
+        }
+
+        async fn rows(&self, sql: &str, with_column_bounds: bool) -> String {
+            let providers = vec![crate::query::RegisteredProvider {
+                name: "iris.worker".to_string(),
+                provider: self.provider(with_column_bounds),
+            }];
+            let result = crate::query::run_query_over(&crate::query::make_ctx(), providers, sql)
+                .await
+                .unwrap();
+            datafusion::arrow::util::pretty::pretty_format_batches(&result.batches)
+                .unwrap()
+                .to_string()
+        }
+
+        /// `sql` planned over this table, with the context that planned it.
+        async fn physical_plan(
+            &self,
+            with_column_bounds: bool,
+            sql: &str,
+        ) -> (
+            datafusion::prelude::SessionContext,
+            Arc<dyn datafusion::physical_plan::ExecutionPlan>,
+        ) {
+            let ctx = crate::query::make_ctx();
+            ctx.register_table(
+                datafusion::common::TableReference::bare("iris.worker"),
+                Arc::new(self.provider(with_column_bounds)),
+            )
+            .unwrap();
+            let plan = ctx
+                .sql(sql)
+                .await
+                .unwrap()
+                .create_physical_plan()
+                .await
+                .unwrap();
+            (ctx, plan)
+        }
+
+        /// How many segment files the physical scan for `sql` opens.
+        async fn planned_segment_count(&self, sql: &str) -> usize {
+            let (_ctx, plan) = self.physical_plan(/* with_column_bounds */ true, sql).await;
+            let mut files = 0;
+            plan.apply(|node| {
+                if let Some(config) = node
+                    .downcast_ref::<DataSourceExec>()
+                    .and_then(|exec| exec.data_source().downcast_ref::<FileScanConfig>())
+                {
+                    files += config
+                        .file_groups
+                        .iter()
+                        .map(|group| group.len())
+                        .sum::<usize>();
+                }
+                Ok(TreeNodeRecursion::Continue)
+            })
+            .unwrap();
+            files
+        }
+
+        /// Assert each time filter returns the same rows with and without column
+        /// bounds, and that its scan opens the paired number of segments.
+        async fn assert_pruning_keeps_rows(&self, cases: &[(&str, usize)]) {
+            for &(filter, expected_segments) in cases {
+                let sql = format!(
+                    "SELECT worker_id, mem_bytes, timestamp_ms FROM \"iris.worker\" \
+                     WHERE {filter} ORDER BY timestamp_ms, mem_bytes"
+                );
+                assert_eq!(
+                    self.rows(&sql, /* with_column_bounds */ true).await,
+                    self.rows(&sql, /* with_column_bounds */ false).await,
+                    "{filter}: rows differ with column bounds"
+                );
+                assert_eq!(
+                    self.planned_segment_count(&sql).await,
+                    expected_segments,
+                    "{filter}"
+                );
+            }
+        }
+
+        /// The Parquet scan's statistics pruning for `filter`. Segment planning
+        /// gets no column bounds, so every row group reaches the scan and the
+        /// time filter has to prune there.
+        async fn row_group_pruning(&self, filter: &str) -> RowGroupPruning {
+            let sql = format!("SELECT worker_id FROM \"iris.worker\" WHERE {filter}");
+            let (ctx, plan) = self
+                .physical_plan(/* with_column_bounds */ false, &sql)
+                .await;
+            datafusion::physical_plan::collect(Arc::clone(&plan), ctx.task_ctx())
+                .await
+                .unwrap();
+            let mut pruning = RowGroupPruning::default();
+            plan.apply(|node| {
+                let scan_metrics = node
+                    .downcast_ref::<DataSourceExec>()
+                    .and_then(|_| node.metrics());
+                for metric in scan_metrics.iter().flat_map(|metrics| metrics.iter()) {
+                    match metric.value() {
+                        MetricValue::Count { name, count }
+                            if name == "predicate_evaluation_errors" =>
+                        {
+                            pruning.predicate_errors += count.value();
+                        }
+                        MetricValue::PruningMetrics {
+                            name,
+                            pruning_metrics,
+                        } if name == "row_groups_pruned_statistics" => {
+                            pruning.pruned += pruning_metrics.pruned();
+                            pruning.checked += pruning_metrics.pruned() + pruning_metrics.matched();
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(TreeNodeRecursion::Continue)
+            })
+            .unwrap();
+            pruning
         }
 
         fn cleanup(self) {
@@ -5561,6 +5939,128 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn time_filters_prune_by_column_bounds() {
+        let table = TimeBoundedTable::new("column_bounds_pruned", false).await;
+        table
+            .assert_pruning_keeps_rows(&[
+                // (filter, segments its scan plans, of the table's three)
+                ("timestamp_ms >= 2000", 2),
+                ("timestamp_ms BETWEEN 1200 AND 2100", 2),
+                ("timestamp_ms > 2400.5", 2),
+                (FLOAT_EPOCH_FILTER, 2),
+                ("timestamp_ms < 1000", 0),
+            ])
+            .await;
+        table.cleanup();
+    }
+
+    /// The scan types strings as `Utf8View`, which DataFusion's pruning rewrite
+    /// of a prefix `LIKE` cannot compare with its `Utf8` bounds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn string_filters_run_beside_time_pruning() {
+        let table = TimeBoundedTable::new("column_bounds_like", false).await;
+        table
+            .assert_pruning_keeps_rows(&[
+                ("worker_id LIKE 'w-%'", 3),
+                ("worker_id LIKE 'w-2'", 1),
+                ("worker_id LIKE 'w-%' AND timestamp_ms >= 2000", 2),
+                // The optimizer turns `starts_with` into a prefix `LIKE`.
+                ("starts_with(worker_id, 'w-') AND timestamp_ms >= 2000", 2),
+                (
+                    "(worker_id LIKE 'w-1%' OR worker_id LIKE 'w-3%') AND timestamp_ms >= 2000",
+                    2,
+                ),
+                ("worker_id LIKE 'w-1%' OR timestamp_ms >= 3000", 3),
+            ])
+            .await;
+        table.cleanup();
+    }
+
+    /// Row-group statistics pruning summed over a plan's Parquet scans.
+    #[derive(Debug, Default, PartialEq)]
+    struct RowGroupPruning {
+        predicate_errors: usize,
+        pruned: usize,
+        checked: usize,
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prefix_like_keeps_row_group_statistics_pruning() {
+        // Before DataFusion 55, statistics pruning compared a `Utf8View` column's
+        // bounds with `Utf8` prefix literals, failed, and then pruned nothing,
+        // the time conjunct included.
+        let table = TimeBoundedTable::new("column_bounds_like_row_groups", false).await;
+        let time_only = table.row_group_pruning("timestamp_ms >= 2000").await;
+        assert_eq!(
+            time_only.predicate_errors, 0,
+            "the time filter alone evaluates cleanly"
+        );
+        assert!(
+            time_only.pruned > 0,
+            "the time filter alone prunes a row group: {time_only:?}"
+        );
+        for filter in [
+            "worker_id LIKE 'w-%' AND timestamp_ms >= 2000",
+            "starts_with(worker_id, 'w-') AND timestamp_ms >= 2000",
+        ] {
+            let pruning = table.row_group_pruning(filter).await;
+            assert_eq!(
+                pruning.predicate_errors, 0,
+                "{filter}: the LIKE failed to evaluate against row-group statistics"
+            );
+            assert_eq!(
+                pruning, time_only,
+                "{filter}: the LIKE changed statistics pruning"
+            );
+        }
+        table.cleanup();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn segments_without_column_bounds_are_always_scanned() {
+        let table = TimeBoundedTable::new("column_bounds_absent", false).await;
+        for path in &table.paths {
+            table.clear_column_bounds(path);
+        }
+        assert_eq!(table.recorded_bounds(), vec![None, None, None]);
+        table
+            .assert_pruning_keeps_rows(&[
+                ("timestamp_ms >= 2000", 3),
+                ("timestamp_ms BETWEEN 1200 AND 2100", 3),
+                ("timestamp_ms > 2400.5", 3),
+                (FLOAT_EPOCH_FILTER, 3),
+                ("timestamp_ms < 1000", 3),
+            ])
+            .await;
+        table.cleanup();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mix_of_segments_with_and_without_column_bounds_keeps_results() {
+        // Mid-backfill, some segments have bounds and the rest are scanned.
+        let table = TimeBoundedTable::new("column_bounds_partial", false).await;
+        table.clear_column_bounds(&table.paths[2]);
+        assert_eq!(
+            table.recorded_bounds(),
+            vec![
+                Some(ColumnRange::new(1_000, 1_500)),
+                Some(ColumnRange::new(2_000, 2_500)),
+                None
+            ]
+        );
+        table
+            .assert_pruning_keeps_rows(&[
+                ("timestamp_ms >= 2000", 2),
+                ("timestamp_ms BETWEEN 1200 AND 2100", 3),
+                ("timestamp_ms > 2400.5", 2),
+                (FLOAT_EPOCH_FILTER, 2),
+                ("timestamp_ms < 1000", 1),
+            ])
+            .await;
+        table.cleanup();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bounds_backfill_skips_l0_segments() {
         let table = TimeBoundedTable::new("column_bounds_skip_l0", false).await;
         for path in &table.paths {
@@ -5614,6 +6114,15 @@ mod tests {
             sources_after, sources_before,
             "the backfill reuses each object"
         );
+        table
+            .assert_pruning_keeps_rows(&[
+                ("timestamp_ms >= 2000", 2),
+                ("timestamp_ms BETWEEN 1200 AND 2100", 2),
+                ("timestamp_ms > 2400.5", 2),
+                (FLOAT_EPOCH_FILTER, 2),
+                ("timestamp_ms < 1000", 0),
+            ])
+            .await;
         table.cleanup();
     }
 
@@ -5701,17 +6210,7 @@ mod tests {
 
     async fn recover_on_empty_disk(remote_dir: &Path, tag: &str) -> (Store, PathBuf) {
         let empty_data_dir = crate::test_support::unique_dir(tag);
-        let store = Store::new(
-            Some(empty_data_dir.clone()),
-            remote_dir.to_string_lossy().into_owned(),
-            crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
-            ServeMode::Shadow,
-        )
-        .unwrap();
-        store
-            .configure_ack_durability(AckDurability::ObjectStore)
-            .unwrap();
-        store.bootstrap_maintenance();
+        let store = object_ack_store(&empty_data_dir, remote_dir);
         assert!(store.recover_tables().await.unwrap() >= 1);
         (store, empty_data_dir)
     }

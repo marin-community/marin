@@ -15,7 +15,8 @@ import torch.nn.functional as F
 from verifyit.tool_call_markup import THINK_CLOSE, TOOL_OPEN, ToolCallStatus, tool_call_regions
 
 from skyrl_train.config.ftpo import FTPOBoundary, FTPOConfig
-from skyrl_train.trajectory_runners.trajectory_reward_shaping import LoopCreditConfig, tail_loop
+from skyrl_train.config.reward_shaping import LoopCreditConfig
+from skyrl_train.trajectory_runners.trajectory_reward_shaping import tail_loop
 
 ROLE_HEADER_START = "<|start_header_id|>"
 ASSISTANT_HEADER = "<|start_header_id|>assistant<|end_header_id|>"
@@ -293,7 +294,8 @@ def ftpo_loss(inputs: FTPOInputs, config: FTPOConfig) -> tuple[torch.Tensor, dic
     active = targets.chosen_mask.any(-1)
     active_rows = active.any(-1)
     chosen = boundary_values(targets.chosen_mask, targets.chosen_mask)
-    ids = boundary_values(targets.candidate_ids, targets.chosen_mask).masked_fill(~chosen, 0)
+    # Only the selected boundary needs int64 indices for gather.
+    ids = boundary_values(targets.candidate_ids, targets.chosen_mask).long().masked_fill(~chosen, 0)
     logits = torch.where(active_rows[:, None], inputs.logits.float(), 0)
     reference = torch.where(active_rows[:, None], targets.reference_logits.float(), 0).detach()
     if reference.shape != logits.shape:

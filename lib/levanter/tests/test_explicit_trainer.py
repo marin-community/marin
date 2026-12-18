@@ -11,7 +11,7 @@ import optax
 import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
-from levanter.checkpoint import CheckpointerConfig, resolve_checkpoint
+from levanter.checkpoint import CheckpointerConfig, resolve_checkpoint, save_checkpoint
 from levanter.tracker import NoopTracker, current_tracker
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
 
@@ -60,19 +60,23 @@ def test_explicit_trainer_restores_sharded_model_and_optimizer(tmp_path):
         after = trainer.train(state, [inputs]).state
         assert float(loss(after.model, inputs, key=key)) < 1.0
 
-    checkpoint = resolve_checkpoint(str(tmp_path))
-    assert checkpoint.metadata["outputs"] == 2
-    restore = dataclasses.replace(config, load_checkpoint=True, load_checkpoint_path=checkpoint.path)
+    restore = dataclasses.replace(config, load_checkpoint=True)
     with (
         current_tracker(NoopTracker()),
         Trainer(restore, optimizer, loss, layout=layout, add_default_hooks=False) as trainer,
     ):
+        checkpoint = trainer.checkpoint_to_load
+        assert checkpoint is not None
+        assert checkpoint.metadata["outputs"] == 2
+        # A second writer advances the root after the model template has been selected.
+        newer = trainer.train_step(jax.tree.map(jnp.copy, after), inputs).state
+        save_checkpoint(newer.saveable_state, 2, tmp_path / "step-2")
+        assert resolve_checkpoint(str(tmp_path)).metadata["step"] == 2
         restored = trainer.initial_state(jax.random.PRNGKey(1), model_init=init)
         for actual, expected in zip(jax.tree.leaves(restored), jax.tree.leaves(after), strict=True):
             assert actual.sharding == expected.sharding
             np.testing.assert_array_equal(actual, expected)
         assert int(restored.step) == 1
         resumed = trainer.train_step(restored, inputs).state
-        uninterrupted = trainer.train_step(after, inputs).state
-        np.testing.assert_array_equal(resumed.model.weight, uninterrupted.model.weight)
+        np.testing.assert_array_equal(resumed.model.weight, newer.model.weight)
         assert int(resumed.step) == 2

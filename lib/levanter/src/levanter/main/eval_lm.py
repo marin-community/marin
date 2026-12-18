@@ -96,7 +96,11 @@ def main(config: EvalLmConfig):
         key = jax.random.PRNGKey(0)
 
         vocab_size = len(tokenizer)
-        Vocab = round_axis_for_partitioning(Axis("vocab", vocab_size), compute_axis_mapping)
+        Vocab = Axis("vocab", vocab_size)
+        if explicit:
+            Vocab = config.model.vocab_axis_for_mesh(Vocab, placement)
+        else:
+            Vocab = round_axis_for_partitioning(Vocab, compute_axis_mapping)
         if vocab_size != Vocab.size:
             logger.info(f"Rounding vocab size from {vocab_size} to {Vocab.size} for partitioning")
 
@@ -146,7 +150,6 @@ def main(config: EvalLmConfig):
                 Vocab=Vocab,
                 axis_mapping=parameter_axis_mapping,
                 key=key,
-                placement=placement,
             )
         elif config.hf_checkpoint is not None:
             model = load_hf_checkpoint(
@@ -155,7 +158,6 @@ def main(config: EvalLmConfig):
                 axis_mapping=parameter_axis_mapping,
                 tokenizer=tokenizer,
                 compute_dtype=mp.compute_dtype,
-                placement=placement,
             )
         else:
             assert False, "Should not get here"
