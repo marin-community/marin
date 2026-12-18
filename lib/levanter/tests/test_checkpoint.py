@@ -56,7 +56,7 @@ from levanter.checkpoint import (
 )
 from levanter.trainer import TrainerConfig
 from levanter.trainer_state import TrainerState
-from levanter.utils import jax_utils
+from levanter.utils import tree_utils
 
 
 def _dummy_step_info(step):
@@ -259,7 +259,7 @@ def _save_non_ocdbt(state, checkpoint_path):
     """Save a state to disk without OCDBT (one tensorstore tree per array leaf)."""
     manager = array_ser.GlobalAsyncCheckpointManager()
 
-    leaf_key_paths = jax_utils.leaf_key_paths(state, is_leaf=lambda x: x is None)
+    leaf_key_paths = tree_utils.leaf_key_paths(state, is_leaf=lambda x: x is None)
     paths = [f"{checkpoint_path}/{key_path.replace('.', '/')}" for key_path in jax.tree.leaves(leaf_key_paths)]
 
     arrays = [
