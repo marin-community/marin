@@ -11,6 +11,7 @@ import re
 import socket
 import time
 from collections import Counter
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,14 +19,14 @@ from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, FeatureNotFound
 
-from marin.web.cache import SingleFlight, SqliteByteCache, cache_key
+from marin.web.cache import DEFAULT_USER_AGENT, SingleFlight, SqliteByteCache, cache_key
 
 logger = logging.getLogger(__name__)
 
 EXTRACTOR_VERSION = "bs4-v1"
-DEFAULT_USER_AGENT = "MarinResearchBot/1.0 (+https://marin.community)"
+HostResolver = Callable[[str, int], Awaitable[Sequence[str]]]
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 _ALLOWED_PORTS = frozenset({80, 443})
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
@@ -140,7 +141,7 @@ async def resolve_and_validate_url(
     url: str,
     *,
     extra_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (),
-    resolver: Any | None = None,
+    resolver: HostResolver | None = None,
 ) -> ResolvedTarget:
     """Validate URL scheme/host/port, resolve DNS, reject private targets, and pin one IP."""
     cleaned = url.strip()
@@ -215,10 +216,19 @@ async def resolve_and_validate_url(
     )
 
 
-def extract_readable_text(body: bytes, *, content_type: str, encoding: str | None = None) -> tuple[str | None, str, str]:
+@dataclass(frozen=True, slots=True)
+class ExtractedPage:
+    """Readable text extracted from an HTTP response body."""
+
+    title: str | None
+    text: str
+    via: str
+
+
+def extract_readable_text(body: bytes, *, content_type: str) -> ExtractedPage:
     """Extract readable text from HTML, plain text, or JSON responses."""
     mime = content_type.split(";", 1)[0].strip().lower()
-    decoded = body.decode(encoding or "utf-8", errors="replace")
+    decoded = body.decode("utf-8", errors="replace")
     sample = decoded[:4096]
     if sample:
         ctrl = sum(1 for ch in sample if ord(ch) < 32 and ch not in "\t\n\r")
@@ -226,12 +236,11 @@ def extract_readable_text(body: bytes, *, content_type: str, encoding: str | Non
             raise FetchError(502, "undecodable_body", "Response body appears binary or undecodable")
 
     if mime in {"text/plain", "text/markdown", "application/json", "text/csv"}:
-        return None, decoded.replace("\x00", "").strip(), "plain"
+        return ExtractedPage(title=None, text=decoded.replace("\x00", "").strip(), via="plain")
 
-    parser = "lxml"
     try:
-        soup = BeautifulSoup(decoded, parser)
-    except Exception:
+        soup = BeautifulSoup(decoded, "lxml")
+    except FeatureNotFound:
         soup = BeautifulSoup(decoded, "html.parser")
 
     title: str | None = None
@@ -255,7 +264,7 @@ def extract_readable_text(body: bytes, *, content_type: str, encoding: str | Non
     text = _BLANK_LINES_RE.sub("\n\n", "\n".join(lines)).replace("\x00", "").strip()
     if title and not text.startswith(title):
         text = f"# {title}\n\n{text}" if text else f"# {title}"
-    return title, text, "readability"
+    return ExtractedPage(title=title, text=text, via="readability")
 
 
 def _truncate_utf8(text: str, *, max_chars: int, max_bytes: int) -> tuple[str, bool]:
@@ -286,7 +295,7 @@ class WebFetcher:
         config: FetchConfig,
         *,
         http_client: httpx.AsyncClient | None = None,
-        resolver: Any | None = None,
+        resolver: HostResolver | None = None,
     ) -> None:
         self.config = config
         self._extra_networks = tuple(ipaddress.ip_network(cidr) for cidr in config.extra_blocked_cidrs)
@@ -451,20 +460,22 @@ class WebFetcher:
                 ) from exc
 
             content_type = next((v for k, v in headers.items() if k.lower() == "content-type"), "text/html")
-            title, raw_text, via = extract_readable_text(body, content_type=content_type)
-            text, truncated = _truncate_utf8(raw_text, max_chars=effective_max, max_bytes=self.config.max_text_bytes)
+            extracted = extract_readable_text(body, content_type=content_type)
+            text, truncated = _truncate_utf8(
+                extracted.text, max_chars=effective_max, max_bytes=self.config.max_text_bytes
+            )
             self.bytes_out += len(text.encode("utf-8"))
             result = {
                 "url": current_target.url,
                 "status": status,
-                "title": title,
+                "title": extracted.title,
                 "content_type": content_type.split(";", 1)[0].strip().lower(),
                 "text": text,
                 "chars": len(text),
                 "truncated": truncated,
                 "cached": False,
                 "elapsed_ms": int((time.monotonic() - started) * 1000),
-                "via": via,
+                "via": extracted.via,
             }
             if 200 <= status < 300:
                 encoded = json.dumps(result, ensure_ascii=False).encode("utf-8")

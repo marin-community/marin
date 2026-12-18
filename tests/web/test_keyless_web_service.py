@@ -401,9 +401,9 @@ async def test_extract_readable_text_strips_noise() -> None:
         b"<html><head><title>Doc</title><style>.a{}</style></head>"
         b"<body><nav>menu</nav><main><p>Real content</p><script>bad()</script></main></body></html>"
     )
-    title, text, via = extract_readable_text(html, content_type="text/html")
-    assert title == "Doc" and via == "readability"
-    assert "Real content" in text and "bad()" not in text and "menu" not in text
+    extracted = extract_readable_text(html, content_type="text/html")
+    assert extracted.title == "Doc" and extracted.via == "readability"
+    assert "Real content" in extracted.text and "bad()" not in extracted.text and "menu" not in extracted.text
 
     with pytest.raises(FetchError) as exc_info:
         extract_readable_text(bytes(range(1, 20)) * 20, content_type="text/html")

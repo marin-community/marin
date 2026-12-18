@@ -129,21 +129,28 @@ def create_app(
         except Exception:
             return None, _error_response(422, err_code, "Invalid JSON body", request_id=req_id)
 
+    def _check_budget(request: Request, budget: CallerBudget | None, label: str, req_id: str) -> Response | None:
+        if budget is None:
+            return None
+        caller = request.headers.get("x-caller", "").strip()
+        if not caller:
+            return None
+        decision = budget.consume(caller)
+        if decision.allowed:
+            return None
+        return _error_response(
+            429,
+            "budget_exhausted",
+            f"Caller {caller!r} exceeded {label} budget",
+            retry_after_ms=decision.retry_after_ms,
+            request_id=req_id,
+        )
+
     async def handle_search(request: Request) -> Response:
         req_id = request.headers.get("x-request-id") or uuid.uuid4().hex
         headers = {"X-Request-Id": req_id}
-        if search_budget is not None:
-            caller = request.headers.get("x-caller", "").strip()
-            if caller:
-                allowed, _, retry_ms = search_budget.consume(caller)
-                if not allowed:
-                    return _error_response(
-                        429,
-                        "budget_exhausted",
-                        f"Caller {caller!r} exceeded search budget",
-                        retry_after_ms=retry_ms,
-                        request_id=req_id,
-                    )
+        if (budget_err := _check_budget(request, search_budget, "search", req_id)) is not None:
+            return budget_err
         body, err = await _read_json_body(request, req_id, "bad_request")
         if err is not None:
             return err
@@ -181,18 +188,8 @@ def create_app(
     async def handle_fetch(request: Request) -> Response:
         req_id = request.headers.get("x-request-id") or uuid.uuid4().hex
         headers = {"X-Request-Id": req_id}
-        if fetch_budget is not None:
-            caller = request.headers.get("x-caller", "").strip()
-            if caller:
-                allowed, _, retry_ms = fetch_budget.consume(caller)
-                if not allowed:
-                    return _error_response(
-                        429,
-                        "budget_exhausted",
-                        f"Caller {caller!r} exceeded fetch budget",
-                        retry_after_ms=retry_ms,
-                        request_id=req_id,
-                    )
+        if (budget_err := _check_budget(request, fetch_budget, "fetch", req_id)) is not None:
+            return budget_err
         body, err = await _read_json_body(request, req_id, "bad_url")
         if err is not None:
             return err

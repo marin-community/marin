@@ -11,10 +11,12 @@ import time
 import unicodedata
 from collections import deque
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+DEFAULT_USER_AGENT = "MarinResearchBot/1.0 (+https://marin.community)"
 T = TypeVar("T")
 
 _TRACKING_PARAMS = frozenset(
@@ -275,6 +277,13 @@ class TokenBucket:
         self._semaphore.release()
 
 
+@dataclass(frozen=True, slots=True)
+class BudgetDecision:
+    allowed: bool
+    remaining: int
+    retry_after_ms: int
+
+
 class CallerBudget:
     """Sliding-window hourly quota keyed by caller id (``X-Caller`` header)."""
 
@@ -284,8 +293,8 @@ class CallerBudget:
         self._events: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
-    def consume(self, caller: str, *, now: float | None = None) -> tuple[bool, int, int]:
-        """Consume one unit for ``caller``; returns ``(allowed, remaining, retry_after_ms)``."""
+    def consume(self, caller: str, *, now: float | None = None) -> BudgetDecision:
+        """Consume one unit for ``caller`` and return the budget decision."""
         ts = time.monotonic() if now is None else now
         cutoff = ts - self.window_seconds
         with self._lock:
@@ -294,6 +303,6 @@ class CallerBudget:
                 bucket.popleft()
             if len(bucket) >= self.max_per_hour:
                 retry_ms = max(1000, int((bucket[0] + self.window_seconds - ts) * 1000))
-                return False, 0, retry_ms
+                return BudgetDecision(allowed=False, remaining=0, retry_after_ms=retry_ms)
             bucket.append(ts)
-            return True, self.max_per_hour - len(bucket), 0
+            return BudgetDecision(allowed=True, remaining=self.max_per_hour - len(bucket), retry_after_ms=0)

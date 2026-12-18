@@ -38,9 +38,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_SEARXNG_PORT = 8080
 
 
-def render_searxng_settings(*, port: int = DEFAULT_SEARXNG_PORT, secret_key: str | None = None) -> str:
+def render_searxng_settings(*, port: int = DEFAULT_SEARXNG_PORT) -> str:
     """Render SearXNG settings.yml for the local keyless search backend."""
-    key = secret_key or secrets.token_hex(32)
+    key = secrets.token_hex(32)
     return f"""use_default_settings: true
 general:
   debug: false
@@ -241,7 +241,8 @@ def _default_cache_dir() -> Path:
     try:
         nvme.mkdir(parents=True, exist_ok=True)
         return nvme
-    except OSError:
+    except OSError as exc:
+        logger.warning("NVMe cache dir %s unavailable (%s); falling back to /tmp/keyless-web-search", nvme, exc)
         fallback = Path("/tmp/keyless-web-search")
         fallback.mkdir(parents=True, exist_ok=True)
         return fallback

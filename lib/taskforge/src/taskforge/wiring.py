@@ -65,14 +65,21 @@ from taskforge.stages.rules import default_review
 
 
 @dataclass(frozen=True, slots=True)
-class WebConnection:
-    """Explicit web backend credentials or endpoints supplied at the process boundary."""
+class ParallelWebConfig:
+    """Credentials for Parallel's web search and extraction API."""
 
-    backend: WebBackend
-    parallel_api_key: str = field(default="", repr=False)
-    search_url: str = field(default="", repr=False)
-    fetch_url: str = field(default="", repr=False)
-    identity: str = "keyless-v1"
+    api_key: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class KeylessWebConfig:
+    """Service endpoints for Marin's keyless web search and fetch gateways."""
+
+    search_url: str = field(repr=False)
+    fetch_url: str = field(repr=False)
+
+
+WebBackendConfig = ParallelWebConfig | KeylessWebConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,7 +311,7 @@ def provider_policy(policy: Policy) -> Policy:
 
 @asynccontextmanager
 async def runtime(
-    policy: Policy, arm: str, source: EndpointSource, web_connection: WebConnection
+    policy: Policy, arm: str, source: EndpointSource, web_config: WebBackendConfig
 ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
     policy = provider_policy(policy)
     declared = load_policy(Path(__file__).parent / "policy/defaults")
@@ -315,15 +322,13 @@ async def runtime(
         policy.setting("provider.unavailable_wait", float),
         DEFAULT_RETRY_MAX_ELAPSED,
     )
-    policy_backend = WebBackend(policy.setting("web.backend", str))
-    if web_connection.backend != policy_backend:
-        raise ValueError(
-            f"Web backend mismatch: policy specifies {policy_backend.value!r} "
-            f"but runtime received {web_connection.backend.value!r}"
-        )
-    if web_connection.backend == WebBackend.KEYLESS and (not web_connection.search_url or not web_connection.fetch_url):
-        raise ValueError("Keyless web backend requires explicit search_url and fetch_url")
-    logging.info("WEB backend=%s identity=%s", web_connection.backend.value, web_connection.identity)
+    web_identity = policy.setting("web.identity", str)
+    if isinstance(web_config, KeylessWebConfig):
+        if not web_config.search_url or not web_config.fetch_url:
+            raise ValueError("Keyless web backend requires explicit search_url and fetch_url")
+        logging.info("WEB backend=%s identity=%s", WebBackend.KEYLESS.value, web_identity)
+    else:
+        logging.info("WEB backend=%s", WebBackend.PARALLEL.value)
     provider_fields = {
         key.removeprefix("provider."): value
         for key, value in policy.entries.items()
@@ -361,11 +366,11 @@ async def runtime(
                 provider.backoff_factor,
             )
         web: WebClient
-        if web_connection.backend == WebBackend.PARALLEL:
+        if isinstance(web_config, ParallelWebConfig):
             http = await owned.enter_async_context(
                 httpx.AsyncClient(
                     base_url="https://api.parallel.ai/v1/",
-                    headers={"x-api-key": web_connection.parallel_api_key},
+                    headers={"x-api-key": web_config.api_key},
                     timeout=60,
                 )
             )
@@ -374,9 +379,9 @@ async def runtime(
             http = await owned.enter_async_context(httpx.AsyncClient(timeout=60, trust_env=False))
             web = KeylessWeb(
                 http,
-                search_url=web_connection.search_url,
-                fetch_url=web_connection.fetch_url,
-                identity=web_connection.identity,
+                search_url=web_config.search_url,
+                fetch_url=web_config.fetch_url,
+                identity=web_identity,
             )
         machines = await owned.enter_async_context(deployment.context())
         resources = build_resources(policy, clients, machines, web)

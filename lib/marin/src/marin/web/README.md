@@ -13,10 +13,10 @@ Both services register with `EndpointAccess.ENDPOINT_ACCESS_LINK`, `redirect_sla
 
 ## Capacity and Engine Behaviour
 
-Measured on `cw-rno2a` (`/benfeuer/keyless-calibration-v1`): one replica sustains **~30 served QPS** with 50% cache reuse and **~81% useful (non-empty) results** at 50 concurrent callers (100% HTTP 200 across `c=1..200`, reaching 120.9 served QPS at `c=200` with 53% non-empty and p95 ~4.2 s). Single-flight coalesces 100 concurrent identical queries into **one fan-out (one upstream call per primary engine)**; cache hits absorb repeated rollout queries.
+A single datacenter egress IP running keyless scrapers is bounded by per-engine token buckets for distinct queries; caching and single-flight coalescing (100 concurrent identical queries issue one upstream fan-out, i.e., one call per primary engine) absorb repeated rollout traffic.
 
 - **English primary**: `bing`, `mwmbl`, `wikipedia` (fallback: `duckduckgo`, `wikidata`, `mojeek`, then Wikimedia MediaWiki API).
-- **Chinese primary**: `bing` (`zh-CN`), `wikipedia` (`zh`) (fallback: `quark`, `baidu`, `sogou`, `360search`, then Wikimedia API). Live probes on `cw-rno2a` show `bing` (`zh-CN`) is the primary reliable Chinese web engine from datacenter IPs; `quark` and `360search` are language-sensitive (returning English results while captcha-gating Chinese), and `baidu`/`sogou`/`duckduckgo` enter exponential cooldown on captcha/challenge.
+- **Chinese primary**: `bing` (`zh-CN`), `wikipedia` (`zh`) (fallback: `quark`, `baidu`, `sogou`, `360search`, then Wikimedia API). `bing` (`zh-CN`) is the primary reliable Chinese web engine from datacenter IPs; `quark` and `360search` are language-sensitive (returning English results while captcha-gating Chinese), and `baidu`/`sogou`/`duckduckgo` enter exponential cooldown on captcha/challenge.
 - Keep OpenResearcher BM25 retrieval available as a second corpus-search tool where applicable.
 
 ## Sandbox Usage (`pi` and `opencode`)

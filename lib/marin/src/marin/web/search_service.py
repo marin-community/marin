@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import httpx
 
 from marin.web.cache import (
+    DEFAULT_USER_AGENT,
     SingleFlight,
     SqliteByteCache,
     TokenBucket,
@@ -32,7 +33,6 @@ from marin.web.cache import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_USER_AGENT = "MarinResearchBot/1.0 (+https://marin.community)"
 SEARCH_SCHEMA_VERSION = "v1"
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -244,6 +244,7 @@ class EngineHealthStore:
         retry_after_seconds: float | None = None,
         now: float | None = None,
     ) -> float:
+        """Record an engine failure and return the applied cooldown duration in seconds."""
         ts = time.time() if now is None else now
         prev = self._records.get(engine)
         failures = (prev.consecutive_failures if prev else 0) + 1
@@ -360,6 +361,13 @@ class SearchConfig:
     user_agent: str = DEFAULT_USER_AGENT
 
 
+@dataclass(frozen=True, slots=True)
+class _EngineSelection:
+    language: str
+    primary: list[str]
+    fallbacks: list[str]
+
+
 class WebSearcher:
     """Keyless search gateway with caching, single-flight, rate limiting, and degradation ladder."""
 
@@ -423,17 +431,29 @@ class WebSearcher:
         *,
         lang: str,
         requested_engines: list[str] | None,
-    ) -> tuple[str, list[str], list[str]]:
+    ) -> _EngineSelection:
         is_zh = lang.lower().startswith("zh") or (lang == "auto" and has_cjk(query))
         effective_lang = "zh-CN" if is_zh else (lang if lang != "auto" else "en-US")
         if requested_engines is not None:
             unknown = [e for e in requested_engines if e not in self.engine_specs]
             if unknown:
                 raise SearchError(422, "bad_request", f"Unknown engine(s): {', '.join(unknown)}")
-            return effective_lang, list(dict.fromkeys(requested_engines)), []
+            return _EngineSelection(effective_lang, list(dict.fromkeys(requested_engines)), [])
         if is_zh:
-            return effective_lang, list(PRIMARY_CHINESE_ENGINES), list(FALLBACK_CHINESE_ENGINES)
-        return effective_lang, list(PRIMARY_ENGLISH_ENGINES), list(FALLBACK_ENGLISH_ENGINES)
+            return _EngineSelection(effective_lang, list(PRIMARY_CHINESE_ENGINES), list(FALLBACK_CHINESE_ENGINES))
+        return _EngineSelection(effective_lang, list(PRIMARY_ENGLISH_ENGINES), list(FALLBACK_ENGLISH_ENGINES))
+
+    def _fail_engine(
+        self,
+        engine: str,
+        outcome: EngineOutcome,
+        error: str,
+        *,
+        retry_after_seconds: float | None = None,
+    ) -> tuple[EngineOutcome, list[SearchResultItem]]:
+        self.health.record_failure(engine, outcome, error, retry_after_seconds=retry_after_seconds)
+        self.engine_requests[(engine, outcome.value)] += 1
+        return outcome, []
 
     async def _query_one_engine(
         self,
@@ -477,13 +497,9 @@ class WebSearcher:
                 try:
                     response = await self._client.get("/search", params=params, timeout=self.config.engine_timeout)
                 except httpx.TimeoutException:
-                    self.health.record_failure(engine, EngineOutcome.TIMEOUT, "searxng request timed out")
-                    self.engine_requests[(engine, EngineOutcome.TIMEOUT.value)] += 1
-                    return EngineOutcome.TIMEOUT, []
+                    return self._fail_engine(engine, EngineOutcome.TIMEOUT, "searxng request timed out")
                 except httpx.HTTPError as exc:
-                    self.health.record_failure(engine, EngineOutcome.ERROR, type(exc).__name__)
-                    self.engine_requests[(engine, EngineOutcome.ERROR.value)] += 1
-                    return EngineOutcome.ERROR, []
+                    return self._fail_engine(engine, EngineOutcome.ERROR, type(exc).__name__)
                 finally:
                     dt = time.monotonic() - t0
                     self.engine_latency_sum[engine] += dt
@@ -492,33 +508,23 @@ class WebSearcher:
                 if response.status_code == 429:
                     retry_after = response.headers.get("retry-after")
                     retry_sec = float(retry_after) if retry_after and retry_after.isdigit() else None
-                    self.health.record_failure(
+                    return self._fail_engine(
                         engine, EngineOutcome.RATE_LIMITED, "HTTP 429", retry_after_seconds=retry_sec
                     )
-                    self.engine_requests[(engine, EngineOutcome.RATE_LIMITED.value)] += 1
-                    return EngineOutcome.RATE_LIMITED, []
                 if response.status_code >= 500:
-                    self.health.record_failure(engine, EngineOutcome.ERROR, f"HTTP {response.status_code}")
-                    self.engine_requests[(engine, EngineOutcome.ERROR.value)] += 1
-                    return EngineOutcome.ERROR, []
+                    return self._fail_engine(engine, EngineOutcome.ERROR, f"HTTP {response.status_code}")
 
                 try:
                     data = response.json()
-                except Exception as exc:
-                    self.health.record_failure(engine, EngineOutcome.ERROR, f"non-json response: {type(exc).__name__}")
-                    self.engine_requests[(engine, EngineOutcome.ERROR.value)] += 1
-                    return EngineOutcome.ERROR, []
+                except ValueError as exc:
+                    return self._fail_engine(engine, EngineOutcome.ERROR, f"non-json response: {type(exc).__name__}")
                 if not isinstance(data, dict):
-                    self.health.record_failure(engine, EngineOutcome.ERROR, "unexpected JSON root")
-                    self.engine_requests[(engine, EngineOutcome.ERROR.value)] += 1
-                    return EngineOutcome.ERROR, []
+                    return self._fail_engine(engine, EngineOutcome.ERROR, "unexpected JSON root")
                 unresponsive = data.get("unresponsive_engines") or []
                 for entry in unresponsive:
                     if isinstance(entry, list) and len(entry) >= 2 and entry[0] == engine:
                         outcome = classify_unresponsive_reason(str(entry[1]))
-                        self.health.record_failure(engine, outcome, str(entry[1]))
-                        self.engine_requests[(engine, outcome.value)] += 1
-                        return outcome, []
+                        return self._fail_engine(engine, outcome, str(entry[1]))
 
                 raw_results = data.get("results") or []
                 items: list[SearchResultItem] = []
@@ -568,7 +574,8 @@ class WebSearcher:
                 if response.status_code != 200:
                     continue
                 payload = response.json()
-            except Exception:
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("Wikimedia fallback failed for lang=%s (%s)", lang, type(exc).__name__)
                 continue
             hits = payload.get("query", {}).get("search", [])
             if not hits:
@@ -611,18 +618,28 @@ class WebSearcher:
         if effective_limit < 1 or effective_limit > self.config.max_limit:
             raise SearchError(422, "bad_request", f"limit must be between 1 and {self.config.max_limit}")
 
-        effective_lang, primary, fallbacks = self._select_engines(cleaned, lang=lang, requested_engines=engines)
+        selection = self._select_engines(cleaned, lang=lang, requested_engines=engines)
+        effective_lang, primary, fallbacks = selection.language, selection.primary, selection.fallbacks
         norm_query = normalize_query(cleaned)
         engine_sig = f"{SEARCH_SCHEMA_VERSION}:{','.join(primary)}|{','.join(fallbacks)}"
         key = cache_key(engine_sig, norm_query, effective_lang, str(effective_limit), freshness or "")
+        relaxed = relax_query(cleaned)
+        relaxed_key = (
+            cache_key(engine_sig, relaxed, effective_lang, str(effective_limit), freshness or "")
+            if relaxed and relaxed != norm_query
+            else None
+        )
+
+        def _rehydrate_cached(raw: bytes) -> dict[str, Any]:
+            payload = json.loads(raw.decode("utf-8"))
+            payload["cached"] = True
+            payload["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            return payload
 
         cached_raw = await self.cache.aget(key)
         if cached_raw is not None:
             self.request_outcomes["cache_hit"] += 1
-            payload = json.loads(cached_raw.decode("utf-8"))
-            payload["cached"] = True
-            payload["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-            return payload
+            return _rehydrate_cached(cached_raw)
 
         async def _run_batch(
             batch: list[str],
@@ -675,17 +692,11 @@ class WebSearcher:
             fused = rrf_fuse(engine_results, weights=weights, limit=effective_limit)
 
             # 3. Related normalized-query cache fallback when live engines returned nothing.
-            if not fused:
-                relaxed = relax_query(cleaned)
-                if relaxed and relaxed != norm_query:
-                    relaxed_key = cache_key(engine_sig, relaxed, effective_lang, str(effective_limit), freshness or "")
-                    relaxed_raw = await self.cache.aget(relaxed_key)
-                    if relaxed_raw is not None:
-                        self.request_outcomes["relaxed_cache_hit"] += 1
-                        rel_payload = json.loads(relaxed_raw.decode("utf-8"))
-                        rel_payload["cached"] = True
-                        rel_payload["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-                        return rel_payload
+            if not fused and relaxed_key is not None:
+                relaxed_raw = await self.cache.aget(relaxed_key)
+                if relaxed_raw is not None:
+                    self.request_outcomes["relaxed_cache_hit"] += 1
+                    return _rehydrate_cached(relaxed_raw)
 
             # 4. Wikimedia API fallback when engines returned nothing and budget remains.
             if not fused and engines is None and time.monotonic() < deadline:
@@ -715,7 +726,7 @@ class WebSearcher:
                 if not any_answered:
                     self.no_engine_available_total += 1
                     self.request_outcomes["no_engine_available"] += 1
-                    min_retry_s = min(
+                    min_retry = min(
                         (
                             rem
                             for eng in (*primary, *fallbacks)
@@ -728,7 +739,7 @@ class WebSearcher:
                         503,
                         "no_engine_available",
                         f"All engines unavailable: {engine_outcomes}",
-                        retry_after_ms=int(min_retry_s * 1000),
+                        retry_after_ms=int(min_retry * 1000),
                     )
 
             self.request_outcomes["ok" if fused else "empty"] += 1
@@ -744,9 +755,7 @@ class WebSearcher:
             ttl = self.config.cache_ttl if fused else self.config.negative_cache_ttl
             encoded = json.dumps(result, ensure_ascii=False).encode("utf-8")
             await self.cache.aput(key, encoded, ttl_seconds=ttl)
-            relaxed = relax_query(cleaned)
-            if fused and relaxed and relaxed != norm_query:
-                relaxed_key = cache_key(engine_sig, relaxed, effective_lang, str(effective_limit), freshness or "")
+            if fused and relaxed_key is not None:
                 await self.cache.aput(relaxed_key, encoded, ttl_seconds=ttl)
             return result
 

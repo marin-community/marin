@@ -12,7 +12,7 @@ with ``network="deny"``), agents call ``http://127.0.0.1:<port>`` via:
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -88,7 +88,7 @@ def _mcp_error(req_id: Any, code: int, message: str) -> HttpResponse:
 def build_bridge_handler(
     config: WebBridgeConfig,
     client: httpx.AsyncClient,
-) -> Any:
+) -> Callable[[HttpRequest], Awaitable[HttpResponse]]:
     """Build an ``HttpRequest -> HttpResponse`` handler for ``shellbox.http_service.serve_http``."""
     search_endpoint = config.search_url.rstrip("/")
     if not search_endpoint.endswith("/v1/search"):
@@ -106,7 +106,7 @@ def build_bridge_handler(
             return
         try:
             args_obj = json.loads(payload) if payload else {}
-        except Exception:
+        except ValueError:
             args_obj = {}
         entry: dict[str, Any] = {"tool": tool, "status": status}
         if isinstance(args_obj, dict):
@@ -116,19 +116,19 @@ def build_bridge_handler(
                 entry["url"] = str(args_obj["url"])[:200]
         try:
             resp_obj = json.loads(response_body)
-            if isinstance(resp_obj, dict):
-                if "results" in resp_obj and isinstance(resp_obj["results"], list):
-                    entry["n_results"] = len(resp_obj["results"])
-                if "engines" in resp_obj:
-                    entry["engines"] = resp_obj["engines"]
-                if "chars" in resp_obj:
-                    entry["chars"] = resp_obj["chars"]
-                if "cached" in resp_obj:
-                    entry["cached"] = resp_obj["cached"]
-                if "error" in resp_obj:
-                    entry["error"] = resp_obj["error"]
-        except Exception:
-            pass
+        except ValueError:
+            resp_obj = None
+        if isinstance(resp_obj, dict):
+            if "results" in resp_obj and isinstance(resp_obj["results"], list):
+                entry["n_results"] = len(resp_obj["results"])
+            if "engines" in resp_obj:
+                entry["engines"] = resp_obj["engines"]
+            if "chars" in resp_obj:
+                entry["chars"] = resp_obj["chars"]
+            if "cached" in resp_obj:
+                entry["cached"] = resp_obj["cached"]
+            if "error" in resp_obj:
+                entry["error"] = resp_obj["error"]
         config.call_logger(tool, entry)
 
     async def _forward(tool: str, endpoint: str, payload: bytes) -> tuple[int, bytes]:
@@ -294,8 +294,12 @@ async def install_cli_shims(
             await machine.run(Command(("mkdir", "-p", target_dir)))
             search_path = f"{target_dir.rstrip('/')}/web_search"
             fetch_path = f"{target_dir.rstrip('/')}/web_fetch"
-            await machine.write_file(search_path, search_script.encode("utf-8"))
-            await machine.write_file(fetch_path, fetch_script.encode("utf-8"))
+            await machine.upload_files(
+                [
+                    (search_path, search_script.encode("utf-8")),
+                    (fetch_path, fetch_script.encode("utf-8")),
+                ]
+            )
             await machine.run(Command(("chmod", "+x", search_path, fetch_path)))
             return target_dir
         except Exception as exc:
