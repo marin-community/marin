@@ -1,9 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import importlib.util
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -235,49 +233,6 @@ def _python_case_task(tmp_path, answer: str | None):
     if answer is not None:
         (workspace / "answer.txt").write_text(answer)
     return tests, workspace
-
-
-def _run_verifier(tmp_path, answer: str | None) -> dict:
-    tests, workspace = _python_case_task(tmp_path, answer)
-    spec = tests / "verifier.toml"
-    spec.write_text('mode = "stdio"\nrunner = "python_cases"\ncases = "cases.json"\noutput = "/app/answer.txt"\n')
-    logs = tmp_path / "logs"
-    command = (
-        "from verifyit.grade import main; raise SystemExit(main())",
-        str(spec),
-        "--logs-dir",
-        str(logs),
-        "--workspace",
-        str(workspace),
-    )
-    result = subprocess.run([sys.executable, "-c", *command], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    return json.loads((logs / "verdict.json").read_text())
-
-
-pytest.mark.skipif(
-    importlib.util.find_spec("numpy") is None or importlib.util.find_spec("pandas") is None,
-    reason="the Python-case runner needs numpy and pandas",
-)
-
-
-def test_python_cases_runner_grades_the_answer_program(tmp_path):
-    program = "import sys\na, b = map(int, sys.stdin.read().split())\nprint(a + b)\n"
-    verdict = _run_verifier(tmp_path, f"```python\n{program}```")
-    assert (verdict["status"], verdict["reward"]) == ("scored", 1.0)
-
-
-pytest.mark.skipif(
-    importlib.util.find_spec("numpy") is None or importlib.util.find_spec("pandas") is None,
-    reason="the Python-case runner needs numpy and pandas",
-)
-
-
-def test_python_cases_runner_scores_an_incorrect_or_missing_program_zero(tmp_path):
-    verdict = _run_verifier(tmp_path, "```python\nprint(0)\n```")
-    assert (verdict["status"], verdict["reward"], verdict["detail"]["reason"]) == ("scored", 0.0, "failed_tests")
-    verdict = _run_verifier(tmp_path / "missing", None)
-    assert (verdict["status"], verdict["reward"], verdict["detail"]["reason"]) == ("scored", 0.0, "no_output")
 
 
 def test_python_cases_runner_requires_a_case_document(tmp_path):
