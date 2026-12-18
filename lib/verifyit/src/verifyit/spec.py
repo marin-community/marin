@@ -250,6 +250,7 @@ class IfevalSpec:
     constraints: tuple[Constraint, ...]
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    partial_credit: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -595,7 +596,9 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.JUDGE: ModeDescriptor(JudgeSpec, "grade_judge"),
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
     Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
-    Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
+    Mode.LITMUS: ModeDescriptor(
+        LitmusSpec, "grade_litmus", CandidateEntrypoints("validate_litmus", "grade_litmus_resource_candidate")
+    ),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 

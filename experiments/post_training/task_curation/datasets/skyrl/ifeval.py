@@ -5,32 +5,23 @@
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
-from pathlib import Path
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import ValidationError
-from shellbox.image import TaskResource
 from taskcompendium.convert.answers import unsupported
-from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
+from taskcompendium.grader import verifyit_package
 from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.adapters.open_instruct_ifeval import constraints_from_descriptors, normalize_ground_truth
 from verifyit.grade import InvalidTask
 from verifyit.modes.grade_ifeval import resolve_checks
-from verifyit.spec import DEFAULT_OUTPUT, Constraint
+from verifyit.spec import Constraint, IfevalSpec
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
-
-HERE = Path(__file__).parent
-IFEVAL_GRADE = grade_script(HERE / "nemotron_if_grade.py")
-NEMOTRON_GRADE = IFEVAL_GRADE
-GRADER_TIMEOUT = 40.0
 
 RUBRIC_REQUESTS = """
 Identify every public content request and requirement across the complete conversation; do not discard earlier
@@ -111,27 +102,18 @@ def _messages(value: Any) -> tuple[TextMessage, ...]:
     return messages
 
 
-def scripted_task(
+def _ifeval_package_task(
     row: RawRow,
-    context: ConversionContext,
     events: Sequence[TextMessage],
-    grade: tuple[TaskResource, ...],
-    constraints: list[Any],
+    constraints: Sequence[Constraint],
     evidence: Mapping[str, Any],
 ) -> TaskSpec:
-    package = script_package(
-        grade,
-        {"constraints": constraints},
-        environment=required_grader_environment(context),
-        timeout=GRADER_TIMEOUT,
-        answer_path=DEFAULT_OUTPUT,
-    )
+    package = verifyit_package(IfevalSpec(tuple(constraints), partial_credit=True))
     return conversation_task(row, events=events, package=package, evidence=evidence)
 
 
 def ifeval_task(
     row: RawRow,
-    context: ConversionContext,
     events: Sequence[TextMessage],
     constraints: list[Any],
     evidence: Mapping[str, Any],
@@ -143,10 +125,10 @@ def ifeval_task(
         return unsupported("unsupported_ifeval_constraint", str(error))
     if any(constraint.name == "language:response_language" for constraint in converted):
         return unsupported("unsupported_ifeval_constraint", "Response language requires a detector")
-    return scripted_task(row, context, events, IFEVAL_GRADE, [asdict(constraint) for constraint in converted], evidence)
+    return _ifeval_package_task(row, events, converted, evidence)
 
 
-def convert_nemotron_if(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+def convert_nemotron_if(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     try:
         events = _messages(row.data["input"])
         names, arguments = row.data["args"]["instruction_id_list"], row.data["args"]["instruction_kwargs"]
@@ -160,18 +142,17 @@ def convert_nemotron_if(row: RawRow, context: ConversionContext) -> TaskSpec | I
     except (ValueError, InvalidTask) as error:
         return unsupported("unsupported_ifeval_constraint", str(error))
     evidence = {key: value for key, value in row.data.items() if key not in {"input", "args", "path"}}
-    config = [asdict(constraint) for constraint in constraints]
-    return scripted_task(row, context, events, NEMOTRON_GRADE, config, evidence)
+    return _ifeval_package_task(row, events, constraints, evidence)
 
 
-def convert_rlvr_ifeval(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+def convert_rlvr_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     try:
         events = _messages(row.data["messages"])
         constraint = json.loads(row.data["ground_truth"])
     except (ValidationError, ValueError, KeyError, TypeError) as error:
         return unsupported("invalid_instruction_contract", str(error))
     evidence = {key: value for key, value in row.data.items() if key not in {"messages", "ground_truth", "path"}}
-    return ifeval_task(row, context, events, [constraint], evidence)
+    return ifeval_task(row, events, [constraint], evidence)
 
 
 CONTROLS = Controls()
@@ -200,11 +181,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.JSONL,
                 ),
                 convert=convert_nemotron_if,
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=NEMOTRON_RUBRIC,
                 controls=CONTROLS,
-                grader=GRADER_PACKAGES,
             ),
         ),
         RlDataSource(
@@ -228,11 +208,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_rlvr_ifeval,
-                version="4",
+                version="5",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=CONTROLS,
-                grader=GRADER_PACKAGES,
             ),
         ),
     ]

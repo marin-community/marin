@@ -368,28 +368,28 @@ def scored(
     return Component(convert, rubric, controls, grader=GRADER_PACKAGES)
 
 
-ABSTENTION = scored(convert_abstention, QA_ABSTENTION_RUBRIC, ABSTENTION_CONTROLS)
+ABSTENTION = Component(convert_abstention, QA_ABSTENTION_RUBRIC, ABSTENTION_CONTROLS)
 AGENTIC_SAFETY = Component(convert_ungraded_agent, AGENTIC_SAFETY_RUBRIC)
 CALENDAR = scored(convert_calendar, INSTRUCTION_FOLLOWING_RUBRIC)
 COMPETITIVE_CODE = scored(convert_code, COMPETITIVE_PROGRAMMING_RUBRIC, CODE_CONTROLS)
 FORMAT = scored(convert_format, INSTRUCTION_FOLLOWING_RUBRIC)
-INSTRUCTION_FOLLOWING = scored(convert_instruction_following, INSTRUCTION_FOLLOWING_RUBRIC, INSTRUCTION_CONTROLS)
+INSTRUCTION_FOLLOWING = Component(convert_instruction_following, INSTRUCTION_FOLLOWING_RUBRIC, INSTRUCTION_CONTROLS)
 MATH = Component(
     convert_math, MATH_ANSWER_RUBRIC, MATH_CONTROLS, decode=attach_placeholder_source, inputs=PLACEHOLDER_INPUTS
 )
 MATH_PROOF = Component(convert_lean, MATH_PROOF_RUBRIC, LEAN_CONTROLS, grader=LEAN_GRADER_PACKAGES)
 MCQA = scored(convert_mcqa, QA_MULTIPLE_CHOICE_RUBRIC, MCQA_CONTROLS)
-MULTICHALLENGE = scored(convert_multichallenge, INSTRUCTION_FOLLOWING_RUBRIC, MULTICHALLENGE_CONTROLS)
-NEXT_ACTION = scored(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTROLS)
+MULTICHALLENGE = Component(convert_multichallenge, INSTRUCTION_FOLLOWING_RUBRIC, MULTICHALLENGE_CONTROLS)
+NEXT_ACTION = Component(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTROLS)
 NVARC = scored(convert_ultra_arc, ARC_RUBRIC, ULTRA_ARC_CONTROLS)
 RDKIT = scored(convert_rdkit, CHEMISTRY_RUBRIC, RDKIT_CONTROLS)
 REASONING_GYM = scored(convert_reasoning_gym, REASONING_GYM_RUBRIC, REASONING_GYM_CONTROLS)
-SAFETY = scored(convert_jailbreak, SAFETY_RUBRIC, JAILBREAK_CONTROLS)
+SAFETY = Component(convert_jailbreak, SAFETY_RUBRIC, JAILBREAK_CONTROLS)
 STRUCTURED_OUTPUT = scored(convert_structured_output, INSTRUCTION_FOLLOWING_RUBRIC)
 SWE_REPO = Component(convert_ungraded_agent, SWE_REPO_RUBRIC)
-SWE_NEXT_ACTION = scored(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTROLS)
-TAU_PIVOT = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
-TOOLCALL_SCHEMA = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
+SWE_NEXT_ACTION = Component(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTROLS)
+TAU_PIVOT = Component(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
+TOOLCALL_SCHEMA = Component(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
 
 HS3_EN = Component(
     convert_ungraded,
@@ -412,7 +412,7 @@ HS3_MULTITURN = Component(
         "its history."
     ),
 )
-LANGUAGE_MIXING = scored(
+LANGUAGE_MIXING = Component(
     convert_genrm,
     preference_rubric(
         "Check the actual language instructions against the full multilingual history and hidden evaluation principle. "
@@ -474,24 +474,34 @@ COMPONENTS: dict[str, Component] = {
 
 BASE_RECIPE_VERSION = "4"
 REPAIRED_RECIPE_VERSION = "5"
-TOOLCALL_SCHEMA_RECIPE_VERSION = "7"
+TOOLCALL_SCHEMA_RECIPE_VERSION = "8"
 EXECUTABLE_GRADER_RECIPE_VERSION = "7"
 REASONING_GYM_RECIPE_VERSION = "11"
 REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
 ANSWER_FORMAT_RECIPE_VERSION = "13"
 """The recipe variant carried by every source whose converter declares its answer format."""
+ABSTENTION_RECIPE_VERSION = "14"
 RECIPE_VERSIONS = {
+    "language_mixing_hs3_ultra_genrm_fmt": REPAIRED_RECIPE_VERSION,
+    f"{NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}": REPAIRED_RECIPE_VERSION,
+    f"{NEXT_ACTION_COMPONENT}/{SweSplit.SWE_REBENCH}": REPAIRED_RECIPE_VERSION,
+    "ultra_sft_step3200_instruction_following": REPAIRED_RECIPE_VERSION,
+    "ultra_sft_step3200_jailbreak": REPAIRED_RECIPE_VERSION,
+    "ultra_sft_step3200_multichallenge_len40k": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
     "ultra_v3_agentic_rl_step73_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
+    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_GYM}": REPAIRED_RECIPE_VERSION,
+    f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_REBENCH}": REPAIRED_RECIPE_VERSION,
+    "ultra_sft_step3200_tau_pivot": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_toolcall_schema": TOOLCALL_SCHEMA_RECIPE_VERSION,
     "ultra_sft_step3200_calendar_v2": REASONING_MARKUP_RECIPE_VERSION,
     "ultra_sft_step3200_comp_coding": PARENT_COMPARISON_RECIPE_VERSION,
     "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
-    "ultra_sft_step3200_abstention": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_abstention": ABSTENTION_RECIPE_VERSION,
     "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_nvarc_inductive": ANSWER_FORMAT_RECIPE_VERSION,

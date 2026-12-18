@@ -5,7 +5,6 @@ import hashlib
 import json
 
 import pytest
-from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
@@ -17,6 +16,7 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
     TextMessage,
+    VerifyitGrader,
     format_conversation,
     judge_spec,
 )
@@ -34,13 +34,7 @@ from experiments.post_training.task_curation.datasets.terminus_action_judge impo
     terminal_history,
 )
 
-CONTEXT = ConversionContext(
-    inputs={},
-    grader_environment=EnvironmentRequirements(
-        command_semantics=CommandSemantics.LINUX_PROCESS,
-        packages_lock="tests://fixtures/terminus-judge-packages.lock",
-    ),
-)
+CONTEXT = ConversionContext(inputs={}, grader_environment=None)
 HISTORY = "New Terminal Output:\n\n$ cat /app/report.log\nline 1: ok\nline 2: FAILED checksum\n$ "
 REFERENCE = {
     "analysis": "The checksum failed for record 2.",
@@ -93,6 +87,7 @@ def test_conversion_advertises_one_final_action_contract(converted_task):
 
 
 def test_conversion_carries_reference_and_version_into_the_judge_task(converted_task):
+    assert isinstance(converted_task.grader, VerifyitGrader) and converted_task.grader.placement is None
     spec = judge_spec(converted_task.grader)
     assert spec is not None
     assert spec.label_scores == {"PASS": 1.0, "FAIL": 0.0}

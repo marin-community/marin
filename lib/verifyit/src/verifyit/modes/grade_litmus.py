@@ -11,20 +11,24 @@ extraction and reward rules: the answer is located by the row's ``output_regex``
 The verdict detail records the extracted value, the expected answer and the rule applied.
 """
 
+import json
 import math
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_contract, read_output, scored
 from verifyit.modes import litmus_score
 from verifyit.spec import LitmusSpec
 
 
-def grade(spec: LitmusSpec, tests_dir: Path, workspace: Path) -> Reward:
+def validate_litmus(spec: LitmusSpec) -> None:
     empty_output_policy(spec)
-    contract = read_contract(spec, tests_dir)
-    text = read_output(spec, workspace)
-    if text is None:
-        return scored(0.0, reason="no_output")
+    if not spec.contract.strip():
+        raise InvalidTask("litmus contract path must be nonempty")
+
+
+def _grade_litmus_contract(contract: Mapping[str, Any], text: str) -> Reward:
     answer_type = contract.get("answer_type")
     if not isinstance(answer_type, str):
         raise InvalidTask("litmus contract carries no answer_type")
@@ -53,3 +57,25 @@ def grade(spec: LitmusSpec, tests_dir: Path, workspace: Path) -> Reward:
         expected=contract["expected_answer"],
         rule={"rule": rule_name, **rule_params},
     )
+
+
+def grade_litmus_resource_candidate(spec: LitmusSpec, candidate: str, contract_data: bytes) -> Reward:
+    """Grade answer text against a Litmus contract supplied as UTF-8 JSON bytes."""
+    validate_litmus(spec)
+    try:
+        contract = json.loads(contract_data.decode())
+        json.dumps(contract, allow_nan=False)
+    except (UnicodeDecodeError, ValueError) as error:
+        raise InvalidTask(f"grading contract is not finite JSON: {spec.contract}") from error
+    if not isinstance(contract, dict):
+        raise InvalidTask(f"grading contract is not an object: {spec.contract}")
+    return _grade_litmus_contract(contract, candidate)
+
+
+def grade(spec: LitmusSpec, tests_dir: Path, workspace: Path) -> Reward:
+    validate_litmus(spec)
+    contract = read_contract(spec, tests_dir)
+    text = read_output(spec, workspace)
+    if text is None:
+        return scored(0.0, reason="no_output")
+    return _grade_litmus_contract(contract, text)
