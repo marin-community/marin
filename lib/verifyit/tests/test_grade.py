@@ -228,6 +228,16 @@ def test_answer_file_modes_grade_the_final_answer(reply, answer, tmp_path):
     assert read_output(spec, workspace) == answer
 
 
+def test_reading_the_answer_preserves_whitespace_for_modes_that_use_it(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text("<|start_think|>Plan.<|end_think|>\n 4 \n")
+    spec = ExactSpec(expected=("\n 4 \n",), ignore_whitespace=False, strip_outer_whitespace=False)
+    assert read_output(spec, workspace) == "\n 4 \n"
+
+
 def test_a_reply_that_is_only_reasoning_has_no_answer(tmp_path):
     tests = tmp_path / "tests"
     tests.mkdir()

@@ -59,8 +59,12 @@ def test_repetition_cutoff_excuses_an_open_reasoning_span():
         ("<|start_think|>A<|end_think|>", ""),
     ],
 )
-def test_answer_text_keeps_the_text_after_the_last_reasoning_span(text, answer):
+def test_answer_text_removes_reasoning_spans(text, answer):
     assert answer_text(text) == answer
+
+
+def test_answer_text_preserves_whitespace_when_asked():
+    assert answer_text("<|start_think|>Plan.<|end_think|>\n 4 \n", strip=False) == "\n 4 \n"
 
 
 def test_answer_text_can_report_unfinished_reasoning():

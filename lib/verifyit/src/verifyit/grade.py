@@ -266,15 +266,16 @@ def read_reply(spec: Spec, workspace: Path) -> str | None:
 
 
 def read_output(spec: Spec, workspace: Path) -> str | None:
-    """Read the answer a reply states: the text after its last reasoning span.
+    """Read the answer a reply states: the reply with its reasoning spans removed.
 
-    Reasoning is not part of the answer, so every answer-file mode grades the reply's final answer.
-    A reply that is only reasoning has no answer and follows the task's empty-output policy.
+    Reasoning is not part of the answer, so the answer-file modes grade the answer text. Outer
+    whitespace is preserved; each mode applies its own whitespace policy. A reply that is only
+    reasoning has no answer and follows the task's empty-output policy.
     """
     text = read_reply(spec, workspace)
     if text is None:
         return None
-    answer = answer_text(text)
+    answer = answer_text(text, strip=False)
     if answer.strip():
         return answer
     return answer if empty_output_policy(spec) is EmptyOutputPolicy.GRADE else None
