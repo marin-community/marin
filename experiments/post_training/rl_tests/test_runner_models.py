@@ -21,7 +21,7 @@ from iris.client.client import IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import set_job_info
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
-from marin.execution.lazy import ArtifactStep, artifact_identity, materialized_config
+from marin.execution.lazy import ArtifactStep, StepContext, artifact_identity, materialized_config
 from marin.execution.step_status import StatusFile
 from marin.rl.skyrl import SkyRLPolicyModel, skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
@@ -862,3 +862,38 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
         assert completed.exit_code == 0, (completed.output, completed.exception)
         saved = run_path / "checkpoint-scores" / "final" / "cached-mini" / "3.json"
         assert json.loads(saved.read_text())["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
+
+
+def test_scan_store_tracks_rollout_inputs(selection, tmp_path, monkeypatch):
+    monkeypatch.setattr(rl_compose, "artifact_prefix", lambda _: str(tmp_path))
+    preset = MOCHI.by_name["data-scan"]
+    spec = rl_compose.run_spec(preset, name="scan-run", tasks=selection, model_family=MOCHI.model)
+    original = rl_compose.run_step(preset, spec).path()
+    config = yaml.safe_load(spec.config_yaml)
+    data = (replace(spec.validation_data[0], step=replace(selection, version="2026.12.17")),)
+    config["trainer"]["policy"]["optimizer_config"] = {"lr": 0.125}
+    modified = replace(spec, validation_data=data, config_yaml=yaml.safe_dump(config))
+    assert rl_compose.run_step(preset, modified).path() == original
+    model = replace(spec.model, step=replace(spec.model.step, version="2026.12.17"))
+    assert rl_compose.run_step(preset, replace(spec, model=model)).path() != original
+    resolved = spec.model.resolve(StepContext.for_fingerprint(deps=spec.model.deps()))
+    restaged = replace(resolved, local_path="/tmp/alternate-staging")
+    assert rl_compose.run_step(preset, replace(spec, model=restaged)).path() == original
+    timeout_key = "environment.task_sessions.task_spec.session.tool_turn_timeout"
+    default_timeout = rl_compose.get_path(
+        rl_compose._effective_scan_settings(config)["environment.task_sessions.task_spec"], "session.tool_turn_timeout"
+    )
+    for key, value, same_store in (
+        ("generator.eval_sampling_params.temperature", 0.25, False),
+        (timeout_key, default_timeout, True),
+        (timeout_key, default_timeout + 1, False),
+        ("environment.task_sessions.task_spec.session.unset_option", None, True),
+        ("environment.task_sessions.task_spec.session.disabled_option", {"enabled": False}, True),
+    ):
+        changed = deepcopy(config)
+        set_path(changed, key, value)
+        assert (
+            rl_compose.run_step(preset, replace(spec, config_yaml=yaml.safe_dump(changed))).path() == original
+        ) == same_store
+    monkeypatch.setattr(rl_compose, "SCAN_GENERATION", rl_compose.SCAN_GENERATION + 1)
+    assert rl_compose.run_step(preset, spec).path() != original

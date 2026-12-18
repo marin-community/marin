@@ -68,8 +68,11 @@ def plan_nvlink_roles(
     gpus_per_node: int,
     max_nodes_per_domain: int,
 ) -> LocalityPlan:
-    """Validate the supported role geometry and count whole hosts per domain."""
-    if colocate_all or not colocate_policy_ref:
+    """Validate the supported role geometry and count whole hosts per domain.
+
+    A generation-only job passes zero policy GPUs.
+    """
+    if policy_gpus and (colocate_all or not colocate_policy_ref):
         raise ValueError("NVLink role placement requires separate policy and inference GPUs with a shared reference")
     if num_inference_engines and (
         inference_backend != "vllm"
@@ -78,8 +81,9 @@ def plan_nvlink_roles(
         or expert_parallel_size != data_parallel_size
     ):
         raise ValueError("NVLink role placement requires vLLM TP1/PP1 EP=DP inference engines")
+    roles = [policy_gpus] if policy_gpus else []
     return plan_locality_groups(
-        [policy_gpus] + [data_parallel_size] * num_inference_engines,
+        roles + [data_parallel_size] * num_inference_engines,
         gpus_per_node=gpus_per_node,
         max_nodes_per_domain=max_nodes_per_domain,
     )

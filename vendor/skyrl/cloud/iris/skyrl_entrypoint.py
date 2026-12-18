@@ -92,9 +92,10 @@ def run_config(config_path: Path) -> None:
             config.skyrl.runtime.prepared_task_cache = OmegaConf.structured(prepared_cache)
         if topology is not None:
             config.skyrl.runtime.placement = {
-                "policy": topology.selector("policy"),
                 "engines": [topology.selector(role) for role in topology.roles if role != "policy"],
             }
+            if "policy" in topology.roles:
+                config.skyrl.runtime.placement.policy = topology.selector("policy")
     run(config.skyrl)
 
 

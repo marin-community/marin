@@ -111,6 +111,68 @@ uv run --isolated --frozen --project vendor/skyrl --extra cpu python -m cloud.ir
 The `cpu` extra runs on macOS. The `vllm` and `megatron` extras and GPU torch
 builds do not run on macOS; export and training jobs run on Iris.
 
+## Task scans
+
+A task scan rolls out and grades each task in the training and validation splits
+of a locked selection with one policy checkpoint and no trainer. It runs in
+stages of 8, 32 and 64 valid rollouts per task. A rollout is valid when it was
+graded, recorded a missing submission, or the grader marked the task invalid.
+
+- At 8 or more valid rollouts, stop if all have zero or negative reward and hit
+  a limit, recorded a missing submission, or were marked invalid.
+- At 32 or more valid rollouts, stop if all rewards are equal. A missing reward
+  counts as zero.
+- At 64 valid rollouts, stop regardless of reward.
+
+The report uses these verdicts.
+
+- `all_pathological` means the task met the first stopping rule.
+- `same_reward` means the task met the second stopping rule.
+- `mixed` means the task reached 64 valid rollouts with varying rewards.
+- `unfinished` means the task has valid rollouts and has yet to meet a stopping rule.
+- `no_valid_rollout` means the store has no valid rollout for the task.
+
+```bash
+uv run python -m experiments.post_training.snowball_rl --preset data-scan --tasks NAME --version YYYY.MM.DD --run
+```
+
+Use `experiments.post_training.mochi_rl` for Mochi on two racks. `--init` selects
+the checkpoint. The launcher requires `--version`. The scan output always uses
+the mutable version `scan-dev`. Scan presets refuse `--set`. Without `--run`,
+the launcher prints the store prefix, run name, version and recorded launch count.
+
+The store path is
+`<cluster prefix>/rl-data/task-scans/<family>-<last two segments of the checkpoint name>-g<generation>-<sha256>/scan-dev/exports`.
+The store hash includes the checkpoint, tokenizer and effective rollout settings.
+The store hash includes the defaults in `ppo_base_config.yaml` and
+`task_session_config/default.yaml`. Six of the last 44 commits to those files on
+main would have changed it. Unset options and disabled blocks count as absent.
+Launch one scan campaign from one commit. Launches from different commits can
+resolve different stores. Raise `SCAN_GENERATION` in
+`experiments/post_training/rl_compose.py` to rescan. It appears as `g1` in the
+current store name.
+
+```bash
+uv run python -m experiments.post_training.task_scan STORE --tasks NAME@VERSION
+```
+
+Use the `exports` directory for `STORE`. Add `--output FILE` for one JSON line per
+task. The report shows rollout settings and each launch's code revision, vLLM
+build, seed and rollout count. The launch record also keeps engine layout and cluster.
+
+Relaunching reuses rollouts for unchanged task IDs and content digests. A family
+label change alone keeps those rollouts. Launches using the same store queue on
+its artifact lock and each takes the full allocation when it starts.
+A task stops for the rest of a launch after eight of its rollouts fail for
+infrastructure reasons. A request exception stops its task. Other tasks finish
+before the scan reports the exceptions and fails. The length filter can leave
+tasks unscanned. Local and sandbox tasks queue separately, and a scan stopped
+early may cover fewer sandbox tasks. Mochi's loop detector skips failed timeout rows.
+Scan mode uses one config key read by several launcher branches. Mochi's
+cross-host engines use rack-local placement groups. Startup checks the NVLink
+fabric of every host in each group before loading the model.
+
+
 ## One Hydra launch document
 
 Marin and MarinSkyRL share one `SkyRLLaunchConfig` YAML document. There is no parallel request
