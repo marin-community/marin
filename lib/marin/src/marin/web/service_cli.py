@@ -117,22 +117,18 @@ def _prepare_searxng_rootfs(*, image: str, work_dir: Path) -> Path:
         "--override-arch",
         "amd64",
     ]
-    auth_file: Path | None = None
+    auth_payload: str | None = None
     if "cr.hf.co" in image:
         token = get_secret("HF_TOKEN")
         if token:
-            auth_file = work_dir / "cr-hf-auth.json"
+            # The registry credentials reach skopeo over a pipe, so the token is
+            # never written to the filesystem.
             creds = base64.b64encode(f"hf:{token}".encode()).decode()
-            auth_file.write_text(json.dumps({"auths": {"cr.hf.co": {"auth": creds}}}), encoding="utf-8")
-            os.chmod(auth_file, 0o600)
-            cmd.extend(["--src-authfile", str(auth_file)])
+            auth_payload = json.dumps({"auths": {"cr.hf.co": {"auth": creds}}})
+            cmd.extend(["--src-authfile", "/dev/stdin"])
     cmd.extend([f"docker://{image}", f"oci:{oci_dir}:pinned"])
     logger.info("Pulling pinned SearXNG image %s via skopeo", image)
-    try:
-        subprocess.run(cmd, check=True)
-    finally:
-        if auth_file is not None and auth_file.exists():
-            auth_file.unlink()
+    subprocess.run(cmd, check=True, input=auth_payload.encode() if auth_payload is not None else None)
     logger.info("Unpacking SearXNG OCI bundle into %s", bundle_dir)
     unpack_cmd = ["umoci", "unpack", "--image", f"{oci_dir}:pinned", str(bundle_dir)]
     if os.geteuid() != 0:
