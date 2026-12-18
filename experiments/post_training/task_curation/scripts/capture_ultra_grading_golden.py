@@ -30,7 +30,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.components 
 from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import rdkit_golden
 from experiments.post_training.task_curation.tests.conversion import converted_task
 from experiments.post_training.task_curation.tests.local_grader import grade, local_grader_machines
-from experiments.post_training.task_curation.tests.ultra_rows import COMPONENT_ROWS, RECIPES, ultra_row
+from experiments.post_training.task_curation.tests.ultra_rows import COMPONENT_ROWS, RECIPES
 
 FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/nemotron_ultra/grading_golden.json"
 
@@ -78,7 +78,9 @@ def lean_rows() -> list[dict[str, Any]]:
             "reply": content,
             "status": Outcome.GRADED.value,
             "reward": reward,
-            "source": "test_nemotron_ultra_grading.py::test_lean_grader_compiles_the_proof_and_rejects_invalid_or_incomplete_proofs",
+            "source": (
+                "test_nemotron_ultra_grading.py::test_lean_grader_compiles_the_proof_and_rejects_invalid_or_incomplete_proofs"
+            ),
         }
         for content, reward in assertions
     ]
@@ -143,16 +145,16 @@ def captured_rewards(machines, lock: Path) -> list[dict[str, Any]]:
         for submission in replies:
             result = grade(graded, submission, machines, CODE_GRADER_MEMORY_MB)
             assert isinstance(submission.event, TextMessage | AssistantToolCalls)
-            content = (
-                submission.event.content if isinstance(submission.event, TextMessage) else ""
-            )
+            content = submission.event.content if isinstance(submission.event, TextMessage) else ""
             rows.append(
                 {
                     "component": path,
                     "reply": content,
-                    "tool_call": None
-                    if isinstance(submission.event, TextMessage)
-                    else [call.model_dump(mode="json") for call in submission.event.calls],
+                    "tool_call": (
+                        None
+                        if isinstance(submission.event, TextMessage)
+                        else [call.model_dump(mode="json") for call in submission.event.calls]
+                    ),
                     "status": result.status.value,
                     "reward": result.reward,
                 }
