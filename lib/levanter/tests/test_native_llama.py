@@ -19,14 +19,15 @@ from levanter.checkpoint import CheckpointerConfig, discover_latest_checkpoint
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.examples import GrugLmExample, named_lm_example_from_grug
 from levanter.eval import TaggedEvaluator
+from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
+from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from levanter.inference.jit_scheduler import SequenceTable
 from levanter.inference.page_table import PageTable
-from levanter.model_loading import load_levanter_checkpoint
 from levanter.models.loss import next_token_ids
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
 from levanter.tracker import NoopTracker, current_tracker
 from levanter.utils.mesh import MeshConfig
-from levanter.models.lm_model import LmExample, ModelPlacement
+from levanter.models.lm_model import LmExample
 
 
 pytestmark = pytest.mark.tpu
@@ -128,7 +129,6 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
         log_jaxprs=False,
         log_xla_hlo=False,
     )
-    placement = ModelPlacement({k: v for k, v in mapping.items() if k != "batch"}, mapping)
     layout = ExplicitTrainingLayout(mesh, P("data", None))
     examples = []
     with jax.set_mesh(mesh), hax.axis_mapping({}):
@@ -169,9 +169,7 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
     ):
         initial = trainer.initial_state(
             jax.random.PRNGKey(2),
-            model_init=lambda: config.build_for_mesh(
-                hax.Axis("vocab", 32), key=jax.random.PRNGKey(1), placement=placement
-            ),
+            model_init=lambda: config.build(hax.Axis("vocab", 32), key=jax.random.PRNGKey(1)),
         )
         initial_loss = evaluator.evaluate(initial.model).micro_avg_loss
         initial_key = np.array(initial.training_key)
@@ -200,13 +198,11 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
             add_default_hooks=False,
         ) as trainer,
     ):
-        vocab_size = config.checkpoint_vocab_size(trainer.explicit_checkpoint_to_load.metadata)
+        vocab_size = config.checkpoint_vocab_size(trainer.checkpoint_to_load.metadata)
         assert vocab_size == 32
         restored = trainer.initial_state(
             jax.random.PRNGKey(99),
-            model_init=lambda: config.build_for_mesh(
-                hax.Axis("vocab", vocab_size), key=jax.random.PRNGKey(98), placement=placement
-            ),
+            model_init=lambda: config.build(hax.Axis("vocab", vocab_size), key=jax.random.PRNGKey(98)),
         )
         actual_arrays = jax.tree.leaves(eqx.filter(restored, eqx.is_array))
         assert len(actual_arrays) == len(expected_arrays)
@@ -218,8 +214,7 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
             config,
             checkpoint,
             Vocab=hax.Axis("vocab", 19),
-            axis_mapping=trainer.parameter_axis_mapping,
-            placement=placement,
+            axis_mapping={},
             key=jax.random.PRNGKey(3),
         )
         assert loaded.Vocab.size == 32
@@ -240,6 +235,35 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
             assert actual.sharding == expected.sharding
             assert actual.dtype == expected.dtype
             np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-4)
+
+
+@pytest.mark.multidevice
+def test_native_hf_restore_preserves_padded_vocabulary_and_parameter_sharding(tmp_path):
+    if len(jax.devices()) < 4:
+        pytest.skip("Requires four devices for DP2/TP2 placement")
+
+    tokenizer = llama3_style_chat_tokenizer()
+    config = NativeLlamaLmConfig(
+        hidden_dim=16, intermediate_dim=24, num_layers=1, num_heads=4, num_kv_heads=2, max_seq_len=8
+    )
+    mesh = Mesh(
+        np.asarray(jax.devices()[:4]).reshape(2, 2),
+        ("data", "model"),
+        axis_types=(AxisType.Explicit, AxisType.Explicit),
+    )
+    with jax.set_mesh(mesh), hax.axis_mapping({}):
+        vocab = hax.Axis("vocab", (len(tokenizer) // 2 + 1) * 2)
+        original = config.build(vocab, key=jax.random.PRNGKey(37))
+        converter = config.hf_checkpoint_converter(tokenizer=tokenizer)
+        converter.save_pretrained(original, str(tmp_path), save_reference_code=False)
+        restored = load_hf_checkpoint(
+            config, str(tmp_path), axis_mapping={}, tokenizer=tokenizer, compute_dtype=jnp.bfloat16
+        )
+        assert restored.Vocab == vocab
+        for actual, expected in zip(jax.tree.leaves(restored), jax.tree.leaves(original), strict=True):
+            assert actual.sharding == expected.sharding
+            assert actual.dtype == expected.dtype
+            np.testing.assert_array_equal(actual, expected)
 
 
 def test_native_keyed_paged_prefill_and_next_decode_match_dense_and_preserve_cache():

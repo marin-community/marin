@@ -7,48 +7,88 @@ Action bookkeeping belongs to the event loop. A captured cancellation token can 
 without taking the execution lock owned by the worker being interrupted.
 """
 
+from __future__ import annotations
+
 import asyncio
+import errno
 import io
 import logging
+import os
 import re
 import shlex
 import stat
 import tarfile
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
-import shellsim
+try:
+    import shellsim
+except ModuleNotFoundError as error:
+    if error.name != "shellsim":
+        raise
+    shellsim = None
 
+from shellbox.image import TaskResource
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     SHELL_SIMULATOR_CAPABILITIES,
     Backend,
     Command,
-    CommandSemantics,
-    ExecutionRequirements,
     ExitReason,
+    GuestPathError,
+    Machine,
+    MachineOutputLimitExceeded,
+    MachineResourceExhausted,
     MachineSpec,
-    NetworkPolicy,
+    MachineStartupRefused,
+    MachineTerminated,
     PackageSpec,
     ProcessScope,
     Result,
     ShellStatus,
     ShellUpdate,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    matches_execution_requirements,
 )
+from shellbox.task import MachineFactory
 
 DEFAULT_CPU_LIMIT = 10_000_000_000
 DEFAULT_DISK_LIMIT = 512 * 1024 * 1024
 DEFAULT_OUTPUT_LIMIT = 128 * 1024 * 1024
 DEFAULT_MEMORY_MB = 2048
+SHELLSIM_EXTRA_REQUIRED = "ShellSim requires the shellbox shellsim extra"
 SIMULATOR_PANIC_EXIT_CODE = 1
 INTERRUPT_GRACE = 5.0
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 logger = logging.getLogger(__name__)
+
+_PATH_ERRNOS = {
+    "no such file or directory": errno.ENOENT,
+    "not a directory": errno.ENOTDIR,
+    "is a directory": errno.EISDIR,
+    "permission denied": errno.EACCES,
+    "too many levels of symbolic links": errno.ELOOP,
+    "file name too long": errno.ENAMETOOLONG,
+    "file exists": errno.EEXIST,
+    "directory not empty": errno.ENOTEMPTY,
+    "read-only filesystem": errno.EROFS,
+}
+
+
+@contextmanager
+def _guest_path_errors() -> Iterator[None]:
+    assert shellsim is not None
+    try:
+        yield
+    except shellsim.SimulationError as error:
+        message, _, path = str(error).partition(": ")
+        if (code := _PATH_ERRNOS.get(message.lower())) is not None:
+            raise GuestPathError(code, os.strerror(code), path) from error
+        raise
 
 
 def _log_worker_failure[T](worker: asyncio.Task[T]) -> None:
@@ -72,7 +112,7 @@ class ShellSimShellSession:
 
     interactive = False
 
-    def __init__(self, machine: "ShellSimMachine"):
+    def __init__(self, machine: ShellSimMachine):
         self.machine = machine
         self.shell = machine.simulation.create_shell()
 
@@ -113,13 +153,13 @@ class ShellSimShellSession:
             action.cancellation.cancel()
             deadline = asyncio.get_running_loop().time() + INTERRUPT_GRACE
             if not await self.machine._drain_worker(action.worker, deadline):
-                raise RuntimeError("ShellSim did not stop after interruption; machine is closed")
+                raise MachineTerminated("ShellSim did not stop after interruption; machine is closed")
 
     async def close(self) -> None:
         await self.interrupt()
 
 
-class ShellSimMachine:
+class ShellSimMachine(Machine):
     """One in-memory simulated machine and its private virtual filesystem."""
 
     def __init__(
@@ -152,10 +192,10 @@ class ShellSimMachine:
     async def _operation(self) -> AsyncIterator[None]:
         """Reject closed machines before queueing and recheck after acquiring the worker lock."""
         if self._closed:
-            raise RuntimeError("Machine is closed")
+            raise MachineTerminated("Machine is closed")
         async with self._lock:
             if self._closed:
-                raise RuntimeError("Machine is closed")
+                raise MachineTerminated("Machine is closed")
             yield
 
     async def _drain_worker[T](self, worker: asyncio.Task[T], deadline: float) -> bool:
@@ -214,14 +254,19 @@ class ShellSimMachine:
         try:
             result = await self._await_worker(worker, cancellation)
             if self.simulation.terminated:
-                raise RuntimeError(f"ShellSim terminated: {result.stop_reason}")
+                kind = (
+                    MachineOutputLimitExceeded
+                    if result.stop_reason == "output_limit_exceeded"
+                    else MachineResourceExhausted
+                )
+                raise kind(f"ShellSim terminated: {result.stop_reason}")
             return result
         finally:
             self._active = None
 
     async def open_shell(self) -> ShellSimShellSession:
         if self._closed:
-            raise RuntimeError("Machine is closed")
+            raise MachineTerminated("Machine is closed")
         return self._shell
 
     async def open_process_scope(self) -> ProcessScope:
@@ -265,31 +310,45 @@ class ShellSimMachine:
             ExitReason.EXITED,
         )
 
+    async def upload_resource(self, resource: TaskResource) -> None:
+        if resource.mtime_ns is not None:
+            raise UnsupportedMachineSpec("The built-in filesystem cannot preserve resource timestamps")
+        await super().upload_resource(resource)
+
     async def upload(self, source: Path, target: str) -> None:
         async with self._operation():
-            if source.is_dir():
-                await self._await_worker(asyncio.create_task(asyncio.to_thread(self.simulation.mount, source, target)))
-                mode = stat.S_IMODE(source.stat().st_mode)
-                result = await self._run_source_locked(f"chmod {mode:o} {shlex.quote(target)}")
-                result.check_returncode()
-                return
-            self.simulation.mkdir(str(PurePosixPath(target).parent), parents=True)
-            self.simulation.write_file(target, source.read_bytes(), mode=stat.S_IMODE(source.stat().st_mode))
+            with _guest_path_errors():
+                if source.is_dir():
+                    await self._await_worker(
+                        asyncio.create_task(asyncio.to_thread(self.simulation.mount, source, target))
+                    )
+                    mode = stat.S_IMODE(source.stat().st_mode)
+                    result = await self._run_source_locked(f"chmod {mode:o} {shlex.quote(target)}")
+                    result.check_returncode()
+                    return
+                self.simulation.mkdir(str(PurePosixPath(target).parent), parents=True)
+                self.simulation.write_file(target, source.read_bytes(), mode=stat.S_IMODE(source.stat().st_mode))
+
+    async def download_file(self, source: str, target: Path) -> None:
+        async with self._operation():
+            with _guest_path_errors():
+                data = self.simulation.read_file(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
 
     async def download(self, source: str, target: Path) -> None:
+        if not target.is_dir():
+            await self.download_file(source, target)
+            return
         async with self._operation():
-            if target.exists() and target.is_dir():
-                archive = f"/__harbor_download_{uuid.uuid4().hex}.tar"
-                command = f"tar -cf {shlex.quote(archive)} -C {shlex.quote(source)} ."
-                result = await self._run_source_locked(command)
-                result.check_returncode()
-                payload = self.simulation.read_file(archive)
-                await self._run_source_locked(f"rm -f {shlex.quote(archive)}")
-                with tarfile.open(fileobj=io.BytesIO(payload)) as contents:
-                    contents.extractall(target, filter="data")
-                return
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(self.simulation.read_file(source))
+            archive = f"/__harbor_download_{uuid.uuid4().hex}.tar"
+            command = f"tar -cf {shlex.quote(archive)} -C {shlex.quote(source)} ."
+            result = await self._run_source_locked(command)
+            result.check_returncode()
+            payload = self.simulation.read_file(archive)
+            await self._run_source_locked(f"rm -f {shlex.quote(archive)}")
+            with tarfile.open(fileobj=io.BytesIO(payload)) as contents:
+                contents.extractall(target, filter="data")
 
     async def close(self) -> None:
         """Close admission and allow at most one grace period for native cleanup."""
@@ -309,7 +368,7 @@ class ShellSimMachine:
             logger.warning("ShellSim close grace expired while waiting for file transfer cleanup")
 
 
-class ShellSimMachineFactory:
+class ShellSimMachineFactory(MachineFactory):
     """Share installation policy and prepared software across fresh worker machines."""
 
     backend: Backend = Backend.SHELLSIM
@@ -318,32 +377,47 @@ class ShellSimMachineFactory:
         self,
         *,
         context: shellsim.Context | None = None,
+        pypi_catalog: str | None = None,
         cpu: int = DEFAULT_CPU_LIMIT,
         disk: int = DEFAULT_DISK_LIMIT,
         output: int = DEFAULT_OUTPUT_LIMIT,
     ):
-        self.context = context if context is not None else shellsim.Context(trusted_precompiled=True)
+        self._context = context
+        self.pypi_catalog = pypi_catalog
         self.cpu = cpu
         self.disk = disk
         self.output = output
 
+    @cached_property
+    def context(self) -> shellsim.Context:
+        if shellsim is None:
+            raise MachineStartupRefused(SHELLSIM_EXTRA_REQUIRED)
+        if self._context is not None:
+            return self._context
+        return shellsim.Context(
+            pypi_catalog=self.pypi_catalog,
+            trusted_precompiled=self.pypi_catalog in (None, shellsim.DEFAULT_PYPI_CATALOG),
+        )
+
     def _check_spec(self, spec: MachineSpec) -> PackageSpec:
+        if shellsim is None:
+            raise UnsupportedMachineSpec(SHELLSIM_EXTRA_REQUIRED)
         if spec.cpus is not None or spec.gpus:
             raise UnsupportedMachineSpec("ShellSim does not provide host CPU or GPU allocations")
         if not isinstance(spec.source, PackageSpec):
             raise UnsupportedMachineSpec("ShellSim requires a PackageSpec source")
-        if spec.network is not NetworkPolicy.DENY:
-            raise UnsupportedMachineSpec("ShellSim has no guest network")
         return spec.source
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        self._check_spec(spec)
-        check_execution_requirements(
-            requirements,
+    def matches(self, spec: MachineSpec) -> bool:
+        try:
+            self._check_spec(spec)
+        except UnsupportedMachineSpec:
+            return False
+        return matches_execution_requirements(
             spec,
-            semantics=CommandSemantics.SHELL_SIMULATOR,
             capabilities=SHELL_SIMULATOR_CAPABILITIES,
             image_reference=None,
+            backend=self.backend,
         )
 
     async def create(self, spec: MachineSpec) -> ShellSimMachine:

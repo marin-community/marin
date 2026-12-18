@@ -9,7 +9,6 @@ import torch
 from omegaconf import DictConfig
 from torch import Tensor
 
-from marinskyrl.runtime_options import AdvantageEstimator
 from skyrl_train.config.objective_spec import off_policy_correction
 from skyrl_train.objective.correction import compute_correction
 from skyrl_train.rollouts.buffer import RowFacts
@@ -84,6 +83,7 @@ def _facts_shaping_metrics(facts: Sequence[RowFacts]) -> dict[str, float]:
         else None
     )
     incidence = [value for group in facts for value in group.loop_incidence]
+    family_hits = [value for group in facts for value in group.loop_family_hits]
     groups = shaping_groups(last, len(lengths))
     violations = [value for group in facts for value in group.reasoning_span_violations]
     token_penalties = [value for group in facts for value in group.reasoning_span_token_penalties]
@@ -99,6 +99,7 @@ def _facts_shaping_metrics(facts: Sequence[RowFacts]) -> dict[str, float]:
         charged_loop_advantages=[],
         reasoning_span_token_penalties=[sum(token_penalties[row] for row in rows) for rows in groups],
         reasoning_span_incidence=[any(violations[row] for row in rows) for rows in groups],
+        loop_family_incidence=[family_hits[rows[-1]] for rows in groups],
     )
 
 
@@ -144,7 +145,9 @@ def _domain_reward_metrics(data_sources: List[str | None], rewards: List[float])
     return metrics
 
 
-def reward_metrics(facts: Sequence[RowFacts], uids: Sequence[str], *, n_samples_per_prompt: int) -> dict[str, float]:
+def reward_metrics(
+    facts: Sequence[RowFacts], uids: Sequence[str], *, n_samples_per_prompt: int, step_wise: bool = False
+) -> dict[str, float]:
     """Report graded reward, pass, verifier, and domain values from row facts."""
     token_rewards = any(group.fields.token_rewards for group in facts)
     has_unshaped = any("unshaped_rewards" in group.fields.present for group in facts)
@@ -160,7 +163,8 @@ def reward_metrics(facts: Sequence[RowFacts], uids: Sequence[str], *, n_samples_
             if empty_promoted and not has_unshaped and group.verifier_task_pass[row] is None:
                 passed = False
             passes.append(passed)
-            graded.append(group.graded[row])
+            # Final turns determine group rewards, but every turn contributes rollout tokens.
+            graded.append(group.graded[row] and (not step_wise or group.is_last_step[row]))
             scores.append(group.verifier_scores[row] if group.verifier_scores is not None else None)
             agents.append(group.verifier_agents[row] if group.verifier_agents is not None else None)
             sources.append(group.data_sources[row] if group.data_sources is not None else None)
@@ -173,13 +177,19 @@ def reward_metrics(facts: Sequence[RowFacts], uids: Sequence[str], *, n_samples_
         grouped_rewards[uids[index]].append(sign_totals[index])
         if scores[index] is not None and isinstance(agents[index], str):
             by_agent[_domain_metric_source_key(agents[index])].append(scores[index])
+    informative = {uid for uid, values in grouped_rewards.items() if max(values) > min(values)}
+    # These are rollout loss masks, before trajectory selection or learner-side masking.
+    loss_tokens = [int(count) for group in facts for count in group.loss_tokens]
+    informative_tokens = sum(count for uid, count in zip(uids, loss_tokens, strict=True) if uid in informative)
     metrics = {
         f"reward/avg_pass_at_{n_samples_per_prompt}": sum(any(values) for values in grouped_passes.values())
         / len(grouped_passes),
         "reward/avg_raw_reward": fsum(average_totals[index] for index in indices) / len(indices),
-        "reward/informative_group_fraction": sum(max(values) > min(values) for values in grouped_rewards.values())
-        / len(grouped_rewards),
+        "reward/informative_group_fraction": len(informative) / len(grouped_rewards),
+        "reward/informative_tokens": informative_tokens,
     }
+    if total_tokens := sum(loss_tokens):
+        metrics["reward/informative_token_fraction"] = informative_tokens / total_tokens
     if any(group.verifier_scores is not None for group in facts):
         coverage, average = verifier_score_summary([scores[index] for index in indices])
         metrics["reward/verifier_score_coverage"] = coverage
@@ -267,22 +277,20 @@ def forward_metrics(
 def advantage_metrics(
     batch: TrainingInputBatch,
     *,
-    algorithm: DictConfig,
-    reduction: MetricReduction = LocalReduction(),
     step_wise: bool,
+    reduction: MetricReduction = LocalReduction(),
     group_scores: tuple[Sequence[str], Tensor] | None = None,
 ) -> dict[str, float]:
     """Report reward and advantage diagnostics for finalized training credit."""
-    metrics = {}
     rows = batch.batch_size - batch.metadata.get("pad_size", 0)
-    uids, group_rewards = (
-        (batch.metadata["uids"][:rows], batch["rewards"][:rows]) if group_scores is None else group_scores
-    )
-    if algorithm.advantage_estimator == AdvantageEstimator.GRPO and not step_wise:
-        metrics["reward/zero_std_group_fraction"] = _zero_std_group_fraction(uids, group_rewards.sum(-1))
-    rewards = batch["rewards"].sum(-1)[:rows]
+    uids = batch.metadata["uids"][:rows]
+    rewards = batch["rewards"][:rows].sum(-1)
     if step_wise:
-        rewards = rewards[batch["is_last_step"][:rows]]
+        final_steps = batch["is_last_step"][:rows].bool()
+        uids = [uid for uid, is_final in zip(uids, final_steps.tolist(), strict=True) if is_final]
+        rewards = rewards[final_steps]
+    group_uids, group_rewards = (uids, rewards) if group_scores is None else group_scores
+    metrics = {"reward/zero_std_group_fraction": _zero_std_group_fraction(group_uids, group_rewards)}
     advantages = torch.masked_select(batch["advantages"][:rows], batch["response_mask"][:rows].bool())
     average_reward = reduction.mean(rewards)
     average_advantage = reduction.mean(advantages)
@@ -300,6 +308,19 @@ def advantage_metrics(
             "loss/avg_raw_advantages_abs": average_absolute,
         }
     )
+    return metrics
+
+
+def final_advantage_metrics(
+    batch: TrainingInputBatch, *, reduction: MetricReduction = LocalReduction()
+) -> dict[str, float]:
+    """Count actions with nonzero credit after normalization, loop penalties, and teacher credit."""
+    trained = batch["loss_mask"] > 0
+    counts = torch.stack((trained.count_nonzero(), (trained & (batch["advantages"] != 0)).count_nonzero()))
+    total, nonzero = reduction.combine(counts, "sum").tolist()
+    metrics = {"rollout/nonzero_advantage_tokens": nonzero}
+    if total:
+        metrics["rollout/nonzero_advantage_token_fraction"] = nonzero / total
     return metrics
 
 

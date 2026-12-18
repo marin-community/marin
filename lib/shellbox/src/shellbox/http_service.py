@@ -4,26 +4,39 @@
 """Expose a bounded host HTTP capability inside a machine without network egress."""
 
 import asyncio
+import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+import math
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from shellbox import http_service_guest
-from shellbox.machine import Command, Machine, ProcessMachine, ProcessSession, UnsupportedMachineSpec
+from shellbox.machine import Command, Machine, MachineCapability, ProcessMachine, ProcessSession, UnsupportedMachineSpec
 from shellbox.process_session import finish_owned, own_cleanup
 
 logger = logging.getLogger(__name__)
 MAX_BODY = http_service_guest.MAX_BODY
 MAX_PENDING = http_service_guest.MAX_PENDING
 MAX_PATH = http_service_guest.MAX_PATH
+REQUEST_TIMEOUT = http_service_guest.REQUEST_TIMEOUT
 WIRE_LIMIT = http_service_guest.WIRE_LIMIT
 TRANSPORT_TIMEOUT = 30
 CLEANUP_TIMEOUT = 5
+ENDED_STDERR_BYTES = 2048
+HTTP_SERVICE_CAPABILITIES = (
+    MachineCapability.PERSISTENT_PROCESS | MachineCapability.PYTHON | MachineCapability.ISOLATED_LOOPBACK
+)
+"""Requirements for exposing a host capability only in the requesting guest's network namespace."""
+
+
+class HttpServiceEnded(ConnectionError):
+    """The sandbox's HTTP service process exited, so the guest can no longer reach the host handler."""
 
 
 @dataclass(frozen=True)
@@ -79,14 +92,20 @@ class _Frames:
                 raise ValueError("Sandbox HTTP frame exceeds its limit")
             data = await self.session.read(min(65536, WIRE_LIMIT - len(self.buffer)))
             if not data:
-                raise RuntimeError("Sandbox HTTP service process ended")
+                stderr = self.session.stderr[-ENDED_STDERR_BYTES:].decode(errors="replace")
+                raise HttpServiceEnded(f"Sandbox HTTP service process ended; stderr: {stderr!r}")
             self.buffer.extend(data)
 
 
-async def _response(handler: Callable[[HttpRequest], Awaitable[HttpResponse]], request: _RequestFrame) -> _ResponseFrame:
+async def _response(
+    handler: Callable[[HttpRequest], Awaitable[HttpResponse]],
+    request: _RequestFrame,
+    *,
+    timeout: float,
+) -> _ResponseFrame:
     try:
         response = await asyncio.wait_for(
-            handler(HttpRequest(request.method, request.path, request.body)), timeout=http_service_guest.REQUEST_TIMEOUT
+            handler(HttpRequest(request.method, request.path, request.body)), timeout=timeout
         )
         return _ResponseFrame(
             id=request.id, status=response.status, body=response.body, content_type=response.content_type
@@ -122,7 +141,12 @@ def _handler_finished(task: asyncio.Task) -> None:
         task.exception()
 
 
-async def _pump(frames: _Frames, handler: Callable[[HttpRequest], Awaitable[HttpResponse]]) -> None:
+async def _pump(
+    frames: _Frames,
+    handler: Callable[[HttpRequest], Awaitable[HttpResponse]],
+    *,
+    request_timeout: float,
+) -> None:
     pending: dict[str, asyncio.Task[_ResponseFrame]] = {}
     receive = asyncio.create_task(frames.receive())
     try:
@@ -139,7 +163,7 @@ async def _pump(frames: _Frames, handler: Callable[[HttpRequest], Awaitable[Http
                 request = _RequestFrame.model_validate_json(receive.result())
                 if request.id in pending or len(pending) >= MAX_PENDING:
                     raise ValueError("Duplicate sandbox HTTP request or pending request limit exceeded")
-                pending[request.id] = asyncio.create_task(_response(handler, request))
+                pending[request.id] = asyncio.create_task(_response(handler, request, timeout=request_timeout))
                 receive = asyncio.create_task(frames.receive())
     finally:
         await finish_owned(own_cleanup(_cancel({receive, *pending.values()})))
@@ -152,6 +176,7 @@ async def serve_http(
     *,
     port: int,
     task_group: asyncio.TaskGroup,
+    request_timeout: float | None = None,
 ) -> AsyncIterator[str]:
     """Run a host handler behind one foreground machine-local HTTP listener.
 
@@ -163,10 +188,13 @@ async def serve_http(
     """
     if not 1 <= port <= 65535:
         raise ValueError("HTTP service port is out of range")
+    effective_timeout = REQUEST_TIMEOUT if request_timeout is None else request_timeout
+    if not math.isfinite(effective_timeout) or effective_timeout <= 0:
+        raise ValueError("HTTP service request timeout must be positive and finite")
     if not isinstance(machine, ProcessMachine):
         raise UnsupportedMachineSpec("HTTP services require persistent process sessions")
     source = Path(http_service_guest.__file__).read_text()
-    session = await machine.open_process(Command(("python3", "-u", "-c", source, str(port))))
+    session = await machine.open_process(Command(("python3", "-u", "-c", source, str(port), str(effective_timeout))))
     pump: asyncio.Task[None] | None = None
     primary: BaseException | None = None
 
@@ -174,7 +202,7 @@ async def serve_http(
         frames = _Frames(session)
         async with asyncio.timeout(TRANSPORT_TIMEOUT):
             _ReadyFrame.model_validate_json(await frames.receive())
-        pump = task_group.create_task(_pump(frames, handler))
+        pump = task_group.create_task(_pump(frames, handler, request_timeout=effective_timeout))
         yield f"http://127.0.0.1:{port}"
     except BaseException as error:
         primary = error
@@ -199,3 +227,44 @@ async def serve_http(
             if primary is None:
                 raise
             primary.add_note(f"HTTP service cleanup interrupted or failed ({type(error).__name__})")
+
+
+@asynccontextmanager
+async def forward_http_posts(
+    machine: Machine,
+    *,
+    port: int,
+    upstream: str,
+    routes: Mapping[str, str],
+    headers: Mapping[str, str],
+    timeout: float,
+    rewrite_body: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+) -> AsyncIterator[None]:
+    """Forward only the declared POST routes using host-supplied headers, optionally rewriting each JSON body."""
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=headers) as client:
+
+        async def forward(request: HttpRequest) -> HttpResponse:
+            target = routes.get(request.path)
+            if request.method != "POST" or target is None:
+                return HttpResponse(404, b"{}")
+            content = request.body
+            if rewrite_body is not None:
+                content = json.dumps(rewrite_body(request.path, json.loads(content))).encode()
+            async with client.stream("POST", upstream.rstrip("/") + target, content=content) as response:
+                if not response.is_success:
+                    return HttpResponse(response.status_code, b'{"error":"upstream request failed"}')
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > MAX_BODY:
+                        return HttpResponse(502, b'{"error":"upstream response exceeded limit"}')
+                    body.extend(chunk)
+                return HttpResponse(response.status_code, bytes(body))
+
+        try:
+            async with asyncio.TaskGroup() as services:
+                async with serve_http(machine, forward, port=port, task_group=services):
+                    yield
+        except BaseExceptionGroup as errors:
+            if len(errors.exceptions) == 1:
+                raise errors.exceptions[0]  # noqa: B904
+            raise

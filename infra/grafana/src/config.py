@@ -10,7 +10,7 @@ per entry and addresses it by name in the URL path.
 import dataclasses
 import os
 
-# Port finelog listens on, set in lib/finelog/config/{marin,marin-dev}.yaml.
+# Port finelog listens on, set in lib/finelog/config/marin-cw.yaml.
 FINELOG_PORT = 10001
 
 # Port the Iris controller's HTTP/RPC surface listens on.
@@ -36,6 +36,7 @@ GITHUB_USER_AGENT = "marin-grafana-bridge"
 OPERATOR_BEHAVIOR_LABEL = "operator_behavior"
 DEFAULT_OPERATOR_BEHAVIOR = "default"
 HERO_OPERATOR_BEHAVIOR = "hero"
+STORAGE_OPERATOR_BEHAVIOR = "storage"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -44,6 +45,32 @@ class GithubAppCredentials:
 
     client_id: str
     private_key: str  # PEM
+
+
+@dataclasses.dataclass(frozen=True)
+class CloudflareAccessCredentials:
+    """Cloudflare Zero Trust Access service-token headers for Iris Hub."""
+
+    client_id: str
+    client_secret: str
+
+
+@dataclasses.dataclass(frozen=True)
+class StaticFinelogAuth:
+    """Static bearer token for Finelog Hub."""
+
+    token: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Ed25519FinelogAuth:
+    """Ed25519 private key (PKCS#8 PEM) for minting short-lived Finelog Hub JWTs."""
+
+    private_key_pem: str
+    issuer: str = "grafana"
+
+
+type FinelogAuth = StaticFinelogAuth | Ed25519FinelogAuth
 
 
 # Ferry runs fetched per tier; commits scanned for the build panel.
@@ -55,8 +82,10 @@ BUILD_HISTORY = 100
 class ClusterTarget:
     """A cluster the bridge can query.
 
-    instance_filter selects the finelog VM; controller_filter selects the Iris
-    controller VM. Both are GCE list filters resolved to an internal IP.
+    When ``finelog_url`` or ``iris_url`` is set, the bridge connects directly to
+    that HTTP(S) base URL instead of resolving a GCE VM internal IP. Otherwise
+    ``instance_filter`` selects the finelog VM and ``controller_filter`` selects
+    the Iris controller VM via GCE discovery.
     """
 
     name: str
@@ -64,6 +93,8 @@ class ClusterTarget:
     zone: str
     instance_filter: str
     controller_filter: str
+    finelog_url: str | None = None
+    iris_url: str | None = None
 
 
 CLUSTERS: tuple[ClusterTarget, ...] = (
@@ -73,13 +104,6 @@ CLUSTERS: tuple[ClusterTarget, ...] = (
         zone="us-central1-a",
         instance_filter="name = finelog-marin",
         controller_filter="labels.iris-marin-controller=true AND status=RUNNING",
-    ),
-    ClusterTarget(
-        name="marin-dev",
-        project="hai-gcp-models",
-        zone="us-central1-a",
-        instance_filter="name = finelog-marin-dev",
-        controller_filter="labels.iris-marin-dev-controller=true AND status=RUNNING",
     ),
 )
 
@@ -93,7 +117,7 @@ class K8sClusterTarget:
 
 
 # All requests authenticate with the single org-wide CW read-role token from the
-# CW_READ_TOKEN env var (Secret Manager: marin-grafana-cw-read-token).
+# CW_READ_TOKEN env var (OpenBao: secret/grafana/cw-read-token).
 K8S_CLUSTERS: tuple[K8sClusterTarget, ...] = (
     K8sClusterTarget("cw-us-east-02a", "https://208261-34513e48.k8s.us-east-02a.coreweave.com"),
     K8sClusterTarget("cw-us-east-08a", "https://208261-d2cd61ed.k8s.us-east-08a.coreweave.com"),
@@ -224,6 +248,12 @@ class BridgeConfig:
     cw_read_token: str | None
     # None keeps the webhook route disabled outside the production deployment.
     loom_alerts: LoomAlertConfig | None
+    # Cluster targets after overlaying any <CLUSTER>_FINELOG_URL / <CLUSTER>_IRIS_URL env vars.
+    clusters: tuple[ClusterTarget, ...]
+    # Cloudflare Access service-token credentials for URL-addressed Iris targets.
+    cf_access_credentials: CloudflareAccessCredentials | None
+    # Optional bearer auth (static token or Ed25519 signing key) for URL-addressed Finelog targets.
+    finelog_auth: FinelogAuth | None
 
     @staticmethod
     def from_environment() -> "BridgeConfig":
@@ -236,9 +266,11 @@ class BridgeConfig:
             repository = os.environ.get("LOOM_ALERT_REPOSITORY")
             if not profile or not repository:
                 raise ValueError("LOOM_ALERT_PROFILE and LOOM_ALERT_REPOSITORY are required when LOOM_ALERT_URL is set")
-            # The bridge is the only thing that announces critical alerts now that
-            # Grafana's own Slack receiver is gone, so a missing token would take
-            # alerting down silently. Fail the boot instead.
+            # With LOOM_ALERT_URL set, the bridge posts the Slack message for each
+            # alert, because the Loom session needs its ts. contact-points.yaml then
+            # routes to /alerts/loom instead of its native Slack receivers, so each
+            # alert gets one message. A missing token would stop that delivery
+            # silently, so fail the boot.
             # Both are stripped: a secret payload created from a shell pipeline
             # usually carries a trailing newline, and it would otherwise reach an
             # Authorization header and a request body verbatim.
@@ -258,6 +290,10 @@ class BridgeConfig:
         return BridgeConfig(
             max_rows=int(os.environ.get("GRAFANA_BRIDGE_MAX_ROWS", "200000")),
             cache_ttl=float(os.environ.get("GRAFANA_BRIDGE_CACHE_TTL", "20")),
+            # Keep the 20s Finelog deadline every other consumer shares: the RL
+            # board's entry paths open over at most one hour, whose engine
+            # queries measured 10.8-12.5s, and a longer limit would also delay
+            # every other dashboard and relay consumer.
             query_timeout_ms=int(os.environ.get("GRAFANA_BRIDGE_QUERY_TIMEOUT_MS", "20000")),
             iris_cache_ttl=float(os.environ.get("GRAFANA_BRIDGE_IRIS_CACHE_TTL", "15")),
             github_cache_ttl=float(os.environ.get("GRAFANA_BRIDGE_GITHUB_CACHE_TTL", "60")),
@@ -266,7 +302,65 @@ class BridgeConfig:
             github_app_credentials=_github_app_credentials(),
             cw_read_token=(os.environ.get("CW_READ_TOKEN") or "").strip() or None,
             loom_alerts=loom_alerts,
+            clusters=clusters_from_environment(),
+            cf_access_credentials=_cloudflare_access_credentials(),
+            finelog_auth=_finelog_auth(),
         )
+
+
+# The finelog federation hub's cluster: it sees the whole fleet and serves the fleet-wide routes.
+FINELOG_HUB_CLUSTER = "marin"
+
+
+def _http_url_env(name: str) -> str | None:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return None
+    if not raw.startswith(("http://", "https://")):
+        raise ValueError(f"{name} must start with http:// or https://, got {raw!r}")
+    return raw.rstrip("/")
+
+
+def clusters_from_environment(base: tuple[ClusterTarget, ...] = CLUSTERS) -> tuple[ClusterTarget, ...]:
+    """Overlay direct HTTP(S) URL overrides from the environment onto CLUSTERS."""
+    resolved: list[ClusterTarget] = []
+    for cluster in base:
+        prefix = cluster.name.upper().replace("-", "_")
+        finelog_url = _http_url_env(f"{prefix}_FINELOG_URL")
+        iris_url = _http_url_env(f"{prefix}_IRIS_URL")
+        if finelog_url is not None or iris_url is not None:
+            cluster = dataclasses.replace(
+                cluster,
+                finelog_url=finelog_url if finelog_url is not None else cluster.finelog_url,
+                iris_url=iris_url if iris_url is not None else cluster.iris_url,
+            )
+        resolved.append(cluster)
+    return tuple(resolved)
+
+
+def _cloudflare_access_credentials() -> CloudflareAccessCredentials | None:
+    """Resolve Cloudflare Access service-token credentials; fail fast on a partial set."""
+    client_id = (os.environ.get("CF_ACCESS_CLIENT_ID") or "").strip() or None
+    client_secret = (os.environ.get("CF_ACCESS_CLIENT_SECRET") or "").strip() or None
+    if client_id and client_secret:
+        return CloudflareAccessCredentials(client_id, client_secret)
+    if client_id or client_secret:
+        raise ValueError("Cloudflare Access auth needs CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET together")
+    return None
+
+
+def _finelog_auth() -> FinelogAuth | None:
+    """Resolve optional Finelog Hub bearer auth; fail fast if both modes are set."""
+    bearer_token = (os.environ.get("FINELOG_BEARER_TOKEN") or "").strip() or None
+    signing_key = (os.environ.get("FINELOG_SIGNING_KEY") or "").strip() or None
+    if bearer_token and signing_key:
+        raise ValueError("Set at most one of FINELOG_BEARER_TOKEN or FINELOG_SIGNING_KEY")
+    if bearer_token:
+        return StaticFinelogAuth(bearer_token)
+    if signing_key:
+        issuer = (os.environ.get("FINELOG_SIGNING_ISSUER") or "").strip() or "grafana"
+        return Ed25519FinelogAuth(signing_key, issuer=issuer)
+    return None
 
 
 def _github_app_credentials() -> GithubAppCredentials | None:

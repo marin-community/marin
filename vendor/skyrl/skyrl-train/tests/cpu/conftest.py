@@ -1,6 +1,7 @@
 import json
 import multiprocessing
 import os
+import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,20 +24,15 @@ import zstandard  # noqa: E402
 from marinskyrl.environment_contract import TrainingType  # noqa: E402
 from skyrl_train import telemetry as training_telemetry  # noqa: E402
 from skyrl_train.distillation import ChosenTokenTeacherEvidence  # noqa: E402
-from skyrl_train.trajectory_runners.types import TrajectoryID, VerifierTestCollection  # noqa: E402
-from tests.cpu.cat_count_policy import download_policy  # noqa: E402
 from tests.cpu.task_specs import lowered_task  # noqa: E402
 from tests.cpu.util import stub_megatron_modules  # noqa: E402
 
 
 @pytest.fixture(scope="session")
-def cat_count_policy(pytestconfig) -> Path:
-    if not os.environ.get("AWS_ACCESS_KEY_ID"):
-        pytest.skip("CatCount CPU canary: S3 credentials unavailable (e.g. fork PR); policy is not pretrained in CI")
-    directory = Path(pytestconfig.cache.mkdir("cat_count_policy")) / "llama-530k-v1"
-    directory.mkdir(exist_ok=True)
-    download_policy(directory)
-    print("CAT_COUNT_POLICY source=s3")
+def cat_count_policy(tmp_path_factory) -> Path:
+    directory = tmp_path_factory.mktemp("cat_count_policy")
+    script = Path(__file__).resolve().parents[2] / "examples/cat_count/cpu_canary.py"
+    subprocess.run([sys.executable, str(script), "--out", str(directory)], check=True)
     return directory
 
 
@@ -166,27 +162,6 @@ def local_distillation_config():
         return config
 
     return configure
-
-
-@pytest.fixture
-def verifier_test_collection_factory():
-    def build(trial: int, outcomes: dict[str, str], *, complete: bool = True) -> VerifierTestCollection:
-        return {
-            "parser": "test",
-            "complete": complete,
-            "tests": [
-                {
-                    "record_id": f"trial-{trial}:{test_id}",
-                    "trial_id": TrajectoryID(instance_id="task", repetition_id=trial),
-                    "test_id": test_id,
-                    "outcome": outcome,
-                    "output": f"{test_id}: {outcome}",
-                }
-                for test_id, outcome in outcomes.items()
-            ],
-        }
-
-    return build
 
 
 def _kill_registry_actors() -> None:

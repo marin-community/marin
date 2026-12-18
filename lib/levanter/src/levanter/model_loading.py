@@ -29,7 +29,7 @@ from haliax.partitioning import ResourceMapping
 from levanter.checkpoint import discover_latest_checkpoint, load_checkpoint, resolve_checkpoint
 from levanter.compat.hf_checkpoints import HFCompatConfig, RepoRef
 from levanter.model_cache import resolve_cached_model_path
-from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
+from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.utils.jax_utils import use_cpu_device
 
 # Sub-path under the region-local TTL bucket mirrored HuggingFace snapshots are written to.
@@ -45,7 +45,6 @@ def load_levanter_checkpoint(
     Vocab: Axis,
     axis_mapping: ResourceMapping,
     key: jax.Array,
-    placement: ModelPlacement | None = None,
 ) -> LmHeadModel:
     """Load and shard an ``LmHeadModel`` from a local Levanter checkpoint.
 
@@ -66,19 +65,12 @@ def load_levanter_checkpoint(
         Vocab: Vocabulary axis used to build the model template.
         axis_mapping: Resource mapping the model is sharded with.
         key: PRNG key for building the model template.
-        placement: Framework mappings for a config with explicit parameter placement.
     """
     if model_config.owns_parameter_placement:
-        if placement is None:
-            raise ValueError("An explicitly placed checkpoint requires model placement")
         resolved = resolve_checkpoint(checkpoint)
-        source_vocab = model_config.checkpoint_vocab_size(resolved.metadata)
-        if source_vocab is not None:
-            if Vocab.size > source_vocab:
-                raise ValueError("Tokenizer vocabulary exceeds the checkpoint vocabulary")
-            Vocab = Vocab.resize(source_vocab)
+        Vocab = model_config.checkpoint_vocab(Vocab, resolved.metadata)
         mesh = jax.sharding.get_mesh()
-        model = eqx.filter_eval_shape(model_config.build_for_mesh, Vocab, key=key, placement=placement)
+        model = eqx.filter_eval_shape(model_config.build, Vocab, key=key)
         return load_checkpoint(model, resolved.path, subpath="model", mesh=mesh)
 
     resolved = discover_latest_checkpoint(checkpoint) or checkpoint
@@ -95,7 +87,6 @@ def load_hf_checkpoint(
     axis_mapping: ResourceMapping,
     tokenizer,
     compute_dtype: jnp.dtype | None,
-    placement: ModelPlacement | None = None,
     cache_ttl_days: int = _DEFAULT_HF_CACHE_TTL_DAYS,
 ) -> LmHeadModel:
     """Load and shard an ``LmHeadModel`` from a HuggingFace checkpoint.
@@ -112,7 +103,6 @@ def load_hf_checkpoint(
         tokenizer: Tokenizer the HuggingFace converter is bound to.
         compute_dtype: Named-model load dtype. Native masters are loaded in FP32 and cast
             to computation precision by the evaluation caller.
-        placement: Framework mappings for a config with explicit parameter placement.
         cache_ttl_days: TTL for the region-local mirror of a HuggingFace repo id. ``<= 0``
             disables mirroring (the repo loads directly from HuggingFace). Ignored for
             ``hf://`` and object-store paths.
@@ -123,26 +113,13 @@ def load_hf_checkpoint(
     resolved = resolve_cached_model_path(checkpoint, cache_ttl_days=cache_ttl_days, cache_prefix=_HF_CACHE_PREFIX)
     ref = RepoRef.from_string(resolved)
     converter = model_config.hf_checkpoint_converter_for_source(ref, tokenizer)
-    if model_config.owns_parameter_placement:
-        if placement is None:
-            raise ValueError("An explicitly placed HF checkpoint requires model placement")
-        hf_config = converter.default_hf_config
-        Vocab = model_config.hf_checkpoint_vocab(hf_config, converter.Vocab)
-        template = eqx.filter_eval_shape(
-            model_config.build_for_mesh, Vocab, key=jax.random.PRNGKey(0), placement=placement
-        )
-        model = converter.load_pretrained(
-            model_config.model_type,
-            ref=ref,
-            config=model_config,
-            axis_mapping=axis_mapping,
-            dtype=jnp.float32,
-            model_template=template,
-        )
-    else:
-        model = converter.load_pretrained(
-            model_config.model_type, ref=ref, axis_mapping=axis_mapping, dtype=compute_dtype
-        )
+    model = converter.load_pretrained(
+        model_config.model_type,
+        ref=ref,
+        config=model_config if model_config.owns_parameter_placement else None,
+        axis_mapping=axis_mapping,
+        dtype=jnp.float32 if model_config.owns_parameter_placement else compute_dtype,
+    )
     # `load_pretrained` is typed as the broad `ModelWithHfSerializationMixin`, but loading a
     # config's `model_type` always yields an `LmHeadModel` at runtime.
     return cast(LmHeadModel, model)

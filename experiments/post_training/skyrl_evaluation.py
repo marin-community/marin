@@ -1,59 +1,83 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Resolve completed SkyRL policies for experiment evaluations."""
+"""Bind model artifacts to the evaluation pipeline."""
 
+import json
 from dataclasses import replace
 
+from evalrecords.records import CheckpointSamplingDefaults, RLAttemptRef
 from marin.evaluation.model_config import ModelConfig
-from marin.execution.lazy import ArtifactStep, StepContext, artifact_identity
-from marin.rl.skyrl import SkyRLRun
+from marin.execution.lazy import ArtifactStep, StepContext
+from marin.rl.skyrl import SkyRLModelSource, SkyRLPolicyModel
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.evals import EvaluationDefinition
+from experiments.evaluation.launch import DEFAULT_EVAL_CONCURRENCY
 from experiments.evaluation.pipeline import EvaluationResult, eval_step
-
-SKYRL_POLICY_LOCATION = "<skyrl-policy>"
-
-
-def resolve_skyrl_model(ctx: StepContext, source: ArtifactStep[SkyRLRun], model: ModelConfig) -> ModelConfig:
-    """Resolve a terminal policy's export URI and tokenizer in an evaluation step."""
-    if model.location != SKYRL_POLICY_LOCATION:
-        raise ValueError(f"SkyRL evaluation model location must be {SKYRL_POLICY_LOCATION!r}")
-    if model.tokenizer is None:
-        raise ValueError("SkyRL evaluation models require an explicit Hugging Face tokenizer")
-
-    if ctx.is_fingerprint:
-        return replace(model, location=f"{artifact_identity(source)}/policy", identity=artifact_identity(source))
-    terminal = ctx.resolved(source)
-    if terminal.hf_model_uri is None:
-        raise ValueError("SkyRL evaluation requires skyrl_step(..., export_hf=True)")
-    return replace(
-        model,
-        location=terminal.hf_model_uri,
-        identity=artifact_identity(source),
-        tokenizer=terminal.tokenizer_uri,
-        tokenizer_revision=terminal.tokenizer_revision,
-    )
+from vendor.skyrl.marinskyrl.hf_model import GENERATION_CONFIG_NAME
 
 
-def skyrl_eval_step(
-    source: ArtifactStep[SkyRLRun],
-    model: ModelConfig,
+def read_checkpoint_sampling_defaults(export_path: str) -> CheckpointSamplingDefaults | None:
+    """Read the exported policy's sampling defaults when it declares them."""
+    try:
+        config = json.loads((StoragePath(export_path) / GENERATION_CONFIG_NAME).read_text())
+    except FileNotFoundError:
+        return None
+    defaults = CheckpointSamplingDefaults.model_validate(config)
+    return defaults if defaults.temperature is not None or defaults.top_p is not None else None
+
+
+def evaluate_model(
+    model: SkyRLModelSource,
+    serving: ModelConfig,
     evals: tuple[EvaluationDefinition, ...],
     *,
     version: str,
     accelerator: str | None,
     submission_cluster: str,
     federated_cluster: str | None,
+    max_concurrent: int = DEFAULT_EVAL_CONCURRENCY,
+    rl_attempt: RLAttemptRef | None = None,
 ) -> ArtifactStep[EvaluationResult]:
-    """Build an evaluation that resolves a completed SkyRL policy export."""
+    """Evaluate an artifact using a serving config with an empty location."""
+    if serving.location or any(
+        value is not None
+        for value in (serving.revision, serving.identity, serving.tokenizer, serving.tokenizer_revision)
+    ):
+        raise ValueError("Evaluation location, revision, identity, tokenizer and tokenizer_revision come from the model")
+
+    def resolve_model(ctx: StepContext) -> ModelConfig:
+        resolved = model.resolve(ctx)
+        return replace(
+            serving,
+            location=resolved.uri,
+            identity=resolved.identity,
+            tokenizer=resolved.tokenizer_uri or resolved.uri,
+            tokenizer_revision=resolved.tokenizer_revision,
+        )
+
+    def resolve_rl_attempt(ctx: StepContext) -> RLAttemptRef | None:
+        reference = rl_attempt
+        if isinstance(model, SkyRLPolicyModel):
+            run = ctx.resolved(model.step)
+            if run.run_id is None or run.attempt_id is None:
+                return None
+            reference = RLAttemptRef(run_id=run.run_id, attempt_id=run.attempt_id, step=run.global_step)
+        if reference is None:
+            return None
+        defaults = read_checkpoint_sampling_defaults(model.resolve(ctx).uri)
+        return reference.model_copy(update={"sampling_defaults": defaults})
+
     return eval_step(
-        model,
+        serving,
         evals,
         version=version,
-        deps=(source,),
-        resolve_model=lambda ctx: resolve_skyrl_model(ctx, source, model),
+        deps=model.deps(),
+        resolve_model=resolve_model,
+        resolve_rl_attempt=resolve_rl_attempt,
         accelerator=accelerator,
         submission_cluster=submission_cluster,
         federated_cluster=federated_cluster,
+        max_concurrent=max_concurrent,
     )

@@ -13,6 +13,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
 from taskcompendium.grader import verifyit_package
@@ -20,6 +21,7 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
+    GraderMachine,
     PlainText,
     ResourceGroups,
     TaskSpec,
@@ -47,7 +49,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
     archive_files,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 SCORER_RUNNERS = {
     "be1931919ee22ef704f565126353e7edec7b864dbd4a36590ab34593dd2004c7": (
@@ -132,6 +134,18 @@ sequence distinctions matter. Check answer extraction and unit handling under ve
 """
 
 
+TASKTROVE_GOLD_FIXES: dict[str, str] = {
+    "Nemotron-RL-Math-v2-0332aa73dacb.tar.gz": "March 9, 2009",
+    "Nemotron-RL-Math-v2-b97b5d3650fd.tar.gz": "March 9, 2009",
+    "Nemotron-RL-Math-v2-2278ee244d4b.tar.gz": "4",
+    "Nemotron-RL-Math-v2-193f724c8983.tar.gz": "4",
+}
+"""Hand-verified reference corrections for TaskTrove math archives, keyed by archive path (#12723):
+one million minutes after April 15, 2007 noon is March 9, 2009 (the shipped gold is the bare day
+number, which rejects the full date), and an island map where at most three countries meet at a point
+needs 4 colors (bridged cubic planar maps are not 3-edge-colorable); both coloring archives ship 3."""
+
+
 @dataclass(frozen=True)
 class MathConverter:
     """Convert a math archive, cutting ``sections`` from the prompt and applying ``phrases`` in order."""
@@ -153,6 +167,11 @@ class MathConverter:
         expected = data.get("expected_answer")
         if not isinstance(expected, str) or not expected.strip():
             return unsupported("unsupported_answer_contract", "A nonempty typed math reference is required")
+        corrected = TASKTROVE_GOLD_FIXES.get(str(row.data.get("path", "")))
+        if corrected is not None:
+            data = {**data, "expected_answer": corrected, "shipped_expected_answer": expected}
+            files = {**files, VERIFIER_DATA: json.dumps(data).encode()}
+            expected = corrected
         try:
             math_type = MathType(data.get("answer_type"))
         except ValueError as error:
@@ -174,7 +193,7 @@ class MathConverter:
                 inline_resource("verifier_data.json", files[VERIFIER_DATA]),
                 inline_resource("source/test.sh", runner),
             ),
-            environment=required_grader_environment(context),
+            placement=GraderMachine(environment=required_grader_environment(context)),
         )
         task = TaskSpec(
             id=row.id,
@@ -220,6 +239,8 @@ class MathSource:
     convert: MathConverter
     rubric: str
     info: SourceInfo = field(kw_only=True)
+    version: str = "2"
+    """Recipe version; bumped when a source's conversion is repaired so its variant re-mints."""
 
 
 SOURCES = (
@@ -228,15 +249,21 @@ SOURCES = (
         "laion__nemotron-gym-math-v5",
         convert_tasktrove_math,
         GYM_RUBRIC,
+        version="3",
         info=SourceInfo(
-            id="Task Trove:laion__nemotron-gym-math-v5",
-            title="laion/nemotron-gym-math-v5",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="laion__nemotron-gym-math-v5",
+            upstream_name="laion/nemotron-gym-math-v5",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="math-answer",
             tags=("agentic", "multi-turn"),
-            count=4096,
             notes=(
-                "Strict trailing boxed compare. No oracle to validate against, so run a no-op gate at " "conversion."
+                "Strict trailing boxed compare. No oracle to validate against, so run a no-op gate at "
+                "conversion. "
+                "Coordinator gate (#12723): keep out of current mixes until a probe batch shows a >=50% finish "
+                "rate; the v3 references fix the two hand-verified gold mismatches."
             ),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
@@ -247,12 +274,14 @@ SOURCES = (
         convert_openreasoning,
         OPENREASONING_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:laion__nemotron-gym-math-openmathreasoning-v2",
-            title="laion/nemotron-gym-math-openmathreasoning-v2",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="laion__nemotron-gym-math-openmathreasoning-v2",
+            upstream_name="laion/nemotron-gym-math-openmathreasoning-v2",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="math-answer",
             tags=("agentic", "multi-turn"),
-            count=42636,
             notes=("Most rigorous math verifier in the corpus (scalar/interval/set/tuple/equation), " "oracle present."),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
@@ -263,12 +292,14 @@ SOURCES = (
         convert_tasktrove_math,
         ORACLE_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:SankalpKJ__nemotron-math-oracle-filtered-v2",
-            title="SankalpKJ/nemotron-math-oracle-filtered-v2",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="SankalpKJ__nemotron-math-oracle-filtered-v2",
+            upstream_name="SankalpKJ/nemotron-math-oracle-filtered-v2",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="math-answer",
             tags=("agentic", "multi-turn"),
-            count=57777,
             notes=("Scalar sympy compare, hidden gold. Overlaps the other Nemotron math sources; " "subsample."),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
@@ -279,12 +310,14 @@ SOURCES = (
         convert_tasktrove_math,
         PRISM_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:laion__nemo-prism-math-v3",
-            title="laion/nemo-prism-math-v3",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="laion__nemo-prism-math-v3",
+            upstream_name="laion/nemo-prism-math-v3",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="math-answer",
             tags=("agentic", "multi-turn"),
-            count=2404,
             notes="Symbolic exact compare, hidden gold. Add a numeric tolerance path at conversion.",
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
@@ -295,12 +328,14 @@ SOURCES = (
         convert_tasktrove_math,
         STACK_RUBRIC,
         info=SourceInfo(
-            id="Task Trove:laion__nemotron-gym-math-stack-overflow-v3",
-            title="laion/nemotron-gym-math-stack-overflow-v3",
-            origin="Task Trove",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="laion__nemotron-gym-math-stack-overflow-v3",
+            upstream_name="laion/nemotron-gym-math-stack-overflow-v3",
+            subset=None,
+            build_path="Task Trove",
+            origin=SourceOrigin.TASKTROVE,
             family="math-answer",
             tags=("agentic", "multi-turn"),
-            count=110730,
             notes=("Typed sympy comparison with oracle per task. Remove the non-boxed fallback " "extraction."),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
@@ -317,7 +352,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name=source.name,
                 source=tasktrove_source(source.config),
                 convert=TaskTroveConverter(source.config, source.convert),
-                version="2",
+                version=source.version,
                 intended_use=IntendedUse.TRAIN,
                 rubric=source.rubric,
                 controls=MATH_CONTROLS,
