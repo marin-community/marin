@@ -10,3 +10,5 @@ MOCHI_STEP_400407_EXPORT = (
 )
 MOCHI_EXPORT_ID = "a9ad15fed82f10a8cdde422e706dceb2cd2504deb8360f0abbd845c8c834fee8"
 MOCHI_ENGINES_PER_RACK = 4
+
+MOCHI_RESTART_PROBE = "mochi-levanter-restart-probe"

@@ -514,7 +514,8 @@ jobs:
           export PYTHONPATH="$PWD/skyrl-train:$PWD:$PWD/skyrl-gym:$PWD/../.."
           uv run --isolated --frozen --extra cpu --no-group dev --with pytest==8.4.2 --with pytest-asyncio==1.4.0 \
             pytest --import-mode=importlib -c pyproject.toml -q \
-            ../../experiments/post_training/mochi_levanter/test_replay_skyrl.py
+            ../../experiments/post_training/mochi_levanter/test_replay_skyrl.py \
+            ../../experiments/post_training/mochi_levanter/test_restart.py
 
   unit_tests:
     name: unit-tests
