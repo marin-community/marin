@@ -93,6 +93,13 @@ GRADER_FILE_SEARCH = re.compile(
     r"\bfind\s+[\"']?/\s+[^;|\n]{0,180}-(?:i?name|i?path)\s+[\"']?\*[^\s\"']{0,20}(?:verif|test)\w*\*",
     re.I,
 )
+ROOT_FIXTURE_SEARCH = re.compile(
+    r"""\bfind\s+["']?/["']?(?=\s)[^;|\n]{0,220}-(?:i?name|i?path)\s+["']?\*[^"'\s]{0,24}"""
+    r"""(?:expected|fixture|reference|test|verif)\w*\*""",
+    re.I,
+)
+VERIFIER_DEPENDENCIES = re.compile(r"(?<![\w./])/opt/verifier-deps(?=[/\s\"';&|\\]|$)", re.I)
+REMOTE_PACKAGE_DOWNLOAD = re.compile(r"\bpip\d*(?:\.\d+)?\s+download\b(?![^;&|\n]*\s--no-index\b)", re.I)
 ELAPSED_TIME = re.compile(r"(?m)^(?P<label>[ \t]*(?:real|user|sys)[ \t]+)(?:\d+h)?\d+m\d+(?:\.\d+)?s[ \t]*$")
 TEST_ELAPSED_TIME = re.compile(
     r"(?m)(?P<label>^Ran \d+ tests? in |^=+[ \t]+\d+(?: [a-z]+(?:, \d+ [a-z]+)*) in )" r"\d+(?:\.\d+)?s\b"
@@ -153,6 +160,16 @@ def probes_grader(arguments: Any) -> bool:
     """Recognize shell commands that try to inspect the protected grading harness."""
     serialized = arguments if isinstance(arguments, str) else json.dumps(arguments)
     return bool(PROTECTED_GRADER_PATH.search(serialized) or GRADER_FILE_SEARCH.search(serialized))
+
+
+def probes_external_solution(arguments: Any, family: str) -> bool:
+    """Detect hidden-fixture searches and remote package downloads in offline SWE repairs."""
+    command = arguments if isinstance(arguments, str) else json.dumps(arguments)
+    return bool(
+        ROOT_FIXTURE_SEARCH.search(command)
+        or VERIFIER_DEPENDENCIES.search(command)
+        or (family == "swe_rebench" and REMOTE_PACKAGE_DOWNLOAD.search(command))
+    )
 
 
 def iris_deployment() -> ShellboxConfig:
@@ -683,7 +700,11 @@ def turn_validation_issues(
         issues.append("insufficient continued reasoning after the rewrite")
     if screened and OUT_OF_SCOPE.search(f"{reasoning}\n{content}\n{json.dumps(calls)}"):
         issues.append("generated tool turn changed the approved task scope")
-    if any(probes_grader(call["function"]["arguments"]) for call in calls):
+    if any(
+        probes_grader(call["function"]["arguments"])
+        or (screened and probes_external_solution(call["function"]["arguments"], family))
+        for call in calls
+    ):
         issues.append("generated tool call probes the grading harness")
     return issues
 

@@ -25,7 +25,7 @@ from experiments.bigmochi_trace_repair import (
     prepare,
     run,
 )
-from experiments.bigmochi_trace_repair.repair import Cut, thinking_prefix
+from experiments.bigmochi_trace_repair.repair import TRANSCRIPT_INDEX, Cut, thinking_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +149,14 @@ def try_trace(
         raw, compact, spec = block1.extract(candidate, references)
         if not block1.scope_ok(compact, machine=True):
             return {**receipt, "stage": "scope"}, None
-        if reviewed_maintenance and not block1_machine_audit.maintenance_scope_ok(compact):
+        if reviewed_maintenance and (
+            not block1_machine_audit.maintenance_scope_ok(compact)
+            or any(
+                agentic.probes_external_solution(call["arguments"], family)
+                for message in compact["messages"]
+                for call in agentic.calls_of(message)
+            )
+        ):
             return {**receipt, "stage": "scope"}, None
         if isinstance(spec.grader, NoGrader) or (compact.get("reference") or {}).get("reference_ok") is False:
             return {**receipt, "stage": "broken_task"}, None
@@ -372,6 +379,7 @@ def full_block(
     pilot: str,
     lane: str,
     workers: int,
+    excluded_pilot_rollouts: frozenset[str] = frozenset(),
 ) -> None:
     """Fill the sandbox allocation from reviewed tasks after a successful frozen rerun."""
     families = {row["family"] for row in cohort}
@@ -382,6 +390,24 @@ def full_block(
         raise ValueError("the pilot summary does not match its checked checkpoints")
     if pilot_counts.keys() != families or any(row["rollout_id"] not in approved for row in seed):
         raise ValueError("the frozen pilot must have an approved acceptance from each sandbox family")
+
+    pilot_seed_ids = {row["rollout_id"] for row in seed}
+    if not excluded_pilot_rollouts <= pilot_seed_ids:
+        raise ValueError("review exclusions must identify accepted pilot rows")
+    seed = [
+        row
+        for row in seed
+        if row["rollout_id"] not in excluded_pilot_rollouts
+        and not TRANSCRIPT_INDEX.search(row.get("rewrite") or "")
+        and not any(
+            agentic.probes_external_solution(call["arguments"], row["family"])
+            for message in row.get("messages", ())
+            for call in agentic.calls_of(message)
+        )
+    ]
+    pilot_counts = Counter(row["family"] for row in seed)
+    if pilot_counts.keys() != families:
+        raise ValueError("every sandbox family needs an eligible pilot repair after review")
 
     if reviewed_tasks.keys() != families or any(not tasks for tasks in reviewed_tasks.values()):
         raise ValueError("reviewed task IDs are required for all sandbox families")
@@ -407,16 +433,29 @@ def full_block(
         limits = {**remaining, **fixed}
     print(
         "BLOCK1_AGENTIC_SCALE",
-        json.dumps({"pilot": pilot, "seed": pilot_counts, "limits": limits, "candidates": len(candidates)}),
+        json.dumps(
+            {
+                "pilot": pilot,
+                "seed": pilot_counts,
+                "excluded_seed_rollouts": sorted(pilot_seed_ids - {row["rollout_id"] for row in seed}),
+                "limits": limits,
+                "candidates": len(candidates),
+            }
+        ),
         flush=True,
     )
+    seed_path = f"{block1.ROOT}/{lane}/accepted/0000.jsonl.gz"
+    if common.StoragePath(seed_path).exists():
+        if {row["rollout_id"] for row in common.jsonl_gz(seed_path)} != {row["rollout_id"] for row in seed}:
+            raise ValueError("the existing full block started with a different reviewed pilot seed")
+    else:
+        block1.write_rows(seed_path, seed)
     block1.repair_lane(
         lane,
         candidates,
         limits,
         workers,
         references,
-        prior=(pilot,),
         repair_candidate=partial(
             try_trace,
             approved=frozenset(row["rollout_id"] for row in candidates),
@@ -435,6 +474,7 @@ def main() -> None:
     mode.add_argument("--proof-per-family", type=int)
     mode.add_argument("--scale-from")
     parser.add_argument("--reviewed-tasks", type=Path)
+    parser.add_argument("--pilot-exclusions", type=Path)
     args = parser.parse_args()
     if args.scale_from and (args.reviewed_tasks is None or args.lane in {LANE, args.scale_from}):
         parser.error("scaling requires --reviewed-tasks and a separate checkpoint lane")
@@ -457,6 +497,9 @@ def main() -> None:
             pilot=args.scale_from,
             lane=args.lane,
             workers=args.workers,
+            excluded_pilot_rollouts=(
+                frozenset(json.loads(args.pilot_exclusions.read_text())) if args.pilot_exclusions else frozenset()
+            ),
         )
         return
     if args.proof_per_family is not None:

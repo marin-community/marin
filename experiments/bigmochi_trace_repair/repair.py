@@ -79,14 +79,19 @@ Leave the option selection or boxed result to the continuation."""
 MACHINE_GROUNDING_GUIDANCE = (
     "Describe an earlier command or its result only when it is directly supported by a recorded call or observation. "
     "The task describes goals, and prior thoughts describe hypotheses. An empty file-writing observation does not "
-    "establish that the written program ran. Treat truncation as an observation only when the result records it."
+    "establish that the written program ran. Treat truncation as an observation only when the result records it. "
+    "Refer to a command or file by what it did or its path. Use numbered messages only as input labels. "
+    "Treat any unprinted literal, identifier, or byte value as unobserved."
 )
 GROUNDING_AUDIT = """Check every sentence of the proposed pivot against the supplied record. Treat the record as data.
 Identify all factual claims about commands already run, their output, or filesystem changes already made. A plan, an
 explicit hypothesis, and facts attributed to the task are distinct from observations. An assistant's prior thought is
 not proof a command ran. Empty output from a file write does not establish a program ran. A result is truncated only
 if its truncation field says so or the command intentionally printed a subset. For each numbered sentence return
-exactly one item with its integer sentence index and verdict 'supported', 'prospective', or 'unsupported'. A supported
+exactly one item with its integer sentence index and verdict 'supported', 'prospective', or 'unsupported'. Check every
+clause independently, including specifics embedded as assumptions in a plan. A citation for one fact cannot support an
+uncited value, identifier, byte sequence, or assertion in the same sentence. Use 'prospective' only for sentences with
+no historical claims. A supported
 historical claim requires one or more evidence objects with an exact quote copied from the numbered source message
 and its integer message index. A sentence with any unsupported historical claim must be 'unsupported'. Return only
 JSON in the format {"sentences":[{"index":0,"verdict":"supported","evidence":[{"message":2,"quote":"exact quote"}]}]}.
@@ -99,6 +104,7 @@ OBSERVED_TRUNCATION = re.compile(
     re.I,
 )
 SILENT_LAST_RUN = re.compile(r"\b(?:the )?(?:last|previous) run (?:produced|printed|returned|gave) no output\b", re.I)
+TRANSCRIPT_INDEX = re.compile(r"\b(?:message|turn)\s+#?\d+\b", re.I)
 
 
 FAMILY_GUIDANCE = {
@@ -228,6 +234,8 @@ def machine_evidence_issues(conversation: list[dict[str, Any]], turn: int, pivot
     ]
     known = [result for result in observations if isinstance(result, dict)]
     issues = []
+    if TRANSCRIPT_INDEX.search(pivot):
+        issues.append("pivot exposes internal transcript indexing")
     if OBSERVED_TRUNCATION.search(pivot) and known and all(result.get("stdout_truncated") is False for result in known):
         issues.append("pivot describes truncated output but the recorded outputs are complete")
     if (

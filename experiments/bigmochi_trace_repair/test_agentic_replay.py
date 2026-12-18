@@ -203,6 +203,7 @@ def test_machine_pivot_requires_an_exact_archived_citation(monkeypatch, citation
         ("cat /app/solver.py", "I need to read the omitted tail of solver.py.", "recorded outputs are complete"),
         ("cat /app/solver.py", "I created a test file at /app/imagined.json.", "file write absent"),
         ("cat > /app/solver.py <<'EOF'\nprint(42)\nEOF", "The last run produced no output.", "wrote a file"),
+        ("cat tests/parser.py", "The case at message 15 gives me an example.", "internal transcript indexing"),
     ],
 )
 def test_pivot_checks_recorded_truncation_file_writes_and_runs(command, pivot, expected):
@@ -212,6 +213,23 @@ def test_pivot_checks_recorded_truncation_file_writes_and_runs(command, pivot, e
     ]
     issues = pivot_repair.machine_evidence_issues(conversation, 2, pivot)
     assert len(issues) == 1 and expected in issues[0]
+
+
+@pytest.mark.parametrize(
+    ("command", "family", "blocked"),
+    [
+        ("find / -name '*example*' -o -name '*expected*'", "calibforge", True),
+        ("find /app -name '*expected*'", "calibforge", False),
+        ("cat /opt/verifier-deps/example", "calibforge", True),
+        ("pip download example==1.2 --no-deps", "swe_rebench", True),
+        ("pip download --no-index --find-links ./wheels example", "swe_rebench", False),
+        ("pytest tests/test_example.py", "swe_rebench", False),
+    ],
+)
+def test_external_solution_probe_keeps_ordinary_local_checks(command, family, blocked):
+    call = {"function": {"arguments": {"command": command}}}
+    issues = agentic.turn_validation_issues("", "I will check the input.", "", [call], family, screened=True)
+    assert bool(issues) is blocked
 
 
 def test_rewind_jumps_before_the_earliest_divergent_command(monkeypatch):
