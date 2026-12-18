@@ -591,9 +591,10 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
         empty_output=EmptyOutputPolicy.GRADE,
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
-    # The source system prompt demands \boxed{...}; Boxed appends an instruction that agrees and
-    # unwraps a boxed reply, leaving an unboxed reply as the whole message the judge reads.
-    normalized = blend_task(row, request, package, answer_format=Boxed())
+    # The source system prompt demands \boxed{...}, so no instruction is appended and the judge's
+    # StripReasoningBlocks step removes the reasoning before it reads the answer. Boxed would unwrap
+    # a \boxed value inside the reasoning and score it as the submission.
+    normalized = blend_task(row, request, package, answer_format=StatedFormat())
     task = normalized.task.model_copy(update={"tags": ("judge", "abstention")})
     return NormalizedTask(task, normalized.changes)
 

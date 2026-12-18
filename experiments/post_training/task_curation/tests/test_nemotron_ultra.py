@@ -38,6 +38,7 @@ from taskcompendium.pipeline.sources import SourceShard, prepared_component_path
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
 from taskcompendium.submission import chat_request
+from verifyit.judge_contract import validated_judge_spec
 from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 from verifyit.spec import DEFAULT_OUTPUT, JudgeSpec
@@ -669,10 +670,10 @@ def test_math_cot_appends_the_boxed_instruction_the_comparator_grades(staged):
     assert "boxed" in instructions[-1]
 
 
-def test_abstention_declares_the_boxed_format_the_source_prompt_demands(staged):
-    """The source system prompt demands \boxed{...}; Boxed agrees and unwraps boxed replies."""
+def test_abstention_declares_the_stated_boxed_format(staged):
+    """The source system prompt states the \boxed{...} contract, so the judge reads the whole message."""
     task = task_for("ultra_sft_step3200_abstention", staged)
-    assert task.answer_format == Boxed()
+    assert task.answer_format == StatedFormat()
 
 
 def test_stem_mcqa_declares_the_stated_format_each_row_names(staged):
@@ -697,23 +698,26 @@ def test_abstention_idk_gets_source_partial_credit_after_reasoning_is_removed(st
     assert (result.status, result.reward) == ("scored", 0.5)
 
 
-def test_abstention_boxed_extraction_unwraps_the_idk_the_gate_matches(staged):
-    """Boxed unwraps the reply the source prompt demands, so both gate forms match."""
+def test_abstention_keeps_a_box_inside_reasoning_out_of_the_answer(staged):
+    """The judge reads the stripped final message, not the first \boxed value in the reasoning."""
     task = task_for("ultra_sft_step3200_abstention", staged)
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
+    reply = r"<think>I might abstain: \boxed{[IDK]}</think>The answer is Paris."
     attempt = GradingAttempt(
         ConversationTrace(
             events=(
                 TextMessage(role="user", content="Answer the question."),
-                TextMessage(role="assistant", content=r"I cannot verify this. \boxed{[IDK]}"),
+                TextMessage(role="assistant", content=reply),
             )
         )
     )
     submission = task.answer_format.extract(attempt, task.answer_type)
-    assert submission.value == "[IDK]"
-    unwrapped = grade_judge_candidate(spec, submission.value, runtime=None)
-    assert (unwrapped.status, unwrapped.reward) == ("scored", 0.5)
+    assert submission.value == reply
+    stripped = submission.value
+    for step in validated_judge_spec(spec).candidate_steps:
+        stripped = step(stripped)
+    assert stripped == "The answer is Paris."
 
 
 def test_abstention_rejects_questions_citing_an_absent_passage(staged):
