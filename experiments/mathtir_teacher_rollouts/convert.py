@@ -187,7 +187,7 @@ def main() -> None:
         for check in checks:
             rendered = check.pop("rendered")
             logger.info("%s", json.dumps(check, sort_keys=True))
-            print(rendered[: len(rendered) // 2], flush=True)
+            print(rendered[:400], flush=True)
         logger.info(
             "%d/%d render reasoning, %d/%d render tool calls, %d/%d render tool responses",
             sum(check["reasoning"] for check in checks),
