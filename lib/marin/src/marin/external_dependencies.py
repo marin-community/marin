@@ -66,7 +66,7 @@ VLLM_GPU_RELEASE = VllmGpuRelease(
 
 VLLM_FORK_REQUIREMENT = "vllm @ git+https://github.com/marin-community/vllm.git@fb02daf1d7139d2adaeb0588448649591657d1e3"
 TPU_INFERENCE_FORK_REQUIREMENT = (
-    "tpu-inference @ git+https://github.com/marin-community/tpu-inference.git@4baae666cd008b8be476733120b25532a8227016"
+    "tpu-inference @ git+https://github.com/marin-community/tpu-inference.git@b3656a6aeaf6035933854be3da6c7fc4ad640cda"
 )
 
 EXTERNAL_DEPENDENCIES = ()
