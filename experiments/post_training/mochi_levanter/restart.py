@@ -3,7 +3,7 @@
 
 """Qualify a fresh SkyRL driver against a committed Mochi checkpoint.
 
-Run restart_probe with a fresh version. The first attempt must report
+Run probes --probe restart with a fresh version. The first attempt must report
 RestartInjected after publishing and committing update 1. Only after that
 attempt exits, repeat the same launch with the same version and source.
 Require a successful second attempt and both restart-1.json and restart-2.json
