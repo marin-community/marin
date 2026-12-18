@@ -7,6 +7,7 @@ import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
 from shellbox.machine import MachineStartupRefused, UnsupportedMachineSpec
@@ -80,46 +81,49 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
 def resolve_image_account(user: str | None, root: Path) -> tuple[tuple[int, int] | None, str | None]:
     """The image's ``uid``/``gid`` and home directory, resolved against its own ``/etc/passwd``.
 
-    A root image, or one that names no user, keeps root: ``(None, None)``. A named user that the image
-    does not define is an unsupported image, because the guest cannot become it.
+    Returns ``(None, None)`` for an image that runs as root or names no user. A user or group the image
+    does not define raises ``UnsupportedMachineSpec``, because the guest cannot become it.
     """
     if user is None or user.strip() in ("", *ROOT_IMAGE_USERS):
         return None, None
     name, _, group = user.strip().partition(":")
-    passwd = _image_passwd(root)
+    accounts = _image_passwd(root)
     if name.isdigit():
-        entry = next((values for values in passwd.values() if values[0] == int(name)), None)
-        uid = int(name)
-        gid = int(group) if group.isdigit() else (entry[1] if entry else uid)
-        home = entry[2] if entry else None
+        entry = accounts.get(int(name))
+        uid, gid, home = (int(name), int(name), None) if entry is None else (entry.uid, entry.gid, entry.home)
     else:
-        entry = passwd.get(name)
+        entry = next((value for value in accounts.values() if value.name == name), None)
         if entry is None:
             raise UnsupportedMachineSpec(
                 f"Prepared local image names USER {name!r}, which its /etc/passwd does not define"
             )
-        uid, gid, home = entry
-        if group:
-            gid = _image_group(root, group)
-    if group and not group.isdigit() and not name.isdigit():
+        uid, gid, home = entry.uid, entry.gid, entry.home
+    if group:
         gid = _image_group(root, group)
     return (uid, gid), home
 
 
-def _image_passwd(root: Path) -> dict[str, tuple[int, int, str | None]]:
-    entries: dict[str, tuple[int, int, str | None]] = {}
+class _Account(NamedTuple):
+    """One ``/etc/passwd`` record: numeric ids, home directory and login name."""
+
+    uid: int
+    gid: int
+    home: str | None
+    name: str
+
+
+def _image_passwd(root: Path) -> dict[int, _Account]:
+    """The image's accounts by uid. A malformed record is a broken image, not a missing user."""
+    accounts: dict[int, _Account] = {}
     path = root / "etc/passwd"
     if not path.exists():
-        return entries
+        return accounts
     for line in path.read_text(errors="replace").splitlines():
         fields = line.split(":")
         if len(fields) < 6:
             continue
-        try:
-            entries[fields[0]] = (int(fields[2]), int(fields[3]), fields[5] or None)
-        except ValueError:
-            continue
-    return entries
+        accounts[int(fields[2])] = _Account(int(fields[2]), int(fields[3]), fields[5] or None, fields[0])
+    return accounts
 
 
 def _image_group(root: Path, name: str) -> int:

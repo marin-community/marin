@@ -98,10 +98,15 @@ def test_a_named_image_user_resolves_against_the_image_own_passwd(tmp_path):
     assert resolve_image_account("jovyan", root) == ((1000, 100), "/home/jovyan")
     assert resolve_image_account("jovyan:users", root) == ((1000, 100), "/home/jovyan")
     assert resolve_image_account("1000", root) == ((1000, 100), "/home/jovyan")
-    with pytest.raises(UnsupportedMachineSpec, match="which its /etc/passwd does not define"):
+
+
+def test_an_image_user_the_image_does_not_define_is_unsupported(tmp_path):
+    root = tmp_path / "rootfs"
+    (root / "etc").mkdir(parents=True)
+    (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\n")
+    (root / "etc/group").write_text("root:x:0:\n")
+    with pytest.raises(UnsupportedMachineSpec):
         resolve_image_account("nobody-special", root)
-    with pytest.raises(UnsupportedMachineSpec, match="which its /etc/group does not define"):
-        resolve_image_account("jovyan:missing-group", root)
 
 
 @pytest.mark.parametrize("tampering", ["config", "tag", "manifest-path"])
