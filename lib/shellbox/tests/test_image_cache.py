@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from shellbox.backends.local.images import prepare_local_image
+from shellbox.backends.local.images import prepare_local_image, resolve_image_account
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
 from shellbox.image import DockerfileSource, ImageCache, PreparedImage, RegistryImage, prepared_image_workdir
 from shellbox.machine import UnsupportedMachineSpec
@@ -88,12 +88,20 @@ def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_pat
     assert first.entrypoint + first.arguments == ("/bin/service", "--foreground", "--port", "8000")
 
 
-def test_local_image_refuses_nonroot_default_user_before_unpack(tmp_path, oci_image):
-    image = oci_image((), {"User": "1000:1000"})
-    destination = tmp_path / "unpacked"
-    with pytest.raises(UnsupportedMachineSpec):
-        prepare_local_image(image, destination, umoci=tmp_path / "must-not-run")
-    assert not destination.exists()
+def test_a_named_image_user_resolves_against_the_image_own_passwd(tmp_path):
+    root = tmp_path / "rootfs"
+    (root / "etc").mkdir(parents=True)
+    (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\njovyan:x:1000:100:Jovyan:/home/jovyan:/bin/bash\n")
+    (root / "etc/group").write_text("root:x:0:\nusers:x:100:\n")
+    assert resolve_image_account("root", root) == (None, None)
+    assert resolve_image_account(None, root) == (None, None)
+    assert resolve_image_account("jovyan", root) == ((1000, 100), "/home/jovyan")
+    assert resolve_image_account("jovyan:users", root) == ((1000, 100), "/home/jovyan")
+    assert resolve_image_account("1000", root) == ((1000, 100), "/home/jovyan")
+    with pytest.raises(UnsupportedMachineSpec, match="which its /etc/passwd does not define"):
+        resolve_image_account("nobody-special", root)
+    with pytest.raises(UnsupportedMachineSpec, match="which its /etc/group does not define"):
+        resolve_image_account("jovyan:missing-group", root)
 
 
 @pytest.mark.parametrize("tampering", ["config", "tag", "manifest-path"])

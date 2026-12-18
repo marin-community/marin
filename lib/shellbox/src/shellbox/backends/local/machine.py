@@ -552,13 +552,14 @@ class LocalMachine(ProcessMachine):
                 network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
             )
         else:
+            guest_uid, guest_gid = self.image.account or (0, 0)
             arguments = [
                 str(self._bwrap),
                 "--unshare-user",
                 "--uid",
-                "0",
+                str(guest_uid),
                 "--gid",
-                "0",
+                str(guest_gid),
                 "--unshare-ipc",
                 "--unshare-pid",
                 "--unshare-uts",
@@ -823,6 +824,7 @@ class LocalMachine(ProcessMachine):
             Command(
                 ("/bin/sh", "-c", script, "sh", str(path)),
                 cwd="/",
+                user="0",
                 stdin=stdin,
                 timeout=timeout,
                 output_limit_bytes=output_limit_bytes,
@@ -837,8 +839,15 @@ class LocalMachine(ProcessMachine):
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
         if self.image is not None:
-            if command.user not in (None, *ROOT_IMAGE_USERS):
-                raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
+            if (
+                command.user is not None
+                and command.user not in (None, *ROOT_IMAGE_USERS)
+                and self.image.account is not None
+            ):
+                raise UnsupportedMachineSpec(
+                    "A prepared local image runs commands as its own USER; a command cannot name another"
+                )
+            # The guest's user namespace maps the image's own uid, so no per-command switch is possible.
             account = None
         else:
             selected = _command_account(command.user)
@@ -1198,6 +1207,9 @@ def _check_task(spec: TaskSpec) -> None:
 
 async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> None:
     """Write the task aliases, the host resolver and the APT sandbox user into the guest, then create its workdir."""
+    if machine.image is not None and machine.image.account is not None:
+        _prepare_image_guest_on_host(machine, aliases)
+        return
     root = PurePosixPath("/")
     steps: list[tuple[str, str, PurePosixPath, bytes]] = []
     if aliases is not None:
@@ -1211,6 +1223,49 @@ async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> No
         result = await machine._control(script, path, stdin=stdin)
         if result.exit_code != 0:
             raise RuntimeError(f"Cannot prepare {purpose}: {result.stderr.decode(errors='replace')}")
+
+
+def _prepare_image_guest_on_host(machine: LocalMachine, aliases: str | None) -> None:
+    """Prepare a guest that runs as the image's own uid, which a single-uid namespace cannot do from inside.
+
+    The image's user cannot chown its own files or write ``/etc`` inside the sandbox, so the trusted host
+    writes them into the unpacked root filesystem and hands the writable directories to that uid.
+    """
+    assert machine.image is not None and machine.image.account is not None
+    root = machine.image.root
+    uid, gid = machine.image.account
+    # The bundle lives under a private host directory; the guest uid must be able to traverse it.
+    for parent in (root, *root.parents):
+        try:
+            os.chmod(parent, 0o755)
+        except (FileNotFoundError, PermissionError):
+            pass
+        if parent.parent == parent:
+            break
+    os.chown(root, uid, gid)
+    if aliases is not None:
+        (root / "etc").mkdir(parents=True, exist_ok=True)
+        (root / "etc/hosts").write_text(aliases)
+        os.chown(root / "etc/hosts", uid, gid)
+    if HOST_RESOLVER.exists():
+        target = root / HOST_RESOLVER.relative_to("/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(HOST_RESOLVER.read_bytes())
+        os.chown(target, uid, gid)
+    apt = root / "etc/apt/apt.conf.d/99shellbox-sandbox"
+    apt.parent.mkdir(parents=True, exist_ok=True)
+    apt.write_text(APT_SANDBOX_CONFIG)
+    os.chown(apt, uid, gid)
+    home = machine.image.environment.get("HOME")
+    for directory in {home, machine.spec.workdir, "/tmp", "/var/tmp"}:
+        if not directory:
+            continue
+        path = root / directory.lstrip("/")
+        path.mkdir(parents=True, exist_ok=True)
+        for base, dirs, files in os.walk(path):
+            os.chown(base, uid, gid)
+            for name in (*dirs, *files):
+                os.chown(os.path.join(base, name), uid, gid)
 
 
 class LocalMachineFactory(MachineFactory):
