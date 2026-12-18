@@ -352,4 +352,4 @@ def is_shell_harness(name: str) -> bool:
 
 
 TOOL_PROVIDERS: Mapping[str, ToolProvider] = MappingProxyType({FETCH_ACTION_INTERFACE: FetchProvider()})
-"""The host tools every Shellbox harness serves, by action interface."""
+"""The host tool providers a Shellbox harness serves by default, by action interface."""

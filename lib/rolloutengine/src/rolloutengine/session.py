@@ -9,14 +9,13 @@ inputs travel in the task's `NoGrader` contract and in one `config.json` verifie
 published task never exposes them to a solver.
 """
 
-import json
 from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.chat import chat_input
-from taskcompendium.grader import grader_config
+from taskcompendium.grader import GRADER_CONFIG_PATH, grader_config
 from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
@@ -53,9 +52,14 @@ def source_task(
     config: dict[str, Any],
     source: Source,
     *,
+    grading_reason: str,
     environment: EnvironmentRequirements | None = None,
 ) -> TaskSpec:
-    """Preserve source semantics without selecting a session or machine backend."""
+    """Preserve source semantics without selecting a session or machine backend.
+
+    ``grading_reason`` is the published explanation of why the task carries no grader of its own; it is
+    part of the task's identity, so a caller must keep the wording stable across rebuilds.
+    """
     parameters = SessionParameters(extras=extras, config=config)
     subset_id = extras.get(SUBSET_LABEL)
     return TaskSpec(
@@ -64,8 +68,8 @@ def source_task(
         environment_requirements=EnvironmentRequirements() if environment is None else environment,
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
-        grader=NoGrader(reason="SkyRL grades each task turn", contract=parameters.model_dump()),
-        resources=ResourceGroups(verifier=(inline_resource("config.json", parameters.model_dump_json().encode()),)),
+        grader=NoGrader(reason=grading_reason, contract=parameters.model_dump()),
+        resources=ResourceGroups(verifier=(inline_resource(GRADER_CONFIG_PATH, parameters.model_dump_json().encode()),)),
         source=source,
         labels={SUBSET_LABEL: subset_id} if isinstance(subset_id, str) and subset_id else {},
     )

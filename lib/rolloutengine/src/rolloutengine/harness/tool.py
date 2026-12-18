@@ -3,9 +3,9 @@
 
 """The tool provider contract a harness serves beside its own tools.
 
-A provider supplies host tools for one action interface; the shell harness and the fetch provider
-implement it. The contract lives apart from the shell harness so a provider module never imports the
-harness that composes it.
+A provider supplies host tools for one action interface, and a harness advertises them beside its own
+tools. ``FetchProvider`` is the built-in provider. The contract lives apart from the shell harness so a
+provider module never imports the harness that composes it.
 """
 
 from dataclasses import dataclass
