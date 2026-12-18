@@ -35,6 +35,8 @@ function FunnelRow({ row, total, unit, inspect, records, missing }) {
   const loss = amount - gap;
   const small = reasons.filter(([key, size], index) => !missing.has(key) && reasons.length > 2 && index > 0 && size[measure] < SMALL_SHARE * generated);
   const prominent = reasons.filter((item) => !small.includes(item));
+  const visibleLosses = prominent.filter(([, size]) => size[measure] > 0).length +
+    Number(small.some(([, size]) => size[measure] > 0));
   const hover = reasons.map(([key, size]) => lossReason(key) + ' · ' + count(size[measure])).join('\n');
   const open = (keys) => inspect({ loss_stage: unknown ? null : row.stage, missing_record: unknown,
     loss_reasons: keys.join(',') });
@@ -53,7 +55,8 @@ function FunnelRow({ row, total, unit, inspect, records, missing }) {
         {!isTrained && <> · {share(loss, entered)} of {format(entered)} entering</>}</>}
         {gap > 0 && <>{loss > 0 && ' · '}<strong>{format(gap)}</strong> missing {unit === 'tokens' ? 'record tokens' : 'records'}</>}</span></div>
     <div className="stage-track" title={hover}>
-      <div className="stage-entering" style={{ width: (generated ? 100 * entered / generated : 0) + '%' }}>
+      <div className="stage-entering" style={{ width: (generated ? 100 * entered / generated : 0) + '%',
+        minWidth: entered ? Math.max(8, 9 * visibleLosses) : 0 }}>
         {prominent.map(([key, size], index) => size[measure] > 0 && <button key={key} type="button" className="stage-loss" data-missing={missing.has(key)}
           style={{ flexGrow: size[measure], '--reason-strength': (100 - index % 3 * 22) + '%' }}
           title={lossReason(key) + ' · ' + count(size[measure])} aria-label={stageName(row.stage) + ' bar · ' + lossReason(key)}

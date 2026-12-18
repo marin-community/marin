@@ -2,6 +2,9 @@ import { memo, useMemo, useState } from 'react';
 import { Chart, display, groupLabel, Keys, label, line, Missing, Panel, percent, reference } from './Chart.jsx';
 import { largestExcess, share, STAGES } from './findingLabels.js';
 import { GRAD_SPIKE_Z, VERL_ESS, VERL_KL } from './runHealth.js';
+import { groupSmallSegments } from './barGeometry.js';
+import { summarizePolicyLag } from './policyLag.js';
+import { PolicyLag } from './PolicyLag.jsx';
 
 const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
@@ -30,8 +33,11 @@ function Statistics({ stats }) {
 function StageMiniBar({ row }) {
   const stages = Object.entries(STAGES).filter(([key]) => row.stages[key]);
   const split = stages.map(([key, [name]]) => name + ' ' + share(row.stages[key], row.count)).join(' · ');
+  const groups = groupSmallSegments(stages.map(([key, [name, color]]) => ({ name, color, count: row.stages[key] })), 95);
   return <span className="analysis-mini-bar" role="img" aria-label={split} title={split}>
-    {stages.map(([key, [, color]]) => <i key={key} style={{ width: 100 * row.stages[key] / row.count + '%', backgroundColor: color }} />)}
+    {groups.map(({ items, count }) => <i key={items.map(({ name }) => name).join('/')} data-remainder={items.length > 1}
+      style={{ width: 100 * count / row.count + '%', backgroundColor: items.length === 1 ? items[0].color : '#a1aab3' }}
+      title={items.map(({ name, count }) => name + ' ' + share(count, row.count)).join(' · ')} />)}
   </span>;
 }
 
@@ -97,10 +103,11 @@ export function SliceDetails({ slice }) {
   </details>;
 }
 
-export const Stops = memo(function Stops({ data, stops, inspect, offset, page, domain }) {
+export const Stops = memo(function Stops({ data, stops, inspect, offset, page }) {
   const [metric, setMetric] = useState('stops');
   const { rows, matrix, total, limits, has_elapsed: hasElapsed, has_attempt_elapsed: hasAttemptElapsed,
     has_loops: hasLoops, bin_size: binSize } = stops;
+  const domain = useMemo(() => [stops.step_bounds[0] - .5, stops.step_bounds[1] + .5], [stops.step_bounds]);
   const reasons = matrix.columns.filter((name) => name !== 'finished' && name !== 'unrecorded');
   const matrixColumns = ['total_turn_timeout', 'length', 'error', 'max_turns', 'repetition', 'other', 'finished', 'unrecorded']
     .filter((name) => matrix.columns.includes(name));
@@ -197,10 +204,9 @@ const SIGNALS = [
   ['kl_k1', 'KL (k1)', 'KL (k1), nats'], ['ess_fraction', 'ESS fraction', 'Effective sample share'],
 ];
 const VERL = 'https://verl.readthedocs.io/en/latest/algo/rollout_corr.html';
-const LAG_COLORS = ['#d0e5f6', '#b5d3ec', '#88b9dd', '#5997c8', '#3177ae', '#064873'];
 const lagName = (scope) => scope === 'pooled' ? 'Pooled' : scope.replace(/^staleness/, 'Lag ');
 
-export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain }) {
+export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain, lagSelection }) {
   const [metric, setMetric] = useState(SIGNALS[0][0]);
   const [scope, setScope] = useState('all');
   const scopes = useMemo(() => [...new Set(Object.keys(data.mismatch).filter((name) => name.endsWith('/' + metric)).map((name) => name.split('/')[0]))].sort(), [data.mismatch, metric]);
@@ -216,14 +222,8 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
   const tisValues = tis[0].data.map(([, value]) => value).filter((value) => value != null).sort((a, b) => a - b);
   const cap = data.tis_caps.length ? data.tis_caps : data.recipe_tis_cap != null ? [data.recipe_tis_cap] : [];
   const byRollout = data.lag_unit === 'rollouts';
-  const lagSeries = useMemo(() => ['0', '1', '2', '3', '4-7', '8+'].flatMap((bucket, index) => {
-    const points = data.lag_events.filter((row) => row.lag === bucket);
-    return points.length ? [{ name: 'Lag ' + bucket.replace('-', '–'), type: 'bar', stack: 'lag', barMaxWidth: 12,
-      itemStyle: { color: LAG_COLORS[index] },
-      data: points.map((row) => ({ value: [row.step, row.count], bucket,
-        detail: `Consume step ${row.step} · Lag ${bucket}\n${countText(row.count)} ${data.lag_unit}` })),
-    }] : [];
-  }), [data.lag_events, data.lag_unit]);
+  const lag = useMemo(() => summarizePolicyLag(data.lag_events, data.updates, lagSelection),
+    [data.lag_events, data.updates, lagSelection]);
   const tokenAge = useMemo(() => [['Mean', data.token_age.mean], ['Maximum', data.token_age.max]].flatMap(([name, points]) => {
     if (!points?.length) return [];
     const recorded = new Map(points);
@@ -236,33 +236,29 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
   const threshold = useMemo(() => metric === 'kl_k1' ? reference(VERL_KL, `verl · KL > ${VERL_KL}`)
     : metric === 'ess_fraction' ? reference(VERL_ESS, `verl · ESS < ${VERL_ESS}`) : undefined, [metric]);
   const [, heading, units] = SIGNALS.find(([id]) => id === metric);
-  const [older, consumed] = data.lag_events.reduce(([older, consumed], row) =>
-    [older + (Number.parseInt(row.lag, 10) > 0 ? row.count : 0), consumed + row.count], [0, 0]);
   let maximum = 0, minimum = 1;
   if (threshold) for (const chart of charts) for (const { value: [, value] } of chart.data) {
     if (value == null) continue;
     maximum = Math.max(maximum, value);
     minimum = Math.min(minimum, value);
   }
-  const takeaway = metric === 'kl_k1' && maximum > VERL_KL
+  const mismatchAlert = metric === 'kl_k1' && maximum > VERL_KL
     ? `Trainer-to-sampler divergence reached ${display(maximum)} nats.`
     : metric === 'ess_fraction' && minimum < VERL_ESS
       ? `Effective sample size fell to ${percent(minimum)} of the batch.`
-      : older > 0 ? `${share(older, consumed)} of consumed ${data.lag_unit} used an older model version.` : null;
+      : null;
+  const takeaway = lag.total ? `${share(lag.older, lag.total)} of consumed ${data.lag_unit} used an older model version. Typical lag ${lag.median}.`
+    : 'No policy lag observations in this range.';
   return <Panel id="analysis-mismatch" title="How closely do sampling and training agree?"
     guide="Lag counts model versions. Mismatch compares the sampler’s probabilities with the trainer’s."
     help={data.unit_ppo_ratio ? 'Recorded updates use one optimizer step per batch and a PPO ratio of 1.' : undefined}
     takeaway={takeaway}>
-    <p className="analysis-note">Run-wide, not filtered.</p>
+    <PolicyLag stats={lag} selection={lagSelection} unit={data.lag_unit} boundaries={data.boundaries}
+      inspect={byRollout ? inspect : undefined} runDomain={domain} />
+    <p className="analysis-note">Mismatch and token measurements cover the full run.</p>
     <div className="analysis-subgrid">
-      {lagSeries.length > 0 && <div><h3 title="Consume step minus the sampling step">Policy lag</h3>
-        <Chart title="Policy step lag distribution" x="Optimizer step" series={lagSeries} y={byRollout ? 'Consumed rollouts' : 'Consumed groups'} domain={domain}
-          tooltip={percentTooltip}
-          boundaries={data.boundaries} select={byRollout ? ({ value, data }) =>
-            inspect({ step: value[0], consumed: true, group_by: 'lag', group_value_filter: data.bucket }) : undefined} />
-        <Keys names={lagSeries.map(({ name }) => name)} colors={lagSeries.map(({ itemStyle }) => itemStyle.color)} />
-      </div>}
       <div><h3>Unclipped mismatch</h3>
+        {mismatchAlert && <p className="analysis-note"><strong>{mismatchAlert}</strong></p>}
         <div className="analysis-controls">
           <label>Lag bucket <select aria-label="Lag bucket" value={scopes.includes(scope) ? scope : 'all'} onChange={(event) => setScope(event.target.value)}>
             <option value="all">All recorded</option>{scopes.map((value) => <option key={value} value={value}>{lagName(value)}</option>)}</select></label>
@@ -291,7 +287,7 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain 
       </div>}
       {data.scatter_available && scatter}
     </div>
-    <Missing fields={[!lagSeries.length && 'policy lag', !charts.length && heading, !data.tis_caps.length && 'recorded TIS cap',
+    <Missing fields={[!data.lag_events.length && 'policy lag', !charts.length && heading, !data.tis_caps.length && 'recorded TIS cap',
       !data.scatter_available && 'rollout scatter and flagged token traces', !tokenAge.length && 'loss-token age']} producer={data.producer} />
   </Panel>;
 });

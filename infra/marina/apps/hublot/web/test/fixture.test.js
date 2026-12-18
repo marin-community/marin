@@ -12,6 +12,60 @@ import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLin
 import { cardCopy, trendText } from '../src/analysis/findingCopy.js';
 import { largestExcess } from '../src/analysis/findingLabels.js';
 import { optimizerHealth, policyHealth } from '../src/analysis/runHealth.js';
+import { summarizePolicyLag } from '../src/analysis/policyLag.js';
+import { barCountForWidth, groupSmallSegments } from '../src/analysis/barGeometry.js';
+import { drawChart } from '../src/analysis/chartEngine.js';
+
+test('policy lag uses exact count-weighted distances within the selected optimizer range', () => {
+  const events = [
+    { step: 1, lag: 0, count: 2 }, { step: 1, lag: 5, count: 3 }, { step: 1, lag: 12, count: 1 },
+    { step: 2, lag: 3, count: 1 }, { step: 2, lag: 8, count: 4 },
+    { step: 3, lag: 16, count: 1 },
+  ];
+  const updates = [{ step: 1, timestamp_ms: 100 }, { step: 2, timestamp_ms: 200 }];
+  const stats = summarizePolicyLag(events, updates, { first: 1, last: 2 });
+  assert.equal(stats.total, 11);
+  assert.equal(stats.older, 9);
+  assert.equal(stats.mean, 62 / 11);
+  assert.equal(stats.median, 5);
+  assert.equal(stats.p90, 8);
+  assert.deepEqual(stats.distribution.filter(({ count }) => count), [
+    { name: '0', count: 2 }, { name: '3', count: 1 }, { name: '4–7', count: 3 }, { name: '8+', count: 5 },
+  ]);
+  assert.deepEqual(stats.steps.map(({ step, mean, p90 }) => [step, mean, p90]), [[1, 4.5, 12], [2, 7, 8]]);
+  const timed = summarizePolicyLag(events, updates, { start_ms: 200, end_ms: 300 });
+  assert.equal(timed.total, 5);
+  assert.equal(timed.median, 8);
+  assert.equal(summarizePolicyLag(events, updates, { first: 4 }).mean, null);
+});
+
+test('small stack segments conserve counts and dense stop bins retain eight pixels at the final edge', () => {
+  const segments = [2, 5, 8, 35, 50].map((count) => ({ count }));
+  const grouped = groupSmallSegments(segments, 95);
+  assert.deepEqual(grouped.map(({ count }) => count), [15, 35, 50]);
+  assert.equal(grouped[0].items.length, 3);
+  assert.equal(barCountForWidth(356), 10);
+  const context = {
+    scale() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fillText() {}, fillRect() {},
+  };
+  const canvas = { getContext: () => context };
+  const previous = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1 };
+  try {
+    const hits = [];
+    const data = [...Array.from({ length: 9 }, (_, i) => [4.5 + i * 10, 0.5]), [90, 0.25]];
+    for (const _ of drawChart(canvas, {
+      series: [{ name: 'Timeouts', type: 'bar', stack: 'stop', barWidth: 18, data }],
+      domain: [-.5, 90.5], width: 334, height: 218, x: 'Lease step', y: 'Share',
+      format: String, formatX: String, boundaries: [], colors: ['#055fa6'], max: 1,
+    }, hits)) {}
+    assert.equal(hits.length, data.length);
+    assert.ok(hits.every(({ width, x }) => width >= 8 && x >= 52 && x + width <= 322));
+    assert.ok(hits.every((hit, i) => i === 0 || hits[i - 1].x + hits[i - 1].width <= hit.x));
+  } finally {
+    globalThis.window = previous;
+  }
+});
 
 test('run health distinguishes old spikes, recent spikes and missing mismatch evidence', () => {
   const spike = { step: 39, grad_norm_z: 7 };

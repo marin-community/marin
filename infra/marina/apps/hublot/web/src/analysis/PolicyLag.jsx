@@ -1,0 +1,69 @@
+import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { groupSmallSegments } from './barGeometry.js';
+import { Chart, line } from './Chart.jsx';
+import { count, share } from './findingLabels.js';
+
+const COLORS = {
+  '<0': ['#e8dcf5', '#26334a'], '0': ['#e1eef5', '#26334a'],
+  '1': ['#c4dbe9', '#26334a'], '2': ['#98bdcf', '#26334a'],
+  '3': ['#549cba', '#142c3c'], '4–7': ['#236d96', '#fff'], '8+': ['#123e65', '#fff'],
+};
+const lagLabel = (name) => name === '<0' ? 'Ahead' : 'Lag ' + name;
+const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+
+function LagDistribution({ distribution, total }) {
+  const element = useRef(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(element.current);
+    return () => observer.disconnect();
+  }, []);
+  const groups = groupSmallSegments(distribution, width, width < 500 ? 38 : 46);
+  const breakdown = (items) => distribution.filter((item) => items.includes(item))
+    .map(({ name, count: amount }) => `${lagLabel(name)} · ${share(amount, total)}`);
+  const remainder = groups.find(({ items }) => items.length > 1);
+  return <>
+    <div ref={element} className="analysis-lag-distribution" role="img"
+      aria-label={breakdown(distribution.filter((item) => item.count)).join(', ')}>
+      {groups.map(({ items, count: amount }) => {
+        const single = items.length === 1;
+        const [background, color] = single ? COLORS[items[0].name] : ['#e3e7eb', '#26334a'];
+        return <div key={items.map(({ name }) => name).join('/')} style={{ flex: amount, background, color }}
+          title={items.map(({ name, count: size }) => `${lagLabel(name)}: ${count(size)} (${share(size, total)})`).join('\n')}>
+          <span>{single ? lagLabel(items[0].name) : 'Other'}</span><strong>{share(amount, total)}</strong>
+        </div>;
+      })}
+    </div>
+    {remainder && <p className="analysis-note analysis-lag-remainder">Other: {breakdown(remainder.items).join(' · ')}</p>}
+  </>;
+}
+
+export const PolicyLag = memo(function PolicyLag({ stats, selection, unit, boundaries, inspect, runDomain }) {
+  const scoped = Object.values(selection).some((value) => value != null);
+  const timeScoped = selection.start_ms != null || selection.end_ms != null;
+  const bounds = stats.total && timeScoped ? [stats.steps[0].step - .5, stats.steps.at(-1).step + .5] : runDomain;
+  const domain = [selection.first == null ? bounds[0] : selection.first - .5,
+    selection.last == null ? bounds[1] : selection.last + .5];
+  const series = ['mean', 'p90'].map((metric, index) => line(index ? 'P90 lag' : 'Mean lag',
+    stats.steps.flatMap((row, i) => {
+      const point = { value: [row.step, row[metric]],
+        detail: `Optimizer step ${row.step}\nMean ${number.format(row.mean)} · P90 ${row.p90}\n${count(row.total)} ${unit}` };
+      return i && row.step > stats.steps[i - 1].step + 1 ? [[row.step - 1, null], point] : [point];
+    }), { itemStyle: { color: index ? '#a65319' : '#055fa6' }, dash: index ? [5, 3] : [],
+      showSymbol: stats.steps.length === 1 }));
+  return <div className="analysis-policy-lag">
+    <h3 title="Consume step minus sampling step">Policy lag</h3>
+    <p className="analysis-note">{scoped ? 'Selected optimizer steps' : 'All optimizer steps'} · All sources · {count(stats.total)} recorded {unit}
+      {boundaries.length > 0 && ' · ↪ resume'}</p>
+    {stats.total ? <>
+      <p className="analysis-lag-summary" title="Mean weighted by recorded count. Median and P90 use the first distance whose cumulative count reaches the corresponding percentile.">
+        <strong>Mean {number.format(stats.mean)} · median {stats.median} · p90 {stats.p90}</strong> model versions behind
+      </p>
+      <LagDistribution distribution={stats.distribution} total={stats.total} />
+      <Chart title="Mean and P90 policy lag by optimizer step" x="Optimizer step" y="Model versions behind"
+        domain={domain} series={series} boundaries={boundaries} labelResumes directLabels
+        select={inspect ? ({ value }) => inspect({ step: value[0], consumed: true }) : undefined} />
+    </> : <p className="analysis-note">No policy lag observations in this range.</p>}
+  </div>;
+});

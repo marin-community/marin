@@ -308,8 +308,8 @@ def test_analysis_keeps_stage_denominators_and_reads_one_flagged_trace(monkeypat
                     "rollout_id": "other",
                     "family": "math",
                     "lease_policy_step": 5,
-                    "consume_step": 8,
-                    "lag": 3,
+                    "consume_step": 15,
+                    "lag": 10,
                     "fate": "trained",
                     "loss_tokens": 8,
                     "log_ratio_abs_max": 1.0,
@@ -445,6 +445,12 @@ def test_analysis_keeps_stage_denominators_and_reads_one_flagged_trace(monkeypat
         code, math, unknown = api.get("/analysis/slices", params=scope).json()["rows"]
         stops = api.get("/analysis/stops", params=scope).json()
         trainer_signals = api.get("/analysis/trainer", params=KEY | pin).json()
+        assert trainer_signals["lag_unit"] == "rollouts"
+        assert trainer_signals["lag_events"] == [
+            {"step": 7, "lag": 2, "count": 2},
+            {"step": 15, "lag": 10, "count": 1},
+            {"step": 22, "lag": 1, "count": 1},
+        ]
         assert code["label"] == "code" and code["count"] == 3
         assert code["share"] == 0.6
         assert code["interval"] == pytest.approx([0.23072, 0.88238], abs=0.00002)
@@ -498,6 +504,7 @@ def test_analysis_keeps_stage_denominators_and_reads_one_flagged_trace(monkeypat
         assert api.get("/analysis", params=KEY | {"first": 7, "last": 5}).status_code == 422
 
         binned = api.get("/analysis/stops", params=scope | {"first": 0, "bar_count": 6}).json()
+        assert binned["step_bounds"] == [0, 20]
         matrix = binned["matrix"]
         assert matrix["heat_max"] == {"total_turn_timeout": 0.25}
         assert matrix["steps"] == [
@@ -507,6 +514,10 @@ def test_analysis_keeps_stage_denominators_and_reads_one_flagged_trace(monkeypat
             "/analysis/rollouts", params=KEY | pin | {"drill_first": 4, "drill_last": 7, "stop_category": "finished"}
         ).json()["rows"]
         assert {row["rollout_id"] for row in matches} == {"equal", "kept", "other"}
+        single = api.get("/analysis/stops", params=scope | {"first": 0, "bar_count": 1}).json()
+        assert single["matrix"]["steps"] == [
+            {"first": 0, "last": 20, "count": 4, "counts": {"finished": 3, "total_turn_timeout": 1}}
+        ]
 
         report = api.get("/analysis", params=KEY | {"first": 5, "last": 5, "family": "code"}).json()
         assert report["run_stage_rates"]["generation"] == 0.16667
@@ -757,7 +768,12 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
                 "verified_continuation": True,
                 "boundaries": [6],
                 "live_attempt": "resume",
-                "lag_events": [{"attempt_id": "resume", "step": 6, "lag": 3, "groups": 1}],
+                "lag_events": [
+                    {"attempt_id": "parent", "step": 5, "lag": 7, "groups": 2},
+                    {"attempt_id": "parent", "step": 6, "lag": 99, "groups": 12},
+                    {"attempt_id": "resume", "step": 6, "lag": 3, "groups": 1},
+                    {"attempt_id": "resume", "step": 6, "lag": 12, "groups": 2},
+                ],
                 "rollouts": [
                     {"attempt_id": "parent", "rollout_id": "old", "lease_policy_step": 5, "source": source},
                     {"attempt_id": "resume", "rollout_id": "seen", "lease_policy_step": 6, "source": sealed},
@@ -817,6 +833,13 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
     assert set(full["sources"]) == {source, other} and full["source_aliases"] == {sealed: source}
     assert [(row["name"], row["generated"]) for row in full["findings"]["matrix"]["source"]] == [(source, 2), (other, 1)]
     pin = {"revision": full["revision"]}
+    trainer = api.get("/analysis/trainer", params=KEY | pin).json()
+    assert trainer["lag_unit"] == "groups"
+    assert trainer["lag_events"] == [
+        {"step": 5, "lag": 7, "count": 2},
+        {"step": 6, "lag": 3, "count": 1},
+        {"step": 6, "lag": 12, "count": 2},
+    ]
     slices = api.get("/analysis/slices", params=KEY | pin | {"group_by": "source", "source": sealed}).json()
     assert [(row["label"], row["count"]) for row in slices["rows"]] == [(source, 2)]
     drill = api.get("/analysis/rollouts", params=KEY | pin | {"group_by": "source", "group_value_filter": sealed}).json()

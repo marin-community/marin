@@ -78,6 +78,7 @@
   background: #e6edf3;
 }
 .analysis-mini-bar i { display: block; height: 100%; }
+.analysis-mini-bar i[data-remainder="true"] { background-image: repeating-linear-gradient(135deg, transparent 0 3px, #ffffffb3 3px 4px); }
 #analysis-mismatch, #analysis-stops { content-visibility: auto; contain-intrinsic-size: auto 560px; }
 #analysis-slices .analysis-table { min-width: 68rem; }
 #analysis-slices td:nth-child(2) { white-space: nowrap; }
@@ -205,8 +206,23 @@
 .analysis-grid [id] { scroll-margin-top: 104px; }
 #analysis-stop-section, #analysis-data-notes { grid-column: 1 / -1; min-width: 0; }
 #analysis-data-notes { overflow-wrap: anywhere; }
-.analysis-optimizer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.analysis-optimizer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
 .analysis-optimizer .analysis-chart { height: 160px; }
+.analysis-policy-lag { margin: 12px 0 14px; }
+.analysis-policy-lag h3 { margin: 0; }
+.analysis-lag-summary { font-size: .9rem; margin: 8px 0 6px; }
+.analysis-lag-distribution { display: flex; min-height: 40px; overflow: hidden; border-radius: 4px; }
+.analysis-lag-distribution > div {
+  display: flex; align-content: center; justify-content: center; align-items: center; flex-wrap: wrap;
+  gap: 0 5px; min-width: 0; text-align: center; font-size: .75rem; line-height: 1.2;
+  box-shadow: inset -1px 0 #fff8;
+}
+.analysis-lag-distribution > div:last-child { box-shadow: none; }
+.analysis-lag-remainder { margin-top: 5px; }
+.analysis-optimizer .analysis-policy-lag .analysis-chart { height: 200px; }
+@media (min-width: 1200px) {
+  #analysis-health .analysis-subgrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 #analysis-source-matrix, #analysis-slices, #analysis-health { content-visibility: auto; contain-intrinsic-size: auto 620px; }
 .analysis-chart[data-clickable="true"] { cursor: pointer; }
 .analysis-chart-action { display: block; margin: 1px 0 3px; color: var(--muted); font-size: .73rem; }
@@ -249,7 +265,6 @@
   .analysis-panel > .pane-heading { min-height: 27px; }
   .analysis-health-strip a strong { font-size: .75rem; }
   .analysis-health-strip a small { font-size: .67rem; }
-  .analysis-optimizer { grid-template-columns: minmax(0, 1fr); }
   .finding-matrix, .finding-matrix tbody { display: block; width: 100%; min-width: 0; }
   .finding-matrix thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .finding-matrix tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; border-bottom: 1px solid var(--line); }

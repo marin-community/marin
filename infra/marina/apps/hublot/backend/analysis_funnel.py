@@ -204,7 +204,7 @@ class StageCell:
     trainer_recorded: bool = False
     stops: Counter[str] = field(default_factory=Counter)
     decision_rows: list[RolloutFate] = field(default_factory=list)
-    lag: Counter[tuple[int, str]] = field(default_factory=Counter)
+    lag: Counter[tuple[int, int]] = field(default_factory=Counter)
     scatter: bool = False
 
     def add(self, row: RolloutFate, outcome: StageOutcome) -> None:
@@ -222,8 +222,8 @@ class StageCell:
             self.stops[stop] += 1
         if outcome.timeout_kind is not None or outcome.reason in {Reason.STALE, Reason.BELOW_MINIMUM_GROUP_SIZE}:
             self.decision_rows.append(row)
-        if row.consume_step is not None and (bucket := row.lag_bucket) is not None:
-            self.lag[row.consume_step, bucket] += 1
+        if row.consume_step is not None and row.lag is not None:
+            self.lag[row.consume_step, row.lag] += 1
         self.scatter |= row.lag is not None and row.log_ratio_abs_max is not None
 
 

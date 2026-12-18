@@ -1,3 +1,5 @@
+import { barBounds } from './barGeometry.js';
+
 const valueOf = (point) => point.value ?? point;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -160,8 +162,9 @@ export function* drawChart(canvas, options, hits) {
   const spacing = centers.reduce((gap, value, i) => i ? Math.min(gap, px(value) - px(centers[i - 1])) : gap, right - left);
   for (const [index, row] of series.entries()) {
     const color = row.itemStyle?.color ?? colors[index % colors.length];
-    const barWidth = Math.max(1, Math.min(row.barWidth ?? row.barMaxWidth ?? 12,
-      row.barWidth ? Math.max(10, spacing * .83) : spacing * .78));
+    const barWidth = Math.min(row.barWidth ?? row.barMaxWidth ?? 12,
+      spacing * 2 / 3, (right - left) / Math.max(1, centers.length));
+    ctx.setLineDash(row.dash ?? []);
     let previous, lastPoint;
     for (const [i, point] of row.data.entries()) {
       if ((i & 31) === 0) yield;
@@ -178,8 +181,7 @@ export function* drawChart(canvas, options, hits) {
         const base = point.bottom ?? stacks.get(key) ?? 0;
         const upper = py(base + yValue, second), lower = py(base, second);
         stacks.set(key, base + yValue);
-        const barLeft = clamp(at - barWidth / 2, left, right);
-        const barRight = clamp(at + barWidth / 2, left, right);
+        const [barLeft, barRight] = barBounds(at, barWidth, left, right);
         ctx.fillStyle = color;
         ctx.fillRect(barLeft, upper, barRight - barLeft, lower - upper);
         if (row.itemStyle?.hatch) fillHatch(ctx, barLeft, upper, barRight - barLeft, lower - upper, row.itemStyle.hatch);
@@ -203,6 +205,7 @@ export function* drawChart(canvas, options, hits) {
     }
     if (labelWidth && row.type === 'line' && lastPoint) labels.push({ name: row.name, color, point: lastPoint });
   }
+  ctx.setLineDash([]);
   let previousLabel = top - 13;
   for (const [i, row] of labels.sort((a, b) => a.point[1] - b.point[1]).entries()) {
     const at = clamp(row.point[1], previousLabel + 13, bottom - (labels.length - i - 1) * 13);

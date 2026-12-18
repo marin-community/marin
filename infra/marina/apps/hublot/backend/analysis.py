@@ -36,7 +36,6 @@ from .analysis_records import (
     TokenTraceRow,
     UpdateHealth,
     canonical_source,
-    lag_bucket,
     legacy_fates,
     literal_numbers,
     token_page,
@@ -60,7 +59,7 @@ from .rollouts import RunLookup, _conversation_counts, _summary_rows
 
 _ROW_LIMIT = 50_000
 _REFRESH_SECONDS = 60
-_RESPONSE_FORMAT = 3
+_RESPONSE_FORMAT = 4
 _MISMATCH = "policy/mismatch/"
 _TOKEN_AGE = "async/staleness_tokens_"
 _MISMATCH_FIELDS = {
@@ -378,15 +377,15 @@ class Dataset:
             step = event["step"]
             attempt = event.get("attempt_id")
             if preferred.get(step, attempt) == attempt:
-                lag[step, lag_bucket(event["lag"])] += event["groups"]
+                lag[step, event["lag"]] += event["groups"]
         rollout_lag = Counter()
         if not lag:
             for cell in self.cells.values():
                 rollout_lag.update(cell.lag)
         return {
             "lag_events": [
-                {"step": step, "lag": bucket, "count": count}
-                for (step, bucket), count in sorted((lag or rollout_lag).items())
+                {"step": step, "lag": distance, "count": count}
+                for (step, distance), count in sorted((lag or rollout_lag).items())
             ],
             "lag_unit": "groups" if lag else "rollouts",
             "tis_caps": sorted(caps),
@@ -827,7 +826,7 @@ class SliceQuery(SummaryQuery):
 
 class StopsQuery(SummaryQuery):
     stop_offset: int = Field(default=0, ge=0)
-    bar_count: int = Field(default=40, ge=6, le=80)
+    bar_count: int = Field(default=40, ge=1, le=80)
 
 
 class DrillQuery(Selection):
@@ -1064,9 +1063,11 @@ def analysis_router(
         def payload() -> str:
             rows, matrix, counts, limits = data.stops_for(selection)
             available = data.dimensions["available_steps"] or [0, 0]
+            if selection.start_ms is not None or selection.end_ms is not None:
+                available = [min(counts, default=available[0]), max(counts, default=available[1])]
             bounds = (
-                selection.first if selection.first is not None else min(counts, default=available[0]),
-                selection.last if selection.last is not None else max(counts, default=available[1]),
+                selection.first if selection.first is not None else available[0],
+                selection.last if selection.last is not None else available[1],
             )
             size, bins = bins_by_step(counts, bounds, query.bar_count)
             return _compact_json(
@@ -1074,6 +1075,7 @@ def analysis_router(
                     "total": len(rows),
                     "rows": rows[query.stop_offset : query.stop_offset + 15],
                     "bin_size": size,
+                    "step_bounds": bounds,
                     "matrix": matrix | {"steps": stop_chart(bins)},
                     "limits": sorted(limits, key=lambda key: (key[0] or "", key[1], key[2])),
                     "has_elapsed": any(row["elapsed"]["count"] for row in rows),

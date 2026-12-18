@@ -7,6 +7,7 @@ import { Findings } from './Findings.jsx';
 import { revealEvidence, RunHealth } from './RunHealth.jsx';
 import { StageFunnel } from './StageFunnel.jsx';
 import { count, lossReason, share, stageName } from './findingLabels.js';
+import { barCountForWidth } from './barGeometry.js';
 import './analysis.css';
 
 const PAGE = 40;
@@ -58,12 +59,6 @@ function paramsFrom(base, patch) {
     else query.set(key, value);
   }
   return query;
-}
-
-function barCount() {
-  const width = window.innerWidth;
-  const plot = width <= 820 ? width - 48 : (width - 130) / 2;
-  return Math.max(6, Math.min(80, Math.floor((plot - 70) / 16)));
 }
 
 function StepInput({ bound, value, steps, other, change }) {
@@ -128,14 +123,34 @@ function SlicePanel({ read, base, data, filter, change, inspect }) {
     filter={filter} change={change} inspect={inspect} baseline={baseline} />;
 }
 
-function StopPanel({ read, base, data, bars, inspect, offset, page, domain }) {
-  const query = paramsFrom(base, { bar_count: bars, stop_offset: offset }).toString();
+function StopPanel({ read, base, data, inspect, offset, page }) {
+  const element = useRef(null);
+  const [bars, setBars] = useState(null);
+  useLayoutEffect(() => {
+    let timer;
+    const observer = new ResizeObserver(([entry]) => {
+      const count = barCountForWidth(entry.contentRect.width);
+      clearTimeout(timer);
+      setBars((previous) => previous ?? count);
+      timer = setTimeout(() => setBars(count), 180);
+    });
+    observer.observe(element.current);
+    return () => { observer.disconnect(); clearTimeout(timer); };
+  }, []);
+  const query = bars == null ? null : paramsFrom(base, { bar_count: bars, stop_offset: offset }).toString();
   const result = useRead(read, READ_PATH + '/stops', query, 0, true);
-  if (!result.data) return <p role="status" className="analysis-note">{result.error ? 'Could not read stop reasons.' : 'Loading stop reasons…'}</p>;
-  return <Stops data={data} stops={result.data} inspect={inspect} offset={offset} page={page} domain={domain} />;
+  return <div ref={element}>
+    {result.data ? <Stops data={data} stops={result.data} inspect={inspect} offset={offset} page={page} />
+      : <p role="status" className="analysis-note">{result.error ? 'Could not read stop reasons.' : 'Loading stop reasons…'}</p>}
+  </div>;
 }
 
 function Optimizer({ read, base, data, inspect, domain, evidence, setEvidence }) {
+  const lagSelection = useMemo(() => {
+    const scope = new URLSearchParams(base);
+    return Object.fromEntries(['first', 'last', 'start_ms', 'end_ms']
+      .map((key) => [key, scope.has(key) ? Number(scope.get(key)) : null]));
+  }, [base]);
   const query = paramsFrom(base, { first: null, last: null, start_ms: null, end_ms: null, source: null, family: null }).toString();
   const result = useRead(read, READ_PATH + '/trainer', query);
   useLayoutEffect(() => {
@@ -148,7 +163,7 @@ function Optimizer({ read, base, data, inspect, domain, evidence, setEvidence })
     [data.scatter_available, read, query, drill]);
   return <section id="analysis-optimizer" className="analysis-optimizer" aria-label="Optimizer update">
     <Health data={signals ?? { updates: data.optimizer, boundaries: data.boundaries }} inspect={drill} domain={domain} />
-    {signals ? <Mismatch data={signals} inspect={drill} domain={domain} scatter={scatter} />
+    {signals ? <Mismatch data={signals} inspect={drill} domain={domain} scatter={scatter} lagSelection={lagSelection} />
       : <p id={result.error ? 'analysis-mismatch' : undefined} className="analysis-note" role="status">
         {result.error ? 'Could not read lag and mismatch.' : 'Loading lag and mismatch…'}</p>}
   </section>;
@@ -361,16 +376,6 @@ export default function Analysis({ run, window, date, search, navigate, followLi
   const [revision, refresh] = useState(0);
   const [selected, select] = useState(null);
   const [evidence, setEvidence] = useState(null);
-  const [bars, setBars] = useState(barCount);
-  useEffect(() => {
-    let timer;
-    const resize = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => setBars(barCount()), 180);
-    };
-    globalThis.addEventListener('resize', resize);
-    return () => { globalThis.removeEventListener('resize', resize); clearTimeout(timer); };
-  }, []);
   const archivePin = new URLSearchParams(search).get('commit_id');
   const lookup = useMemo(() => paramsFrom('', { run: run.id, date, commit_id: archivePin }), [run.id, date, archivePin]);
   const query = paramsFrom(lookup, {
@@ -489,7 +494,7 @@ export default function Analysis({ run, window, date, search, navigate, followLi
         <details id="analysis-stop-section" className="analysis-details" open={showStops || undefined}>
           <summary>Stop reasons and timeouts</summary>
           <DeferredPanel panel="analysis-stops" placeholder={680}>
-            <StopPanel read={read} base={detailBase} data={data} bars={bars} inspect={inspect} offset={filter.stop_offset} page={page} domain={stepDomain} />
+            <StopPanel read={read} base={detailBase} data={data} inspect={inspect} offset={filter.stop_offset} page={page} />
           </DeferredPanel>
         </details>
         <DeferredPanel panel="analysis-slices">
