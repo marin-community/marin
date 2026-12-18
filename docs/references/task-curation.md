@@ -442,12 +442,14 @@ Control machines deny network access. Shellbox tries ShellSim, an optional
 image backend, and Local in that order. Use `--image-backend iris` or
 `--image-backend daytona` for image-backed graders. Iris uses the enclosing
 job's controller or an explicit `--controller-url`. For Daytona, install
-`shellbox[daytona]` and provide `DAYTONA_API_KEY` in the environment that runs
-the controls. Check [snapshot quota][daytona] for each image and machine size.
+`./lib/shellbox[daytona]` and provide `DAYTONA_API_KEY` where the controls run.
+Check [snapshot quota][snapshot-quota] for each image and machine size.
 
-ProofNet-Verified and NuminaMath-LEAN controls request 8 GiB of memory and
-20 GiB of disk with `Controls.storage_mb`. The Lean grader image unpacks to
-about 15 GB. Use `--image-backend daytona` for these controls.
+Use `--image-backend daytona` for Lean kernel replay. The shared proof controls
+request 8 GiB of memory and 20 GiB of disk for ProofNet-Verified,
+NuminaMath-LEAN, Goedel-Prover-V3 and Lean evals. `Controls.storage_mb` sets
+the disk size in MiB for image-backed task and grader machines unless the
+environment specifies its own size.
 
 Package locks run in local bubblewrap. Iris workers default to
 `CONTAINER_PROFILE_PRIVILEGED` for in-pod grading. CPU and memory limits on
@@ -559,6 +561,7 @@ image for its grader.
 [config]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/config.py
 [datasets]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/README.md
 [daytona]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe
+[snapshot-quota]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#snapshot-preflight-and-reclamation
 [driver]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/driver.py
 [embedding]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/embedding.py
 [environment-guide]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/images/README.md#building
