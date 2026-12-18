@@ -27,7 +27,7 @@ SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 """Where ``lake env`` finds git; the toolchain proxies come from ``lake``'s own directory."""
 OUTPUT_CUT = "<output cut>"
 
-type SandboxResponse = dict[str, str | bool]
+SandboxResponse = dict[str, str | bool]
 
 
 def _cut(text: str, limit: int) -> str:
