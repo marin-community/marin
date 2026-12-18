@@ -30,7 +30,8 @@ def _tokenizer() -> Tokenizer:
     try:
         path = hf_hub_download(_REPO, "tokenizer.json", revision=_REVISION, token=False)
         data = Path(path).read_bytes()
-    except OSError as error:
+    except (OSError, RuntimeError) as error:
+        # The Hub client can raise RuntimeError when it retries after a connection failure.
         raise DecodeError("The matching tokenizer is unavailable.") from error
     if hashlib.sha256(data).hexdigest() != _FILE_SHA256:
         raise DecodeError("The tokenizer file failed verification.")

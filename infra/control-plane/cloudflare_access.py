@@ -57,6 +57,9 @@ IRIS_SERVICE_TOKENS: tuple[str, ...] = (
 )
 MARINA_SERVICE_TOKENS: tuple[str, ...] = ("marina-loom",)
 
+IRIS_EXTERNAL_POLICY_NAME = "iris - Allow external collaborators"
+IRIS_SERVICE_POLICY_NAME = "iris - Service Auth (machine callers)"
+
 
 @dataclass(frozen=True)
 class DnsCutoverRecordSpec:
@@ -95,6 +98,7 @@ class CloudflareAccessArgs:
     traefik_target: str
     iris_allowed_email_domain: str = "openathena.ai"
     iris_allowed_emails: tuple[str, ...] = ()
+    marina_allowed_emails: tuple[str, ...] = ()
     iris_allowed_idps: tuple[str, ...] = ()
     enable_dns_cutover: bool = False
     enable_grafana_cutover: bool = False
@@ -118,12 +122,12 @@ class CloudflareAccessArgs:
             )
 
 
-def build_iris_human_includes(
+def build_human_includes(
     *,
     email_domain: str,
     allowed_emails: tuple[str, ...],
 ) -> list[cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs]:
-    """Build Access policy include rules for human SSO to `iris.oa.dev`."""
+    """Build inline Access policy include rules for an email domain and explicit addresses."""
     includes: list[cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs] = [
         cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
             email_domain=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailDomainArgs(
@@ -151,6 +155,67 @@ def _service_token_includes(
         )
         for token in tokens
     ]
+
+
+def build_iris_policies(
+    args: CloudflareAccessArgs,
+    service_tokens: Sequence[cloudflare.ZeroTrustAccessServiceToken],
+    *,
+    opts: pulumi.ResourceOptions,
+) -> list[cloudflare.ZeroTrustAccessPolicy]:
+    """Build the reusable Iris Access policies in precedence order.
+
+    External collaborators have their own policy, so the organization policy stays domain-only.
+    """
+    policies = [
+        cloudflare.ZeroTrustAccessPolicy(
+            "access-policy-iris-humans",
+            account_id=args.account_id,
+            name=f"iris - Allow humans ({args.iris_allowed_email_domain})",
+            decision="allow",
+            includes=[
+                cloudflare.ZeroTrustAccessPolicyIncludeArgs(
+                    email_domain=cloudflare.ZeroTrustAccessPolicyIncludeEmailDomainArgs(
+                        domain=args.iris_allowed_email_domain,
+                    )
+                )
+            ],
+            opts=opts,
+        )
+    ]
+    # Cloudflare rejects a policy without include rules.
+    if args.iris_allowed_emails:
+        policies.append(
+            cloudflare.ZeroTrustAccessPolicy(
+                "access-policy-iris-external",
+                account_id=args.account_id,
+                name=IRIS_EXTERNAL_POLICY_NAME,
+                decision="allow",
+                includes=[
+                    cloudflare.ZeroTrustAccessPolicyIncludeArgs(
+                        email=cloudflare.ZeroTrustAccessPolicyIncludeEmailArgs(email=pulumi.Output.secret(email))
+                    )
+                    for email in args.iris_allowed_emails
+                ],
+                opts=opts,
+            )
+        )
+    policies.append(
+        cloudflare.ZeroTrustAccessPolicy(
+            "access-policy-iris-service",
+            account_id=args.account_id,
+            name=IRIS_SERVICE_POLICY_NAME,
+            decision="non_identity",
+            includes=[
+                cloudflare.ZeroTrustAccessPolicyIncludeArgs(
+                    service_token=cloudflare.ZeroTrustAccessPolicyIncludeServiceTokenArgs(token_id=token.id)
+                )
+                for token in service_tokens
+            ],
+            opts=opts,
+        )
+    )
+    return policies
 
 
 class CloudflareControlPlaneAccess(pulumi.ComponentResource):
@@ -182,8 +247,11 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                 opts=cf_opts,
             )
 
-        iris_service_token_includes = _service_token_includes([self.service_tokens[n] for n in IRIS_SERVICE_TOKENS])
         marina_service_token_includes = _service_token_includes([self.service_tokens[n] for n in MARINA_SERVICE_TOKENS])
+
+        self.iris_policies = build_iris_policies(
+            args, [self.service_tokens[n] for n in IRIS_SERVICE_TOKENS], opts=cf_opts
+        )
 
         self.iris_app = cloudflare.ZeroTrustAccessApplication(
             "access-app-iris",
@@ -197,21 +265,8 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             same_site_cookie_attribute="lax",
             enable_binding_cookie=True,
             policies=[
-                cloudflare.ZeroTrustAccessApplicationPolicyArgs(
-                    name="Iris Human SSO",
-                    decision="allow",
-                    precedence=1,
-                    includes=build_iris_human_includes(
-                        email_domain=args.iris_allowed_email_domain,
-                        allowed_emails=args.iris_allowed_emails,
-                    ),
-                ),
-                cloudflare.ZeroTrustAccessApplicationPolicyArgs(
-                    name="Iris Service Tokens",
-                    decision="non_identity",
-                    precedence=2,
-                    includes=iris_service_token_includes,
-                ),
+                cloudflare.ZeroTrustAccessApplicationPolicyArgs(id=policy.id, precedence=precedence)
+                for precedence, policy in enumerate(self.iris_policies, start=1)
             ],
             opts=cf_opts,
         )
@@ -231,7 +286,7 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                     name="Grafana Human SSO",
                     decision="allow",
                     precedence=1,
-                    includes=build_iris_human_includes(
+                    includes=build_human_includes(
                         email_domain=args.iris_allowed_email_domain,
                         allowed_emails=(),
                     ),
@@ -266,9 +321,9 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                     name="Marina Human SSO",
                     decision="allow",
                     precedence=1,
-                    includes=build_iris_human_includes(
+                    includes=build_human_includes(
                         email_domain=args.iris_allowed_email_domain,
-                        allowed_emails=args.iris_allowed_emails,
+                        allowed_emails=args.marina_allowed_emails,
                     ),
                 ),
                 cloudflare.ZeroTrustAccessApplicationPolicyArgs(

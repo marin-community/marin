@@ -306,11 +306,18 @@ class TrainingContext:
                 {"training": summary["subsets"], "training_tasks": summary["tasks"]},
             )
 
-    async def pause_and_drain(self) -> None:
-        """Stop dispatching new generation and finish already submitted groups."""
+    async def pause_for_evaluation(self, *, overlap: bool) -> int:
+        """Pause new dispatch and report how many groups were running at the boundary."""
         self._submission_allowed.clear()
-        if self._running:
+        active = len(self._running)
+        if active and not overlap:
             await self.wait(asyncio.gather(*self._running))
+        return active
+
+    def raise_if_failed(self) -> None:
+        """Surface failures even when the last evaluation has no subsequent batch."""
+        if self._failure is not None and self._failure.done():
+            self._failure.result()
 
     def resume(self) -> None:
         self._submission_allowed.set()
