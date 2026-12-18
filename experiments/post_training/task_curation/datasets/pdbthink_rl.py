@@ -1,0 +1,148 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""PDBThink coordinate-reasoning RL tasks, pending Atlas qualification."""
+
+import hashlib
+import io
+import json
+import tarfile
+from functools import partial
+from pathlib import Path
+
+from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.convert.tasks import conversation_task
+from taskcompendium.grader import GraderPackage
+from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
+
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
+    archive_file,
+    archive_requirements,
+    archive_resources,
+    archive_script_grader,
+    unpack_task_binary,
+)
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+
+DATASET = "pdbthink-rl"
+REPO = f"timodonnell/{DATASET}"
+REVISION = "7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74"
+VERSION = "2026.12.17.1"
+SOLUTION_PATH = "solution/answer.txt"
+STATUS_ADAPTER_PATH = "pdbthink_rl_grader.py"
+STATUS_ADAPTER = inline_resource(STATUS_ADAPTER_PATH, Path(__file__).with_name(STATUS_ADAPTER_PATH).read_bytes())
+RUBRIC = """
+The solver answers from the displayed protein coordinates without tools or external
+resources. Check that the question identifies its atoms, residues, chains or candidates
+unambiguously and supplies the necessary coordinates and operational definitions.
+Use the task's private packaged gold contract and verifier as review evidence.
+Do not substitute biological intuition for the stated geometric definitions.
+
+Distances, contact cutoffs, torsion intervals and numerical tolerances must agree with
+the question and gold contract. Residue sets require every qualifying member; a partial
+match is not a successful answer. G04 ranks nonbonded steric overlaps and excludes
+unsupported ligand/cap topology. S04 uses Kabsch-Sander DSSP hydrogen-bond assignments:
+H/G/I are helix, E/B are strand and other assigned states are coil. Extended torsions
+alone do not imply strand. S05 uses the stated DSSP denominator and class thresholds.
+T01 distinguishes gained and lost contacts in the order specified by the two structures.
+
+The system and user messages are the complete model input. Gold, source metadata,
+solution files and verifier programs must remain private. The answer is a final chat
+reply in the prompt's FINAL format; no file creation or computational tool use is
+required or permitted. The host writes the captured reply to the verifier's input file.
+"""
+
+
+def convert(row: RawRow, context: ConversionContext, *, split: str) -> TaskSpec | ImportRejection:
+    if row.data["split"] != split:
+        raise ValueError(f"PDBThink row belongs to another split: {row.data['path']}")
+    if row.data["dataset_version"] != "1.5.0":
+        raise ValueError("PDBThink RL requires the corrected v1.5.0 release")
+    data = unpack_task_binary(row.data, context)
+    if data["archive_sha256"] != row.data["task_sha256"]:
+        raise ValueError("PDBThink task archive checksum mismatch")
+    prompt_file = archive_file(data, "prompt.json")
+    assert prompt_file is not None
+    prompt = json.loads(prompt_file)
+    digest = hashlib.sha256((prompt["system_prompt"] + "\n" + prompt["user_prompt"]).encode()).hexdigest()
+    if digest != row.data["prompt_sha256"]:
+        raise ValueError("PDBThink model input checksum mismatch")
+    grader = archive_script_grader(
+        data,
+        required=("tests/gold.json", "tests/verify.py", "tests/coordinate_scoring/scorers.py"),
+        environment=archive_requirements(data),
+        answer_path="/app/answer.txt",
+    )
+    if isinstance(grader, ImportRejection):
+        return grader
+    grader = grader.model_copy(update={"argv": ("python3", f"/tests/{STATUS_ADAPTER_PATH}")})
+    resources = archive_resources(data)
+    with tarfile.open(fileobj=io.BytesIO(row.data["solution_binary"]), mode="r:gz") as archive:
+        stream = archive.extractfile(SOLUTION_PATH)
+        assert stream is not None
+        solution = inline_resource(SOLUTION_PATH, stream.read())
+    task = conversation_task(
+        row,
+        events=(
+            TextMessage(role="system", content=prompt["system_prompt"]),
+            TextMessage(role="user", content=prompt["user_prompt"]),
+        ),
+        package=GraderPackage(grader, (*resources.verifier, STATUS_ADAPTER)),
+    )
+    return task.model_copy(
+        update={
+            "resources": task.resources.model_copy(update={"oracle": (solution,)}),
+            "tags": ("protein", "coordinate-reasoning", "single-turn", "tool-free", row.data["family"]),
+            "labels": {"family": row.data["family"], "split": split, "source_group": row.data["source_group"]},
+        }
+    )
+
+
+def original_solution(task: TaskSpec) -> Reply:
+    solution = next(resource for resource in task.resources.oracle if resource.path == SOLUTION_PATH)
+    return Reply(TextMessage(role="assistant", content=resource_bytes(solution).decode()))
+
+
+def sources() -> list[RlDataSource[CurationRecipe]]:
+    return [
+        _split("train", IntendedUse.TRAIN),
+        _split("validation", IntendedUse.EVAL),
+        _split("test", IntendedUse.EVAL),
+    ]
+
+
+def _split(split: str, use: IntendedUse) -> RlDataSource[CurationRecipe]:
+    return RlDataSource(
+        pipeline=process_rows,
+        config=CurationRecipe(
+            name=f"{DATASET}-{split}",
+            version=VERSION,
+            intended_use=use,
+            source=HfSource(REPO, REVISION, (f"release/data/{split}-*.parquet",), SourceFormat.PARQUET),
+            convert=partial(convert, split=split),
+            rubric=RUBRIC,
+            controls=Controls(golden=original_solution),
+        ),
+        info=SourceInfo(
+            origin=SourceOrigin.TIMODONNELL,
+            upstream_dataset=DATASET,
+            upstream_name="PDBThink RL Coordinate Tasks",
+            subset=split,
+            upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
+            build_path="PDBThink RL coordinate-task intake",
+            data_restriction=DataRestriction.OPEN,
+            task_format=TaskFormat.TASKCOMPENDIUM,
+            family="protein-coordinate-reasoning",
+            tags=("single-turn", "tool-free", "protein", "synthetic", "license:apache-2.0")
+            + (("eval",) if use is IntendedUse.EVAL else ()),
+            notes=(
+                "Corrected v1.5.0 coordinate questions with deterministic gold and DeepSeek-authored prose. "
+                "Uses the source's private packaged verifier and preserves grouped splits. "
+                f"Generation, validation and limitations: https://huggingface.co/datasets/{REPO}/blob/{REVISION}/README.md"
+            ),
+        ),
+    )
