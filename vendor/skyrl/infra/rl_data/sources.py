@@ -14,7 +14,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
-from verifyit.modes.grade_mcq import extract_final_choice
+from verifyit.modes.grade_mcq import OPTION_LETTERS, extract_final_choice
 
 import datasets
 import numpy as np
@@ -769,14 +769,6 @@ def _prepare_gpqa(example: Mapping[str, Any], index: int, contract: VerifierData
     }
 
 
-MCQ_LETTERS = tuple(chr(ord("A") + index) for index in range(26))
-
-
-def _boxed_letter(response: str) -> str | None:
-    """The option letter the answer names, or None."""
-    return extract_final_choice(response, MCQ_LETTERS, ())
-
-
 def _mcq_options(prompt: str) -> dict[str, str]:
     """Map each ``X: text`` option label to its text, or raise on conflicts.
 
@@ -802,7 +794,7 @@ def _prepare_openscience(example: Mapping[str, Any], index: int, contract: Verif
         raise TypeError("OpenScience row input must be a string.")
     if not isinstance(output, str):
         raise TypeError("OpenScience row output must be a string.")
-    match = _boxed_letter(output)
+    match = extract_final_choice(output, OPTION_LETTERS, ())
     if match is None:
         raise ValueError("OpenScience output missing \\boxed{X} answer letter.")
     ground_truth = match

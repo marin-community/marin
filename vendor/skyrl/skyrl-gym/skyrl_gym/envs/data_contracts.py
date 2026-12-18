@@ -13,7 +13,7 @@ from typing import Any
 
 from verifyit.adapters.open_instruct_ifeval import compute_score as score_open_instruct_ifeval
 from verifyit.adapters.open_instruct_ifeval import normalize_ground_truth as normalize_open_instruct_ifeval
-from verifyit.modes.grade_mcq import extract_final_choice
+from verifyit.modes.grade_mcq import OPTION_LETTERS, extract_final_choice
 
 from skyrl_gym.envs.aime import utils as aime_utils
 from skyrl_gym.envs.aime.verifier import AIMEVerifier
@@ -106,8 +106,6 @@ def _gsm8k_is_correct(response: str, ground_truth: str) -> bool:
     return gsm8k_utils.compute_score(response, ground_truth) > 0
 
 
-MCQ_LETTERS = tuple(chr(ord("A") + index) for index in range(26))
-
 # ---------------------------------------------------------------------------
 # MCQ (multiple choice exact letter match)
 # ---------------------------------------------------------------------------
@@ -121,7 +119,7 @@ def _normalize_mcq(ground_truth: Any) -> str:
 
 
 def _mcq_is_correct(response: str, ground_truth: str) -> bool:
-    answer = extract_final_choice(response, MCQ_LETTERS, ())
+    answer = extract_final_choice(response, OPTION_LETTERS, ())
     return answer is not None and answer == ground_truth
 
 
