@@ -17,7 +17,7 @@ from haliax.state_dict import from_torch_compatible_state_dict, to_torch_compati
 from levanter.layers.attention import AttentionMask
 from levanter.models.lm_model import LmExample
 from levanter.models.qwen3_moe import Qwen3MoeConfig, Qwen3MoeLMHeadModel, Qwen3MoeSparseMoeBlock
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 from levanter.utils.tree_utils import inference_mode
 from levanter.testing.helpers import (
     moe_gate_grad_row_norms,

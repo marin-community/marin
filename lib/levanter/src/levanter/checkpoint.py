@@ -39,6 +39,7 @@ from rigging.filesystem.atomic import atomic_rename
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.fsutil.deletion import delete_prefix
 
+from levanter.utils.mesh import AxisMapping
 from levanter._debug_logging import flush_debug_output
 from levanter.gradients import is_arrayish
 from levanter.tensorstore_serialization import (
@@ -59,7 +60,6 @@ _CHECKPOINT_CURRENT = telemetry.snapshot_attributes("gauge", telemetry.CURRENT_S
 _CHECKPOINT_PHASE_DURATION_METRIC = "checkpoint_phase_duration_seconds"
 
 PathLike = Union[str, pathlib.Path]
-AxisMapping = Mapping[str, str | Sequence[str]]
 
 M = TypeVar("M", bound=PyTree)
 Sig = ParamSpec("Sig")
