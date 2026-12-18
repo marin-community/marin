@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from fractions import Fraction
 from functools import partial, wraps
 from itertools import islice
 from pathlib import Path
@@ -215,6 +216,28 @@ def _check_resume(preset: presets.Preset, *, has_init: bool) -> None:
         raise click.BadParameter("--resume requires checkpointing")
 
 
+def _batch_mix(context: click.Context, param: click.Parameter, value: tuple[str, ...]) -> presets.BatchMix | None:
+    """Parse repeated FAMILY=WEIGHT pairs into a batch mix whose shares are the normalized weights."""
+    if not value:
+        return None
+    weights: dict[str, Fraction] = {}
+    for text in value:
+        family, separator, raw = text.partition("=")
+        family = family.strip()
+        if not separator or not family:
+            raise click.BadParameter(f"use FAMILY=WEIGHT, got {text!r}", context, param)
+        if family in weights:
+            raise click.BadParameter(f"family {family!r} is given more than once", context, param)
+        try:
+            weights[family] = Fraction(raw.strip())
+        except (ValueError, ZeroDivisionError) as error:
+            raise click.BadParameter(f"weight for {family!r} must be a number, got {raw!r}", context, param) from error
+    try:
+        return presets.BatchMix.from_weights(weights)
+    except ValueError as error:
+        raise click.BadParameter(str(error), context, param) from error
+
+
 def _with_run_options(
     preset: presets.Preset,
     *,
@@ -223,6 +246,7 @@ def _with_run_options(
     export: presets.CheckpointPolicy | None,
     priority: str | None,
     racks: int | None,
+    batch_mix: presets.BatchMix | None,
 ) -> presets.Preset:
     owns_retention = preset.gated or preset.training_holdout is not None
     if owns_retention and any(value is not None for value in (checkpoints, checkpoint_every, export)):
@@ -242,6 +266,13 @@ def _with_run_options(
             choices = ", ".join(map(str, sorted(preset.rack_recipes)))
             raise click.BadParameter(f"--racks for {preset.name} must be one of {choices}")
         recipe = selected
+    if batch_mix is not None:
+        if preset.batch_mix is None:
+            raise click.BadParameter(f"{preset.name} has no batch mix to replace", param_hint="--batch-mix")
+        if preset.gated:
+            raise click.BadParameter(
+                f"{preset.name} compares with controls at its own batch mix", param_hint="--batch-mix"
+            )
     layout = recipe.layout
     try:
         return replace(
@@ -249,6 +280,7 @@ def _with_run_options(
             checkpoints=retention,
             checkpoint_every=cadence,
             export=export_policy,
+            batch_mix=batch_mix or preset.batch_mix,
             recipe=replace(recipe, layout=replace(layout, priority=priority or layout.priority)),
         )
     except ValueError as error:
@@ -558,6 +590,7 @@ def _status(
         "preset": preset.name,
         "output": output,
         "run_options": RunOptions.from_preset(preset).model_dump(mode="json"),
+        "groups_per_family": planned[0]["skyrl"]["trainer"].get("rollout_buffer", {}).get("groups_per_family"),
         "code": asdict(Provenance.capture(recipe.REPO_ROOT)),
         "inputs": inputs,
         "context_budget": planned[0]["skyrl"]["context_budget"],
@@ -1094,6 +1127,17 @@ def command(
     )
     @click.option("--racks", type=int, help="Set the rack count on a preset with scalable inference.")
     @click.option(
+        "--batch-mix",
+        "batch_mix",
+        multiple=True,
+        metavar="FAMILY=WEIGHT",
+        callback=_batch_mix,
+        help="Replace the preset's per-family batch mix. Repeat once for every family in the training selection, "
+        "for example --batch-mix polaris=8 --batch-mix ifeval=5. Each family's share of a training batch is its "
+        "weight divided by the sum of weights, and must give a whole number of prompt groups at the layout's "
+        "batch size. Only presets that declare a batch mix.",
+    )
+    @click.option(
         "--priority", type=click.Choice(("batch", "interactive", "production")), help="Request an Iris priority band."
     )
     @click.option("--marina-url", "url", help="Marina origin for run publication (defaults to the Marina service).")
@@ -1196,6 +1240,7 @@ def command(
         mini: Literal["full", "lite"] | None,
         mini_during_run: bool,
         racks: int | None,
+        batch_mix: presets.BatchMix | None,
         secret_refs: tuple[str, ...] = (),
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
@@ -1210,7 +1255,8 @@ def command(
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
         if control and (
-            mini_during_run or any(value is not None for value in (checkpoints, checkpoint_every, export, mini, racks))
+            mini_during_run
+            or any(value is not None for value in (checkpoints, checkpoint_every, export, mini, racks, batch_mix))
         ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
@@ -1220,6 +1266,7 @@ def command(
             export=export,
             priority=priority,
             racks=racks,
+            batch_mix=batch_mix,
         )
         if mini_during_run:
             if preset.checkpoint_every is None or preset.export != "latest":
