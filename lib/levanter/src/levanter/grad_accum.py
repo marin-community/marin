@@ -6,7 +6,7 @@ from typing import Callable, Optional, ParamSpec, TypeVar, cast
 
 import equinox as eqx
 import haliax as hax
-import haliax.quantization as hq
+from levanter.gradients import CustomGradientAccumulation, accumulate_gradients
 import jax
 import jax.numpy as jnp
 from haliax import Axis
@@ -38,7 +38,7 @@ def _accumulate_microbatch(accumulator, result):
     (loss, aux), gradients = result
     metrics = jax.tree.map(fold_metric, acc_aux.metrics, aux.metrics, is_leaf=lambda leaf: isinstance(leaf, Metric))
     total = LossAux(metrics, acc_aux.weight + aux.weight)
-    return (acc_loss + loss, total), hq.accumulate_gradients(acc_gradients, gradients)
+    return (acc_loss + loss, total), accumulate_gradients(acc_gradients, gradients)
 
 
 def _average_microbatches(total):
@@ -225,7 +225,7 @@ def microbatched(
             return isinstance(value, jnp.ndarray) and value.ndim > 0 and value.shape[0] == Batch.size
 
         def is_input_leaf(value):
-            return is_named_array(value) or isinstance(value, hq.CustomGradientAccumulation)
+            return is_named_array(value) or isinstance(value, CustomGradientAccumulation)
 
         batched_inputs, unbatched_inputs = eqx.partition((args, kwargs), is_batched, is_leaf=is_input_leaf)
         batched_inputs = _reshape_for_microbatch(Batch, Microbatch, AccumStep, batched_inputs, compute_axis_mapping)
@@ -262,9 +262,9 @@ def _unscale(value, weight):
 def _map_ordinary_grads(fn, grads):
     """Apply ``fn`` to ordinary gradient leaves; custom gradient state keeps its own reduction."""
     return jax.tree_util.tree_map(
-        lambda x: x if isinstance(x, hq.CustomGradientAccumulation) else fn(x),
+        lambda x: x if isinstance(x, CustomGradientAccumulation) else fn(x),
         grads,
-        is_leaf=lambda x: isinstance(x, hq.CustomGradientAccumulation),
+        is_leaf=lambda x: isinstance(x, CustomGradientAccumulation),
     )
 
 

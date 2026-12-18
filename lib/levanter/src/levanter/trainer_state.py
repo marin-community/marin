@@ -9,7 +9,8 @@ import jax
 import jmp
 
 import haliax
-from haliax.quantization import QuantizationConfig, apply_updates, partition_for_grad_overwrite, quantize_linear_layers
+from levanter.gradients import apply_updates, partition_for_grad_overwrite
+from levanter.quantization import QuantizationConfig, quantize_linear_layers
 from haliax.types import IntScalar, Scalar
 from jax import numpy as jnp
 from jaxtyping import PRNGKeyArray, PyTree
