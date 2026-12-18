@@ -15,7 +15,7 @@ Before launching:
   also needs a writable part of the worker's cgroup v2 tree to contain task processes.
   Launcher preflight cannot check that permission on a remote worker.
 - BixBench and BFCL standalone Pi policies need prepared Pi images. Changed benchmark
-  policies need a new approved cohort version. See [verified cohorts](https://github.com/marin-community/marin/blob/main/eval_policy/README.md).
+  policies need a new approved cohort version.
   Historical tasks that install Pi at runtime fail preflight.
 - Use a new results root if the old root has no recorded evaluator identity.
 
@@ -390,7 +390,8 @@ invalidate reuse. A missing source-tree hash prevents reuse. The runtime lock is
 for direct CLI use and maintenance.
 
 Verified cohort labels fix parsed benchmark policies. To approve a changed policy, add
-a new cohort version and its source digests as described in the
-[cohort guide](https://github.com/marin-community/marin/blob/main/eval_policy/README.md).
+a new cohort version and its source digests to the
+[admission rules](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/eval_policy.py).
 Harbor runtime identity comes from the recorded Marin artifact checkout. A shared cohort
 label alone does not establish identical runtime behavior across checkouts.
+For the original September 2026 runs, see the [historical reproduction instructions](https://github.com/marin-community/marin/blob/23173fb11957548fcc3e6bf265294d5162a41bbc/eval_policy/README.md).
