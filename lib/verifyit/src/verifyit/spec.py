@@ -245,11 +245,23 @@ class Constraint:
     params: dict = field(default_factory=dict)
 
 
+class IfevalAggregation(StrEnum):
+    """How an instruction-following task turns its checks into one reward.
+
+    ``ALL`` scores 1.0 only when every constraint holds. ``FRACTION`` scores the share
+    that hold, for a task where partial compliance is meaningful.
+    """
+
+    ALL = "all"
+    FRACTION = "fraction"
+
+
 @dataclass(frozen=True)
 class IfevalSpec:
     constraints: tuple[Constraint, ...]
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    aggregation: IfevalAggregation = field(default=IfevalAggregation.ALL, kw_only=True)
 
 
 @dataclass(frozen=True)
