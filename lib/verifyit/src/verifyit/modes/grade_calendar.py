@@ -35,6 +35,25 @@ class Event:
     duration: int
 
 
+@dataclass(frozen=True)
+class Constraint:
+    """A contract constraint: its kind and the minute bounds it compares against."""
+
+    kind: str
+    low: int
+    high: int | None = None
+
+
+@dataclass(frozen=True)
+class ExpectedEvent:
+    """One event's requirements from the contract."""
+
+    duration: int
+    min_time: int
+    max_time: int
+    constraint: Constraint | None
+
+
 def time_to_minutes(value: str) -> int:
     """Minutes after midnight for ``HH:MM`` or a clock hour with ``am``/``pm``, as in ``10am``."""
     match = CLOCK.fullmatch(value.strip()) if isinstance(value, str) else None
@@ -57,8 +76,9 @@ def time_to_minutes(value: str) -> int:
 def first_json_list(text: str) -> list[Any] | None:
     """The first complete JSON list of objects in ``text``, or ``None``.
 
-    A list that does not parse is skipped; the first one that parses wins, even when earlier prose
-    quotes a schedule. A list with nested structures is scanned by bracket depth.
+    A list that does not parse is skipped, and so is a list with no object: the first list of
+    objects that parses wins, even when earlier prose quotes a schedule. A list with nested
+    structures is scanned by bracket depth.
     """
     start: int | None = None
     stack: list[str] = []
@@ -124,15 +144,15 @@ def parse_events(items: list[Any]) -> list[Event]:
     return events
 
 
-def parse_constraint(constraint: Any) -> tuple[str, int, int | None]:
+def parse_constraint(constraint: Any) -> Constraint:
     """Decode a contract constraint into its kind and bounds."""
     if not isinstance(constraint, str) or not constraint.startswith(CONSTRAINT_PREFIXES):
         raise InvalidTask(f"unknown calendar constraint {constraint!r}")
     if constraint.startswith("between "):
         low, _, high = constraint.removeprefix("between ").partition(" and ")
-        return "between", time_to_minutes(low), time_to_minutes(high)
+        return Constraint("between", time_to_minutes(low), time_to_minutes(high))
     kind, value = constraint.split(" ", 1)
-    return kind, time_to_minutes(value), None
+    return Constraint(kind, time_to_minutes(value))
 
 
 def conflicts(events: list[Event]) -> bool:
@@ -146,48 +166,50 @@ def conflicts(events: list[Event]) -> bool:
     return False
 
 
-def satisfies(event: Event, expected: dict[str, Any]) -> bool:
-    if event.duration != expected["duration"]:
+def satisfies(event: Event, expected: ExpectedEvent) -> bool:
+    if event.duration != expected.duration:
         return False
     end = event.start + event.duration
-    if event.start < time_to_minutes(expected["min_time"]) or end > time_to_minutes(expected["max_time"]):
+    if event.start < expected.min_time or end > expected.max_time:
         return False
-    constraint = expected.get("constraint")
+    constraint = expected.constraint
     if constraint is None:
         return True
-    kind, low, high = parse_constraint(constraint)
-    if kind == "before":
-        return end <= low
-    if kind == "after":
-        return event.start >= low
-    if kind == "between":
-        return high is not None and event.start >= low and end <= high
-    return event.start == low
+    if constraint.kind == "before":
+        return end <= constraint.low
+    if constraint.kind == "after":
+        return event.start >= constraint.low
+    if constraint.kind == "between":
+        return constraint.high is not None and event.start >= constraint.low and end <= constraint.high
+    return event.start == constraint.low
 
 
-def validate_contract(contract: dict[str, Any]) -> None:
+def parse_contract(contract: dict[str, Any]) -> dict[str, ExpectedEvent]:
+    """Decode and validate the contract, raising ``InvalidTask`` for an unusable one."""
     if not isinstance(contract, dict):
         raise InvalidTask("calendar contract must be an object keyed by event id")
-    for event_id, expected in contract.items():
-        if not isinstance(expected, dict):
+    expected = {}
+    for event_id, item in contract.items():
+        if not isinstance(item, dict):
             raise InvalidTask(f"calendar contract event {event_id!r} must be an object")
-        for field in ("duration", "min_time", "max_time"):
-            if field not in expected:
-                raise InvalidTask(f"calendar contract event {event_id!r} is missing {field}")
-        if type(expected["duration"]) is not int or expected["duration"] <= 0:
+        duration = item.get("duration")
+        if type(duration) is not int or duration <= 0:
             raise InvalidTask(f"calendar contract event {event_id!r} has an invalid duration")
-        time_to_minutes(expected["min_time"])
-        time_to_minutes(expected["max_time"])
-        constraint = expected.get("constraint")
-        if constraint is not None:
-            parse_constraint(constraint)
+        constraint = item.get("constraint")
+        expected[str(event_id)] = ExpectedEvent(
+            duration=duration,
+            min_time=time_to_minutes(item.get("min_time")),
+            max_time=time_to_minutes(item.get("max_time")),
+            constraint=None if constraint is None else parse_constraint(constraint),
+        )
+    return expected
 
 
-def grade_schedule(answer: str, expected: dict[str, Any]) -> Reward:
+def grade_schedule(answer: str, expected: dict[str, ExpectedEvent]) -> Reward:
     """Score one reply's schedule against the contract.
 
-    A reply with no list or a malformed event raises ``InvalidTask``, which the mode turns into a
-    zero: only the contract can make the task itself unusable.
+    A reply with no list scores zero; a malformed event raises ``InvalidTask``, which the mode turns
+    into a zero because only the contract can make the task itself unusable.
     """
     items = first_json_list(answer)
     if not items:
@@ -214,8 +236,7 @@ def validate_calendar(spec: CalendarSpec) -> None:
 
 def grade(spec: CalendarSpec, tests_dir: Path, workspace: Path) -> Reward:
     validate_calendar(spec)
-    contract = read_contract(spec, tests_dir)
-    validate_contract(contract)
+    contract = parse_contract(read_contract(spec, tests_dir))
     if not contract:
         return scored(1.0, reason="pass")
     text = read_output(spec, workspace)
@@ -225,6 +246,4 @@ def grade(spec: CalendarSpec, tests_dir: Path, workspace: Path) -> Reward:
         return grade_schedule(text, contract)
     except InvalidTask as error:
         # The contract is already validated, so this is the reply's own malformed event.
-        return scored(0.0, reason="invalid_response", error=str(error))
-    except (KeyError, TypeError, ValueError) as error:
         return scored(0.0, reason="invalid_response", error=str(error))

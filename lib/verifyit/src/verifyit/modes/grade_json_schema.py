@@ -5,8 +5,8 @@
 
 ``format`` says how the candidate document is read: JSON, YAML, TOML, XML or CSV. XML and CSV are
 text-only formats, so their leaf values are coerced to the schema's declared scalar types before
-validation. ``response=tool_call`` grades the payload of the reply's single typed call, read from
-the task's staged conversation, instead of reading the answer file.
+validation. ``response=tool_call`` grades the reply's single typed call, which the runtime writes
+to the answer file as the serialized final action.
 
 The schema is task data, so a missing file or one the metaschema rejects raises ``InvalidTask``.
 Everything the candidate controls -- a document that does not parse, a call that is missing or
@@ -221,16 +221,16 @@ def _tool_payload(spec: JsonSchemaSpec, text: str) -> tuple[Any, str | None]:
     try:
         action = json.loads(text)
     except ValueError:
-        return None, "tool_action_parse_error"
+        return None, TOOL_ACTION_PARSE_ERROR
     if not isinstance(action, dict):
-        return None, "tool_action_parse_error"
+        return None, TOOL_ACTION_PARSE_ERROR
     kind = action.get("type")
     if kind == "message":
         return None, "missing_tool_call"
     if kind == "function_call_batch":
         return None, "multiple_tool_calls"
     if kind != "function_call":
-        return None, "tool_action_parse_error"
+        return None, TOOL_ACTION_PARSE_ERROR
     if spec.tool and action.get("name") != spec.tool:
         return None, "wrong_tool_name"
     arguments = action.get("arguments")
@@ -264,19 +264,23 @@ def validate_json_schema(spec: JsonSchemaSpec) -> None:
         raise InvalidTask("tool fields require response = 'tool_call'")
 
 
-def grade_json_resource_candidate(spec: JsonSchemaSpec, text: str, schema_data: bytes) -> Reward:
-    """Grade document text against a schema supplied as UTF-8 resource bytes."""
-    try:
-        schema_text = schema_data.decode()
-    except UnicodeDecodeError as error:
-        raise InvalidTask(f"schema file {spec.schema} is not UTF-8") from error
-    schema = parse_schema(schema_text, spec.schema)
+def _grade_text(spec: JsonSchemaSpec, schema: dict, text: str) -> Reward:
+    """Grade answer text as a document or as the serialized final action."""
     if spec.response is SchemaResponse.TOOL_CALL:
         payload, reason = _tool_payload(spec, text)
         if reason is not None:
             return scored(0.0, reason=reason)
         return grade_json_schema_candidate(schema, payload)
     return grade_json_document(schema, spec.format, text)
+
+
+def grade_json_resource_candidate(spec: JsonSchemaSpec, text: str, schema_data: bytes) -> Reward:
+    """Grade document text against a schema supplied as UTF-8 resource bytes."""
+    try:
+        schema_text = schema_data.decode()
+    except UnicodeDecodeError as error:
+        raise InvalidTask(f"schema file {spec.schema} is not UTF-8") from error
+    return _grade_text(spec, parse_schema(schema_text, spec.schema), text)
 
 
 def grade(spec: JsonSchemaSpec, tests_dir: Path, workspace: Path) -> Reward:
@@ -285,9 +289,4 @@ def grade(spec: JsonSchemaSpec, tests_dir: Path, workspace: Path) -> Reward:
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
-    if spec.response is SchemaResponse.TOOL_CALL:
-        payload, reason = _tool_payload(spec, text)
-        if reason is not None:
-            return scored(0.0, reason=reason)
-        return grade_json_schema_candidate(schema, payload)
-    return grade_json_document(schema, spec.format, text)
+    return _grade_text(spec, schema, text)

@@ -309,6 +309,17 @@ CSV_SCHEMA = {
 }
 
 
+def _staged(tmp_path, schema, answer: str | None):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "schema.json").write_text(json.dumps(schema))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    if answer is not None:
+        (workspace / "answer.txt").write_text(answer)
+    return tests, workspace
+
+
 @pytest.mark.parametrize(
     ("schema", "candidate_format", "document", "reward"),
     [
@@ -319,12 +330,7 @@ CSV_SCHEMA = {
     ],
 )
 def test_text_formats_are_coerced_to_the_declared_types(schema, candidate_format, document, reward, tmp_path):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    (tests / "schema.json").write_text(json.dumps(schema))
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    (workspace / "answer.txt").write_text(document)
+    tests, workspace = _staged(tmp_path, schema, document)
     verdict = grade_json_schema.grade(JsonSchemaSpec(format=candidate_format), tests, workspace)
     assert (verdict.reward, verdict.status) == (reward, Status.SCORED)
 
@@ -334,12 +340,7 @@ def test_a_csv_the_parser_rejects_scores_zero(monkeypatch, tmp_path):
         raise grade_json_schema.csv.Error("field larger than the parser limit")
 
     monkeypatch.setattr(grade_json_schema.csv, "DictReader", reject)
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    (tests / "schema.json").write_text(json.dumps(CSV_SCHEMA))
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    (workspace / "answer.txt").write_text("value,active\n1.5,true\n")
+    tests, workspace = _staged(tmp_path, CSV_SCHEMA, "value,active\n1.5,true\n")
     verdict = grade_json_schema.grade(JsonSchemaSpec(format=SchemaFormat.CSV), tests, workspace)
     assert (verdict.reward, verdict.detail["reason"]) == (0.0, "parse_error")
 
@@ -395,14 +396,8 @@ def _action(kind: str, name: str | None = None, arguments: object = None) -> dic
     ],
 )
 def test_tool_call_payload_is_graded_from_the_final_action(action, spec, reward, reason, tmp_path):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    (tests / "schema.json").write_text(
-        json.dumps({"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}})
-    )
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    (workspace / "answer.txt").write_text(json.dumps(action))
+    schema = {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}}
+    tests, workspace = _staged(tmp_path, schema, json.dumps(action))
     verdict = grade_json_schema.grade(spec, tests, workspace)
     assert (verdict.reward, verdict.status) == (reward, Status.SCORED)
     if reason is not None:
