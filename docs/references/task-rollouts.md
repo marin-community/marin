@@ -755,7 +755,10 @@ count as actions.
 
 The limit defaults to `None`. When it fires, the recorder keeps the last
 tool results and refuses the next model request with `repeat_stall`. The
-engine grades the resulting state.
+engine grades the resulting state. The stall check runs after the turn limit,
+the token budget and a length stop, so a request that also reaches one of
+those records that stop reason instead, and a deadline that expires while the
+request is pending ends the attempt with its own reason.
 
 When a model reports `stop_reason="repetition"`, the recorder completes
 the sampled turn and stops the harness before it executes any action from
