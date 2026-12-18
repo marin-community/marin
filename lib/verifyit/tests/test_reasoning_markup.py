@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from verifyit.reasoning_markup import ReasoningViolation, reasoning_span_violation
+from verifyit.reasoning_markup import ReasoningViolation, answer_text, reasoning_span_violation
 
 
 @pytest.mark.parametrize(
@@ -44,3 +44,29 @@ def test_a_leading_closer_is_stray_when_the_prompt_opens_no_span(text, violation
 
 def test_repetition_cutoff_excuses_an_open_reasoning_span():
     assert reasoning_span_violation("<|start_think|>Consider the case.", "repetition", prompt_opens_span=False) is None
+
+
+@pytest.mark.parametrize(
+    "text,answer",
+    [
+        ("The answer is 4.", "The answer is 4."),
+        ("<|start_think|>Add.<|end_think|>4", "4"),
+        ("Add.<|end_think|>4", "4"),
+        ("<think>Add.</think><thinking>Check.</thinking>4", "4"),
+        ("x<thinking>y</thinking>z<|eot_id|>", "xz"),
+        ("<|start_think|>Unfinished", ""),
+        ("\n  padded  \n", "padded"),
+        ("<|start_think|>A<|end_think|>", ""),
+    ],
+)
+def test_answer_text_removes_reasoning_spans(text, answer):
+    assert answer_text(text) == answer
+
+
+def test_answer_text_preserves_whitespace_when_asked():
+    assert answer_text("<|start_think|>Plan.<|end_think|>\n 4 \n", strip=False) == "\n 4 \n"
+
+
+def test_answer_text_can_report_unfinished_reasoning():
+    with pytest.raises(RuntimeError, match="unfinished"):
+        answer_text("<|start_think|>Unfinished", unfinished_error="unfinished")

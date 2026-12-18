@@ -20,9 +20,40 @@ REASONING_DELIMITERS = (
     ("<thinking>", "</thinking>"),
     ("<|start_think|>", "<|end_think|>"),
 )
+EOT_MARKER = "<|eot_id|>"
+"""The end-of-turn marker a completed reply may carry after its answer."""
+TURN_END_MARKERS = frozenset({EOT_MARKER, "<|im_end|>"})
+
+
+def answer_text(text: str, *, strip: bool = True, unfinished_error: str | None = None) -> str:
+    """A reply with its reasoning spans removed.
+
+    Closed spans are removed wherever they appear, so text around an inline span is preserved. Text
+    before the last closing delimiter is dropped, because a chat template may open the span in the
+    prompt. A reply that still holds an opening delimiter after that point has no final answer and
+    becomes empty; ``unfinished_error`` raises that message instead when the caller treats unfinished
+    reasoning as a grading fault. A trailing :data:`EOT_MARKER` is always removed. With ``strip``,
+    outer whitespace around the result is removed too; modes that assign meaning to whitespace pass
+    ``strip=False``.
+    """
+    for opening, closing in REASONING_DELIMITERS:
+        text = re.sub(re.escape(opening) + ".*?" + re.escape(closing), "", text, flags=re.DOTALL)
+    last_closing = max(
+        (text.rfind(closing) + len(closing) for _, closing in REASONING_DELIMITERS if closing in text), default=0
+    )
+    text = text[last_closing:]
+    if any(opening in text for opening, _ in REASONING_DELIMITERS):
+        if unfinished_error is not None:
+            raise RuntimeError(unfinished_error)
+        return ""
+    if strip:
+        text = text.strip()
+    text = text.removesuffix(EOT_MARKER)
+    return text.strip() if strip else text
+
+
 _TRUNCATED_STOP_REASONS = frozenset({"length", "repetition"})
 COMPLETED_STOP_REASON = "stop"
-TURN_END_MARKERS = frozenset({"<|eot_id|>", "<|im_end|>"})
 
 
 def reasoning_closer_from_prompt(text: str) -> str | None:

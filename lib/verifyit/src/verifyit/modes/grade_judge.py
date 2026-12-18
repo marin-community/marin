@@ -47,14 +47,15 @@ from verifyit.grade import (
     Reward,
     aggregate_rewards,
     empty_output_policy,
-    read_output,
+    read_reply,
     scored,
 )
 from verifyit.json_objects import unique_object
-from verifyit.judge_contract import answer_text, validated_judge_spec
+from verifyit.judge_contract import validated_judge_spec
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_exact import grade_exact_candidate
 from verifyit.modes.ifeval import Check
+from verifyit.reasoning_markup import answer_text
 from verifyit.spec import (
     RUBRIC_ANSWERS,
     RUBRIC_LABELS,
@@ -223,7 +224,7 @@ def grade(
     assert isinstance(spec, JudgeSpec)
     validated_judge_spec(spec)
     context = _context(spec, tests_dir)
-    candidate = read_output(spec, workspace)
+    candidate = read_reply(spec, workspace)
     if candidate is None:
         return scored(0.0, reason="no_output")
     return grade_judge_candidate(spec, candidate, context=context, runtime=runtime)
@@ -468,8 +469,10 @@ def _judged_answer(
             if index + 1 < len(budgets):
                 continue
             raise GradingInfraError("judge completion is incomplete", **detail)
-        answer = answer_text(
-            completion.text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning"
+        answer = (
+            answer_text(completion.text, unfinished_error="judge has unfinished reasoning")
+            if spec.strip_reasoning_blocks
+            else completion.text.strip()
         )
         return answer, detail, budget
     raise RuntimeError("judge exhausted completion budgets")

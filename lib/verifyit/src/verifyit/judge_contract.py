@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from verifyit.grade import InvalidTask, empty_output_policy
 from verifyit.modes.grade_ifeval import resolve_checks
 from verifyit.modes.ifeval import Check
-from verifyit.reasoning_markup import REASONING_DELIMITERS
+from verifyit.reasoning_markup import answer_text
 from verifyit.spec import (
     RUBRIC_ANSWERS,
     RUBRIC_CHECKLIST,
@@ -142,25 +142,10 @@ def validate_judge_spec(spec: JudgeSpec) -> None:
     empty_output_policy(spec)
 
 
-def answer_text(text: str, strip_reasoning: bool, *, unfinished_error: str | None = None) -> str:
-    """Strip outer whitespace and optionally remove the reasoning preceding an answer."""
-    if not strip_reasoning:
-        return text.strip()
-    for opening, closing in REASONING_DELIMITERS:
-        text = re.sub(re.escape(opening) + ".*?" + re.escape(closing), "", text, flags=re.DOTALL)
-    closing = max((text.rfind(end) + len(end) for _, end in REASONING_DELIMITERS if end in text), default=0)
-    text = text[closing:]
-    if any(opening in text for opening, _ in REASONING_DELIMITERS):
-        if unfinished_error is not None:
-            raise RuntimeError(unfinished_error)
-        return ""
-    return text.strip().removesuffix("<|eot_id|>").strip()
-
-
 def _candidate_step(step: CandidateStep) -> Callable[[str], str]:
     match step:
         case StripReasoningBlocks():
-            return lambda text: answer_text(text, strip_reasoning=True)
+            return answer_text
         case StripOuterWhitespace():
             return str.strip
         case ExtractGroup(pattern=pattern):
