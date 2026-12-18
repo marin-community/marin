@@ -291,7 +291,9 @@ async def install_cli_shims(
     last_error: Exception | None = None
     for target_dir in candidates:
         try:
-            await machine.run(Command(("mkdir", "-p", target_dir)))
+            mk = await machine.run(Command(("mkdir", "-p", target_dir)))
+            if mk.exit_code != 0:
+                raise RuntimeError(f"mkdir -p {target_dir} failed with exit {mk.exit_code}")
             search_path = f"{target_dir.rstrip('/')}/web_search"
             fetch_path = f"{target_dir.rstrip('/')}/web_fetch"
             await machine.upload_files(
@@ -300,7 +302,9 @@ async def install_cli_shims(
                     (fetch_path, fetch_script.encode("utf-8")),
                 ]
             )
-            await machine.run(Command(("chmod", "+x", search_path, fetch_path)))
+            ch = await machine.run(Command(("chmod", "+x", search_path, fetch_path)))
+            if ch.exit_code != 0:
+                raise RuntimeError(f"chmod +x {target_dir} shims failed with exit {ch.exit_code}")
             return target_dir
         except Exception as exc:
             last_error = exc
