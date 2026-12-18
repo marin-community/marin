@@ -571,6 +571,9 @@ ignore-missing-imports = [
 project-excludes = [
     # Vendored IFBench instruction checkers; wrappers remain checked.
     "lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/ifbench/**",
+    # The LiveCodeBench evaluator is vendored from its source runner and keeps upstream's
+    # dynamic execution code; the wrapper that calls it remains checked.
+    "lib/verifyit/src/verifyit/modes/livecodebench.py",
     "vendor/skyrl/**",
     "vendor/harbor/**",
     "scripts/debug/**",
