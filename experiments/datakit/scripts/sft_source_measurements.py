@@ -4,9 +4,10 @@
 """Measure a registered row-partitioned SFT source: token lengths, problems, and release overlap.
 
 The source is a Nemotron math-proofs export: rows carry ``metadata.data_type`` and
-``metadata.problem``, and comparison releases carry a top-level ``problem``. ``tokens`` reads the
-registered rendered artifacts with the pinned SFT tokenizer; ``problems`` streams the pinned raw
-download and each comparison release. Run in region, beside the bucket that holds the artifacts.
+``metadata.problem``, and comparison releases carry a top-level ``problem``. ``training`` reports
+the exact sequence lengths the SFT filter wrote, after decontamination and deduplication;
+``problems`` streams the pinned raw download and each comparison release. Run in region, beside the
+bucket that holds the artifacts.
 """
 
 import argparse
@@ -14,18 +15,17 @@ import hashlib
 import json
 import os
 import statistics
-import tempfile
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import msgspec
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
-from levanter.tokenizers import load_tokenizer
-from marin.datakit.sft_registration import SftFileManifest
+from marin.datakit.sft_registration import ARTIFACT_LOAD_CONTEXT_KEY, PreparedSftData, read_pinned
 from marin.datakit.sft_sources import all_sft_sources
-from rigging.filesystem.storage_path import StoragePath
+from marin.execution.artifact import read_record
+from rigging.filesystem.cluster_config import marin_prefix
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from zephyr.readers import open_file
 
 TOKEN_LIMITS = (131_072, 262_144)
@@ -33,14 +33,6 @@ TOKEN_LIMITS = (131_072, 262_144)
 
 def problem_digest(text: str) -> str:
     return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:16]
-
-
-def tokenizer_from_manifest(manifest_path: str):
-    manifest = SftFileManifest.model_validate_json(StoragePath(manifest_path).read_bytes())
-    root = Path(tempfile.mkdtemp(prefix="sft-measure-tokenizer-"))
-    for reference in manifest.files:
-        (root / StoragePath(reference.uri).name).write_bytes(StoragePath(reference.uri).read_bytes())
-    return load_tokenizer(str(root))
 
 
 def data_files(root: str, suffix: str) -> list[StoragePath]:
@@ -58,47 +50,8 @@ def data_files(root: str, suffix: str) -> list[StoragePath]:
     )
 
 
-def rendered_token_lengths(rendered_root: str, tokenizer, workers: int) -> list[int]:
-    shards = data_files(rendered_root, ".parquet")
-
-    def read_shard(path):
-        with path.open("rb") as stream:
-            table = pq.read_table(stream, columns=["text"])
-        return [len(tokenizer.encode(text)) for text in table.column("text").to_pylist()]
-
-    lengths: list[int] = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for shard_lengths in pool.map(read_shard, shards):
-            lengths.extend(shard_lengths)
-    return lengths
-
-
 def partitions_of(source: str) -> list[str]:
     return sorted(name for name in all_sft_sources() if name == source or name.startswith(f"{source}/"))
-
-
-def measure_tokens(args) -> dict:
-    sources = all_sft_sources()
-    tokenizer = tokenizer_from_manifest(args.tokenizer_manifest)
-    report: dict = {"token_limits": list(TOKEN_LIMITS), "partitions": {}}
-    for name in partitions_of(args.source):
-        if args.partition and name.rsplit("/", 1)[-1] not in args.partition:
-            continue
-        lengths = rendered_token_lengths(sources[name].rendered.output_path, tokenizer, args.workers)
-        lengths.sort()
-        report["partitions"][name] = {
-            "rows": len(lengths),
-            "tokens_total": sum(lengths),
-            "median": statistics.median(lengths),
-            "p95": lengths[min(len(lengths) - 1, int(len(lengths) * 0.95))],
-            "max": lengths[-1],
-            **{
-                f"share_over_{limit}": round(sum(length > limit for length in lengths) / len(lengths), 6)
-                for limit in TOKEN_LIMITS
-            },
-        }
-        print(json.dumps({"progress": name, **report["partitions"][name]}), flush=True)
-    return report
 
 
 def v3_problem_sets(download_root: str, workers: int) -> dict[str, dict]:
@@ -144,6 +97,48 @@ def release_problems(release: str) -> set[str]:
     return problem_set(hf_hub_download(dataset, "data/train.jsonl", repo_type="dataset", revision=revision))
 
 
+def training_files(source: str) -> list[StoragePath]:
+    """The prepared training files of one registry source, from its newest filter-step record."""
+    pattern = prefix_join(prefix_join(marin_prefix(), "datakit/sft-filter"), f"{source}_*")
+    candidates = sorted(StoragePath(pattern).glob(), key=lambda path: path.mtime())
+    if not candidates:
+        raise FileNotFoundError(f"no prepared training step for {source}")
+    record = read_record(str(candidates[-1]))
+    if record is None or record.result is None:
+        raise ValueError(f"prepared training step for {source} has no record")
+    prepared = PreparedSftData.model_validate(record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+    return [StoragePath(reference.uri) for reference in read_pinned(prepared.output_manifest)]
+
+
+def measure_training(args) -> dict:
+    report: dict = {"token_limits": list(TOKEN_LIMITS), "partitions": {}}
+    for name in partitions_of(args.source):
+        if args.partition and name.rsplit("/", 1)[-1] not in args.partition:
+            continue
+        lengths: list[int] = []
+        supervised = 0
+        for path in training_files(name):
+            with path.open("rb") as stream:
+                table = pq.read_table(stream, columns=["input_ids", "assistant_masks"])
+            lengths.extend(len(ids) for ids in table.column("input_ids").to_pylist())
+            supervised += sum(sum(mask) for mask in table.column("assistant_masks").to_pylist())
+        lengths.sort()
+        report["partitions"][name] = {
+            "rows": len(lengths),
+            "tokens_total": sum(lengths),
+            "supervised_tokens_total": supervised,
+            "median": statistics.median(lengths),
+            "p95": lengths[min(len(lengths) - 1, int(len(lengths) * 0.95))],
+            "max": lengths[-1],
+            **{
+                f"share_over_{limit}": round(sum(length > limit for length in lengths) / len(lengths), 6)
+                for limit in TOKEN_LIMITS
+            },
+        }
+        print(json.dumps({"progress": name, **report["partitions"][name]}), flush=True)
+    return report
+
+
 def measure_problems(args) -> dict:
     sources = all_sft_sources()
     per_type = v3_problem_sets(sources[partitions_of(args.source)[0]].chat_steps[0].output_path, args.workers)
@@ -170,17 +165,14 @@ def measure_problems(args) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("tokens", "problems"))
+    parser.add_argument("command", choices=("training", "problems"))
     parser.add_argument("--source", required=True, help="registered source prefix, e.g. nemotron_sft_v3/math_proofs_v3")
-    parser.add_argument("--tokenizer-manifest", help="pinned SFT tokenizer manifest; required by tokens")
     parser.add_argument("--compare", action="append", default=[], help="dataset@revision with a top-level problem field")
     parser.add_argument("--partition", action="append", default=[], help="data type name; default every partition")
     parser.add_argument("--report-uri", required=True)
     parser.add_argument("--workers", type=int, default=int(os.environ.get("MEASURE_THREADS", "16")))
     args = parser.parse_args()
-    if args.command == "tokens" and not args.tokenizer_manifest:
-        parser.error("tokens needs --tokenizer-manifest")
-    report = measure_tokens(args) if args.command == "tokens" else measure_problems(args)
+    report = measure_training(args) if args.command == "training" else measure_problems(args)
     payload = json.dumps(report, indent=2, sort_keys=True)
     print(payload, flush=True)
     StoragePath(args.report_uri).write_text(payload + "\n")
