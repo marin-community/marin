@@ -404,3 +404,7 @@ async def test_extract_readable_text_strips_noise() -> None:
     title, text, via = extract_readable_text(html, content_type="text/html")
     assert title == "Doc" and via == "readability"
     assert "Real content" in text and "bad()" not in text and "menu" not in text
+
+    with pytest.raises(FetchError) as exc_info:
+        extract_readable_text(bytes(range(1, 20)) * 20, content_type="text/html")
+    assert exc_info.value.status_code == 502 and exc_info.value.code == "undecodable_body"

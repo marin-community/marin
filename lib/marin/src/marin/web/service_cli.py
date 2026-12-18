@@ -134,7 +134,10 @@ def _prepare_searxng_rootfs(*, image: str, work_dir: Path) -> Path:
         if auth_file is not None and auth_file.exists():
             auth_file.unlink()
     logger.info("Unpacking SearXNG OCI bundle into %s", bundle_dir)
-    subprocess.run(["umoci", "unpack", "--rootless", "--image", f"{oci_dir}:pinned", str(bundle_dir)], check=True)
+    unpack_cmd = ["umoci", "unpack", "--image", f"{oci_dir}:pinned", str(bundle_dir)]
+    if os.geteuid() != 0:
+        unpack_cmd.insert(2, "--rootless")
+    subprocess.run(unpack_cmd, check=True)
     marker.write_text(image, encoding="utf-8")
     return rootfs
 
@@ -153,7 +156,8 @@ def managed_searxng(*, port: int, work_dir: Path, image: str | None = None) -> I
         if Path("/etc/resolv.conf").exists():
             shutil.copy2("/etc/resolv.conf", rootfs / "etc" / "resolv.conf")
         venv_py = "/usr/local/searxng/.venv/bin/python"
-        if not (rootfs / venv_py.lstrip("/")).exists():
+        # Use lexists because the venv symlink resolves inside the bwrap rootfs, not on the host.
+        if not os.path.lexists(rootfs / venv_py.lstrip("/")):
             venv_py = "/usr/bin/python3"
         cmd = [
             "bwrap",
@@ -170,6 +174,9 @@ def managed_searxng(*, port: int, work_dir: Path, image: str | None = None) -> I
             "--setenv",
             "SEARXNG_SETTINGS_PATH",
             "/etc/searxng/settings.yml",
+            "--setenv",
+            "VIRTUAL_ENV",
+            "/usr/local/searxng/.venv",
             "--setenv",
             "PYTHONPATH",
             "/usr/local/searxng",

@@ -219,6 +219,11 @@ def extract_readable_text(body: bytes, *, content_type: str, encoding: str | Non
     """Extract readable text from HTML, plain text, or JSON responses."""
     mime = content_type.split(";", 1)[0].strip().lower()
     decoded = body.decode(encoding or "utf-8", errors="replace")
+    sample = decoded[:4096]
+    if sample:
+        ctrl = sum(1 for ch in sample if ord(ch) < 32 and ch not in "\t\n\r")
+        if ctrl / len(sample) > 0.02:
+            raise FetchError(502, "undecodable_body", "Response body appears binary or undecodable")
 
     if mime in {"text/plain", "text/markdown", "application/json", "text/csv"}:
         return None, decoded.replace("\x00", "").strip(), "plain"
@@ -297,7 +302,6 @@ class WebFetcher:
                 headers={
                     "User-Agent": config.user_agent,
                     "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8,*/*;q=0.5",
-                    "Accept-Encoding": "gzip, br, deflate",
                 },
             )
         )
@@ -448,9 +452,7 @@ class WebFetcher:
 
             content_type = next((v for k, v in headers.items() if k.lower() == "content-type"), "text/html")
             title, raw_text, via = extract_readable_text(body, content_type=content_type)
-            text, truncated = _truncate_utf8(
-                raw_text, max_chars=effective_max, max_bytes=self.config.max_text_bytes
-            )
+            text, truncated = _truncate_utf8(raw_text, max_chars=effective_max, max_bytes=self.config.max_text_bytes)
             self.bytes_out += len(text.encode("utf-8"))
             result = {
                 "url": current_target.url,
