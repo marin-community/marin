@@ -140,3 +140,41 @@ def test_float_numeric_grader_preserves_binary_subtraction(expected, candidate, 
     result = grade_math.grade_numeric_candidate_float(expected, candidate, tolerance_abs=tolerance)
     assert (result.status, result.reward) == (Status.SCORED, reward)
     assert result.detail == {"extracted": candidate, "expected": expected}
+
+
+@pytest.mark.parametrize(
+    ("text", "reward"),
+    [
+        ("((42))", 1),
+        ("\n ((42)) \n", 1),
+        ("((43))", 0),
+        ("((42)) and ((43))", 0),
+    ],
+)
+def test_double_parenthesized_answer_is_read_as_the_value(text, reward, tmp_path):
+    _answer(tmp_path, text)
+    spec = NumericSpec("42", tolerance_abs=0, tolerance_rel=0)
+    assert dispatch(spec, tmp_path, tmp_path).reward == reward
+
+
+@pytest.mark.parametrize(
+    ("expected", "text", "rounding", "reward"),
+    [
+        ("3", "2.6", 0, 1),
+        ("3", "3.4", 0, 1),
+        ("3", "2.4", 0, 0),
+        ("1.24", "1.244", 2, 1),
+        ("1.24", "1.246", 2, 0),
+    ],
+)
+def test_rounding_is_applied_to_both_values_before_comparison(expected, text, rounding, reward, tmp_path):
+    _answer(tmp_path, text)
+    spec = NumericSpec(expected, tolerance_abs=0, tolerance_rel=0, rounding=rounding)
+    assert dispatch(spec, tmp_path, tmp_path).reward == reward
+
+
+@pytest.mark.parametrize("rounding", [True, -1, 16, 1.5])
+def test_rounding_outside_the_supported_range_is_an_invalid_task(rounding, tmp_path):
+    _answer(tmp_path, "42")
+    spec = NumericSpec("42", tolerance_abs=0, tolerance_rel=0, rounding=rounding)
+    assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK

@@ -967,6 +967,15 @@ def grade_numeric_candidate_float(expected: float, value: float | None, *, toler
     return scored(float(abs(value - expected) <= tolerance_abs), extracted=value, expected=expected)
 
 
+MAX_ROUNDING_DIGITS = 15
+
+
+def round_fraction(value: Fraction, places: int) -> Fraction:
+    """Round an exact fraction to ``places`` decimal places, ties to even as ``round`` does."""
+    scale = 10**places
+    return Fraction(round(value * scale), scale)
+
+
 def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     """Compare an exact scalar against validated private literals and tolerances."""
     empty_output_policy(spec)
@@ -974,6 +983,10 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     if not isinstance(value, Fraction):
         raise TypeError("numeric candidate must be an exact Fraction")
     expected = numeric_literal(spec.expected)
+    rounding = spec.rounding
+    if rounding is not None:
+        value = round_fraction(value, rounding)
+        expected = round_fraction(expected, rounding)
     match = abs(value - expected) <= tolerance
     return scored(
         float(match),
@@ -981,12 +994,16 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
         expected=spec.expected,
         tolerance_abs=spec.tolerance_abs,
         tolerance_rel=spec.tolerance_rel,
+        **({"rounding": rounding} if rounding is not None else {}),
     )
 
 
 def validate_numeric(spec: NumericSpec) -> None:
     empty_output_policy(spec)
     numeric_tolerance(spec)
+    if spec.rounding is not None:
+        if type(spec.rounding) is not int or not 0 <= spec.rounding <= MAX_ROUNDING_DIGITS:
+            raise InvalidTask(f"numeric rounding must be 0..{MAX_ROUNDING_DIGITS} decimal places")
 
 
 def grade_numeric_text_candidate(spec: NumericSpec, text: str) -> Reward:

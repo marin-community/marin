@@ -188,11 +188,19 @@ class MathSpec:
 
 @dataclass(frozen=True)
 class NumericSpec:
+    """Compare the answer's final numeric value with ``expected``.
+
+    ``rounding`` rounds both values to that many decimal places before the tolerance comparison;
+    ``0`` rounds to an integer. It is for tasks whose target is a rounded figure, such as a
+    molecular property reported to the nearest count.
+    """
+
     expected: str
     tolerance_abs: float
     tolerance_rel: float
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    rounding: int | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
