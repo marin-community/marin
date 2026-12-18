@@ -176,7 +176,7 @@ class TrainingContext:
         self._running: set[asyncio.Task] = set()
         self._dispatcher: asyncio.Task | None = None
         self._monitor: asyncio.Task | None = None
-        self._failure: asyncio.Future | None = None
+        self._failure: asyncio.Future[Exception] | None = None
         self._submission_allowed = asyncio.Event()
         self._submission_allowed.set()
 
@@ -323,7 +323,7 @@ class TrainingContext:
     def raise_if_failed(self) -> None:
         """Surface failures even when the last evaluation has no subsequent batch."""
         if self._failure is not None and self._failure.done():
-            self._failure.result()
+            raise self._failure.result()
 
     def resume(self) -> None:
         self._submission_allowed.set()
@@ -542,10 +542,10 @@ class TrainingContext:
             del self._in_flight[task.lease.lease_id]
 
     def _fail(self, error: Exception) -> None:
-        logger.opt(exception=error).error("Rollout dispatch failed; training will stop")
+        logger.opt(exception=error).error("Rollout dispatch failed")
         assert self._failure is not None
         if not self._failure.done():
-            self._failure.set_exception(error)
+            self._failure.set_result(error)
 
     async def wait(self, awaitable: Awaitable[_T]) -> _T:
         """Await ``awaitable`` unless a rollout task fails first, then raise that failure."""
@@ -555,4 +555,4 @@ class TrainingContext:
         if work.done():
             return work.result()
         work.cancel()
-        return self._failure.result()
+        raise self._failure.result()

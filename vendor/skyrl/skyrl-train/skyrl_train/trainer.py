@@ -1434,8 +1434,10 @@ class RayPPOTrainer:
             if stop:
                 logger.info("Training stopped early by callback")
                 break
-            if self.global_step < self.total_training_steps and self.context.policy_step != self.global_step + 1:
-                await self._publish(self.global_step + 1)
+            if self.global_step < self.total_training_steps:
+                self.context.raise_if_failed()
+                if self.context.policy_step != self.global_step + 1:
+                    await self._publish(self.global_step + 1)
         pbar.close()
 
         await self._finalize_training(completed_step=last_completed_step, epoch=self.cfg.trainer.epochs - 1)
@@ -1743,9 +1745,11 @@ class RayPPOTrainer:
                     await self._publish(next_step)
                     self.context.resume()
                 yield pool
-                if self.global_step:
-                    self.all_metrics["rollout/groups_dispatched_during_eval"] = self.context.dispatched_groups - dispatched
-            self.context.raise_if_failed()
+            if self.global_step:
+                self.all_metrics["rollout/groups_dispatched_during_eval"] = self.context.dispatched_groups - dispatched
+            # The evaluation can stop training before we need the next batch.
+            if next_step is None:
+                self.context.raise_if_failed()
         finally:
             self.context.resume()
         if self.cfg.trainer.get("dump_grader_report", False):

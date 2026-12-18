@@ -65,8 +65,17 @@ async def test_evaluation_overlaps_both_active_and_new_requests_or_drains_first(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("overlap,step,refill", [(True, 10, True), (False, 10, False), (True, 20, False)])
-async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monkeypatch, overlap, step, refill):
+@pytest.mark.parametrize(
+    "overlap,step,refill_at",
+    [
+        (True, 10, "evaluation"),
+        (True, 10, "teardown"),
+        (True, 10, "early_stop"),
+        (False, 10, None),
+        (True, 20, None),
+    ],
+)
+async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monkeypatch, overlap, step, refill_at):
     cfg = get_default_config()
     with open_dict(cfg):
         cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = 1
@@ -75,7 +84,10 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
         cfg.trainer.rollout_buffer.max_staleness_steps = 16
         cfg.trainer.rollout_buffer.dispatch_batches = 8
         cfg.trainer.overlap_eval_with_rollouts = overlap
-        cfg.trainer.callbacks = [{"type": "checkpoint", "save_steps": 5}, {"type": "evaluation", "eval_steps": 10}]
+        cfg.trainer.callbacks = [
+            {"type": "checkpoint", "save_steps": 5},
+            {"type": "evaluation", "eval_steps": 10, "stop_when": {"eval/score": {"minimum": 0.5}}},
+        ]
         cfg.trainer.max_steps = 20
         cfg.generator.n_samples_per_prompt = 2
 
@@ -83,23 +95,37 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
         def collate_fn(self, items):
             return [{"uid": str(i), "input": SimpleNamespace(metadata=SimpleNamespace(uid=str(i)))} for i in items]
 
+    teardown = asyncio.Event()
+    refill_failed = asyncio.Event()
+    started = asyncio.Queue()
+
     def local_buffer(config):
         buffer = RolloutBuffer(config)
+
+        async def acquire():
+            lease = await buffer.acquire_lease()
+            if refill_at == "teardown" and lease.policy_step == step + 1:
+                await teardown.wait()
+            return lease
+
         return SimpleNamespace(
             local=buffer,
             publish=SimpleNamespace(remote=buffer.publish),
-            acquire_lease=SimpleNamespace(remote=buffer.acquire_lease),
+            acquire_lease=SimpleNamespace(remote=acquire),
         )
 
     async def start_session(**kwargs):
         events.append(("session", context.policy_step))
 
     async def stop_session():
-        pass
-
-    started = asyncio.Queue()
+        if refill_at == "teardown":
+            teardown.set()
+            assert await context.wait(started.get()) == (step + 1, step + 8)
 
     async def run_task(task, writer):
+        if refill_at == "early_stop" and task.lease.policy_step == step + 1:
+            refill_failed.set()
+            raise RuntimeError("Next-batch rollout failed")
         await commit_group(buffer, task.lease)
         started.put_nowait((task.lease.policy_step, task.lease.batch_id))
         return 1
@@ -109,9 +135,9 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
     workers = SimpleNamespace(run_task=run_task, start_eval_session=start_session, stop_eval_session=stop_session)
     dataset = Dataset(20)
     context = TrainingContext.from_config(cfg, dataset, workers)
-    tracker = SimpleNamespace(log=lambda *args, **kwargs: None)
+    logged = []
+    tracker = SimpleNamespace(log=lambda metrics, **kwargs: logged.append(metrics))
     trainer = RayPPOTrainer(cfg, tracker, None, dataset, None, workers, context)
-    trainer.global_step = trainer._inference_policy_step = step
     trainer.eval_dataset = [1]
     events = []
 
@@ -120,14 +146,23 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
 
     async def evaluate(*, evaluation_pool):
         events.append(("evaluation", context.policy_step))
-        if refill:
+        if trainer.global_step == 0:
+            return {"eval/score": 0.0}
+        if refill_at == "evaluation":
             assert await context.wait(started.get()) == (step + 1, step + 8)
-        return {}
+        elif refill_at == "early_stop":
+            await refill_failed.wait()
+        return {"eval/score": 1.0}
 
     trainer._save_intermediate_checkpoint = snapshot
     trainer.eval = evaluate
     buffer = context._buffer.local
     async with asyncio.timeout(5):
+        if refill_at == "early_stop":
+            trainer._inference_policy_step = 0
+            await trainer._run_pretraining_evaluation(trainer._create_trainer_state(epoch=0))
+            events.clear()
+        trainer.global_step = trainer._inference_policy_step = step
         context.start()
         try:
             await trainer._publish(step)
@@ -137,6 +172,9 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
             await trainer._run_step_end_callbacks(trainer._create_trainer_state(epoch=0))
         finally:
             await context.close()
+    refill = refill_at is not None
+    if refill_at == "early_stop":
+        assert logged[-1]["eval/score_improvement"] == 1.0
     assert events == [("snapshot", step), ("session", step), ("evaluation", step + int(refill))]
     assert trainer.all_metrics["rollout/in_flight_groups_at_eval"] == 0
     assert trainer.all_metrics["rollout/groups_dispatched_during_eval"] == int(refill)
