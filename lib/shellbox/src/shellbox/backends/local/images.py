@@ -6,8 +6,8 @@
 An image's unpacked rootfs is node-level shared state: ``unpack_cached_rootfs``
 writes one tree per distinct manifest digest into a cache directory, with a
 per-digest file lock so exactly one process unpacks and the rest verify. The
-cached tree is read-only by contract; a machine's writable view of it is a copy
-owned by that machine.
+cached tree is read-only by contract; a machine's writable view of it comes
+from an overlay or a clone owned by that machine.
 """
 
 import fcntl
@@ -15,7 +15,10 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
+import uuid
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path, PurePosixPath
 
 from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
@@ -25,6 +28,18 @@ ROOT_IMAGE_USERS = ("0", "0:0", "root", "root:root")
 
 IMAGE_CACHE_HOME_SUBDIR = ".cache/shellbox/images"
 UNPACK_CACHE_SUBDIR = "rootfs-cache"
+BUNDLE_PARENT_SUBDIR = "bundles"
+"""Image-machine clone roots, kept beside the cached rootfs trees so clones reflink.
+
+A clone that starts on another filesystem cannot reflink and silently becomes a
+full copy of the multi-GiB rootfs. The directory is used when a same-direction
+probe passes; otherwise the OS temp root keeps the legacy location and a
+reflink-requiring factory fails closed on that host.
+"""
+REFLINK_ALWAYS = "--reflink=always"
+"""A copy that fails rather than falling back, for the capability probe and a required clone."""
+REFLINK_AUTO = "--reflink=auto"
+"""A copy that reflinks when it can and falls back to a full copy otherwise."""
 UNPACK_LOCK_PREFIX = "unpack-"
 """Digest-keyed unpack lock files, one per distinct image, beside the cached rootfs trees."""
 UNPACK_TREE_PREFIX = "rootfs-"
@@ -40,6 +55,8 @@ class PreparedLocalImage:
     workdir: str
     entrypoint: tuple[str, ...]
     arguments: tuple[str, ...]
+    root_marker: str | None = None
+    """A guest path that exists in ``root``; bwrap mount-identity checks read it."""
 
 
 def image_process_defaults(image: PreparedImage) -> PreparedLocalImage:
@@ -71,8 +88,8 @@ def image_process_defaults(image: PreparedImage) -> PreparedLocalImage:
     )
 
 
-def _verified_unpacked_root(directory: Path, manifest_digest: str) -> Path:
-    """The directory's unpacked root, or an error naming what is wrong with it."""
+def _verified_unpacked_root(directory: Path, manifest_digest: str) -> tuple[Path, str | None]:
+    """The directory's unpacked root and its mount marker, or an error naming what is wrong with it."""
     metadata = directory / "umoci.json"
     if not metadata.is_file():
         raise FileNotFoundError(f"The cached unpack has no umoci.json: {directory}")
@@ -82,10 +99,10 @@ def _verified_unpacked_root(directory: Path, manifest_digest: str) -> Path:
     root = directory / "rootfs"
     if not root.is_dir():
         raise FileNotFoundError(f"The cached unpack has no rootfs: {directory}")
-    return root
+    return root, _root_marker(root)
 
 
-def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> Path:
+def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> tuple[Path, str | None]:
     """Unpack a pinned image into a new ``directory`` with rootless umoci and verify it."""
     if directory.exists() or directory.is_symlink():
         raise FileExistsError(directory)
@@ -101,6 +118,17 @@ def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> Path:
             "or pass LocalMachineFactory(umoci=Path(...))"
         ) from error
     return _verified_unpacked_root(directory, image.manifest_digest)
+
+
+def _root_marker(root: Path) -> str | None:
+    """A guest directory that identifies this root's mount, or None when the image has neither.
+
+    ``/etc`` or ``/bin``, whichever is present; only an overlay machine needs it.
+    """
+    for candidate in ("etc", "bin"):
+        if (root / candidate).exists():
+            return candidate
+    return None
 
 
 def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> PreparedLocalImage:
@@ -126,7 +154,7 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         if tree.exists():
             try:
-                root = _verified_unpacked_root(tree, image.manifest_digest)
+                root, marker = _verified_unpacked_root(tree, image.manifest_digest)
             except (FileNotFoundError, ValueError, KeyError, IndexError, json.JSONDecodeError):
                 # A killed owner can leave a partial tree it never verified: the
                 # lock holder that finds it wipes it and unpacks again, so one
@@ -134,25 +162,80 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
                 # failed removal propagates here, where the tree is the subject.
                 shutil.rmtree(tree)
             else:
-                return replace(defaults, root=root)
+                return replace(defaults, root=root, root_marker=marker)
         try:
-            root = _unpack(image, tree, umoci)
+            root, marker = _unpack(image, tree, umoci)
         except BaseException:
             # Removing the failed unpack must not mask its error. A removal that
             # fails leaves a tree the next lock holder's verification wipes.
             shutil.rmtree(tree, ignore_errors=True)
             raise
-        return replace(defaults, root=root)
+        return replace(defaults, root=root, root_marker=marker)
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
 
 
-def copy_rootfs(source: Path, target: Path) -> Path:
-    """Copy a cached read-only rootfs tree into a private writable ``target`` directory.
+def image_bundle_parent(cache: Path) -> Path:
+    """The parent directory image-machine clone roots are created under.
 
-    The caller owns and removes ``target``. Symlinks are copied as links rather
-    than followed.
+    Beside the cache when a cache-to-target copy can reflink, so a clone stays a
+    metadata-only copy; the OS temp root otherwise.
     """
-    shutil.copytree(source, target, symlinks=True)
+    if reflink_supported(cache, cache / BUNDLE_PARENT_SUBDIR):
+        return cache / BUNDLE_PARENT_SUBDIR
+    return Path(tempfile.gettempdir())
+
+
+def reflink_supported(source: Path, target: Path) -> bool:
+    """Whether a copy from the ``source`` directory to the ``target`` directory can reflink."""
+    source.mkdir(parents=True, exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
+    token = f"{os.getpid()}-{uuid.uuid4().hex}"
+    probe_source = source / f"reflink-probe-{token}"
+    probe_target = target / f"reflink-probe-copy-{token}"
+    probe_source.write_text("reflink probe")
+    try:
+        result = subprocess.run(
+            ["cp", REFLINK_ALWAYS, str(probe_source), str(probe_target)],
+            capture_output=True,
+            text=True,
+        )
+        return result.returncode == 0
+    finally:
+        probe_source.unlink(missing_ok=True)
+        probe_target.unlink(missing_ok=True)
+
+
+@cache
+def _cp_reflinks() -> bool:
+    """Whether this host's ``cp`` accepts ``--reflink``, which BSD ``cp`` does not."""
+    with tempfile.TemporaryDirectory(prefix="shellbox-cp-probe-") as directory:
+        source = Path(directory) / "source"
+        target = Path(directory) / "target"
+        source.write_text("reflink probe")
+        result = subprocess.run(["cp", REFLINK_ALWAYS, str(source), str(target)], capture_output=True)
+        return result.returncode == 0
+
+
+def clone_rootfs(source: Path, target: Path, *, require_reflink: bool = False) -> Path:
+    """Clone a cached rootfs tree into a private writable ``target`` directory.
+
+    ``require_reflink`` copies with ``--reflink=always``, so a host that passed the
+    probe but cannot reflink this tree fails instead of paying a full copy. A host
+    whose ``cp`` has no reflink support, as on macOS, gets a full copy instead. The
+    caller owns and removes ``target``.
+    """
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(target)
+    if not require_reflink and not _cp_reflinks():
+        shutil.copytree(source, target, symlinks=True)
+        return target
+    reflink = REFLINK_ALWAYS if require_reflink else REFLINK_AUTO
+    subprocess.run(
+        ["cp", "-a", reflink, str(source), str(target)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     return target

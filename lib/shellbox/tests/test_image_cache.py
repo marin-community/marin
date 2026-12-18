@@ -9,13 +9,17 @@ import json
 import shutil
 import subprocess
 import tarfile
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from shellbox.backends.local import images as images_module
 from shellbox.backends.local.images import (
     UNPACK_CACHE_SUBDIR,
     UNPACK_TREE_PREFIX,
+    clone_rootfs,
+    image_bundle_parent,
     unpack_cached_rootfs,
 )
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
@@ -115,6 +119,9 @@ def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(
     assert first.root == second.root == unpacked_tree(cache, image) / "rootfs"
     assert (first.root / "data/payload").read_bytes() == b"original"
     assert first.environment == second.environment
+    assert first.root_marker == second.root_marker
+    if first.root_marker is not None:
+        assert (first.root / first.root_marker).exists()
 
 
 def test_unpack_cache_failed_owner_removes_its_tree(tmp_path, layered_oci_image, monkeypatch):
@@ -151,6 +158,22 @@ def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(
     # The rebuilt tree verifies, so the next caller reuses it instead of unpacking.
     assert unpack_cached_rootfs(layered_oci_image, cache, umoci_path).root == cached.root
     assert len(umoci_unpack_calls) == 1, "the rebuilt tree must verify for the second caller"
+
+
+def test_clone_rootfs_makes_a_private_writable_copy(tmp_path, layered_oci_image, umoci_path):
+    cached = unpack_cached_rootfs(layered_oci_image, tmp_path / UNPACK_CACHE_SUBDIR, umoci_path)
+    clone = clone_rootfs(cached.root, tmp_path / "clone")
+    assert (clone / "data/payload").read_bytes() == b"original"
+    (clone / "data/payload").write_bytes(b"changed")
+    assert (cached.root / "data/payload").read_bytes() == b"original"
+    with pytest.raises(FileExistsError):
+        clone_rootfs(cached.root, tmp_path / "clone")
+
+
+def test_image_bundle_parent_falls_back_to_the_temp_root_without_reflink(tmp_path, monkeypatch):
+    """A cache whose filesystem cannot reflink keeps the legacy temp-root placement."""
+    monkeypatch.setattr(images_module, "reflink_supported", lambda source, target: False)
+    assert image_bundle_parent(tmp_path / "cache") == Path(tempfile.gettempdir())
 
 
 @pytest.mark.parametrize("tampering", ["config", "tag", "manifest-path"])

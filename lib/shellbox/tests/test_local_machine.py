@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 import pytest
+from shellbox.backends.local.images import PreparedLocalImage
 from shellbox.backends.local.launch import COMMAND_NICENESS
 from shellbox.backends.local.machine import (
     CAP_NET_ADMIN,
@@ -49,7 +50,7 @@ from shellbox.backends.local.python_environment import (
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, HttpResponse, serve_http
-from shellbox.image import PreparedImage
+from shellbox.image import PreparedImage, RegistryImage
 from shellbox.machine import (
     Command,
     DockerImage,
@@ -1771,6 +1772,44 @@ def executable_oci_image(oci_image, busybox_layer):
     )
 
 
+def test_overlay_keeper_identity_accepts_a_directory_root_marker(tmp_path):
+    """The keeper identity check accepts the directory markers an OCI rootfs carries.
+
+    ``_root_marker`` names ``/etc`` or ``/bin``, both directories. A regular-file
+    test never matches one, so the keeper wait ran out its whole timeout and every
+    overlay-backed local image start failed.
+    """
+    guest_root = tmp_path / "guest"
+    (guest_root / "etc").mkdir(parents=True)
+    image = PreparedLocalImage(
+        root=tmp_path / "cached",
+        environment={},
+        workdir="/",
+        entrypoint=(),
+        arguments=(),
+        root_marker="etc",
+    )
+    machine = LocalMachine(
+        MachineSpec(HostImage()),
+        bwrap=Path("/bin/true"),
+        root=guest_root,
+        layers=None,
+        mounts=(),
+        environment={},
+        image=image,
+        bundle=tmp_path / "bundle",
+        cgroup_pool=None,
+        overlay_source=image.root,
+    )
+    # A pivoted overlay root sits on its own anonymous device, not the host's.
+    pivoted = os.stat_result((0o40755, 1, machine._host_root_device + 1, 1, 0, 0, 0, 0, 0, 0))
+    assert machine._overlay_identity(guest_root, pivoted)
+    assert not machine._overlay_identity(
+        guest_root, os.stat_result((0o40755, 1, machine._host_root_device, 1, 0, 0, 0, 0, 0, 0))
+    )
+    assert not machine._overlay_identity(tmp_path / "elsewhere", pivoted)
+
+
 def test_image_machines_unpack_once_per_digest_and_write_privately(
     tmp_path, executable_oci_image, umoci_unpack_calls, umoci_path
 ):
@@ -2001,3 +2040,14 @@ def test_prepared_local_images_run_root_user_aliases_and_reject_nonroot(executab
             await machine.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The local bubblewrap backend requires Linux")
+def test_reflink_required_fails_closed_when_clones_would_full_copy(tmp_path, monkeypatch):
+    """An image start on a host that can neither overlay nor reflink is refused, not a full copy."""
+    factory = LocalMachineFactory(image_cache=tmp_path / "cache", reflink_required=True)
+    monkeypatch.setattr("shellbox.backends.local.machine._probe_overlay_support", lambda bwrap: False)
+    monkeypatch.setattr(LocalMachineFactory, "reflink_supported", property(lambda self: False))
+    image = PreparedImage(tmp_path / "layout", f"sha256:{'0' * 64}", RegistryImage("fixture"))
+    with pytest.raises(SandboxUnavailable, match="reflink"):
+        asyncio.run(factory.create(MachineSpec(image, workdir="/app")))

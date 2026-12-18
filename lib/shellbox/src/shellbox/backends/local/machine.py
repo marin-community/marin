@@ -20,6 +20,7 @@ import re
 import resource
 import shutil
 import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -42,7 +43,9 @@ from shellbox.backends.local.images import (
     ROOT_IMAGE_USERS,
     UNPACK_CACHE_SUBDIR,
     PreparedLocalImage,
-    copy_rootfs,
+    clone_rootfs,
+    image_bundle_parent,
+    reflink_supported,
     unpack_cached_rootfs,
 )
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
@@ -256,6 +259,66 @@ def _overlaid_directories() -> tuple[str, ...]:
     )
 
 
+IMAGE_ROOT_SUBDIR = "root"
+"""A machine's own root directory, beside the cache clone or the overlay's upper layer."""
+
+OVERLAY_WORK_SUBDIR = "work"
+"""A machine's overlay work directory, beside its writable upper layer."""
+
+OVERLAY_PROBE_MARKER = "etc/shellbox-overlay-probe"
+"""The upper-layer file the overlay probe writes and the host then looks for."""
+
+
+def _probe_overlay_support(bwrap: Path) -> bool | None:
+    """Whether this bwrap can mount a private overlay root over a shared lower layer.
+
+    bwrap 0.11 added ``--overlay-src``/``--overlay``, but setuid installs reject them
+    and old kernels lack the needed overlayfs features, so the answer comes from a
+    real run, not a version string. None means the probe could not run at all, which
+    says nothing about the binary and must not be remembered.
+    """
+    with tempfile.TemporaryDirectory(prefix="shellbox-overlay-probe-") as probe:
+        parent = Path(probe)
+        upper = parent / "upper"
+        work = parent / OVERLAY_WORK_SUBDIR
+        upper.mkdir()
+        work.mkdir()
+        try:
+            result = subprocess.run(
+                [
+                    str(bwrap),
+                    "--unshare-user",
+                    "--uid",
+                    "0",
+                    "--gid",
+                    "0",
+                    "--unshare-pid",
+                    "--unshare-ipc",
+                    "--unshare-uts",
+                    "--die-with-parent",
+                    "--overlay-src",
+                    "/",
+                    "--overlay",
+                    str(upper),
+                    str(work),
+                    "/",
+                    "--dev",
+                    "/dev",
+                    "--proc",
+                    "/proc",
+                    "/bin/sh",
+                    "-c",
+                    f"grep -q . /etc/passwd && echo probe > /{OVERLAY_PROBE_MARKER}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return result.returncode == 0 and (upper / OVERLAY_PROBE_MARKER).is_file()
+
+
 def _layer(layers: Path, directory: str) -> Path:
     return layers / directory.strip("/")
 
@@ -294,6 +357,7 @@ def _image_sandbox_argv(
     bwrap: Path,
     *,
     root: Path,
+    overlay_source: Path | None = None,
     network: NetworkPolicy,
     uid: int,
     euid: int,
@@ -304,7 +368,8 @@ def _image_sandbox_argv(
     """The bwrap invocation that runs an OCI image guest's keeper program over ``root``.
 
     A user namespace is used unless the caller is ``0:0`` and holds the capabilities bwrap needs
-    without one.
+    without one. With ``overlay_source`` the cached rootfs is the read-only lower layer and
+    ``root`` is the private writable upper layer.
     """
     # As 0:0 with those capabilities, a user namespace adds no isolation (0:0 maps to 0:0 and
     # capabilities are dropped) and forbids mounting a fresh /proc where the runtime overmounts
@@ -335,9 +400,20 @@ def _image_sandbox_argv(
         "--die-with-parent",
         "--cap-drop",
         "ALL",
-        "--bind",
-        str(root),
-        "/",
+    ]
+    if overlay_source is None:
+        argv += ["--bind", str(root), "/"]
+    else:
+        # Overlay needs the work directory on the same filesystem as the writable upper.
+        argv += [
+            "--overlay-src",
+            str(overlay_source),
+            "--overlay",
+            str(root),
+            str(root.parent / OVERLAY_WORK_SUBDIR),
+            "/",
+        ]
+    argv += [
         "--dev",
         "/dev",
         "--proc",
@@ -575,12 +651,17 @@ class LocalMachine(ProcessMachine):
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
         cgroup_pool: LocalCgroupPool | None = None,
+        overlay_source: Path | None = None,
     ):
         self.spec = spec
         self.root = root
         self.layers = layers
         self.mounts = mounts
         self.image = image
+        self.overlay_source = overlay_source
+        # The host root's device: an overlay machine's pivoted root sits on a
+        # different (anonymous) one, which its keeper-identity check relies on.
+        self._host_root_device = os.stat("/").st_dev
         self._bundle = bundle
         self._cgroup_pool = cgroup_pool
         self._cgroup: MachineCgroup | None = None
@@ -639,6 +720,7 @@ class LocalMachine(ProcessMachine):
             arguments = _image_sandbox_argv(
                 self._bwrap,
                 root=self.root,
+                overlay_source=self.overlay_source,
                 network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
                 uid=os.getuid(),
                 euid=os.geteuid(),
@@ -716,7 +798,6 @@ class LocalMachine(ProcessMachine):
                     start_new_session=True,
                 )
                 self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
-            expected = self.root.stat()
             expected_uid = 0 if self.image is not None else os.geteuid()
             async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
                 while True:
@@ -742,7 +823,7 @@ class LocalMachine(ProcessMachine):
                                 pass  # The child already exited; the keeper's exit below reports why.
                             else:
                                 final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
-                                if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
+                                if final_user and self._guest_root(pid, actual):
                                     break
                     if self._keeper.returncode is not None:
                         assert self._keeper.stderr is not None
@@ -775,6 +856,23 @@ class LocalMachine(ProcessMachine):
             self._keeper.stdin.write(b"shellbox-ready\n")
             await self._keeper.stdin.drain()
             self._keeper.stdin.close()
+
+    def _guest_root(self, pid: int, actual: os.stat_result) -> bool:
+        """Whether ``/proc/<pid>/root`` is this machine's guest root rather than the host root."""
+        if self.overlay_source is None:
+            expected = self.root.stat()
+            return (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino)
+        return self._overlay_identity(Path(f"/proc/{pid}/root"), actual)
+
+    def _overlay_identity(self, guest_root: Path, actual: os.stat_result) -> bool:
+        """Whether ``guest_root`` is this overlay machine's pivoted root, not the host root."""
+        marker = self.image.root_marker if self.image is not None else None
+        if marker is None:
+            return False
+        # The markers name directories in every usable OCI rootfs. A regular-file
+        # test never matches one, so the keeper wait would run out its whole timeout
+        # and every overlay-backed start would fail.
+        return os.path.isdir(guest_root / marker) and actual.st_dev != self._host_root_device
 
     async def _watch_keeper(self, descriptor: int) -> None:
         # Process.wait also waits for stderr EOF. Watch process death directly:
@@ -1299,11 +1397,14 @@ class LocalMachineFactory(MachineFactory):
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
     Prepared images unpack once per node into a shared read-only rootfs, and each
-    machine starts from it with a private copy of that tree, without host program
-    mounts. Registry inputs must be digest pinned. Only root image users are
-    supported. ``ttl`` bounds the lifetime of a task. With delegated cgroups,
-    command interruption preserves the task; without delegation it closes every
-    container in the task.
+    machine starts from it with a private writable root: a bwrap ``--overlay``
+    upper directory when the installed bwrap supports overlays, otherwise a clone.
+    Registry inputs must be digest pinned. Only root image users are supported.
+    ``reflink_required`` refuses an image start on a host that can neither overlay
+    nor reflink, because every such start would pay a full copy of the rootfs.
+    ``ttl`` bounds the lifetime of a task.
+    With delegated cgroups, command interruption preserves the task; without
+    delegation it closes every container in the task.
     """
 
     backend: Backend = Backend.LOCAL
@@ -1326,6 +1427,7 @@ class LocalMachineFactory(MachineFactory):
         cgroup_parent: Path | None = None,
         max_idle_cgroups: int = MAX_IDLE_CGROUPS,
         image_mode: LocalImageMode = LocalImageMode.HOST_AND_OCI,
+        reflink_required: bool = False,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
@@ -1349,6 +1451,8 @@ class LocalMachineFactory(MachineFactory):
         self._bwrap_override = bwrap
         self._selected_bwrap: Path | None = None
         self.unpack_cache = self.image_cache.directory / UNPACK_CACHE_SUBDIR
+        self._reflink_required = reflink_required
+        self._overlay_probes: dict[Path, bool] = {}
 
     @cached_property
     def _system_programs(self) -> tuple[tuple[Mount, ...], tuple[Path, ...]]:
@@ -1367,6 +1471,36 @@ class LocalMachineFactory(MachineFactory):
     def _cgroup_pool(self) -> LocalCgroupPool | None:
         parent = self.cgroup_parent
         return None if parent is None else LocalCgroupPool(parent, self._max_idle_cgroups)
+
+    @cached_property
+    def bundle_parent(self) -> Path:
+        return image_bundle_parent(self.image_cache.directory)
+
+    @cached_property
+    def reflink_supported(self) -> bool:
+        """Whether image-machine clones from the cached rootfs can reflink."""
+        return reflink_supported(self.unpack_cache, self.bundle_parent)
+
+    @property
+    def overlay_supported(self) -> bool:
+        """Whether image machines start as overlays of the cached rootfs rather than clones."""
+        candidates = _bwrap_candidates(self._bwrap_override)
+        bwrap = self._selected_bwrap if self._selected_bwrap is not None else candidates[0]
+        return self._overlay_supported(bwrap)
+
+    def _overlay_supported(self, bwrap: Path) -> bool:
+        """Whether ``bwrap`` can mount a private overlay root over a shared lower layer."""
+        probed = self._overlay_probes.get(bwrap)
+        if probed is None:
+            support = _probe_overlay_support(bwrap)
+            if support is None:
+                # The probe could not run here, so this says nothing about the binary:
+                # start cloning and leave the question open for the next start.
+                logger.warning("The bwrap overlay probe could not run with %s; cloning image roots", bwrap)
+                return False
+            self._overlay_probes[bwrap] = support
+            return support
+        return probed
 
     def matches(self, spec: MachineSpec) -> bool:
         if self._image_mode is LocalImageMode.HOST_ONLY and not isinstance(spec.source, HostImage | PackageSpec):
@@ -1542,6 +1676,21 @@ class LocalMachineFactory(MachineFactory):
             raise
         return machine
 
+    def _overlay_root(self, parent: Path) -> Path:
+        """Make the machine's writable upper and work directories under an overlay root."""
+        root = parent / IMAGE_ROOT_SUBDIR
+        root.mkdir()
+        (parent / OVERLAY_WORK_SUBDIR).mkdir()
+        return root
+
+    def _clone_root(self, cached: PreparedLocalImage, parent: Path) -> asyncio.Task[Path]:
+        """Start the clone of the cached tree that becomes the machine's private root."""
+        return asyncio.create_task(
+            asyncio.to_thread(
+                clone_rootfs, cached.root, parent / IMAGE_ROOT_SUBDIR, require_reflink=self._reflink_required
+            )
+        )
+
     async def _create_image(
         self,
         spec: MachineSpec,
@@ -1552,9 +1701,14 @@ class LocalMachineFactory(MachineFactory):
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
-        parent = Path(tempfile.mkdtemp(prefix="shellbox-image-"))
-        bundle = parent / "bundle"
-        machine = None
+        overlay = self._overlay_supported(bwrap)
+        if self._reflink_required and not overlay and not self.reflink_supported:
+            # Fail closed at the one place a rootfs is cloned: without overlay and
+            # without reflinks every start pays a full copy of the multi-GiB tree.
+            raise SandboxUnavailable(
+                "Prepared local images require reflink clones or overlay support:"
+                f" cloning {self.unpack_cache} to {self.bundle_parent} would be a full copy"
+            )
 
         async def cached_rootfs() -> PreparedLocalImage:
             try:
@@ -1572,11 +1726,19 @@ class LocalMachineFactory(MachineFactory):
                 raise
 
         preparation = asyncio.create_task(cached_rootfs())
-        copying: asyncio.Task[Path] | None = None
+        parent = Path(tempfile.mkdtemp(prefix="shellbox-image-", dir=self.bundle_parent))
+        machine = None
+        cloning: asyncio.Task[Path] | None = None
         try:
             cached = await asyncio.shield(preparation)
-            copying = asyncio.create_task(asyncio.to_thread(copy_rootfs, cached.root, bundle / "rootfs"))
-            root = await asyncio.shield(copying)
+            if overlay and cached.root_marker is None:
+                raise UnsupportedMachineSpec("An overlay image root needs /etc or /bin to identify its mount")
+            if overlay:
+                root = self._overlay_root(parent)
+                cloning = None
+            else:
+                cloning = self._clone_root(cached, parent)
+                root = await asyncio.shield(cloning)
             effective = replace(spec, workdir=spec.workdir or cached.workdir)
             machine = LocalMachine(
                 effective,
@@ -1588,17 +1750,18 @@ class LocalMachineFactory(MachineFactory):
                 image=cached,
                 bundle=parent,
                 cgroup_pool=self._cgroup_pool,
+                overlay_source=cached.root if overlay else None,
             )
             await _start_and_enter(machine, peer)
             await _prepare_image_guest(machine, aliases)
             return machine
         except BaseException as error:
-            # A cancelled copy still writes its target. Reclaim it after the copy
-            # itself has stopped, and leave the digest's shared tree to the cache.
+            # A cancelled clone still writes its target. Reclaim it after the
+            # clone itself has stopped.
             async def cleanup() -> None:
-                if copying is not None and not copying.done():
+                if cloning is not None and not cloning.done():
                     try:
-                        await copying
+                        await cloning
                     except asyncio.CancelledError:
                         pass  # The cancelled start still owns the target and removes it below.
                 if machine is not None:
