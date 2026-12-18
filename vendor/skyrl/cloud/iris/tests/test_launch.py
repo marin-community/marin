@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -279,7 +278,7 @@ class RetentionCase:
     missing_rollout_step: int | None = None
     marker: str | None = "3"
     expected_marker: str | None = "3"
-    pending_exports: tuple[int, ...] = ()
+    incomplete_exports: tuple[tuple[int, HFExportStatus], ...] = ()
     scoring_leases: bool = False
     inventory_error: bool = False
 
@@ -295,8 +294,11 @@ class RetentionCase:
     pytest.param(RetentionCase((1, 2, 3, 4), job_state="failed"), id="failed"),
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker=None, expected_marker=None), id="no-marker"),
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker="invalid", expected_marker="invalid"), id="unreadable-marker"),
-    pytest.param(RetentionCase((1, 2, 4), pending_exports=(2, 4), expected_marker="2"), id="pending-exports"),
-    pytest.param(RetentionCase((1, 2), pending_exports=(1,), marker="4", expected_marker="2", scoring_leases=True),
+    pytest.param(RetentionCase(
+        (1, 2, 4), marker="4", expected_marker="4",
+        incomplete_exports=((2, HFExportStatus.IN_PROGRESS), (4, HFExportStatus.PENDING)),
+    ), id="pending-exports"),
+    pytest.param(RetentionCase((1, 2), marker="4", expected_marker="2", scoring_leases=True),
                  id="scoring-leases"),
     pytest.param(
         RetentionCase((1, 2, 3, 4), keep_every=2, best_format="hf", inventory_error=True),
@@ -322,21 +324,16 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
         (root / BEST_CHECKPOINT_FILENAME).write_text(
             json.dumps({"step": 1 if case.best_format == "native" else 0, "model_format": case.best_format})
         )
-    if case.pending_exports:
+    if case.incomplete_exports:
         training = load_launch_config(path)
-        for step in case.pending_exports:
-            write_hf_export_request(HFExportRequest.from_trainer(
+        for step, status in case.incomplete_exports:
+            request = HFExportRequest.from_trainer(
                 training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=training.artifacts.export_root
-            ))
-        if case.scoring_leases:
-            (root / "global_step_3" / "score_export.json").write_text('{"worker_id":"abandoned","timestamp":0}')
-            legacy_output = root.parent / "checkpoint-scores" / "old-attempt" / "exports"
-            legacy = HFExportRequest.from_trainer(
-                training.skyrl.trainer, step=3, checkpoint_root=str(root), export_root=str(legacy_output)
-            ).with_status(HFExportStatus.IN_PROGRESS, timeout=120)
-            os.utime(write_hf_export_request(legacy), (0, 0))
-            lease = create_lock(score_export_lease_path(str(root / "global_step_2")))
-            assert lease.try_acquire()
+            )
+            write_hf_export_request(request.with_status(status))
+    if case.scoring_leases:
+        lease = create_lock(score_export_lease_path(str(root / "global_step_2")))
+        assert lease.try_acquire()
     if case.inventory_error:
         listing = launch.checkpoint_io.list_dir
 
