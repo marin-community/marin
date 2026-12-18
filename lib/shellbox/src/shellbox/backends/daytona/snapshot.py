@@ -191,7 +191,11 @@ async def ensure_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> str
             if rebuilds >= SNAPSHOT_BUILD_RETRIES:
                 raise RuntimeError(f"Daytona snapshot {name} is {snapshot.state}: {snapshot.error_reason}")
             rebuilds += 1
-            await client.snapshot.delete(snapshot)
+            try:
+                await client.snapshot.delete(snapshot)
+            except DaytonaNotFoundError:
+                # Another caller deleted the failed record; join the replacement build.
+                pass
             snapshot = await _find_or_request_snapshot(client, request)
             continue
         await asyncio.sleep(backoff.next_interval())
