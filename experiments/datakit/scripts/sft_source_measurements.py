@@ -21,7 +21,12 @@ from concurrent.futures import ThreadPoolExecutor
 import msgspec
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
-from marin.datakit.sft_registration import ARTIFACT_LOAD_CONTEXT_KEY, PreparedSftData, read_pinned
+from marin.datakit.sft_registration import (
+    ARTIFACT_LOAD_CONTEXT_KEY,
+    PreparedSftData,
+    SftFileManifest,
+    read_pinned,
+)
 from marin.datakit.sft_sources import all_sft_sources
 from marin.execution.artifact import read_record
 from marin.execution.step_status import StatusFile
@@ -110,7 +115,8 @@ def training_files(source: str) -> list[StoragePath]:
     if record is None or record.result is None:
         raise ValueError(f"prepared training step for {source} has no record")
     prepared = PreparedSftData.model_validate(record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
-    return [StoragePath(reference.uri) for reference in read_pinned(prepared.output_manifest)]
+    manifest = SftFileManifest.model_validate_json(read_pinned(prepared.output_manifest))
+    return [StoragePath(reference.uri) for reference in manifest.files]
 
 
 def measure_training(args) -> dict:
