@@ -4,6 +4,7 @@
 import hashlib
 import io
 import json
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -12,6 +13,11 @@ from click.testing import CliRunner
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from rigging import image_scan
+
+
+def _docker_available() -> bool:
+    result = subprocess.run(["docker", "info"], capture_output=True)
+    return result.returncode == 0
 
 
 def _generate_private_key_pem() -> bytes:
@@ -52,8 +58,10 @@ def _create_oci_layout(layout: Path, *, layer_files: dict[str, bytes], config_en
     (layout / "index.json").write_text(json.dumps(index), encoding="utf-8")
 
 
-@pytest.mark.docker
+@pytest.mark.timeout(120)
 def test_cli_allow_path_suppresses_only_matching_layer_secret(tmp_path: Path) -> None:
+    if not _docker_available():
+        pytest.skip("docker daemon unavailable")
     key_pem = _generate_private_key_pem()
     runner = CliRunner()
 
