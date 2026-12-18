@@ -37,6 +37,7 @@ auth:
   # elevated container profiles, so their user_budgets cap holds. Admins pick
   # their own job user and skip it.
   user_roles:
+    "principal:human-089": user
     "principal:human-088": user
     "principal:human-080": user
     "principal:human-079": user
@@ -150,6 +151,7 @@ user_budgets:
       - principal:human-079
       - principal:human-080
       - principal:human-088
+      - principal:human-089
       - ruili
       - quevedo
       - pc0618

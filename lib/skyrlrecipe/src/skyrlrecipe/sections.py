@@ -576,6 +576,8 @@ class Trainer(Section):
     eval_batch_size: PositiveInt = field(1024)
     eval_num_prompts: PositiveInt | None = field(None)
     "Deterministically sample this many validation prompts. Null evaluates the\ncomplete validation dataset."
+    overlap_eval_with_rollouts: bool = field(False)
+    "Let active training requests finish alongside evaluation while new dispatch stays paused."
     eval_before_train: bool = field(True)
     eval_interval: int = field(5)
     preflight_gate: PreflightGate = Field(default_factory=PreflightGate)
@@ -829,6 +831,8 @@ class Environment(Section):
 
 
 class RolloutWorkers(Section):
+    placement: Literal["driver", "spread"] = field("driver")
+    "Pin workers to the driver or spread them across Ray nodes with a shared trainer.export_path."
     num_workers: int = field(4)
     cpus_per_worker: int = field(8)
     executor_threads: int = field(256)
@@ -848,7 +852,7 @@ class TrajectoryRunner(Section):
     max_concurrent_training_machine_tasks: PositiveInt | None = field(None)
     "Training machine trajectories across the rollout worker pool, with at least one slot per worker."
     rollout_workers: RolloutWorkers = Field(default_factory=RolloutWorkers)
-    "One worker pool executes all task families on the trainer's node."
+    "One worker pool executes all task families."
 
 
 class RecipeSections(Section):

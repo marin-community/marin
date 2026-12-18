@@ -30,6 +30,7 @@ config:
     - human-079
     - human-080
     - human-088
+    - human-089
   marin-control-plane:marinaAllowedPrincipals:
     - human-079
     - human-080
