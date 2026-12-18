@@ -1722,6 +1722,44 @@ def test_daytona_command_runs_once_when_its_request_fails_in_transit(tmp_path, n
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+@pytest.mark.requires_host_setsid
+@pytest.mark.parametrize("lost", ["reply", "probe"])
+async def test_daytona_command_returns_when_one_connection_falls_silent(tmp_path, monkeypatch, lost):
+    advance = _patch_loop_clock(monkeypatch, asyncio.get_running_loop())
+    probing = asyncio.Event()
+
+    class SilentConnection(LocalProcess):
+        async def exec(self, command, **kwargs):
+            if "candidate-run" in command_script(command):
+                response = await super().exec(command, **kwargs)
+                # The guest finished, but the client is still waiting for the reply.
+                advance(daytona_machine.COMMAND_POLL_DELAY + 1)
+                if lost == "reply":
+                    await asyncio.Future()
+                await probing.wait()
+                return response
+            if daytona_machine.EXIT_PREFIX in command:
+                probing.set()
+                if lost == "probe":
+                    await asyncio.Future()
+            return await super().exec(command, **kwargs)
+
+    client = LocalDaytona()
+    client.sandbox.process = SilentConnection()
+    machine = await DaytonaMachineFactory(lambda: client).create(
+        MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
+    )
+    try:
+        command = Command(("sh", "-c", "echo candidate-run >> runs; printf out; printf err >&2; exit 7"))
+        async with asyncio.timeout(daytona_machine.COMMAND_POLL_DELAY + 5):
+            result = await machine.run(command)
+        assert (result.reason, result.exit_code, result.stdout, result.stderr) == (ExitReason.EXITED, 7, b"out", b"err")
+        assert (tmp_path / "runs").read_text() == "candidate-run\n"
+    finally:
+        await machine.close()
+
+
 @pytest.mark.requires_host_setsid
 def test_daytona_command_fails_when_its_request_keeps_losing_the_connection(tmp_path, no_retry_wait):
     async def scenario():

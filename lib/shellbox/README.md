@@ -336,6 +336,10 @@ Iris reset runs as a trusted helper with a 30s controller deadline and the padde
 client deadline. It uses the image environment and bypasses command supervision,
 whose timer would otherwise be killed by reset's process cleanup.
 
+If a Daytona command request stays open for five minutes, Shellbox starts checking the exit file every five seconds.
+Either the reply or the recorded exit code lets Shellbox collect output. If the connection silently drops,
+Shellbox can still return the result without resubmitting the command. Short commands need no extra requests.
+
 Daytona repeats a request that failed in transit: one that lost its connection or got a 502, 503, or 504 status.
 A command whose request failed in transit runs once: the command script claims its private directory before it runs,
 and the exit trap records the exit code that the machine then reads. The machine waits for that exit code until the command's timeout.
