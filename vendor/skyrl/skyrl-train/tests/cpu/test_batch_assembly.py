@@ -472,6 +472,22 @@ def test_dp_slices_with_fields_and_longest_rows_on_other_ranks_match_driver(dp_s
             },
             "marker-target reasoning penalties",
         ),
+        (
+            {
+                "generator.trajectory_reward_shaping.enabled": True,
+                "generator.trajectory_reward_shaping.reasoning_span.target": "marker",
+                "generator.trajectory_reward_shaping.reasoning_span.penalty": 0.5,
+                "generator.trajectory_reward_shaping.closure_compiler.enabled": True,
+            },
+            "closure_compiler and reasoning_span marker charges",
+        ),
+        (
+            {
+                "generator.trajectory_reward_shaping.enabled": True,
+                "generator.trajectory_reward_shaping.closure_compiler.enabled": True,
+            },
+            "closure compiler penalties",
+        ),
         ({"trainer.policy.megatron_config.expert_tensor_parallel_size": 2, "model_experts": 4}, "ETP greater than one"),
         (
             {
