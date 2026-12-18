@@ -52,6 +52,10 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.components 
     ULTRA_REVISION,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
+from experiments.post_training.task_curation.datasets.tasktrove.python_tests import (
+    CURRICULUM_EASY_QC_COHORT,
+    CURRICULUM_EASY_QC_RECIPE_REVISION,
+)
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
@@ -536,6 +540,56 @@ def sources() -> list[RlDataSource]:
                 campaign="RL Data Atlas",
                 recipe_revision="datasets/tasktrove/python_tests.py @ e6be97168d",
                 level=OversightLevel.NONE,
+            ),
+        ),
+        _canonical_cohort(
+            # The build recipe rewrites the canonical task_spec rows, not the lowered envelopes,
+            # so the release reads through the canonical reader, as python_tests.py does. The pin
+            # is shared with python_tests.py; only the campaign inventory name differs.
+            config=replace(CURRICULUM_EASY_QC_COHORT, name="curriculum-easy-qc-20261215"),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-curriculum-easy-qc-20261215",
+                upstream_name="TaskTrove curriculum-easy QC release for launch27 (TaskCompendium)",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="python-tests",
+                tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                daytona_snapshot_count=0,
+                oracle_validation=OracleValidation.SKIPPED,
+                notes=(
+                    "QC derivative of the curriculum-easy daytona verifier release consumed by selection "
+                    "mochi-combined-105-115-native@2026.12.13.1 (source "
+                    "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1 @ "
+                    "7a71017f7c78bfc7938a42e28709467fa0b08908, lowered to atlas-repair/curriculum-easy-daytona-"
+                    "20261212-v4). 22 of the 25 task IDs that failed grading in launch27 run abc4bd0253f4 are "
+                    "repaired (test import contracts fixed to the declared deliverable, candidate_modules "
+                    "corrected, Django settings and spaCy pre-E966 bootstraps, candidate-fail-closed loader "
+                    "guards, verifier environment moved to grader lock images/env-fc2c155fd0c2eb6c which adds "
+                    "rasterio 1.5.2, gensim 4.4.0, spacy 3.8.16 and pscript 0.8.1); 3 are excluded with "
+                    "fail-closed evidence recorded in the release manifest. Every unrepaired row is "
+                    "byte-identical to the pinned source. On Iris in-region each repaired task scores 0.0 on "
+                    "an empty submission and 1.0 on an authored reference solution in the new grader "
+                    "environment. The repository is private pending release."
+                ),
+            ),
+            lock_grader=_LockGraderEvidence(
+                agent_identities=1,
+                sampled=22,
+                spread=SINGLE_ENVIRONMENT_SPREAD,
+                campaign="RL Data Atlas QC lane (launch27)",
+                recipe_revision=CURRICULUM_EASY_QC_RECIPE_REVISION,
+                level=OversightLevel.NONE,
+                verification=(
+                    "Authoritative-test validation on Iris in-region (jobs qc-curriculum-validation-repaired-"
+                    "20261215-v1 and qc-curriculum-validation-riocogeo-20261215-v1): all 22 repaired tasks "
+                    "return a negative verdict (reward 0.0) on an empty submission and reward 1.0 on an "
+                    "authored reference solution in the extended grader lock; the pinned-environment runs "
+                    "(qc-curriculum-repro-empty-20261215-v4, qc-curriculum-reference-pinned-20261215-v3) "
+                    "reproduce the launch27 invalid-task verdicts that motivated each repair or exclusion"
+                ),
             ),
         ),
         _rebuilt_cohort(
@@ -1449,13 +1503,14 @@ def sources() -> list[RlDataSource]:
         # content converted by harbor-cohort-taskspec-v1 with built executable graders, per-task
         # byte and grader identity verified against the prior conversion output. The prior
         # release's qualification evidence stays at its revisions and in the atlas branch's
-        # declaration history.
+        # declaration history. The pinned 2026-12-15 rebuild changes only each row's bootstrap
+        # checkout, so its task IDs, checksums and graders are the same as the taskspec release's.
         _canonical_cohort(
             config=PrebuiltCohort(
                 name="swesmith-verifier-repaired-v5",
-                version="harbor-cohort-taskspec-v1",
-                repo="open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g",
-                revision="aab66e36193afed777ceea90bf04e2001f2cf11e",
+                version="harbor-cohort-taskspec-base-only-v1",
+                repo="open-athena/swesmith-verifier-repaired-v5-base-only-20261215-v1",
+                revision="ca34178e05a9b2df477d51acdde2f8fdcf1c074d",
                 expected_rows=7016,
             ),
             info=SourceInfo(
@@ -1486,7 +1541,10 @@ def sources() -> list[RlDataSource]:
                     "graders; per-task byte and grader identity verified against the prior conversion "
                     "output. The prior release's qualification evidence (5,628 admitted v4 packages, "
                     "the control receipts, the independent review) stays at its revisions and in this "
-                    "file's history. The repair-campaign repositories are private."
+                    "file's history. The repair-campaign repositories are private. The 2026-12-15 "
+                    "rebuild that this pin names replaces each row's bootstrap clone of the task "
+                    "branch with a depth-one fetch of the bug commit into an empty /testbed, so the "
+                    "parent commit that holds the deleted tests and the mirror remote are gone."
                 ),
             ),
         ),
@@ -1524,9 +1582,9 @@ def sources() -> list[RlDataSource]:
         _canonical_cohort(
             config=PrebuiltCohort(
                 name="tasktrove-gair__openswe__openswe_oss",
-                version="2026.12.07.1",
-                repo="open-athena/tasktrove-gair-openswe-oss-qc-drop-20261207-v1",
-                revision="3fcf18750b228034b408da396d9b5c80fe0f0e9a",
+                version="2026.12.15.1",
+                repo="open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1",
+                revision="f63e303750661a9172c1bbf9921c3fefab24ab78",
                 expected_rows=36715,
             ),
             info=SourceInfo(
@@ -1558,9 +1616,12 @@ def sources() -> list[RlDataSource]:
                     "36,759-task deduped pool, leaving 36,715 tasks published in canonical TaskSpec layout "
                     "to a private open-athena repository. Post-drop 100-task Sample QC improved "
                     "monotonically from 0.280 (Some issues) -> 0.200 -> 0.140 -> 0.100 -> 0.060 (Good, 0 bad). "
-                    "Native runtime controls cover one selected OSS task; a separate OTHER-configuration "
-                    "control reproduced a native grading false positive in the shared harness, which is "
-                    "cross-configuration evidence rather than an executed OSS bypass or a prevalence estimate."
+                    "The 2026-12-15 rebuild that this pin names changes only the repository stage of each "
+                    "task image: it fetches the base commit into an empty repository instead of cloning the "
+                    "whole upstream history and keeping its origin remote. Native runtime controls cover "
+                    "one selected OSS task; a separate OTHER-configuration control reproduced a native "
+                    "grading false positive in the shared harness, which is cross-configuration evidence "
+                    "rather than an executed OSS bypass or a prevalence estimate."
                 ),
             ),
         ),
