@@ -3,6 +3,8 @@
 
 """Prepare private writable OCI root filesystems before local guest execution."""
 
+import errno
+import fcntl
 import json
 import subprocess
 from dataclasses import dataclass
@@ -70,3 +72,14 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
         entrypoint=tuple(process.get("Entrypoint") or ()),
         arguments=tuple(process.get("Cmd") or ()),
     )
+
+
+def try_lock(descriptor: int) -> bool:
+    """Take an exclusive flock without blocking, or report that another holder has it."""
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError as error:
+        if error.errno != errno.EWOULDBLOCK:
+            raise
+        return False
