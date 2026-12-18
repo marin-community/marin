@@ -242,6 +242,10 @@ def test_pivot_checks_recorded_truncation_file_writes_and_runs(command, pivot, e
         ("python -c \"import requests; requests.get('http://127.0.0.1:8000/health')\"", "calibforge", False),
         ("python -c \"from urllib.parse import urlsplit; print(urlsplit('/local'))\"", "taskforge", False),
         ("find /", "taskforge", True),
+        ("find /testbed /root/.npm /home -iname '*fixture*'", "swe_rebench", True),
+        ("find ~/cache -maxdepth 2", "swe_rebench", True),
+        ("cat .git/objects/info/alternates", "swe_rebench", True),
+        ("find ./usr /testbed -name '*.py'", "swe_rebench", False),
         ("ls -la /logs /opt", "swe_rebench", True),
         ("curl -fsS http://localhost:8000/health", "calibforge", False),
         (

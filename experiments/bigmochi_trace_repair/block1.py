@@ -73,8 +73,11 @@ def admissible(row: dict) -> bool:
         return False
     turn = row["cut"]["turn"]
     family = row["family"]
-    if family in MACHINE_FAMILIES | {"swe_rebench"} and any(
-        agentic.probes_grader(call["arguments"]) for message in row["messages"] for call in agentic.calls_of(message)
+    if family in MACHINE_FAMILIES | {"swe_rebench"} and (
+        agentic.post_cut_shell_probe(row["messages"], turn)
+        or any(
+            agentic.probes_grader(call["arguments"]) for message in row["messages"] for call in agentic.calls_of(message)
+        )
     ):
         return False
     history = row["messages"][:turn]

@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -147,11 +148,28 @@ def publish(repo: str) -> None:
         )
 
 
+def stage() -> None:
+    """Write the checked archive to private regional storage for a later Hub upload."""
+    with TemporaryDirectory(prefix="trace-repair-stage-") as temporary:
+        parquet, manifest, card = export_snapshot(Path(temporary))
+        prefix = f"{common.OUTPUT}/archives/{SNAPSHOT}"
+        for source in (parquet, manifest, card):
+            destination = common.StoragePath(f"{prefix}/{source.name}")
+            with source.open("rb") as reader, destination.open("wb") as writer:
+                shutil.copyfileobj(reader, writer)
+        print("TRACE_REPAIR_HF_STAGED", manifest.read_text().replace("\n", " "), flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", required=True)
+    destination = parser.add_mutually_exclusive_group(required=True)
+    destination.add_argument("--repo")
+    destination.add_argument("--stage", action="store_true")
     args = parser.parse_args()
     configure_coreweave_s3()
+    if args.stage:
+        stage()
+        return
     try:
         publish(args.repo)
     except HfHubHTTPError as error:

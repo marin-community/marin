@@ -182,6 +182,7 @@ COMPETITION_ANSWER_KEY = re.compile(
 DEFERRED_KNIGHT_SEARCH = re.compile(
     r"\b(?:have not yet produced|will search systematically|do a systematic BFS)\b", re.I
 )
+KNIGHT_RISK_GUESS = re.compile(r"\b(?:given the risk|cannot reliably generate)\b", re.I)
 BOXED_WRAPUP = re.compile(r"\\boxed\{[^\n]+?\}|\bfinal answer\b", re.I)
 PRESUMED_WORK = re.compile(
     r"\b(?:treat (?:this|it) as (?:a )?solved grid|rely on the [^.!?\n]{0,50}spread completed above|"
@@ -229,6 +230,9 @@ def word_count_padding(prompt: str, answer: str) -> list[str]:
     bare_count = rf"\b{re.escape(word)}\s+(?:\d+|{COUNT_WORDS})"
     if re.search(rf"(?i){bare_count}(?:,\s*{bare_count}){{4,}}(?=[,.;\s]|$)", answer):
         issues.append("count padding with a chain of bare word counts")
+    interleaved = rf"\b{re.escape(word)}(?:[^\w\n]+[a-z]+[^\w\n]+{re.escape(word)}){{4,}}\b"
+    if re.search(interleaved, answer, re.I):
+        issues.append("count padding with the required word between adjacent words")
     return issues
 
 
@@ -363,6 +367,8 @@ def continuation_issues(prompt: str, pivot: str, continuation: str, answer: str,
         parity_claim = FALSE_KNIGHT_PARITY.search(continuation)
         if parity_claim and not RECONSIDER.search(continuation, parity_claim.end()):
             issues.append("the attempted proof uses a false two-knight color invariant")
+        if answer.strip().strip('"').lower() == "no" and KNIGHT_RISK_GUESS.search(continuation[-1800:]):
+            issues.append("the knight swap is declared impossible because a move sequence is hard to produce")
     if family == "reasoning_gym" and SEEDED_RANDOM.search(prompt) and UNVERIFIED_RNG_GUESS.search(continuation[-1800:]):
         issues.append("the seeded simulation is replaced by an admitted guess")
     if family == "polaris" and COMPETITION_ANSWER_KEY.search((pivot + continuation)[-2400:]):

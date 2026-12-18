@@ -99,9 +99,16 @@ def audit_block1() -> None:
         for row in block1.accepted_rows(list(TEXT_LANES))
         if row["rollout_id"] in original and row["family"] in block1.TEXT_FAMILIES
     )
-    sandbox = [row for row in block1.accepted_rows([AGENTIC_LANE]) if row["rollout_id"] in original]
+    sandbox = [
+        row
+        for chunk in common.StoragePath(f"{block1.ROOT}/{AGENTIC_LANE}/accepted/*.jsonl.gz").glob()
+        for row in common.jsonl_gz(str(chunk))
+        if row["rollout_id"] in original
+    ]
     blocked = {row["rollout_id"] for row in sandbox if agentic.post_cut_shell_probe(row["messages"], row["cut"]["turn"])}
-    kept = {row["rollout_id"] for row in text} | {row["rollout_id"] for row in sandbox} - blocked
+    kept = {row["rollout_id"] for row in text} | {
+        row["rollout_id"] for row in sandbox if row["rollout_id"] not in blocked and block1.admissible(row)
+    }
     universe = {row["rollout_id"]: row for row in pool_rows()}
     removed = original - kept
     summary = {
@@ -279,6 +286,7 @@ def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool)
     rows = []
     per_task = Counter()
     by_family = Counter()
+    rejected_checkpoints = Counter()
     for wave, lanes in enumerate(plan["waves"][:waves], start=1):
         for lane in sorted(lanes):
             path = f"{ROOT}/wave-{wave:02d}/{lane}"
@@ -294,14 +302,14 @@ def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool)
                         or len(rows) == BLOCK_SIZE
                     ):
                         continue
-                    if not block1.admissible(row) or (
-                        family in SANDBOX_FAMILIES and agentic.post_cut_shell_probe(row["messages"], row["cut"]["turn"])
-                    ):
-                        raise ValueError("an accepted checkpoint failed revalidation")
+                    if not block1.admissible(row):
+                        rejected_checkpoints[family] += 1
+                        continue
                     used.add(row["rollout_id"])
                     rows.append(row)
                     per_task[task_id] += 1
                     by_family[family] += 1
+    print("CAMPAIGN_REVALIDATION", json.dumps(rejected_checkpoints), flush=True)
     if not rows or (len(rows) < BLOCK_SIZE and not allow_partial):
         print("CAMPAIGN_BLOCK_PENDING", json.dumps({"block": number, "ready": len(rows), "families": by_family}))
         return

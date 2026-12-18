@@ -28,6 +28,15 @@ def test_polaris_cannot_replace_a_proof_with_a_recalled_answer_key():
     assert "the derivation is replaced by recollection of a competition answer key" in issues
 
 
+def test_required_word_stuffed_between_other_words_is_padding():
+    prompt = 'The word "bambuba" should appear 29 times.'
+    padded = "Remember bambuba that bambuba consistent bambuba formatting bambuba matters bambuba."
+    assert "count padding with the required word between adjacent words" in quality.word_count_padding(prompt, padded)
+    assert not quality.word_count_padding(
+        prompt, "A bambuba example shows how to use HTML. Add a second bambuba example."
+    )
+
+
 def test_locate_can_see_the_discarded_text_but_rewrite_cannot(monkeypatch):
     prefix = "I have three groups of two items. "
     full_reasoning = prefix + "The discarded draft has twenty rows."
