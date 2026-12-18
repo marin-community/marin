@@ -3231,9 +3231,18 @@ def rotated_corpus(tmp_path):
     return corpus
 
 
-async def run_rotated(corpus, output, run_config, tokenizer, scorer, chat_template=None):
+ROTATED_SCORES = {
+    ("<user>x<assistant>", "A"): 0.2,
+    ("<user>x<assistant>", " A"): 0.1,
+    ("<user>y<assistant>", "B"): 0.3,
+    ("<user>x<assistant>", "B"): 0.4,
+    ("<user>y<assistant>", "A"): 0.2,
+}
+
+
+async def run_rotated(corpus, output, run_config, tokenizer, scorer, chat_template=None, thinking_off=None):
     model = run_config.model.model_copy(update={"chat_template": chat_template})
-    config = run_config.model_copy(update={"chat_template_kwargs": {"enable_thinking": False}, "model": model})
+    config = run_config.model_copy(update={"thinking_off_template_kwargs": thinking_off or {}, "model": model})
     async with openai.AsyncOpenAI(api_key="test", base_url="http://fixture.test/v1") as unused:
         await run_evaluation(
             (corpus,),
@@ -3250,15 +3259,7 @@ async def test_user_turn_choice_terms_score_rendered_contexts_and_record_folded_
     tmp_path, run_config, rotated_corpus
 ):
     tokenizer = UserTurnTokenizer()
-    scorer = TableScorer(
-        {
-            ("<user>x<assistant>", "A"): 0.2,
-            ("<user>x<assistant>", " A"): 0.1,
-            ("<user>y<assistant>", "B"): 0.3,
-            ("<user>x<assistant>", "B"): 0.4,
-            ("<user>y<assistant>", "A"): 0.2,
-        }
-    )
+    scorer = TableScorer(ROTATED_SCORES)
     output = str(tmp_path / "results")
     await run_rotated(rotated_corpus, output, run_config, tokenizer, scorer)
 
@@ -3278,6 +3279,31 @@ class DummyPrefixTokenizer(UserTurnTokenizer):
         if len(text) == 1 and text.isalpha():
             return [ord(text) + 2000]
         return super().encode(text, add_special_tokens=add_special_tokens)
+
+
+class ReasoningTemplateTokenizer(UserTurnTokenizer):
+    def apply_chat_template(self, conversation, *, tokenize, add_generation_prompt, effort="high", **kwargs):
+        # Like a reasoning model's template, the generation prompt opens a thinking block unless effort is "none".
+        rendered = super().apply_chat_template(
+            conversation, tokenize=tokenize, add_generation_prompt=add_generation_prompt, **kwargs
+        )
+        return rendered if effort == "none" else rendered + "<think>"
+
+
+@pytest.mark.asyncio
+async def test_user_turns_render_with_the_models_thinking_off_arguments(tmp_path, run_config, rotated_corpus):
+    scorer = TableScorer(ROTATED_SCORES)
+
+    await run_rotated(
+        rotated_corpus,
+        str(tmp_path / "results"),
+        run_config,
+        ReasoningTemplateTokenizer(),
+        scorer,
+        thinking_off={"effort": "none"},
+    )
+
+    assert {context for context, _ in scorer.calls} == {"<user>x<assistant>", "<user>y<assistant>"}
 
 
 class ServedTemplateTokenizer(UserTurnTokenizer):
