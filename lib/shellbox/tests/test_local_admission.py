@@ -8,8 +8,7 @@ overcommit node memory faster than timeouts and cleanup reclaim it unless they q
 Slots are kernel-held file locks, so a worker that dies releases its slots without running
 cleanup.
 
-Acquisition is asynchronous: a waiter sweeps every slot non-blockingly and backs off between
-sweeps, so any freed slot goes to some waiter, and a cancelled waiter holds no lock at all.
+A cancelled waiter holds no lock.
 """
 
 import asyncio
@@ -24,6 +23,11 @@ WAIT_DEADLINE = 5
 """Long enough for any legitimate wait; short enough to fail a leaked or starved slot."""
 
 
+async def wait_until_queued(admission: MachineAdmission) -> None:
+    """Let a waiter sweep once and enter its backoff, so it is waiting when a slot frees."""
+    await asyncio.sleep(2 * admission.MAX_POLL_DELAY)
+
+
 def test_admission_caps_concurrent_machines_at_the_budget(tmp_path):
     """At a limit of 2, a third acquire waits until an earlier holder releases."""
 
@@ -34,9 +38,9 @@ def test_admission_caps_concurrent_machines_at_the_budget(tmp_path):
         assert first is not None and second is not None
 
         waiter = asyncio.create_task(admission.acquire())
-        # Let the waiter sweep once and enter its backoff; a waiter that has not
-        # started yet would trivially pass by taking the freed slot immediately.
-        await asyncio.sleep(2 * admission.MAX_POLL_DELAY)
+        # A waiter that has not started yet would trivially pass by taking the
+        # freed slot immediately.
+        await wait_until_queued(admission)
         assert not waiter.done(), "a third acquire must wait behind the cap"
 
         admission.release(first)
@@ -57,7 +61,7 @@ def test_admission_waiter_takes_any_freed_slot(tmp_path):
         waiter = asyncio.create_task(admission.acquire())
         # The waiter must be mid-wait before slot 2 frees, or the first sweep
         # would take it and the test would not exercise the waiting path.
-        await asyncio.sleep(2 * admission.MAX_POLL_DELAY)
+        await wait_until_queued(admission)
 
         admission.release(handles[2])  # Slot 0 stays held: only a sweeping waiter can take this.
         handle = await asyncio.wait_for(waiter, timeout=WAIT_DEADLINE)
@@ -78,7 +82,7 @@ def test_admission_cancelled_waiter_leaks_no_slot(tmp_path):
         waiter = asyncio.create_task(admission.acquire())
         # The waiter must be mid-wait, not before its first sweep, so cancelling
         # exercises the waiting path rather than a task that never started.
-        await asyncio.sleep(2 * admission.MAX_POLL_DELAY)
+        await wait_until_queued(admission)
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
@@ -106,7 +110,7 @@ def test_admission_all_waiters_complete_once_holders_release(tmp_path):
 
         starts = [asyncio.create_task(start_then_close()) for _ in range(7)]
         # Let every start wait behind the cap before any slot frees.
-        await asyncio.sleep(2 * admission.MAX_POLL_DELAY)
+        await wait_until_queued(admission)
         for handle in holders:
             admission.release(handle)
         await asyncio.wait_for(asyncio.gather(*starts), timeout=WAIT_DEADLINE)

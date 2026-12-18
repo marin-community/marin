@@ -9,6 +9,7 @@ writable directories such as ``/app``, ``/tmp``, and ``HOME``.
 """
 
 import asyncio
+import errno
 import fcntl
 import io
 import json
@@ -37,12 +38,7 @@ from shellbox.backends.local.cgroup import (
     check_cgroup_parent,
     delegated_cgroup_parent,
 )
-from shellbox.backends.local.images import (
-    ROOT_IMAGE_USERS,
-    PreparedLocalImage,
-    prepare_local_image,
-    try_lock,
-)
+from shellbox.backends.local.images import ROOT_IMAGE_USERS, PreparedLocalImage, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
@@ -1292,14 +1288,23 @@ def admission_limit(
 ) -> int | None:
     """The concurrent local-machine cap for a node, or ``None`` when it cannot be sized.
 
-    The cap is the share of node memory the caller allows machines, ``machine_memory_fraction``,
-    divided by one machine's reservation, floored at one so a small node starts machines
-    serially rather than never. The share is the caller's policy: how much of a node a
-    training worker keeps for itself belongs to the deployment, not to Shellbox.
+    The cap divides the allowed share of node memory by one machine's reservation and is
+    floored at one, so a small node starts machines serially rather than never.
     """
     if node_memory_mb is None or not per_machine_mb or per_machine_mb <= 0:
         return None
     return max(1, int(node_memory_mb * machine_memory_fraction) // int(per_machine_mb))
+
+
+def try_lock(descriptor: int) -> bool:
+    """Take an exclusive flock without blocking, or report that another holder has it."""
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError as error:
+        if error.errno != errno.EWOULDBLOCK:
+            raise
+        return False
 
 
 class MachineAdmission:
@@ -1316,14 +1321,13 @@ class MachineAdmission:
     POLL_DELAY = 0.01
     """The first backoff between full slot sweeps while waiting for a slot."""
     MAX_POLL_DELAY = 0.2
-    """The backoff ceiling between sweeps; a freed slot waits at most this long."""
+    """The backoff ceiling between sweeps."""
 
-    def __init__(self, limit: int | None, directory: Path, *, slot_prefix: str = SLOT_PREFIX):
+    def __init__(self, limit: int | None, directory: Path):
         if limit is not None and limit <= 0:
             raise ValueError("The concurrent local-machine limit must be positive")
         self.limit = limit
         self.directory = directory
-        self.slot_prefix = slot_prefix
         if limit is not None:
             # The slot files' directory is the image cache, which a first pull creates;
             # admission must not depend on a pull having already happened.
@@ -1333,7 +1337,7 @@ class MachineAdmission:
         """The slot lock files for this admission limit."""
         if self.limit is None:
             return []
-        return [self.directory / f"{self.slot_prefix}{index}.lock" for index in range(self.limit)]
+        return [self.directory / f"{self.SLOT_PREFIX}{index}.lock" for index in range(self.limit)]
 
     async def acquire(self):
         """Take one admission slot, waiting until a slot frees; None disables admission.
@@ -1568,12 +1572,12 @@ class LocalMachineFactory(MachineFactory):
     ) -> LocalMachine:
         """Take an admission slot for the machine's lifetime, then start the machine.
 
-        Starts queue at the node boundary while the slot is held, so a node never
-        runs more concurrent starts than its memory reserves room for. The kernel
-        drops the slot's lock if the holder dies, so an OOM-killed worker frees its
-        slots without running cleanup.
+        Starts queue on this cache directory's slots while the slot is held, so
+        factories sharing one image cache on a node run no more concurrent starts
+        than its memory reserves room for. The kernel drops the slot's lock if the
+        holder dies, so an OOM-killed worker frees its slots without running cleanup.
 
-        A grouped task holds one slot, for its primary. Peer containers start inside
+        A grouped task holds one slot, for its primary, and its peers start inside
         that slot: a slot per container would let two concurrent two-container tasks
         take the cap with their primaries and wait forever for their peers.
         """
