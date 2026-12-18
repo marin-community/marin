@@ -1,8 +1,9 @@
 # GLM-5.3 (AWQ INT4): 743B-A39B MoE, glm-5.3 license, 1M native context, quantized by cyankiwi to
 # compressed-tensors W4A16 AWQ INT4 (454.6 GiB vs 703.7 GiB native FP8). Fits on a single 8x H100
-# node at TP8 (640 GiB HBM) with FP8 KV cache. Served on upstream vLLM 0.34.0 for the glm5_next
-# tokenizer mode and glm47 reasoning/tool parsers. Thinking is always on (reasoning_effort: low,
-# high, or max; default max), so thinking-off benchmarks use low.
+# node at TP8 (640 GiB HBM) with FP8 KV cache. Pins upstream vLLM nightly (cu132) because vLLM 0.34.0
+# (cu129) hits an NVRTC JIT failure in humming repack_weight on Hopper, whereas cu132 ships
+# precompiled humming-kernels[cu13] along with glm5_next tokenizer mode and glm47 parsers. Thinking
+# is always on (reasoning_effort: low, high, or max; default max), so thinking-off uses low.
 name: glm-5.3-awq-int4
 location: cyankiwi/GLM-5.3-AWQ-INT4
 revision: d56665c74c8d6bf64e96197eb46318b62a38d184
@@ -25,7 +26,11 @@ serve:
   reasoning_parser: glm47
   tool_call_parser: glm47
   vllm_source: upstream
-  vllm_version: 0.34.0
+  vllm_version: 0.36.0rc1.dev373+g4bbd03628
+  vllm_nightly:
+    commit: 4bbd036282fb1cb127e85f9fcb28bc37030e14c2
+    torch_backend: cu132
+    cuda_toolchain_version: 13.2.78
   vllm_extra_args:
   - --enable-prefix-caching
   - --tokenizer-mode

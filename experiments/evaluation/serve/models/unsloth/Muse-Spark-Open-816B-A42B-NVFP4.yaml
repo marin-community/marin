@@ -1,0 +1,43 @@
+# Muse Spark Open 816B-A42B (NVFP4 on H100): sparse-MoE multimodal reasoning model (62 layers,
+# 256 routed experts top-8, 1M native context), muse-model-license. vLLM's NVIDIA MuseSpark
+# implementation only supports unquantized BF16 (1,531 GiB) or ModelOpt NVFP4 (496.4 GiB); it
+# rejects AutoRound/INC checkpoints with NotImplementedError. Uses unsloth's ungated mirror of the
+# ModelOpt NVFP4 checkpoint on two 8x H100 nodes at TP8 x PP2 (16 GPUs, 1,280 GiB HBM, 31 layers
+# per stage) with Hopper W4A16 GEMMs on upstream vLLM nightly (cu132). Served text-only with the
+# muse reasoning and tool-call parsers; the template cannot disable reasoning (low/medium/high/xhigh,
+# default xhigh), so thinking-off benchmarks use low.
+name: muse-spark-open-816b-a42b-nvfp4-h100
+location: unsloth/Muse-Spark-Open-816B-A42B-NVFP4
+revision: fc6908f53c6882d4ec48fca5ba144e41d21e1f92
+apply_chat_template: true
+generation:
+  thinking_off_template_kwargs:
+    reasoning_effort: low
+resource_hint:
+  gpu:
+    H100: 8
+  memory: 1024g
+  disk: 750g
+# Long reasoning outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 8
+  pipeline_parallel_size: 2
+  max_model_len: 131072
+  limit_mm_per_prompt: '{"image":0,"video":0,"audio":0}'
+  object_store_load_mode: stage_local
+  reasoning_parser: muse
+  tool_call_parser: muse
+  vllm_source: upstream
+  vllm_version: 0.36.0rc1.dev373+g4bbd03628
+  vllm_nightly:
+    commit: 4bbd036282fb1cb127e85f9fcb28bc37030e14c2
+    torch_backend: cu132
+    cuda_toolchain_version: 13.2.78
+  vllm_extra_args:
+  - --enable-prefix-caching
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true
