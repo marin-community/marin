@@ -275,12 +275,13 @@ def repair_lane(
     total_limit: int | None = None,
     checkpoint_size: int = CHECKPOINT,
     extra_pending: int = 0,
-    storage_root: str = ROOT,
+    storage_root: str | None = None,
     endpoint_record: str | None = None,
     task_cap: int = TASK_CAP,
 ) -> None:
     """Run a bounded queue with acceptance reservations and restartable compact receipts."""
-    prefix = f"{storage_root}/{name}"
+    root = ROOT if storage_root is None else storage_root
+    prefix = f"{root}/{name}"
     worker = repair_candidate or partial(attempt, extra_guidance=extra_guidance)
 
     def run_candidate(row: dict, endpoint: common.Endpoint) -> tuple[dict, dict | None]:
@@ -298,7 +299,7 @@ def repair_lane(
     attempted_quality = defaultdict(int)
     attempted_here = set()
     chunk = 0
-    lane_prefixes = [*(f"{storage_root}/{lane}" for lane in prior), prefix]
+    lane_prefixes = [*(f"{root}/{lane}" for lane in prior), prefix]
     for lane_prefix in lane_prefixes:
         for path in sorted(str(path) for path in common.StoragePath(f"{lane_prefix}/accepted/*.jsonl.gz").glob()):
             if lane_prefix == prefix:
