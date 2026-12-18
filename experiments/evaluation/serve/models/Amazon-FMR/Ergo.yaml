@@ -2,9 +2,10 @@
 # expert, 1M native context), amazon-ergo-open-weight-license. Uses the official native MXFP4
 # checkpoint (583.1 GiB: MXFP4 routed experts, BF16 attention/shared, FP32 embed/lm_head) rather than
 # the 1.17 TB MXFP8 or 2.22 TB BF16 checkpoints. At 583.1 GiB, weights plus KV cache exceed a single
-# 8x H100 node (640 GiB HBM), so this spans two 8x H100 nodes at TP8 x PP2 (16 GPUs, 32 layers per
-# stage). ErgoForCausalLM is not in vLLM 0.35.0 yet, so this pins an upstream nightly wheel that
-# includes it; replace the pin with vLLM 0.36.0 once it ships.
+# 8x H100 node (640 GiB HBM), and ErgoForCausalLM does not implement SupportsPP, so this spans two
+# 8x H100 nodes at DP2 x TP8 with expert parallelism (EP16 across 16 GPUs, ~36 GiB experts/GPU).
+# ErgoForCausalLM is not in vLLM 0.35.0 yet, so this pins an upstream nightly wheel that includes it;
+# replace the pin with vLLM 0.36.0 once it ships.
 name: amazon-ergo-1.0
 location: Amazon-FMR/Ergo
 revision: 6c3135eb42c8ef2ae46eb693e1a503f57432ff26
@@ -19,7 +20,7 @@ resource_hint:
 evaluation_request_timeout: 7200
 serve:
   tensor_parallel_size: 8
-  pipeline_parallel_size: 2
+  data_parallel_size: 2
   max_model_len: 262144
   object_store_load_mode: stage_local
   reasoning_parser: ergo
@@ -32,6 +33,7 @@ serve:
     cuda_toolchain_version: 13.2.78
   vllm_extra_args:
   - --enable-prefix-caching
+  - --enable-expert-parallel
   - --tool-strict-level
   - function
 agent:
