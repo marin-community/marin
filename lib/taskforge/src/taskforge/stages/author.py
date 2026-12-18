@@ -246,8 +246,10 @@ def _configure_validate_tool(
     remaining = None if limit is None else max(0, limit - len(workpiece.tool_validations))
     summary_limit = max(0, config.policy.setting("tools.output_chars", int) - len(CACHED_VALIDATION_PREFIX))
     cached: dict[str, str] = {}
-    for task_digest in dict.fromkeys(result.task_digest for result in workpiece.evidence):
-        found = latest_complete_validation(workpiece.evidence, task_digest, config.band, workpiece.origin)
+    for task_digest in dict.fromkeys(result.task_digest for result in workpiece.evidence[workpiece.reviewed_evidence :]):
+        found = latest_complete_validation(
+            workpiece.evidence, task_digest, config.band, workpiece.origin, start=workpiece.reviewed_evidence
+        )
         if found is not None:
             index, result = found
             cached[task_digest] = CACHED_VALIDATION_PREFIX + validation_summary(

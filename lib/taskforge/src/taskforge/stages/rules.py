@@ -182,10 +182,10 @@ def assess(result: ValidationResult, band: BandRules, origin: Origin) -> Decisio
 
 
 def latest_complete_validation(
-    evidence: Sequence[ValidationResult], task_digest: str, band: BandRules, origin: Origin
+    evidence: Sequence[ValidationResult], task_digest: str, band: BandRules, origin: Origin, *, start: int = 0
 ) -> tuple[int, ValidationResult] | None:
-    """Return the newest validation matching ``task_digest`` when it is complete (not ``Incomplete``)."""
-    for index in range(len(evidence) - 1, -1, -1):
+    """Return the newest validation from ``start`` onward matching ``task_digest`` when it is complete."""
+    for index in range(len(evidence) - 1, start - 1, -1):
         result = evidence[index]
         if result.task_digest == task_digest:
             return None if isinstance(assess(result, band, origin), Incomplete) else (index, result)

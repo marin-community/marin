@@ -5,7 +5,7 @@ import pytest
 from rolloutengine.test_support import arithmetic_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import Grader, GraderMachine, NoGrader, ScriptGrader, StdoutReward
-from verifyit.spec import ExactSpec, JudgeSpec, MathSpec, MathType, McqSpec
+from verifyit.spec import ExactSpec, JudgeSpec, MathSpec, MathType, McqSpec, ScriptSpec
 
 from taskforge.lowering import check_repair_preservation, requirements
 from taskforge.policy import GRADER_BASE_IMAGE
@@ -39,6 +39,27 @@ def _check_grader_transition(original: Grader, revised: Grader) -> tuple[str, ..
             _script_grader(),
             ("verifyit", "finish"),
             id="verifyit_to_script_rejected",
+        ),
+        pytest.param(
+            verifyit_package(MathSpec(expected="12")).grader,
+            verifyit_package(
+                ScriptSpec(path="grade.py"),
+                placement=GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE)),
+            ).grader,
+            ("verifyit", "finish"),
+            id="verifyit_math_to_verifyit_script_rejected",
+        ),
+        pytest.param(
+            verifyit_package(
+                ScriptSpec(path="grade.py"),
+                placement=GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE)),
+            ).grader,
+            verifyit_package(
+                ScriptSpec(path="grade_v2.py"),
+                placement=GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE)),
+            ).grader,
+            (),
+            id="verifyit_script_to_verifyit_script_allowed",
         ),
         pytest.param(
             verifyit_package(MathSpec(expected="12")).grader,

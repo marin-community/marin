@@ -39,14 +39,14 @@ class ValidateTool(ValidatedTool[ValidateArgs]):
 
     @override
     async def run(self, ctx: Context, args: ValidateArgs) -> ToolResult | ReturnRequest[ValidateRequest]:
-        if self.remaining_calls is not None and self.remaining_calls <= 0:
-            return ToolResult(
-                "Validation tool budget for this workpiece is exhausted. Use `grade` to verify controls locally "
-                "and call `submit` when ready for final validation and review."
-            )
         result = await read_submission(ctx, self.task_path, self.controls_path, "", self.gate)
         if isinstance(result, ToolResult):
             return result
         if (summary := self.cached.get(result.digest)) is not None:
             return ToolResult(summary)
+        if self.remaining_calls is not None and self.remaining_calls <= 0:
+            return ToolResult(
+                "Validation tool budget for this workpiece is exhausted. Use `grade` to verify controls locally "
+                "and call `submit` when ready for final validation and review."
+            )
         return ReturnRequest("validate", ValidateRequest(result))

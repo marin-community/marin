@@ -22,7 +22,9 @@ from taskforge.stages.summary import validation_path, validation_summary
 def submitted(wp: Workpiece, result: Submitted, *, band: BandRules | None = None) -> Workpiece:
     evidence = wp.evidence
     if band is not None:
-        cached = latest_complete_validation(evidence, result.submission.digest, band, wp.origin)
+        cached = latest_complete_validation(
+            evidence, result.submission.digest, band, wp.origin, start=wp.reviewed_evidence
+        )
         if cached is not None and evidence[-1].task_digest != result.submission.digest:
             evidence = (*evidence, cached[1])
     return wp.with_(submission=result.submission, session=result.session, evidence=evidence)
@@ -50,8 +52,8 @@ def validated(wp: Workpiece, result: Validated, *, tool: bool, workdir: str, out
 
 
 def after_submit(wp: Workpiece, *, band: BandRules) -> Stage:
-    """Reuse a complete validation when the submitted draft digest was already validated."""
-    if wp.submission is None or not wp.evidence:
+    """Reuse an unreviewed complete validation when the submitted draft digest was already validated in this round."""
+    if wp.submission is None or len(wp.evidence) <= wp.reviewed_evidence:
         return Stage.VALIDATE
     latest = wp.evidence[-1]
     if latest.task_digest != wp.submission.digest:
@@ -104,6 +106,7 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
             return wp.with_(
                 round=wp.round + 1,
                 session=session,
+                reviewed_evidence=len(wp.evidence),
                 too_easy_baseline=(
                     wp.submission if decision.placement is BandOutcome.TOO_EASY else wp.too_easy_baseline
                 ),

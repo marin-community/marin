@@ -36,10 +36,12 @@ Both arms run the same stages; they differ in one transition table.
 - **T, validate as a tool.** The author's tool set gains `validate`. Calling it suspends the
   session, runs the validate stage, and returns a compact summary as the tool's reply; the full
   result is written to `.validation/<n>.json` in the workspace. Calling `validate` again on a draft
-  whose latest validation is already complete returns that cached summary without re-running the
-  validate stage or spending a call from `budget.max_validate_calls`. When `arm_t.reuse_validation`
-  is enabled (the default) and the author submits a draft whose digest already has a complete
-  validation, submit reuses it and goes directly to review; otherwise submit runs validation as in S.
+  whose latest unreviewed validation in the current round is already complete returns that cached
+  summary without re-running the validate stage or spending a call from `budget.max_validate_calls`.
+  When `arm_t.reuse_validation` is enabled (the default) and the author submits a draft whose digest
+  already has an unreviewed complete validation in the current round, submit reuses it and goes
+  directly to review; otherwise submit runs validation as in S (including when resubmitting an
+  unchanged draft after a prior review's `Modify`).
 
 On every author entry, including revision rounds, the workspace holds the proposal (if there is one), the previous
 submission's `task.json`, `controls.json` and resources, and any validation results. A caller can add
@@ -212,7 +214,7 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
   unless `repair.harden_too_easy` is set, and enforce `repair.min_prompt_token_overlap`,
   `repair.max_prompt_length_ratio`, and `repair.max_prompt_length_slack` at `submit`/`validate`.
 - **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per workpiece, across modify rounds).
-- **Arm T transitions**: `arm_t.reuse_validation` (reuse a complete validation on an Arm T submit with a matching digest; set `false` for unbiased S-vs-T arm comparisons).
+- **Arm T transitions**: `arm_t.reuse_validation` (reuse an unreviewed complete validation in the current round on an Arm T submit with a matching digest; set `false` for unbiased S-vs-T arm comparisons).
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),
   `adversary.image`. A finding is a demonstrated claim with a candidate and an expected grade;
   the review counts only claims the grader confirms, re-graded on a fresh verifier unless the grader
