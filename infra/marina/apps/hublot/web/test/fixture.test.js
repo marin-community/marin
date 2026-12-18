@@ -1,13 +1,53 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { flowGraph, cards, GRAPH_SAMPLE_LIMIT, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS } from '../src/contracts.js';
+import { appendDetailPage, detailPrefix, refreshStart, replaceTail, retainDetails } from '../src/refresh.js';
+import { flowGraph, cards, DISPATCH_DETAIL_CARD, GRAPH_SAMPLE_LIMIT, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS } from '../src/contracts.js';
 import {
-  createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
+  createDetailSeries, createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
 } from '../src/measurements.js';
 import {
-  canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution,
+  canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution, toolArguments,
 } from '../src/display.js';
 import { driverPhases, driverSetup } from '../src/phases.js';
+import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
+
+test('tool arguments show multiline commands and preserve incomplete payloads', () => {
+  const command = 'cd /tmp\nprintf "done"';
+  const args = JSON.stringify({ command });
+  assert.equal(toolArguments(JSON.stringify(args)), 'command: ' + command);
+  assert.equal(toolArguments(args), 'command: ' + command);
+  assert.equal(toolArguments(JSON.stringify('{"command":')), '{"command":');
+});
+
+test('a match on another page links back to the pinned sample list and task ranking', () => {
+  const tasks = 'view=rollouts&group=tasks&rank=retries&direction=desc&tasksPage=3&filter=math';
+  const row = { task_id: 'math/A & B', phase: 'eval', evaluation: 'x+y' };
+  const attempts = new URLSearchParams(taskLink(tasks, row, 'snapshot'));
+  attempts.set('page', '2');
+  attempts.set('sort', 'generated_tokens');
+  attempts.set('q', 'result');
+  const detail = attemptLink(attempts, { attempt_id: 'run/1', rollout_id: 'r&2' }, 'snapshot',
+    { conversation_index: 4, path: ['messages', 2, 'message', 'content'] });
+  const request = (url) => rolloutRequest('execution', '2026-12-05', url);
+  const record = request(detail);
+  const params = new URLSearchParams(record.query);
+  assert.equal(params.get('attempt'), 'run/1');
+  assert.equal(params.get('rollout'), 'r&2');
+  assert.equal(params.get('commit_id'), 'snapshot');
+  assert.deepEqual(JSON.parse(record.field), [4, 'messages', 2, 'message', 'content']);
+  const back = listParams(detail);
+  const list = new URLSearchParams(request(back).query);
+  assert.deepEqual([list.get('task'), list.get('evaluation'), list.get('phase')], ['math/A & B', 'x+y', 'eval']);
+  assert.deepEqual([list.get('q'), list.get('sort'), list.get('offset')], ['result', 'generated_tokens', '25']);
+  const latest = new URLSearchParams(request(latestLink(back)).query);
+  assert.equal(latest.has('commit_id'), false);
+  list.delete('commit_id');
+  assert.deepEqual([...latest], [...list]);
+  const ranking = request(tasksLink(back));
+  assert.equal(ranking.path, 'rollout-tasks');
+  assert.deepEqual([ranking.page, ranking.sort, ranking.term], [2, 'retries', 'math']);
+  assert.equal(new URLSearchParams(ranking.query).get('commit_id'), 'snapshot');
+});
 
 const window = { from: 0, to: 50_000 };
 const counter = (engine, timestamp_ms, value, seq = timestamp_ms + 1) => ({
@@ -83,23 +123,23 @@ test('overview samples fill gaps across a long run after the first graph reads',
   }
 });
 
-test('inference timing weights engines by completed requests and leaves gaps on resets', () => {
+test('inference timing pairs skewed scrapes and leaves gaps on missing counts and resets', () => {
   const rows = (phase, engine, samples) => samples.flatMap(([timestamp, seconds, requests]) =>
-    [['sum', seconds], ['count', requests]].map(([suffix, value]) => ({
-      ...counter(engine, timestamp, value),
+    [['sum', seconds], ['count', requests]].filter(([, value]) => value !== null).map(([suffix, value]) => ({
+      ...counter(engine, timestamp + (suffix === 'count' ? 1 : 0), value),
       name: 'request_' + phase + '_time_seconds_' + suffix,
       attributes_json: { engine, metric_source: 'vllm', source_kind: 'histogram', source_temporality: 'cumulative_snapshot' },
     })));
   const samples = [
     ...rows('prefill', 'a', [[0, 0, 0], [10_000, 3, 2], [20_000, 3, 2], [30_000, 4, 1], [40_000, 6, 3]]),
     ...rows('prefill', 'b', [[0, 0, 0], [10_000, 15, 6], [20_000, 15, 6], [30_000, 25, 10], [40_000, 29, 12]]),
-    ...rows('decode', 'a', [[0, 0, 0], [10_000, 14, 2]]),
+    ...rows('decode', 'a', [[0, 0, 0], [10_000, 14, 2], [15_000, 19, null], [20_000, 24, 4], [30_000, 30, 6]]),
   ];
   const { series } = createMeasurements(samples, window);
   const round = ({ value }) => value === null ? null : Number(value.toFixed(6));
   assert.deepEqual(series.prefillTime[0].data.map(round), [2.25, null, null, 1.5, null]);
   assert.equal(round(series.prefillTime[1].data[0]), 1.5);
-  assert.equal(round(series.decodeTime[0].data[0]), 7);
+  assert.deepEqual(series.decodeTime[0].data.map(round), [7, null, 3, null, null]);
 
   const incomplete = samples.filter((row) => row.attributes_json.engine !== 'b' || !row.name.endsWith('_sum'));
   const { series: partial } = createMeasurements(incomplete, window);
@@ -149,14 +189,14 @@ test('Dispatch summarizes occupancy at the longest prompt wait with run coverage
     attributes_json: { wait: 'prompt', stat: 'sum' },
   });
   const rows = [attempt(1000, 23_000), attempt(2000, 35_000), wait(5500, 5), wait(40_000, 20),
-    { name: 'rollout_groups', timestamp_ms: 25_000, seq: 25_000, value: 1, attributes_json: { disposition: 'consumed' } }];
-  const context = { startMs: 0, endMs: 45_000, trainingRows: 2 };
-  const { series } = createMeasurements(rows, window, [], null, context);
+    { name: 'rollout_groups', timestamp_ms: 14_000, seq: 14_000, value: 1, attributes_json: { disposition: 'stale' } }];
+  const run = { start_ms: 0, end_ms: 45_000, trainingRows: 2 };
+  const series = createDetailSeries(rows, window, DISPATCH_DETAIL_CARD, run);
   const waits = series.promptWait[0].data;
-  assert.equal(promptOccupancyAtLongestWait(waits, window).outstanding, 2);
+  assert.equal(promptOccupancyAtLongestWait(waits, window).outstanding, 1);
   assert.equal(promptOccupancyAtLongestWait(waits, { from: 0, to: 15_000 }).outstanding, 0);
   const partial = { from: 10_000, to: 50_000 };
-  const partialWaits = createMeasurements(rows, partial, [], null, context).series.promptWait[0].data;
+  const partialWaits = createDetailSeries(rows, partial, DISPATCH_DETAIL_CARD, run).promptWait[0].data;
   assert.equal(promptOccupancyAtLongestWait(partialWaits, partial), null);
 });
 
@@ -201,6 +241,29 @@ test('recorded worker intervals give concurrency, and only successful calls supp
   assert.deepEqual(series.handoffTokens[0].data.map((point) => point.count ?? null), [80, 180, null, null, null]);
 });
 
+test('rollout pages combine overlapping counts and distinguish idle buckets from gaps', () => {
+  const row = (name, point_ms, value, samples = 1) => ({ name, point_ms, value, reason: null, samples });
+  const pages = [
+    row('attemptCoverage', 7000, 20_000),
+    row('activeAttempts', 10_000, 1),
+    row('dispatched', 10_000, 1),
+    row('attemptTime', 20_000, 20),
+    // A later page contributes to an earlier bucket as well as its own.
+    row('attemptCoverage', 12_000, 38_000),
+    row('activeAttempts', 10_000, 1),
+    row('dispatched', 10_000, 1),
+    row('activeAttempts', 30_000, 1),
+    row('attemptTime', 20_000, 40, 3),
+  ];
+  const summary = createSummarySeries(pages, window, 10_000, 'rolloutMetrics');
+  assert.deepEqual(summary.activeAttempts[0].data.map((point) => point.value), [null, 2, 0, 1, null]);
+  assert.equal(summary.dispatched[0].data[1].count, 2);
+  assert.equal(summary.attemptTime[0].data[2].value, 35);
+
+  const partial = createSummarySeries(pages.slice(0, 4), window, 10_000, 'rolloutMetrics', null, { complete: false });
+  assert.deepEqual(partial.activeAttempts[0].data.map((point) => point.value), [null, 1, null, null, null]);
+});
+
 test('Workers counts canceled attempts by their recorded finish times', () => {
   const attempt = (end, outcome) => ({
     name: 'rollout_call', timestamp_ms: end, seq: end, attributes_json: { outcome },
@@ -213,6 +276,7 @@ test('Workers counts canceled attempts by their recorded finish times', () => {
   assert.equal(canceledAttemptCount(attempts, { from: 18_001, to: 18_200 }), 1);
   assert.equal(canceledAttemptCount(attempts, { from: 10_000, to: 15_000 }), 0);
   assert.equal(canceledAttemptCount(attempts, { from: 30_000, to: 40_000 }), null);
+  assert.equal(canceledAttemptCount([{ t: 20_000, outcome: 'cancelled', count: 7 }], window), 7);
 });
 
 test('timing distributions count observations in the selected window, including zero and bucket boundaries', () => {
@@ -251,17 +315,19 @@ test('training-only startup logs show the training dataset count', () => {
   assert.equal(driverSetup(rows.slice(0, 2), startup).trainingRows, null);
 });
 
-test('driver timers locate periodic and final evals and require one attempt', () => {
+test('trainer timer names locate phases even when the caller changes', () => {
   const row = (epoch_ms, seq, tail, method = '_finalize_training') => ({ epoch_ms, seq, key: '/user/job/0:0',
     line: 'skyrl_train.trainer:' + method + ':682 - ' + tail });
   const rows = [
-    row(90_000, 1, "Finished: 'eval', time cost: 10.00s", '_run_step_end_callbacks'),
+    row(79_000, 5, "Finished: 'save_checkpoints', time cost: 19.00s", '_save_intermediate_checkpoint'),
+    row(90_000, 1, "Finished: 'eval', time cost: 10.00s", '_evaluate_and_log'),
     row(110_000, 2, "Finished: 'eval', time cost: 9.00s"),
     row(141_000, 3, "Finished: 'save_checkpoints', time cost: 31.00s"),
     row(145_000, 4, 'Saved final checkpoint.'),
   ];
   assert.deepEqual(driverPhases(rows).map(({ kind, start, end }) => [kind, start, end]), [
-    ['evaluation', 80_000, 90_000], ['evaluation', 101_000, 110_000], ['checkpoint', 110_000, 145_000],
+    ['checkpoint', 60_000, 79_000], ['evaluation', 80_000, 90_000], ['evaluation', 101_000, 110_000],
+    ['checkpoint', 110_000, 145_000],
   ]);
   assert.deepEqual(driverPhases([...rows, { ...rows[0], key: '/user/job/0:1' }]), []);
 });
@@ -283,4 +349,82 @@ test('expansion rewires the same typed edge and chart in both directions', () =>
   }
   assert.deepEqual(flowGraph(false, true), collapsed);
   assert.equal(flowGraph(false, false).edges.some(({ id }) => id === 'gradeSubmit'), false);
+});
+
+test('a delayed trial count repairs a batch without moving the window or duplicating failures', () => {
+  const before = { run: { start_ms: 0 }, window, cursor: '42', observations: 8 };
+  assert.equal(refreshStart(before, { ...before, appended: 0 }), null);
+  const late = refreshStart(before, { ...before, observations: 9, appended: 1, changed_ms: 30_000 });
+  assert.equal(late, 30_000);
+  assert.equal(refreshStart(before, { ...before, observations: 7, appended: 0 }), 0);
+  assert.equal(refreshStart(before, { ...before, observations: 9, appended: 0 }), 0);
+
+  const metric = (metric, value, step, timestamp_ms = 31_000) => ({
+    name: 'training_metric_value', value, timestamp_ms, source: 'trainer',
+    attributes_json: { metric: 'generate/' + metric, step, payload_kind: 'training' },
+  });
+  const zero = metric('outcome/submission_failure', 0, '1', 1000);
+  const fail = metric('outcome/submission_failure', 2, '2');
+  const trials = metric('num_trials', 8, '2', late);
+  const rows = replaceTail([zero, metric('num_trials', 4, '1', 1001), fail], [trials, fail], late);
+  const { series } = createMeasurements(rows, window);
+  assert.deepEqual(series.submissionFailure[0].data.map(({ value, trials }) => [value, trials]), [[0, 4], [2, 8]]);
+  assert.deepEqual(series.submissionRate[0].data.map((p) => p.value), [0, 25]);
+  for (const other of [[], [trials, trials], [{ ...trials, source: 'worker' }], [metric('num_trials', 8, '1')],
+    [{ ...trials, attributes_json: { ...trials.attributes_json, payload_kind: 'eval' } }],
+    [metric('num_trials', 0, '2')], [metric('num_trials', 1, '2')]]) {
+    const batch = createMeasurements([fail, ...other], window).series;
+    assert.equal(batch.submissionFailure[0].data[0].value, 2);
+    assert.equal(batch.submissionRate[0].data[0].value, null);
+  }
+});
+
+test('running uses configured GPUs, including zero requests, and prefill uses prompt tokens', () => {
+  const snapshot = (engine, t, value) => ({
+    timestamp_ms: t, name: 'num_requests_running', value,
+    attributes_json: { engine, metric_source: 'vllm', source_temporality: 'current_snapshot' },
+  });
+  const rows = [snapshot('a', 1, 12), snapshot('b', 1, 8), snapshot('a', 11000, 0),
+    snapshot('b', 11000, 0), snapshot('b', 21000, 0)];
+  const get = (inferenceGpus) => createDetailSeries(rows, window, 'inference', { inferenceGpus });
+  assert.deepEqual(get(4).runningPerGpu[0].data.map((point) => point.value), [5, 0, null, null, null]);
+  for (const n of [undefined, 0, 1.5]) assert.equal(get(n).runningPerGpu, undefined);
+  const buckets = ['num_requests_running', 'prompt_tokens_total', 'generation_tokens_total']
+    .map((name, i) => ({ name, bucket_start: 0, value: [20, 800, 400][i], engines: 2, reason: null }));
+  for (const series of [createSummarySeries(buckets, window, 10_000, 'inferenceDefaults', 4),
+    createSampledSeries(buckets, [{ from: 0, to: 10_000 }], 'inferenceDefaults', 4)]) {
+    assert.equal(series.runningPerGpu[0].data[0].value, 5);
+    assert.equal(series.promptTokensPerGpu[0].data[0].value, 20);
+    assert.equal(series.generationPerGpu[0].data[0].value, 10);
+  }
+});
+
+test('refresh replaces rollout source pages and aligns counter overlap on the original grid', () => {
+  const hour = 3_600_000;
+  const range = { from: 0, to: 2 * hour };
+  const newer = { ...range, to: range.to + 15_000 };
+  const span = (value) => ({ name: 'activeAttempts', point_ms: 0, value, reason: null, samples: 1 });
+  const card = 'rolloutMetrics';
+  const page = (value, next = null) => ({ bucketMs: 30_000, next, buckets: [span(value)] });
+  const first = appendDetailPage(page(2, hour), null, range, card, {});
+  const old = appendDetailPage(page(1), first, range, card, {});
+  const prefix = detailPrefix(old, newer, range.to - 1000, card);
+  assert.equal(prefix.next, hour);
+  const updated = appendDetailPage(page(4), prefix, newer, card, {});
+  assert.equal(updated.series.activeAttempts[0].data[0].value, 6);
+  assert.equal(detailPrefix(old, newer, 1000, card), null);
+  const fleet = { window: range, bucketMs: 30_000, buckets: [0, range.to - 30_000].map((bucket_start) => ({ bucket_start })) };
+  const kept = detailPrefix(fleet, newer, range.to, 'inferenceDefaults');
+  assert.equal(kept.next, range.to - 30_000);
+  assert.deepEqual(kept.buckets, [{ bucket_start: 0 }]);
+  assert.equal(detailPrefix(fleet, { from: 0, to: 4 * hour }, range.to, 'inferenceDefaults'), null);
+  assert.equal(detailPrefix(fleet, { ...newer, from: hour }, range.to, 'inferenceDefaults'), null);
+});
+
+test('a failed update keeps the last complete curve and retries from the first missed change', () => {
+  const oldest = { window, rows: [{ timestamp_ms: 1000 }] };
+  const pending = { window, next: 10_000 };
+  const first = retainDetails({ inference: [pending, oldest] }, window, 15_000);
+  const next = retainDetails(first, { from: 0, to: 65_000 }, 60_000);
+  assert.deepEqual(next.inference, [{ ...oldest, cached: true, since: 15_000 }]);
 });

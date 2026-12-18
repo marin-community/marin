@@ -6,7 +6,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 import { cards, inferenceMetricCards, nodes, SAMPLE_SLICE_MS } from './contracts.js';
 import {
   canceledAttemptCount, cardSeries, clock, elapsed, hasValues, inRange, number,
-  promptOccupancyAtLongestWait, sampleAt, timingDistribution, utc,
+  promptOccupancyAtLongestWait, sampleAt, submissionText, timingDistribution, utc,
 } from './display.js';
 import { ChartLegend } from './Legends.jsx';
 import { BUCKET_MS } from './measurements.js';
@@ -154,6 +154,12 @@ function TimePlot({ id, series, range, origin, cursor, setHover, onPoint, phases
 }
 
 const readable = (value) => value?.replaceAll('_', ' ');
+function reading(signal, point) {
+  if (point?.value == null) return 'No sample';
+  if (signal.id === 'submissionRate' || signal.id === 'submissionFailure') return submissionText(point);
+  return quantity(point.value, signal.unit);
+}
+
 const quantity = (value, unit) => number.format(value) + (unit === 's per 10 s' ? ' of 10 s' : ' ' + unit);
 const pointAt = (signal, time, range) =>
   sampleAt(signal.data.filter((point) => inRange(point, range)), time, (range.to - range.from) / 140);
@@ -217,7 +223,7 @@ function ChartReadout({ time, showContext, origin, range, series, phases, events
       {series.map((signal, i) => <span key={signal.id}>
         <i style={{ background: colors[i % colors.length] }} />
         {signal.label}{signal.group ? ' · ' + readable(signal.group) : ''}
-        {time !== null && <b>{samples[i]?.value != null ? quantity(samples[i].value, signal.unit) : 'No sample'}</b>}
+        {time !== null && <b>{reading(signal, samples[i])}</b>}
       </span>)}
     </div>
     <div className="readout-meta">
@@ -238,8 +244,8 @@ function ChartReadout({ time, showContext, origin, range, series, phases, events
 export function MetricsProgress({ label, percent, onRetry }) {
   return <footer className="metrics-progress" data-testid="metrics-progress">
     <span role="status">{label}</span>
-    <progress className="load-progress" aria-label="Dashboard data loaded" max={100} value={percent} />
-    <strong className="metrics-percent">{percent}%</strong>
+    <progress className="load-progress" aria-label={label} max={100} value={percent} />
+    {percent != null && <strong className="metrics-percent">{percent}%</strong>}
     {onRetry && <button type="button" className="related-card" aria-label="Retry incomplete charts" onClick={onRetry}>
       Retry
     </button>}
@@ -300,7 +306,7 @@ function PointDetails({ point, series, model, range, origin, group, onClear }) {
     <header><h4>Point details</h4><button type="button" onClick={onClear}>Clear point</button></header>
     <dl>
       {[...records, ...companionVolume].map(([signal, record]) => <div key={signal.id}>
-        <dt>{signal.label}</dt><dd>{quantity(record.value, signal.unit)}</dd>
+        <dt>{signal.label}</dt><dd>{reading(signal, record)}</dd>
       </div>)}
       <div><dt>{timeLabel}</dt><dd>{elapsed(time, origin)} elapsed · {utc(time)}</dd></div>
       {representative?.step != null && <div><dt>{representative.waitStart != null ? 'Policy step' : 'Step'}</dt><dd>{representative.step}</dd></div>}
@@ -311,14 +317,18 @@ function PointDetails({ point, series, model, range, origin, group, onClear }) {
         </dd>
       </div>}
       {waitPhases.length > 0 && <div><dt>Phases during wait</dt><dd>{waitPhases.join(' · ')}</dd></div>}
-      {bins.map(([signal, record]) => <div key={signal.id + '/count'}>
-        <dt>{bins.length === 1 ? 'Count in this bin' : signal.label + ' in this bin'}</dt>
-        <dd>{number.format(record.count)}{!promptFlow && ' across ' + record.samples + ' records'}
-          {promptFlow && <small className="record-window">
-            {clock(record.first, true)}{record.first !== record.last && ' to ' + clock(record.last, true)} UTC
-          </small>}
-        </dd>
-      </div>)}
+      {bins.map(([signal, record]) => {
+        const from = record.first ?? record.start;
+        const to = record.last ?? record.end;
+        return <div key={signal.id + '/count'}>
+          <dt>{bins.length === 1 ? 'Count in this bin' : signal.label + ' in this bin'}</dt>
+          <dd>{number.format(record.count)}{!promptFlow && record.samples != null && ' across ' + record.samples + ' records'}
+            {promptFlow && Number.isFinite(from) && Number.isFinite(to) && <small className="record-window">
+              {record.first == null && 'Bucket '}{clock(from, true)}{from !== to && ' to ' + clock(to, true)} UTC
+            </small>}
+          </dd>
+        </div>;
+      })}
       {representative?.engines != null && <div><dt>Engines sampled</dt><dd>{representative.engines}</dd></div>}
       {extraQueue.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       {evaluation?.attempted != null && <div><dt>Attempted across suites</dt><dd>{evaluation.attempted}</dd></div>}
@@ -341,6 +351,12 @@ function cardSummary(definition, model, range, unit, cancellations) {
       headline: number.format(wait.outstanding) + ' of ' + number.format(model.run.trainingRows) + ' training prompts in use',
       context: 'Estimated at the start of the longest prompt wait in view (' + quantity(wait.value, 's') + ')',
     };
+  }
+  if (definition.series.includes('submissionRate') && (unit === '%' || unit === 'rollouts/batch')) {
+    const latest = model.series.submissionFailure[0].data.findLast((item) => inRange(item, range));
+    if (!latest) return null;
+    return { headline: 'Submission failures · ' + submissionText(latest),
+      context: latest.step == null ? 'Latest batch in view' : 'Step ' + latest.step + ' · failures per training trial' };
   }
   if (definition.cancellationSummary && cancellations !== null) {
     return {
@@ -371,7 +387,9 @@ function cardSummary(definition, model, range, unit, cancellations) {
     return {
       headline: add('graded') + (attempted == null ? '' : ' of ' + attempted) + ' graded',
       context: evals.length + (evals.length === 1 ? ' evaluation' : ' evaluations') +
-        (failed == null ? '' : ' · ' + failed + ' submission failures'),
+        (failed == null ? '' : ' · ' + failed + ' submission failures') +
+        (failed != null && attempted > 0 && failed >= 0 && failed <= attempted
+          ? ' (' + number.format(100 * failed / attempted) + '%)' : ''),
     };
   }
   if (definition.rejectionSummary && unit === 'groups/batch') {
@@ -388,6 +406,14 @@ function cardSummary(definition, model, range, unit, cancellations) {
   return null;
 }
 
+function cancellationsInRange(series, range) {
+  const attempts = canceledAttemptCount(series.attemptTime[0].data, range);
+  if (attempts != null) return attempts;
+  const bins = series.attemptEnds.filter(({ label }) => label !== 'unspecified').flatMap(({ data, label }) =>
+    data.filter((point) => point.count != null).map((point) => ({ ...point, outcome: label })));
+  return canceledAttemptCount(bins, range);
+}
+
 export function InspectorCard({
   id, edge, model, availableCards, range, origin, hover, setHover, cursor, point, onPoint, onInspect,
   onPin, onClose, onMove, onFocusSpan, detail, metricsProgress, onLoadDetail, onRetryMetrics, onSelectUnit,
@@ -400,26 +426,32 @@ export function InspectorCard({
   const [distributionChoice, setDistributionChoice] = useState('');
   const [fullscreen, setFullscreen] = useState(false);
   const inferenceUnit = detail?.unit;
+  // Other charts can finish independently. Only redraw for this card's own curves.
+  const sources = [...definition.series, ...(definition.context ?? [])].map((name) => model.series[name]);
   const all = useMemo(() => cardSeries(id, model.series).filter((signal) =>
-    !inferenceUnit || signal.unit === inferenceUnit), [id, inferenceUnit, model.series]);
+    !inferenceUnit || signal.unit === inferenceUnit), [id, inferenceUnit, ...sources]);
   const wholeWindow = detail?.window ?? model.window;
-  const populated = useMemo(() => all.filter((signal) => hasValues(signal, wholeWindow)), [all, wholeWindow]);
+  const populated = useMemo(() => all.filter((signal) => hasValues(signal, wholeWindow)), [all, wholeWindow.from, wholeWindow.to]);
   const groups = [...new Set(populated.map((signal) => signal.group).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   const hasAggregate = populated.some((signal) => !signal.group);
   const group = groups.includes(groupChoice) ? groupChoice : hasAggregate ? '' : groups[0];
   const byGroup = populated.filter((signal) => signal.group === (group || null));
-  const units = inferenceUnit ? Object.keys(inferenceMetricCards) : [...new Set(byGroup.map((signal) => signal.unit))];
+  const units = inferenceUnit ? Object.keys(inferenceMetricCards).filter((item) =>
+    item !== 'requests/GPU' || model.series.runningPerGpu?.some((s) => hasValues(s, wholeWindow)))
+    : [...new Set(byGroup.map((signal) => signal.unit))];
   const unit = inferenceUnit ?? (units.includes(unitChoice) ? unitChoice : units[0]);
-  const perGpu = unit === 'tokens/s/GPU';
+  const perGpu = unit?.endsWith('/GPU');
   const series = useMemo(() => populated.filter((signal) => signal.group === (group || null) && signal.unit === unit),
     [populated, group, unit]);
   const unavailable = all.filter((signal) => signal.group === (group || null) && !populated.includes(signal));
   const gapSignal = definition.gapSignal ?? definition.series[0];
   const showGap = definition.gap && !model.series[gapSignal]?.some((s) => hasValues(s, range));
-  const cancellations = definition.cancellationSummary || definition.rejectionSummary
-    ? canceledAttemptCount(model.series.attemptTime[0].data, range) : null;
-  const summary = cardSummary(definition, model, range, unit, cancellations);
+  const exactRollouts = !detail?.cached && !(detail?.rollout && detail.partial);
+  const cancellations = exactRollouts && (definition.cancellationSummary || definition.rejectionSummary)
+    ? cancellationsInRange(model.series, range) : null;
+  const batchTab = definition.series.includes('submissionRate') && ['%', 'rollouts/batch'].includes(unit);
+  const summary = exactRollouts || batchTab ? cardSummary(definition, model, range, unit, cancellations) : null;
   const waits = definition.batchWaitZoom ? model.phases.filter(({ kind, end, start }) =>
     kind === 'rollout_wait' && start < range.to && end >= range.from) : [];
   const links = (definition.links ?? (showGap && definition.related ? [definition.related] : []))
@@ -427,10 +459,11 @@ export function InspectorCard({
   if (definition.rejectionSummary && cancellations !== null && availableCards.has('workers')) {
     links.push({ id: 'workers', label: 'View canceled attempts in Workers' });
   }
-  const distributions = series.filter((signal) => signal.distribution);
+  const distributions = exactRollouts ? series.filter((signal) => signal.distribution) : [];
   const distribution = distributionOpen ?
     distributions.find((signal) => signal.id === distributionChoice) ?? distributions[0] : null;
-  const grouped = series.find((s) => definition.summaries?.[s.id]);
+  const grouped = exactRollouts
+    ? series.find((s) => definition.summaries?.[s.id] && !(detail?.rollout && detail.bucketMs)) : null;
   const summaryCount = grouped?.data.filter((p) => inRange(p, range)).length;
   let caption = '';
   if (perGpu) caption = model.run.inferenceGpus + ' configured inference GPUs';
@@ -460,8 +493,9 @@ export function InspectorCard({
       {!detail.detailError && <button type="button" className="related-card" onClick={onRetryMetrics}>Retry overview</button>}
     </div>}
     {detail && <div className="metric-resolution">
-      {detail.fine && <span>Detail · {(detail.bucketMs ?? BUCKET_MS) / 1000} s per point</span>}
+      {detail.fine && <span>{detail.rollout && detail.bucketMs ? 'Rollout buckets' : 'Detail'} · {(detail.bucketMs ?? BUCKET_MS) / 1000} s per point</span>}
       {detail.partial && <span>Detail loading · {detail.bucketMs / 1000} s per point</span>}
+      {detail.cached && <span>Cached · {(detail.bucketMs ?? BUCKET_MS) / 1000} s per point</span>}
       {detail.sampled && <span>Sampled overview · up to {SAMPLE_SLICE_MS / 1000} s per slice</span>}
       {!detail.fine && <button type="button" className="related-card" onClick={onLoadDetail}
         title="Move this chart ahead of background reads" disabled={detail.wantsDetail && !detail.detailError}>
@@ -538,8 +572,12 @@ export function InspectorCard({
             <summary aria-label={'How to read ' + definition.title}>?</summary>
             <div className="help-popover">
               <p>{definition.helpByUnit?.[unit] ?? definition.help}</p>
-              {perGpu && <p>Per GPU divides the fleet rate by the configured inference GPU count.</p>}
-              {detail && <p>The overview samples short slices and can miss spikes. All charts load detail for the selected range.
+              {perGpu && <p>Per GPU divides the fleet value by the configured inference GPU count.</p>}
+              {id === 'dispatch' && <p>Dispatch reads completed waits for the selected range.
+                The read limit can require a shorter selection.</p>}
+              {detail?.rollout && id !== 'dispatch' && <p>Wide ranges show rollout counts and durations in time buckets.
+                Select ten minutes or less for individual attempts and wait distributions when the records fit.</p>}
+              {detail && !detail.rollout && <p>The overview samples short slices and can miss spikes. All charts load detail for the selected range.
                 Load detail moves this chart to the front. Select ten minutes or less for 10-second points and per-engine charts.</p>}
             </div>
           </details>

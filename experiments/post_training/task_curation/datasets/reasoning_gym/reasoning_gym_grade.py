@@ -6,9 +6,8 @@
 ``/tests/config.json`` holds the row's contract: the recorded entry and the generation that produced
 it. The script regenerates the entry with the grader packages' ``reasoning_gym`` and the seeds and JSON
 encoding of ``generate.py`` (shipped beside it), exits nonzero when the regenerated entry or the
-generator configuration differs from the recorded one, and otherwise scores the text after the reply's
-last ``Answer:`` marker, or the whole reply, with the pinned scorer and targeted repairs. The scorer sees the
-generator's Python values, not their JSON forms.
+generator configuration differs from the recorded one, and otherwise uses Verifyit to extract and score
+the answer with the pinned scorer and targeted repairs. The scorer receives the regenerated Python values.
 """
 
 import contextlib
@@ -41,11 +40,6 @@ def regenerated_entry(generation: dict[str, Any]) -> dict[str, Any]:
     return dataset[index]
 
 
-def candidate(reply: str) -> str:
-    _, marker, after = reply.rpartition("Answer:")
-    return after.strip() if marker else reply.strip()
-
-
 def main() -> None:
     contract = json.loads(CONFIG.read_text())["contract"]
     generation = contract["generation"]
@@ -56,7 +50,7 @@ def main() -> None:
         entry = regenerated_entry(generation)
         if without_generation_day(encoded(entry)) != without_generation_day(contract["entry"]):
             raise ValueError("Regenerated entry differs from the recorded entry")
-        answer = candidate(ANSWER.read_text(errors="replace"))
+        answer = ANSWER.read_text(errors="replace")
         try:
             reward = score_reasoning_gym_answer(generation["task"], entry, answer)
         except InvalidTask:
