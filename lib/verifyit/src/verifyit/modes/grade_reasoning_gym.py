@@ -58,18 +58,42 @@ AB_TOKEN = re.compile(r"(?<!\w)(?:#[AB]|[AB]#)(?!\w)")
 GRID_START = re.compile(r"\[\s*(?:\[|-?\d)")
 
 
+def _decode_entry(text: str, name: str) -> dict:
+    try:
+        entry = json.loads(text, object_pairs_hook=unique_object)
+        json.dumps(entry, allow_nan=False)
+    except ValueError as error:
+        raise InvalidTask(f"reasoning-gym entry {name} is not JSON: {error}") from error
+    if not isinstance(entry, dict) or "metadata" not in entry:
+        raise InvalidTask(f"reasoning-gym entry {name} must be an object with a metadata field")
+    return entry
+
+
 def load_entry(path: Path) -> dict:
     """The reasoning-gym entry at ``path``. Raises ``InvalidTask`` when it is absent or malformed."""
     if not path.is_file():
         raise InvalidTask(f"reasoning-gym entry not found: {path}")
     try:
-        entry = json.loads(read_text(path), object_pairs_hook=unique_object)
-        json.dumps(entry, allow_nan=False)
-    except ValueError as error:
-        raise InvalidTask(f"reasoning-gym entry {path} is not JSON: {error}") from error
-    if not isinstance(entry, dict) or "metadata" not in entry:
-        raise InvalidTask(f"reasoning-gym entry {path} must be an object with a metadata field")
-    return entry
+        text = read_text(path)
+    except UnicodeDecodeError as error:
+        raise InvalidTask(f"reasoning-gym entry {path} is not UTF-8") from error
+    return _decode_entry(text, str(path))
+
+
+def validate_reasoning_gym(spec: ReasoningGymSpec) -> None:
+    """In-process grading needs a known dataset scored with its own defaults, not a params file."""
+    if spec.params is not None:
+        raise InvalidTask("in-process reasoning-gym grading cannot decode a params file")
+    _score_answer(spec.dataset, None)
+
+
+def grade_reasoning_gym_resource_candidate(spec: ReasoningGymSpec, candidate: str | None, entry_data: bytes) -> Reward:
+    """Score a candidate with the entry a caller staged, supplied as UTF-8 resource bytes."""
+    try:
+        text = entry_data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise InvalidTask(f"reasoning-gym entry {spec.entry} is not UTF-8") from error
+    return grade_reasoning_gym_candidate(spec, _decode_entry(text, spec.entry), candidate)
 
 
 def _load_params(spec: ReasoningGymSpec, tests_dir: Path) -> dict | None:

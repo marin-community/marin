@@ -518,6 +518,8 @@ class CandidateEntrypoints:
 
     validate: str
     grade: str
+    resource: str | None = None
+    """The spec field naming a verifier resource the in-process grader reads, when it reads one."""
 
 
 @dataclass(frozen=True)
@@ -564,7 +566,7 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.JSON_SCHEMA: ModeDescriptor(
         JsonSchemaSpec,
         "grade_json_schema",
-        CandidateEntrypoints("validate_json_schema", "grade_json_resource_candidate"),
+        CandidateEntrypoints("validate_json_schema", "grade_json_resource_candidate", resource="schema"),
     ),
     Mode.XML_ELEMENTS: ModeDescriptor(
         XmlElementsSpec, "grade_xml", CandidateEntrypoints("validate_xml_elements", "grade_xml_candidate")
@@ -575,7 +577,11 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.IFEVAL: ModeDescriptor(
         IfevalSpec, "grade_ifeval", CandidateEntrypoints("validate_ifeval", "grade_ifeval_candidate")
     ),
-    Mode.REASONING_GYM: ModeDescriptor(ReasoningGymSpec, "grade_reasoning_gym"),
+    Mode.REASONING_GYM: ModeDescriptor(
+        ReasoningGymSpec,
+        "grade_reasoning_gym",
+        CandidateEntrypoints("validate_reasoning_gym", "grade_reasoning_gym_resource_candidate", resource="entry"),
+    ),
     Mode.STDIO: ModeDescriptor(StdioSpec, "grade_stdio"),
     Mode.PYTEST: ModeDescriptor(PytestSpec, "grade_pytest"),
     Mode.JUNIT: ModeDescriptor(JunitSpec, "grade_junit"),
