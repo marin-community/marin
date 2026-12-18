@@ -35,6 +35,7 @@ from iris.resources.state import TaskState
 from iris.rpc import job_pb2
 from iris.rpc.async_adapter import BoundedThreadExecutor
 from iris.rpc.errors import connect_error_with_traceback
+from rigging.task_errors import RetryDisposition, exception_identity
 from rigging.timing import ExponentialBackoff
 from shellbox.backends.iris import machine as iris_backend
 from shellbox.backends.iris.machine import IrisMachine, IrisMachineFactory
@@ -368,8 +369,10 @@ def test_file_larger_than_one_exec_argument_round_trips(tmp_path: Path) -> None:
 def test_command_on_an_ended_sandbox_raises_machine_terminated(tmp_path: Path, state: TaskState) -> None:
     machine, _ = local_machine(tmp_path, FailingRpc(), LocalTask(state))
 
-    with pytest.raises(MachineTerminated, match=f"is {state}"):
+    with pytest.raises(MachineTerminated, match=f"is {state}") as caught:
         asyncio.run(machine.run(Command(("true",))))
+    expected = RetryDisposition.TRANSIENT if state is TaskState.PREEMPTED else RetryDisposition.UNKNOWN
+    assert exception_identity(caught.value).retry_disposition is expected
 
 
 def test_exec_error_on_a_running_sandbox_is_an_unknown_outcome(tmp_path: Path) -> None:
@@ -493,8 +496,9 @@ def test_exec_retry_stops_once_the_machine_is_closed(tmp_path: Path, monkeypatch
     machine, job = local_machine(tmp_path, rpc)
     rpc.machine = machine
 
-    with pytest.raises(RuntimeError, match="Machine is closed"):
+    with pytest.raises(MachineTerminated, match="Machine is closed") as caught:
         asyncio.run(machine.run(Command(("echo", "late"))))
+    assert exception_identity(caught.value).retry_disposition is RetryDisposition.UNKNOWN
     assert rpc.closer is not None
     rpc.closer.join(timeout=10)
     assert not rpc.closer.is_alive()
@@ -663,6 +667,8 @@ def test_factory_cancels_the_job_when_the_task_fails(monkeypatch, tmp_path, stat
 
     with pytest.raises(error_type, match=reason) as caught:
         asyncio.run(factory.create(spec))
+    if state is TaskState.PREEMPTED:
+        assert exception_identity(caught.value).retry_disposition is RetryDisposition.TRANSIENT
     assert job.cancel.called
     if unreachable:
         assert caught.value.__cause__ is task.status.side_effect
