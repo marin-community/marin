@@ -6,6 +6,7 @@ import json
 import math
 import os
 import tempfile
+from dataclasses import replace
 
 import equinox as eqx
 import jax
@@ -87,12 +88,13 @@ def test_train_lm(local_gpt2_tokenizer_path):
         assert tokenizer.apply_chat_template([{"role": "user", "content": "hello"}], tokenize=False) == "user:hello;"
 
 
-def test_train_lm_fp8():
+def test_train_lm_fp8(local_gpt2_tokenizer_path):
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(
+                reference_checkpoint=None,
                 num_layers=2,
                 num_heads=2,
                 num_kv_heads=2,
@@ -115,12 +117,13 @@ def test_train_lm_fp8():
         _assert_training_recorded(tmpdir)
 
 
-def test_train_lm_with_lora_adapter():
+def test_train_lm_with_lora_adapter(local_gpt2_tokenizer_path):
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(
+                reference_checkpoint=None,
                 num_layers=2,
                 num_heads=2,
                 num_kv_heads=2,
@@ -188,6 +191,7 @@ def test_train_lm_direct_dataset():
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(
+                reference_checkpoint=None,
                 num_layers=2,
                 num_heads=2,
                 num_kv_heads=2,
@@ -229,7 +233,13 @@ def _frozen_lm_config(tmpdir, data_config, *, out, seed, init_from=None, ckpt_ba
     return train_lm.TrainLmConfig(
         data=data_config,
         model=train_lm.LlamaConfig(
-            num_layers=2, num_heads=2, num_kv_heads=2, max_seq_len=64, hidden_dim=32, attn_backend=None
+            reference_checkpoint=None,
+            num_layers=2,
+            num_heads=2,
+            num_kv_heads=2,
+            max_seq_len=64,
+            hidden_dim=32,
+            attn_backend=None,
         ),
         optimizer=AdamConfig(learning_rate=0.0),
         data_seed=0,
@@ -252,7 +262,34 @@ def _logged_loss(output_path: str) -> float:
         return json.load(f)["train/loss"]
 
 
-def test_train_lm_initialize_model_from_checkpoint():
+def test_train_lm_token_weighted_accumulation_matches_full_batch(tmp_path):
+    device_count = jax.device_count()
+    tokens = jnp.arange(64, dtype=jnp.int32)
+    # A last-position weight cannot supervise a next token, leaving the first microbatch fully masked.
+    last_position_only = jnp.zeros_like(tokens, dtype=jnp.float32).at[-1].set(1.0)
+    masked = GrugLmExample(tokens, last_position_only)
+    # Two supervised microbatches with different total weight and different mean loss, so the batch
+    # total cannot cancel against a single nonzero microbatch weight.
+    lightly_supervised = GrugLmExample(tokens, jnp.where(tokens < 8, 0.25, 0.0))
+    supervised = GrugLmExample(tokens, jnp.where(tokens < 8, 0.25, 1.0))
+    examples = [masked, lightly_supervised, supervised]
+    dataset = ListAsyncDataset([example for example in examples for _ in range(device_count)])
+    component = DirectDatasetComponent(datasets={"train": dataset})
+    data = LmDataConfig(components={"direct": component}, vocab_size=128, tokenizer="passthrough", shuffle=False)
+
+    full_batch = str(tmp_path / "full_batch")
+    microbatched = str(tmp_path / "microbatched")
+    for output, parallelism, weighted in [(full_batch, len(examples), False), (microbatched, 1, True)]:
+        config = _frozen_lm_config(str(tmp_path), data, out=output, seed=0)
+        trainer = replace(
+            config.trainer, train_batch_size=len(examples) * device_count, per_device_parallelism=parallelism
+        )
+        train_lm.main(replace(config, trainer=trainer, token_weighted_accumulation=weighted))
+
+    assert _logged_loss(microbatched) == pytest.approx(_logged_loss(full_batch), abs=1e-4)
+
+
+def test_train_lm_initialize_model_from_checkpoint(local_gpt2_tokenizer_path):
     """initialize_model_from_checkpoint_path restores the model weights (fresh optimizer, step 0).
 
     Run once from scratch (seed 0) saving a checkpoint, then again initializing weights-only from it
@@ -261,7 +298,7 @@ def test_train_lm_initialize_model_from_checkpoint():
     logs a different loss, proving the assertion is sensitive to which weights the model started from.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
 
         ref_base = os.path.join(tmpdir, "ref_ckpts")
         out_ref = os.path.join(tmpdir, "ref")
@@ -282,10 +319,10 @@ def test_train_lm_initialize_model_from_checkpoint():
         assert abs(loss_ctrl - loss_ref) > 1e-4, "control run coincidentally matched; test is not sensitive"
 
 
-def test_train_lm_rejects_multiple_init_sources():
+def test_train_lm_rejects_multiple_init_sources(local_gpt2_tokenizer_path):
     """The three weight-init sources are mutually exclusive."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(num_layers=2, num_heads=2, num_kv_heads=2, max_seq_len=64, hidden_dim=32),
@@ -302,11 +339,11 @@ def test_train_lm_rejects_multiple_init_sources():
             train_lm.main(config)
 
 
-def test_train_lm_rejects_weights_only_init_with_trainer_initialize_from():
+def test_train_lm_rejects_weights_only_init_with_trainer_initialize_from(local_gpt2_tokenizer_path):
     """trainer.initialize_from is a full-state resume; combined with the weights-only field it would
     restore step > 0 and silently skip the weights-only init, so reject the combination."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(num_layers=2, num_heads=2, num_kv_heads=2, max_seq_len=64, hidden_dim=32),

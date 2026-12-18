@@ -37,7 +37,7 @@ from rolloutengine.agents.terminus.llm import (
     assistant_message_from_response,
     trim_latest_turn,
 )
-from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser
+from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser, terminus_submission_schema
 from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
 from rolloutengine.agents.terminus.tmux_session import (
     MalformedModelResponseError,
@@ -46,7 +46,7 @@ from rolloutengine.agents.terminus.tmux_session import (
     TmuxSession,
     encode_model_output,
 )
-from rolloutengine.harness.core import HarnessContext
+from rolloutengine.harness.core import HarnessContext, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import RolloutEnded
 
@@ -139,16 +139,17 @@ async def run_terminus(options: TerminusOptions, context: HarnessContext, comple
     """Run Terminus-2 on the task's instruction until it confirms completion, runs out of context, or the attempt ends.
 
     Raises:
-        ValueError: The task is not one user instruction, or it has no machine.
+        UnsupportedTask: The task is not one user instruction.
+        ValueError: The attempt has no task machine.
     """
     events = context.task.context.events
     if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise ValueError("Terminus requires one user instruction as the task context")
+        raise UnsupportedTask("Terminus requires one user instruction as the task context")
     if context.machine is None:
         raise ValueError("Terminus requires a task machine")
     session = TmuxSession(
         session_name=SESSION_NAME,
-        environment=MachineEnvironment(context.machine, context.run_id),
+        environment=MachineEnvironment(context.machine, context.rollout_id),
         pane_width=options.tmux_pane_width,
         pane_height=options.tmux_pane_height,
     )
@@ -163,23 +164,23 @@ async def run_terminus(options: TerminusOptions, context: HarnessContext, comple
         await Terminus2(options, complete, session).run(events[0].content)
     except ContextLengthExceededError as error:
         # As in Harbor, an agent out of context ends its attempt, and the engine grades the work it left.
-        logger.warning("Terminus ran out of context in attempt %s; grading its work: %s", context.run_id, error)
+        logger.warning("Terminus ran out of context in attempt %s; grading its work: %s", context.rollout_id, error)
     except OutputLengthExceededError as error:
         # Terminus recovers a cut reply in its turn loop, so one escapes only from context recovery: the agent
         # could not continue after its context ran out. Harbor leaves such a trial unscored; the engine grades
         # its work, as it does when the context runs out.
         logger.warning(
             "Terminus reached the output limit while recovering its context in attempt %s; grading its work: %s",
-            context.run_id,
+            context.rollout_id,
             error,
         )
     except ModelInitiatedTmuxFailure as error:
         # As in Harbor, a model that ends its own terminal ends its attempt, and the engine grades its work.
-        logger.warning("The model ended its terminal in attempt %s; grading its work: %s", context.run_id, error)
+        logger.warning("The model ended its terminal in attempt %s; grading its work: %s", context.rollout_id, error)
     except MalformedModelResponseError as error:
         # As in Harbor, keystrokes that cannot be sent to the terminal end the attempt, and the engine grades its work.
         logger.warning(
-            "The model sent unencodable keystrokes in attempt %s; grading its work: %s", context.run_id, error
+            "The model sent unencodable keystrokes in attempt %s; grading its work: %s", context.rollout_id, error
         )
 
 
@@ -255,6 +256,8 @@ class Terminus2:
         self._batch_turn_execs = options.batch_turn_execs
         self._session_alive_hint: bool | None = None
         self._llm_call_kwargs: dict[str, Any] = {"max_tokens": options.max_output_tokens}
+        if self._parser_name == TerminusParser.JSON:
+            self._llm_call_kwargs["submission_schema"] = terminus_submission_schema()
         if options.extra_body:
             self._llm_call_kwargs["extra_body"] = dict(options.extra_body)
         self._enable_summarize = options.enable_summarize
@@ -781,6 +784,13 @@ so ask everything you need to know."""
         return None
 
     async def _query_llm(self, chat: Chat, prompt: str, original_instruction: str) -> LLMResponse:
+        # Check the pending prompt on every main request, including retries after truncated replies.
+        handoff_prompt = await self._check_proactive_summarization(
+            chat, original_instruction, self._session, pending_prompt=prompt
+        )
+        if handoff_prompt:
+            prompt = handoff_prompt
+
         try:
             return await chat.chat(prompt, **self._llm_call_kwargs)
 
@@ -957,19 +967,6 @@ so ask everything you need to know."""
             if not session_alive:
                 logger.debug("Session has ended, breaking out of agent loop")
                 return
-
-            # Always check context length: summarize if enabled, or proactively
-            # raise ContextLengthExceededError if disabled — before dispatching an
-            # oversized request.
-            if original_instruction:
-                handoff_prompt = await self._check_proactive_summarization(
-                    chat,
-                    original_instruction,
-                    self._session,
-                    pending_prompt=prompt,
-                )
-                if handoff_prompt:
-                    prompt = handoff_prompt
 
             interaction = await self._handle_llm_interaction(chat, prompt, original_instruction)
             is_task_complete = interaction.is_task_complete

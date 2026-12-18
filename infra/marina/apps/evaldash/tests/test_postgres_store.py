@@ -13,9 +13,11 @@ import pytest
 import sqlalchemy
 from evaldash import app as evaldash_app
 from evaldash import fixtures, ingest, results_db
+from evaldash.catalog import CatalogFilters
 from evaldash.db_migrations import apply_migrations
 from evaldash.metrics import record_headline
 from evaldash.playground_reports import fetch_report_summaries
+from evalrecords.policy_release import PolicyRelease, ReleasedRun, record_sha256
 from evalrecords.records import EvalRunRecord, TaskCoverage, list_records, write_record
 from rigging.filesystem.step_status import STATUS_RUNNING, STATUS_SUCCESS, get_status_path
 from sqlalchemy.pool import StaticPool
@@ -334,14 +336,14 @@ def test_step_completion_updates_a_cataloged_run_without_rewriting_its_record(tm
 
     asyncio.run(ingestor.run_once())
     assert _stored(store, record.run_id)["step_status"] == STATUS_RUNNING
-    assert store.fetch_runs()[0]["status"] == "running"
+    assert store.catalog_runs(CatalogFilters(), offset=0, limit=1).rows[0]["status"] == "running"
 
     status_path.write_text(STATUS_SUCCESS)
     state = next(iter(results_db.source_states(engine, str(prefix)).values()))
     clock.now = state.next_verify_at.replace(tzinfo=UTC) + timedelta(seconds=1)
     asyncio.run(ingestor.run_once())
     assert _stored(store, record.run_id)["step_status"] == STATUS_SUCCESS
-    assert store.fetch_runs()[0]["status"] == record.status.value
+    assert store.catalog_runs(CatalogFilters(), offset=0, limit=1).rows[0]["status"] == record.status.value
 
 
 def test_reconciler_promotes_duplicate_only_after_two_successful_absences(tmp_path):
@@ -542,6 +544,7 @@ def test_scheduled_ingest_publishes_multiple_batches_without_loading_a_serving_s
     )
     monkeypatch.setenv("RECORDS_PREFIXES", str(prefix))
     monkeypatch.setenv("PLAYGROUND_REPORT_PREFIXES", str(tmp_path / "model-feedback"))
+    monkeypatch.setenv("POLICY_RELEASES_PREFIX", str(tmp_path / "policy-releases"))
     monkeypatch.setenv("MARINA_DATABASE_URL", str(engine.url))
     monkeypatch.setenv("EVALDASH_STORE", "postgres")
     monkeypatch.setattr(ingest, "job_engine", lambda: engine)
@@ -568,3 +571,157 @@ def test_scheduled_ingest_publishes_multiple_batches_without_loading_a_serving_s
     assert max(materialized_sizes) < len(expected)
     assert results_db.prefix_statuses(engine)[0].error is None
     assert [row["report_id"] for row in fetch_report_summaries(engine)["reports"]] == ["2026-11-18-090000-bbbb"]
+
+
+def test_ingest_policy_releases_syncs_rows_and_bumps_generation_only_on_change(tmp_path):
+    engine = _engine()
+    migrate_schema(engine)
+    records = tmp_path / "records"
+    records.mkdir()
+    releases = tmp_path / "policy-releases"
+    releases.mkdir()
+    v1 = PolicyRelease(version="marin-2026-12-01", commit="a" * 40, baselines=("qwen",))
+    (releases / "marin-2026-12-01.json").write_text(v1.model_dump_json())
+
+    store = _store(engine)
+    clock = Clock()
+    ingestor = evaldash_app.PostgresIngestor(
+        engine, (str(records),), 600, 86400, now=clock, releases_prefix=str(releases)
+    )
+    gen0 = store.store_info().catalog_generation
+    assert gen0 is not None
+
+    assert asyncio.run(ingestor.run_once()) == ()
+    store.reload_if_changed()
+    assert store.admission().releases == {"marin-2026-12-01": v1}
+    assert store.store_info().catalog_generation == gen0 + 1
+    first_status = ingestor.status()
+    assert first_status["releases_error"] is None
+    assert first_status["releases_last_probe_time"] == first_status["releases_last_success_time"]
+    assert first_status["releases_last_success_time"] is not None
+
+    # Unchanged manifest set does not bump generation.
+    clock.now += timedelta(seconds=600)
+    assert asyncio.run(ingestor.run_once()) == ()
+    assert results_db.catalog_generation(engine) == gen0 + 1
+
+    # Adding a second release syncs both rows and bumps generation.
+    v2 = PolicyRelease(version="marin-2026-12-08", commit="b" * 40, base="marin-2026-12-01", baselines=("qwen",))
+    (releases / "marin-2026-12-08.json").write_text(v2.model_dump_json())
+    clock.now += timedelta(seconds=600)
+    assert asyncio.run(ingestor.run_once()) == ()
+    store.reload_if_changed()
+    assert set(store.admission().releases) == {"marin-2026-12-01", "marin-2026-12-08"}
+    assert store.store_info().catalog_generation == gen0 + 2
+
+    # An older overlapping pass cannot roll back newer releases or overwrite healthy status.
+    stale_probe = clock.now - timedelta(seconds=300)
+    assert results_db.store_releases(engine, {"marin-2026-12-01": v1}, probed_at=stale_probe) is False
+    results_db.mark_releases_failed(engine, stale_probe, "stale failure")
+    store.reload_if_changed()
+    assert set(store.admission().releases) == {"marin-2026-12-01", "marin-2026-12-08"}
+    assert store.store_info().catalog_generation == gen0 + 2
+    assert ingestor.status()["releases_error"] is None
+
+    # An empty or partial listing never deletes stored releases (append-only scheduled sync).
+    (releases / "marin-2026-12-08.json").unlink()
+    clock.now += timedelta(seconds=600)
+    assert asyncio.run(ingestor.run_once()) == ()
+    store.reload_if_changed()
+    assert set(store.admission().releases) == {"marin-2026-12-01", "marin-2026-12-08"}
+    assert store.store_info().catalog_generation == gen0 + 2
+    last_good_time = ingestor.status()["releases_last_success_time"]
+
+    # A stray file whose filename does not match its release version surfaces releases_error in status().
+    (releases / "backup.json").write_text(v1.model_dump_json())
+    clock.now += timedelta(seconds=600)
+    assert asyncio.run(ingestor.run_once()) == ("policy releases",)
+    failed_status = ingestor.status()
+    assert failed_status["releases_error"] is not None
+    assert failed_status["releases_last_success_time"] == last_good_time
+    assert failed_status["releases_last_probe_time"] != last_good_time
+    assert set(store.admission().releases) == {"marin-2026-12-01", "marin-2026-12-08"}
+
+    # An older slow success started before a newer failure cannot clear that failure or rewind last_probe_at.
+    older_than_failure = clock.now - timedelta(seconds=300)
+    v3 = PolicyRelease(version="marin-2026-12-15", commit="c" * 40, baselines=("qwen",))
+    assert results_db.store_releases(engine, {"marin-2026-12-15": v3}, probed_at=older_than_failure) is False
+    assert ingestor.status()["releases_error"] == failed_status["releases_error"]
+    assert ingestor.status()["releases_last_probe_time"] == failed_status["releases_last_probe_time"]
+    assert set(store.admission().releases) == {"marin-2026-12-01", "marin-2026-12-08"}
+
+
+def test_local_ingestor_surfaces_policy_release_read_failures(tmp_path):
+    prefix, releases = tmp_path / "records", tmp_path / "policy-releases"
+    prefix.mkdir()
+    releases.mkdir()
+    (releases / "broken.json").write_text("{not valid json")
+    store = evaldash_app.MemoryRecordStore()
+    ingestor = evaldash_app.Ingestor(store, (str(prefix),), 600, str(releases))
+
+    failed = asyncio.run(ingestor.run_once())
+    assert "policy releases" in failed
+    assert ingestor.status()["releases_error"] is not None
+
+
+def test_ingestors_verify_pinned_run_prefix_and_record_sha256(tmp_path):
+    records_dir = tmp_path / "records"
+    other_dir = tmp_path / "other"
+    releases_dir = tmp_path / "policy-releases"
+    records_dir.mkdir()
+    other_dir.mkdir()
+    releases_dir.mkdir()
+
+    base_record = _record(tmp_path).model_copy(update={"version": "marin-2026-12-01"})
+    write_record(base_record, str(records_dir))
+    digest = record_sha256(str(records_dir), base_record.run_id)
+    matching_pin = ReleasedRun(
+        model=base_record.model.name,
+        evaluation=base_record.evaluation.name,
+        run_id=base_record.run_id,
+        records_prefix=str(records_dir),
+        inputs_digest="1" * 32,
+        commit=base_record.provenance.git_sha,
+        record_sha256=digest,
+        archive_version="1",
+    )
+    release = PolicyRelease(
+        version="marin-2026-12-01",
+        commit=base_record.provenance.git_sha,
+        baselines=(base_record.model.name,),
+        runs=(matching_pin,),
+    )
+    (releases_dir / "marin-2026-12-01.json").write_text(release.model_dump_json())
+
+    # Postgres ingest persists (source_prefix, record_sha256) and admits matching pins.
+    engine = _engine()
+    migrate_schema(engine)
+    clock = Clock()
+    pg_ingestor = evaldash_app.PostgresIngestor(
+        engine, (str(records_dir),), 600, 86400, now=clock, releases_prefix=str(releases_dir)
+    )
+    assert asyncio.run(pg_ingestor.run_once()) == ()
+    pg_store = _store(engine)
+    assert base_record.run_id in pg_store.admission().pinned_runs("marin-2026-12-01")
+    assert pg_store.admission().violations(base_record) == ()
+
+    # Local ingest enforces the same (records_prefix, record_sha256) match.
+    local_store = evaldash_app.MemoryRecordStore()
+    local_ingestor = evaldash_app.Ingestor(local_store, (str(records_dir),), 600, str(releases_dir))
+    assert asyncio.run(local_ingestor.run_once()) == ()
+    assert base_record.run_id in local_store.admission().pinned_runs("marin-2026-12-01")
+
+    # A pin pointing to a different prefix or different record bytes is rejected.
+    wrong_prefix = release.model_copy(
+        update={"runs": (matching_pin.model_copy(update={"records_prefix": str(other_dir)}),)}
+    )
+    (releases_dir / "marin-2026-12-01.json").write_text(wrong_prefix.model_dump_json())
+    clock.now += timedelta(seconds=600)
+    assert asyncio.run(pg_ingestor.run_once()) == ()
+    pg_store.reload_if_changed()
+    assert pg_store.admission().pinned_runs("marin-2026-12-01") == {}
+
+    wrong_hash = release.model_copy(update={"runs": (matching_pin.model_copy(update={"record_sha256": "f" * 64}),)})
+    (releases_dir / "marin-2026-12-01.json").write_text(wrong_hash.model_dump_json())
+    assert asyncio.run(local_ingestor.run_once()) == ()
+    assert local_store.admission().pinned_runs("marin-2026-12-01") == {}

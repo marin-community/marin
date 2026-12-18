@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import signal
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from verifyit import supergpqa_extraction
@@ -43,6 +44,13 @@ def test_supergpqa_reference_extraction(response, reward, extracted):
 def test_supergpqa_reference_grades_the_answer_file(tmp_path):
     (tmp_path / "answer.txt").write_text("Maybe the answer is A.</think>\nAnswer: C")
     assert dispatch(SPEC, tmp_path, tmp_path).reward == 1
+
+
+def test_supergpqa_reference_grades_on_a_worker_thread():
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(grade_mcq.grade_mcq_candidate, SPEC, "Seven has no divisors.\nAnswer: C").result()
+    assert result.reward == 1
+    assert result.detail["extracted"] == "C"
 
 
 @pytest.mark.parametrize("run", ["*" * 40, "(" * 40, "\\" * 40])

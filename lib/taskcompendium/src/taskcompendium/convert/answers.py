@@ -9,12 +9,14 @@ defect. ``evidence`` is source material kept with the grader for review, never s
 """
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
+from shellbox.image import TaskResource
 from verifyit.grade import InvalidTask
 from verifyit.modes.extract import extract_boxed
-from verifyit.modes.grade_math import grade_math_candidate
+from verifyit.modes.grade_math import grade_math_candidate, math_reference_choice
 from verifyit.numeric import numeric_literal
 from verifyit.spec import (
     Constraint,
@@ -36,7 +38,6 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     PlainText,
     ResourceGroups,
-    TaskResource,
     TaskSpec,
     TextMessage,
 )
@@ -92,8 +93,20 @@ def answer_task(
     )
 
 
+PROOF_DEMAND = re.compile(r"\b(?:prove|show)\s+that\b", re.IGNORECASE)
+QED_MARKER = re.compile(r"\\(?:square|blacksquare)|\bqed\b", re.IGNORECASE)
+
+
+def demands_proof(problem: str, answer: str) -> bool:
+    """Whether the public problem asks for a proof, or the reference closes one."""
+    return bool(PROOF_DEMAND.search(problem) or QED_MARKER.search(answer))
+
+
 def math_type(expected: str) -> MathType:
     """Keep structured mathematical answers distinct from scalar values."""
+    choice = math_reference_choice(expected)
+    if choice is not None:
+        _, expected = choice
     if expected.startswith("[") and expected.endswith("]"):
         return MathType.LIST
     if expected.startswith(("[", "(")) and expected.endswith(("]", ")")) and "," in expected:
@@ -125,6 +138,7 @@ def math_answer_task(
     expected = extract_boxed(reference) or reference
     spec = MathSpec(expected=expected, math_type=math_type(expected), positive_symbols=positive_symbols)
     try:
+        # Anchored grading validates the reference value before it inspects the reply.
         grade_math_candidate(spec, "")
     except InvalidTask as error:
         return source_defect("invalid_reference", str(error))
