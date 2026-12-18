@@ -9,16 +9,17 @@ Run against the pre-fold checkout, with the local grader image built (see
     uv run python -m experiments.post_training.task_curation.scripts.capture_ultra_grading_golden \
         --lock /path/to/grader-context/requirements.lock
 
-Writes ``tests/fixtures/nemotron_ultra/grading_golden.json``. The cut-over test in the later PR of
-the stack replays the fixture, so folding grading into verifyit can be shown to keep every
-component's verdict: the rewards come from the pre-fold script graders, and the specs show whether
-the judge and math contracts are byte-identical.
+Writes ``tests/fixtures/nemotron_ultra/grading_golden.json``. A cut-over test that replays this
+fixture can then show whether folding grading into verifyit keeps every component's verdict: the
+rewards come from the pre-fold script graders, and the specs show whether the judge and math
+contracts are byte-identical.
 The Lean entries are the pre-fold lean-image assertions, because that image is not built here; a
 ``source`` field on those entries names the test they come from.
 """
 
 import argparse
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -90,15 +91,20 @@ def lean_rows() -> list[dict[str, Any]]:
     ]
 
 
-def rdkit_rows(lock: Path) -> list[dict[str, str | float]]:
+@dataclass(frozen=True)
+class RdkitCase:
+    """One graded RDKit reply and the reward the source grader gives it."""
+
+    reply: str
+    expected: float
+
+
+def rdkit_rows(lock: Path) -> list[RdkitCase]:
     graded = task(RDKIT, lock)
     golden = rdkit_golden(graded)
     assert isinstance(golden.event, TextMessage)
     wrong = golden.event.content.replace("\\boxed{", "\\boxed{9").replace("((", "((9")
-    return [
-        {"component": RDKIT, "reply": golden.event.content, "expected": 1.0},
-        {"component": RDKIT, "reply": wrong, "expected": 0.0},
-    ]
+    return [RdkitCase(golden.event.content, 1.0), RdkitCase(wrong, 0.0)]
 
 
 def reply_matrix() -> dict[str, list[Reply]]:
@@ -172,16 +178,16 @@ def captured_rewards(machines, lock: Path) -> list[dict[str, Any]]:
                     "reward": result.reward,
                 }
             )
-    for row in rdkit_rows(lock):
-        result = grade(task(row["component"], lock), reply(row["reply"]), machines, CODE_GRADER_MEMORY_MB)
+    for case in rdkit_rows(lock):
+        result = grade(task(RDKIT, lock), reply(case.reply), machines, CODE_GRADER_MEMORY_MB)
         rows.append(
             {
-                "component": row["component"],
-                "reply": row["reply"],
+                "component": RDKIT,
+                "reply": case.reply,
                 "tool_call": None,
                 "status": result.status.value,
                 "reward": result.reward,
-                "expected": row["expected"],
+                "expected": case.expected,
             }
         )
     rows.extend(lean_rows())
