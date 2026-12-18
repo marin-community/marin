@@ -1,9 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Verify Mochi recovery across two one-rack SkyRL attempts."""
+"""Exercise checkpoint recovery or local tool turns on one GB200 rack."""
 
 from dataclasses import replace
+from enum import StrEnum
 
 import click
 import yaml
@@ -22,15 +23,24 @@ from marin.rl.skyrl import (
 from skyrlrecipe import RecipePatch, RLEntrypoint, sections
 
 from experiments.post_training.mochi_assets import MOCHI_RESTART_PROBE
-from experiments.post_training.mochi_rl import _MODEL, _ONE_RACK_PLAN, _TRAIN_LONG_3RACK, ONE_RACK
+from experiments.post_training.mochi_levanter.local_turns import local_turns_step
+from experiments.post_training.mochi_rl import _MODEL, MOCHI, _ONE_RACK_PLAN, _TRAIN_LONG_3RACK, ONE_RACK
+from experiments.post_training.rl_agentic_recipe import TOOL_TURNS
 from experiments.post_training.rl_compose import cluster_config_path, selection_artifact
 from experiments.post_training.rl_presets import Training
 
-_RUN_NAME = "rl/mochi-levanter/restart"
+
+class Probe(StrEnum):
+    RESTART = "restart"
+    LOCAL_TOOLS = "local-tools"
+
+    @property
+    def run_name(self) -> str:
+        return f"rl/mochi-levanter/{self.value}"
 
 
-def restart_spec(version: str) -> SkyRLSpec:
-    """Checkpoint both updates and restore the first on the next attempt."""
+def probe_spec(probe: Probe, version: str) -> SkyRLSpec:
+    """Bind two updates to the selected workload and checkpoint schedule."""
     plan = replace(
         _ONE_RACK_PLAN,
         inference_engine_expert_parallel_size=16,
@@ -53,8 +63,7 @@ def restart_spec(version: str) -> SkyRLSpec:
                 micro_forward_batch_size_per_gpu=plan.micro_train_batch_size_per_gpu,
                 eval_interval=-1,
                 resume_mode="latest",
-                run_name=MOCHI_RESTART_PROBE,
-                ckpt_interval=1,
+                ckpt_interval=2,
                 restore_dataloader_state=True,
                 reset_global_step_on_resume=False,
                 training_metrics=True,
@@ -73,10 +82,33 @@ def restart_spec(version: str) -> SkyRLSpec:
             ),
         )
     )
-    selection = selection_artifact(preset.tasks)
+    if probe is Probe.RESTART:
+        selection = selection_artifact(preset.tasks)
+        config = config.merge(
+            RecipePatch(trainer=sections.Trainer(run_name=MOCHI_RESTART_PROBE, ckpt_interval=1))
+        )
+    else:
+        selection = local_turns_step(version)
+        mix = MOCHI.by_name["train-long-agentic-3rack"].batch_mix
+        assert mix is not None and config.context_budget is not None
+        groups = mix.groups(plan.train_batch_size, {"agentic", "nonagentic"})
+        config = config.merge(
+            RecipePatch(
+                context_budget=config.context_budget.replace(max_turns=TOOL_TURNS),
+                trainer=sections.Trainer(
+                    rollout_buffer=sections.RolloutBuffer(batch_policy="full_batch", groups_per_family=groups)
+                ),
+                environment=sections.Environment(
+                    task_sessions={
+                        "factory_order": ["shellsim"],
+                        "task_spec": {"session": {"max_turns": TOOL_TURNS}},
+                    }
+                ),
+            )
+        )
     data = training.training_data(selection)
     return SkyRLSpec(
-        name=_RUN_NAME,
+        name=probe.run_name,
         version=version,
         config_yaml=yaml.safe_dump(config.to_skyrl(), sort_keys=False),
         # The pinned export already exists. A temporary RL run should not register
@@ -92,10 +124,8 @@ def restart_spec(version: str) -> SkyRLSpec:
     )
 
 
-@click.command(help=__doc__)
-@rl_build_options
-def main() -> ArtifactStep[SkyRLRun]:
-    version = resolve_version(_RUN_NAME, None)
+def probe_step(probe: Probe, version: str) -> ArtifactStep[SkyRLRun]:
+    hours = 2 if probe is Probe.RESTART else 6
     execution = IrisSkyRLExecution(
         cluster=ONE_RACK.cluster,
         cluster_config=cluster_config_path(ONE_RACK.cluster),
@@ -106,13 +136,21 @@ def main() -> ArtifactStep[SkyRLRun]:
         max_retries=0,
         target_cluster=ONE_RACK.cluster,
         parent_cluster_config=IRIS_HUB_CLUSTER_CONFIG,
-        coordinator_timeout_hours=3,
-        job_timeout_seconds=2 * 3600,
+        coordinator_timeout_hours=hours + 1,
+        job_timeout_seconds=hours * 3600,
         container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
         role_topology=ONE_RACK.role_topology,
     )
 
-    return skyrl_step(restart_spec(version), execution, export_hf=False)
+    return skyrl_step(probe_spec(probe, version), execution, export_hf=False)
+
+
+@click.command(help=__doc__)
+@click.option("--probe", type=click.Choice([item.value for item in Probe]), required=True)
+@rl_build_options
+def main(probe: str) -> ArtifactStep[SkyRLRun]:
+    selected = Probe(probe)
+    return probe_step(selected, resolve_version(selected.run_name, None))
 
 
 if __name__ == "__main__":
