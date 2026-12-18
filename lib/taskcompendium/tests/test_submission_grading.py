@@ -11,6 +11,8 @@ from verifyit.json_comparison import NumericTypePolicy
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
     RUBRIC_LABELS,
+    JsonSchemaSpec,
+    SchemaResponse,
     EmptyOutputPolicy,
     ExactSpec,
     JudgeSpec,
@@ -26,6 +28,7 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
+    ActionSubmission,
     AnswerType,
     AssistantToolCalls,
     ConversationInput,
@@ -427,9 +430,5 @@ def test_task_without_a_grader_is_unavailable_with_its_reason():
 
 
 def test_a_tool_call_schema_grader_accepts_the_replys_final_action():
-    from verifyit.spec import JsonSchemaSpec, SchemaResponse
-
-    from taskcompendium.models import ActionSubmission
-
     spec = JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json")
     assert ActionSubmission in accepted_submission_types(spec)
