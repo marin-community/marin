@@ -34,15 +34,19 @@ CONTROLS = Controls(golden=reference_reply)
 # feed + ``rac``. Escaped once more, every backslash was doubled (``\\text{ or }``). The newline is not repaired: before
 # a letter it is also a line break in a multi-line answer.
 ESCAPED_LETTERS = {"\t": "t", "\r": "r", "\f": "f", "\b": "b"}
-# No escape letter followed by an operator name spells a command, so a control character before one is whitespace: an
-# answer that indents a line before ``sin`` (``\n\tsin x``) keeps its tab.
-OPERATOR_NAMES = (
-    "arccos arcsin arctan arg cos cosh cot coth csc deg det dim exp gcd hom inf ker lg lim liminf limsup ln log max min "
-    "prod sec sin sinh sum sup tan tanh"
-).split()
-DAMAGED_COMMAND = re.compile(
-    "[" + "".join(ESCAPED_LETTERS) + "](?=[A-Za-z])(?!(?:" + "|".join(OPERATOR_NAMES) + ")(?![A-Za-z]))"
+# Every command that the pinned revision's answers spell with a control character in place of the backslash, some of
+# them misspelled at the source (``\rigth``). A control character before other letters is whitespace and stays: a tab
+# that indents a line before ``sin`` (``\n\tsin x``) or separates a variable (``x =\ty + 1``).
+DAMAGED_COMMANDS = frozenset(
+    """
+    bar beta bi big bigcup bigg binom bm bold boxed buildrel bullet
+    ffrac finity forall frac from frown
+    rDelta rangle rdots re redirect reflect rg rho rig right rightarrow rigth ring ringtext rob root rugnick
+    tan tau text textarea textbackslash textbf textcirc textcircled textdegree textinfty textit textmathbb textpi
+    textpm textprime textrm textsqrt the theta thood tilde times tiny tleq tleqslant to token top triangle
+    """.split()
 )
+CONTROL_BEFORE_LETTERS = re.compile("([" + "".join(ESCAPED_LETTERS) + "])([A-Za-z]+)")
 DOUBLED_COMMAND = re.compile(r"\\\\(?=[A-Za-z])")
 BACKSLASH_RUN = re.compile(r"\\+")
 
@@ -53,7 +57,12 @@ def repaired_answer(answer: str) -> str:
     # Elsewhere a double backslash before a letter is a row break (``x = 4 \\y = -3``).
     if DOUBLED_COMMAND.search(answer) and all(len(run) % 2 == 0 for run in BACKSLASH_RUN.findall(answer)):
         answer = answer.replace("\\\\", "\\")
-    return DAMAGED_COMMAND.sub(lambda match: "\\" + ESCAPED_LETTERS[match.group()], answer)
+    return CONTROL_BEFORE_LETTERS.sub(_restored_command, answer)
+
+
+def _restored_command(match: re.Match[str]) -> str:
+    name = ESCAPED_LETTERS[match.group(1)] + match.group(2)
+    return "\\" + name if name in DAMAGED_COMMANDS else match.group()
 
 
 def convert_problem(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:

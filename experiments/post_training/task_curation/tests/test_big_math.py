@@ -114,6 +114,10 @@ def test_breaks_and_indentation_before_a_letter_are_kept_as_written():
         "\\cos 2\\alpha = 1 - 2k^2\n\tsin 2\\alpha = 2k^2 - 1",
     ):
         assert big_math.repaired_answer(answer) == answer
+    # A tab between words is whitespace, not a command's lost backslash.
+    task = task_of({**NATIVE, "answer": "x =\ty + 1"})
+    assert verifyit_spec(task.grader).expected == "x =\ty + 1"
+    assert reward(task, r"\boxed{x = y + 1}") == 1.0
     # An answer escaped twice has every backslash doubled, its row breaks included.
     assert big_math.repaired_answer(r"\\begin{cases} x=1 \\\\ y=2 \\end{cases}") == (
         r"\begin{cases} x=1 \\ y=2 \end{cases}"
