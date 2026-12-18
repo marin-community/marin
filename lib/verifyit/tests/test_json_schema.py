@@ -4,6 +4,7 @@
 import json
 
 import pytest
+from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask, Status
 from verifyit.modes import grade_json_schema
 from verifyit.spec import JsonSchemaSpec, SchemaFormat, SchemaResponse
@@ -343,8 +344,11 @@ def test_a_csv_the_parser_rejects_scores_zero(monkeypatch, tmp_path):
     assert (verdict.reward, verdict.detail["reason"]) == (0.0, "parse_error")
 
 
+CONVERSATION = "conversation.json"
+
+
 def _tool_conversation(tests, calls):
-    (tests / "conversation.json").write_text(json.dumps([{"role": "user", "content": "Report."}, *calls]))
+    (tests / CONVERSATION).write_text(json.dumps([{"role": "user", "content": "Report."}, *calls]))
 
 
 def _call(name="report", arguments=None):
@@ -355,10 +359,15 @@ def _call(name="report", arguments=None):
     }
 
 
-def test_a_document_resource_cannot_grade_a_tool_call(tmp_path):
+def test_a_tool_call_spec_has_no_in_process_candidate_path():
+    with pytest.raises(ValueError, match="staged conversation"):
+        candidate_spec("json-schema", {"response": "tool_call", "conversation": CONVERSATION})
+
+
+def test_a_document_resource_cannot_grade_a_tool_call():
     with pytest.raises(InvalidTask):
         grade_json_schema.grade_json_resource_candidate(
-            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json"),
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation=CONVERSATION),
             "{}",
             b"{}",
         )
@@ -369,37 +378,37 @@ def test_a_document_resource_cannot_grade_a_tool_call(tmp_path):
     [
         (
             [_call("report", {"count": 3})],
-            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json", tool="report"),
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation=CONVERSATION, tool="report"),
             1.0,
             None,
         ),
         (
             [{"role": "assistant", "content": "No call."}],
-            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json"),
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation=CONVERSATION),
             0.0,
             "missing_tool_call",
         ),
         (
             [_call("other", {"count": 3})],
-            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json", tool="report"),
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation=CONVERSATION, tool="report"),
             0.0,
             "wrong_tool_name",
         ),
         (
             [_call("report", {"count": "three"})],
-            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json"),
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation=CONVERSATION),
             0.0,
             "schema_violation",
         ),
         (
             [_call("report", {"payload": {"count": 3}})],
-            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json", payload_key="payload"),
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation=CONVERSATION, payload_key="payload"),
             1.0,
             None,
         ),
         (
             [_call("report", {"other": 1})],
-            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json", payload_key="payload"),
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation=CONVERSATION, payload_key="payload"),
             0.0,
             "missing_tool_payload_key",
         ),

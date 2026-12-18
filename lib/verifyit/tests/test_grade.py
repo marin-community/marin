@@ -226,7 +226,7 @@ def _staged_answer(tmp_path, text: str) -> Path:
         ("After.<|end_think|>4", "4"),
     ],
 )
-def test_answer_file_modes_grade_the_final_answer(reply, answer, tmp_path):
+def test_reading_the_answer_strips_reasoning(reply, answer, tmp_path):
     workspace = _staged_answer(tmp_path, reply)
     spec = ExactSpec(expected=(answer,), ignore_case=False, ignore_whitespace=False)
     assert read_output(spec, workspace) == answer

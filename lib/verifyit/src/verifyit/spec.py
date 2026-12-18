@@ -188,11 +188,19 @@ class MathSpec:
 
 @dataclass(frozen=True)
 class NumericSpec:
+    """Compare the answer's final numeric value with ``expected``.
+
+    ``rounding`` rounds both values to that many decimal places before the tolerance comparison;
+    ``0`` rounds to an integer. It is for tasks whose target is a rounded figure, such as a
+    molecular property reported to the nearest count.
+    """
+
     expected: str
     tolerance_abs: float
     tolerance_rel: float
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    rounding: int | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -223,10 +231,10 @@ class JsonSchemaSpec:
     """Validate an answer document, or one typed tool call's payload, against a JSON Schema.
 
     ``format`` reads the answer document as JSON, YAML, TOML, XML or CSV. ``response=tool_call``
-    grades the payload of exactly one call to ``tool`` (any call when blank) from the conversation
-    the task stages at ``conversation``, optionally taking ``payload_key`` from its arguments. XML
-    and CSV are text-only formats: their leaf values are coerced to the schema's declared types
-    before validation.
+    grades the reply's single call to ``tool`` (any name when blank) from the conversation the task
+    stages at ``conversation``, optionally taking ``payload_key`` from its arguments; a reply with
+    no call or more than one scores zero. XML and CSV are text-only formats: their leaf values are
+    coerced to the schema's declared types before validation.
     """
 
     schema: str = "schema.json"
