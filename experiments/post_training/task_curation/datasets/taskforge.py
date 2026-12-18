@@ -27,10 +27,10 @@ from taskcompendium.pipeline.models import (
     ImportFailureKind,
     ImportRejection,
     IntendedUse,
-    NormalizationChange,
     NormalizedTask,
     OracleCommand,
     RawRow,
+    field_change,
 )
 from taskcompendium.runtime.resources import resource_bytes
 
@@ -41,7 +41,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "4"
+CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
@@ -90,9 +90,9 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
         )
     bound = task.model_copy(update={"id": row.id, "source": row.source})
     changes = (
-        NormalizationChange(field="id", reason=IDENTITY_REASON, original=task.id, replacement=bound.id),
-        NormalizationChange(
-            field="source",
+        *field_change("id", reason=IDENTITY_REASON, original=task.id, replacement=bound.id),
+        *field_change(
+            "source",
             reason=IDENTITY_REASON,
             original=task.source.model_dump_json(),
             replacement=bound.source.model_dump_json(),

@@ -249,6 +249,11 @@ the pinned release and reuses completed archives. Run
 `uv run python -m experiments.post_training.task_curation.harbor_hub --help`
 for local acquisition.
 
+Record repairs in `NormalizedTask.changes` in application order. Use
+`field_change` from `taskcompendium.pipeline.models` to omit unchanged values.
+Canonical prebuilt readers return `NormalizedTask`. Both the normalized and
+admitted views retain repairs while the downloaded file keeps its published checksum.
+
 ## Environments
 
 An [`Environment`][environment] declares pinned build inputs. The converter
