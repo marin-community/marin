@@ -75,8 +75,8 @@ _ChatSourceRow = tuple[str, Callable[[], tuple[StepSpec, ...]]]
 
 # These rough mixture weights precede chat conversion and filtering. Safety-v1,
 # Math-v3, and Multilingual-v1 Japanese use file-size estimates until materialization.
-# The math-proofs v3 partitions use the card's recorded generated-token counts. The card
-# records no per-type input tokens, so these omit the prompts until tokenization measures them.
+# The math-proofs v3 partitions are the training-token totals measured with the SFT tokenizer
+# over the prepared rows.
 NEMOTRON_SFT_V3_TOKEN_COUNTS_B: Mapping[str, float] = MappingProxyType(
     {
         "nemotron_sft_v3/agentic_v1/interactive_agent": 0.083861191,
@@ -104,10 +104,10 @@ NEMOTRON_SFT_V3_TOKEN_COUNTS_B: Mapping[str, float] = MappingProxyType(
         "nemotron_sft_v3/instruction_following_chat_v3/instruction_following": 0.730309827,
         "nemotron_sft_v3/math_proofs_v1/lean": 9.926555549,
         "nemotron_sft_v3/math_proofs_v2/train": 5.197706993,
-        "nemotron_sft_v3/math_proofs_v3/meta_verification": 1.511428912,
-        "nemotron_sft_v3/math_proofs_v3/proof": 12.309660981,
-        "nemotron_sft_v3/math_proofs_v3/refinement": 14.203560015,
-        "nemotron_sft_v3/math_proofs_v3/verification": 9.77608596,
+        "nemotron_sft_v3/math_proofs_v3/meta_verification": 1.889247159,
+        "nemotron_sft_v3/math_proofs_v3/proof": 12.573187531,
+        "nemotron_sft_v3/math_proofs_v3/refinement": 14.900844497,
+        "nemotron_sft_v3/math_proofs_v3/verification": 10.63396053,
         "nemotron_sft_v3/math_v2/high": 17.52267726,
         "nemotron_sft_v3/math_v2/low": 2.786466814,
         "nemotron_sft_v3/math_v2/medium": 8.76628449,
