@@ -24,7 +24,9 @@ from huggingface_hub import hf_hub_download
 from marin.datakit.sft_registration import ARTIFACT_LOAD_CONTEXT_KEY, PreparedSftData, read_pinned
 from marin.datakit.sft_sources import all_sft_sources
 from marin.execution.artifact import read_record
+from marin.execution.step_status import StatusFile
 from rigging.filesystem.cluster_config import marin_prefix
+from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from zephyr.readers import open_file
 
@@ -100,10 +102,11 @@ def release_problems(release: str) -> set[str]:
 def training_files(source: str) -> list[StoragePath]:
     """The prepared training files of one registry source, from its newest filter-step record."""
     pattern = prefix_join(prefix_join(marin_prefix(), "datakit/sft-filter"), f"{source}_*")
-    candidates = sorted(StoragePath(pattern).glob(), key=lambda path: path.mtime())
-    if not candidates:
+    candidates = sorted(StoragePath(pattern).glob(), key=str)
+    built = [path for path in candidates if StatusFile(str(path), worker_id="sft-measurement").status == STATUS_SUCCESS]
+    if not built:
         raise FileNotFoundError(f"no prepared training step for {source}")
-    record = read_record(str(candidates[-1]))
+    record = read_record(str(built[-1]))
     if record is None or record.result is None:
         raise ValueError(f"prepared training step for {source} has no record")
     prepared = PreparedSftData.model_validate(record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
