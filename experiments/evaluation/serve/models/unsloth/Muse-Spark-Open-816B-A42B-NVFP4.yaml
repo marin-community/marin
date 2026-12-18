@@ -37,6 +37,9 @@ serve:
     cuda_toolchain_version: 13.2.78
   vllm_extra_args:
   - --enable-prefix-caching
+  # MuseSpark NVFP4 MoE on Hopper requires Marlin; vLLM 0.36 auto-prioritizes Humming, which it rejects.
+  - --moe-backend
+  - marlin
 agent:
   agent_kwargs:
     thinking_format: chat-template
