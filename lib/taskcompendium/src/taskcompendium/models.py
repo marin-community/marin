@@ -29,16 +29,13 @@ from verifyit.json_objects import unique_object
 from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.extract import extract_boxed, unwrap_enclosing_fence
 from verifyit.spec import (
-    CONVERSATION_FILENAME,
     DEFAULT_OUTPUT,
     DEFAULT_WORKSPACE,
     EmptyOutputPolicy,
     GotestSpec,
-    JsonSchemaSpec,
     JudgeSpec,
     JunitSpec,
     PytestSpec,
-    SchemaResponse,
     ScriptSpec,
     Spec,
     StdioSpec,
@@ -499,13 +496,6 @@ def _require_finite_json(value: JsonValue) -> None:
         json.dumps(value, allow_nan=False)
     except ValueError as error:
         raise ValueError("Grader configuration numbers must be finite") from error
-
-
-def verifyit_conversation_file(spec: Spec) -> str | None:
-    """The tests-relative conversation file ``spec`` reads, or ``None``."""
-    if not isinstance(spec, JsonSchemaSpec) or spec.response is not SchemaResponse.TOOL_CALL:
-        return None
-    return CONVERSATION_FILENAME
 
 
 def verifyit_answer_file(spec: Spec) -> str | None:

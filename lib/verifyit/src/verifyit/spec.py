@@ -84,10 +84,6 @@ class SchemaResponse(StrEnum):
     TOOL_CALL = "tool_call"
 
 
-CONVERSATION_FILENAME = "conversation.json"
-"""Where the runtime stages a trial's chat messages for a mode that grades the reply as an action."""
-
-
 class Compare(StrEnum):
     EXACT = "exact"
     TOKENS = "tokens"
@@ -236,10 +232,11 @@ class JsonSchemaSpec:
     """Validate an answer document, or one typed tool call's payload, against a JSON Schema.
 
     ``format`` reads the answer document as JSON, YAML, TOML, XML or CSV. ``response=tool_call``
-    grades the reply's single call to ``tool`` (any name when blank) from the conversation staged at
-    :data:`CONVERSATION_FILENAME`, optionally taking ``payload_key`` from its arguments; a reply with
-    no call or more than one scores zero. XML and CSV are text-only formats: their leaf values are
-    coerced to the schema's declared types before validation.
+    grades the reply's final action, which the answer file carries as the runtime serializes it
+    (``{"type": "function_call", "name": …, "arguments": …}``), optionally requiring ``tool`` and
+    taking ``payload_key`` from its arguments; a text reply, no call, or several calls scores zero.
+    XML and CSV are text-only formats: their leaf values are coerced to the schema's declared types
+    before validation.
     """
 
     schema: str = "schema.json"

@@ -12,6 +12,7 @@ contract the mode cannot read or whose constraint it does not understand is a ta
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,15 @@ HOUR_MINUTES = 60
 HALF_DAY_MINUTES = 12 * HOUR_MINUTES
 AFTERNOON_START = 12
 CONSTRAINT_PREFIXES = ("before ", "after ", "between ", "at ")
+
+
+@dataclass(frozen=True)
+class Event:
+    """One scheduled event decoded from the reply."""
+
+    event_id: str
+    start: int
+    duration: int
 
 
 def time_to_minutes(value: str) -> int:
@@ -47,8 +57,8 @@ def time_to_minutes(value: str) -> int:
 def first_json_list(text: str) -> list[Any] | None:
     """The first complete JSON list of objects in ``text``, or ``None``.
 
-    A list that does not parse is skipped, so a schedule quoted in prose cannot win over the real
-    one; a list with a nested structure is scanned by bracket depth.
+    A list that does not parse is skipped; the first one that parses wins, even when earlier prose
+    quotes a schedule. A list with nested structures is scanned by bracket depth.
     """
     start: int | None = None
     stack: list[str] = []
@@ -95,39 +105,64 @@ def first_json_list(text: str) -> list[Any] | None:
     return None
 
 
-def conflicts(events: list[dict[str, Any]], event: dict[str, Any]) -> bool:
-    start = time_to_minutes(event["start_time"])
-    end = start + event["duration"]
-    for other in events:
-        if other is event:
-            continue
-        other_start = time_to_minutes(other["start_time"])
-        other_end = other_start + other["duration"]
-        if not (end <= other_start or start >= other_end):
-            return True
+def parse_events(items: list[Any]) -> list[Event]:
+    """Decode the reply's event objects, raising ``InvalidTask`` for a malformed one."""
+    events = []
+    for item in items:
+        if not isinstance(item, dict) or "event_id" not in item:
+            raise InvalidTask("a schedule event must be an object with an event_id")
+        duration = item.get("duration")
+        if type(duration) is not int or duration <= 0:
+            raise InvalidTask("a schedule event must have a positive integer duration")
+        events.append(
+            Event(
+                event_id=str(item["event_id"]),
+                start=time_to_minutes(item.get("start_time")),
+                duration=duration,
+            )
+        )
+    return events
+
+
+def parse_constraint(constraint: Any) -> tuple[str, int, int | None]:
+    """Decode a contract constraint into its kind and bounds."""
+    if not isinstance(constraint, str) or not constraint.startswith(CONSTRAINT_PREFIXES):
+        raise InvalidTask(f"unknown calendar constraint {constraint!r}")
+    if constraint.startswith("between "):
+        low, _, high = constraint.removeprefix("between ").partition(" and ")
+        return "between", time_to_minutes(low), time_to_minutes(high)
+    kind, value = constraint.split(" ", 1)
+    return kind, time_to_minutes(value), None
+
+
+def conflicts(events: list[Event]) -> bool:
+    """Whether any two events overlap."""
+    for index, event in enumerate(events):
+        end = event.start + event.duration
+        for other in events[index + 1 :]:
+            other_end = other.start + other.duration
+            if not (end <= other.start or event.start >= other_end):
+                return True
     return False
 
 
-def satisfies(event: dict[str, Any], expected: dict[str, Any]) -> bool:
-    if event["duration"] != expected["duration"]:
+def satisfies(event: Event, expected: dict[str, Any]) -> bool:
+    if event.duration != expected["duration"]:
         return False
-    start = time_to_minutes(event["start_time"])
-    end = start + event["duration"]
-    if start < time_to_minutes(expected["min_time"]) or end > time_to_minutes(expected["max_time"]):
+    end = event.start + event.duration
+    if event.start < time_to_minutes(expected["min_time"]) or end > time_to_minutes(expected["max_time"]):
         return False
     constraint = expected.get("constraint")
     if constraint is None:
         return True
-    if constraint.startswith("before "):
-        return end <= time_to_minutes(constraint.removeprefix("before "))
-    if constraint.startswith("after "):
-        return start >= time_to_minutes(constraint.removeprefix("after "))
-    if constraint.startswith("between "):
-        low, high = constraint.removeprefix("between ").split(" and ")
-        return start >= time_to_minutes(low) and end <= time_to_minutes(high)
-    if constraint.startswith("at "):
-        return start == time_to_minutes(constraint.removeprefix("at "))
-    raise InvalidTask(f"unknown calendar constraint {constraint!r}")
+    kind, low, high = parse_constraint(constraint)
+    if kind == "before":
+        return end <= low
+    if kind == "after":
+        return event.start >= low
+    if kind == "between":
+        return high is not None and event.start >= low and end <= high
+    return event.start == low
 
 
 def validate_contract(contract: dict[str, Any]) -> None:
@@ -144,28 +179,26 @@ def validate_contract(contract: dict[str, Any]) -> None:
         time_to_minutes(expected["min_time"])
         time_to_minutes(expected["max_time"])
         constraint = expected.get("constraint")
-        if constraint is not None and (
-            not isinstance(constraint, str) or not constraint.startswith(CONSTRAINT_PREFIXES)
-        ):
-            raise InvalidTask(f"unknown calendar constraint {constraint!r}")
-        if isinstance(constraint, str):
-            if constraint.startswith("between "):
-                low, _, high = constraint.removeprefix("between ").partition(" and ")
-                time_to_minutes(low)
-                time_to_minutes(high)
-            elif constraint.startswith(("before ", "after ", "at ")):
-                time_to_minutes(constraint.split(" ", 1)[1])
+        if constraint is not None:
+            parse_constraint(constraint)
 
 
 def grade_schedule(answer: str, expected: dict[str, Any]) -> Reward:
-    """Score one reply against the expected schedule, failing closed on an unusable reply."""
-    events = first_json_list(answer)
-    if not events:
+    """Score one reply's schedule against the contract.
+
+    A reply with no list or a malformed event raises ``InvalidTask``, which the mode turns into a
+    zero: only the contract can make the task itself unusable.
+    """
+    items = first_json_list(answer)
+    if not items:
         return scored(0.0, reason="no_json_list")
-    by_id = {str(event["event_id"]): event for event in events}
+    events = parse_events(items)
+    by_id = {event.event_id: event for event in events}
+    if len(by_id) != len(events):
+        return scored(0.0, reason="duplicate_events")
     if len(by_id) != len(expected):
         return scored(0.0, reason="different_number_of_events", events=len(by_id), expected=len(expected))
-    if any(conflicts(events, event) for event in events):
+    if conflicts(events):
         return scored(0.0, reason="conflicting_events")
     if any(not satisfies(by_id[event_id], expected[event_id]) for event_id in expected):
         return scored(0.0, reason="constraint_violated")

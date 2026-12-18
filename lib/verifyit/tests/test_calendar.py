@@ -66,3 +66,15 @@ def test_unknown_contract_constraint_is_a_task_defect(tmp_path):
     tests, workspace = _workspace(tmp_path, contract, "[]")
     with pytest.raises(InvalidTask):
         grade_calendar.grade(CalendarSpec(), tests, workspace)
+
+
+def test_duplicate_event_ids_score_zero(tmp_path):
+    answer = json.dumps(
+        [
+            {"event_id": 0, "start_time": "10:30", "duration": 30},
+            {"event_id": 0, "start_time": "11:30", "duration": 30},
+        ]
+    )
+    tests, workspace = _workspace(tmp_path, CONTRACT, answer)
+    verdict = grade_calendar.grade(CalendarSpec(), tests, workspace)
+    assert verdict.detail["reason"] == "duplicate_events"

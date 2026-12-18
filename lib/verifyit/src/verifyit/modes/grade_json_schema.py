@@ -30,7 +30,7 @@ from verifyit.compat import tomllib
 from verifyit.file_ops.read import read_text
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
 from verifyit.modes.extract import unwrap_fence
-from verifyit.spec import CONVERSATION_FILENAME, JsonSchemaSpec, SchemaFormat, SchemaResponse
+from verifyit.spec import JsonSchemaSpec, SchemaFormat, SchemaResponse
 
 
 def stringify_dates(node: Any) -> Any:
@@ -216,37 +216,24 @@ def grade_json_document(schema: dict, candidate_format: SchemaFormat, text: str)
     return grade_json_schema_candidate(schema, instance)
 
 
-def _load_conversation(tests_dir: Path) -> list[Any]:
-    path = tests_dir / CONVERSATION_FILENAME
-    if not path.is_file():
-        raise InvalidTask(f"conversation not found: {path}")
+def _tool_payload(spec: JsonSchemaSpec, text: str) -> tuple[Any, str | None]:
+    """The payload of the reply's final action, or a scored-zero reason."""
     try:
-        conversation = json.loads(read_text(path))
-    except ValueError as error:
-        raise InvalidTask(f"conversation is not JSON: {error}") from error
-    if not isinstance(conversation, list) or not conversation:
-        raise InvalidTask("conversation must be a nonempty list of messages")
-    return conversation
-
-
-TOOL_ARGUMENTS_PARSE_ERROR = "tool_arguments_parse_error"
-
-
-def _tool_payload(spec: JsonSchemaSpec, conversation: list[Any]) -> tuple[Any, str | None]:
-    """The payload of the reply's single tool call, or a scored-zero reason."""
-    message = conversation[-1]
-    if not isinstance(message, dict) or message.get("role") != "assistant":
-        return None, "conversation_does_not_end_with_reply"
-    calls = message.get("tool_calls") or []
-    if not calls:
+        action = json.loads(text)
+    except ValueError:
+        return None, "tool_action_parse_error"
+    if not isinstance(action, dict):
+        return None, "tool_action_parse_error"
+    kind = action.get("type")
+    if kind == "message":
         return None, "missing_tool_call"
-    if len(calls) > 1:
+    if kind == "function_call_batch":
         return None, "multiple_tool_calls"
-    call = calls[0] if isinstance(calls[0], dict) else {}
-    function = call.get("function") or {}
-    if spec.tool and function.get("name") != spec.tool:
+    if kind != "function_call":
+        return None, "tool_action_parse_error"
+    if spec.tool and action.get("name") != spec.tool:
         return None, "wrong_tool_name"
-    arguments = function.get("arguments")
+    arguments = action.get("arguments")
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments)
@@ -279,24 +266,28 @@ def validate_json_schema(spec: JsonSchemaSpec) -> None:
 
 def grade_json_resource_candidate(spec: JsonSchemaSpec, text: str, schema_data: bytes) -> Reward:
     """Grade document text against a schema supplied as UTF-8 resource bytes."""
-    if spec.response is SchemaResponse.TOOL_CALL:
-        raise InvalidTask("tool-call grading reads the conversation, not a document resource")
     try:
         schema_text = schema_data.decode()
     except UnicodeDecodeError as error:
         raise InvalidTask(f"schema file {spec.schema} is not UTF-8") from error
-    return grade_json_document(parse_schema(schema_text, spec.schema), spec.format, text)
+    schema = parse_schema(schema_text, spec.schema)
+    if spec.response is SchemaResponse.TOOL_CALL:
+        payload, reason = _tool_payload(spec, text)
+        if reason is not None:
+            return scored(0.0, reason=reason)
+        return grade_json_schema_candidate(schema, payload)
+    return grade_json_document(schema, spec.format, text)
 
 
 def grade(spec: JsonSchemaSpec, tests_dir: Path, workspace: Path) -> Reward:
     validate_json_schema(spec)
     schema = load_schema(tests_dir / spec.schema)
-    if spec.response is SchemaResponse.TOOL_CALL:
-        payload, reason = _tool_payload(spec, _load_conversation(tests_dir))
-        if reason is not None:
-            return scored(0.0, reason=reason)
-        return grade_json_schema_candidate(schema, payload)
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
+    if spec.response is SchemaResponse.TOOL_CALL:
+        payload, reason = _tool_payload(spec, text)
+        if reason is not None:
+            return scored(0.0, reason=reason)
+        return grade_json_schema_candidate(schema, payload)
     return grade_json_document(schema, spec.format, text)
