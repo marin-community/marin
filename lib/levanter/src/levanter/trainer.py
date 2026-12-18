@@ -41,7 +41,7 @@ import numpy as np
 from draccus import field
 from haliax import Axis
 from haliax.partitioning import ResourceMapping, named_jit
-from haliax.quantization import QuantizationConfig
+from levanter.quantization import QuantizationConfig
 from haliax.types import Scalar
 from jax.experimental import multihost_utils
 from jax.sharding import AxisType, Mesh, PartitionSpec
