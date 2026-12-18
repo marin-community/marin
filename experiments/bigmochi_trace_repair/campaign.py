@@ -10,10 +10,19 @@ import random
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from pathlib import Path
 
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
-from experiments.bigmochi_trace_repair import agentic, assemble, block1, block1_agentic, common, sample
+from experiments.bigmochi_trace_repair import (
+    agentic,
+    assemble,
+    block1,
+    block1_agentic,
+    block1_machine_audit,
+    common,
+    sample,
+)
 from experiments.bigmochi_trace_repair.block1_inventory import pool_rows
 
 TEXT_LANES = (
@@ -32,15 +41,19 @@ TEXT_BUDGET_SECONDS = 20 * 60
 BLOCK_SIZE = 1000
 
 
-def package_review(rows: list[dict], review: str, seed: int, workers: int) -> None:
+def package_review(
+    rows: list[dict], review: str, seed: int, workers: int, *, excluded: frozenset[str] = frozenset()
+) -> None:
     """Sample across the accepted families and independently verify each archived cut."""
     by_family = defaultdict(list)
     for row in sorted(rows, key=lambda record: record["rollout_id"]):
-        by_family[row["family"]].append(row)
+        if row["rollout_id"] not in excluded:
+            by_family[row["family"]].append(row)
     rng = random.Random(seed)
     for group in by_family.values():
         rng.shuffle(group)
-    picked = sample.proportional_sample(by_family, len(rows), min(100, len(rows)))
+    eligible = sum(map(len, by_family.values()))
+    picked = sample.proportional_sample(by_family, eligible, min(100, eligible))
     rng.shuffle(picked)
     source = {row["rollout_id"]: row for row in pool_rows()}
     with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -102,6 +115,27 @@ def audit_block1() -> None:
     print("BLOCK1_FINAL_REVALIDATION", json.dumps(summary), flush=True)
 
 
+def review_revalidated_block1(previous_sample: Path, workers: int) -> None:
+    """Draw a disjoint follow-up from the revalidated Block 1 bank."""
+    audit = json.loads(common.StoragePath(f"{block1.ROOT}/final-bank-revalidation.json").read_text())
+    kept = set(audit["kept"])
+    text = [
+        row
+        for row in block1.accepted_rows(list(TEXT_LANES))
+        if row["rollout_id"] in kept and row["family"] in block1.TEXT_FAMILIES
+    ]
+    sandbox = [
+        row
+        for row in block1.accepted_rows([AGENTIC_LANE])
+        if row["rollout_id"] in kept and not agentic.post_cut_shell_probe(row["messages"], row["cut"]["turn"])
+    ]
+    rows = text + sandbox
+    if len(rows) != len(kept):
+        raise ValueError("the bank changed after the whole-bank revalidation")
+    previous = frozenset(row["rollout_id"] for row in json.loads(previous_sample.read_text())["rows"])
+    package_review(rows, "block-01-final-revalidated", FINAL_SEED + 1, workers, excluded=previous)
+
+
 def plan_pool(wave_size: int, text_shards: int) -> None:
     """Partition the remaining pool once, recording prior attempts and scope exclusions."""
     target = common.StoragePath(f"{ROOT}/plan.json")
@@ -156,6 +190,47 @@ def plan_pool(wave_size: int, text_shards: int) -> None:
         )
     )
     print("CAMPAIGN_PLAN", json.dumps(report), flush=True)
+
+
+def inventory_scope() -> None:
+    """Summarize held sandbox tasks for review without opening or executing their environments."""
+    plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())
+    held = set(plan["withheld"].get("unreviewed_scope", ()))
+    counts = Counter((row["family"], row["task_id"]) for row in pool_rows() if row["rollout_id"] in held)
+    report = defaultdict(Counter)
+    for (family, task), attempts in sorted(counts.items()):
+        try:
+            spec = common.task_spec_blob(task)
+        except KeyError:
+            report[family]["missing_spec"] += attempts
+            continue
+        objective = "\n".join(
+            str(event.get("content") or "") for event in spec["context"]["events"] if event.get("role") == "user"
+        ).strip()
+        if not objective:
+            report[family]["missing_objective"] += attempts
+            continue
+        if (
+            "security_" in task
+            or agentic.OUT_OF_SCOPE.search(objective)
+            or block1_machine_audit.SWE_SECURITY.search(objective)
+        ):
+            report[family]["excluded_scope"] += attempts
+            continue
+        report[family]["inspect"] += attempts
+        print(
+            "CAMPAIGN_SCOPE_TASK",
+            json.dumps(
+                {
+                    "family": family,
+                    "task": task,
+                    "attempts": attempts,
+                    "objective": block1_machine_audit.redact(objective[:520]),
+                }
+            ),
+            flush=True,
+        )
+    print("CAMPAIGN_SCOPE_SUMMARY", json.dumps(report), flush=True)
 
 
 def run_pool_lane(wave: int, lane: str, workers: int, endpoint: str) -> None:
@@ -247,9 +322,13 @@ def main() -> None:
     freeze.add_argument("--expected-rows", type=int, required=True, choices=(999, 1000))
     freeze.add_argument("--workers", type=int, default=16)
     phases.add_parser("audit-block1")
+    review = phases.add_parser("review-block1")
+    review.add_argument("--previous-sample", type=Path, required=True)
+    review.add_argument("--workers", type=int, default=16)
     plan = phases.add_parser("plan")
     plan.add_argument("--wave-size", type=int, default=1000)
     plan.add_argument("--text-shards", type=int, default=4)
+    phases.add_parser("inventory-scope")
     run = phases.add_parser("run")
     run.add_argument("--wave", type=int, required=True)
     run.add_argument("--lane", required=True)
@@ -268,10 +347,14 @@ def main() -> None:
             freeze_block1(args.expected_rows, args.workers)
         case "audit-block1":
             audit_block1()
+        case "review-block1":
+            review_revalidated_block1(args.previous_sample, args.workers)
         case "plan":
             if args.wave_size <= 0 or args.text_shards <= 0:
                 parser.error("wave size and text shards must be positive")
             plan_pool(args.wave_size, args.text_shards)
+        case "inventory-scope":
+            inventory_scope()
         case "run":
             if args.workers <= 0:
                 parser.error("worker count must be positive")

@@ -79,6 +79,8 @@ def admissible(row: dict) -> bool:
         return False
     history = row["messages"][:turn]
     prompt = "\n".join(entry.get("content") or "" for entry in history if entry["role"] in {"user", "system"})
+    if family == "reasoning_gym" and quality.uncomputable_seeded_output(prompt):
+        return False
     body = (row["messages"][turn]["content"] or "").removeprefix(common.START_THINK)
     thinking, marker, answer = body.partition(common.END_THINK)
     pivot = row["rewrite"] or ""
@@ -183,6 +185,10 @@ def attempt(
             return {**receipt, "stage": "scope"}, None
         if (compact.get("reference") or {}).get("reference_ok") is False:
             return {**receipt, "stage": "reference"}, None
+        if family == "reasoning_gym" and quality.uncomputable_seeded_output(
+            "\n".join(entry.get("content") or "" for entry in compact["messages"] if entry["role"] == "user")
+        ):
+            return {**receipt, "stage": "uncomputable_seeded_output"}, None
         multiple_choice = not machine and run.is_multiple_choice(compact)
         if extra_guidance and multiple_choice:
             return {**receipt, "stage": "choice_budget"}, None

@@ -165,7 +165,12 @@ KNIGHT_SWAP = re.compile(r"\bknight swap challenge\b", re.I)
 FALSE_KNIGHT_PARITY = re.compile(
     r"\b(?:their colors remain opposite forever|two \w+ knights must always be on squares of opposite colors)\b", re.I
 )
-SEEDED_RANDOM = re.compile(r"\brandom\.(?:Random|seed)\s*\(\s*(?:\d+|seed\b)", re.I)
+SEEDED_RANDOM = re.compile(r"\brandom\.(?:Random|seed)\s*\(\s*(?:[+-]?\d+|[a-z_]\w*)", re.I)
+SEEDED_OUTPUT_REQUEST = re.compile(
+    r"\b(?:predict (?:the )?(?:exact )?output|(?:what is|give|compute|determine) (?:the )?(?:exact )?output|"
+    r"without (?:writing|running|executing) (?:any )?code)\b",
+    re.I,
+)
 UNVERIFIED_RNG_GUESS = re.compile(
     r"\b(?:my best guess|it feels more precise|as good a guess as any|"
     r"(?:cannot|can['\u2019]t) simulate (?:the )?Mersenne Twister)\b",
@@ -307,6 +312,11 @@ def unfinished_reasoning(prompt: str, continuation: str, family: str) -> bool:
         PROMISED_SEARCH.search(continuation[-500:]) is not None
         or (len(continuation.strip()) < 150 and re.search(r"\bword ladder\b", prompt, re.I) is not None)
     )
+
+
+def uncomputable_seeded_output(prompt: str) -> bool:
+    """Identify output-prediction tasks that require executing a seeded Python generator."""
+    return SEEDED_RANDOM.search(prompt) is not None and SEEDED_OUTPUT_REQUEST.search(prompt) is not None
 
 
 def continuation_issues(prompt: str, pivot: str, continuation: str, answer: str, family: str) -> list[str]:

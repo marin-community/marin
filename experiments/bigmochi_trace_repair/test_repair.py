@@ -8,7 +8,24 @@ from types import SimpleNamespace
 
 import pytest
 
-from experiments.bigmochi_trace_repair import block1, common, deepseek_continue, run
+from experiments.bigmochi_trace_repair import block1, common, deepseek_continue, quality, run
+
+
+def test_seeded_output_requests_and_guesses_are_rejected():
+    prompt = "Predict the exact output without writing any code. rng = random.Random(seed)"
+    assert quality.uncomputable_seeded_output(prompt)
+    assert not quality.uncomputable_seeded_output("Explain why random.Random(42) is useful for reproducible sampling.")
+    issues = quality.continuation_issues(
+        prompt, "", "This is as good a guess as any. I will choose 213.", "213", "reasoning_gym"
+    )
+    assert "the seeded simulation is replaced by an admitted guess" in issues
+
+
+def test_polaris_cannot_replace_a_proof_with_a_recalled_answer_key():
+    issues = quality.continuation_issues(
+        "Find the volume.", "", "Let me list the answers I can remember from the exam.", "163", "polaris"
+    )
+    assert "the derivation is replaced by recollection of a competition answer key" in issues
 
 
 def test_locate_can_see_the_discarded_text_but_rewrite_cannot(monkeypatch):
