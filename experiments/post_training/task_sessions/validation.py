@@ -29,6 +29,8 @@ from marin.rl.skyrl import (
 from rigging.filesystem.storage_path import prefix_join
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 from skyrlrecipe.declared import CheckpointCallback, InferenceStatsCallback
+from taskcompendium.convert.answers import math_answer_task, source_row
+from taskcompendium.pipeline.models import ImportRejection
 from zephyr.writers import write_parquet_file
 
 from experiments.post_training.cat_count_canary.data import TRAIN_FILENAME, VALIDATION_FILENAME, cat_count_record
@@ -46,6 +48,9 @@ from experiments.post_training.cat_count_canary.launcher import (
     training_config,
 )
 
+MATH_SOURCE = "task_session_math"
+MATH_REVISION = "task-session-validation-v1"
+MATH_IMPORTER_REVISION = "skyrl-answer-task-v1"
 BATCH_SIZE = 8
 RUN_NAME = "checkpoints/task-session-validation"
 GROUP_SIZE = 4
@@ -60,29 +65,20 @@ class ValidationDataConfig:
 
 
 def validation_record(index: int, split: str) -> dict:
+    """Alternate a one-turn counting task with a two-turn math task."""
     if index % 2 == 0:
-        count = 1 + index % 13
-        # Parquet needs one ground-truth type. Cat-count grading reads extra_info.n.
-        return {
-            **cat_count_record(count, split, index),
-            "reward_spec": {"method": "rule", "ground_truth": str(count)},
-        }
+        return cat_count_record(1 + index % 13, split, index)
     left, right = 3 + index % 11, 2 + index % 7
-    return {
-        "data_source": "task_session_math",
-        "prompt": [
-            {
-                "role": "user",
-                "content": (
-                    f"Compute {left} times {right}. Explain your calculation first. "
-                    "Do not give a final answer or use #### until I ask for the final answer."
-                ),
-            }
-        ],
-        "env_class": "gsm8k_multi_turn",
-        "reward_spec": {"method": "rule", "ground_truth": str(left * right)},
-        "extra_info": {"index": index, "split": split},
-    }
+    prompt = (
+        f"Compute {left} times {right}. Explain your calculation first. "
+        "Do not give a final answer or use #### until I ask for the final answer."
+    )
+    task = math_answer_task(
+        source_row(MATH_SOURCE, MATH_REVISION, index, MATH_IMPORTER_REVISION), prompt=prompt, answer=str(left * right)
+    )
+    if isinstance(task, ImportRejection):
+        raise ValueError(f"validation math row {index} is unusable: {task.reason}")
+    return {"task_spec": task.model_dump_json(), "data_source": "task_session_math"}
 
 
 def write_validation_data(config: ValidationDataConfig) -> None:
@@ -107,6 +103,9 @@ def build_run(*, mode: str, version: str, steps: int) -> ArtifactStep[SkyRLRun]:
     config = config.merge(
         RecipePatch(
             context_budget=ContextBudget(request_window_tokens=1024, max_new_tokens_per_turn=128, max_turns=2),
+            environment=sections.Environment(
+                task_sessions={"task_spec": {"harness_by_dataset": {MATH_SOURCE: "math_correction"}}}
+            ),
             trainer=sections.Trainer(
                 max_steps=steps,
                 update_epochs_per_batch=1,

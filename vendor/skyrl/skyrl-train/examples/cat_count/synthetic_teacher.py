@@ -56,12 +56,14 @@ from pathlib import Path
 from typing import Any
 
 from aiohttp import web
-from skyrl_gym.envs.cat_count.reward import TARGET_WORD
 from transformers import AutoTokenizer, GenerationConfig, PreTrainedTokenizerBase
 
 # The prompt's one number is N. Tokenizers that split digits decode "12" as "1 2". An expert reads only N and
 # ignores the task wording, so a row routed to the wrong expert gets that expert's answer for N.
 _N_PATTERN = re.compile(r"(\d[\d ]*)")
+
+
+TARGET_WORD = "cat"
 
 
 def _count(prompt_text: str, rng: random.Random, error_rate: float) -> int:

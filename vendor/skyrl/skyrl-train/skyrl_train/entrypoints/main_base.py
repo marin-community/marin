@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from collections.abc import Mapping
 
 from finestore.rl.run_records import AttemptRecord, RolloutMetadata, write_attempt
-from skyrl_gym.task_factories import EpisodeFactory
+from skyrl_gym.task_factories import EpisodeOpener
 
 from ray.util.placement_group import placement_group, PlacementGroup
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
@@ -273,7 +273,7 @@ class BasePPOExp:
         self,
         cfg: DictConfig,
         *,
-        sessions: Mapping[str, EpisodeFactory] | None = None,
+        sessions: Mapping[str, EpisodeOpener] | None = None,
         ray_teardown_owner: RayTeardownOwner = RayTeardownOwner.TRAINER,
         shutdown_watchdog_timeout: int | None = None,
     ):

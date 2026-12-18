@@ -10,14 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from skyrl_gym.envs.data_contracts import get_data_contract
 
 from infra.rl_data.nemotron_ultra_swe import (
     SWEProxyKey,
     bind_tasktrove_swe_proxies,
     load_tasktrove_swe_proxy_index,
 )
-from infra.rl_data.sources import (
+from infra.rl_data.nemotron_ultra_sources import (
     NEMOTRON_ULTRA_REVISION,
     NEMOTRON_ULTRA_RL_DATASET,
     NEMOTRON_ULTRA_RLVR1_AGENTS,
@@ -154,10 +153,9 @@ def write_generator_sample(
     swe_proxies = load_tasktrove_swe_proxy_index()
     for spec in BLEND_SAMPLE_SPECS:
         raw_rows = sample_raw_generator_rows(spec, seed=seed, revision=revision, swe_proxies=swe_proxies)
-        contract = get_data_contract(spec.source.env_id)
         sampled_uuids[spec.name] = {}
         for index, row in enumerate(raw_rows):
-            prepared = spec.source.prepare_row(row, index, contract)
+            prepared = spec.source.prepare_row(row, index)
             ultra = prepared["extra_info"]["nemotron_ultra"]
             sampled_uuids[spec.name][ultra["agent"]] = ultra["uuid"]
             prepared_rows.append(prepared)

@@ -8,7 +8,7 @@ from finestore.rl.strata import TaskEvaluationIdentity
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
 from rolloutengine.harness.shell import task_prompt
 from rolloutengine.models import TaskRolloutSpec
-from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
+from rolloutengine.harness.shell import is_shell_harness, shell_harness
 from skyrl_gym.task_records import episode_prompt
 from taskcompendium.runtime.shell import resolve_shell_tool
 

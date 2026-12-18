@@ -1,72 +1,55 @@
-"""Harnesses for SkyRL's direct task episodes."""
+"""Session registry: the rollout harness that serves each task session name.
+
+A one-turn task needs no session at all; it runs on the exact-chat harness and the
+task's own verifier grades it. A session name selects an episode only when the
+rollout itself has steps to take, such as asking again for a math answer or replaying
+a pinned structure prefix.
+"""
 
 from collections.abc import Callable, Mapping
 from concurrent.futures import Executor
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import Protocol
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession
-from rolloutengine.harness.step import StepHarness
-from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits, TaskRolloutSpec, Transition
-from shellbox.machine import Machine
+from rolloutengine.harness.math_correction import MATH_CORRECTION_SESSION, MathCorrectionEpisode
+from rolloutengine.harness.step import Episode, StepHarness
+from rolloutengine.harness.structure_closure import STRUCTURE_CLOSURE_SESSION, StructureClosureEpisode
+from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits, TaskRolloutSpec
 from taskcompendium.models import TaskSpec
-from taskcompendium.grading_result import GradeResult
 
-from skyrl_gym.answer_tasks import (
-    grade_aime,
-    grade_cat_count,
-    grade_gsm8k,
-    grade_ifeval,
-    grade_mcq,
-    grade_prompt_only,
-    grade_reasoning_gym,
-    grade_sequence,
-)
-from skyrl_gym.closure_task import STRUCTURE_CLOSURE_SESSION, ClosureReplaySession
-from skyrl_gym.nemotron_tasks import NemotronTaskSession
-from skyrl_gym.task_records import TaskTransition
-from skyrl_gym.task_sessions import AnswerTaskSession, CodeTaskSession, MathTaskSession
+from skyrl_gym.nemotron_tasks import NEMOTRON_ULTRA_SESSION, NemotronTaskSession
+
+EpisodeOpener = Callable[[HarnessContext], Episode]
+"""Starts one episode for an attempt."""
 
 
-class TaskEpisode(Protocol):
-    async def prepare(self) -> Prompt: ...
-
-    async def advance(self, turn: ModelTurn) -> TaskTransition: ...
-
-    async def grade(
-        self, messages: tuple[dict, ...], *, stop_reason: str, outputs: dict[str, bytes]
-    ) -> GradeResult: ...
-
-    async def close(self) -> None: ...
+def episode_openers() -> dict[str, EpisodeOpener]:
+    """The step-style episodes the trainer serves by session name."""
+    return {
+        MATH_CORRECTION_SESSION: MathCorrectionEpisode.open,
+        STRUCTURE_CLOSURE_SESSION: StructureClosureEpisode.open,
+    }
 
 
-EpisodeFactory = Callable[[TaskRolloutSpec, Machine | None], TaskEpisode]
-
-
-@dataclass
-class _StepEpisode:
-    episode: TaskEpisode
-
-    async def prepare(self) -> Prompt:
-        return await self.episode.prepare()
-
-    async def advance(self, turn: ModelTurn) -> Transition:
-        transition = await self.episode.advance(turn)
-        if transition.done:
-            grade = await self.episode.grade((), stop_reason=turn.stop_reason, outputs={})
-            transition = replace(transition, task_grade=grade)
-        return transition.for_harness()
-
-    async def close(self) -> None:
-        await self.episode.close()
+def episode_harnesses(
+    spec: TaskRolloutSpec, openers: Mapping[str, EpisodeOpener], *, executor: Executor | None = None
+) -> dict[str, Harness]:
+    """Bind every session name to the harness this attempt serves it with."""
+    harnesses: dict[str, Harness] = {name: StepHarness(opener) for name, opener in openers.items()}
+    harnesses[NEMOTRON_ULTRA_SESSION] = _NemotronHarness(
+        partial(NemotronTaskSession, spec, executor=executor)
+    )
+    return harnesses
 
 
 @dataclass(frozen=True)
 class _NemotronHarness(Harness):
+    """Run one Nemotron row's agent, recording the terminal task grade for the trainer."""
+
     context_recovery = ContextRecovery.NEVER
 
-    open_episode: Callable[[HarnessContext], TaskEpisode]
+    open_episode: Callable[[HarnessContext], NemotronTaskSession]
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
         pass
@@ -91,45 +74,3 @@ class _NemotronHarness(Harness):
                 turn = await session.start(Prompt(transition.reset_conversation, {}))
             else:
                 turn = await session.reply(transition.observations, token_ids=transition.token_ids)
-
-
-def episode_factories(*, executor: Executor | None = None) -> dict[str, EpisodeFactory]:
-    """Return direct task episode constructors keyed by harness name."""
-    answer_graders = {
-        "aime": grade_aime,
-        "cat_count": grade_cat_count,
-        "gsm8k": grade_gsm8k,
-        "sequence": grade_sequence,
-        "ifeval": grade_ifeval,
-        "mcq": grade_mcq,
-        "preference": grade_prompt_only,
-        "prompt_only": grade_prompt_only,
-        "reasoning_gym": grade_reasoning_gym,
-    }
-    return {
-        **{
-            name: partial(AnswerTaskSession, grader=grader, executor=executor)
-            for name, grader in answer_graders.items()
-        },
-        "gsm8k_multi_turn": MathTaskSession,
-        "lcb": CodeTaskSession,
-        "nemotron_ultra": partial(NemotronTaskSession, executor=executor),
-        STRUCTURE_CLOSURE_SESSION: ClosureReplaySession,
-    }
-
-
-def episode_harnesses(spec: TaskRolloutSpec, factories: Mapping[str, EpisodeFactory]) -> dict[str, Harness]:
-    """Bind a task's limits to the episodes registered for this attempt."""
-    harnesses: dict[str, Harness] = {}
-    for name, factory in factories.items():
-
-        def open_episode(context: HarnessContext, factory: EpisodeFactory = factory) -> TaskEpisode:
-            return factory(spec, context.machine)
-
-        if name == "nemotron_ultra":
-            harnesses[name] = _NemotronHarness(open_episode)
-        else:
-            harnesses[name] = StepHarness(
-                lambda context, open_episode=open_episode: _StepEpisode(open_episode(context))
-            )
-    return harnesses

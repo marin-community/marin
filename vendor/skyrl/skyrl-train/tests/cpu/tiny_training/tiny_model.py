@@ -16,6 +16,8 @@ import torch
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
 
+from tests.cpu.tiny_training.rows import math_task
+
 END_OF_TURN = "<|im_end|>"
 # ChatML, as Qwen's template renders conversations without tools or a default system prompt.
 CHAT_TEMPLATE = (
@@ -92,21 +94,19 @@ def build_tiny_policy(output_dir: Path) -> Path:
 
 
 def write_gsm8k_dataset(path: Path, num_prompts: int, *, max_turns: int) -> Path:
-    """Write ``num_prompts`` GSM8K-environment rows whose ground truth is always ``1``.
+    """Write ``num_prompts`` math tasks whose reference answer is always ``1``.
 
     Rows alternate between the two ``CURRICULUM_BINS``, so curriculum sampling can read the dataset. With
-    ``max_turns`` above one, the rows use the multi-turn GSM8K environment, which asks again after each wrong
-    answer until the turns run out.
+    ``max_turns`` above one the session asks again after each wrong answer until the turns run out.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as handle:
         for index in range(num_prompts):
             grade = index % len(CURRICULUM_BINS)
             row = {
-                "prompt": [{"role": "user", "content": f"Question {index}: what is one? End with '#### 1'."}],
-                "env_class": "gsm8k" if max_turns == 1 else "gsm8k_multi_turn",
-                "reward_spec": {"method": "rule", "ground_truth": GROUND_TRUTH},
-                "extra_info": {"data_source": CURRICULUM_BINS[grade], "grade": grade, "max_turns": max_turns},
+                **math_task(f"Question {index}: what is one? End with '#### 1'.", GROUND_TRUTH, row_id=str(index)),
+                "data_source": CURRICULUM_BINS[grade],
+                "grade": grade,
             }
             handle.write(json.dumps(row) + "\n")
     return path

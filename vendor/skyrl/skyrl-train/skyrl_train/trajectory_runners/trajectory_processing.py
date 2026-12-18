@@ -39,7 +39,6 @@ from skyrl_train.trajectory_runners.trajectory_reward_shaping import (
 from skyrl_train.metric_names import ROLLOUT_FAILURE_FRACTION_METRIC
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from loguru import logger
-from skyrl_gym.metrics import aggregate_for_task
 from skyrl_gym.verification import VerificationResult, VerificationStatus, normalized_verifier_score
 from skyrl_train.trajectory_runners.types import BatchFields
 
@@ -752,12 +751,22 @@ def rollout_length_metrics(
             if metrics:
                 env_to_metrics[env_classes[i]].append(metrics)
         for env_name, metrics in env_to_metrics.items():
-            # Aggregate metrics across all trajectories for the same environment
-            agg = aggregate_for_task(env_name, metrics)
+            # Aggregate metrics across all trajectories for the same session.
+            agg = _mean_numeric_metrics(metrics)
             for key, value in agg.items():
                 rollout_metrics[f"{ENVIRONMENT_METRIC_PREFIX}{key}"] = value
 
     return rollout_metrics
+
+
+def _mean_numeric_metrics(rows: list[dict[str, Any]]) -> dict[str, float]:
+    """Average each numeric field across the rows that contain it."""
+    values: dict[str, list[float]] = defaultdict(list)
+    for row in rows:
+        for key, value in row.items():
+            if isinstance(value, (int, float)):
+                values[key].append(float(value))
+    return {key: sum(items) / len(items) for key, items in values.items()}
 
 
 _BATCH_FAILURE_COUNT_KEYS = (
