@@ -36,7 +36,9 @@ def test_repeated_required_names_are_deduplicated():
 
 
 def test_a_valid_schema_is_not_rewritten():
-    row = ultra_row("ultra_sft_step3200_structured_outputs_v2", "structured_outputs_simple_agent", schema_str=COUNT_SCHEMA)
+    row = ultra_row(
+        "ultra_sft_step3200_structured_outputs_v2", "structured_outputs_simple_agent", schema_str=COUNT_SCHEMA
+    )
     repaired, changes = repair_blend_row(row)
     assert repaired["schema_str"] == COUNT_SCHEMA
     assert changes == ()

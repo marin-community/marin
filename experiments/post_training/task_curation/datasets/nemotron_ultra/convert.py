@@ -13,7 +13,6 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -26,15 +25,14 @@ from taskcompendium.convert.nemotron_ultra import (
     BlendRequest,
     agent_request,
     blend_component,
-    blend_task,
     blend_request,
+    blend_task,
     text_request,
 )
 from taskcompendium.grader import GraderPackage, verifyit_package
 from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
-    ConversationInput,
     EnvironmentRequirements,
     FinalAction,
     GraderMachine,
@@ -60,14 +58,19 @@ from taskcompendium.pipeline.models import (
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.candidate import grade_candidate
 from verifyit.grade import InvalidTask, Status, positive_candidate
-from verifyit.judges import JUDGE_REQUEST_TIMEOUT, checklist, instruction_following, next_action
+from verifyit.judges import (
+    JUDGE_REQUEST_TIMEOUT,
+    checklist,
+    instruction_following,
+    next_action,
+    principle_scale,
+    response_policy,
+)
 from verifyit.judges import abstention as abstention_judge
-from verifyit.judges import principle_scale, response_policy
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_ifeval import resolve_checks
 from verifyit.spec import (
     DEFAULT_OUTPUT,
-    RUBRIC_CHECKLIST,
     CalendarSpec,
     CompileSpec,
     Constraint,
@@ -163,9 +166,7 @@ ABSENT_CONTEXT_REFERENCE = re.compile(
     r"|\bcited in the\b|\bthe study\b|\bthe text\b(?!/)|\bthe abstract\b",
     re.IGNORECASE,
 )
-MCQA_REASONING_PLACEHOLDER = re.compile(
-    r"\{reasoning[_ ]effort(?:\s*:[^{}\r\n]*)?\}", re.IGNORECASE
-)
+MCQA_REASONING_PLACEHOLDER = re.compile(r"\{reasoning[_ ]effort(?:\s*:[^{}\r\n]*)?\}", re.IGNORECASE)
 DAPO = "BytedTsinghua-SIA/DAPO-Math-17k"
 DAPO_PREFIX = (
     "Solve the following math problem step by step. The last line of your response "
@@ -297,7 +298,8 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     for event in request.context.events:
         if isinstance(event, TextMessage) and MCQA_REASONING_PLACEHOLDER.search(event.content):
             return source_defect(
-                "unresolved_mcqa_prompt_template", f"Unresolved placeholder {MCQA_REASONING_PLACEHOLDER.search(event.content).group()!r}"
+                "unresolved_mcqa_prompt_template",
+                f"Unresolved placeholder {MCQA_REASONING_PLACEHOLDER.search(event.content).group()!r}",
             )
     options = request.contract.get("options") or []
     letters = {
@@ -438,9 +440,7 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
     if not isinstance(principle, str) or not principle.strip():
         return source_defect("invalid_genrm_principle", "GenRM rows require a nonempty evaluation principle")
     conversation = [event.model_dump(mode="json") for event in request.context.events]
-    spec = principle_scale.principle_scale_spec(
-        conversation, principle, model=GLM_MODEL, request_timeout=JUDGE_TIMEOUT
-    )
+    spec = principle_scale.principle_scale_spec(conversation, principle, model=GLM_MODEL, request_timeout=JUDGE_TIMEOUT)
     normalized = _scored(row, request, spec, context)
     task = normalized.task.model_copy(update={"tags": ("judge", "preference", "genrm-absolute")})
     return NormalizedTask(task, normalized.changes)
@@ -481,9 +481,7 @@ def convert_code(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
         output=DEFAULT_OUTPUT,
         per_case_timeout=CODE_PER_CASE_TIMEOUT,
     )
-    normalized = _scored(
-        row, request, spec, context, resources=(cases,), reasoning_markup=ReasoningMarkupPolicy.REJECT
-    )
+    normalized = _scored(row, request, spec, context, resources=(cases,), reasoning_markup=ReasoningMarkupPolicy.REJECT)
     golden = row.data.get("gold_standard_solution")
     if isinstance(golden, str) and golden.strip():
         package = normalized.task.resources.verifier + (
@@ -529,9 +527,7 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
         spec = JsonSchemaSpec(schema="schema.json", format=SCHEMA_FORMATS[schema_type])
         answer_type = AnswerType.TEXT
     schema_resource = inline_resource("schema.json", json.dumps(schema, ensure_ascii=False).encode())
-    return _scored(
-        row, request, spec, context, resources=(schema_resource,), answer_type=answer_type
-    )
+    return _scored(row, request, spec, context, resources=(schema_resource,), answer_type=answer_type)
 
 
 def convert_rdkit(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -550,9 +546,7 @@ def convert_rdkit(row: RawRow, context: ConversionContext) -> NormalizedTask | I
 def _semantic_tool_action(row: RawRow, request: BlendRequest, context: ConversionContext) -> NormalizedTask:
     conversation = [event.model_dump(mode="json") for event in request.context.events]
     functions = [tool.model_dump(mode="json", exclude_none=True) for tool in request.tools]
-    spec = next_action.next_action_spec(
-        conversation, functions, model=GLM_MODEL, request_timeout=JUDGE_TIMEOUT
-    )
+    spec = next_action.next_action_spec(conversation, functions, model=GLM_MODEL, request_timeout=JUDGE_TIMEOUT)
     answer_type = AnswerType.NATIVE_ACTION if request.tools else AnswerType.TEXT
     normalized = _scored(row, request, spec, context, answer_type=answer_type)
     update: dict[str, Any] = {"tags": ("judge", "tool-use")}
@@ -801,8 +795,6 @@ ABSTENTION_CONTROLS = Controls(negative=abstention_negative)
 TOOL_ACTION_CONTROLS = Controls(negative=tool_action_negative)
 LEAN_CONTROLS = Controls(negative=lean_negative, memory_mb=LEAN_GRADER_MEMORY_MB)
 GENRM_CONTROLS = Controls(negative=genrm_negative)
-MULTICHALLENGE_CONTROLS = Controls(
-    negative=semantic_empty_negative, negative_reward=multichallenge_empty_reward
-)
+MULTICHALLENGE_CONTROLS = Controls(negative=semantic_empty_negative, negative_reward=multichallenge_empty_reward)
 JAILBREAK_CONTROLS = Controls(negative=jailbreak_negative)
 INSTRUCTION_CONTROLS = Controls(negative=semantic_empty_negative)
