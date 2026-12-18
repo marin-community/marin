@@ -2,7 +2,7 @@
   "release": {
     "status": "released",
     "repository": "marin-community/vllm",
-    "tag": "marin-vllm-gpu-mistral5-0df539f37"
+    "tag": "marin-vllm-gpu-mistral5-0df539f37-r2"
   },
   "validation": {
     "status": "passed"
@@ -26,7 +26,7 @@
       ],
       "wheel": {
         "filename": "vllm-0.35.0rc1.dev1031+marin.0df539f37-cp311-abi3-manylinux_2_28_x86_64.whl",
-        "sha256": "5c2191cba1f4ba934c2440a5d3a2c6d8703d65cd5b59793bd7d39fa02f22bc90"
+        "sha256": "a2dfd9969319696059b1e90b1931209041a40546bf21bc46c71f13656a3f906e"
       }
     }
   ]
