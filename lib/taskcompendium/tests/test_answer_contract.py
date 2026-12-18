@@ -90,6 +90,11 @@ def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
         ('Is {"a": 1} valid JSON? Answer yes or no.', ()),
         ("Explain why this is not valid JSON: {a:1}", ()),
         ("Rewrite the paragraph based on the given format: title, then summary.", ()),
+        ("What is 6*7? Reply with the number only. Do not use \\boxed{}.", ()),
+        ("Do not answer in JSON.", ()),
+        ("Do not put your answer in a fenced code block.", ()),
+        ("Never return JSON. Answer in prose.", ()),
+        ("Do not use \\boxed{}. Put your answer inside \\boxed{} instead.", ("boxed",)),
         ("Fit the data to the following format: Name - Age", ()),
     ],
 )

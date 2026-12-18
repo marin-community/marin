@@ -113,6 +113,26 @@ missed demand leaves a convertible row for the source's next recipe revision to 
 """
 
 
+_CLAUSE_BOUNDARY = re.compile(r"[.;:!?\n]")
+_NEGATION = re.compile(
+    r"\b(?:do not|don't|does not|doesn't|do n't|must not|mustn't|should not|shouldn't|never|avoid|without|no need)\b",
+    re.IGNORECASE,
+)
+"""A cue that the clause states what not to do. It is read in the clause before the match, so
+"Reply with the number only. Do not use \boxed{}." states no boxed demand."""
+
+
+def _states_affirmatively(pattern: re.Pattern[str], text: str) -> bool:
+    """Whether ``text`` states a demand for ``pattern`` outside a negated clause."""
+    for match in pattern.finditer(text):
+        boundary = 0
+        for delimiter in _CLAUSE_BOUNDARY.finditer(text, 0, match.start()):
+            boundary = delimiter.end()
+        if _NEGATION.search(text, boundary, match.start()) is None:
+            return True
+    return False
+
+
 def demanded_formats(task: TaskSpec) -> tuple[str, ...]:
     """The format families the task's own conversation text asks the solver to use.
 
@@ -128,7 +148,7 @@ def demanded_formats(task: TaskSpec) -> tuple[str, ...]:
     if final_user is not None:
         parts.append(final_user.content)
     text = "\n".join(parts)
-    return tuple(name for name, pattern in _DEMAND_PATTERNS if pattern.search(text))
+    return tuple(name for name, pattern in _DEMAND_PATTERNS if _states_affirmatively(pattern, text))
 
 
 _AGREEING_FORMATS = MappingProxyType(

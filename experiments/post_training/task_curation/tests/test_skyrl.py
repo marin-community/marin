@@ -18,13 +18,16 @@ from taskcompendium.models import (
     GradingAttempt,
     NoGrader,
     ScriptGrader,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
     grader_environment,
 )
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
+from taskcompendium.pipeline.answer_contract import ANSWER_CONTRACT_CHECK_NAME
+from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection
 from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
+from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
 
@@ -316,6 +319,15 @@ def test_code_task_golden_control_replays_the_known_solution(name):
         "gretel_text_to_sql": "<solution>SELECT v FROM t</solution>",
     }
     assert golden.event == TextMessage(role="assistant", content=expected[name])
+
+
+def test_gretel_text_to_sql_declares_the_stated_solution_tag_contract():
+    """The converter's own instruction asks for `<solution>` tags, so it owns the contract."""
+    task = converted_task(RECIPES["gretel_text_to_sql"], ROWS["gretel_text_to_sql"])
+    assert task.answer_format == StatedFormat()
+    assert "<solution>" in task.context.events[-1].content
+    checks = {check.check: check.status for check in verify_task(task)}
+    assert checks[ANSWER_CONTRACT_CHECK_NAME] is CheckStatus.PASS
 
 
 def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():
