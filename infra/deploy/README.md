@@ -67,8 +67,8 @@ SaaS projects:
 - `infra/pulumi/github` — GitHub repository policy and Actions secret inventory
 
 Iris controllers follow
-[CoreWeave operations](../../docs/ops/coreweave-operations.md). Grafana is
-turned down (its CoreWeave manifest stays at `infra/grafana/k8s/cw-us-east-02a.yaml`).
+[CoreWeave operations](../../docs/ops/coreweave-operations.md). Grafana runs
+from its CoreWeave manifest, `infra/grafana/k8s/cw-us-east-02a.yaml`.
 The inactive GCP Pulumi projects (`infra/ducky`, `infra/grafana`, `infra/loom`,
 `infra/marina`, `infra/xprof`, `infra/cloudsql`, `infra/shellsim`) keep their
 state backend disabled (`file:///dev/null/marin-iac-disabled`).
