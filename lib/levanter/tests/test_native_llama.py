@@ -17,7 +17,8 @@ from levanter.models.llama import LlamaConfig, LlamaLMHeadModel
 from levanter.models.llama_native_lm import NativeLlamaLmConfig
 from levanter.checkpoint import CheckpointerConfig, discover_latest_checkpoint
 from levanter.data.dataset import ListAsyncDataset
-from levanter.data.text.examples import GrugLmExample, named_lm_example_from_grug
+from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.named_examples import named_lm_example_from_grug
 from levanter.eval import TaggedEvaluator
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
