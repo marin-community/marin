@@ -17,13 +17,12 @@ from taskcompendium.convert.answers import mcq_task, source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
-from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from verifyit.spec import JudgeSpec
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import archive_resources
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
@@ -111,7 +110,7 @@ def openqa_references(data: dict) -> tuple[str, ...]:
     return tuple(stripped for answer in answers if (stripped := answer.strip().strip("*").strip()))
 
 
-def convert_openqa(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
+def convert_openqa(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, data = row.data["instruction"], row.data.get("verifier_data")
     if not instruction.strip() or not isinstance(data, dict):
         return source_defect("missing_input", "Instruction and verifier_data are required")
@@ -127,7 +126,6 @@ def convert_openqa(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
             resource.model_copy(update={"path": "source/" + resource.path})
             for resource in archive_resources(row.data).verifier
         ),
-        placement=GraderMachine(environment=required_grader_environment(context)),
     )
     prompt = TextMessage(role="user", content=replace_phrases(instruction, OPENQA_DELIVERY))
     task = conversation_task(row, events=(prompt,), package=package)
@@ -278,10 +276,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     name=name,
                     source=tasktrove_source(config),
                     convert=TaskTroveConverter(config, convert_openqa),
-                    version="4",
+                    version="5",
                     intended_use=IntendedUse.TRAIN,
                     rubric=OPENQA_RUBRIC,
-                    grader=GRADER_PACKAGES,
                 ),
             )
             for name, config, info in openqa

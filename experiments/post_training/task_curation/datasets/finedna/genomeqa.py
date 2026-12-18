@@ -16,14 +16,13 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.genomeqa import EVAL_REPO, EVAL_REVISION
-from taskcompendium.models import SUBSET_LABEL, GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import SUBSET_LABEL, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from taskcompendium.pipeline.sources import raw_input_sha256
-from verifyit.spec import McqSpec
+from verifyit.spec import McqExtraction, McqSpec
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.finedna.genomeqa_overlap import (
     FINEDNA_REPO,
     HOLDOUT_FILE,
@@ -83,7 +82,7 @@ def binary_eval_rows_by_prompt(source_revision: str, eval_revision: str) -> Mapp
     return MappingProxyType({digest: tuple(rows) for digest, rows in audit["binary_rows_by_prompt"].items()})
 
 
-def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     holdouts = binary_eval_rows_by_prompt(row.source.revision, EVAL_REVISION)
     prompt_digest = raw_input_sha256({"prompt": row.data["prompt"]})
     if (eval_rows := holdouts.get(prompt_digest)) is not None:
@@ -97,8 +96,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     if not isinstance(expected, str) or expected.strip().upper() not in labels:
         return source_defect("invalid_reference", "FineDNA MCQ answer_text must name a listed option")
     package = verifyit_package(
-        McqSpec(expected=expected.strip().upper(), options=len(labels)),
-        placement=GraderMachine(environment=required_grader_environment(context)),
+        McqSpec(expected=expected.strip().upper(), options=len(labels), extraction=McqExtraction.FINAL_CHOICE)
     )
     task = conversation_task(row, events=events, package=package)
     return task.model_copy(update={"labels": {**task.labels, SUBSET_LABEL: subtask_id(events[-1].content)}})
@@ -121,10 +119,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="finedna-genomeqa",
                 source=HfSource(FINEDNA_REPO, RELEASE, (SHARD,), SourceFormat.PARQUET, select=is_genomeqa),
                 convert=convert,
-                version="5",
+                version="6",
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=reference_reply),
-                grader=GRADER_PACKAGES,
             ),
             pipeline=process_rows,
         )

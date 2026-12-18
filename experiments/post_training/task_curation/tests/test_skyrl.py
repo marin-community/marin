@@ -13,6 +13,7 @@ import pytest
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import EVIDENCE_PATH, source_evidence
 from taskcompendium.grader import grader_config
+from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     ConversationTrace,
     GradingAttempt,
@@ -22,11 +23,14 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
     grader_environment,
+    verifyit_spec,
 )
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
+from taskcompendium.pipeline.controls import run_controls
+from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection
 from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
+from verifyit.spec import Constraint, IfevalSpec
 
 from experiments.post_training.task_curation.datasets.skyrl import code, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
@@ -329,9 +333,8 @@ def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():
 
 def test_rlvr_ifeval_task_gives_verifyit_normalized_constraints():
     task = converted_task(RECIPES["rlvr_ifeval"], ROWS["rlvr_ifeval"])
-    assert isinstance(task.grader, ScriptGrader)
-    assert grader_environment(task.grader) == fixture_context(RECIPES["rlvr_ifeval"]).grader_environment
-    assert grader_config(task)["constraints"] == [{"name": "punctuation:no_comma", "params": {}}]
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
+    assert verifyit_spec(task.grader) == IfevalSpec((Constraint("punctuation:no_comma", {}),), partial_credit=True)
 
 
 @pytest.mark.parametrize("as_list", [False, True])
@@ -356,11 +359,94 @@ def test_nemotron_task_gives_verifyit_the_ifeval_instructions_without_null_argum
         },
     }
     task = converted_task(RECIPES["nemotron_if"], row)
-    assert isinstance(task.grader, ScriptGrader)
-    assert grader_config(task)["constraints"] == [
-        {"name": "length_constraints:number_paragraphs", "params": {"num_paragraphs": 2}},
-        {"name": "keywords:letter_frequency", "params": {"letter": "q", "let_frequency": 3, "let_relation": "at least"}},
-    ]
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
+    assert verifyit_spec(task.grader) == IfevalSpec(
+        (
+            Constraint("length_constraints:number_paragraphs", {"num_paragraphs": 2}),
+            Constraint("keywords:letter_frequency", {"letter": "q", "let_frequency": 3, "let_relation": "at least"}),
+        ),
+        partial_credit=True,
+    )
+
+
+@pytest.mark.parametrize("name", ["nemotron_if", "rlvr_ifeval"])
+def test_ifeval_empty_control_runs_in_process(name):
+    pipeline = RECIPES[name]
+    assert pipeline.controls is not None
+    report = run_controls(converted_task(pipeline, ROWS[name]), controls=pipeline.controls, machines=None)
+    assert {check.check: check.status for check in report.checks} == {"empty": CheckStatus.PASS}
+
+
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [("a calm haiku about rain.", 1.0), ("a calm haiku, about rain.", 0.5), ("A calm haiku, about rain.", 0.0)],
+)
+def test_ifeval_rewards_the_fraction_of_constraints_a_reply_meets(reply, reward):
+    row = {
+        **ROWS["nemotron_if"],
+        "args": {
+            "instruction_id_list": ["change_case:english_lowercase", "punctuation:no_comma"],
+            "instruction_kwargs": [{}, {}],
+        },
+    }
+    task = converted_task(RECIPES["nemotron_if"], row)
+    result = grade_task(
+        task,
+        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))),
+    )
+    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+
+
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [
+        ("First paragraph.\n* One\n* Two\n\n***\n\nSecond paragraph.", 1.0),
+        ("First paragraph.\n* One\n* Two\n\nSecond paragraph.", 0.5),
+    ],
+)
+def test_nemotron_paragraphs_follow_the_prompts_markdown_divider(reply, reward):
+    """Nemotron prompts separate paragraphs with ``***``; the divider line is no bullet point."""
+    row = {
+        **ROWS["nemotron_if"],
+        "args": {
+            "instruction_id_list": ["length_constraints:number_paragraphs", "detectable_format:number_bullet_lists"],
+            "instruction_kwargs": [{"num_paragraphs": 2}, {"num_bullets": 2}],
+        },
+    }
+    task = converted_task(RECIPES["nemotron_if"], row)
+    result = grade_task(
+        task,
+        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))),
+    )
+    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "passing", "failing"),
+    [
+        ({"func_name": "verify_paragraph_count", "N": 2}, "First.\n***\nSecond.", "First.\n\nSecond."),
+        ({"func_name": "verify_bullet_points", "N": 2}, "**Items:**\n* One\n* Two\n* * *", "* One\n* * *"),
+        (
+            {"func_name": "validate_sections", "N": 2, "section_splitter": "SECTION"},
+            "<<Guide to SECTION 1>>\nSECTION 1\nFirst body.\nSECTION 2\nSecond body.",
+            "<<Guide to SECTION 1>>\nSECTION 1\nFirst body.",
+        ),
+        ({"func_name": "validate_highlighted_sections", "N": 2}, "**First** and **second**.", "**Only one**."),
+    ],
+)
+def test_rlvr_ifeval_grader_accepts_reported_format_cases_and_rejects_ignored_instructions(descriptor, passing, failing):
+    row = {**ROWS["rlvr_ifeval"], "ground_truth": json.dumps(descriptor)}
+    task = converted_task(RECIPES["rlvr_ifeval"], row)
+    positive = grade_task(
+        task,
+        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=passing)))),
+    )
+    negative = grade_task(
+        task,
+        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=failing)))),
+    )
+    assert (positive.status, positive.reward) == (Outcome.GRADED, 1.0)
+    assert (negative.status, negative.reward) == (Outcome.GRADED, 0.0)
 
 
 @pytest.mark.parametrize("name", sorted(PREFERENCE_SOURCES))

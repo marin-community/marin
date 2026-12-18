@@ -62,6 +62,18 @@ DISPATCH_CASES = {
         (FunctionCall("lookup", {"id": 2}),),
         {},
     ),
+    Mode.LITMUS: DispatchCase(
+        {"contract": "contract.json"},
+        "((5.1))",
+        "((9.0))",
+        {
+            "contract.json": (
+                json.dumps(
+                    {"answer_type": "float", "expected_answer": 5.0, "match": {"rule": "abs_window", "abs_tol": 0.2}}
+                ).encode()
+            )
+        },
+    ),
 }
 
 

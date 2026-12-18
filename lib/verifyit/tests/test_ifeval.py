@@ -1321,3 +1321,18 @@ def test_malformed_keyword_members_cannot_silently_disappear(name, key, valid):
     for words in ([], [valid]):
         spec = IfevalSpec((Constraint(name, {key: words}),))
         assert grade_ifeval.grade_ifeval_candidate(spec, "candidate").reward == 1
+
+
+def test_partial_credit_scores_fraction_of_satisfied_constraints(tmp_path):
+    constraints = (
+        Constraint("punctuation:no_comma"),
+        Constraint("change_case:english_lowercase"),
+    )
+    partial = IfevalSpec(constraints, partial_credit=True)
+    strict = IfevalSpec(constraints)
+    candidate = "No commas but Mixed Case."
+    (tmp_path / "answer.txt").write_text(candidate)
+    assert grade_ifeval.grade_ifeval_candidate(strict, candidate).reward == 0.0
+    assert grade_ifeval.grade_ifeval_candidate(partial, candidate).reward == 0.5
+    assert grade_ifeval.grade(partial, tmp_path, tmp_path).reward == 0.5
+    assert grade_ifeval.grade_ifeval_candidate(partial, "").reward == 0.0
