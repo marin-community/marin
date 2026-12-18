@@ -51,6 +51,7 @@ _NATIVE_CHECKPOINT_VERSION = 1
 _NATIVE_MODEL_TYPE = "llama_native"
 _FSDP_AXIS = "data"
 _TENSOR_PARALLEL_AXIS = "model"
+_KV_HEAD_AXIS: Final = "kv_head"
 _REFERENCE_ATTENTION: Final = "reference"
 
 
@@ -147,7 +148,7 @@ class NativeLlamaLmConfig(LlamaConfig):
         if placement.parameter_mapping.get("embed", _FSDP_AXIS) != _FSDP_AXIS:
             raise ValueError("llama_native uses the data axis for FSDP")
         for mapping in (placement.compute_mapping, placement.parameter_mapping):
-            for dimension in ("mlp", "heads", "kv_head", "vocab"):
+            for dimension in ("mlp", "heads", _KV_HEAD_AXIS, "vocab"):
                 if mapping.get(dimension, _TENSOR_PARALLEL_AXIS) != _TENSOR_PARALLEL_AXIS:
                     raise ValueError(f"llama_native uses the model axis for {dimension}")
         return round_axis_for_partitioning(Vocab, {Vocab.name: sharding.model_axis})
@@ -517,11 +518,11 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         if self.native.config.num_kv_heads % model_size:
             raise ValueError("Paged native Llama requires KV heads divisible by tensor parallel size")
         caches = []
-        with hax.axis_mapping({} if model_axis is None else {"kv_head": model_axis}, merge=False):
+        with hax.axis_mapping({} if model_axis is None else {_KV_HEAD_AXIS: model_axis}, merge=False):
             for _ in range(self.native.config.num_layers):
                 cache = KvPageCache.init(
                     spec,
-                    Axis("kv_head", self.native.config.num_kv_heads),
+                    Axis(_KV_HEAD_AXIS, self.native.config.num_kv_heads),
                     Axis("head_size", self.native.config.actual_head_dim),
                     dtype=dtype,
                 )
