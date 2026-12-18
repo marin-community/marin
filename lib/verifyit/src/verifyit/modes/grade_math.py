@@ -284,18 +284,33 @@ def _is_unit_text(content: str) -> bool:
 TERMINAL_TEXT_TAIL = re.compile(r"\}(?:" + TERMINAL_UNIT_POWER + r")?\s*$")
 
 
+class _OverGroup(NamedTuple):
+    text: str
+    index: int
+    rewrote: bool
+    close: str
+
+
+def _text_group_body(text: str, open_brace: int) -> tuple[str, int] | None:
+    """Return ``(content, close_index)`` for the braced group starting at ``open_brace``."""
+    _, offset = _scan_brackets(text[open_brace:])
+    if offset is None:
+        return None
+    close_index = open_brace + offset
+    return text[open_brace + 1 : close_index], close_index
+
+
 def _has_non_unit_text_suffix(text: str) -> bool:
-    """Whether a trailing text group looks like prose or a qualifier rather than a unit."""
+    """Whether an expression ending in a text group contains any non-leading non-unit text group."""
     if not TERMINAL_TEXT_TAIL.search(text):
         return False
     for match in TEXT_COMMAND_OPEN.finditer(text):
         if not text[: match.start()].strip():
             continue
-        brace_start = match.end() - 1
-        _, first_close = _scan_brackets(text[brace_start:])
-        if first_close is None:
+        group = _text_group_body(text, match.end() - 1)
+        if group is None:
             continue
-        content = text[brace_start + 1 : brace_start + first_close]
+        content, _ = group
         if re.fullmatch(TEXT_CONNECTOR_CONTENT, content, re.IGNORECASE):
             continue
         if not _is_unit_text(content):
@@ -308,11 +323,10 @@ def _unwrap_math_text(text: str) -> str:
     match = TEXT_COMMAND_OPEN.match(text)
     if match is None:
         return text
-    brace_start = match.end() - 1
-    _, first_close = _scan_brackets(text[brace_start:])
-    if first_close is None or brace_start + first_close != len(text) - 1:
+    group = _text_group_body(text, match.end() - 1)
+    if group is None or group[1] != len(text) - 1:
         return text
-    inner = text[brace_start + 1 : brace_start + first_close].strip()
+    inner = group[0].strip()
     if not inner or TEXT_MATH_DISALLOWED.search(inner) or not TEXT_MATH_OPERATOR.search(inner):
         return text
     without_commands = re.sub(r"\\[A-Za-z]+", " ", inner)
@@ -327,7 +341,7 @@ def _rewrite_tex_over(text: str) -> str:
     if r"\over" not in text:
         return text
 
-    def rewrite_group(start: int, closer: str | None) -> tuple[str, int, bool, str]:
+    def rewrite_group(start: int, closer: str | None) -> _OverGroup:
         parts: list[str] = []
         over_index: int | None = None
         ambiguous = False
@@ -357,15 +371,18 @@ def _rewrite_tex_over(text: str) -> str:
                 break
             if tok == "{":
                 prev = text[token.start() - 1] if token.start() > 0 else ""
-                inner, index, inner_rewrote, close_tok = rewrite_group(index, "}")
-                keep_braces = not inner_rewrote or not close_tok or (bool(prev) and (prev in "^_}]" or prev.isalpha()))
-                parts.append(f"{{{inner}{close_tok}" if keep_braces else inner)
+                group = rewrite_group(index, "}")
+                index = group.index
+                keep_braces = not group.rewrote or not group.close or (bool(prev) and (prev in "^_}]" or prev.isalpha()))
+                parts.append(f"{{{group.text}{group.close}" if keep_braces else group.text)
             elif tok == r"\{":
-                inner, index, _, close_tok = rewrite_group(index, r"\}")
-                parts.append(rf"\{{{inner}{close_tok}")
+                group = rewrite_group(index, r"\}")
+                index = group.index
+                parts.append(rf"\{{{group.text}{group.close}")
             elif tok.startswith(r"\left"):
-                inner, index, _, close_tok = rewrite_group(index, r"\right")
-                parts.append(f"{tok}{inner}{close_tok}")
+                group = rewrite_group(index, r"\right")
+                index = group.index
+                parts.append(f"{tok}{group.text}{group.close}")
             elif tok == r"\over":
                 if over_index is None:
                     over_index = len(parts)
@@ -376,7 +393,7 @@ def _rewrite_tex_over(text: str) -> str:
                 parts.append(tok)
 
         if over_index is None or ambiguous or (closer is not None and not closing_token):
-            return "".join(parts), index, False, closing_token
+            return _OverGroup("".join(parts), index, False, closing_token)
         numerator = "".join(parts[:over_index]).strip()
         denominator = "".join(parts[over_index + 1 :]).strip()
         if (
@@ -387,11 +404,10 @@ def _rewrite_tex_over(text: str) -> str:
             or numerator.count("[") != numerator.count("]")
             or denominator.count("[") != denominator.count("]")
         ):
-            return "".join(parts), index, False, closing_token
-        return rf"\frac{{{numerator}}}{{{denominator}}}", index, True, closing_token
+            return _OverGroup("".join(parts), index, False, closing_token)
+        return _OverGroup(rf"\frac{{{numerator}}}{{{denominator}}}", index, True, closing_token)
 
-    rewritten, _, _, _ = rewrite_group(0, None)
-    return rewritten
+    return rewrite_group(0, None).text
 
 
 def _has_degree_percent_mismatch(reference: str, candidate: str) -> bool:
@@ -483,11 +499,11 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
     for text_group in text_groups:
         # Unit normalization removes a terminal text-group suffix. It can
         # also swallow any intervening expression up to the final closing brace.
-        _, first_close = _scan_brackets(value[text_group.end() - 1 :])
-        if first_close is None:
+        group = _text_group_body(value, text_group.end() - 1)
+        if group is None:
             return None
-        group_contents = value[text_group.end() : text_group.end() + first_close - 1]
-        suffix = value[text_group.end() + first_close :].strip()
+        group_contents, close_index = group
+        suffix = value[close_index + 1 :].strip()
         terminal_unit_suffix = TERMINAL_UNIT_SUFFIX.fullmatch(suffix)
         if (
             suffix
