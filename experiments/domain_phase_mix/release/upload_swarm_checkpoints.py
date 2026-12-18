@@ -74,8 +74,8 @@ tags:
 
 # MARINER swarm checkpoints: {s["title"]}
 
-The final checkpoints of the {len(runs)} proxy runs of {s["role"]} in *MARINER: Measuring and Modeling Repetition
-Harm for Multi-Epoch Data Mixing*: {s["designs"]} over a 39-bucket partition of the Dolma 3 and Dolmino pools, and
+The final checkpoints of the {len(runs)} proxy runs of {s["role"]} in *[MARINER: Measuring and Modeling Repetition
+Harm for Multi-Epoch Data Mixing](https://arxiv.org/abs/2612.28402)*: {s["designs"]} over a 39-bucket partition of the Dolma 3 and Dolmino pools, and
 ten repeats of the proportional mixture with different seeds. Each run is a {s["model"]}, saved in fp32.
 {s["fit"]}
 
