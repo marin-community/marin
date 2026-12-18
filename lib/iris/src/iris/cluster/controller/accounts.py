@@ -14,7 +14,6 @@ from sqlalchemy import bindparam, func, select
 
 from iris.cluster.controller import reads, writes
 from iris.cluster.controller.auth import ControllerAuth
-from iris.cluster.controller.budget import compute_user_spend
 from iris.cluster.controller.db import ControllerDB
 from iris.cluster.controller.federation_budget import FederationBudgets
 from iris.cluster.controller.schema import jobs_table, tasks_table, user_budgets_table
@@ -142,7 +141,7 @@ def list_user_budgets(
     require_identity()
     with dependencies.db.read_snapshot() as snapshot:
         budgets = reads.list_user_budgets(snapshot)
-        spend = compute_user_spend(snapshot)
+        spend = dependencies.budgets.local_usage(snapshot).spend
     return controller_pb2.Controller.ListUserBudgetsResponse(
         users=[
             controller_pb2.Controller.GetUserBudgetResponse(

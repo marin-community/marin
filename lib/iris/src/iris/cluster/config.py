@@ -895,7 +895,7 @@ class KubernetesProviderConfig(_Config):
 
 class UserBudgetTier(_Config):
     user_ids: list[str] = Field(default_factory=list)
-    budget_limit: int = 0  # resource-value spend before downgrade to BATCH (0 = unlimited)
+    budget_limit: int = 0  # active resource-value spend before a priority downgrade (0 = unlimited)
     max_band: PriorityBandField = 0  # highest band these users may submit to
 
 

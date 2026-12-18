@@ -114,7 +114,9 @@ defaults:
 # Budget tiers by Iris job owner ID. Admin access comes from auth above.
 #
 # Active INTERACTIVE, PRODUCTION, and SYSTEM tasks count toward spend.
-# Only INTERACTIVE tasks can be downgraded to BATCH for exceeding the limit.
+# Active BATCH submissions count toward spend for BATCH-ceiling owners with
+# a positive limit. Overflow downgrades INTERACTIVE to BATCH, or BATCH to
+# SCAVENGER for those BATCH-ceiling owners.
 #
 # At startup, later tiers override earlier ones. Removing an ID leaves its
 # saved budget in place. Users without a saved budget use the defaults.
@@ -170,5 +172,5 @@ user_budgets:
     max_band: PRIORITY_BAND_SCAVENGER
   # Collaborator Batch ceiling.
   - user_ids: [principal:human-089]
-    budget_limit: 0
+    budget_limit: 105000
     max_band: PRIORITY_BAND_BATCH
