@@ -1,6 +1,6 @@
 # GLM-5.3 (AWQ INT4): 743B-A39B MoE, glm-5.3 license, 1M native context, quantized by cyankiwi to
 # compressed-tensors W4A16 AWQ INT4 (454.6 GiB vs 703.7 GiB native FP8). Fits on a single 8x H100
-# node at TP8 (640 GiB HBM) with FP8 KV cache. Served on upstream vLLM 0.35.0 for the glm5_next
+# node at TP8 (640 GiB HBM) with FP8 KV cache. Served on upstream vLLM 0.34.0 for the glm5_next
 # tokenizer mode and glm47 reasoning/tool parsers. Thinking is always on (reasoning_effort: low,
 # high, or max; default max), so thinking-off benchmarks use low.
 name: glm-5.3-awq-int4
@@ -25,7 +25,7 @@ serve:
   reasoning_parser: glm47
   tool_call_parser: glm47
   vllm_source: upstream
-  vllm_version: 0.35.0
+  vllm_version: 0.34.0
   vllm_extra_args:
   - --enable-prefix-caching
   - --tokenizer-mode

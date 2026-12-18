@@ -1,6 +1,6 @@
 # GLM-5.3: 743B-A39B MoE in its official native FP8 checkpoint (703.7 GiB), glm-5.3 license, 1M
 # native context. Brought from origin/agent/atlas-sample-qc and adapted from GB200 TP4 PP2 to two
-# 8x H100 nodes at TP8 x PP2 (16 GPUs, 1,280 GiB HBM) on upstream vLLM 0.35.0 with the glm5_next
+# 8x H100 nodes at TP8 x PP2 (16 GPUs, 1,280 GiB HBM) on upstream vLLM 0.34.0 with the glm5_next
 # tokenizer mode, FP8 KV cache, and glm47 reasoning/tool parsers. Thinking is always on
 # (reasoning_effort: low, high, or max; default max), so thinking-off benchmarks use low.
 name: glm-5.3
@@ -26,7 +26,7 @@ serve:
   reasoning_parser: glm47
   tool_call_parser: glm47
   vllm_source: upstream
-  vllm_version: 0.35.0
+  vllm_version: 0.34.0
   vllm_extra_args:
   - --enable-prefix-caching
   - --tokenizer-mode

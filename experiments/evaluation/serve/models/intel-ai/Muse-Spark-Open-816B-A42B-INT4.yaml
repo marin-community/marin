@@ -2,7 +2,7 @@
 # experts top-8, 1M native context), muse-model-license. Uses Intel's ungated AutoRound W4A16
 # quantization (int4, group_size 128, symmetric on routed experts; attention, router, embeddings,
 # lm_head, and vision/audio towers kept in BF16) at 465.5 GiB instead of the gated 1,531 GiB BF16 or
-# Blackwell-only NVFP4 checkpoints. Fits on one 8x H100 node at TP8 on upstream vLLM 0.35.0, served
+# Blackwell-only NVFP4 checkpoints. Fits on one 8x H100 node at TP8 on upstream vLLM 0.34.0, served
 # text-only with the muse reasoning and tool-call parsers. The template cannot disable reasoning
 # (levels: low/medium/high/xhigh, default xhigh), so thinking-off benchmarks use low.
 name: muse-spark-open-816b-a42b-int4
@@ -28,7 +28,7 @@ serve:
   reasoning_parser: muse
   tool_call_parser: muse
   vllm_source: upstream
-  vllm_version: 0.35.0
+  vllm_version: 0.34.0
   vllm_extra_args:
   - --enable-prefix-caching
 agent:

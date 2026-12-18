@@ -3,8 +3,9 @@
 # No separate community AWQ/GPTQ/W4A16 quant exists on HF; per the vLLM recipe, Hopper has no FP4/FP8
 # block-scaled tensor cores so vLLM runs the native checkpoint's experts as W4A16/W8A16 GEMMs with
 # BF16 activations. Served text-only on one 8x H100 node at TP8 (which also shards MoE experts EP8)
-# with 131,072 context on upstream vLLM 0.35.0. The repo ships mtp.safetensors outside its weight
-# index, so weights are staged to local disk.
+# with 131,072 context. Inkling2 requires CUDA 13.2 wheels (Marin's upstream release default is
+# cu129 / vLLM 0.34.0), so this pins the same upstream nightly as Inkling-2-Small.yaml. The repo
+# ships mtp.safetensors outside its weight index, so weights are staged to local disk.
 name: inkling-2-small-h100
 location: thinkingmachines/Inkling-2-Small
 revision: 885d78bfca61a7e9a498e33cfa7ad35850533b8c
@@ -28,7 +29,11 @@ serve:
   reasoning_parser: inkling
   tool_call_parser: inkling
   vllm_source: upstream
-  vllm_version: 0.35.0
+  vllm_version: 0.34.1rc1.dev13+g12eb1d4ee
+  vllm_nightly:
+    commit: 12eb1d4eec9288b21f5d6d0ac31ffe84f47d91da
+    torch_backend: cu132
+    cuda_toolchain_version: 13.2.78
   # Inkling's template defaults to high (0.9); serve xhigh (0.99) by default so agent harnesses use it too,
   # while per-request overrides such as reasoning_effort=none still win.
   vllm_extra_args:
