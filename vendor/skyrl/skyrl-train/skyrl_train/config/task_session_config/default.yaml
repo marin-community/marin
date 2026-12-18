@@ -103,29 +103,9 @@ lcb:
       startup_timeout: 600
       cleanup_timeout: null
 
-searchcode:
-  machine: *python_machine
-
-text_to_sql:
-  machine: *python_machine
-
 gsm8k:
   # Select final_line when only a completed response's last #### line should earn reward.
   reward_method: strict
-
-text2sql:
-  db_path: "/home/ray/default/sql_data"
-  machine: *python_machine
-
-llm_as_a_judge:
-  model: "gpt-4o-mini"
-  base_url: null
-
-search:
-  log_requests: false
-  search_url: "http://127.0.0.1:8000/retrieve"
-  topk: 3
-  timeout: 30
 
 # Judge endpoints belong to the verifier. Task execution uses Shellbox machines.
 nemotron_ultra:
