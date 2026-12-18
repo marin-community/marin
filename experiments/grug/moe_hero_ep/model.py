@@ -1558,6 +1558,8 @@ class Transformer(eqx.Module):
         }
         if "overflow_rounds" in stacked_router_stats:
             router_metrics["overflow_rounds_per_layer"] = stacked_router_stats["overflow_rounds"]
+        if captured is not None:
+            router_metrics["replayed_tokens"] = jnp.sum(captured & _flatten_tokens(valid)[:, None], dtype=jnp.int32)
         hidden = self.final_gated_norm(self.final_norm(hidden))
         return hidden, router_metrics
 
