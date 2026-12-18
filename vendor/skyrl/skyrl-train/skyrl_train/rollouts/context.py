@@ -165,6 +165,7 @@ class TrainingContext:
         self._grader_report = grader_report
         self.mode = TrainingType.SYNC if config.max_staleness_steps == 0 else TrainingType.ASYNC
         self._policy_step = 0
+        self.dispatched_groups = 0
         self._buffer = buffer
         self._payloads = payloads
         self._admission = content_policy.admission
@@ -175,7 +176,7 @@ class TrainingContext:
         self._running: set[asyncio.Task] = set()
         self._dispatcher: asyncio.Task | None = None
         self._monitor: asyncio.Task | None = None
-        self._failure: asyncio.Future | None = None
+        self._failure: asyncio.Future[Exception] | None = None
         self._submission_allowed = asyncio.Event()
         self._submission_allowed.set()
 
@@ -306,6 +307,11 @@ class TrainingContext:
                 {"training": summary["subsets"], "training_tasks": summary["tasks"]},
             )
 
+    @property
+    def policy_step(self) -> int:
+        """Training step currently open for rollout leases."""
+        return self._policy_step
+
     async def pause_for_evaluation(self, *, overlap: bool) -> int:
         """Pause new dispatch and report how many groups were running at the boundary."""
         self._submission_allowed.clear()
@@ -317,7 +323,7 @@ class TrainingContext:
     def raise_if_failed(self) -> None:
         """Surface failures even when the last evaluation has no subsequent batch."""
         if self._failure is not None and self._failure.done():
-            self._failure.result()
+            raise self._failure.result()
 
     def resume(self) -> None:
         self._submission_allowed.set()
@@ -501,6 +507,7 @@ class TrainingContext:
                 task = RolloutTask(lease, prompt, request)
                 self._in_flight[lease.lease_id] = task
                 running = asyncio.create_task(self._run(task))
+                self.dispatched_groups += 1
                 self._running.add(running)
                 running.add_done_callback(self._running.discard)
         except Exception as error:
@@ -535,10 +542,10 @@ class TrainingContext:
             del self._in_flight[task.lease.lease_id]
 
     def _fail(self, error: Exception) -> None:
-        logger.opt(exception=error).error("Rollout dispatch failed; training will stop")
+        logger.opt(exception=error).error("Rollout dispatch failed")
         assert self._failure is not None
         if not self._failure.done():
-            self._failure.set_exception(error)
+            self._failure.set_result(error)
 
     async def wait(self, awaitable: Awaitable[_T]) -> _T:
         """Await ``awaitable`` unless a rollout task fails first, then raise that failure."""
@@ -548,4 +555,4 @@ class TrainingContext:
         if work.done():
             return work.result()
         work.cancel()
-        return self._failure.result()
+        raise self._failure.result()

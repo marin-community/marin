@@ -162,9 +162,9 @@ class RolloutWorker:
 class RolloutWorkerPool:
     """Rollout worker actors that the trainer uses as its trajectory runner.
 
-    Each training task or ``run`` request goes whole to the least-loaded worker; training tasks write their groups
-    straight to the rollout buffer. Evaluation uses the same pool and blocks new training submissions.
-    Active training requests drain first unless the runner permits overlap. A request fails with
+    The least-loaded worker takes each request. Training tasks write their groups straight to the rollout buffer.
+    Evaluation shares the pool. By default it waits for active training requests and blocks new ones.
+    With overlap enabled, workers accept both kinds of request during evaluation. A request fails with
     ``RolloutWorkerStalledError`` when its worker completes nothing for the progress timeout.
 
     Workers default to the driver node. Spread placement distributes their memory use across Ray nodes.
@@ -259,7 +259,7 @@ class RolloutWorkerPool:
         eval_step: int,
         val_set_name: str | None = None,
     ) -> None:
-        """Give evaluation priority and begin one frozen session."""
+        """Begin one frozen session, draining training first when overlap is disabled."""
         async with self._routing:
             if self._eval_session_active:
                 raise RuntimeError("an eval session is already active")
@@ -297,7 +297,7 @@ class RolloutWorkerPool:
 
     def _training_worker(self) -> int | None:
         """The least-loaded worker that may take training work now, if any."""
-        if self._eval_session_active:
+        if self._eval_session_active and not self._spec.config.trainer.overlap_eval_with_rollouts:
             return None
         return min(range(len(self._actors)), key=self._pending.__getitem__, default=None)
 
