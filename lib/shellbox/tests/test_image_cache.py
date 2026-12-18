@@ -13,7 +13,11 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from shellbox.backends.local.images import prepare_local_image
+from shellbox.backends.local.images import (
+    UNPACK_CACHE_SUBDIR,
+    UNPACK_TREE_PREFIX,
+    unpack_cached_rootfs,
+)
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
 from shellbox.image import DockerfileSource, ImageCache, PreparedImage, RegistryImage, prepared_image_workdir
 from shellbox.machine import UnsupportedMachineSpec
@@ -73,12 +77,9 @@ def layered_oci_image(oci_image):
     )
 
 
-def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_path, layered_oci_image):
-    umoci = shutil.which("umoci")
-    if umoci is None:
-        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
-    first = prepare_local_image(layered_oci_image, tmp_path / "first", umoci=Path(umoci))
-    second = prepare_local_image(layered_oci_image, tmp_path / "second", umoci=Path(umoci))
+def test_local_image_unpack_applies_layers_and_keeps_each_unpack_independent(tmp_path, layered_oci_image, umoci_path):
+    first = unpack_cached_rootfs(layered_oci_image, tmp_path / "first", umoci_path)
+    second = unpack_cached_rootfs(layered_oci_image, tmp_path / "second", umoci_path)
     assert (first.root / "data/payload").read_bytes() == b"original"
     assert not (first.root / "data/deleted").exists()
     (first.root / "data/payload").write_bytes(b"changed")
@@ -88,12 +89,68 @@ def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_pat
     assert first.entrypoint + first.arguments == ("/bin/service", "--foreground", "--port", "8000")
 
 
+def unpacked_tree(cache: Path, image: PreparedImage) -> Path:
+    """The digest-keyed tree ``unpack_cached_rootfs`` publishes for ``image``."""
+    return cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}"
+
+
 def test_local_image_refuses_nonroot_default_user_before_unpack(tmp_path, oci_image):
     image = oci_image((), {"User": "1000:1000"})
-    destination = tmp_path / "unpacked"
+    cache = tmp_path / UNPACK_CACHE_SUBDIR
     with pytest.raises(UnsupportedMachineSpec):
-        prepare_local_image(image, destination, umoci=tmp_path / "must-not-run")
-    assert not destination.exists()
+        unpack_cached_rootfs(image, cache, umoci=tmp_path / "must-not-run")
+    assert not unpacked_tree(cache, image).exists()
+
+
+def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(
+    tmp_path, layered_oci_image, umoci_unpack_calls, umoci_path
+):
+    """Two callers of one digest share one cached rootfs; only the first unpacks."""
+    image = layered_oci_image
+    cache = tmp_path / UNPACK_CACHE_SUBDIR
+    calls = umoci_unpack_calls
+    first = unpack_cached_rootfs(image, cache, umoci_path)
+    second = unpack_cached_rootfs(image, cache, umoci_path)
+    assert len(calls) == 1, "the second caller must reuse the digest-keyed tree, not unpack again"
+    assert first.root == second.root == unpacked_tree(cache, image) / "rootfs"
+    assert (first.root / "data/payload").read_bytes() == b"original"
+    assert first.environment == second.environment
+
+
+def test_unpack_cache_failed_owner_removes_its_tree(tmp_path, layered_oci_image, monkeypatch):
+    """An owner whose unpack fails removes the partial tree, so no waiter verifies it."""
+
+    def failed_unpack(args, *rest, **kwargs):
+        directory = Path(args[-1])
+        (directory / "rootfs").mkdir(parents=True)
+        (directory / "rootfs" / "partial").write_text("half-written")
+        raise RuntimeError("unpack exploded")
+
+    monkeypatch.setattr(subprocess, "run", failed_unpack)
+    cache = tmp_path / UNPACK_CACHE_SUBDIR
+    with pytest.raises(RuntimeError, match="unpack exploded"):
+        unpack_cached_rootfs(layered_oci_image, cache, tmp_path / "umoci")
+    assert not unpacked_tree(
+        cache, layered_oci_image
+    ).exists(), "the failed owner's partial tree must be removed before the lock releases"
+
+
+def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(
+    tmp_path, layered_oci_image, umoci_unpack_calls, umoci_path
+):
+    """A SIGKILLed owner leaves an unverified tree; the next holder wipes it and unpacks."""
+    cache = tmp_path / UNPACK_CACHE_SUBDIR
+    tree = unpacked_tree(cache, layered_oci_image)
+    # A killed owner's partial tree: files landed, but no umoci.json.
+    (tree / "rootfs").mkdir(parents=True)
+    (tree / "rootfs" / "partial").write_text("half-written")
+    cached = unpack_cached_rootfs(layered_oci_image, cache, umoci_path)
+    # The holder re-unpacked rather than trusting the partial tree.
+    assert not (cached.root / "partial").exists()
+    assert (tree / "umoci.json").is_file()
+    # The rebuilt tree verifies, so the next caller reuses it instead of unpacking.
+    assert unpack_cached_rootfs(layered_oci_image, cache, umoci_path).root == cached.root
+    assert len(umoci_unpack_calls) == 1, "the rebuilt tree must verify for the second caller"
 
 
 @pytest.mark.parametrize("tampering", ["config", "tag", "manifest-path"])
@@ -112,10 +169,10 @@ def test_local_image_rejects_changed_or_invalid_identity_before_unpack(tmp_path,
         index = json.loads((image.layout / "index.json").read_text())
         index["manifests"][0]["digest"] = invalid_digest
         (image.layout / "index.json").write_text(json.dumps(index))
-    destination = tmp_path / "unpacked"
+    cache = tmp_path / "unpacked"
     with pytest.raises(ValueError):
-        prepare_local_image(image, destination, umoci=tmp_path / "must-not-run")
-    assert not destination.exists()
+        unpack_cached_rootfs(image, cache, tmp_path / "must-not-run")
+    assert not unpacked_tree(cache, image).exists()
 
 
 def test_pinned_registry_image_reuses_verified_local_layout_offline(tmp_path, layered_oci_image, monkeypatch):
