@@ -43,16 +43,23 @@ def tokenizer_from_manifest(manifest_path: str):
     return load_tokenizer(str(root))
 
 
-def rendered_token_lengths(rendered_root: str, tokenizer, workers: int) -> list[int]:
-    shards = sorted(
+def data_files(root: str, suffix: str) -> list[StoragePath]:
+    """Every file with *suffix* under *root*, skipping the dot-directories of bookkeeping files."""
+    base = StoragePath(root)
+    return sorted(
         (
             directory / name
-            for directory, _, names in StoragePath(rendered_root).walk()
+            for directory, _, names in base.walk()
             for name in names
-            if name.endswith(".parquet")
+            if name.endswith(suffix)
+            and not any(part.startswith(".") for part in StoragePath(directory / name).relative_to(base).split("/"))
         ),
         key=str,
     )
+
+
+def rendered_token_lengths(rendered_root: str, tokenizer, workers: int) -> list[int]:
+    shards = data_files(rendered_root, ".parquet")
 
     def read_shard(path):
         with path.open("rb") as stream:
@@ -93,15 +100,7 @@ def measure_tokens(args) -> dict:
 
 
 def v3_problem_sets(download_root: str, workers: int) -> dict[str, dict]:
-    files = sorted(
-        (
-            directory / name
-            for directory, _, names in StoragePath(download_root).walk()
-            for name in names
-            if name.endswith(".jsonl")
-        ),
-        key=str,
-    )
+    files = data_files(download_root, ".jsonl")
 
     decoder = msgspec.json.Decoder()
 
