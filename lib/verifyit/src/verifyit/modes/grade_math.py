@@ -371,12 +371,9 @@ def _rewrite_tex_over(text: str) -> str:
     if r"\over" not in text:
         return text
 
-    class _DepthExceeded(Exception):
-        pass
-
     def rewrite_group(start: int, closer: str | None, depth: int) -> _OverGroup:
         if depth > MAX_TEX_OVER_DEPTH:
-            raise _DepthExceeded
+            raise SyntaxError("excessive nesting in LaTeX \\over expression")
         parts: list[str] = []
         over_index: int | None = None
         ambiguous = False
@@ -448,10 +445,7 @@ def _rewrite_tex_over(text: str) -> str:
             return _OverGroup("".join(parts), index, False, closing_token)
         return _OverGroup(rf"\frac{{{numerator}}}{{{denominator}}}", index, True, closing_token)
 
-    try:
-        return rewrite_group(0, None, 0).text
-    except _DepthExceeded:
-        return text
+    return rewrite_group(0, None, 0).text
 
 
 def _has_degree_percent_mismatch(reference: str, candidate: str) -> bool:
@@ -1232,7 +1226,10 @@ def _grade_math_candidate(spec: MathSpec, candidate: str, parse_candidate: Calla
             return scored(0.0, extracted=candidate, expected=spec.expected)
         parse_timeout = _timeout()
         with _deadline_phase(MATH_DEADLINE_REFERENCE_PARSE):
-            expected_text = with_timeout(parse_timeout)(_prepare_math_latex)(spec.expected)
+            try:
+                expected_text = with_timeout(parse_timeout)(_prepare_math_latex)(spec.expected)
+            except SyntaxError as error:
+                raise InvalidTask(f"math-verify cannot parse boxed reference {spec.expected!r}") from error
             expected = _math_verify_parse(
                 f"\\boxed{{{expected_text}}}", parsing_timeout=parse_timeout, raise_on_error=True
             )
