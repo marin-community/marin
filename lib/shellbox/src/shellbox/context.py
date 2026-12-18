@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine, Iterable, Iterator
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from types import TracebackType
 from typing import Any
 
@@ -20,7 +21,7 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from shellbox.process_session import ClosableResource, await_cleanup, finish_owned, own_cleanup
-from shellbox.task import MachineFactory, Task, TaskSpec
+from shellbox.task import MachineFactory, QueuedStartFactory, QueuedTaskStartFactory, Task, TaskSpec
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,7 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
     def _startup_timeout(self) -> float | None: ...
 
     @abstractmethod
-    def _candidates(self) -> Iterator[tuple[Backend, Coroutine[Any, Any, Resource]]]: ...
+    def _candidates(self) -> Iterator[tuple[Backend, Callable[[asyncio.Event], Coroutine[Any, Any, Resource]]]]: ...
 
     async def __aenter__(self) -> Resource:
         return await self._enter()
@@ -151,8 +152,7 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
             raise RuntimeError("A machine lease can only be entered once")
         self._context._leases.add(self)
         try:
-            async with asyncio.timeout(self._startup_timeout()):
-                return await self._start()
+            return await self._start()
         except BaseException:
             if self._closing is None:
                 self._context._leases.discard(self)
@@ -160,13 +160,34 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
                 self._on_cleanup_error(CleanupPending("Shellbox is cleaning up an interrupted startup"))
             raise
 
+    async def _await_startup(self, creation: asyncio.Task[Resource], admitted: asyncio.Event) -> Resource:
+        """Wait out an admission queue untimed, then bound the start's own work by the budget.
+
+        A factory reports admission through ``admitted`` when its start leaves any
+        node-level queue, so a start that waited behind other machines keeps its whole
+        startup budget. A factory without a queue reports admission before it starts.
+        """
+        timeout = self._startup_timeout()
+        if timeout is None:
+            return await asyncio.shield(creation)
+        waiting = asyncio.create_task(admitted.wait())
+        try:
+            await asyncio.wait((creation, waiting), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiting.cancel()
+        if creation.done():
+            return creation.result()
+        async with asyncio.timeout(timeout):
+            return await asyncio.shield(creation)
+
     async def _start(self) -> Resource:
         last_refusal: Exception | None = None
         last_provider_failure: MachineStartupRefused | None = None
         for backend, create in self._candidates():
-            self._creation = asyncio.create_task(create)
+            admitted = asyncio.Event()
+            self._creation = asyncio.create_task(create(admitted))
             try:
-                resource = await asyncio.shield(self._creation)
+                resource = await self._await_startup(self._creation, admitted)
             except (UnsupportedMachineSpec, MachineStartupRefused) as error:
                 if self._closing is not None or self._context._closing:
                     raise
@@ -175,6 +196,11 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
                 if isinstance(error, MachineStartupRefused) and error.failure is not None:
                     last_provider_failure = error
             except asyncio.CancelledError:
+                self._begin_close()
+                raise
+            except TimeoutError:
+                # The startup budget expired while the creation still runs: own it,
+                # so a machine that arrives after the failure is closed, not leaked.
                 self._begin_close()
                 raise
             else:
@@ -244,10 +270,10 @@ class _MachineLease(_Lease[Machine, MachineSpec]):
     def _startup_timeout(self) -> float | None:
         return self.spec.startup_timeout
 
-    def _candidates(self) -> Iterator[tuple[Backend, Coroutine[Any, Any, Machine]]]:
+    def _candidates(self) -> Iterator[tuple[Backend, Callable[[asyncio.Event], Coroutine[Any, Any, Machine]]]]:
         spec = _with_cpu_limit_env(self.spec)
         for factory in self._context._matching_factories(spec):
-            yield factory.backend, factory.create(spec)
+            yield factory.backend, partial(_create_queued, factory, spec)
 
 
 class _TaskLease(_Lease[Task, TaskSpec]):
@@ -256,14 +282,30 @@ class _TaskLease(_Lease[Task, TaskSpec]):
     def _startup_timeout(self) -> float | None:
         return self.spec.primary_container.machine.startup_timeout
 
-    def _candidates(self) -> Iterator[tuple[Backend, Coroutine[Any, Any, Task]]]:
+    def _candidates(self) -> Iterator[tuple[Backend, Callable[[asyncio.Event], Coroutine[Any, Any, Task]]]]:
         containers = tuple(
             replace(container, machine=_with_cpu_limit_env(container.machine)) for container in self.spec.containers
         )
         spec = replace(self.spec, containers=containers)
         for factory in self._context._factories:
             if factory.matches_task(spec):
-                yield factory.backend, factory.create_task(spec)
+                yield factory.backend, partial(_create_task_queued, factory, spec)
+
+
+async def _create_queued(factory: MachineFactory, spec: MachineSpec, admitted: asyncio.Event) -> Machine:
+    """Create a machine, reporting when its start leaves any admission queue."""
+    if isinstance(factory, QueuedStartFactory):
+        return await factory.create_queued(spec, admitted)
+    admitted.set()
+    return await factory.create(spec)
+
+
+async def _create_task_queued(factory: MachineFactory, spec: TaskSpec, admitted: asyncio.Event) -> Task:
+    """Start a grouped task, reporting when its primary leaves any admission queue."""
+    if isinstance(factory, QueuedTaskStartFactory):
+        return await factory.create_task_queued(spec, admitted)
+    admitted.set()
+    return await factory.create_task(spec)
 
 
 def _with_cpu_limit_env(spec: MachineSpec) -> MachineSpec:

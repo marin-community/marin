@@ -1395,6 +1395,8 @@ class LocalMachineFactory(MachineFactory):
     with different caches on one node do not share slots, and a start takes one slot, which a
     grouped task holds for its primary, before it begins and keeps until its machine is destroyed.
     ``admission_limit`` sizes that cap from the node's memory limit and one machine's reservation.
+    A start waiting for a slot is not startup work: ``create_queued`` reports admission and the
+    caller's startup budget starts there.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
     must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
@@ -1480,10 +1482,26 @@ class LocalMachineFactory(MachineFactory):
         return True
 
     async def create(self, spec: MachineSpec) -> LocalMachine:
-        task = await self.create_task(single_container_task(spec))
+        task = await self._start_task(single_container_task(spec), admitted=None)
+        return cast(LocalMachine, task.primary)
+
+    async def create_queued(self, spec: MachineSpec, admitted: asyncio.Event) -> LocalMachine:
+        """Start a machine and set ``admitted`` once it leaves the node's admission queue.
+
+        Starts queue behind the node's concurrent-machine cap, so a caller that
+        bounds startup work waits for ``admitted`` before its budget starts and a
+        start queued behind other machines keeps its whole budget.
+        """
+        task = await self._start_task(single_container_task(spec), admitted=admitted)
         return cast(LocalMachine, task.primary)
 
     async def create_task(self, spec: TaskSpec) -> Task:
+        return await self._start_task(spec, admitted=None)
+
+    async def create_task_queued(self, spec: TaskSpec, admitted: asyncio.Event) -> Task:
+        return await self._start_task(spec, admitted=admitted)
+
+    async def _start_task(self, spec: TaskSpec, *, admitted: asyncio.Event | None) -> Task:
         """Start named containers with private filesystems and one network."""
         for container in spec.containers:
             _check_spec(container.machine)
@@ -1510,13 +1528,13 @@ class LocalMachineFactory(MachineFactory):
 
         try:
             aliases = "127.0.0.1 localhost " + " ".join(container.name for container in spec.containers) + "\n"
-            primary_machine = await self._create_admitted(primary.machine, aliases)
+            primary_machine = await self._create_admitted(primary.machine, admitted, aliases)
             members.append(primary_machine)
             containers = {primary.name: primary_machine}
             for container in spec.containers:
                 if container.name == primary.name:
                     continue
-                member = await self._create_admitted(container.machine, aliases, peer=primary_machine)
+                member = await self._create_admitted(container.machine, None, aliases, peer=primary_machine)
                 members.append(member)
                 containers[container.name] = member
             task = Task(containers, spec, close)
@@ -1566,6 +1584,7 @@ class LocalMachineFactory(MachineFactory):
     async def _create_admitted(
         self,
         spec: MachineSpec,
+        admitted: asyncio.Event | None,
         aliases: str | None,
         *,
         peer: LocalMachine | None = None,
@@ -1576,6 +1595,8 @@ class LocalMachineFactory(MachineFactory):
         factories sharing one image cache on a node run no more concurrent starts
         than its memory reserves room for. The kernel drops the slot's lock if the
         holder dies, so an OOM-killed worker frees its slots without running cleanup.
+        ``admitted`` is set as soon as the slot is granted: that is where a caller's
+        startup budget starts, so the queue wait is not startup work.
 
         A grouped task holds one slot, for its primary, and its peers start inside
         that slot: a slot per container would let two concurrent two-container tasks
@@ -1584,6 +1605,8 @@ class LocalMachineFactory(MachineFactory):
         if peer is not None:
             return await self._create(spec, peer._bwrap, peer=peer, aliases=aliases)
         handle = await self.admission.acquire()
+        if admitted is not None:
+            admitted.set()
         try:
             machine = await self._create_primary(spec, aliases or "")
         except BaseException:
