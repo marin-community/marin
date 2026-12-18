@@ -82,6 +82,7 @@ from verifyit.spec import (
 
 from experiments.post_training.glm import GLM_MODEL
 from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import reasoning_gym_answer_format
+from experiments.post_training.task_curation.datasets.reasoning_gym.tasks import entry_reference_defect
 
 VERIFIER_REVISION = "d8b6e8c163def3660e9d3072c1c174226a1709fa"
 """The NeMo Gym revision whose agents grade the pinned Ultra blends."""
@@ -279,9 +280,55 @@ JAILBREAK_POLICY_REQUIREMENTS = {
     ),
 }
 INVALID_REASONING_GYM_ROWS = {
-    "3fb53469-5bbd-4b76-b449-c0414766f760": (
-        "The stored tsumego move I10 captures no stones: the target white chain retains liberties I13 and J12"
-    )
+    # One tsumego entry under its rlvr1, rlvr2 and mopd uuids.
+    **dict.fromkeys(
+        (
+            "3fb53469-5bbd-4b76-b449-c0414766f760",
+            "2972c228-2726-4380-91d1-e707cabb5225",
+            "5c3835ec-bcea-400c-a0c1-32e87fe19fc1",
+        ),
+        "The stored tsumego move I10 captures no stones: the target white chain retains liberties I13 and J12",
+    ),
+    # One family_relationships entry under its rlvr1, rlvr2 and mopd uuids.
+    **dict.fromkeys(
+        (
+            "853fcbf6-5484-4620-92d9-422aa92febba",
+            "2d792eab-5635-4438-b4c6-0896e21f975f",
+            "898e656c-ee33-4947-bf28-79c5915e21b3",
+        ),
+        "The row asks what Elizabeth is to Lily and stores mother-in-law, Lily's relation to Elizabeth; Elizabeth is "
+        "married to Lily's son Harry, so she is Lily's daughter-in-law",
+    ),
+    "6fb6886c-3c12-44cf-8ef1-d6951e3f2560": (
+        "The row asks what Olivia is to Finn and stores father-in-law, Finn's relation to Olivia; Olivia is married to "
+        "Finn's son Harry, so she is Finn's daughter-in-law"
+    ),
+    # Five knight_swap entries, one of them under its rlvr1, rlvr2 and mopd uuids.
+    **dict.fromkeys(
+        (
+            "d329ec51-b943-4374-a922-05ef90c0dde4",
+            "08278e5b-ef92-4a66-8132-3c68f18ab030",
+            "3634bc55-aa3b-42ce-9add-e8c60279ec0c",
+        ),
+        "The row stores No, but on the squares the question shows the knights swap in 20 moves; the "
+        "generator removed the knight move A2-C3 from the board it scores on",
+    ),
+    "b8ac6344-c005-4900-b387-a0d1a270a18e": (
+        "The row stores No, but on the squares the question shows the knights swap in 6 moves; the "
+        "generator removed the knight move B2-D1 from the board it scores on"
+    ),
+    "a7095cc0-bad3-48e4-b868-d05465a3ed6d": (
+        "The row stores No, but on the squares the question shows the knights swap in 10 moves; the "
+        "generator removed the knight move B1-D2 from the board it scores on"
+    ),
+    "62367bc9-01e1-4f91-9a5d-cd9d9eab4c4a": (
+        "The row stores No, but on the squares the question shows the knights swap in 14 moves; the "
+        "generator removed the knight move B3-D2 from the board it scores on"
+    ),
+    "cf774b33-6f74-436a-a6e9-585360fcbec1": (
+        "The row stores No, but on the squares the question shows the knights swap in 22 moves; the "
+        "generator removed the knight move A3-B1 from the board it scores on"
+    ),
 }
 INVALID_CODE_ROWS = {
     "2a48b444-3b6f-498c-ba55-b9d6be73a0ed": (
@@ -539,6 +586,8 @@ def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> Normalized
     dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
     if not isinstance(dataset, str) or not dataset:
         return source_defect("invalid_reasoning_gym_metadata", "A Reasoning Gym entry must name its source dataset")
+    if defect := entry_reference_defect(dataset, request.contract.get("answer"), metadata):
+        return defect
     normalized = _scored(row, request, REASONING_GYM_GRADE, context)
     task = normalized.task.model_copy(update={"answer_format": reasoning_gym_answer_format(dataset)})
     return replace(normalized, task=task)
