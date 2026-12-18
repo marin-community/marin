@@ -12,9 +12,7 @@ from rolloutengine.models import ModelTurn
 
 
 def _task(answer: str = "12") -> TaskSpec:
-    task = math_answer_task(
-        source_row("fixture", "fixture-v1", 0, "test"), prompt="Compute 3 times 4.", answer=answer
-    )
+    task = math_answer_task(source_row("fixture", "fixture-v1", 0, "test"), prompt="Compute 3 times 4.", answer=answer)
     assert isinstance(task, TaskSpec)
     return task
 

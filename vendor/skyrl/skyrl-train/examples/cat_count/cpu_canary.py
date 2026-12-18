@@ -8,10 +8,10 @@ import time
 from pathlib import Path
 
 import torch
-from skyrl_gym.envs.cat_count.reward import TARGET_WORD
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
+TARGET_WORD = "cat"
 PROMPT = f"Reply with the word {TARGET_WORD} exactly {{N}} times, separated by single spaces. Nothing else."
 TEMPLATE = PROMPT.replace(f"word {TARGET_WORD}", "word {W}")
 OTHER_WORDS = ["dog", "bird", "fox", "cow", "pig", "owl", "bee", "ant"]

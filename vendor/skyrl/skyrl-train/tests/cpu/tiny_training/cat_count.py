@@ -2,22 +2,22 @@
 
 import json
 import os
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
 from examples.cat_count.cpu_canary import HELD_OUT_N, PROMPT, TRAIN_N
 from omegaconf import DictConfig, OmegaConf
-from rolloutengine.models import ModelTurn
+from rolloutengine.harness.core import HarnessContext
+from rolloutengine.models import ModelTurn, Transition
 from taskcompendium.grading_result import GradeResult, Outcome
-from skyrl_gym.answer_tasks import grade_cat_count
-from skyrl_gym.task_records import TaskTransition
-from skyrl_gym.task_sessions import AnswerTaskSession
+from taskcompendium.models import TaskSpec
+from skyrl_gym.task_records import StepReward
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.utils.algorithm_registry import AdvantageEstimatorRegistry
 
 from skyrl_train.config.rollout_validation import EntrypointOperation
 from tests.cpu.tiny_training.experiment import TinyGenerateExp, run_tiny_training, run_with_exp
+from tests.cpu.tiny_training.rows import exact_task, write_rows as write_rows_file
 
 FAST_STEPS = 10
 RUN_TIMEOUT_SECONDS = 300
@@ -29,22 +29,11 @@ def flipped_grpo(**kwargs):
 
 
 def write_rows(path: Path, ns: list[int], source: str, repeats: int = 1) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as handle:
-        for _ in range(repeats):
-            for n in ns:
-                handle.write(
-                    json.dumps(
-                        {
-                            "prompt": [{"role": "user", "content": PROMPT.format(N=n)}],
-                            "env_class": "cat_count",
-                            "data_source": source,
-                            "extra_info": {"n": n, "data_source": source},
-                        }
-                    )
-                    + "\n"
-                )
-    return path
+    rows = []
+    for index in range(repeats):
+        for n in ns:
+            rows.append(exact_task(PROMPT.format(N=n), " ".join(["cat"] * n), row_id=f"{source}-{index}-{n}", source=source))
+    return write_rows_file(path, rows)
 
 
 def cat_count_config(
@@ -126,15 +115,34 @@ def run_cat_count(cfg: DictConfig, worker_env: dict[str, str]) -> None:
     run_tiny_training(cfg)
 
 
-def bounded_cat_count_grade(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
-    transition = grade_cat_count(turn, config, extras)
-    return replace(transition, grade=GradeResult(Outcome.GRADED, 3.0, passed=False, score_min=1.0, score_max=5.0))
+class BoundedGradeEpisode:
+    """Report a verifier score outside the unit interval with its declared bounds."""
+
+    def __init__(self, task: TaskSpec):
+        self.task = task
+
+    async def prepare(self):
+        from taskcompendium.submission import conversation_messages
+        from rolloutengine.models import Prompt
+
+        return Prompt(tuple(conversation_messages(self.task.context.events)), {})
+
+    async def advance(self, _turn: ModelTurn) -> Transition:
+        grade = GradeResult(Outcome.GRADED, 3.0, passed=False, score_min=1.0, score_max=5.0)
+        return Transition(done=True, data=StepReward(grade=grade))
+
+    async def close(self) -> None:
+        pass
+
+
+def bounded_episode(context: HarnessContext) -> BoundedGradeEpisode:
+    return BoundedGradeEpisode(context.task)
 
 
 def run_cat_count_generate(cfg: DictConfig, worker_env: dict[str, str]) -> None:
     os.environ.update(worker_env)
     run_with_exp(
         cfg,
-        partial(TinyGenerateExp, sessions={"cat_count": partial(AnswerTaskSession, grader=bounded_cat_count_grade)}),
+        partial(TinyGenerateExp, sessions={"cat_count": bounded_episode}),
         operation=EntrypointOperation.GENERATE,
     )

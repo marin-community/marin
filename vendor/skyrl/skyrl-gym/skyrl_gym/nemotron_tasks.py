@@ -1,7 +1,10 @@
 """Direct task session for the released Nemotron Ultra source rows."""
 
+import asyncio
 import json
 import re
+from collections.abc import Callable
+from functools import partial
 from concurrent.futures import Executor
 from dataclasses import asdict, dataclass
 from enum import StrEnum
@@ -49,14 +52,14 @@ from skyrl_gym.envs.nemotron_ultra.tool_call import grade_expected_action
 from skyrl_gym.envs.nemotron_ultra.tool_comparison_verifyit import grade_expected_action_verifyit
 from verifyit.modes.grade_reasoning_gym import score_reasoning_gym_answer
 
-from skyrl_gym.envs.reasoning_gym.scoring import extract_answer
 from skyrl_gym.python_execution import PythonKernel
 from skyrl_gym.lean_execution import compile_lean
 from skyrl_gym.task_records import fold_grades, grade_result, skipped_grade
-from skyrl_gym.task_sessions import BlockingOperations
 from skyrl_gym.verification import VerificationResult
 from rigging.task_errors import VERIFIER_RUNTIME_ERROR
 
+NEMOTRON_ULTRA_SESSION = "nemotron_ultra"
+"""The session name Nemotron Ultra distillation rows use."""
 NS_TOOLS_AGENT = "ns_tools_simple_agent"
 IPI_AGENT = "indirect_prompt_injection_simple_agent"
 LEAN_AGENT = "math_formal_lean_refinement_agent"
@@ -75,6 +78,56 @@ JAILBREAK_AGENTS = {
     "jailbreak_hard_refusal_with_helplines",
     "jailbreak_refusal_with_explanation",
 }
+
+
+class BlockingOperations:
+    """Keep cancelled thread operations until session cleanup can release their resources."""
+
+    def __init__(self, executor: Executor | None):
+        self.executor = executor
+        self.pending: set[asyncio.Future[Any]] = set()
+
+    async def run[T](self, operation: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+        pending = asyncio.get_running_loop().run_in_executor(self.executor, partial(operation, *args, **kwargs))
+        self.pending.add(pending)
+        try:
+            return await asyncio.shield(pending)
+        finally:
+            if pending.done():
+                self.pending.discard(pending)
+
+    async def close(self) -> None:
+        cancellation = None
+        failure = None
+        for pending in tuple(self.pending):
+            while not pending.done():
+                try:
+                    await asyncio.shield(pending)
+                except asyncio.CancelledError as error:
+                    cancellation = error
+                except Exception as error:
+                    failure = error
+            if not pending.cancelled() and (error := pending.exception()) is not None:
+                failure = error
+            self.pending.discard(pending)
+        if cancellation is not None:
+            raise cancellation from failure
+        if failure is not None:
+            raise failure
+
+
+ANSWER_MARKER = "Answer:"
+
+
+def extract_answer(response: str) -> str:
+    """Return a labeled final answer, or the whole response if none is labeled."""
+    for line in reversed(response.splitlines()):
+        plain_line = line.strip().strip("*").strip()
+        match = re.fullmatch(r"(?:the\s+)?(?:final\s+)?answer\s*(?::|is)\s*(.+)", plain_line, re.IGNORECASE)
+        if match:
+            return match.group(1).strip().removesuffix(".")
+    _, marker, answer = response.rpartition(ANSWER_MARKER)
+    return answer.strip() if marker else response.strip()
 
 
 class GradingMode(StrEnum):

@@ -103,6 +103,9 @@ def build_run(*, mode: str, version: str, steps: int) -> ArtifactStep[SkyRLRun]:
     config = config.merge(
         RecipePatch(
             context_budget=ContextBudget(request_window_tokens=1024, max_new_tokens_per_turn=128, max_turns=2),
+            environment=sections.Environment(
+                task_sessions={"task_spec": {"harness_by_dataset": {MATH_SOURCE: "math_correction"}}}
+            ),
             trainer=sections.Trainer(
                 max_steps=steps,
                 update_epochs_per_batch=1,

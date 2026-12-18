@@ -53,7 +53,7 @@ class MathCorrectionEpisode:
     async def advance(self, turn: ModelTurn) -> Transition:
         self.turns += 1
         remaining = None if self.max_turns is None else self.max_turns - self.turns
-        if remaining is not None and remaining <= 0 or self._correct(turn.text):
+        if (remaining is not None and remaining <= 0) or self._correct(turn.text):
             return Transition(done=True, metrics={"steps": self.turns})
         prompt = ATTEMPT_PROMPT if remaining is None or remaining > 1 else FINAL_PROMPT
         return Transition(

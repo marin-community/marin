@@ -1,1 +1,0 @@
-"""CatCountCanary environment and reward."""

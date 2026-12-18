@@ -49,9 +49,7 @@ def _task(**overrides) -> TaskSpec:
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
         grader=NoGrader(reason="The task session replays a pinned prefix", contract=contract),
-        resources=ResourceGroups(
-            verifier=(inline_resource(GRADER_CONFIG_PATH, json.dumps(contract).encode()),)
-        ),
+        resources=ResourceGroups(verifier=(inline_resource(GRADER_CONFIG_PATH, json.dumps(contract).encode()),)),
         source=Source(dataset="structure-closure", revision="fixture-v1", row="0", importer_revision="test"),
     )
 

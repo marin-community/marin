@@ -38,6 +38,7 @@ from skyrl_train.tokenizer import create_tokenizer
 
 from tests.cpu.tiny_training.cat_count import FAST_STEPS, cat_count_config
 from tests.cpu.tiny_training.experiment import read_metrics, run_tiny_training
+from tests.cpu.tiny_training.rows import exact_task
 
 # At 1e-4 the per-token teacher credit overshoots and scores collapse after peaking; 3e-5 converged on seeds 0 to 2.
 LEARNING_RATE = 3e-5
@@ -81,11 +82,8 @@ def write_routed_rows(
                 for word in words:
                     source = f"{word}_{split}"
                     row = {
-                        "prompt": [{"role": "user", "content": TEMPLATE.format(W=word, N=n)}],
-                        "env_class": "cat_count",
-                        "data_source": source,
+                        **exact_task(TEMPLATE.format(W=word, N=n), " ".join([word] * n), row_id=f"{source}-{n}", source=source),
                         "teacher_route": word,
-                        "extra_info": {"n": n, "word": word, "data_source": source},
                     }
                     handle.write(json.dumps(row) + "\n")
     return path

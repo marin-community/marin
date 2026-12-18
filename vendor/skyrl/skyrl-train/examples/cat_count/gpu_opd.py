@@ -158,9 +158,7 @@ def opd_config(args: argparse.Namespace) -> DictConfig:
             overlong_cache_fraction=0,
         ),
         data=sections.Data(train_data=(str(train),), val_data=(str(validation),), shuffle=False),
-        environment=sections.Environment(
-            task_sessions={"task_spec": {"harness_by_dataset": {SOURCE: "exact_chat"}}}
-        ),
+        environment=sections.Environment(),
         trainer=sections.Trainer(
             strategy="megatron",
             flash_attn=False,
