@@ -37,6 +37,7 @@ from finestore.rl.rollouts import (
     RolloutRecord,
     RolloutToolCall,
 )
+from finestore.rl.run_records import AttemptRecord, RolloutMetadata, write_attempt
 from finestore.testing.simulated_s3 import SimulatedS3, simulated_s3
 from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
 from marin.rollouts.catalog import ROLLOUT_RUNS_NAMESPACE, RolloutRunKind, RolloutRunRecord, rollout_run_record
@@ -44,8 +45,9 @@ from marina.testing import SourceServices
 from rigging.filesystem.storage_path import StoragePath
 from rigging.task_errors import ErrorCategory, RetryDisposition
 from rigging.timing import Duration, ExponentialBackoff
+from tokenizers import Tokenizer, models
 
-from infra.marina.apps.hublot.backend import app, queries, rollouts
+from infra.marina.apps.hublot.backend import app, output, queries, rollouts
 
 HOUR_MS = 3_600_000
 NOW = int(time()) * 1_000
@@ -333,17 +335,99 @@ def test_live_window_tracks_inference_until_training_ends(api: TestClient, telem
     assert window_end_after(70_000, "generation_tokens_total", "{}") == end
 
 
+def test_live_poll_finds_late_trials_without_advancing_the_clock(api: TestClient, telemetry: Table) -> None:
+    uid = "iris:incremental"
+    run = f"fixture@{uid}@{JOB}"
+    failure = Telemetry(
+        END,
+        "training_metric_value",
+        '{"metric":"generate/outcome/submission_failure","step":"3"}',
+        value=2,
+        execution_uid=uid,
+    )
+    telemetry.write(
+        [
+            Telemetry(START, "lifecycle", '{"role":"controller"}', '{"state":"started"}', execution_uid=uid),
+            replace(failure, timestamp_ms=START + 5000),
+            failure,
+        ]
+    )
+    telemetry.flush(timeout=10)
+    # A live record can follow an archive whose highest Finelog sequence is negative.
+    migrated = {"run": run, "overview": True, "after_seq": "-4000000000000000000"}
+    opened = api.get("/run", params=migrated).json()
+    assert opened["appended"] == opened["observations"] == 3
+    assert opened["activity"] is None
+    poll = {"run": run, "after_seq": opened["cursor"], "overview": True}
+    assert api.get("/run", params=poll).json()["appended"] == 0
+
+    late = replace(
+        failure, timestamp_ms=END - 1000, value=8, attributes_json='{"metric":"generate/num_trials","step":"3"}'
+    )
+    telemetry.write([late, replace(late, job_id="/different-job", timestamp_ms=START)])
+    telemetry.flush(timeout=10)
+    update = api.get("/run", params=poll).json()
+    assert update["latest_ms"] == opened["latest_ms"] == END
+    assert update["appended"] == 1 and update["changed_ms"] == late.timestamp_ms
+    params = {"run": run, **opened["window"]}
+    tail = api.get("/window", params={**params, "since": update["changed_ms"]}).json()["rows"]
+    assert [row["value"] for row in tail] == [8, 2]
+    assert api.get("/window", params=params).json()["rows"][1:] == tail
+
+
+def test_latest_worker_snapshot_separates_idle_incomplete_and_unknown(
+    api: TestClient, telemetry: Table, finelog_url: str
+) -> None:
+    uid = "iris:collecting"
+    run = {"run": f"fixture@{uid}@{JOB}", "overview": True}
+    stamp = int(time() * 1000) - 20_000
+    telemetry.write([Telemetry(stamp, "lifecycle", '{"role":"controller"}', '{"state":"started"}', execution_uid=uid)])
+
+    def sample(offset: int, reporting: int, families: str) -> dict | None:
+        body = json.dumps({"workers": 2, "reporting": reporting, "families": families, "unrelated": "private"})
+        telemetry.write([Telemetry(stamp + offset, "rollout_response_activity", "{}", body, execution_uid=uid)])
+        telemetry.flush(timeout=10)
+        result = api.get("/run", params=run).json()
+        assert result["latest_ms"] == stamp
+        return result["activity"]
+
+    active = sample(1, 2, '{"shell":[12,39000]}')
+    assert active == {
+        "workers": 2,
+        "reporting": 2,
+        "timestamp_ms": stamp + 1,
+        "families": [{"family": "shell", "count": 12, "oldest_ms": 39000}],
+    }
+    owned = app.RunArchive(queries.Execution("fixture", uid, JOB), StoragePath(ARCHIVE), stamp)
+    sidecar = app.hublot_api(lambda _: LogClient.connect(finelog_url), finelog_key=finelog_url, run_archive=owned)
+    with TestClient(sidecar) as client:
+        opened = client.get("/run", params=run).json()
+        assert opened["activity"] == active and opened["appended"] == 1
+        poll = client.get("/run", params={**run, "after_seq": opened["cursor"]}).json()
+        assert poll["appended"] == 0
+
+    idle = sample(3, 2, "{}")
+    assert idle is not None and idle["families"] == []
+    assert sample(2, 2, '{"shell":[1,40000]}') == idle
+    assert sample(4, 1, "{}") == {"workers": 2, "reporting": 1, "timestamp_ms": stamp + 4}
+    assert sample(5, 2, '{"broken":[-1,0]}') is None
+
+
 def test_live_rollouts_reconcile_corrections_after_compaction(
     api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = rollout_page(api, sort="generated_tokens", limit=50)
-    before = saved_archive.log.snapshot()
     assert rollout_page(api, sort="generated_tokens", limit=50) == first
+    before = saved_archive.log.snapshot()
+    assert rollout_page(api, sort="generated_tokens", limit=50, known_commit=first["commit_id"]) == {
+        "state": "unchanged"
+    }
+    assert rollout_page(api, "/rollout-tasks", known_commit=first["commit_id"]) == {"state": "unchanged"}
     assert saved_archive.log.delta(before).bytes_read < 1024
 
     with closing(RolloutLog(ARCHIVE)) as archive:
         archive.write([rollout_fixture("train", "late", size=0, task="Failed late")], {})
-    assert rollout_page(api)["total"] == first["total"] + 1
+    assert rollout_page(api, known_commit=first["commit_id"])["total"] == first["total"] + 1
     with closing(RolloutLog(ARCHIVE)) as archive:
         archive.write([rollout_fixture("eval", "shared", size=400, task="Regraded", eval_step=50)], {})
     monkeypatch.setattr(app.archive, "_LARGE_SHARD_BYTES", 0)
@@ -486,15 +570,18 @@ def test_run_archive_serves_only_its_own_execution_without_finelog(archive_stora
 
     with TestClient(sidecar) as client:
         assert client.get("/run", params={"run": JOB}).json()["run"]["id"] == execution.link_id
-        assert rollout_page(client)["total"] == 27
+        page = rollout_page(client)
+        assert page["total"] == 27
         assert client.get("/rollout", params={"run": JOB, "attempt": "eval", "rollout": "shared"}).status_code == 404
+        other_attempt = {"run": JOB, "attempt": "eval", "commit_id": page["commit_id"]}
+        assert client.post("/decode", params=other_attempt, json=[1]).status_code == 404
         assert client.get("/rollouts", params={"run": other}).status_code == 404
         assert client.get("/rollouts", params={"run": f"fixture@{other}@{JOB}"}).status_code == 404
         assert client.get("/rollouts", params={"run": "other-run"}).status_code == 404
         detail = client.get("/rollout", params={"run": other, "attempt": "train", "rollout": "rollout-1"})
         assert detail.status_code == 404
         foreign = {"run": f"fixture@{other}@{JOB}", "from": str(RUN_END - 10000), "to": str(RUN_END)}
-        for route in ("/window", "/samples"):
+        for route in ("/window", "/samples", "/buffer"):
             assert client.get(route, params=foreign).status_code == 404
 
 
@@ -517,6 +604,46 @@ def test_rollout_detail_uses_the_snapshot_shown_in_the_table(
     assert detail["commit_id"] == page["commit_id"]
     assert detail["record"]["attempt"]["task_id"] == first["task_id"]
     assert detail["counts"]["longest_response_tokens"] == first["longest_response_tokens"]
+
+
+def test_decode_uses_only_the_pinned_attempt_tokenizer(
+    api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    params = {"run": "iris:fixture", "attempt": "train"}
+    missing = {**params, "commit_id": rollout_page(api)["commit_id"]}
+    assert api.post("/decode", params=missing, json=[1]).status_code == 422
+
+    metadata = RolloutMetadata(
+        tokenizer_uri=output._REPO,
+        tokenizer_revision=output._REVISION,
+        tokenizer_fingerprint=output._VOCAB,
+        inference_backend="vllm",
+    )
+    record = AttemptRecord(run_id="example-run", attempt_id="train", rollout_metadata=metadata)
+    root = str(StoragePath(ARCHIVE).parent)
+    write_attempt(root, record)
+    pinned = {**params, "commit_id": rollout_page(api, known_commit=missing["commit_id"])["commit_id"]}
+    changed = metadata.model_copy(update={"tokenizer_fingerprint": "other"})
+    write_attempt(root, record.model_copy(update={"rollout_metadata": changed}))
+
+    def unavailable(*_args: object, **_kwargs: object) -> str:
+        raise RuntimeError("Cannot send a request, as the client has been closed.")
+
+    monkeypatch.setattr(output, "hf_hub_download", unavailable)
+    failure = api.post("/decode", params=pinned, json=[1])
+    assert failure.status_code == 422
+    assert failure.json()["error"]
+
+    tokenizer = Tokenizer(models.WordLevel({"answer": 0}))
+    tokenizer.add_special_tokens(["<|start_think|>"])
+    monkeypatch.setattr(output, "_tokenizer", lambda: tokenizer)
+    current = {**params, "commit_id": rollout_page(api, known_commit=pinned["commit_id"])["commit_id"]}
+    rejected = api.post("/decode", params=current, json=[1])
+    assert rejected.status_code == 422
+    assert rejected.json()["error"]
+    assert api.post("/decode", params=pinned, json=[1, 0]).json()["text"] == "<|start_think|> answer"
+    assert api.post("/decode", params=pinned, json=[2]).status_code == 422
+    assert api.post("/decode", params=pinned, json=[]).status_code == 422
 
 
 def test_rollout_search_starts_on_demand_and_leaves_the_table_ready(
@@ -895,6 +1022,8 @@ def test_dense_timeline_keeps_all_phases_across_cursors(
     params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": RUN_END + 1}
     assert api.get("/window", params=params).status_code == 422
     page_params = {**params, "view": "phases"}
+    # Migrated phase pages use the same signed cursor as live polls.
+    page_params["phase_cursor"] = f"{params['from']}:-4000000000000000000"
     seen_cursors: set[str] = set()
     seen_phases: set[int] = set()
     while True:
@@ -1243,3 +1372,29 @@ def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
     assert len([row for row in phases.json()["rows"] if row["name"] == "work_completed"]) == 5
     [wait] = [row for row in phases.json()["rows"] if row["name"] == "async_phase_window"]
     assert wait["body_json"]["started_unix_ms"] == END - 2_000
+
+
+def test_buffer_pages_cover_same_millisecond_and_late_readings(
+    api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "BUFFER_PAGE_SIZE", 1)
+    run = api.get("/run", params={"run": "iris:fixture"}).json()["run"]["id"]
+    params = {"run": run, "from": START, "to": RUN_END + 1}
+    first = Telemetry(END, "rollout_buffer_snapshot", "{}", '{"ordinal":1}')
+    telemetry.write([first, replace(first, job_id="other"), replace(first, body_json='{"ordinal":3}')])
+    telemetry.flush(timeout=10)
+    pages = []
+    while True:
+        page = api.get("/buffer", params=params).json()
+        pages.append([json.loads(row)["ordinal"] for row in page["rows"]])
+        if not page["next"]:
+            break
+        params["cursor"] = page["next"]
+    assert pages == [[1], [3], []]
+    assert page["ended"]
+    telemetry.write([replace(first, timestamp_ms=END + 2, body_json='{"ordinal":2}')])
+    telemetry.flush(timeout=10)
+    late = api.get("/buffer", params={"run": run, "from": END + 1, "to": RUN_END}).json()
+    assert [json.loads(row)["ordinal"] for row in late["rows"]] == [2]
+    assert late["through"] == END + 2
+    assert not late["ended"]

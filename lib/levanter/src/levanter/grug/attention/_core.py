@@ -33,6 +33,7 @@ GrugAttentionImplementation = Literal[
     "tpu_splash",
     "gpu_fa4_cute",
     "gpu_fa4_cute_sm100",  # Native forward, one-block backward; opt-in SM100 D128 GQA.
+    "gpu_fa4_cute_sm100_deterministic",  # Order the SM100 backward accumulations.
     "torch_order",  # Torch eager's order: FP32 scores and softmax, normalized weights cast to BF16; materializes S x S.
     "gpu_pallas_triton_flash",  # Pallas-Triton flash kernel with block skipping; for AMD (ROCm) GPUs.
     "gpu_triton_flash",  # Triton flash kernel with block skipping, through jax_triton; for AMD (ROCm) GPUs.
@@ -702,7 +703,7 @@ def attention(
         use_halo = (
             isinstance(mask, AttentionMask)
             and mask.context_halo is not None
-            and implementation in ("gpu_fa4_cute", "gpu_fa4_cute_sm100")
+            and implementation in ("gpu_fa4_cute", "gpu_fa4_cute_sm100", "gpu_fa4_cute_sm100_deterministic")
         )
         kv_axis = context_axis if use_halo else None
         q = reshard_sequence_axis(q, context_axis)
@@ -721,10 +722,17 @@ def attention(
         from levanter.grug.attention._fa4_cute import gpu_fa4_cute_attention  # noqa: PLC0415
 
         return gpu_fa4_cute_attention(q, k, v, mask, context_layout=context_layout)
-    if implementation == "gpu_fa4_cute_sm100":
+    if implementation in ("gpu_fa4_cute_sm100", "gpu_fa4_cute_sm100_deterministic"):
         from levanter.grug.attention._fa4_cute import gpu_fa4_cute_sm100_attention  # noqa: PLC0415
 
-        return gpu_fa4_cute_sm100_attention(q, k, v, mask, context_layout=context_layout)
+        return gpu_fa4_cute_sm100_attention(
+            q,
+            k,
+            v,
+            mask,
+            context_layout=context_layout,
+            deterministic=implementation == "gpu_fa4_cute_sm100_deterministic",
+        )
     if implementation == "gpu_pallas_triton_flash":
         from levanter.grug.attention._amd_pallas_triton_flash import pallas_triton_flash_attention  # noqa: PLC0415
 
