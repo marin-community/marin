@@ -67,7 +67,7 @@ from taskcompendium.pipeline.models import (
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.candidate import grade_candidate
 from verifyit.grade import InvalidTask, Status, positive_candidate
-from verifyit.modes import livecodebench
+from verifyit.modes import livecodebench, local_lean_sandbox
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_ifeval import resolve_checks
 from verifyit.spec import (
@@ -130,7 +130,8 @@ RDKIT_GRADE = ultra_grade_script("rdkit_chemistry_grade.py", "rdkit_chemistry")
 REASONING_GYM_GRADE = ultra_grade_script("reasoning_gym_grade.py")
 LEAN_GRADE = (
     *ultra_grade_script("lean_grade.py", "lean", "lean_feedback", "lean_proof_utils", "sandbox"),
-    *shipped_files(SCORERS, "skyrl_gym/verification.py", "local_lean_sandbox.py"),
+    *shipped_files(SCORERS, "skyrl_gym/verification.py"),
+    inline_resource("local_lean_sandbox.py", Path(local_lean_sandbox.__file__).read_bytes()),
 )
 
 TOOLCALL_SCHEMA_AGENT = "toolcall_schema_single_step_tool_use_with_argument_comparison_agent"

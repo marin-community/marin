@@ -52,6 +52,7 @@ class Mode(StrEnum):
     CASCADE = "cascade"
     LITMUS = "litmus"
     CALENDAR = "calendar"
+    COMPILE = "compile"
 
 
 class MathType(StrEnum):
@@ -539,6 +540,24 @@ class CalendarSpec:
 
 
 @dataclass(frozen=True)
+class CompileSpec:
+    """Compile a completion of a fixed scaffold with the grader image's toolchain.
+
+    The program is ``prologue``, the candidate's code and ``epilogue``, so a task that asks the
+    model to fill a hole in a fixed file does not need a per-source compiler. A completion that
+    restates the prologue is accepted. Success is the toolchain accepting the program; a compiler
+    timeout or an unavailable toolchain is an infrastructure failure, not a wrong answer.
+    """
+
+    language: str
+    prologue: str = ""
+    epilogue: str = ""
+    timeout: float = 90.0
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
 class LitmusSpec:
     """A Nemotron litmus-bench answer contract graded by its source scorer.
 
@@ -575,6 +594,7 @@ Spec = (
     | CascadeSpec
     | LitmusSpec
     | CalendarSpec
+    | CompileSpec
 )
 
 
@@ -651,6 +671,7 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
     Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
     Mode.CALENDAR: ModeDescriptor(CalendarSpec, "grade_calendar"),
+    Mode.COMPILE: ModeDescriptor(CompileSpec, "grade_compile"),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 
