@@ -367,7 +367,7 @@ def grade_script_reward(task: TaskSpec, answer: str, root: Path) -> float:
     return float(result.stdout.splitlines()[-1])
 
 
-def braced_letter_task(path: str, instruction: str, output_regex: str) -> TaskSpec:
+def mcqa_letter_task(path: str, instruction: str, output_regex: str) -> TaskSpec:
     question = "What is 2 + 2?\nA. 3\nB. 4\nC. 5\nD. 6"
     row = ultra_row(
         path,
@@ -455,18 +455,18 @@ def letter_choice_task(path: str, output_regex: str) -> TaskSpec:
     ],
     ids=["rima", "stem_mcqa"],
 )
-@pytest.mark.parametrize(("answer", "reward"), [("{B}", 1.0), ("'{B}'", 1.0), ("{{B}}", 1.0), ("{C}", 0.0)])
+@pytest.mark.parametrize(("answer", "reward"), [("{B}", 1.0), ("'{B}'", 1.0), ("{{B}}", 1.0), ("{C}", 0.0), ("4", 0.0)])
 def test_mcqa_template_regex_accepts_the_single_braces_the_prompt_shows(
     path, instruction, output_regex, answer, reward, tmp_path
 ):
-    task = braced_letter_task(path, instruction, output_regex)
+    task = mcqa_letter_task(path, instruction, output_regex)
     assert grade_script_reward(task, f"I compared each option with the question.\n\n{answer}", tmp_path) == reward
 
 
-@pytest.mark.parametrize(("answer", "reward"), [("{B}", 0.0), ("{{B}}", 1.0)])
+@pytest.mark.parametrize(("answer", "reward"), [("{B}", 0.0), ("{{B}}", 1.0), ("B", 1.0), ("B4", 0.0)])
 def test_mcqa_regex_keeps_the_double_braces_a_prompt_shows(answer, reward, tmp_path):
     instruction = "Place your final answer as {{X}} at the end of your response."
-    task = braced_letter_task("ultra_sft_step3200_stem_mcqa", instruction, r"\{\{([A-Za-z])\}\}")
+    task = mcqa_letter_task("ultra_sft_step3200_stem_mcqa", instruction, r"\{\{([A-Za-z])\}\}")
     assert grade_script_reward(task, answer, tmp_path) == reward
 
 
@@ -505,10 +505,42 @@ def test_mcqa_labeled_choice_does_not_need_its_decoration(
     assert grade_script_reward(task, answer, tmp_path) == reward
 
 
-@pytest.mark.parametrize(("answer", "reward"), [("<I>", 1.0), ("I", 0.0)])
-def test_mcqa_decoration_without_a_label_stays_required(answer, reward, tmp_path):
-    task = letter_choice_task("ultra_sft_step3200_stem_mcqa_cot_rima_new", r"<([A-Za-z])>")
-    assert grade_script_reward(task, f"Plants take in carbon dioxide.\n\n{answer}", tmp_path) == reward
+@pytest.mark.parametrize(
+    ("label", "output_regex", "example"),
+    [
+        ("Answer", r"Answer:\s*\*([A-Za-z])\*", "*B*"),
+        ("Answer Choice", r"Answer Choice:\s*{([A-Za-z])}", "{B}"),
+        ("Correct Letter", r"Correct Letter:\s*\[([A-Za-z])\]", "[B]"),
+        ("Answer", r"Answer:\s*<([A-Za-z])>", "<B>"),
+        ("Answer", r"Answer:\s*\*\*([A-Za-z])\*\*", "**B**"),
+    ],
+)
+def test_mcqa_decorated_answer_regex_accepts_bare_letters(label, output_regex, example, tmp_path):
+    task = mcqa_letter_task("ultra_sft_step3200_stem_mcqa_cot_rima_new", f"Reply as {label}: {example}.", output_regex)
+    answers = ((example, 1.0), ("B", 1.0), ("C", 0.0), ("Because", 0.0), ("B2", 0.0))
+    for index, (answer, reward) in enumerate(answers):
+        reply = f"I compared the options.\n\n{label}: {answer}"
+        assert grade_script_reward(task, reply, tmp_path / str(index)) == reward
+
+
+@pytest.mark.parametrize(
+    ("example", "output_regex", "reply", "reward"),
+    [
+        ("{X}", r"\{([A-Za-z])\}", "I choose B.\n\nB", 1.0),
+        ("{X}", r"\{([A-Za-z])\}", "I choose C.\n\nAnswer: B", 1.0),
+        ("<X>", r"<([A-Za-z])>", "I choose B.\n\nB", 1.0),
+        ("<X>", r"<([A-Za-z])>", "I choose B", 0.0),
+        ("{X}", r"\{([A-Za-z])\}", "I compared B and C.", 0.0),
+        ("{X}", r"\{([A-Za-z])\}", "I choose B", 0.0),
+        ("<Answer: X>", r"<Answer:\s*([A-Za-z])>", "<Answer: B>\nAnswer: C", 0.0),
+        ("<Answer: X>", r"<Answer:\s*([A-Za-z])>", "<Answer: C>\nAnswer: B", 1.0),
+    ],
+)
+def test_mcqa_bare_letter_grades_only_in_an_answer_position(example, output_regex, reply, reward, tmp_path):
+    task = mcqa_letter_task(
+        "ultra_sft_step3200_stem_mcqa_cot_rima_new", f"Write your answer as {example}.", output_regex
+    )
+    assert grade_script_reward(task, reply, tmp_path) == reward
 
 
 def test_mcqa_long_space_run_after_the_label_grades_zero(tmp_path):
