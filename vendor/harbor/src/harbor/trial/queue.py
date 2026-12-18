@@ -440,22 +440,27 @@ class TrialQueue:
             with bind_attempt(attempt_context):
                 result = await self._run_admitted_attempt(trial_config, attempt)
 
-            if result.exception_info is None:
-                break
-            # The archive rejects a final attempt whose teardown was not
-            # confirmed, so a failed attempt without completion always retries.
-            if result.completion is not None and not self._should_retry_exception(
-                result.exception_info.exception_type
-            ):
-                break
+            # Incomplete attempts cannot be selected by the archive. A grade
+            # retained after teardown failed can have no primary exception.
+            error = result.exception_info
+            if error is None:
+                if result.completion is not None or result.verifier_result is None:
+                    break
+                retry_reason = "unconfirmed teardown"
+            else:
+                if result.completion is not None and not self._should_retry_exception(
+                    error.exception_type
+                ):
+                    break
+                retry_reason = error.exception_type
             if attempt == self._retry_config.max_retries:
                 break
 
             delay_sec = self._calculate_backoff_delay_sec(attempt)
             self._logger.debug(
-                "Trial %s failed with exception %s. Retrying in %.2f seconds...",
+                "Trial %s failed with %s. Retrying in %.2f seconds...",
                 trial_config.trial_name,
-                result.exception_info.exception_type,
+                retry_reason,
                 delay_sec,
             )
             await asyncio.sleep(delay_sec)

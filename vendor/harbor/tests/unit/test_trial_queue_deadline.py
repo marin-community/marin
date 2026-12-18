@@ -28,6 +28,7 @@ from harbor.trial.errors import (
     AgentCommandOutputLostError,
     AgentDiskFullError,
     AgentTimeoutError,
+    EnvironmentStopError,
     PhaseCancellationError,
 )
 from harbor.trial.hooks import TrialEvent, TrialHookEvent, emit_trial_hooks
@@ -198,6 +199,7 @@ def _phase_trial(cleanup_grace: float) -> PhaseTrial:
     trial = object.__new__(PhaseTrial)
     trial._first_phase_timeout = None
     trial._pending_cleanup_tasks = set()
+    trial._pending_environment_stops = set()
     trial.config = SimpleNamespace(trial_cleanup_grace_sec=cleanup_grace)
     trial.logger = logging.getLogger(__name__)
     return trial
@@ -352,6 +354,7 @@ async def test_trial_reports_result_persistence_after_lifecycle_write(
     trial._environment_cleanup_failed = False
     trial._artifact_persistence_failure = None
     trial._pending_cleanup_tasks = set()
+    trial._pending_environment_stops = set()
     trial.config = config
     trial.task = SimpleNamespace(name="task")
     trial.paths = TrialPaths(config.trials_dir / config.trial_name / "attempts" / "000")
@@ -394,6 +397,7 @@ def _trial_ready_to_finalize(config: TrialConfig) -> PhaseTrial:
     trial._environment_cleanup_failed = False
     trial._artifact_persistence_failure = None
     trial._pending_cleanup_tasks = set()
+    trial._pending_environment_stops = set()
     trial.config = config
     trial.task = SimpleNamespace(name="task", has_steps=False)
     trial.paths = TrialPaths(config.trials_dir / config.trial_name / "attempts" / "000")
@@ -1007,6 +1011,61 @@ async def test_attempt_deadline_covers_trial_creation(
     assert result.exception_info is not None
     assert result.exception_info.exception_type == "TrialTimeoutError"
     assert result.task_checksum == ""
+
+
+@pytest.mark.unit
+async def test_graded_attempt_with_unconfirmed_teardown_retries(tmp_path, monkeypatch):
+    config = _config(tmp_path, "teardown", attempt_timeout=None)
+
+    async def fail_teardown(trial: FakeTrial) -> None:
+        trial.result.finished_at = datetime.now(timezone.utc)
+        trial.result.verifier_result = VerifierResult(rewards={"reward": 0.0})
+        trial.result.secondary_exception_info.append(
+            ExceptionInfo.from_exception(EnvironmentStopError("Environment teardown failed"))
+        )
+
+    async def finish_retry(trial: FakeTrial) -> None:
+        trial.result.finished_at = datetime.now(timezone.utc)
+        trial.result.verifier_result = VerifierResult(rewards={"reward": 1.0})
+        trial.result.completion = TrialCompletion(trajectory_present=False)
+
+    _install_factory(
+        monkeypatch,
+        {
+            ("teardown", 0): FakeTrial(config, 0, fail_teardown),
+            ("teardown", 1): FakeTrial(config, 1, finish_retry),
+        },
+    )
+    queue = TrialQueue(
+        n_concurrent=1,
+        retry_config=RetrySettings(max_retries=1, min_wait_sec=0, max_wait_sec=0),
+    )
+    archive_root = str(tmp_path / "archive")
+    archive = open_archive(
+        ArchiveConfig(root=archive_root, dataset="harbor"), trials_dir=config.trials_dir
+    )
+    assert archive is not None
+    with contextlib.closing(archive):
+        queue.add_hook(TrialEvent.END, archive.on_trial_end)
+        result = await queue.submit(config)
+        await archive.finalize([result])
+        archive.seal()
+
+    first_path = config.trials_dir / "teardown" / "attempts" / "000" / "result.json"
+    first = TrialResult.model_validate_json(first_path.read_text())
+    assert result.trial_relpath == "teardown/attempts/001"
+    assert result.verifier_result.rewards == {"reward": 1.0}
+    assert first.verifier_result.rewards == {"reward": 0.0}
+    assert first.exception_info is None
+    assert first.completion is None
+    assert [error.exception_type for error in first.secondary_exception_info] == [
+        "EnvironmentStopError"
+    ]
+    reader = ReadView(archive_root)
+    native = reader.read_blob(f"sources/harbor/teardown/attempts/{first.id}/result.json")
+    assert TrialResult.model_validate_json(native) == first
+    [sample] = reader.scan(ARCHIVE_SAMPLES_TABLE).to_pylist(maps_as_pydicts="strict")
+    assert sample_from_archive_row(sample).grading.score == 1.0
 
 
 @pytest.mark.unit
