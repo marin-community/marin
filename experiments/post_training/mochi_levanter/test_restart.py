@@ -17,7 +17,7 @@ import pytest
 if importlib.util.find_spec("skyrl_train") is not None:
     import torch
     from finestore.rl.run_records import METRIC_ATTEMPT_IDS, read_attempt_metrics
-    from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
+    from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, mix_transition_digest
     from omegaconf import open_dict
     from skyrl_train.callbacks.builtin import CheckpointCallback, LoggingCallback
     from skyrl_train.config.utils import get_default_config
@@ -43,6 +43,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from tests.cpu.task_specs import lowered_task, task_input, text_task
 
     from experiments.post_training.mochi_levanter.restart import RestartInjected, RestartTrainer
+    from experiments.post_training.mochi_levanter.training_driver import MochiTrainer
 else:
     pytest.skip("Requires the SkyRL CPU environment", allow_module_level=True)
 
@@ -78,7 +79,7 @@ class _Policy:
         )
         return str(directory)
 
-    def restore(self, path):
+    def restore(self, path, *, buffer_identity, data_identity):
         self.steps = json.loads((Path(path) / "state").read_bytes())
         return self.step
 
@@ -101,7 +102,7 @@ class _Policy:
         assert policy_step == self.versions[-1] + 1
 
 
-class _CpuTrainer(RestartTrainer):
+class _CpuSteps:
     async def _init_weight_sync(self):
         # The CPU double owns both the model state and its publication history.
         self._expert_block_sync = cast(ExpertBlockSync, self.policy_model)
@@ -128,7 +129,25 @@ class _CpuTrainer(RestartTrainer):
         return BatchSummary(work, {}, group.sample_count)
 
 
-async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 0, shuffle: bool = False):
+class _CpuTrainer(_CpuSteps, RestartTrainer):
+    pass
+
+
+class _CpuMixTrainer(_CpuSteps, MochiTrainer):
+    pass
+
+
+async def _attempt(
+    root: Path,
+    attempt: str,
+    *,
+    completed: int = 1,
+    seed: int = 0,
+    shuffle: bool = False,
+    family: str | None = None,
+    source: Path | None = None,
+    max_steps: int = 2,
+):
     cfg = get_default_config()
     invariant = GroupAdvantageInvariant.minimum_baseline_eligible(physical_group_size=2, minimum_group_size=2)
     with open_dict(cfg):
@@ -140,7 +159,7 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 
         cfg.trainer.training_metrics = False
         cfg.trainer.offload_optimizer_during_rollouts = False
         cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = 1
-        cfg.trainer.max_steps = 2
+        cfg.trainer.max_steps = max_steps
         cfg.trainer.ckpt_interval = 1
         cfg.trainer.max_ckpts_to_keep = 2
         cfg.trainer.resume_mode = "latest"
@@ -151,7 +170,23 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 
         cfg.generator.expert_block_sync.verify = True
         cfg.trainer.algorithm.resolved_group_advantage = invariant.to_config()
 
-    dataset = _Dataset({"uid": f"task-{i}", "input": task_input(lowered_task(text_task(f"task-{i}")))} for i in range(8))
+        if family is not None:
+            cfg.data.train_data = [family]
+            cfg.runtime.tokenizer_source = "tokenizer"
+            cfg.runtime.input_artifacts = {family: [family, "fixture"]}
+            cfg.trainer.rollout_buffer.batch_policy = "rolling"
+            cfg.trainer.rollout_buffer.groups_per_family = {family: 1}
+            cfg.trainer.rollout_buffer.object_store_root = str(root.parent / "payloads")
+        if source is not None:
+            cfg.trainer.resume_path = str(source / "global_step_1")
+            cfg.trainer.levanter_mix_transition = mix_transition_digest(
+                [("old", "fixture")], {"old": 1}, [("new", "fixture")], {"new": 1}
+            )
+
+    prefix = family or "task"
+    dataset = _Dataset(
+        {"uid": f"{prefix}-{i}", "input": task_input(lowered_task(text_task(f"{prefix}-{i}")))} for i in range(8)
+    )
     loader = PromptLoader(
         dataset,
         prompt_order_from_config(cfg, dataset),
@@ -159,8 +194,12 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 
         minimum_pool_size=3,
         max_stale_retries=1,
         max_unusable_groups=1,
+        families={row["uid"]: family for row in dataset} if family else None,
+        family_minimums={family: 4} if family else None,
     )
-    config = RolloutBufferConfig(1, 1, 2, BatchPolicy.ROLLING, None, None, samples_per_prompt=2)
+    config = RolloutBufferConfig(
+        1, 1, 2, BatchPolicy.ROLLING, None, None, samples_per_prompt=2, groups_per_family={family: 1} if family else {}
+    )
     buffer = RolloutBuffer(config)
     in_flight = asyncio.Event()
     started = []
@@ -199,13 +238,14 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 
             GroupAdmissionPolicy(invariant, rollout_logprobs_required=False), GroupSelectionPolicy(None)
         ),
         SimpleNamespace(run_task=run_task),
-        ObjectStorePayloads(str(root / "payloads" / attempt)),
+        ObjectStorePayloads(str(root.parent / "payloads") if family else str(root / "payloads" / attempt)),
         sampling_params={},
         rollout_spans=False,
     )
     policy = _Policy()
     with Tracking("mochi", "restart", backends=("records",), config=cfg) as tracker:
-        trainer = _CpuTrainer(
+        trainer_type = _CpuMixTrainer if source else _CpuTrainer
+        trainer = trainer_type(
             cfg=cfg,
             tracker=tracker,
             tokenizer=SimpleNamespace(pad_token_id=0),
@@ -221,6 +261,24 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 
         async with asyncio.timeout(10):
             await trainer._train_loop()
     return policy, started
+
+
+def test_mix_transition_discards_writer_work_and_recovers_new_cursor(tmp_path):
+    old, new = tmp_path / "writer", tmp_path / "destination"
+    with pytest.raises(RestartInjected):
+        asyncio.run(_attempt(old, "first", family="old", completed=2))
+    policy, started = asyncio.run(_attempt(new, "second", family="new", source=old))
+    assert policy.steps == ["old-0", "new-0"]
+    assert policy.versions == [1, 2]
+    assert started == ["new-0", "new-1"]
+    metrics = read_attempt_metrics(str(new / "exports"), "second")[2]
+    assert metrics["rollout/transition_discarded_ready"] == 1
+    assert metrics["rollout/transition_discarded_retries_and_pending"] == 1
+
+    policy, started = asyncio.run(_attempt(new, "third", family="new", source=old, max_steps=3))
+    assert policy.steps == ["old-0", "new-0", "new-1"]
+    assert policy.versions == [2, 3]
+    assert started == ["new-1", "new-2"]
 
 
 def test_restart_regenerates_pending_prompt_and_republishes_restored_policy(tmp_path):

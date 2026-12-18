@@ -189,10 +189,13 @@ class LevanterPolicyGroup:
             (checkpoint,) = {row["path"] for row in rows}
             return checkpoint
 
-    def restore(self, path: str) -> int:
+    def restore(self, path: str, *, buffer_identity: str, data_identity: str) -> int:
         """Replace the learner and return the checkpoint's completed update count."""
         with self._collective():
-            rows = self._reports(self.request("restore", {"path": path}), expected_step=None)
+            request = self.request(
+                "restore", {"path": path, "buffer_identity": buffer_identity, "data_identity": data_identity}
+            )
+            rows = self._reports(request, expected_step=None)
             self.step = int(rows[0]["step"])
             return self.step
 
