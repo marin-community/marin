@@ -37,6 +37,7 @@ from marin.inference.config import (
     VllmSource,
 )
 from marin.inference.vllm_backend import vllm_launcher
+from marin.inference.vllm_release import load_vllm_gpu_release
 from marin.inference.vllm_server import IsolatedCudaVllm, IsolatedTpuVllm, VllmType
 
 logger = logging.getLogger(__name__)
@@ -267,7 +268,9 @@ def _vllm_engine_config(
 ) -> VllmEngineConfig:
     """Build the evaluation engine settings shared by GPU and TPU workers."""
     launcher = VllmLauncherType.CUDA if platform is Platform.GPU else VllmLauncherType.TPU
-    if platform is Platform.TPU and (serve.vllm_source is not None or serve.vllm_plugin_requirements):
+    if platform is Platform.TPU and (
+        serve.vllm_source is not None or serve.vllm_plugin_requirements or serve.vllm_release is not None
+    ):
         raise ValueError("model-specific vLLM source and plugins require GPU serving")
     source = serve.vllm_source or (VllmSource.MARIN_FORK if platform is Platform.GPU else VllmSource.UPSTREAM)
     return VllmEngineConfig(
@@ -275,6 +278,7 @@ def _vllm_engine_config(
         source=source,
         version=serve.vllm_version,
         nightly=serve.vllm_nightly,
+        release=load_vllm_gpu_release(Path(serve.vllm_release)) if serve.vllm_release is not None else None,
         extra_requirements=serve.vllm_plugin_requirements,
         startup_timeout_seconds=ENDPOINT_READY_TIMEOUT_SECONDS,
         max_num_batched_tokens=(
