@@ -33,7 +33,7 @@ SEED = 2026121601
 SAMPLE_SEED = 20261216300
 TASK_CAP = 3
 CHECKPOINT = 10
-QUALITY_VERSION = 11
+QUALITY_VERSION = 12
 # The stated equations admit triangles (3, 1, 2.5) and (4, 3.5, 4.25) with different largest angles.
 INVALID_TASKS = {"polaris-53k-8146274ac7b587c75265b8eb5d44c536572265d9aba5ec9abcc4eff2ae6231b6"}
 JSON_COLUMNS = {
@@ -68,6 +68,8 @@ def write_rows(path: str, rows: list[dict]) -> None:
 def admissible(row: dict) -> bool:
     """Recheck accepted checkpoints against the current block's guardrails."""
     if row["task_id"] in INVALID_TASKS:
+        return False
+    if quality.CITATION_ARTIFACT.search(json.dumps(row["messages"], ensure_ascii=False)):
         return False
     multiple_choice = run.is_multiple_choice({"attempt": row, "messages": row["messages"]})
     if (row.get("retries_used") or 0) >= 2 and multiple_choice:
