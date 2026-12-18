@@ -231,10 +231,10 @@ class JsonSchemaSpec:
     """Validate an answer document, or one typed tool call's payload, against a JSON Schema.
 
     ``format`` reads the answer document as JSON, YAML, TOML, XML or CSV. ``response=tool_call``
-    grades the payload of exactly one call to ``tool`` (any call when blank) from the conversation
-    the task stages at ``conversation``, optionally taking ``payload_key`` from its arguments. XML
-    and CSV are text-only formats: their leaf values are coerced to the schema's declared types
-    before validation.
+    grades the reply's single call to ``tool`` (any name when blank) from the conversation the task
+    stages at ``conversation``, optionally taking ``payload_key`` from its arguments; a reply with
+    no call or more than one scores zero. XML and CSV are text-only formats: their leaf values are
+    coerced to the schema's declared types before validation.
     """
 
     schema: str = "schema.json"

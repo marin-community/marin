@@ -33,6 +33,7 @@ from verifyit.spec import (
     Mode,
     PredictedActionSpec,
     ReasoningMarkupSpec,
+    SchemaResponse,
     Spec,
     StructuredExactSpec,
     UnsolvableSpec,
@@ -70,6 +71,8 @@ def candidate_spec(mode: str, parameters: dict[str, Any]) -> Spec:
         raise ValueError("Verifier parameters must not override the mode")
     spec = spec_from_table({"mode": mode, **parameters})
     _validate(spec)
+    if isinstance(spec, JsonSchemaSpec) and spec.response is SchemaResponse.TOOL_CALL:
+        raise ValueError("json-schema tool-call grading reads a staged conversation, not an in-process candidate")
     return spec
 
 

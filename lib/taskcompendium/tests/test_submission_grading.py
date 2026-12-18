@@ -48,7 +48,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import submission_compatibility
+from taskcompendium.submission import accepted_submission_types, submission_compatibility
 
 ANSWER_FILE = "/app/answer.txt"
 GRADING_ENVIRONMENT = EnvironmentRequirements(
@@ -424,3 +424,12 @@ def test_task_without_a_grader_is_unavailable_with_its_reason():
         grade_answer(task, attempt)
     result = grade_task(task, attempt)
     assert (result.status, result.reward, result.error) == (Outcome.UNAVAILABLE, None, "Source evaluator is unavailable")
+
+
+def test_a_tool_call_schema_grader_accepts_the_replys_final_action():
+    from verifyit.spec import JsonSchemaSpec, SchemaResponse
+
+    from taskcompendium.models import ActionSubmission
+
+    spec = JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json")
+    assert ActionSubmission in accepted_submission_types(spec)

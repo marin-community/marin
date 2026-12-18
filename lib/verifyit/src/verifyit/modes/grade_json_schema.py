@@ -59,7 +59,7 @@ BOOLEAN_TRUE = frozenset({"true", "1"})
 BOOLEAN_FALSE = frozenset({"false", "0"})
 
 
-def coerce_scalar(value: Any, target_type: Any) -> Any:
+def coerce_scalar(value: Any, target_type: str | list[str]) -> Any:
     """Coerce one text leaf to the declared scalar type, keeping a value it cannot convert.
 
     A union type with ``null`` maps an empty value to ``None``; a union otherwise takes the first
