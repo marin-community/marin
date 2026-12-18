@@ -24,6 +24,9 @@ from shellbox.machine import (
 
 DOCKER_IMAGE_PATTERN = r"^[^\s@]+@sha256:[0-9a-f]{64}$"
 
+MAX_DECLARED_STARTUP_TIMEOUT = 3600.0
+"""Upper bound on an environment's declared startup budget, in seconds: no task may hold a rollout worker longer."""
+
 
 def validate_workspace_path(path: str) -> PurePosixPath:
     """Require an absolute POSIX workspace path interpreted by the runtime."""
@@ -116,6 +119,15 @@ class MachineRequirements(BaseModel):
     package_spec: PackageSpec | None = None
     services: tuple[ServiceRequirement, ...] = Field(default=(), exclude_if=lambda value: not value)
     readiness: ReadinessRequirement | None = Field(default=None, exclude_if=lambda value: value is None)
+    startup_timeout: float | None = Field(
+        default=None, gt=0, le=MAX_DECLARED_STARTUP_TIMEOUT, exclude_if=lambda value: value is None
+    )
+    """The minimum seconds the environment needs to start, whatever the machine selection configures.
+
+    An environment that legitimately needs longer than its deployment allows declares it here, and
+    the request's start deadline is raised to it. A declaration above one hour is rejected when the
+    requirements are read.
+    """
 
     @model_validator(mode="after")
     def validate_environment(self) -> "MachineRequirements":
@@ -167,7 +179,11 @@ class MachineRuntimeSpec(BaseModel):
 
 
 def apply_machine_requirements(requirements: MachineRequirements, spec: MachineSpec) -> MachineSpec:
-    """Translate a task environment into a Shellbox request."""
+    """Translate a task environment into a Shellbox request.
+
+    The request's start deadline is raised to the environment's declared ``startup_timeout`` when that
+    is longer. An unset deadline means the deployment named none, so the declaration itself applies.
+    """
     if requirements.services or requirements.readiness is not None:
         raise UnsupportedMachineSpec("Service groups and readiness checks require a multi-container task runtime")
     if requirements.docker_build is not None and not isinstance(spec.source, DockerBuildContext | DockerfileSource):
@@ -181,6 +197,13 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
         capabilities |= MachineCapability.NETWORK
     if requirements.offline_after_setup:
         capabilities |= MachineCapability.NETWORK_CUTOFF
+    startup_timeout = spec.startup_timeout
+    if requirements.startup_timeout is not None:
+        startup_timeout = (
+            requirements.startup_timeout
+            if startup_timeout is None
+            else max(startup_timeout, requirements.startup_timeout)
+        )
     return replace(
         spec,
         source=requirements.package_spec if requirements.package_spec is not None else spec.source,
@@ -189,6 +212,7 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
         memory_mb=spec.memory_mb if requirements.memory_mb is None else requirements.memory_mb,
         storage_mb=spec.storage_mb if requirements.storage_mb is None else requirements.storage_mb,
         gpus=spec.gpus if requirements.gpus is None else requirements.gpus,
+        startup_timeout=startup_timeout,
         required_command_user=requirements.execution_user,
         capabilities=spec.capabilities | capabilities,
         required_image=requirements.docker_image,
