@@ -383,6 +383,7 @@ class PipelineScale:
 
 DEFAULT_SCALE = PipelineScale(decon_score=GPU_SCORE_WORKERS)
 """Production full-fleet sizing (every ``all_sources()`` entry, K=5000)."""
+CATALOG_KEYS_STEP_NAME = "datakit/decontam/_keys"
 
 SMOKE_SCALE = PipelineScale(
     fuzzy=FuzzyClusterConfig(
@@ -746,6 +747,85 @@ def zephyr_datakit_steps(
     )
 
 
+def catalog_keys_step(
+    items: StepSpec,
+    sources: dict[str, StepSpec],
+    *,
+    worker_resources: ResourceConfig,
+    max_workers: int,
+    output_prefix: str | None = None,
+) -> StepSpec:
+    """The eval keys of *items* over reference shards of *sources*; with every registry source, the keys that mark
+    the catalog. Their identity depends only on the item table, the sources and the reference sampling."""
+    return decon_keys_step(
+        name=CATALOG_KEYS_STEP_NAME,
+        items=items,
+        sources=sources,
+        shards_per_source=REFERENCE_SHARDS_PER_SOURCE,
+        seed=REFERENCE_SEED,
+        worker_resources=worker_resources,
+        max_workers=max_workers,
+        output_path_prefix=output_prefix,
+    )
+
+
+@dataclass(frozen=True)
+class MarkStepNames:
+    """Step names of one normalized source's scan, score and marks; they enter the steps' output paths."""
+
+    scan: str
+    score: str
+    marks: str
+
+
+@dataclass(frozen=True)
+class MarkSteps:
+    scan: StepSpec
+    score: StepSpec
+    marks: StepSpec
+
+
+def catalog_mark_steps(
+    normalized: StepSpec,
+    keys: StepSpec,
+    names: MarkStepNames,
+    *,
+    worker_resources: ResourceConfig,
+    max_workers: int,
+    score_workers: ScoreWorkers,
+    output_prefix: str | None = None,
+) -> MarkSteps:
+    """Scan *normalized* for the eval keys of *keys*, score the pairs with the catalog's models, and mark its
+    documents at the catalog's cutoff."""
+    scan = decon_scan_step(
+        name=names.scan,
+        normalized=normalized,
+        keys=keys,
+        worker_resources=worker_resources,
+        max_workers=max_workers,
+        output_path_prefix=output_prefix,
+    )
+    score = decon_score_step(
+        name=names.score,
+        scan=scan,
+        keys=keys,
+        scorer=decon_models(),
+        score_workers=score_workers,
+        output_path_prefix=output_prefix,
+    )
+    marks = decon_mark_step(
+        name=names.marks,
+        normalized=normalized,
+        scores=score,
+        cutoff=CUTOFF,
+        flagged_sample_size=FLAGGED_SAMPLE_SIZE,
+        worker_resources=worker_resources,
+        max_workers=max_workers,
+        output_path_prefix=output_prefix,
+    )
+    return MarkSteps(scan, score, marks)
+
+
 def decontamination_steps(
     sources: dict[str, StepSpec],
     *,
@@ -768,52 +848,25 @@ def decontamination_steps(
 
     worker_resources = scale.pool.worker
     items = prepared_items_step()
-    keys = decon_keys_step(
-        name="datakit/decontam/_keys",
-        items=items,
-        sources=sources,
-        shards_per_source=REFERENCE_SHARDS_PER_SOURCE,
-        seed=REFERENCE_SEED,
-        worker_resources=worker_resources,
-        max_workers=scale.pool.n_workers,
-        output_path_prefix=output_prefix,
+    keys = catalog_keys_step(
+        items, sources, worker_resources=worker_resources, max_workers=scale.pool.n_workers, output_prefix=output_prefix
     )
-    selected = {name: step for name, step in sources.items() if name in selected_names}
-    scans = {
-        name: decon_scan_step(
-            name=f"datakit/decontam/scan/{name}",
-            normalized=normalize_step,
-            keys=keys,
+    mark_steps = {
+        name: catalog_mark_steps(
+            normalize_step,
+            keys,
+            MarkStepNames(f"datakit/decontam/scan/{name}", f"datakit/decontam/score/{name}", f"datakit/decontam/{name}"),
             worker_resources=worker_resources,
             max_workers=scale.pool.n_workers,
-            output_path_prefix=output_prefix,
-        )
-        for name, normalize_step in selected.items()
-    }
-    scores = {
-        name: decon_score_step(
-            name=f"datakit/decontam/score/{name}",
-            scan=scans[name],
-            keys=keys,
-            scorer=decon_models(),
             score_workers=scale.decon_score,
-            output_path_prefix=output_prefix,
+            output_prefix=output_prefix,
         )
-        for name in selected
+        for name, normalize_step in sources.items()
+        if name in selected_names
     }
-    marks = {
-        name: decon_mark_step(
-            name=f"datakit/decontam/{name}",
-            normalized=normalize_step,
-            scores=scores[name],
-            cutoff=CUTOFF,
-            flagged_sample_size=FLAGGED_SAMPLE_SIZE,
-            worker_resources=worker_resources,
-            max_workers=scale.pool.n_workers,
-            output_path_prefix=output_prefix,
-        )
-        for name, normalize_step in selected.items()
-    }
+    scans = {name: steps.scan for name, steps in mark_steps.items()}
+    scores = {name: steps.score for name, steps in mark_steps.items()}
+    marks = {name: steps.marks for name, steps in mark_steps.items()}
     report = StepSpec(
         name="datakit/report/decontam",
         output_path_prefix=output_prefix,

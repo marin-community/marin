@@ -249,6 +249,16 @@ def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool) 
     manifest = build_cache(report, plan, V16384_TOKENIZER, allow_test_in_train=allow_test_in_train)
     cache = PreparedCache.read(plan.cache_path)
     click.echo(f"cache: {cache.root} ({manifest.stats.total_tokens:,} tokens), runs named {cache.candidate}")
+    scan = manifest.contamination
+    click.echo(
+        f"eval contamination at cutoff {scan.cutoff}: {scan.marked_documents:,} of {scan.documents:,} documents "
+        f"match an eval item; marks in {scan.marks_dir}"
+    )
+    for group in scan.groups:
+        if group.marked_documents is not None:
+            click.echo(f"  {group.group}: {group.marked_documents:,} ({group.marked_fraction:.4%})")
+        if group.uncovered:
+            click.echo(f"  {group.group} not in the item table: {', '.join(group.uncovered)}")
 
 
 @cli.command("prepare-datakit")

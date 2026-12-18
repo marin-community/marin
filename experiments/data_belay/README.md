@@ -157,6 +157,15 @@ needs both top rungs. A null arm, which gives up no share, has some group below 
 it usually runs on. In 4,000 simulated null arms none ended yes at this model's seed spread, and 0.3% at the
 vanilla Track's (1.1% at either without the 1% floor on a gain).
 
+## Eval contamination
+
+Both `prepare` commands mark the train cache's documents with the Datakit catalog's decontamination steps
+([`experiments/datakit/decontam/`](../datakit/decontam/)) at its cutoff (0.6). The steps write under `decon/` in the
+cache directory and resume from it. The command prints, and the cache manifest records, the fraction of documents that
+match a scored item of each verdict group. The item table does not hold Paloma, TriviaQA, TruthfulQA, WinoGrande, MBPP+ or
+CRUXEval, so a gain on those is not checked, and the output names them. The scan can miss edited or reformatted copies
+([measured here](../datakit/decontam/encoder/README.md)).
+
 ## Model and validation
 
 Runs train the fast-track dense model. The d1024 rung does not yet have fast-track
@@ -167,7 +176,7 @@ and accuracy checks behind the metric choices.
 
 ## Limits
 
-- No contamination scan yet: a gain on one eval set alone needs a check for leakage.
+- The contamination scan does not cover Paloma and some answer tasks (see [Eval contamination](#eval-contamination)).
 - A verdict says whether a candidate helps at one share, not how much compute it saves. For a source under serious
   consideration, run a second share (as FineMath's dose response did) and read the compute saved at equal loss off the
   control's loss curve, by hand for now.
