@@ -32,6 +32,9 @@ from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output
 from verifyit.modes.extract import unwrap_fence
 from verifyit.spec import JsonSchemaSpec, SchemaFormat, SchemaResponse
 
+TOOL_ACTION_PARSE_ERROR = "tool_action_parse_error"
+TOOL_ARGUMENTS_PARSE_ERROR = "tool_arguments_parse_error"
+
 
 def stringify_dates(node: Any) -> Any:
     """YAML and TOML parse dates and times into objects; a schema saying ``type: string`` expects text."""
