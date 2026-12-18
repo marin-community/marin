@@ -71,7 +71,7 @@ class DataLoader(ArrayDataLoader[Ex]):
     def batch_axis_at_step(self, step: int):
         return hax.Axis(self.batch_axis_name, self.rounded_batch_size_at_step(step))
 
-    def _batch_template(self, size: int):
+    def _batch_template(self, example: Ex, size: int):
         batch = hax.Axis(self.batch_axis_name, size)
 
         def template(leaf):
@@ -82,7 +82,7 @@ class DataLoader(ArrayDataLoader[Ex]):
             shape = jax.ShapeDtypeStruct((size, *leaf.array.shape), leaf.dtype, sharding=sharding)
             return hax.NamedArray(shape, axes)
 
-        return jax.tree.map(template, self._padding_example, is_leaf=is_named_array)
+        return jax.tree.map(template, example, is_leaf=is_named_array)
 
 
 def _make_dummy_instance(batch, Pos):

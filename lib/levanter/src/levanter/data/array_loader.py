@@ -94,10 +94,6 @@ class ArrayDataLoader(Iterable[Ex]):
                         "finite dataset."
                     )
 
-            initial_example = blocking_wait(self.data_store.getitem_async(self.data_store.first_readable_index()))
-            self._example_tree = jax.tree.structure(initial_example)
-            self._padding_example = tree_zeros_like(initial_example)
-
         if not self._allow_non_divisible_batch_size:
             self._check_batch_size_divisibility()
 
@@ -129,10 +125,10 @@ class ArrayDataLoader(Iterable[Ex]):
     def rounded_batch_size_at_step(self, step: int) -> int:
         return self._round_batch_size(self.scheduler.batch_size_at_step(step))
 
-    def _batch_template(self, size: int):
+    def _batch_template(self, example: Ex, size: int):
         return jax.tree.map(
             lambda leaf: jax.ShapeDtypeStruct((size, *leaf.shape), leaf.dtype, sharding=self._batch_sharding),
-            self._padding_example,
+            example,
         )
 
     def _round_batch_size(self, size: int) -> int:
@@ -313,6 +309,11 @@ class DataLoaderIterator(Iterator[Ex]):
         cache: dict[tuple[int, int], list[np.ndarray]] = {}
         padded_batch_size = self.dl.rounded_batch_size_at_step(batch.index)
 
+        # Tagged evaluation may switch example types between batches.
+        example = next(iter(batch.data_by_local_index.values()))
+        example_tree = jax.tree.structure(example)
+        padding = tree_zeros_like(example) if batch.global_size < padded_batch_size else None
+
         def get_local_batch(begin: int, end: int) -> list[np.ndarray]:
             if (begin, end) in cache:
                 return cache[(begin, end)]
@@ -322,10 +323,10 @@ class DataLoaderIterator(Iterator[Ex]):
                 try:
                     local_data.append(batch.data_by_local_index[i])
                 except KeyError:
-                    assert self.dl._allow_non_divisible_batch_size or self.dl._pad_final_batch
-                    local_data.append(self.dl._padding_example)
+                    assert i >= batch.global_size and padding is not None
+                    local_data.append(padding)
 
-            leaves = [self.dl._example_tree.flatten_up_to(example) for example in local_data]
+            leaves = [example_tree.flatten_up_to(item) for item in local_data]
             batch_leaves = [np.stack(column) for column in zip(*leaves, strict=True)]
             cache[(begin, end)] = batch_leaves
             return batch_leaves
@@ -339,7 +340,7 @@ class DataLoaderIterator(Iterator[Ex]):
 
             return jax.make_array_from_callback(template.shape, template.sharding, get_data)
 
-        templates, structure = jax.tree.flatten(self.dl._batch_template(padded_batch_size))
+        templates, structure = jax.tree.flatten(self.dl._batch_template(example, padded_batch_size))
         return structure.unflatten([make_global_array(i, template) for i, template in enumerate(templates)])
 
     async def _do_retrieve_batch_of_batches(self, batch_specs: list[_Batch[None]]) -> list[_Batch[Ex]]:
@@ -366,6 +367,9 @@ class DataLoaderIterator(Iterator[Ex]):
 
                     distinct_local_indices_this_batch.add(local_index)
 
+            if not distinct_local_indices_this_batch:
+                # A host with only padding still needs the current batch’s structure.
+                distinct_local_indices_this_batch.add(0)
             global_indices_for_this_batch = [global_offset + i for i in distinct_local_indices_this_batch]
             global_indices_for_each_batch.append(global_indices_for_this_batch)
 
