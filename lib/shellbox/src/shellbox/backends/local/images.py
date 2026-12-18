@@ -18,7 +18,6 @@ import subprocess
 import tempfile
 import uuid
 from dataclasses import dataclass, replace
-from functools import cache
 from pathlib import Path, PurePosixPath
 
 from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
@@ -126,7 +125,7 @@ def _root_marker(root: Path) -> str | None:
     ``/etc`` or ``/bin``, whichever is present; only an overlay machine needs it.
     """
     for candidate in ("etc", "bin"):
-        if (root / candidate).exists():
+        if (root / candidate).is_dir():
             return candidate
     return None
 
@@ -207,35 +206,30 @@ def reflink_supported(source: Path, target: Path) -> bool:
         probe_target.unlink(missing_ok=True)
 
 
-@cache
-def _cp_reflinks() -> bool:
-    """Whether this host's ``cp`` accepts ``--reflink``, which BSD ``cp`` does not."""
-    with tempfile.TemporaryDirectory(prefix="shellbox-cp-probe-") as directory:
-        source = Path(directory) / "source"
-        target = Path(directory) / "target"
-        source.write_text("reflink probe")
-        result = subprocess.run(["cp", REFLINK_ALWAYS, str(source), str(target)], capture_output=True)
-        return result.returncode == 0
-
-
 def clone_rootfs(source: Path, target: Path, *, require_reflink: bool = False) -> Path:
     """Clone a cached rootfs tree into a private writable ``target`` directory.
 
     ``require_reflink`` copies with ``--reflink=always``, so a host that passed the
-    probe but cannot reflink this tree fails instead of paying a full copy. A host
-    whose ``cp`` has no reflink support, as on macOS, gets a full copy instead. The
+    probe but cannot reflink this tree fails instead of paying a full copy. The
     caller owns and removes ``target``.
     """
     if target.exists() or target.is_symlink():
         raise FileExistsError(target)
-    if not require_reflink and not _cp_reflinks():
-        shutil.copytree(source, target, symlinks=True)
+    if require_reflink:
+        subprocess.run(
+            ["cp", "-a", REFLINK_ALWAYS, str(source), str(target)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         return target
-    reflink = REFLINK_ALWAYS if require_reflink else REFLINK_AUTO
-    subprocess.run(
-        ["cp", "-a", reflink, str(source), str(target)],
-        check=True,
+    result = subprocess.run(
+        ["cp", "-a", REFLINK_AUTO, str(source), str(target)],
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        # A host whose cp has no --reflink, as on macOS, gets a plain copy.
+        shutil.rmtree(target, ignore_errors=True)
+        shutil.copytree(source, target, symlinks=True)
     return target

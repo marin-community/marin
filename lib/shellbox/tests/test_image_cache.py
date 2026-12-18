@@ -60,7 +60,10 @@ def test_image_working_directory(tmp_path, working_directory, expected):
 @pytest.fixture
 def layered_oci_image(oci_image):
     layers = []
-    for files in ({"data/payload": b"original", "data/deleted": b"lower"}, {"data/.wh.deleted": b""}):
+    for files in (
+        {"data/payload": b"original", "data/deleted": b"lower", "etc/os-release": b"fixture"},
+        {"data/.wh.deleted": b""},
+    ):
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w") as output:
             for name, contents in files.items():
@@ -119,7 +122,8 @@ def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(
     assert first.root == second.root == unpacked_tree(cache, image) / "rootfs"
     assert (first.root / "data/payload").read_bytes() == b"original"
     assert first.environment == second.environment
-    assert first.root_marker == second.root_marker
+    assert first.root_marker == second.root_marker == "etc"
+    assert (first.root / "etc").is_dir()
     if first.root_marker is not None:
         assert (first.root / first.root_marker).exists()
 
@@ -152,8 +156,7 @@ def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(
     (tree / "rootfs").mkdir(parents=True)
     (tree / "rootfs" / "partial").write_text("half-written")
     cached = unpack_cached_rootfs(layered_oci_image, cache, umoci_path)
-    # The holder re-unpacked rather than trusting the partial tree.
-    assert not (cached.root / "partial").exists()
+    assert not (cached.root / "partial").exists(), "the holder must not trust a partial tree"
     assert (tree / "umoci.json").is_file()
     # The rebuilt tree verifies, so the next caller reuses it instead of unpacking.
     assert unpack_cached_rootfs(layered_oci_image, cache, umoci_path).root == cached.root

@@ -260,7 +260,7 @@ def _overlaid_directories() -> tuple[str, ...]:
 
 
 IMAGE_ROOT_SUBDIR = "root"
-"""A machine's own root directory, beside the cache clone or the overlay's upper layer."""
+"""A machine's own root directory: the overlay's writable upper layer, or the clone target."""
 
 OVERLAY_WORK_SUBDIR = "work"
 """A machine's overlay work directory, beside its writable upper layer."""
@@ -272,10 +272,10 @@ OVERLAY_PROBE_MARKER = "etc/shellbox-overlay-probe"
 def _probe_overlay_support(bwrap: Path) -> bool | None:
     """Whether this bwrap can mount a private overlay root over a shared lower layer.
 
-    bwrap 0.11 added ``--overlay-src``/``--overlay``, but setuid installs reject them
-    and old kernels lack the needed overlayfs features, so the answer comes from a
-    real run, not a version string. None means the probe could not run at all, which
-    says nothing about the binary and must not be remembered.
+    The answer comes from a real run, because setuid installs reject the overlay
+    options that other installs accept and old kernels lack the needed overlayfs
+    features. None means the probe could not run at all, which says nothing about
+    the binary and must not be remembered.
     """
     with tempfile.TemporaryDirectory(prefix="shellbox-overlay-probe-") as probe:
         parent = Path(probe)
@@ -314,7 +314,8 @@ def _probe_overlay_support(bwrap: Path) -> bool | None:
                 text=True,
                 timeout=30,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as error:
+            logger.warning("The bwrap overlay probe did not complete: %r", error)
             return None
         return result.returncode == 0 and (upper / OVERLAY_PROBE_MARKER).is_file()
 
