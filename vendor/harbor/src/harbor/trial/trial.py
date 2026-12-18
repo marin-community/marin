@@ -221,6 +221,7 @@ class Trial(ABC):
         self._log_handler: logging.Handler | None = None
         self._first_phase_timeout: asyncio.TimeoutError | None = None
         self._pending_cleanup_tasks: set[asyncio.Task[Any]] = set()
+        self._pending_environment_stops: set[asyncio.Task[Any]] = set()
 
         self._init_logger()
         self._init_timeouts()
@@ -281,11 +282,16 @@ class Trial(ABC):
     def pending_cleanup_tasks(self) -> tuple[asyncio.Task[Any], ...]:
         return tuple(task for task in self._pending_cleanup_tasks if not task.done())
 
-    def _track_cleanup_task(self, task: asyncio.Task[Any]) -> None:
+    def _track_cleanup_task(
+        self, task: asyncio.Task[Any], *, environment_stop: bool = False
+    ) -> None:
         self._pending_cleanup_tasks.add(task)
+        if environment_stop:
+            self._pending_environment_stops.add(task)
 
         def finished(task: asyncio.Task[Any]) -> None:
             self._pending_cleanup_tasks.discard(task)
+            self._pending_environment_stops.discard(task)
             if not task.cancelled():
                 error = task.exception()
                 if isinstance(error, ArtifactPersistenceError):
@@ -354,6 +360,14 @@ class Trial(ABC):
                         except BaseException as cleanup_error:
                             if isinstance(cleanup_error, asyncio.CancelledError):
                                 cleanup_failure = cleanup_error
+                                continue
+                            if (
+                                isinstance(cleanup_error, EnvironmentStopError)
+                                and self.result.verifier_result is not None
+                            ):
+                                self.result.secondary_exception_info.append(
+                                    ExceptionInfo.from_exception(cleanup_error)
+                                )
                                 continue
                             if primary is None and cleanup_failure is None:
                                 cleanup_failure = cleanup_error
@@ -447,7 +461,16 @@ class Trial(ABC):
     async def _finalize(self) -> None:
         writer = get_artifact_writer()
         # Done tasks stay gated until their callbacks retain any persistence failure.
+        # A pending environment stop blocks completion even if verification
+        # already produced a durable result. Other cleanup can still affect it.
         if (
+            self._pending_cleanup_tasks
+            and self._pending_cleanup_tasks <= self._pending_environment_stops
+            and self.result.verifier_result is not None
+            and self._artifact_persistence_failure is None
+        ):
+            self.result.completion = None
+        elif (
             self._artifact_persistence_failure is not None
             or self._pending_cleanup_tasks
         ):
@@ -1057,10 +1080,12 @@ class Trial(ABC):
                 await self._stop_environment(env, key)
             except BaseException as cleanup_error:
                 if primary is None:
-                    raise
-                primary.add_note(
-                    f"Verifier environment cleanup failed: {cleanup_error}"
-                )
+                    if not isinstance(cleanup_error, EnvironmentStopError):
+                        raise
+                else:
+                    primary.add_note(
+                        f"Verifier environment cleanup failed: {cleanup_error}"
+                    )
                 self.result.secondary_exception_info.append(
                     ExceptionInfo.from_exception(cleanup_error)
                 )
@@ -1418,7 +1443,7 @@ class Trial(ABC):
             if remaining <= 0:
                 self._environment_cleanup_failed = True
                 _log_abandoned_stop_failure(stop_task, self.logger, label)
-                self._track_cleanup_task(stop_task)
+                self._track_cleanup_task(stop_task, environment_stop=True)
                 timeout = TimeoutError("Environment stop deadline exceeded")
                 if cancellation is not None:
                     raise cancellation from timeout

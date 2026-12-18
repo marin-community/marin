@@ -9,6 +9,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
+import pytest
+
 from harbor.environments.base import ExecResult
 from harbor.models.trial.config import TaskConfig as TrialTaskConfig
 from harbor.models.trial.config import (
@@ -17,7 +19,7 @@ from harbor.models.trial.config import (
     TrialConfig,
     VerifierConfig,
 )
-from harbor.models.trial.result import AgentInfo
+from harbor.models.trial.result import AgentInfo, TrialResult
 from harbor.trial.trial import Trial
 
 
@@ -228,6 +230,46 @@ class TestSingleStepSeparateVerifierLifecycle:
             # trial reaches its own cleanup (which stops the agent env).
             verifier_env.start.assert_awaited()
             verifier_env.stop.assert_awaited()
+
+    @pytest.mark.parametrize("environment", ["agent", "verifier"])
+    @pytest.mark.parametrize("stop_fails", ["raises", "times_out"])
+    async def test_completed_grade_survives_environment_stop_failure(
+        self, tmp_path, monkeypatch, environment, stop_fails
+    ):
+        task_dir = _single_step_task_with_separate_verifier(tmp_path)
+        trials_dir = tmp_path / "trials"
+        trials_dir.mkdir()
+        agent_env, verifier_env = _stock_mock_env(), _stock_mock_env()
+        failed_env = agent_env if environment == "agent" else verifier_env
+        release_stop = asyncio.Event()
+
+        async def stop(*, delete):
+            if stop_fails == "times_out":
+                await release_stop.wait()
+            else:
+                raise RuntimeError("Machine cleanup failed: ['machine_close']")
+
+        failed_env.stop.side_effect = stop
+        if stop_fails == "times_out":
+            monkeypatch.setattr("harbor.trial.trial.ENVIRONMENT_STOP_TIMEOUT_SEC", 0.01)
+        fake_create, _ = _make_factory_recorder(agent_env, [verifier_env])
+        trial = None
+        try:
+            trial = await _run_trial(task_dir, trials_dir, fake_create)
+            result = TrialResult.model_validate_json(trial.paths.result_path.read_text())
+            assert result.verifier_result is not None
+            assert result.verifier_result.rewards == {"reward": 1.0}
+            assert result.exception_info is None
+            assert result.completion is None
+            [cleanup_error] = result.secondary_exception_info
+            assert cleanup_error.exception_type == "EnvironmentStopError"
+            assert cleanup_error.cause_type == (
+                "TimeoutError" if stop_fails == "times_out" else "RuntimeError"
+            )
+        finally:
+            release_stop.set()
+            if trial is not None:
+                await asyncio.gather(*trial.pending_cleanup_tasks())
 
     async def test_agent_env_remains_alive_during_separate_verification(self):
         with tempfile.TemporaryDirectory() as tmp:
