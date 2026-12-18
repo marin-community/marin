@@ -51,6 +51,7 @@ class Mode(StrEnum):
     SCRIPT = "script"
     CASCADE = "cascade"
     LITMUS = "litmus"
+    CALENDAR = "calendar"
 
 
 class MathType(StrEnum):
@@ -81,10 +82,6 @@ class SchemaResponse(StrEnum):
 
     DOCUMENT = "document"
     TOOL_CALL = "tool_call"
-
-
-CONVERSATION_FILENAME = "conversation.json"
-"""Where the runtime stages a trial's chat messages for a mode that grades the reply as an action."""
 
 
 class Compare(StrEnum):
@@ -235,10 +232,11 @@ class JsonSchemaSpec:
     """Validate an answer document, or one typed tool call's payload, against a JSON Schema.
 
     ``format`` reads the answer document as JSON, YAML, TOML, XML or CSV. ``response=tool_call``
-    grades the reply's single call to ``tool`` (any name when blank) from the conversation staged at
-    :data:`CONVERSATION_FILENAME`, optionally taking ``payload_key`` from its arguments; a reply with
-    no call or more than one scores zero. XML and CSV are text-only formats: their leaf values are
-    coerced to the schema's declared types before validation.
+    grades the reply's final action, which the answer file carries as the runtime serializes it
+    (``{"type": "function_call", "name": …, "arguments": …}``), optionally requiring ``tool`` and
+    taking ``payload_key`` from its arguments; a text reply, no call, or several calls scores zero.
+    XML and CSV are text-only formats: their leaf values are coerced to the schema's declared types
+    before validation.
     """
 
     schema: str = "schema.json"
@@ -509,6 +507,20 @@ class CascadeSpec:
 
 
 @dataclass(frozen=True)
+class CalendarSpec:
+    """Grade a JSON event schedule against the expected events in a tests-directory contract.
+
+    The contract is an object mapping each event id to its ``duration``, ``min_time``, ``max_time``
+    and optional ``constraint`` (``before HH:MM``, ``after HH:MM``, ``between HH:MM and HH:MM`` or
+    ``at HH:MM``). The answer must carry one event per id, with no pair overlapping.
+    """
+
+    contract: str = CONTRACT_FILENAME
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
 class LitmusSpec:
     """A Nemotron litmus-bench answer contract graded by its source scorer.
 
@@ -544,6 +556,7 @@ Spec = (
     | ScriptSpec
     | CascadeSpec
     | LitmusSpec
+    | CalendarSpec
 )
 
 
@@ -619,6 +632,7 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
     Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
     Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
+    Mode.CALENDAR: ModeDescriptor(CalendarSpec, "grade_calendar"),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 

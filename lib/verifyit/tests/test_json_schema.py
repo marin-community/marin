@@ -309,6 +309,17 @@ CSV_SCHEMA = {
 }
 
 
+def _staged(tmp_path, schema, answer: str | None):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "schema.json").write_text(json.dumps(schema))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    if answer is not None:
+        (workspace / "answer.txt").write_text(answer)
+    return tests, workspace
+
+
 @pytest.mark.parametrize(
     ("schema", "candidate_format", "document", "reward"),
     [
@@ -319,12 +330,7 @@ CSV_SCHEMA = {
     ],
 )
 def test_text_formats_are_coerced_to_the_declared_types(schema, candidate_format, document, reward, tmp_path):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    (tests / "schema.json").write_text(json.dumps(schema))
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    (workspace / "answer.txt").write_text(document)
+    tests, workspace = _staged(tmp_path, schema, document)
     verdict = grade_json_schema.grade(JsonSchemaSpec(format=candidate_format), tests, workspace)
     assert (verdict.reward, verdict.status) == (reward, Status.SCORED)
 
@@ -334,94 +340,73 @@ def test_a_csv_the_parser_rejects_scores_zero(monkeypatch, tmp_path):
         raise grade_json_schema.csv.Error("field larger than the parser limit")
 
     monkeypatch.setattr(grade_json_schema.csv, "DictReader", reject)
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    (tests / "schema.json").write_text(json.dumps(CSV_SCHEMA))
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    (workspace / "answer.txt").write_text("value,active\n1.5,true\n")
+    tests, workspace = _staged(tmp_path, CSV_SCHEMA, "value,active\n1.5,true\n")
     verdict = grade_json_schema.grade(JsonSchemaSpec(format=SchemaFormat.CSV), tests, workspace)
     assert (verdict.reward, verdict.detail["reason"]) == (0.0, "parse_error")
 
 
-CONVERSATION = "conversation.json"
-
-
-def _tool_conversation(tests, calls):
-    (tests / CONVERSATION).write_text(json.dumps([{"role": "user", "content": "Report."}, *calls]))
-
-
-def _call(name="report", arguments=None):
-    return {
-        "role": "assistant",
-        "content": "",
-        "tool_calls": [{"id": "1", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}],
-    }
-
-
-def test_a_tool_call_spec_has_no_in_process_candidate_path():
-    with pytest.raises(ValueError, match="staged conversation"):
-        candidate_spec("json-schema", {"response": "tool_call"})
-
-
-def test_a_document_resource_cannot_grade_a_tool_call():
-    with pytest.raises(InvalidTask):
-        grade_json_schema.grade_json_resource_candidate(
-            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL),
-            "{}",
-            b"{}",
-        )
+def _action(kind: str, name: str | None = None, arguments: object = None) -> dict:
+    if kind == "message":
+        return {"type": "message", "content": "No call."}
+    if kind == "batch":
+        return {"type": "function_call_batch", "calls": [{"name": name, "arguments": arguments}]}
+    return {"type": "function_call", "name": name, "arguments": arguments}
 
 
 @pytest.mark.parametrize(
-    ("calls", "spec", "reward", "reason"),
+    ("action", "spec", "reward", "reason"),
     [
         (
-            [_call("report", {"count": 3})],
+            _action("call", "report", {"count": 3}),
             JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, tool="report"),
             1.0,
             None,
         ),
+        (_action("message"), JsonSchemaSpec(response=SchemaResponse.TOOL_CALL), 0.0, "missing_tool_call"),
         (
-            [{"role": "assistant", "content": "No call."}],
-            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL),
-            0.0,
-            "missing_tool_call",
-        ),
-        (
-            [_call("other", {"count": 3})],
+            _action("call", "other", {"count": 3}),
             JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, tool="report"),
             0.0,
             "wrong_tool_name",
         ),
         (
-            [_call("report", {"count": "three"})],
+            _action("call", "report", {"count": "three"}),
             JsonSchemaSpec(response=SchemaResponse.TOOL_CALL),
             0.0,
             "schema_violation",
         ),
         (
-            [_call("report", {"payload": {"count": 3}})],
+            _action("call", "report", {"payload": {"count": 3}}),
             JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, payload_key="payload"),
             1.0,
             None,
         ),
         (
-            [_call("report", {"other": 1})],
+            _action("call", "report", {"other": 1}),
             JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, payload_key="payload"),
             0.0,
             "missing_tool_payload_key",
         ),
+        (
+            _action("batch", "report", {"count": 3}),
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL),
+            0.0,
+            "multiple_tool_calls",
+        ),
     ],
 )
-def test_tool_call_payload_is_graded_from_the_staged_conversation(calls, spec, reward, reason, tmp_path):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    (tests / "schema.json").write_text(
-        json.dumps({"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}})
-    )
-    _tool_conversation(tests, calls)
-    verdict = grade_json_schema.grade(spec, tests, tmp_path / "app")
+def test_tool_call_payload_is_graded_from_the_final_action(action, spec, reward, reason, tmp_path):
+    schema = {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}}
+    tests, workspace = _staged(tmp_path, schema, json.dumps(action))
+    verdict = grade_json_schema.grade(spec, tests, workspace)
     assert (verdict.reward, verdict.status) == (reward, Status.SCORED)
     if reason is not None:
         assert verdict.detail["reason"] == reason
+
+
+def test_the_candidate_path_grades_the_serialized_final_action():
+    spec = candidate_spec("json-schema", {"response": "tool_call"})
+    schema = json.dumps({"type": "object", "required": ["count"]}).encode()
+    action = json.dumps(_action("call", "report", {"count": 3}))
+    verdict = grade_json_schema.grade_json_resource_candidate(spec, action, schema)
+    assert verdict.reward == 1.0

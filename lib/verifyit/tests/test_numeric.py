@@ -165,9 +165,10 @@ def test_double_parenthesized_answer_is_read_as_the_value(text, reward, tmp_path
         ("3", "2.4", 0, 0),
         ("1.24", "1.244", 2, 1),
         ("1.24", "1.246", 2, 0),
+        ("1.245", "1.244", 2, 1),
     ],
 )
-def test_rounding_is_applied_to_both_values_before_comparison(expected, text, rounding, reward, tmp_path):
+def test_rounding_is_applied_to_the_candidate_and_the_reference(expected, text, rounding, reward, tmp_path):
     _answer(tmp_path, text)
     spec = NumericSpec(expected, tolerance_abs=0, tolerance_rel=0, rounding=rounding)
     assert dispatch(spec, tmp_path, tmp_path).reward == reward

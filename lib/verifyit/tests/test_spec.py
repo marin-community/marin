@@ -3,6 +3,7 @@
 
 import pytest
 from verifyit.spec import (
+    CalendarSpec,
     Compare,
     Constraint,
     EmptyOutputPolicy,
@@ -53,6 +54,7 @@ def test_round_trip_every_field_kind():
         MathSpec(expected="0.5", profile=MathProfile.BOXED),
         NumericSpec(expected="42", tolerance_abs=0.1, tolerance_rel=0.01, rounding=2),
         JsonSchemaSpec(schema="schema.xml", format=SchemaFormat.XML),
+        CalendarSpec(contract="events.json"),
         JsonSchemaSpec(
             response=SchemaResponse.TOOL_CALL,
             tool="report",

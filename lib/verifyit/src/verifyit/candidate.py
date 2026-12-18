@@ -24,17 +24,18 @@ from verifyit.grade import (
     scored,
 )
 from verifyit.json_comparison import JsonValue
-from verifyit.reasoning_markup import ReasoningReply
+from verifyit.reasoning_markup import ReasoningReply, answer_text
 from verifyit.spec import (
     MODE_DESCRIPTORS,
     EmptyOutputPolicy,
     FunctionCall,
     JsonSchemaSpec,
+    JudgeSpec,
     Mode,
     PredictedActionSpec,
     ReasoningMarkupSpec,
-    SchemaResponse,
     Spec,
+    StructureClosureSpec,
     StructuredExactSpec,
     UnsolvableSpec,
     mode_of,
@@ -71,8 +72,6 @@ def candidate_spec(mode: str, parameters: dict[str, Any]) -> Spec:
         raise ValueError("Verifier parameters must not override the mode")
     spec = spec_from_table({"mode": mode, **parameters})
     _validate(spec)
-    if isinstance(spec, JsonSchemaSpec) and spec.response is SchemaResponse.TOOL_CALL:
-        raise ValueError("json-schema tool-call grading reads a staged conversation, not an in-process candidate")
     return spec
 
 
@@ -95,7 +94,8 @@ def _grade(spec: Spec, candidate: Candidate, resources: Mapping[str, bytes]) -> 
         return grader(spec, candidate)
     if not isinstance(candidate, str):
         raise TypeError(f"Mode {mode_of(spec)} grades text, got {type(candidate).__name__}")
-    text = candidate
+    raw = isinstance(spec, JudgeSpec | StructureClosureSpec)
+    text = candidate if raw else answer_text(candidate, strip=False)
     # The schema is part of the task, so a missing one is a task defect whatever the answer.
     if isinstance(spec, JsonSchemaSpec) and spec.schema not in resources:
         raise InvalidTask(f"schema file not found: {spec.schema}")
