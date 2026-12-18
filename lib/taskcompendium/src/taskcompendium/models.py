@@ -33,6 +33,7 @@ from verifyit.spec import (
     DEFAULT_WORKSPACE,
     EmptyOutputPolicy,
     GotestSpec,
+    JsonSchemaSpec,
     JudgeSpec,
     JunitSpec,
     PytestSpec,
@@ -496,6 +497,13 @@ def _require_finite_json(value: JsonValue) -> None:
         json.dumps(value, allow_nan=False)
     except ValueError as error:
         raise ValueError("Grader configuration numbers must be finite") from error
+
+
+def verifyit_conversation_file(spec: Spec) -> str | None:
+    """The tests-relative conversation file ``spec`` reads, or ``None``."""
+    if not isinstance(spec, JsonSchemaSpec):
+        return None
+    return spec.conversation or None
 
 
 def verifyit_answer_file(spec: Spec) -> str | None:
