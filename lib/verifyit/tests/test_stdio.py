@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -254,10 +255,22 @@ def _run_verifier(tmp_path, answer: str | None) -> dict:
     return json.loads((logs / "verdict.json").read_text())
 
 
+pytest.mark.skipif(
+    importlib.util.find_spec("numpy") is None or importlib.util.find_spec("pandas") is None,
+    reason="the Python-case runner needs numpy and pandas",
+)
+
+
 def test_python_cases_runner_grades_the_answer_program(tmp_path):
     program = "import sys\na, b = map(int, sys.stdin.read().split())\nprint(a + b)\n"
     verdict = _run_verifier(tmp_path, f"```python\n{program}```")
     assert (verdict["status"], verdict["reward"]) == ("scored", 1.0)
+
+
+pytest.mark.skipif(
+    importlib.util.find_spec("numpy") is None or importlib.util.find_spec("pandas") is None,
+    reason="the Python-case runner needs numpy and pandas",
+)
 
 
 def test_python_cases_runner_scores_an_incorrect_or_missing_program_zero(tmp_path):
