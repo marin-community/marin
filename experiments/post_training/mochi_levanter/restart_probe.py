@@ -21,6 +21,7 @@ from marin.rl.skyrl import (
 )
 from skyrlrecipe import RecipePatch, RLEntrypoint, sections
 
+from experiments.post_training.mochi_assets import MOCHI_RESTART_PROBE
 from experiments.post_training.mochi_rl import _MODEL, _ONE_RACK_PLAN, _TRAIN_LONG_3RACK, ONE_RACK
 from experiments.post_training.rl_compose import cluster_config_path, selection_artifact
 from experiments.post_training.rl_presets import Training
@@ -52,7 +53,7 @@ def restart_spec(version: str) -> SkyRLSpec:
                 micro_forward_batch_size_per_gpu=plan.micro_train_batch_size_per_gpu,
                 eval_interval=-1,
                 resume_mode="latest",
-                run_name="mochi-levanter-restart-probe",
+                run_name=MOCHI_RESTART_PROBE,
                 ckpt_interval=1,
                 restore_dataloader_state=True,
                 reset_global_step_on_resume=False,

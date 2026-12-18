@@ -23,6 +23,7 @@ from skyrl_train.telemetry import critical_phase
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.utils import Timer
 
+from experiments.post_training.mochi_assets import MOCHI_RESTART_PROBE
 from experiments.post_training.mochi_levanter.monitoring import policy_metrics
 from experiments.post_training.mochi_levanter.replay_online import (
     CONTEXT_LENGTH,
@@ -268,7 +269,7 @@ class MochiTrainer(RayPPOTrainer):
 
 class MochiExperiment(BasePPOExp):
     def trainer_class(self):
-        if self.cfg.trainer.run_name == "mochi-levanter-restart-probe":
+        if self.cfg.trainer.run_name == MOCHI_RESTART_PROBE:
             # The probe subclasses MochiTrainer and imports this module.
             from experiments.post_training.mochi_levanter.restart import RestartTrainer  # noqa: PLC0415
 
