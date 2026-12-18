@@ -3,6 +3,10 @@
 
 import hashlib
 import json
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from shellbox.machine import CommandSemantics
@@ -24,7 +28,9 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from taskcompendium.submission import render_instruction
+from verifyit.grade import GradingInfraError, Status
 from verifyit.judge_contract import validated_judge_spec
+from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 
 from experiments.post_training.task_curation.datasets import terminus_pivot_v2 as v2
 from experiments.post_training.task_curation.datasets.terminus_action_judge import (
@@ -51,6 +57,7 @@ REFERENCE = {
 ACTION_JSON = json.dumps(REFERENCE)
 TOOL_REPLY = json.dumps({"type": "function_call", "name": "next_action", "arguments": ACTION_JSON})
 PROSE_REPLY = "The report format looks correct."
+JUDGE_HOST = "127.0.0.1"
 
 
 def source_row(*history: TextMessage, reference=REFERENCE) -> RawRow:
@@ -99,6 +106,71 @@ def test_conversion_carries_reference_and_version_into_the_judge_task(converted_
     assert json.loads(spec.references[0]) == REFERENCE
     assert converted_task.labels["grader_version"] == "terminus-action-judge-v2"
     assert "terminus-action-judge-v2" in converted_task.tags
+
+
+@contextmanager
+def _judge_endpoint(reply: str) -> Iterator[JudgeConnection]:
+    """A chat-completions endpoint that answers every request with ``reply``."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            body = json.dumps(
+                {
+                    "id": "chatcmpl-fake",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": request["model"],
+                    "choices": [
+                        {"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}
+                    ],
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+    server = ThreadingHTTPServer((JUDGE_HOST, 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield JudgeConnection(
+            base_url=f"http://{JUDGE_HOST}:{server.server_port}/v1", api_key="test-key", default_model="fake/judge"
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _grade_with_reply(converted_task, reply: str):
+    spec = judge_spec(converted_task.grader)
+    assert spec is not None
+    with _judge_endpoint(reply) as connection:
+        return grade_judge_candidate(spec, ACTION_JSON, connection=connection, runtime=None)
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "reward"),
+    [
+        pytest.param("Check 1: meets format. Check 2: meets progress.\nPASS", Status.SCORED, 1.0, id="pass"),
+        pytest.param("Check 1: meets format. Check 2: violates progress.\nFAIL", Status.SCORED, 0.0, id="fail"),
+    ],
+)
+def test_a_completed_verdict_line_decides_the_score(converted_task, reply, status, reward):
+    result = _grade_with_reply(converted_task, reply)
+    assert (result.status, result.reward) == (status, reward)
+
+
+def test_a_hedging_reply_earns_no_verdict(converted_task):
+    """The judge's last PASS/FAIL word is not a verdict when the reply ends without one."""
+    with pytest.raises(GradingInfraError):
+        _grade_with_reply(converted_task, "I cannot decide between FAIL and PASS.")
 
 
 @pytest.mark.parametrize(

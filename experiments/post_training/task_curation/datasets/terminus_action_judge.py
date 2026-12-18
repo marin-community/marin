@@ -120,8 +120,9 @@ def judge_spec(context: ConversationInput, reference: ReferenceAction) -> JudgeS
         exact_gate=False,
         system_prompt=TERMINUS_ACTION_JUDGE_SYSTEM,
         prompt_template=TERMINUS_ACTION_JUDGE_PROMPT,
-        label_scan="pattern",
-        verdict_patterns=(r"\b(PASS|FAIL)\b",),
+        label_scan="lines",
+        # The reply ends with a standalone PASS or FAIL line; the per-check sentences above it use
+        # "meets" and "violates". A reply that hedges or never states one verdict names no label.
         candidate_steps=(
             ExtractGroup(pattern=ACTION_OBJECT_PATTERN),
             ExtractGroup(pattern=ACTION_OBJECT_FALLBACK),
