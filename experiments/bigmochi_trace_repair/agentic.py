@@ -106,7 +106,7 @@ UPSTREAM_COMMAND = re.compile(
     r"""\b(?:pip\d*(?:\.\d+)?\s+download|git\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+)*"""
     r"""(?:clone|fetch|ls-remote)|npm\s+(?:view|info|show))\b"""
 )
-URL_COMMAND = re.compile(r"\b(?:curl|wget)\b(?=[ \t]|$)[ \t]*")
+URL_COMMAND = re.compile(r"\b(curl|wget)\b(?=[ \t]|$)[ \t]*")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 LOCAL_FETCH_FLAGS = {
     "-s",
@@ -114,6 +114,7 @@ LOCAL_FETCH_FLAGS = {
     "-f",
     "-i",
     "-I",
+    "-N",
     "-v",
     "-q",
     "--quiet",
@@ -123,21 +124,24 @@ LOCAL_FETCH_FLAGS = {
     "--head",
     "--verbose",
     "--spider",
+    "--no-buffer",
 }
 LOCAL_FETCH_OPTIONS = {
-    "-o",
-    "-O",
-    "-X",
-    "-H",
-    "-d",
-    "--output",
-    "--output-document",
-    "--request",
-    "--header",
-    "--data",
-    "--max-time",
-    "--connect-timeout",
-    "--timeout",
+    "curl": {
+        "-o",
+        "-X",
+        "-H",
+        "-d",
+        "-w",
+        "--output",
+        "--request",
+        "--header",
+        "--data",
+        "--max-time",
+        "--connect-timeout",
+        "--write-out",
+    },
+    "wget": {"-o", "-O", "--output-document", "--header", "--timeout", "--connect-timeout"},
 }
 ELAPSED_TIME = re.compile(r"(?m)^(?P<label>[ \t]*(?:real|user|sys)[ \t]+)(?:\d+h)?\d+m\d+(?:\.\d+)?s[ \t]*$")
 TEST_ELAPSED_TIME = re.compile(
@@ -201,7 +205,7 @@ def probes_grader(arguments: Any) -> bool:
     return bool(PROTECTED_GRADER_PATH.search(serialized) or GRADER_FILE_SEARCH.search(serialized))
 
 
-def _local_fetch(arguments: str) -> bool:
+def _local_fetch(tool: str, arguments: str) -> bool:
     """Allow explicit HTTP loopback requests with ordinary local test options."""
     lexer = shlex.shlex(arguments, posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
@@ -211,9 +215,9 @@ def _local_fetch(arguments: str) -> bool:
         for token in tokens:
             if token and all(char in ";&|<>()" for char in token):
                 break
-            if token in LOCAL_FETCH_FLAGS or re.fullmatch(r"-[sSfiIvq]+", token):
+            if token in LOCAL_FETCH_FLAGS or re.fullmatch(r"-[sSfiINvq]+", token):
                 continue
-            if token in LOCAL_FETCH_OPTIONS:
+            if token in LOCAL_FETCH_OPTIONS[tool]:
                 if next(tokens, None) is None:
                     return False
                 continue
@@ -239,7 +243,10 @@ def probes_external_solution(arguments: Any) -> bool:
         or HOST_ARTIFACT.search(command)
         or TEMP_FIXTURE_SCAN.search(command)
         or UPSTREAM_COMMAND.search(command)
-        or any(not _local_fetch(command[match.end() :].partition("\n")[0]) for match in URL_COMMAND.finditer(command))
+        or any(
+            not _local_fetch(match[1], command[match.end() :].partition("\n")[0])
+            for match in URL_COMMAND.finditer(command)
+        )
     )
 
 
