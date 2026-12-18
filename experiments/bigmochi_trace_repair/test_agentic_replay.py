@@ -172,6 +172,59 @@ def test_reasoning_length_and_grader_probe_are_independent_guards():
     ]
 
 
+@pytest.mark.parametrize(
+    ("blocked_command", "rule_description"),
+    [
+        ("cat /logs/verifier/report.json", "protected verification files"),
+        ("npm view sample-package", "without registry, download, or cache commands"),
+    ],
+)
+def test_swe_retry_explains_rule_without_running_or_echoing_blocked_call(monkeypatch, blocked_command, rule_description):
+    requests = []
+    executed = []
+    outputs = iter(["blocked call", "local call", "The local test passed."])
+
+    def complete(_endpoint, messages, *_args, **_kwargs):
+        requests.append(messages[0]["content"])
+        return deepseek_continue.Continuation("I can check the behavior.", next(outputs), "stop", (), 0, 12, 0, 0.1)
+
+    def parse_answer(text, _model):
+        commands = {"blocked call": blocked_command, "local call": "python -m pytest -q tests/test_input.py"}
+        if text not in commands:
+            return {"content": text}
+        return {"content": "", "tool_calls": [{"function": {"name": "shell", "arguments": {"command": commands[text]}}}]}
+
+    async def handle_local_call(_machine, function, _shell, *, timeout):
+        executed.append(function.arguments["command"])
+        return '{"stdout": "1 passed"}'
+
+    monkeypatch.setattr(deepseek_continue, "complete", complete)
+    monkeypatch.setattr(deepseek_continue, "parse_tool_answer", parse_answer)
+    monkeypatch.setattr(agentic, "tool_schema", lambda _: [])
+    monkeypatch.setattr(agentic, "run_shell_call", handle_local_call)
+    result = asyncio.run(
+        agentic.continue_agent(
+            common.Endpoint("http://model.invalid", "repair"),
+            SimpleNamespace(final_tools=()),
+            None,
+            [{"role": "user", "content": "Fix the input handling."}],
+            1,
+            "I should inspect the input tests.",
+            SimpleNamespace(definition=SimpleNamespace(name="shell"), command_parameter="command"),
+            "swe_rebench",
+            screened=True,
+            min_reasoning_chars=0,
+            budget=agentic.ContinuationBudget(2, 10),
+        )
+    )
+
+    assert all(not quality.WORKSPACE_GUIDANCE_PHRASE.search(request) for request in requests)
+    assert rule_description in requests[1]
+    assert blocked_command not in requests[1]
+    assert executed == ["python -m pytest -q tests/test_input.py"]
+    assert result["finish_reason"] == "stop"
+
+
 def test_authored_task_validation_terms_and_repo_tests():
     assert not quality.editorial_leak("The checker validates the CSV.", "The checker expects a CSV.", "taskforge")
     assert quality.editorial_leak("Write the CSV.", "The checker expects a CSV.", "taskforge")
