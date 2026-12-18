@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -106,6 +107,7 @@ def _scale_invariant_hyperball_updates(params, direction_updates, learning_rate:
 
 _TOKEN_EMBEDDING_PATH = "token_embed"
 _OUTPUT_MATRIX_PATHS = ("output_proj", "lm_head")
+_EXPERT_BANK_SUFFIXES = (".expert_mlp.w_gate", ".expert_mlp.w_up", ".expert_mlp.w_down")
 
 
 def _special_token_axis(path: str) -> int | None:
@@ -295,6 +297,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``special_token_lr_multiplier`` scales the update rows of the token embedding
     and the update columns of the output matrix for those vocabulary ids.
 
+    ``expert_bank_lr_multiplier`` gives the routed expert banks (``expert_mlp.w_{gate,up,down}``)
+    their own MuonH group whose rate is the scheduled MuonH rate times the multiplier.
+
     ``max_grad_norm`` clips each group separately. ``global_grad_norm`` clips
     the entire tree before grouping; the two settings are mutually exclusive.
     """
@@ -317,8 +322,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     )
     special_token_ids: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
     special_token_lr_multiplier: float = field(default=1.0, metadata={"fingerprint_omit_value": 1.0})
+    expert_bank_lr_multiplier: float = field(default=1.0, metadata={"fingerprint_omit_value": 1.0})
 
     def __post_init__(self):
+        if not math.isfinite(self.expert_bank_lr_multiplier) or self.expert_bank_lr_multiplier <= 0:
+            raise ValueError(f"expert_bank_lr_multiplier must be positive and finite, got {self.expert_bank_lr_multiplier}")
+        if self.expert_bank_lr_multiplier != 1.0 and self.parameter_grouping == ParameterGrouping.EXP1_HISTORICAL:
+            raise ValueError("expert_bank_lr_multiplier scales MuonH banks, but EXP1_HISTORICAL routes banks to Adam")
         if self.global_grad_norm is not None and self.max_grad_norm is not None:
             raise ValueError("global_grad_norm and per-group max_grad_norm cannot both be set")
         if self.global_grad_norm is not None and self.global_grad_norm <= 0:
@@ -335,7 +345,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         adam_lr_schedule = self.lr_scheduler(num_train_steps, override_lr=self.adam_lr)
 
         def optimizer(learning_rate, adam_lr):
-            def muonh_transform():
+            def muonh_transform(learning_rate):
                 components = []
                 if self.max_grad_norm:
                     components.append(optax.clip_by_global_norm(self.max_grad_norm))
@@ -401,10 +411,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 return optax.chain(*components)
 
             transforms = {
-                "muonh": muonh_transform(),
+                "muonh": muonh_transform(learning_rate),
                 "adamh": adamh_transform_at(learning_rate),
                 "adam": adam_transform_at(adam_lr),
             }
+            if self.expert_bank_lr_multiplier != 1.0:
+                transforms["muonh_bank"] = muonh_transform(learning_rate * self.expert_bank_lr_multiplier)
             return optax.multi_transform(transforms, self.create_mask)
 
         inner = optax.inject_hyperparams(optimizer)(
@@ -466,6 +478,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             if path_lower.endswith(".weight"):
                 return "adam"
             if param.ndim in muonh_ranks:
+                if self.expert_bank_lr_multiplier != 1.0 and path_lower.endswith(_EXPERT_BANK_SUFFIXES):
+                    return "muonh_bank"
                 return "muonh"
             return "adam"
 

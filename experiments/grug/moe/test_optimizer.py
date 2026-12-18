@@ -3,6 +3,7 @@
 
 from dataclasses import replace
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -562,6 +563,42 @@ def test_muonh_special_token_lr_multiplier_scales_only_listed_rows_and_columns()
         np.asarray(scaled_updates.transformer.blocks[0].attn.w_q),
         np.asarray(base_updates.transformer.blocks[0].attn.w_q),
     )
+
+
+def test_muonh_expert_bank_lr_multiplier_steps_banks_at_the_multiplied_rate():
+    """Banks under a 10x multiplier step as under a 10x MuonH rate; every other leaf keeps the base step."""
+    model, mesh = _tiny_snowball()
+    base = GrugMoeMuonHConfig(learning_rate=1e-3, adam_lr=1e-3, lr_schedule="constant", warmup=0.0)
+    banked = replace(base, expert_bank_lr_multiplier=10.0).build(10)
+    fast = replace(base, learning_rate=1e-2).build(10)
+    plain = base.build(10)
+
+    with jax.set_mesh(mesh):
+        grads = jax.tree.map(lambda leaf: jnp.full_like(leaf, 0.01, dtype=jnp.float32), model)
+        banked_updates, _ = banked.update(grads, banked.init(model), model)
+        fast_updates, _ = fast.update(grads, fast.init(model), model)
+        plain_updates, _ = plain.update(grads, plain.init(model), model)
+
+    for block in range(2):
+        for name in ("w_gate", "w_up", "w_down"):
+            leaf = lambda tree, n=name, b=block: np.asarray(getattr(tree.transformer.blocks[b].mlp.expert_mlp, n))
+            # 1e-3 * 10 and 1e-2 round differently in float32, so the two steps agree to rounding.
+            np.testing.assert_allclose(leaf(banked_updates), leaf(fast_updates), rtol=1e-5)
+            assert not np.allclose(leaf(banked_updates), leaf(plain_updates), rtol=1e-2)
+    banks = lambda tree: eqx.tree_at(
+        lambda m: [m.transformer.blocks[b].mlp.expert_mlp for b in range(2)], tree, replace_fn=lambda _: None
+    )
+    for (path, got), (_, want) in zip(
+        jax.tree_util.tree_flatten_with_path(banks(banked_updates))[0],
+        jax.tree_util.tree_flatten_with_path(banks(plain_updates))[0],
+        strict=True,
+    ):
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(want), err_msg=str(path))
+
+
+def test_muonh_expert_bank_lr_multiplier_rejects_exp1_bank_adam():
+    with pytest.raises(ValueError, match="routes banks to Adam"):
+        replace(_EXP1_MUONH, expert_bank_lr_multiplier=10.0)
 
 
 def test_muonh_one_dimensional_norm_step_keeps_its_norm():
