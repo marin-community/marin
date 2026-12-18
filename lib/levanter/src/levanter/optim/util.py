@@ -9,17 +9,15 @@ import chex
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import optax.tree_utils
 from jax.sharding import PartitionSpec
 from jaxtyping import PyTree
-from optax import GradientTransformation, GradientTransformationExtraArgs
+from optax import GradientTransformation
 from optax._src.base import init_empty_state
 
 import haliax as hax
 from haliax.nn import Linear
 
 from levanter.models.linear import has_linear_like_marker
-import levanter.tracker
 from levanter.layers.stacked import ArrayStacked, layer_in_axes
 
 
@@ -68,22 +66,6 @@ def label_linear_like_module(module: Any, *, weight_label: str, bias_label: str)
     if not dataclasses.is_dataclass(module):
         raise TypeError(f"Expected a dataclass module for mask labeling, got {type(module)}")
     return dataclasses.replace(module, weight=weight_label, bias=masked_bias)
-
-
-def log_norm_passthrough(desc: str) -> GradientTransformation:
-    """
-    Creates a gradient transformation that logs the L2 norm of the updates
-    and returns the updates unchanged.
-    """
-
-    def init_fn(params):
-        return None
-
-    def update_fn(updates, state, params, **extra_args):
-        levanter.tracker.jit_log({desc: optax.tree_utils.tree_l2_norm(updates)})
-        return updates, None
-
-    return GradientTransformationExtraArgs(init_fn, update_fn)
 
 
 def scan_aware_clip_by_block_rms(threshold: float) -> GradientTransformation:

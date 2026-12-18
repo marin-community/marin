@@ -112,8 +112,9 @@ def summary_statistics_for_tree(
                 if include_norms:
                     norms[key_path] = optax.global_norm(g)
                 if include_histogram:
-                    hist = SummaryStats.from_named_array(g, include_histogram=include_histogram)
-                    hists[key_path] = hist
+                    hists[key_path] = SummaryStats.from_sharded_array(
+                        g.array, spec=haliax.partitioning.pspec_for_axis(g.axes)
+                    )
             elif is_jax_array_like(g):
                 if include_norms:
                     norms[key_path] = optax.global_norm(g)
