@@ -42,6 +42,27 @@ config:
       name: Claude Code
       redirectUris:
         - http://localhost/callback
+  marin-loom-cw:remoteMcps:
+    - identity: /marina/api
+      label: Marina API
+      description: Search and call checked-in Marina application APIs
+      url: https://marina.oa.dev/api/marina/mcp/
+      auth:
+        type: cf_access_service_token
+        vaultPath: loom/control-plane/marina-cf-access
+        clientIdEnv: MARINA_CF_ACCESS_CLIENT_ID
+        clientSecretEnv: MARINA_CF_ACCESS_CLIENT_SECRET
+      enabled: true
+    - identity: /marina-read/api
+      label: Marina read-only API
+      description: Search and call read-only checked-in Marina application APIs
+      url: https://marina.oa.dev/api/marina/mcp/read/
+      auth:
+        type: cf_access_service_token
+        vaultPath: loom/control-plane/marina-cf-access
+        clientIdEnv: MARINA_CF_ACCESS_CLIENT_ID
+        clientSecretEnv: MARINA_CF_ACCESS_CLIENT_SECRET
+      enabled: true
   marin-loom-cw:profiles:
     scheduled-message:
       agent: codex
