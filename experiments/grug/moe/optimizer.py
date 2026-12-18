@@ -326,7 +326,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
     def __post_init__(self):
         if not math.isfinite(self.expert_bank_lr_multiplier) or self.expert_bank_lr_multiplier <= 0:
-            raise ValueError(f"expert_bank_lr_multiplier must be positive and finite, got {self.expert_bank_lr_multiplier}")
+            raise ValueError(
+                f"expert_bank_lr_multiplier must be positive and finite, got {self.expert_bank_lr_multiplier}"
+            )
         if self.expert_bank_lr_multiplier != 1.0 and self.parameter_grouping == ParameterGrouping.EXP1_HISTORICAL:
             raise ValueError("expert_bank_lr_multiplier scales MuonH banks, but EXP1_HISTORICAL routes banks to Adam")
         if self.global_grad_norm is not None and self.max_grad_norm is not None:
