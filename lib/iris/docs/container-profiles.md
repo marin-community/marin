@@ -348,7 +348,10 @@ CiliumNetworkPolicy `iris-egress-allowlist`, which admits:
 - every pod in the Iris namespace, and the pods `cilium.egress_endpoints`
   selects. Set `tcp_ports` on an endpoint to permit only those TCP ports.
   Use the destination pod ports after service translation. An empty list
-  permits all ports and protocols. A local service such as the LOTA cache
+  permits all ports and protocols. To restrict TLS to one server name,
+  set `tls_server_name` with explicit `tcp_ports`. Cilium uses its L7 proxy
+  to enforce the exact name in the TLS handshake (SNI).
+  A local service such as the LOTA cache
   needs an endpoint selector because `toFQDNs` permits only external addresses.
 - cluster nodes (`host` and `remote-node` entities), on every port.
 

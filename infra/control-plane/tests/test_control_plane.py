@@ -545,7 +545,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     api_route = build_openbao_api_ingress_route_manifest(ingress_class="traefik")
     assert api_route["spec"]["ingressClassName"] == "traefik"
     assert api_route["spec"]["entryPoints"] == ["websecure"]
-    assert api_route["spec"]["tls"] == {"secretName": OPENBAO_API_TLS_SECRET_NAME}
+    assert api_route["spec"]["tls"]["secretName"] == OPENBAO_API_TLS_SECRET_NAME
 
     # Globally reachable, method-pinned machine/CLI endpoints.
     for method, path in (
@@ -1099,6 +1099,11 @@ def test_openbao_public_routes_issues_distinct_dns01_certificate() -> pulumi.Out
         assert mw["spec"]["ipAllowList"]["sourceRange"] == list(COREWEAVE_SPOKE_IP_RANGES)
         route = by_kind_and_name[("IngressRoute", "openbao-api")]
         assert route["spec"]["ingressClassName"] == "traefik"
+        options = route["spec"]["tls"]["options"]
+        assert options["name"] != "default"
+        tls_option = by_kind_and_name[("TLSOption", options["name"])]
+        assert options["namespace"] == tls_option["metadata"]["namespace"] == OPENBAO_NAMESPACE
+        assert tls_option["spec"]["sniStrict"] is True
 
     return pulumi.Output.all(
         routes.spokes_ipallowlist_middleware.id,
