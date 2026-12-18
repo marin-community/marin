@@ -498,6 +498,16 @@ def _require_finite_json(value: JsonValue) -> None:
         raise ValueError("Grader configuration numbers must be finite") from error
 
 
+def verifyit_conversation_file(spec: Spec) -> str | None:
+    """The tests-relative conversation file a verifyit mode reads, or ``None``.
+
+    A spec that declares ``conversation`` needs the trial's chat messages, which the runtime stages
+    beside the verifier contract. The path is relative to the tests directory.
+    """
+    conversation = getattr(spec, "conversation", "")
+    return conversation or None
+
+
 def verifyit_answer_file(spec: Spec) -> str | None:
     """The file a verifyit mode reads its answer from, or ``None`` for a workspace mode."""
     if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec):

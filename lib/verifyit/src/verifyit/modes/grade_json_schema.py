@@ -1,20 +1,27 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Mode json-schema: the answer file must parse and then validate against a JSON Schema under tests/.
+"""Mode json-schema: an answer document, or one typed tool call's payload, must validate.
 
-``format`` says how the candidate is read: as JSON, YAML or TOML. The schema is task data, so a
-missing file or one the metaschema rejects raises ``InvalidTask``. Everything the candidate
-controls -- a document that does not parse, a constraint it violates -- scores 0.0 with the first
-validation error in the detail.
+``format`` says how the candidate document is read: JSON, YAML, TOML, XML or CSV. XML and CSV are
+text-only formats, so their leaf values are coerced to the schema's declared scalar types before
+validation. ``response=tool_call`` grades the payload of exactly one call in the task's staged
+conversation instead of reading the answer file.
+
+The schema is task data, so a missing file or one the metaschema rejects raises ``InvalidTask``.
+Everything the candidate controls -- a document that does not parse, a call that is missing or
+ambiguous, a constraint it violates -- scores 0.0 with the reason in the detail.
 """
 
+import csv
 import datetime
+import io
 import json
 import math
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import xmltodict
 import yaml
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
@@ -23,7 +30,7 @@ from verifyit.compat import tomllib
 from verifyit.file_ops.read import read_text
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
 from verifyit.modes.extract import unwrap_fence
-from verifyit.spec import JsonSchemaSpec, SchemaFormat
+from verifyit.spec import JsonSchemaSpec, SchemaFormat, SchemaResponse
 
 
 def stringify_dates(node: Any) -> Any:
@@ -46,6 +53,75 @@ def has_nonfinite_number(node: Any) -> bool:
     if isinstance(node, list):
         return any(has_nonfinite_number(value) for value in node)
     return False
+
+
+def coerce_xml(node: Any, schema: dict) -> Any:
+    """Coerce xmltodict's string leaves to the schema's declared types.
+
+    xmltodict parses every leaf as text and wraps mixed content in ``#text`` members. A value that
+    cannot be converted stays as written, so validation reports it instead of the coercion.
+    """
+    if not isinstance(schema, dict) or "type" not in schema:
+        return node
+    schema_type = schema["type"]
+    if schema_type == "object" and isinstance(node, dict):
+        properties = schema.get("properties", {})
+        return {key: coerce_xml(value, properties[key]) if key in properties else value for key, value in node.items()}
+    if schema_type == "array":
+        if isinstance(node, dict) and len(node) == 1:
+            node = next(iter(node.values()))
+        if not isinstance(node, list):
+            node = [] if node is None else [node]
+        return [coerce_xml(item, schema.get("items", {})) for item in node]
+    if node is None and schema_type == "string":
+        return ""
+    if isinstance(node, dict) and set(node) == {"#text"}:
+        node = node["#text"]
+    if isinstance(node, str):
+        try:
+            if schema_type == "integer":
+                return int(node)
+            if schema_type == "number":
+                return float(node)
+            if schema_type == "boolean" and node.lower() in {"true", "1", "false", "0"}:
+                return node.lower() in {"true", "1"}
+        except (ValueError, AttributeError):
+            pass
+    return node
+
+
+def _coerce_csv_scalar(value: str, target_type: Any) -> Any:
+    if isinstance(target_type, list):
+        if (value is None or value == "") and "null" in target_type:
+            return None
+        for item_type in target_type:
+            if item_type == "null":
+                continue
+            result = _coerce_csv_scalar(value, item_type)
+            if not isinstance(result, str) or item_type == "string":
+                return result
+        return value
+    if value is None or value == "":
+        return value
+    try:
+        if target_type == "integer":
+            return int(value)
+        if target_type == "number":
+            return float(value)
+        if target_type == "boolean" and value.lower() in {"true", "1", "false", "0"}:
+            return value.lower() in {"true", "1"}
+    except (ValueError, AttributeError):
+        pass
+    return value
+
+
+def coerce_csv(rows: list[dict[str, str]], schema: dict) -> list[dict[str, Any]]:
+    """Coerce CSV cells to the column types the row schema declares."""
+    properties = schema.get("items", schema).get("properties", {})
+    return [
+        {key: _coerce_csv_scalar(value, properties.get(key, {}).get("type", "string")) for key, value in row.items()}
+        for row in rows
+    ]
 
 
 def load_schema(path: Path) -> dict:
@@ -75,11 +151,15 @@ def parse_schema(text: str, name: str) -> dict:
 
 
 def parse_candidate(text: str, candidate_format: SchemaFormat) -> Any:
-    """The candidate document. Raises ``ValueError`` or ``yaml.YAMLError`` when it does not parse."""
+    """The candidate document. Raises when it does not parse."""
     if candidate_format is SchemaFormat.JSON:
         return json.loads(text)
     if candidate_format is SchemaFormat.TOML:
         return stringify_dates(tomllib.loads(text))
+    if candidate_format is SchemaFormat.XML:
+        return xmltodict.parse(text)
+    if candidate_format is SchemaFormat.CSV:
+        return list(csv.DictReader(io.StringIO(text)))
     document = yaml.safe_load(text)
     if document is None:
         raise ValueError("YAML document is empty")
@@ -121,9 +201,55 @@ def grade_json_document(schema: dict, candidate_format: SchemaFormat, text: str)
     """Parse a document and return the full schema verdict with diagnostics."""
     try:
         instance = parse_candidate(unwrap_fence(text), candidate_format)
-    except (ValueError, yaml.YAMLError, RecursionError) as error:
+    except (ValueError, yaml.YAMLError, RecursionError, xmltodict.expat.ExpatError) as error:
         return scored(0.0, reason="parse_error", error=str(error))
+    if candidate_format is SchemaFormat.XML:
+        instance = coerce_xml(instance, schema)
+    elif candidate_format is SchemaFormat.CSV:
+        instance = coerce_csv(instance, schema)
     return grade_json_schema_candidate(schema, instance)
+
+
+def _load_conversation(spec: JsonSchemaSpec, tests_dir: Path) -> list[Any]:
+    path = tests_dir / spec.conversation
+    if not path.is_file():
+        raise InvalidTask(f"conversation not found: {path}")
+    try:
+        conversation = json.loads(read_text(path))
+    except ValueError as error:
+        raise InvalidTask(f"conversation is not JSON: {error}") from error
+    if not isinstance(conversation, list) or not conversation:
+        raise InvalidTask("conversation must be a nonempty list of messages")
+    return conversation
+
+
+def _tool_payload(spec: JsonSchemaSpec, conversation: list[Any]) -> tuple[Any, str | None]:
+    """The payload of the reply's single tool call, or a scored-zero reason."""
+    message = conversation[-1]
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return None, "conversation_does_not_end_with_reply"
+    calls = message.get("tool_calls") or []
+    if not calls:
+        return None, "missing_tool_call"
+    if len(calls) > 1:
+        return None, "multiple_tool_calls"
+    call = calls[0] if isinstance(calls[0], dict) else {}
+    function = call.get("function") or {}
+    if spec.tool and function.get("name") != spec.tool:
+        return None, "wrong_tool_name"
+    arguments = function.get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return None, "tool_arguments_parse_error"
+    if not isinstance(arguments, dict):
+        return None, "tool_arguments_parse_error"
+    if spec.payload_key:
+        if spec.payload_key not in arguments:
+            return None, "missing_tool_payload_key"
+        arguments = arguments[spec.payload_key]
+    return arguments, None
 
 
 def validate_json_schema(spec: JsonSchemaSpec) -> None:
@@ -131,9 +257,19 @@ def validate_json_schema(spec: JsonSchemaSpec) -> None:
     empty_output_policy(spec)
     schema = PurePosixPath(spec.schema)
     if not isinstance(spec.format, SchemaFormat):
-        raise InvalidTask("json-schema format must be json, yaml or toml")
+        raise InvalidTask("json-schema format must be json, yaml, toml, xml or csv")
+    if not isinstance(spec.response, SchemaResponse):
+        raise InvalidTask("json-schema response must be document or tool_call")
     if not spec.schema or schema.is_absolute() or ".." in schema.parts:
         raise InvalidTask("json-schema schema must be a path under the tests directory")
+    if not isinstance(spec.tool, str) or not isinstance(spec.payload_key, str) or not isinstance(spec.conversation, str):
+        raise InvalidTask("json-schema tool fields must be strings")
+    if spec.response is SchemaResponse.TOOL_CALL:
+        conversation = PurePosixPath(spec.conversation)
+        if not spec.conversation or conversation.is_absolute() or ".." in conversation.parts:
+            raise InvalidTask("tool-call grading requires a conversation path under the tests directory")
+    elif spec.tool or spec.payload_key or spec.conversation:
+        raise InvalidTask("tool and conversation fields require response = 'tool_call'")
 
 
 def grade_json_resource_candidate(spec: JsonSchemaSpec, text: str, schema_data: bytes) -> Reward:
@@ -146,7 +282,13 @@ def grade_json_resource_candidate(spec: JsonSchemaSpec, text: str, schema_data: 
 
 
 def grade(spec: JsonSchemaSpec, tests_dir: Path, workspace: Path) -> Reward:
+    validate_json_schema(spec)
     schema = load_schema(tests_dir / spec.schema)
+    if spec.response is SchemaResponse.TOOL_CALL:
+        payload, reason = _tool_payload(spec, _load_conversation(spec, tests_dir))
+        if reason is not None:
+            return scored(0.0, reason=reason)
+        return grade_json_schema_candidate(schema, payload)
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
