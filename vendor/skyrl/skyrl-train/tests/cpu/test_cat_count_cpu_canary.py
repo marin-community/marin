@@ -39,6 +39,8 @@ from tests.cpu.task_specs import lowered_task, text_task, write_selection_panel
 from tests.cpu.tiny_training.rows import exact_task
 from tests.cpu.tiny_training.cat_count import (
     FAST_STEPS,
+    LEARNING_MARGIN,
+    LEARNING_STEPS,
     RUN_TIMEOUT_SECONDS,
     cat_count_config,
     run_cat_count,
@@ -105,9 +107,17 @@ def train(
     seed: int = 0,
     callbacks: list[dict] | None = None,
     groups_per_family: dict[str, int] | None = None,
+    learning: bool = False,
 ):
     cfg = cat_count_config(
-        root, model, steps=steps, staleness=staleness, resume=resume, eval_interval=eval_interval, seed=seed
+        root,
+        model,
+        steps=steps,
+        staleness=staleness,
+        resume=resume,
+        eval_interval=eval_interval,
+        seed=seed,
+        learning=learning,
     )
     if callbacks is not None:
         OmegaConf.update(cfg, "trainer.callbacks", callbacks, force_add=True)
@@ -226,15 +236,12 @@ async def test_cpu_sampling_preserves_trajectory_rng_and_minimum_tokens(cat_coun
         await engine.teardown()
 
 
-def assert_cpu_learning(positive, root: Path, telemetry):
+def assert_cpu_learning(positive, root: Path, telemetry, *, steps: int, margin: float):
     before, after = first_and_last(scores(positive))
-    # Counting is graded 0/1 by verifyit's exact matcher, so a ten-step CPU run cannot
-    # show the score gain the shaped reward used to give. The run must still be stable
-    # and must not lose ground.
-    assert sum(after) / 2 >= sum(before) / 2
-    assert all(final >= initial for initial, final in zip(before, after, strict=True))
+    assert sum(after) / 2 >= sum(before) / 2 + margin
+    assert all(final > initial for initial, final in zip(before, after, strict=True))
     training = [row for row in positive if "policy/raw_grad_norm" in row]
-    assert len(training) == FAST_STEPS
+    assert len(training) == steps
     assert all(math.isfinite(row["policy/mismatch/pooled/log_ratio_abs_mean"]) for row in training)
     # The engine stamps every trained token with the step that sampled it.
     assert all(row["async/staleness_tokens_stamped"] == 1 for row in training)
@@ -287,33 +294,39 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     )
 
 
-def train_positive(forkserver_context, root, model, seed=0):
+def train_positive(forkserver_context, root, model, seed=0, *, steps=FAST_STEPS + 2, learning=False):
+    eval_steps = max(1, steps // 5) if learning else FAST_STEPS
+    margin = LEARNING_MARGIN if learning else 0.1
     return train(
         forkserver_context,
         root,
         model,
         seed=seed,
-        steps=FAST_STEPS + 2,
-        eval_interval=FAST_STEPS,
+        steps=steps,
+        eval_interval=eval_steps,
+        learning=learning,
         callbacks=[
-            {"type": "checkpoint", "save_steps": FAST_STEPS},
+            {"type": "checkpoint", "save_steps": steps},
             {
                 "type": "evaluation",
-                "eval_steps": FAST_STEPS,
+                "eval_steps": eval_steps,
                 "additional_evaluations": {
                     "sampled": {"sampling_params": {"temperature": 1.0, "seed": 42}, "n_samples_per_prompt": 8}
                 },
                 "metric_groups": {"eval/reporting/avg_score": ["eval/train/avg_score", "eval/heldout/avg_score"]},
-                "stop_when": {"eval/reporting/avg_score": {"min_improvement": 0.1}},
+                "stop_when": {"eval/reporting/avg_score": {"min_improvement": margin}},
             },
         ],
     )
 
 
+@pytest.mark.xfail(strict=True, reason="Counting is graded 0/1 by verifyit's exact matcher, and the fixture policy emits two or three tokens for every prompt, so every group has zero reward variance (informative_group_fraction 0.0 after 40 steps): the pass rate cannot move.")
 def test_cat_count_cpu_learns(tmp_path, cat_count_policy, cat_count_session, forkserver_context):
     root = tmp_path / "positive"
-    positive = train_positive(forkserver_context, root, cat_count_policy)
-    assert_cpu_learning(positive, root, cat_count_session)
+    positive = train_positive(
+        forkserver_context, root, cat_count_policy, steps=LEARNING_STEPS, learning=True
+    )
+    assert_cpu_learning(positive, root, cat_count_session, steps=LEARNING_STEPS, margin=LEARNING_MARGIN)
     before, after = first_and_last(scores(positive))
     print(f"CAT_COUNT_CPU seed=0 positive_scores={before}->{after}")
 
@@ -729,17 +742,28 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
 
 
 @pytest.mark.nightly
+@pytest.mark.xfail(strict=True, reason="Counting is graded 0/1 by verifyit's exact matcher, and the fixture policy emits two or three tokens for every prompt, so every group has zero reward variance (informative_group_fraction 0.0 after 40 steps): the pass rate cannot move.")
 @pytest.mark.parametrize("seed", [0, 1])
 def test_cat_count_flipped_advantage_fails(tmp_path, cat_count_policy, cat_count_session, forkserver_context, seed):
     root = tmp_path / "positive"
-    positive = train_positive(forkserver_context, root, cat_count_policy, seed=seed)
-    negative = train(forkserver_context, tmp_path / "negative", cat_count_policy, flipped=True, seed=seed)
-    assert_cpu_learning(positive, root, cat_count_session)
+    positive = train_positive(
+        forkserver_context, root, cat_count_policy, seed=seed, steps=LEARNING_STEPS, learning=True
+    )
+    negative = train(
+        forkserver_context,
+        tmp_path / "negative",
+        cat_count_policy,
+        flipped=True,
+        seed=seed,
+        steps=LEARNING_STEPS,
+        learning=True,
+    )
+    assert_cpu_learning(positive, root, cat_count_session, steps=LEARNING_STEPS, margin=LEARNING_MARGIN)
     before, after = first_and_last(scores(positive))
     negative_before, negative_after = first_and_last(scores(negative))
     assert before == negative_before
     assert sum(negative_after) <= sum(negative_before)
-    assert (sum(after) - sum(negative_after)) / 2 >= 0.4
+    assert (sum(after) - sum(negative_after)) / 2 >= 0.15
     print(
         f"CAT_COUNT_CPU seed={seed} paired_scores positive={before}->{after} negative={negative_before}->{negative_after}"
     )

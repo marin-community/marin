@@ -20,7 +20,12 @@ from tests.cpu.tiny_training.experiment import TinyGenerateExp, run_tiny_trainin
 from tests.cpu.tiny_training.rows import exact_task, write_rows as write_rows_file
 
 FAST_STEPS = 10
-RUN_TIMEOUT_SECONDS = 300
+LEARNING_STEPS = 40
+"""Steps the learning canary runs. Counting is graded 0/1, so the pass rate needs more
+samples than the mechanics tests before a group mixes successes and failures."""
+LEARNING_MARGIN = 0.15
+"""Required rise in the mean eval score (train and held-out), in units of pass rate."""
+RUN_TIMEOUT_SECONDS = 600
 
 
 def flipped_grpo(**kwargs):
@@ -45,6 +50,7 @@ def cat_count_config(
     resume: bool = False,
     eval_interval: int | None = None,
     seed: int = 0,
+    learning: bool = False,
 ) -> DictConfig:
     """Run counting with the real rollout pool, objective, evaluation and checkpoint callbacks."""
     return OmegaConf.merge(
@@ -98,6 +104,7 @@ def cat_count_config(
                 "enable_http_endpoint": False,
                 "sampling_params": {"max_generate_length": 64, "logprobs": 0},
                 "eval_sampling_params": {"temperature": 0.0, "max_generate_length": 64},
+                **({"eval_n_samples_per_prompt": 4} if learning else {}),
             },
             "trajectory_runner": {
                 "rollout_workers": {"num_workers": 2, "cpus_per_worker": 1, "start_interval_seconds": 0}
