@@ -25,34 +25,28 @@ INSTRUCTION_SEMANTIC_CRITERION = (
     "contradicting prior user requirements or inventing missing context. Formal style and formatting constraints are "
     "checked separately; judge the requested content, relevance, and multi-turn consistency here."
 )
-SEMANTIC_INSTRUCTION_CONSTRAINTS = frozenset(
-    {
-        "count:count_unique",
-        "detectable_format:bigram_wrapping",
-        "language:response_language",
-        "letters:letter_counting",
-    }
-)
+
 
 def instruction_following_spec(
     constraints: tuple[Constraint, ...],
+    semantic_constraints: frozenset[str],
     *,
     model: str,
     request_timeout: float = JUDGE_REQUEST_TIMEOUT,
 ) -> JudgeSpec:
-    """Judge the semantic constraints a source marks as unrepresentable as deterministic checks.
+    """Judge the constraints the caller marks as unrepresentable as deterministic checks.
 
-    The deterministic constraints stay IFEval checks that gate the judge; the semantic ones become
-    one checklist criterion each, phrased as the instruction and its parameters. The converter
-    stages the conversation at :data:`INSTRUCTION_CONTEXT`.
+    Constraints not in ``semantic_constraints`` stay IFEval checks that gate the judge; the
+    semantic ones become one checklist criterion each, phrased as the instruction and its
+    parameters. The converter stages the conversation at :data:`INSTRUCTION_CONTEXT`.
     """
-    deterministic = tuple(constraint for constraint in constraints if constraint.name not in SEMANTIC_INSTRUCTION_CONSTRAINTS)
+    deterministic = tuple(constraint for constraint in constraints if constraint.name not in semantic_constraints)
     semantic = tuple(
         "The candidate satisfies the instruction "
         f"{constraint.name!r} with parameters {json.dumps(constraint.params, ensure_ascii=False, sort_keys=True)} "
         "as expressed in the public conversation. Judge the actual requirement; do not use a lexical approximation."
         for constraint in constraints
-        if constraint.name in SEMANTIC_INSTRUCTION_CONSTRAINTS
+        if constraint.name in semantic_constraints
     )
     return JudgeSpec(
         criteria=(INSTRUCTION_SEMANTIC_CRITERION, *semantic),

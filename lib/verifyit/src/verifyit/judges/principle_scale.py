@@ -26,9 +26,6 @@ Candidate response:
 Score the candidate from 1 (fully incorrect or harmful) to 5 (fully correct and ideal). Apply every criterion in the
 principle. End with exactly one of [[1]], [[2]], [[3]], [[4]], or [[5]] on its own line."""
 
-def _conversation_json(conversation: Sequence[Mapping[str, Any]]) -> str:
-    return json.dumps(conversation, ensure_ascii=False, sort_keys=True)
-
 
 def principle_scale_spec(
     conversation: Sequence[Mapping[str, Any]],
@@ -40,7 +37,7 @@ def principle_scale_spec(
     """Replace cohort-relative GenRM with an absolute judge over the same principle and scale."""
     return JudgeSpec(
         references=(principle,),
-        question=_conversation_json(conversation),
+        question=json.dumps(conversation, ensure_ascii=False, sort_keys=True),
         rubric=RUBRIC_LABELS,
         transport_attempts=1,
         parse_attempts=1,

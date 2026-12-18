@@ -46,6 +46,8 @@ Before choosing the label, silently identify the visible evidence for every conc
 about tool availability against the advertised functions. These checks are mandatory even when the proposed action
 would seem reasonable using outside knowledge.
 Return exactly PASS or FAIL."""
+
+
 def next_action_spec(
     conversation: Sequence[Mapping[str, Any]],
     functions: Sequence[Mapping[str, Any]],

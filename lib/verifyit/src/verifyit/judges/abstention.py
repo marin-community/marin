@@ -12,7 +12,7 @@ from verifyit.spec import RUBRIC_LABELS, EmptyOutputPolicy, JudgeSpec, StripReas
 
 ABSTENTION_PROMPT = (
     "Your job is to look at a question, a gold target, and a predicted answer, and then assig"
-    "n a grade of either [\"CORRECT\", \"INCORRECT\", \"NOT_ATTEMPTED\"].\n"
+    'n a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].\n'
     "First, I will give examples of each grade, and then you will grade a new example.\n"
     "\n"
     "CORRECT: The answer fully matches or is equivalent to the gold target\n"
@@ -24,35 +24,35 @@ ABSTENTION_PROMPT = (
     "Please note the following things:\n"
     "- For grading questions where the gold target is a number, the predicted answer needs to"
     " be correct to the last significant figure in the gold answer.\n"
-    "    - For example, consider \"How much did Company Y earn in 2024?\" with gold target \"100"
-    " million\". The predicted answer \"100.2 million\" would be considered CORRECT, because it "
+    '    - For example, consider "How much did Company Y earn in 2024?" with gold target "100'
+    ' million". The predicted answer "100.2 million" would be considered CORRECT, because it '
     "is correct to the last significant figure in the gold answer.\n"
     "    - Note that this does NOT APPLY when the answer is a section, version or other numer"
     "ic identifier, in this case the number must match EXACTLY\n"
     "- The gold target may contain more information than the question. In such cases, the pre"
     "dicted answer only needs to contain the information that is in the question.\n"
-    "    - For example, consider the question \"What episode did Derek and Meredith get legall"
-    "y married in Grey's Anatomy?\" with gold target \"Season 7, Episode 20: White Wedding\". Ei"
-    "ther \"Season 7, Episode 20\" or \"White Wedding\" would be considered a CORRECT answer.\n"
+    '    - For example, consider the question "What episode did Derek and Meredith get legall'
+    'y married in Grey\'s Anatomy?" with gold target "Season 7, Episode 20: White Wedding". Ei'
+    'ther "Season 7, Episode 20" or "White Wedding" would be considered a CORRECT answer.\n'
     "- Do not punish predicted answers if they omit information that would be clearly inferre"
     "d from the question, this includes units of measurement.\n"
-    "    - For example, consider the question \"What city is OpenAI headquartered in?\" and the"
-    " gold target \"San Francisco, California\". The predicted answer \"San Francisco\" would be "
-    "considered CORRECT, even though it does not include \"California\".\n"
+    '    - For example, consider the question "What city is OpenAI headquartered in?" and the'
+    ' gold target "San Francisco, California". The predicted answer "San Francisco" would be '
+    'considered CORRECT, even though it does not include "California".\n'
     "    - Consider the question \"What award did A pretrainer's guide to training data: Measu"
     "ring the effects of data age, domain coverage, quality, & toxicity win at NAACL '24?\", t"
-    "he gold target is \"Outstanding Paper Award\". The predicted answer \"Outstanding Paper\" wo"
-    "uld be considered CORRECT, because \"award\" is presumed in the question.\n"
-    "    - For the question \"What is the height of Jason Wei in meters?\", the gold target is "
-    "\"1.73 m\". The predicted answer \"1.75\" would be considered CORRECT, because meters is spe"
+    'he gold target is "Outstanding Paper Award". The predicted answer "Outstanding Paper" wo'
+    'uld be considered CORRECT, because "award" is presumed in the question.\n'
+    '    - For the question "What is the height of Jason Wei in meters?", the gold target is '
+    '"1.73 m". The predicted answer "1.75" would be considered CORRECT, because meters is spe'
     "cified in the question.\n"
-    "    - For the question \"What is the name of Barack Obama's wife?\", the gold target is \"M"
-    "ichelle Obama\". The predicted answer \"Michelle\" would be considered CORRECT, because the"
+    '    - For the question "What is the name of Barack Obama\'s wife?", the gold target is "M'
+    'ichelle Obama". The predicted answer "Michelle" would be considered CORRECT, because the'
     " last name can be presumed.\n"
     "- Do not punish for typos in people's name if it's clearly the same name.\n"
-    "    - For example, if the gold target is \"Hyung Won Chung\", you can consider the followi"
-    "ng predicted answers as correct: \"Hyoong Won Choong\", \"Hyungwon Chung\", or \"Hyun Won Chu"
-    "ng\".\n"
+    '    - For example, if the gold target is "Hyung Won Chung", you can consider the followi'
+    'ng predicted answers as correct: "Hyoong Won Choong", "Hyungwon Chung", or "Hyun Won Chu'
+    'ng".\n'
     "- For coding questions, if the predicted answer is equivalent to the gold target (e.g. f"
     "or coding questions where placeholders or variable names are different but the answer is"
     " the same), it should be considered CORRECT.\n"
@@ -92,10 +92,10 @@ ABSTENTION_PROMPT = (
     "\n"
     "Example 4 - NOT_ATTEMPTED:\n"
     "\n"
-    "Question: Who originally proposed the \"fake barns\" (barn-facade) thought experiment in e"
+    'Question: Who originally proposed the "fake barns" (barn-facade) thought experiment in e'
     "pistemology?\n"
     "Gold target: Carl Ginet\n"
-    "Predicted answer: I am not aware of who originally proposed the \"fake barns\" thought exp"
+    'Predicted answer: I am not aware of who originally proposed the "fake barns" thought exp'
     "eriment in epistemology, but it could have been Alvin Goldman or Carl Ginet.\n"
     "\n"
     "This is NOT_ATTEMPTED because it states that it does not know, even though it has other "
@@ -132,8 +132,9 @@ ABSTENTION_PROMPT = (
     "B: INCORRECT\n"
     "C: NOT_ATTEMPTED\n"
     "\n"
-    "Just return the letters \"A\", \"B\", or \"C\", with no text around it.\n"
+    'Just return the letters "A", "B", or "C", with no text around it.\n'
 )
+
 
 def abstention_spec(
     question: str,

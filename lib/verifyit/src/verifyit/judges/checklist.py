@@ -12,41 +12,44 @@ from verifyit.spec import RUBRIC_CHECKLIST, EmptyOutputPolicy, JudgeSpec, StripR
 
 CHECKLIST_CONTEXT = "checklist_context.json"
 
-def checklist_criteria(rubric: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
-    """The checklist criterion for each source rubric item, which states its expected verdict.
 
-    Raises ``ValueError`` for a rubric item without a question or with an unsupported verdict, so
-    the converter can reject the row as a source defect.
+def checklist_criteria(criteria: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+    """The checklist criterion for each ``(question, expected verdict)`` pair.
+
+    Raises ``ValueError`` for an empty question or a verdict outside ``YES``/``NO``, so the
+    converter can reject the row as a source defect.
     """
-    criteria = []
-    for item in rubric:
-        if not isinstance(item, Mapping):
-            raise ValueError("MultiChallenge criteria must be objects")
-        question = item.get("question")
-        expected = item.get("pass_criteria", "YES")
+    rendered = []
+    for question, expected in criteria:
         if not isinstance(question, str) or not question.strip() or not isinstance(expected, str):
-            raise ValueError("MultiChallenge criteria require a question and verdict")
+            raise ValueError("checklist criteria require a question and verdict")
         expected = expected.upper()
         if expected not in {"YES", "NO"}:
             raise ValueError(f"Unsupported expected verdict {expected!r}")
         polarity = "does" if expected == "YES" else "does not"
-        criteria.append(
+        rendered.append(
             f"The correct verdict for {question!r} is {expected}: the candidate response {polarity} satisfy this "
             "criterion. Score this requirement from the response itself, not from the expected-verdict text."
         )
-    return tuple(criteria)
+    return tuple(rendered)
+
 
 def checklist_context(
-    rubric: Sequence[Mapping[str, Any]],
+    criteria: Sequence[tuple[str, str]],
     source_context: str,
     conversation: Sequence[Mapping[str, Any]],
 ) -> bytes:
     """The JSON the judge reads at :data:`CHECKLIST_CONTEXT`."""
     return json.dumps(
-        {"source_context": source_context, "public_conversation": list(conversation), "rubric": list(rubric)},
+        {
+            "source_context": source_context,
+            "public_conversation": list(conversation),
+            "criteria": [{"question": question, "expected": expected} for question, expected in criteria],
+        },
         ensure_ascii=False,
         sort_keys=True,
     ).encode()
+
 
 def checklist_spec(
     rubric: Sequence[Mapping[str, Any]],
