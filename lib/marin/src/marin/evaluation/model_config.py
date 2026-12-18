@@ -115,6 +115,7 @@ class ServeConfig:
     vllm_source: VllmSource | None = None
     vllm_version: str | None = None
     vllm_nightly: UpstreamVllmNightly | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    vllm_release_path: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: ObjectStoreLoadMode = ObjectStoreLoadMode.STREAM
     vllm_extra_args: tuple[str, ...] = ()
@@ -129,7 +130,11 @@ class ServeConfig:
             raise ValueError("vllm_version requires vllm_source=upstream")
         if self.vllm_nightly is not None and self.vllm_version is None:
             raise ValueError("vllm_nightly requires the exact vllm_version its commit index publishes")
-        if self.backend is not ServeBackend.VLLM and (self.vllm_source is not None or self.vllm_plugin_requirements):
+        if self.vllm_release_path is not None and self.vllm_source is VllmSource.UPSTREAM:
+            raise ValueError("vllm_release_path requires vllm_source=marin_fork")
+        if self.backend is not ServeBackend.VLLM and (
+            self.vllm_source is not None or self.vllm_plugin_requirements or self.vllm_release_path is not None
+        ):
             raise ValueError("vLLM source and plugins require the vLLM backend")
         if self.pipeline_parallel_size < 1:
             raise ValueError("pipeline_parallel_size must be >= 1")

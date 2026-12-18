@@ -212,6 +212,7 @@ class ModelServeConfig(BaseModel):
     vllm_source: str | None = None
     vllm_version: str | None = None
     vllm_nightly: VllmNightlyRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    vllm_release_path: str | None = Field(default=None, exclude_if=lambda value: value is None)
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: str = "stream"
     vllm_extra_args: tuple[str, ...]

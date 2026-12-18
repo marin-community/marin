@@ -21,7 +21,10 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Duration
 
 from marin.external_dependencies import VllmGpuRelease
-from marin.inference.vllm_release_schema import CUDA_TOOLCHAIN_VERSION_BY_BACKEND
+from marin.inference.vllm_release_schema import (
+    CUDA_TOOLCHAIN_VERSION_BY_BACKEND,
+    validate_cuda_toolchain_version,
+)
 
 # Worker and isolated vLLM environments use one Python version so cloudpickle
 # and the launched callable stay compatible.
@@ -254,12 +257,7 @@ class UpstreamVllmNightly:
                 f"vLLM nightly torch_backend must be one of {sorted(CUDA_TOOLCHAIN_VERSION_BY_BACKEND)}, "
                 f"got {self.torch_backend!r}"
             )
-        cuda_minor = CUDA_TOOLCHAIN_VERSION_BY_BACKEND[self.torch_backend].rsplit(".", 1)[0]
-        if not self.cuda_toolchain_version.startswith(f"{cuda_minor}."):
-            raise ValueError(
-                f"vLLM nightly cuda_toolchain_version {self.cuda_toolchain_version!r} does not match "
-                f"{self.torch_backend} (CUDA {cuda_minor})"
-            )
+        validate_cuda_toolchain_version(self.cuda_toolchain_version, self.torch_backend, context="vLLM nightly")
 
     @property
     def index_url(self) -> str:

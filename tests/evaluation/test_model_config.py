@@ -242,6 +242,71 @@ serve:
     assert launcher.cache_identity() != vllm_launcher(replace(engine, nightly=None)).cache_identity()
 
 
+def test_gpu_catalog_can_pin_a_vllm_release_manifest(tmp_path, monkeypatch):
+    monkeypatch.setattr("marin.inference.vllm_release.platform.machine", lambda: "x86_64")
+    commit = "a" * 40
+    sha = "b" * 64
+    manifest = _write(
+        tmp_path,
+        "custom-release.json",
+        f"""\
+{{
+  "release": {{
+    "status": "released",
+    "repository": "marin-community/vllm",
+    "tag": "marin-vllm-gpu-custom-aaaaaaaaaaaa"
+  }},
+  "validation": {{"status": "passed"}},
+  "source": {{"fork_commit": "{commit}"}},
+  "distribution": {{"version": "0.35.0rc1+marin.aaaaaaaaaaaa"}},
+  "abi": {{
+    "cuda_variant": "cu132",
+    "torch_version": "2.14.0+cu132",
+    "cuda_toolchain_version": "13.2.78"
+  }},
+  "platforms": [{{
+    "architecture": "x86_64",
+    "sm_targets": ["9.0"],
+    "wheel": {{
+      "filename": "vllm-0.35.0rc1+marin.aaaaaaaaaaaa-cp311-abi3-manylinux_2_28_x86_64.whl",
+      "sha256": "{sha}"
+    }}
+  }}]
+}}
+""",
+    )
+    model = load_model_config(
+        _write(
+            tmp_path,
+            "custom-release.yaml",
+            f"""\
+name: custom-release-smoke
+location: org/model
+resource_hint:
+  gpu:
+    H100: 8
+  memory: 512g
+serve:
+  tensor_parallel_size: 8
+  auto_overrides: false
+  vllm_release_path: {manifest}
+""",
+        )
+    )
+    choice = AcceleratorChoice(platform=Platform.GPU, gpu_type="H100", gpu_count=8)
+    engine = inference_config_for_model(model, choice, env_vars={}, priority=job_pb2.PRIORITY_BAND_INHERIT).engine
+
+    assert engine.source is VllmSource.MARIN_FORK
+    launcher = vllm_launcher(engine)
+    command = launcher.command()
+    assert "marin-vllm-gpu-custom-aaaaaaaaaaaa" in command[command.index("--from") + 1]
+    requirements = [command[index + 1] for index, value in enumerate(command) if value == "--with"]
+    assert "torch==2.14.0+cu132" in requirements
+    assert "nvidia-cuda-nvcc==13.2.78" in requirements
+    assert "nvidia-cuda-crt==13.2.78" in requirements
+    assert launcher.cache_identity() != vllm_launcher(replace(engine, release=None)).cache_identity()
+
+
 def test_gpu_lowering_sets_catalog_owned_runai_request_timeout():
     model = ModelConfig(
         name="large-s3-model",
