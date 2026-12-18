@@ -128,9 +128,14 @@ def measure_training(args) -> dict:
         supervised = 0
         for path in training_files(name):
             with path.open("rb") as stream:
-                table = pq.read_table(stream, columns=["input_ids", "assistant_masks"])
-            lengths.extend(len(ids) for ids in table.column("input_ids").to_pylist())
-            supervised += sum(sum(mask) for mask in table.column("assistant_masks").to_pylist())
+                for batch in pq.ParquetFile(stream).iter_batches(
+                    batch_size=64, columns=["input_ids", "assistant_masks"]
+                ):
+                    for ids, mask in zip(
+                        batch.column("input_ids").to_pylist(), batch.column("assistant_masks").to_pylist(), strict=True
+                    ):
+                        lengths.append(len(ids))
+                        supervised += sum(mask)
         lengths.sort()
         report["partitions"][name] = {
             "rows": len(lengths),
