@@ -252,11 +252,7 @@ def empty_output_policy(spec: Spec) -> EmptyOutputPolicy:
 
 
 def read_reply(spec: Spec, workspace: Path) -> str | None:
-    """Read the final reply as written, under its task policy; an absent file is never an answer.
-
-    Modes that grade the reply itself (its reasoning markup, or a judge whose candidate steps own
-    preprocessing) use this; every other answer-file mode reads :func:`read_output`.
-    """
+    """The reply text exactly as written, or ``None`` when it is absent or empty under the policy."""
     policy = empty_output_policy(spec)
     output = local_output_path(spec.output, workspace)  # type: ignore[union-attr]
     if not output.is_file():

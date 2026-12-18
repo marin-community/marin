@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from pathlib import Path
 
 import pytest
 from verifyit import grade as grade_module
@@ -210,6 +211,13 @@ def test_product_preserves_fractional_components_and_requires_complete_valid_set
     assert failed.status == grade_module.Status.INFRA_ERROR
 
 
+def _staged_answer(tmp_path, text: str) -> Path:
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text(text)
+    return workspace
+
+
 @pytest.mark.parametrize(
     "reply,answer",
     [
@@ -219,31 +227,19 @@ def test_product_preserves_fractional_components_and_requires_complete_valid_set
     ],
 )
 def test_answer_file_modes_grade_the_final_answer(reply, answer, tmp_path):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    (workspace / "answer.txt").write_text(reply)
+    workspace = _staged_answer(tmp_path, reply)
     spec = ExactSpec(expected=(answer,), ignore_case=False, ignore_whitespace=False)
     assert read_output(spec, workspace) == answer
 
 
 def test_reading_the_answer_preserves_whitespace_for_modes_that_use_it(tmp_path):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    (workspace / "answer.txt").write_text("<|start_think|>Plan.<|end_think|>\n 4 \n")
+    workspace = _staged_answer(tmp_path, "<|start_think|>Plan.<|end_think|>\n 4 \n")
     spec = ExactSpec(expected=("\n 4 \n",), ignore_whitespace=False, strip_outer_whitespace=False)
     assert read_output(spec, workspace) == "\n 4 \n"
 
 
 def test_a_reply_that_is_only_reasoning_has_no_answer(tmp_path):
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    (workspace / "answer.txt").write_text("<|start_think|>Only reasoning")
+    workspace = _staged_answer(tmp_path, "<|start_think|>Only reasoning")
     spec = ExactSpec(expected=("4",))
     assert read_output(spec, workspace) is None
     assert read_reply(spec, workspace) == "<|start_think|>Only reasoning"
