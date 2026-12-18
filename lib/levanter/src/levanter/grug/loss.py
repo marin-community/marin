@@ -11,7 +11,6 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
-from haliax.jax_utils import named_call
 from levanter.grug.sharding import _axis_names, _current_mesh, _reshard_for_shard_map, keep_reduced
 from levanter.kernels.pallas.fused_cross_entropy_loss import (
     BlockSizes,
@@ -40,7 +39,7 @@ def _psum_over_axes(x: jax.Array, axis_names: tuple[str, ...]) -> jax.Array:
     return jax.lax.psum(x, axis_names)
 
 
-@named_call
+@jax.named_call
 def fused_linear_softmax_cross_entropy_loss(
     hidden: jax.Array,
     lm_head: jax.Array,

@@ -8,14 +8,13 @@ from typing import Literal
 
 import equinox as eqx
 import jax
-from haliax.jax_utils import named_call
-from haliax.partitioning import _get_mesh
 from jax import numpy as jnp
 from jax import shard_map
 from jax.experimental.pallas.ops.tpu.splash_attention import splash_attention_kernel
 from jax.sharding import NamedSharding, PartitionSpec, auto_axes, get_abstract_mesh, reshard
 from jaxtyping import Array, Bool, Float, Int
 
+from levanter.grug.sharding import _current_mesh
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.kernels.pallas.splash_attention import (
     DEFAULT_SPLASH_BLOCK_SIZE,
@@ -366,7 +365,7 @@ def _rotary_cache(
     return cos, sin
 
 
-@named_call
+@jax.named_call
 def apply_rotary_embedding(
     q: Float[Array, "B S H D"],
     k: Float[Array, "B S H D"],
@@ -559,8 +558,8 @@ def _tpu_splash_attention(
 
     q_ = q_ * (1.0 / math.sqrt(D))
 
-    mesh = _get_mesh()
-    if mesh is None or getattr(mesh, "empty", False):
+    mesh = _current_mesh()
+    if mesh.empty:
         raise RuntimeError("TPU splash attention requires a JAX mesh context.")
 
     def _named_sharding_of(x: jax.Array, *, label: str) -> NamedSharding:
