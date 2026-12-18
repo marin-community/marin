@@ -30,15 +30,15 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
 )
+from verifyit.judges.next_action import (
+    NEXT_ACTION_PROMPT,
+    NEXT_ACTION_REASONING_EFFORT,
+    NEXT_ACTION_RETRY_TOKENS,
+    NEXT_ACTION_SYSTEM,
+)
 from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_MODEL, resolve_glm_base_url
-from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import (
-    TOOL_ACTION_JUDGE_PROMPT,
-    TOOL_ACTION_JUDGE_REASONING_EFFORT,
-    TOOL_ACTION_JUDGE_RETRY_TOKENS,
-    TOOL_ACTION_JUDGE_SYSTEM,
-)
 
 
 @dataclass(frozen=True)
@@ -98,10 +98,10 @@ def _tasks(normalized: Path, cases: tuple[CalibrationCase, ...]) -> dict[int, Ta
                 parameters = {
                     **task.grader.parameters,
                     "model": GLM_MODEL,
-                    "system_prompt": TOOL_ACTION_JUDGE_SYSTEM,
-                    "prompt_template": TOOL_ACTION_JUDGE_PROMPT,
-                    "reasoning_effort": TOOL_ACTION_JUDGE_REASONING_EFFORT,
-                    "incomplete_retry_tokens": TOOL_ACTION_JUDGE_RETRY_TOKENS,
+                    "system_prompt": NEXT_ACTION_SYSTEM,
+                    "prompt_template": NEXT_ACTION_PROMPT,
+                    "reasoning_effort": NEXT_ACTION_REASONING_EFFORT,
+                    "incomplete_retry_tokens": NEXT_ACTION_RETRY_TOKENS,
                 }
                 tasks[source_row] = task.model_copy(
                     update={"grader": task.grader.model_copy(update={"parameters": parameters})}
@@ -180,7 +180,7 @@ def main() -> None:
     }
     report = {
         "concurrency": args.workers,
-        "incomplete_retry_tokens": TOOL_ACTION_JUDGE_RETRY_TOKENS,
+        "incomplete_retry_tokens": NEXT_ACTION_RETRY_TOKENS,
         "scored": scored,
         "coverage": coverage,
         "minimum_coverage": MINIMUM_SCORED_COVERAGE,
@@ -189,8 +189,8 @@ def main() -> None:
         "relay_job": args.relay_job,
         "repeats": args.repeats,
         "cases_sha256": hashlib.sha256(args.cases.read_bytes()).hexdigest(),
-        "system_prompt_sha256": hashlib.sha256(TOOL_ACTION_JUDGE_SYSTEM.encode()).hexdigest(),
-        "prompt_template_sha256": hashlib.sha256(TOOL_ACTION_JUDGE_PROMPT.encode()).hexdigest(),
+        "system_prompt_sha256": hashlib.sha256(NEXT_ACTION_SYSTEM.encode()).hexdigest(),
+        "prompt_template_sha256": hashlib.sha256(NEXT_ACTION_PROMPT.encode()).hexdigest(),
         "summary": {
             "correct": correct,
             "total": len(results),
