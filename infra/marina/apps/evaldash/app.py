@@ -14,8 +14,8 @@ bounded cadence and atomically install a newer snapshot. The ``local`` store kee
 scan used for development and journeys, with no database at all.
 
 ``/status`` reports each prefix's durable last-probe health, the active store, and the ingest
-cadence. In PostgreSQL mode, ``POST /refresh`` reloads an already committed catalog generation and
-queues the ingest job; in local mode it runs one ingest pass immediately, serialised with the loop.
+cadence. In PostgreSQL mode, ``POST /refresh`` reloads an already committed catalog generation;
+in local mode it runs one ingest pass immediately, serialised with the loop.
 
 Per-run drill-in endpoints read beyond the record: ``/runs/{id}/jobs`` and ``.../logs`` fetch live
 iris job/attempt status and finelog log lines over Direct VPC egress, ``.../samples`` pages the
@@ -28,10 +28,8 @@ The caller is the kernel's: handlers read it with ``rigging.server_auth.get_veri
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import os
-import re
 import sys
 import threading
 import time
@@ -41,7 +39,6 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol
 
-import google.auth
 from evalrecords.eval_stats import (
     DEFAULT_MIN_COVERAGE,
     Completeness,
@@ -50,7 +47,8 @@ from evalrecords.eval_stats import (
 )
 from evalrecords.policy_release import NO_RELEASES, RELEASES_PREFIX, RecordOrigin, ReleaseAdmission, load_releases
 from evalrecords.records import (
-    DEFAULT_SCAN_PREFIXES,
+    CW_RECORDS_PREFIX,
+    LEGACY_CW_RECORDS_PREFIX,
     EvalRunRecord,
     RecordParseFailure,
     RepeatAggregate,
@@ -61,7 +59,6 @@ from evalrecords.repeat_aggregates import normalize_repeat_record
 from evalrecords.rollout_results import score_curated_record
 from fastapi import APIRouter, FastAPI
 from finestore.rl.rl_progress import attempt_url
-from google.auth.transport.requests import AuthorizedSession
 from marina.apps import RegisteredApi, Services, registered_api
 from marina.mcp import OperationRisk, operation_extension
 from pydantic import BaseModel, ConfigDict
@@ -141,6 +138,7 @@ DEFAULT_REVALIDATE_AFTER = 86400.0
 # The review model is cheap and fast by design; override with EVALDASH_REVIEW_MODEL.
 DEFAULT_REVIEW_MODEL = "claude-haiku-4-5-20251001"
 
+DEFAULT_RECORDS_PREFIXES = (CW_RECORDS_PREFIX, LEGACY_CW_RECORDS_PREFIX)
 PREFIXES_ENV = "RECORDS_PREFIXES"
 REPORT_PREFIXES_ENV = "PLAYGROUND_REPORT_PREFIXES"
 RELEASES_PREFIX_ENV = "POLICY_RELEASES_PREFIX"
@@ -148,9 +146,6 @@ STORE_ENV = "EVALDASH_STORE"
 INGEST_INTERVAL_ENV = "EVALDASH_INGEST_INTERVAL"
 REVALIDATE_AFTER_ENV = "EVALDASH_REVALIDATE_AFTER"
 REVIEW_MODEL_ENV = "EVALDASH_REVIEW_MODEL"
-INGEST_JOB_ENV = "EVALDASH_INGEST_JOB"
-CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
-CLOUD_RUN_JOB_PATTERN = re.compile(r"^projects/[a-z][a-z0-9-]+/locations/[a-z0-9-]+/jobs/[a-z][a-z0-9-]+$")
 
 
 class PanelCellResponse(BaseModel):
@@ -316,19 +311,15 @@ class EvaldashConfig:
     ingest_interval: float
     revalidate_after: float
     review_model: str
-    ingest_job: str | None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> EvaldashConfig:
         """Resolve the configuration, failing on an unknown store rather than guessing one."""
-        raw_prefixes = environ.get(PREFIXES_ENV) or ",".join(DEFAULT_SCAN_PREFIXES)
+        raw_prefixes = environ.get(PREFIXES_ENV) or ",".join(DEFAULT_RECORDS_PREFIXES)
         raw_report_prefixes = environ.get(REPORT_PREFIXES_ENV, ",".join(playground_reports.DEFAULT_REPORT_PREFIXES))
         store = environ.get(STORE_ENV, StoreMode.POSTGRES).strip().lower()
         if store not in tuple(StoreMode):
             raise ValueError(f"unknown {STORE_ENV}={store!r}; expected one of {[mode.value for mode in StoreMode]}")
-        ingest_job = environ.get(INGEST_JOB_ENV)
-        if ingest_job is not None and not CLOUD_RUN_JOB_PATTERN.fullmatch(ingest_job):
-            raise ValueError(f"invalid {INGEST_JOB_ENV}={ingest_job!r}")
         mode = StoreMode(store)
         if mode is StoreMode.POSTGRES and INGEST_INTERVAL_ENV in environ:
             raise ValueError(f"{INGEST_INTERVAL_ENV} is only supported with {StoreMode.LOCAL.value!r} storage")
@@ -341,21 +332,7 @@ class EvaldashConfig:
             ingest_interval=float(environ.get(INGEST_INTERVAL_ENV, DEFAULT_INGEST_INTERVAL)),
             revalidate_after=float(environ.get(REVALIDATE_AFTER_ENV, DEFAULT_REVALIDATE_AFTER)),
             review_model=environ.get(REVIEW_MODEL_ENV, DEFAULT_REVIEW_MODEL),
-            ingest_job=ingest_job,
         )
-
-
-def trigger_cloud_run_job(job: str) -> str:
-    """Start one Cloud Run job execution and return the long-running operation name."""
-    credentials, _project = google.auth.default(scopes=(CLOUD_PLATFORM_SCOPE,))
-    with AuthorizedSession(credentials) as session:
-        response = session.post(f"https://run.googleapis.com/v2/{job}:run", timeout=30)
-        response.raise_for_status()
-        operation = response.json()
-    name = operation.get("name")
-    if not isinstance(name, str) or not name:
-        raise ValueError("Cloud Run returned an operation without a name")
-    return name
 
 
 # --------------------------------------------------------------------------------------
@@ -1502,7 +1479,6 @@ def _analysis_router(store: RecordStore) -> APIRouter:
 def _control_router(
     store: RecordStore,
     ingestor: IngestorLike,
-    trigger_ingest: Callable[[], str] | None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -1522,10 +1498,7 @@ def _control_router(
     async def api_refresh() -> JSONResponse:
         if isinstance(store, PgRecordStore):
             await asyncio.to_thread(store.reload_if_changed)
-            if trigger_ingest is None:
-                return JSONResponse({"detail": "scheduled ingest job is not configured"}, status_code=503)
-            operation = await asyncio.to_thread(trigger_ingest)
-            return JSONResponse({"operation": operation, **_status_payload(store, ingestor)}, status_code=202)
+            return JSONResponse(_status_payload(store, ingestor))
         await ingestor.run_once()
         return JSONResponse(_status_payload(store, ingestor))
 
@@ -1559,7 +1532,6 @@ def build_api(
     store: RecordStore,
     gateway: ClusterGatewayLike,
     config: EvaldashConfig,
-    trigger_ingest: Callable[[], str] | None = None,
 ) -> RegisteredApi:
     """Build the JSON API over a store, the cluster gateway, and the resolved configuration.
 
@@ -1571,7 +1543,7 @@ def build_api(
     api.include_router(_catalog_router(store))
     api.include_router(_run_router(store, gateway, config))
     api.include_router(_analysis_router(store))
-    api.include_router(_control_router(store, ingestor, trigger_ingest))
+    api.include_router(_control_router(store, ingestor))
     api.include_router(_reports_router(store.engine if isinstance(store, PgRecordStore) else None))
     mounted_api: ASGIApp = api if local_loop is None else ApiWithBackgroundLoops(api, (local_loop,))
     return registered_api(api, mounted_app=mounted_api)
@@ -1595,9 +1567,8 @@ def create_api(services: Services) -> RegisteredApi:
         from .cluster import ClusterGateway  # noqa: PLC0415
 
         configure_coreweave_s3()
-        gateway = ClusterGateway()
-    trigger_ingest = functools.partial(trigger_cloud_run_job, config.ingest_job) if config.ingest_job else None
-    return build_api(create_store(services, config), gateway, config, trigger_ingest)
+        gateway = ClusterGateway.from_env()
+    return build_api(create_store(services, config), gateway, config)
 
 
 def migrate(connection: Connection) -> None:

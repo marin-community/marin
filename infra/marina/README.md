@@ -340,8 +340,8 @@ new revision. Jobs do not apply application migrations.
 Children retain Marina's working directory so shared libraries can find runtime
 configuration. Locate files bundled in the package relative to `__file__`.
 
-Echo's `sync.main` runs hourly; EvalDash's `ingest` runs every ten minutes.
-`ECHO_SYNC_JOB` and `EVALDASH_INGEST_JOB` still name their existing Cloud Run resources.
+Echo's `sync.main` runs hourly; EvalDash's `ingest` runs every ten minutes via
+`CronJob/marina-evaldash` on CoreWeave.
 
 ## Data and lifecycle operations
 
@@ -436,8 +436,10 @@ Fresh databases without the production Filer app start with no bindings.
 
 ## Base runtime deployment
 
-The Pulumi stack in `infra/marina/Pulumi.yaml` has its state backend disabled
-(`file:///dev/null/marin-iac-disabled`). Application package releases use
+CoreWeave deployments live in `infra/marina/k8s/cw-us-east-02a.yaml` and roll out via
+`marin-deploy marina cw-rollout`. The legacy GCP Cloud Run Pulumi stack in
+`infra/marina/Pulumi.yaml` has its state backend disabled (`file:///dev/null/marin-iac-disabled`)
+and is retained only until post-DNS-cutover retirement. Application package releases use
 `marina release`.
 
 ## Verification
