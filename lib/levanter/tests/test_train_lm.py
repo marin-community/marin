@@ -18,7 +18,7 @@ from transformers import AutoTokenizer
 from chex import assert_trees_all_close
 
 from haliax import Axis
-from haliax.quantization import QuantizationConfig
+from levanter.quantization import QuantizationConfig
 
 import levanter.main.eval_lm as eval_lm
 import levanter.main.train_lm as train_lm

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from chex import assert_trees_all_close
 from haliax.partitioning import ResourceAxis
-from haliax.quantization import Fp8DotGeneralOp
+from levanter.quantization import Fp8DotGeneralOp
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 
 from levanter.grad_accum import microbatched, microbatched_arrays
