@@ -646,6 +646,7 @@ packages = ["experiments"]
 packages = ["experiments"]
 
 [tool.pytest.ini_options]
+asyncio_mode = "auto"
 # pytest-timeout uses SIGALRM on POSIX; the timeout guard hard-kills the process if a test suppresses that failure.
 timeout = 60
 filterwarnings = ["ignore::DeprecationWarning"]

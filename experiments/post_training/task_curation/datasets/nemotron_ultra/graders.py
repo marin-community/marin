@@ -91,6 +91,9 @@ SCORER_TIMEOUT = 60.0
 CODE_SCORER_TIMEOUT = 330.0
 LEAN_GRADER_MEMORY_MB = 8192
 
+MCQA_REASONING_ANNOTATION = "\n\n{reasoning effort: efficient}"
+MCQA_REASONING_PLACEHOLDER = re.compile(r"\{reasoning[_ ]effort(?:\s*:[^{}\r\n]*)?\}", re.IGNORECASE)
+
 HERE = Path(__file__).parent
 SCORERS = HERE / "scorers"
 SKYRL_SCORERS = HERE.parent / "skyrl" / "scorers"
@@ -410,8 +413,41 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     request = text_request(row.data, ("mcqa_simple_agent",))
     if isinstance(request, ImportRejection):
         return request
+    request = _strip_mcqa_annotation(request)
     request = _optional_choice_decoration(_unescape_template_braces(request))
-    return _scored(row, _shown_answer_slot(request), MCQA_GRADE, context)
+    request = _shown_answer_slot(request)
+    if unresolved := _unresolved_mcqa_placeholder(request):
+        return unresolved
+    return _scored(row, request, MCQA_GRADE, context)
+
+
+def _strip_mcqa_annotation(request: BlendRequest) -> BlendRequest:
+    """Remove the upstream reasoning-effort annotation the source appends after the question."""
+    events = list(request.context.events)
+    changes = list(request.changes)
+    for index, event in enumerate(events):
+        if not isinstance(event, TextMessage):
+            continue
+        content = event.content.removesuffix(MCQA_REASONING_ANNOTATION)
+        if content != event.content:
+            events[index] = event.model_copy(update={"content": content})
+            changes.append(
+                NormalizationChange(
+                    field=f"events[{index}].content",
+                    reason="Remove the trailing reasoning-effort annotation from the question",
+                    original=event.content,
+                    replacement=content,
+                )
+            )
+    return replace(request, context=request.context.model_copy(update={"events": tuple(events)}), changes=tuple(changes))
+
+
+def _unresolved_mcqa_placeholder(request: BlendRequest) -> ImportRejection | None:
+    """Reject a row whose prompt still holds a reasoning placeholder after normalization."""
+    for event in request.context.events:
+        if isinstance(event, TextMessage) and (unresolved := MCQA_REASONING_PLACEHOLDER.search(event.content)):
+            return source_defect("unresolved_mcqa_prompt_template", f"Unresolved placeholder {unresolved.group()!r}")
+    return None
 
 
 def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
