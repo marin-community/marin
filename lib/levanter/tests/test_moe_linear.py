@@ -1,5 +1,4 @@
 # Copyright The Levanter Authors
-#
 # SPDX-License-Identifier: Apache-2.0
 
 import jax
@@ -9,7 +8,7 @@ import numpy as np
 from jax.sharding import Mesh
 
 import haliax as hax
-from haliax.nn import MoELinear
+from levanter.layers.moe_linear import MoELinear
 from haliax.partitioning import ResourceAxis, axis_mapping
 from haliax.testing import skip_if_not_enough_devices
 
