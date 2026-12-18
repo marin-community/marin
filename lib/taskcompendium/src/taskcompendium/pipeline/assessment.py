@@ -364,7 +364,10 @@ def _selected_evidence(file: SelectedFile, *, sampling: AssessmentSampling) -> I
 
 
 def _packet(
-    selected: dict[str, Any], *, records: dict[str, list[dict[str, Any]]], sampling: AssessmentSampling
+    selected: dict[str, Any],
+    *,
+    records: dict[str, list[dict[str, Any]]],
+    sampling: AssessmentSampling,
 ) -> dict[str, Any]:
     task_id = selected["task_id"]
     evidence = {}
@@ -485,7 +488,9 @@ def prepare_assessment(
         with telemetry.phase("packets"):
             packet_path = str(StoragePath(output_root) / "packets/part-00000.parquet")
             write_parquet_file(
-                (_packet(row, records=records, sampling=sampling) for row in selected), packet_path, schema=PACKET_SCHEMA
+                (_packet(row, records=records, sampling=sampling) for row in selected),
+                packet_path,
+                schema=PACKET_SCHEMA,
             )
             paths = [packet_path]
         populations = {Cohort.ADMITTED: admitted_count, Cohort.EXCLUDED: sum(count for count, _ in groups.values())}
