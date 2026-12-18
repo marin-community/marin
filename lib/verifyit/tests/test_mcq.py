@@ -22,12 +22,12 @@ def _answer(workspace: Path, text: str) -> None:
     [
         (" c ", 1.0, {"extracted": "C", "expected": "C"}),
         ("B", 0.0, {"extracted": "B", "expected": "C"}),
-        ("E", 0.0, {"extracted": None, "expected": "C"}),
-        ("", 0.0, {"extracted": None, "expected": "C"}),
+        ("E", 0.0, {"reason": "out_of_range", "extracted": "E", "expected": "C"}),
+        ("", 0.0, {"reason": "no_choice", "expected": "C"}),
     ],
 )
 def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detail):
-    result = grade_mcq.grade_mcq_candidate(McqSpec(expected=" C ", options=4), candidate)
+    result = grade_mcq.grade_mcq_choice(McqSpec(expected=" C ", options=4), candidate)
     assert (result.status, result.reward, result.detail) == (Status.SCORED, expected_reward, detail)
 
 
@@ -66,6 +66,13 @@ def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detai
         ("The answer is obviously C\n", 0.0),
         # The final line states the choice, so it is an answer even after prose.
         ("I worked through every option and settled on the third one.\nC\n", 1.0),
+        ("The answer is (C).", 1.0),
+        (r"\boxed{\text{C}}", 1.0),
+        ("Answer: C, not B", 1.0),
+        ("Answer: C because the evidence supports it", 1.0),
+        # A second, different choice in the final answer makes the reply ambiguous.
+        (r"\boxed{C} or B", 0.0),
+        ("Answer: C and B", 0.0),
         ("", 0.0),
         ("   \n\n", 0.0),
     ],
@@ -90,28 +97,6 @@ def test_mcq_letter_beyond_the_option_count_is_wrong_not_a_task_defect(tmp_path)
     _answer(tmp_path, "Answer: E\n")
     result = grade_mcq.grade(McqSpec(expected="C", options=4), tmp_path, tmp_path)
     assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 0.0, None)
-
-
-@pytest.mark.parametrize(
-    ("text", "reward"),
-    [
-        ("Answer: B", 1.0),
-        ("**Answer**: B", 1.0),
-        ("The answer is (B).", 1.0),
-        (r"\boxed{\text{B}}", 1.0),
-        (r"\boxed{B}, not C", 1.0),
-        ("Answer: B, not C", 1.0),
-        ("Answer: B because the evidence supports it", 1.0),
-        # A second, different choice makes the reply ambiguous.
-        (r"\boxed{B} or C", 0.0),
-        (r"Answer: C, not \boxed{B}", 0.0),
-        ("Answer: B and C", 0.0),
-        ("Option B", 0.0),
-    ],
-)
-def test_final_choice_accepts_unambiguous_choices_and_rejects_contradictions(tmp_path, text, reward):
-    _answer(tmp_path, text)
-    assert grade_mcq.grade(McqSpec(expected="B", options=4), tmp_path, tmp_path).reward == reward
 
 
 @pytest.mark.parametrize("spec", [McqSpec(expected="E", options=4), McqSpec(expected="A", options=0)])

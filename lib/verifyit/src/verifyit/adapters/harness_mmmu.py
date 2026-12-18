@@ -15,7 +15,7 @@ from verifyit.adapters import harness_validation as validation
 from verifyit.grade import InvalidTask, Reward, scored
 from verifyit.modes.grade_exact import grade_exact_candidate, grade_literal_candidate
 from verifyit.modes.grade_math import grade_numeric_candidate_float
-from verifyit.modes.grade_mcq import grade_mcq_candidate
+from verifyit.modes.grade_mcq import grade_mcq_choice
 from verifyit.spec import ExactSpec, McqSpec
 
 _SUFFIX = "/tasks/mmmu/utils.py"
@@ -133,7 +133,7 @@ def grade_mmmu_mcq(choices, gold, extracted: object) -> Reward:
         (
             grade_literal_candidate(value, extracted)
             if len(choices) == 1
-            else grade_mcq_candidate(McqSpec(value, len(choices)), extracted)
+            else grade_mcq_choice(McqSpec(value, len(choices)), extracted)
         )
         for value in references
     ]

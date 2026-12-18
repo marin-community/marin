@@ -385,6 +385,23 @@ def validate_mcq(spec: McqSpec) -> None:
             raise InvalidTask("final_choice extraction requires one option text per option when option_texts is set")
 
 
+def grade_mcq_choice(spec: McqSpec, choice: str) -> Reward:
+    """Score text a caller already extracted as the choice: one option letter, or its exact text.
+
+    Adapters that apply their source's own extractor use this; a reply that still holds prose,
+    labels or reasoning goes through :func:`grade_mcq_candidate`.
+    """
+    validate_mcq(spec)
+    letters = tuple(string.ascii_uppercase[: spec.options])
+    expected = spec.expected.strip().upper()
+    extracted = choice.strip()
+    if not extracted:
+        return scored(0.0, reason="no_choice", expected=expected)
+    if extracted.upper() not in letters:
+        return scored(0.0, reason="out_of_range", extracted=extracted, expected=expected)
+    return scored(float(extracted.upper() == expected), extracted=extracted.upper(), expected=expected)
+
+
 def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
     """Score a reply, or text a caller already extracted from it, under the spec's extraction."""
     validate_mcq(spec)

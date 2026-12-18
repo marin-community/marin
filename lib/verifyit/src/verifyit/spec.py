@@ -99,8 +99,8 @@ class McqExtraction(StrEnum):
     ``FINAL_CHOICE``, the default, reads one option letter or the exact text of one option from the
     final answer. Letters may be boxed, bolded, parenthesised, bracketed, labelled (``Answer: B``) or
     wrapped in LaTeX text commands, and a labelled option may carry its text. It fails closed when
-    the reply states no choice, states two different choices, or contradicts a boxed choice in
-    prose. A labelled-option answer such as ``\boxed{\textbf{(D)}~182}`` needs ``option_texts`` so
+    the final answer states no choice, states two different choices, or contradicts a boxed choice in
+    prose; an earlier statement the final answer revises does not make the choice ambiguous. A labelled-option answer such as ``\boxed{\textbf{(D)}~182}`` needs ``option_texts`` so
     the label and its text can be checked against each other; without them that form reads as no
     answer.
 
