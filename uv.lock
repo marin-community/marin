@@ -5568,7 +5568,6 @@ dependencies = [
     { name = "marin-finelog" },
     { name = "marin-finestore" },
     { name = "marin-fray" },
-    { name = "marin-haliax" },
     { name = "marin-iris" },
     { name = "marin-rigging" },
     { name = "marin-zephyr" },
@@ -5611,6 +5610,10 @@ kernels = [
 ]
 lm-eval = [
     { name = "lm-eval" },
+    { name = "marin-haliax" },
+]
+named = [
+    { name = "marin-haliax" },
 ]
 profiling = [
     { name = "tensorboard" },
@@ -5631,6 +5634,7 @@ rocm = [
 ]
 serve = [
     { name = "fastapi" },
+    { name = "marin-haliax" },
     { name = "openai" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -5651,11 +5655,13 @@ tpu = [
 [package.dev-dependencies]
 dev = [
     { name = "click" },
+    { name = "marin-haliax" },
     { name = "matplotlib" },
     { name = "prompt-toolkit" },
     { name = "pygments" },
 ]
 docs = [
+    { name = "marin-haliax" },
     { name = "mkdocs" },
     { name = "mkdocs-include-markdown-plugin" },
     { name = "mkdocs-literate-nav" },
@@ -5671,6 +5677,7 @@ test = [
     { name = "fastapi" },
     { name = "httpx" },
     { name = "librosa" },
+    { name = "marin-haliax" },
     { name = "numba" },
     { name = "openai" },
     { name = "pytest" },
@@ -5729,7 +5736,9 @@ requires-dist = [
     { name = "marin-finelog", editable = "lib/finelog" },
     { name = "marin-finestore", editable = "lib/finestore" },
     { name = "marin-fray", editable = "lib/fray" },
-    { name = "marin-haliax", editable = "lib/haliax" },
+    { name = "marin-haliax", marker = "extra == 'lm-eval'", editable = "lib/haliax" },
+    { name = "marin-haliax", marker = "extra == 'named'", editable = "lib/haliax" },
+    { name = "marin-haliax", marker = "extra == 'serve'", editable = "lib/haliax" },
     { name = "marin-iris", editable = "lib/iris" },
     { name = "marin-rigging", editable = "lib/rigging" },
     { name = "marin-zephyr", editable = "lib/zephyr" },
@@ -5768,16 +5777,18 @@ requires-dist = [
     { name = "xprof", marker = "extra == 'profiling'" },
     { name = "zstandard", specifier = ">=0.18.0" },
 ]
-provides-extras = ["gpu", "deepep", "tpu", "rocm", "torch-test", "profiling", "serve", "lm-eval", "kernels", "gcp"]
+provides-extras = ["named", "gpu", "deepep", "tpu", "rocm", "torch-test", "profiling", "serve", "lm-eval", "kernels", "gcp"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "click", specifier = ">=8.0.0" },
+    { name = "marin-haliax", editable = "lib/haliax" },
     { name = "matplotlib", specifier = ">=3.7.0" },
     { name = "prompt-toolkit", specifier = ">=3.0.0" },
     { name = "pygments" },
 ]
 docs = [
+    { name = "marin-haliax", editable = "lib/haliax" },
     { name = "mkdocs", specifier = ">=1.4.3" },
     { name = "mkdocs-include-markdown-plugin" },
     { name = "mkdocs-literate-nav", specifier = ">=0.6.0" },
@@ -5793,6 +5804,7 @@ test = [
     { name = "fastapi", specifier = ">=0.100.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "librosa", specifier = ">=0.11.0" },
+    { name = "marin-haliax", editable = "lib/haliax" },
     { name = "numba", specifier = ">=0.62.1" },
     { name = "openai", specifier = ">=1.0.0" },
     { name = "pytest" },

@@ -4,53 +4,37 @@ If you are using GPUs, please follow the installation steps [here instead](Getti
 If you're using a TPU, more complete documentation for setting that up is available [here](Getting-Started-TPU-VM.md).
 
 ## Installing as a library
-You can install Levanter into your Python environment using `pip` or `uv`.
+
+For the training and evaluation commands, `Trainer`, and models that use named
+arrays, install the `named` extra. This includes runs that select
+`model.type: llama_native` through the CLI.
 
 ```bash
-# as a dependency
-uv add levanter
-# or, into an environment
-uv pip install levanter
-# or, the old fashioned way
-pip install levanter
+pip install "marin-levanter[named]"
 ```
 
-Or, you can install it from source:
+For the [Native Llama array APIs](reference/Native-Llama.md), install
+`marin-levanter` without extras. This environment runs the model, array data loader,
+Adam optimizer and checkpoint APIs without Haliax. Add the appropriate accelerator
+extra for your platform. For example, use `marin-levanter[gpu]` for the array
+APIs on NVIDIA GPUs or `marin-levanter[gpu,named]` for CLI training.
+
+## Working from source
+
+Clone the Marin workspace and [install uv](https://docs.astral.sh/uv/getting-started/installation/).
+The development environment includes Haliax.
+
 ```bash
-uv add git+https://github.com/stanford-crfm/levanter.git
-# or
-uv pip install git+https://github.com/stanford-crfm/levanter.git
+git clone https://github.com/marin-community/marin.git
+cd marin
+uv sync --package marin-levanter
+uv run --package marin-levanter --group test pytest lib/levanter/tests/test_new_loader.py
 ```
 
-## Setting up a Levanter environment
-If you're running Levanter primarily from the Levanter working directory, Levanter only requires that you [install `uv`](https://docs.astral.sh/uv/getting-started/installation/).
+To exercise the array APIs on two CPU devices in a separate environment, run
+these commands from the repository root.
 
-First, pull the repo
 ```bash
-git clone https://github.com/stanford-crfm/levanter.git
-cd levanter
+UV_PROJECT_ENVIRONMENT=.venv-array uv sync --package marin-levanter --no-dev --locked
+JAX_NUM_CPU_DEVICES=2 .venv-array/bin/python lib/levanter/scripts/check_native_llama.py
 ```
-
-You can then run Levanter commands directly using
-```bash
-uv run --extra gpu <command>  # On GPU
-uv run --extra tpu <command>  # On TPU
-uv run <command>              # On CPU
-```
-
-For instance, run the tests with
-```bash
-uv run --extra gpu --extra test pytest
-```
-
-Alternatively, you can just create the environment with
-```bash
-uv sync --extra gpu  # add extras as needed
-```
-
-and activate the resulting venv with
-```bash
-source .venv/bin/activate
-```
-
-This environment will be installed in "editable mode", so you can also use this as a development environment.
