@@ -67,6 +67,7 @@ from taskcompendium.pipeline.models import (
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.candidate import grade_candidate
 from verifyit.grade import InvalidTask, Status, positive_candidate
+from verifyit.modes import livecodebench
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_ifeval import resolve_checks
 from verifyit.spec import (
@@ -96,7 +97,6 @@ MCQA_REASONING_PLACEHOLDER = re.compile(r"\{reasoning[_ ]effort(?:\s*:[^{}\r\n]*
 
 HERE = Path(__file__).parent
 SCORERS = HERE / "scorers"
-SKYRL_SCORERS = HERE.parent / "skyrl" / "scorers"
 ULTRA_ENVS = "skyrl_gym/envs/nemotron_ultra"
 ULTRA_BASE = shipped_files(
     SCORERS,
@@ -107,7 +107,10 @@ ULTRA_BASE = shipped_files(
     f"{ULTRA_ENVS}/answer_extraction.py",
 )
 """The final-answer extractor every Ultra grade script imports, with the packages around it."""
-LIVECODEBENCH = inline_resource("skyrl_gym/envs/lcb/livecodebench.py", (SKYRL_SCORERS / "livecodebench.py").read_bytes())
+LIVECODEBENCH = inline_resource(
+    "skyrl_gym/envs/lcb/livecodebench.py",
+    (Path(livecodebench.__file__)).read_bytes(),
+)
 """The one vendored LiveCodeBench evaluator, at the path ``code_gen`` imports it from."""
 CONVERSATION = shipped_files(HERE, "conversation.py")
 """The final-reply reader shipped beside the scripts that score the chat conversation."""

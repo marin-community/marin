@@ -8,6 +8,7 @@ subdirectories. Every case must pass; the reward is all or nothing, as it is for
 programming graders this mode replaces.
 """
 
+import json
 import math
 import re
 import tempfile
@@ -17,16 +18,24 @@ from typing import NamedTuple
 
 from verifyit.execution.command import Completed, run_command
 from verifyit.file_ops.read import read_text
-from verifyit.grade import InvalidTask, Reward, scored
+from verifyit.grade import InvalidTask, Reward, read_output, scored
 from verifyit.modes.extract import last_line
 from verifyit.modes.run import STDERR_TAIL, split_command, workdir
-from verifyit.spec import Compare, StdioSpec
+from verifyit.spec import Compare, ProgramRunner, StdioSpec
 
 INPUT_PATTERN = re.compile(r"^input_(.+)\.txt$")
 JUDGE_ACCEPT = "1"
 
 
 def grade(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Reward:
+    if spec.runner is ProgramRunner.PYTHON_CASES:
+        return _grade_python_cases(spec, tests_dir, workspace)
+    if spec.runner is not ProgramRunner.SHELL:
+        raise InvalidTask(f"unknown stdio runner {spec.runner!r}")
+    if not spec.command.strip():
+        raise InvalidTask("a shell stdio task requires a command")
+    if spec.output is not None:
+        raise InvalidTask("a shell stdio task reads no answer file")
     _validate_comparison(spec)
     cases = _cases(tests_dir / spec.cases)
     if len(cases) < spec.min_cases:
@@ -72,6 +81,47 @@ def grade(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Reward:
             if not accepted:
                 return scored(0.0, passed=index, total=len(cases), first_failure=number)
     return scored(1.0, passed=len(cases), total=len(cases))
+
+
+def _grade_python_cases(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Reward:
+    """Run the answer's program over a LiveCodeBench case document."""
+    if spec.output is None:
+        raise InvalidTask("python-case grading requires an answer file")
+    if (
+        spec.command
+        or spec.build
+        or spec.special_judge
+        or spec.compare is not Compare.TOKENS
+        or spec.float_tolerance != 1e-6
+    ):
+        raise InvalidTask("python-case grading takes no command, build, special judge or shell comparison")
+    cases_path = tests_dir / spec.cases
+    if not cases_path.is_file():
+        raise InvalidTask(f"case document not found: {cases_path}")
+    try:
+        source = json.loads(read_text(cases_path))
+        cases = json.loads(_livecodebench().normalize_lcb_ground_truth(source))
+    except ValueError as error:
+        raise InvalidTask(f"case document is not a valid LiveCodeBench layout: {error}") from error
+    if len(cases) < spec.min_cases:
+        raise InvalidTask(f"python-case grading needs at least {spec.min_cases} cases, found {len(cases)}")
+    timeout = int(spec.per_case_timeout)
+    if float(timeout) != spec.per_case_timeout or timeout < 1:
+        raise InvalidTask("the python-case runner takes a whole number of seconds per case")
+    text = read_output(spec, workspace)
+    if text is None:
+        return scored(0.0, reason="no_output")
+    code, reward = _livecodebench().compute_score(text, cases, timeout=timeout)
+    if code is None:
+        return scored(0.0, reason="missing_code")
+    return scored(reward, reason="pass" if reward == 1.0 else "failed_tests", total=len(cases))
+
+
+def _livecodebench():
+    # The evaluator needs numpy and pandas, which only the Python-case runner installs.
+    from verifyit.modes import livecodebench  # noqa: PLC0415
+
+    return livecodebench
 
 
 class Case(NamedTuple):

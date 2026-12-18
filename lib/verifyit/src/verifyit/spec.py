@@ -91,6 +91,13 @@ class Compare(StrEnum):
     DECIMAL_LINES = "decimal_lines"
 
 
+class ProgramRunner(StrEnum):
+    """How ``stdio`` runs the submission: a shell command, or a Python program over LCB cases."""
+
+    SHELL = "shell"
+    PYTHON_CASES = "python_cases"
+
+
 class TestIdMatching(StrEnum):
     EXACT = "exact"
     UNIQUE_PREFIX = "unique_prefix"
@@ -296,7 +303,14 @@ class ReasoningGymSpec:
 
 @dataclass(frozen=True)
 class StdioSpec:
-    command: str
+    """Run the submission against hidden cases; every case must pass.
+
+    ``SHELL`` runs ``command`` with each case's stdin and compares its stdout. ``PYTHON_CASES``
+    grades the program in the answer file against a LiveCodeBench case document: a child receives
+    only the case input, and stdin and function-call cases must all pass.
+    """
+
+    command: str = ""
     build: str = ""
     """Shell command run once in the workspace before the cases, e.g. ``g++ -O2 -o main main.cpp``."""
     cases: str = "cases"
@@ -306,6 +320,10 @@ class StdioSpec:
     min_cases: int = 1
     float_tolerance: float = 1e-6
     workspace: str = DEFAULT_WORKSPACE
+    runner: ProgramRunner = ProgramRunner.SHELL
+    output: str | None = None
+    """The answer file holding the submitted program, for ``PYTHON_CASES``."""
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
 
 
 @dataclass(frozen=True)

@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, "/tests")
 
-import livecodebench
+from verifyit.modes import livecodebench
 
 
 def main() -> None:

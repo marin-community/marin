@@ -18,6 +18,7 @@ from verifyit.spec import (
     McqSpec,
     NumericSpec,
     PredictedActionSpec,
+    ProgramRunner,
     PytestSpec,
     ReasoningGymSpec,
     SchemaFormat,
@@ -63,6 +64,7 @@ def test_round_trip_every_field_kind():
         ExactSpec(expected=("a", "b"), ordered=False, strip_outer_whitespace=False),
         IfevalSpec(constraints=(Constraint("last_word:last_word_answer", {"last_word": "contest"}),)),
         StdioSpec(command="python3 /app/main.py", compare=Compare.FLOAT, special_judge="judge.py", min_cases=3),
+        StdioSpec(runner=ProgramRunner.PYTHON_CASES, cases="cases.json", output="/app/answer.txt"),
         PytestSpec(setup="uv init", setup_failure_is_infra=True),
         PytestSpec(batch_size=40, id_matching=IdMatching.UNIQUE_PREFIX),
     ]

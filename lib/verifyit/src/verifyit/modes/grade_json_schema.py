@@ -28,7 +28,7 @@ from jsonschema.validators import validator_for
 
 from verifyit.compat import tomllib
 from verifyit.file_ops.read import read_text
-from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
+from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, read_reply, scored
 from verifyit.modes.extract import unwrap_fence
 from verifyit.spec import JsonSchemaSpec, SchemaFormat, SchemaResponse
 
@@ -289,7 +289,7 @@ def grade_json_resource_candidate(spec: JsonSchemaSpec, text: str, schema_data: 
 def grade(spec: JsonSchemaSpec, tests_dir: Path, workspace: Path) -> Reward:
     validate_json_schema(spec)
     schema = load_schema(tests_dir / spec.schema)
-    text = read_output(spec, workspace)
+    text = read_reply(spec, workspace) if spec.response is SchemaResponse.TOOL_CALL else read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
     return _grade_text(spec, schema, text)

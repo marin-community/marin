@@ -432,6 +432,9 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # The NeMo source scorers match multilingual answer labels and punctuation by design;
 # their "ambiguous" Unicode characters are the very thing they recognize.
 "lib/verifyit/src/verifyit/modes/cascade_scorers/*.py" = ["RUF001"]
+# The LiveCodeBench evaluator is vendored from its source runner; keep it byte-comparable with
+# upstream rather than restyling its imports, line lengths and zip calls.
+"lib/verifyit/src/verifyit/modes/livecodebench.py" = ["B007", "B905", "E501", "ICN001", "PLC0415"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["experiments"]
@@ -571,6 +574,9 @@ ignore-missing-imports = [
 project-excludes = [
     # Vendored IFBench instruction checkers; wrappers remain checked.
     "lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/ifbench/**",
+    # The LiveCodeBench evaluator is vendored from its source runner and keeps upstream's
+    # dynamic execution code; the wrapper that calls it remains checked.
+    "lib/verifyit/src/verifyit/modes/livecodebench.py",
     "vendor/skyrl/**",
     "vendor/harbor/**",
     "scripts/debug/**",
