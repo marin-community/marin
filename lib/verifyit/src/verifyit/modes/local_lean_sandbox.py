@@ -92,12 +92,10 @@ class LocalLeanSandbox:
             out, err = (_read_head(stream, max_output_characters) for stream in (stdout, stderr))
         if status == "timeout":
             err += f"Execution timed out after {timeout_seconds} seconds\n"
-        result: SandboxResponse = {
-            "process_status": status,
-            "stdout": _cut(out, max_output_characters),
-            "stderr": _cut(err, max_output_characters),
-        }
-        if OUTPUT_CUT in result["stdout"] or OUTPUT_CUT in result["stderr"]:
+        stdout_text = _cut(out, max_output_characters)
+        stderr_text = _cut(err, max_output_characters)
+        result: SandboxResponse = {"process_status": status, "stdout": stdout_text, "stderr": stderr_text}
+        if OUTPUT_CUT in stdout_text or OUTPUT_CUT in stderr_text:
             result["output_truncated"] = True
         return result
 
