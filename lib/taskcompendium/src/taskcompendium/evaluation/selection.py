@@ -4,11 +4,12 @@
 """Select reproducible cohorts from task annotations and declarative token budgets."""
 
 import hashlib
+import logging
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import zip_longest
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict
 
@@ -29,6 +30,12 @@ from taskcompendium.models import TaskSpec
 from taskcompendium.submission import conversation_messages
 
 SELECTIONS_TABLE = "evaluation_selection"
+logger = logging.getLogger(__name__)
+
+
+@runtime_checkable
+class _HasChatTemplate(Protocol):
+    chat_template: str | dict[str, str] | None
 
 
 class EvaluationTokenizer(Protocol):
@@ -151,9 +158,13 @@ def prompt_tokens(
     if prefix_chars is not None:
         message = messages[prefix_message]
         messages[prefix_message] = {**message, "content": message["content"][:prefix_chars]}
-    if chat_template is None and getattr(tokenizer, "chat_template", None) is None:
+    if chat_template is None and isinstance(tokenizer, _HasChatTemplate) and tokenizer.chat_template is None:
         # Checkpoints served with a server-side tokenizer mode (e.g., Mistral Tekken) ship no HF
         # chat_template; approximate prompt length from message contents for admission checks.
+        logger.warning(
+            "Tokenizer has no chat_template and no override was configured; approximating prompt length "
+            "from raw message contents without template tokens."
+        )
         return sum(
             len(tokenizer.encode(str(message.get("content", "")), add_special_tokens=False)) for message in messages
         )

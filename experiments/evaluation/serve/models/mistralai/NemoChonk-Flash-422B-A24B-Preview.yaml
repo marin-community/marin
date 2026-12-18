@@ -25,7 +25,7 @@ serve:
   reasoning_parser: mistral
   tool_call_parser: mistral
   vllm_source: marin_fork
-  vllm_release: experiments/evaluation/serve/vllm_releases/mistral5-0df539f37.json
+  vllm_release_path: experiments/evaluation/serve/vllm_releases/mistral5-0df539f37.json
   auto_overrides: false
   vllm_extra_args:
   - --enable-prefix-caching

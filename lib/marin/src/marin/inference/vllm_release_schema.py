@@ -70,6 +70,16 @@ def release_from_manifest(manifest: dict, path: Path) -> VllmGpuRelease:
     return release
 
 
+def validate_cuda_toolchain_version(cuda_toolchain_version: str, torch_backend: str, *, context: str) -> None:
+    """Check that a pinned CUDA toolchain version matches its PyTorch CUDA backend."""
+    cuda_minor = CUDA_TOOLCHAIN_VERSION_BY_BACKEND[torch_backend].rsplit(".", 1)[0]
+    if not cuda_toolchain_version.startswith(f"{cuda_minor}."):
+        raise ValueError(
+            f"{context}: cuda_toolchain_version {cuda_toolchain_version!r} does not match "
+            f"{torch_backend} (CUDA {cuda_minor})"
+        )
+
+
 def validate_vllm_gpu_release(release: VllmGpuRelease, path: Path) -> None:
     """Check a release descriptor's identities, wheel URLs and CUDA metadata."""
     source_commit = release.source_commit
@@ -85,11 +95,7 @@ def validate_vllm_gpu_release(release: VllmGpuRelease, path: Path) -> None:
     if not torch_version.endswith(f"+{backend}"):
         raise ValueError(f"{path}: torch version {torch_version!r} does not match {backend}")
     if release.cuda_toolchain_version is not None:
-        cuda_minor = f"{backend[2:4]}.{backend[4:]}"
-        if not release.cuda_toolchain_version.startswith(f"{cuda_minor}."):
-            raise ValueError(
-                f"{path}: cuda_toolchain_version {release.cuda_toolchain_version!r} does not match {backend}"
-            )
+        validate_cuda_toolchain_version(release.cuda_toolchain_version, backend, context=str(path))
     architectures = tuple(wheel.architecture for wheel in wheels)
     if not architectures or len(set(architectures)) != len(architectures):
         raise ValueError(f"{path}: expected one or more unique wheel architectures, found {architectures!r}")

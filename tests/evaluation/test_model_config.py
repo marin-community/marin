@@ -289,7 +289,7 @@ resource_hint:
 serve:
   tensor_parallel_size: 8
   auto_overrides: false
-  vllm_release: {manifest}
+  vllm_release_path: {manifest}
 """,
         )
     )
