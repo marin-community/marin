@@ -28,17 +28,18 @@ from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
+from verifyit.modes import livecodebench
 from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
-from experiments.post_training.task_curation.datasets.skyrl.scorers import livecodebench, text_to_sql_scoring
+from experiments.post_training.task_curation.datasets.skyrl.scorers import text_to_sql_scoring
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 HERE = Path(__file__).parent
 SCORERS = HERE / "scorers"
 APPS_GRADE = grade_script(HERE / "apps_grade.py", *shipped_files(SCORERS, "apps_testing_util.py"))
-LCB_GRADE = grade_script(HERE / "lcb_grade.py", *shipped_files(SCORERS, "livecodebench.py"))
+LCB_GRADE = grade_script(HERE / "lcb_grade.py")
 SQL_GRADE = grade_script(HERE / "sql_grade.py", *shipped_files(SCORERS, "text_to_sql_scoring.py"))
 GRADER_TIMEOUT = 330.0
 CODE_INSTRUCTION = "\nReturn the complete Python solution in this format:\n```python\n# solution\n```"
