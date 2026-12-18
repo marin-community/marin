@@ -642,6 +642,12 @@ benchmark scores and the number of shared trials per benchmark.
 The key covers the benchmark selections, Marin revision, judge identities, and the export's sampling defaults.
 An active scoring export holds a checkpoint lease. The lease expires when its owner stops refreshing it.
 
+For native Mochi checkpoints, use `--export latest --mini-during-run` from a clean checkout.
+The CPU export job inherits training
+priority and reads the learner checkpoint from the attempt that committed the requested step.
+It reserves 448 GiB of RAM for the expert bank, output shards and process overhead.
+Keep the tokenizer revision, source commit and checkpoint fixed when resuming an interrupted export.
+
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,
 a serving `ModelConfig` with `location=""`, evaluation definitions, a version, and the accelerator

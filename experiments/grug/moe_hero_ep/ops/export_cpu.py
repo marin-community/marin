@@ -48,12 +48,12 @@ from experiments.grug.moe_hero_ep.weights import (
     checkpoint_weight_path,
     validate_checkpoint_metadata,
 )
+from vendor.skyrl.marinskyrl.hf_export_budget import DEFAULT_EXPORT_HOST_BUDGET_BYTES, DEFAULT_READ_HOST_BUDGET_BYTES
 
 logger = logging.getLogger(__name__)
 BF16_BYTES = 2
 EXPERT_PATH = "/expert_mlp/"
-DEFAULT_READ_HOST_BUDGET_BYTES = 96 * 1024**3
-DEFAULT_EXPORT_HOST_BUDGET_BYTES = 32 * 1024**3
+ROUTER_BIAS_PATH = "stacked_blocks/stacked/mlp/router_bias"
 
 
 @dataclass(frozen=True)
@@ -69,6 +69,7 @@ class CpuExportConfig:
     export_host_budget_bytes: int = DEFAULT_EXPORT_HOST_BUDGET_BYTES
     max_concurrent_shards: int = 2
     request_concurrency: int = 16
+    stored_router_bias: bool = False
 
 
 def _native_shapes(config: GrugModelConfig) -> dict[str, tuple[int, ...]]:
@@ -141,8 +142,8 @@ class CpuCheckpointWeights:
                 raise ValueError(f"Checkpoint array must have a zero origin: {path}")
         parent = self.weight_path.rpartition("/")[0]
         pending_path = f"{parent}/{PENDING_QB_BETAS_KEY}" if parent else PENDING_QB_BETAS_KEY
-        self.pending = self._open(pending_path)
-        if tuple(self.pending.shape) != (config.model.num_layers, config.model.num_experts):
+        self.pending = None if config.stored_router_bias else self._open(pending_path)
+        if self.pending is not None and tuple(self.pending.shape) != (config.model.num_layers, config.model.num_experts):
             raise ValueError("Pending router-bias shape differs from model config")
         self.ordinary_bytes, largest_block = _source_cache_bytes(
             {
@@ -154,6 +155,8 @@ class CpuCheckpointWeights:
                 for path, store in self.stores.items()
             }
         )
+        if config.stored_router_bias:
+            self.ordinary_bytes += math.prod(self.stores[ROUTER_BIAS_PATH].shape) * BF16_BYTES
         if self.ordinary_bytes + largest_block > config.read_host_budget_bytes:
             raise ValueError(
                 f"Chunk-aligned reads need {self.ordinary_bytes + largest_block} bytes; "
@@ -182,26 +185,30 @@ class CpuCheckpointWeights:
         assert shape is not None
         return int(shape[0])
 
-    def _read_bf16(self, store: ts.TensorStore) -> np.ndarray:
+    def _dtype(self, path: str) -> ts.dtype:
+        return ts.float32 if path == ROUTER_BIAS_PATH and self.config.stored_router_bias else ts.bfloat16
+
+    def _read_weights(self, store: ts.TensorStore, dtype: ts.dtype) -> np.ndarray:
         size = math.prod(store.shape) * np.dtype(store.dtype.numpy_dtype).itemsize
         record_transfer(size, self.config.checkpoint)
         self.read_bytes += size
-        return ts.cast(store, ts.bfloat16).read().result()
+        return ts.cast(store, dtype).read().result()
 
     def _load_ordinary(self) -> dict[str, np.ndarray]:
         if self._ordinary is None:
+            pending = self.pending
             self._ordinary = {
-                path: self._read_bf16(store) for path, store in self.stores.items() if EXPERT_PATH not in path
+                path: self._read_weights(store, self._dtype(path))
+                for path, store in self.stores.items()
+                if EXPERT_PATH not in path
             }
-            # Match apply_qb_betas: use float32 centering before the BF16 cast.
-            pending_bytes = math.prod(self.pending.shape) * np.dtype(self.pending.dtype.numpy_dtype).itemsize
-            record_transfer(pending_bytes, self.config.checkpoint)
-            self.read_bytes += pending_bytes
-            pending = self.pending.read().result()
-            with jax.default_device(jax.devices("cpu")[0]):
-                bias = -jnp.asarray(pending, dtype=jnp.float32)
-                bias = bias - jnp.mean(bias, axis=-1, keepdims=True)
-                self._ordinary["stacked_blocks/stacked/mlp/router_bias"] = np.asarray(bias.astype(jnp.bfloat16))
+            if pending is not None:
+                # Match apply_qb_betas: use float32 centering before the BF16 cast.
+                pending_bias = self._read_weights(pending, ts.float32)
+                with jax.default_device(jax.devices("cpu")[0]):
+                    bias = -jnp.asarray(pending_bias, dtype=jnp.float32)
+                    bias = bias - jnp.mean(bias, axis=-1, keepdims=True)
+                    self._ordinary[ROUTER_BIAS_PATH] = np.asarray(bias.astype(jnp.bfloat16))
         return self._ordinary
 
     def _weight(self, spec: InferenceWeightSpec) -> np.ndarray:
@@ -217,7 +224,7 @@ class CpuCheckpointWeights:
                 store = self.stores[spec.path]
                 stop = min(start + self.layer_chunk(spec.path), store.shape[0])
                 logger.info("Read expert block %s layers [%d, %d)", spec.path, start, stop)
-                self._expert_block = self._read_bf16(store[start:stop])
+                self._expert_block = self._read_weights(store[start:stop], ts.bfloat16)
                 self._expert_key = key
                 self.expert_blocks_read += 1
             assert self._expert_block is not None
@@ -237,7 +244,10 @@ class CpuCheckpointWeights:
 
     def shapes(self) -> dict[str, jax.ShapeDtypeStruct]:
         return {
-            name: jax.ShapeDtypeStruct(spec.output_shape(tuple(self.stores[spec.path].shape)), jnp.bfloat16)
+            name: jax.ShapeDtypeStruct(
+                spec.output_shape(tuple(self.stores[spec.path].shape)),
+                self._dtype(spec.path).numpy_dtype,
+            )
             for name, spec in self.specs.items()
         }
 
