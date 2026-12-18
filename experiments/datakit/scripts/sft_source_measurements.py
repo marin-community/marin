@@ -115,7 +115,7 @@ def release_problems(release: str) -> set[str]:
 
 
 def training_files(source: str) -> list[StoragePath]:
-    """The prepared training files of one registry source, from its newest filter-step record."""
+    """The prepared training files of one registry source, from its one built filter step."""
     pattern = prefix_join(prefix_join(marin_prefix(), "datakit/sft-filter"), f"{source}_*")
     candidates = sorted(StoragePath(pattern).glob(), key=str)
     built = [path for path in candidates if StatusFile(str(path), worker_id="sft-measurement").status == STATUS_SUCCESS]
