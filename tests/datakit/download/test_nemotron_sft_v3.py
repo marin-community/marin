@@ -6,16 +6,23 @@ import hashlib
 import json
 
 import msgspec
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from haliax import Axis
+from levanter.data.text.datasets import DatasetComponent, dataset_for_component
+from marin.datakit.chat_normalize import normalize_chat_to_parquet
+from marin.datakit.chat_render import MASKED_CHAT_FORMAT, build_masked_chat_cache
 from marin.datakit.download import nemotron_chat_prompts
 from marin.datakit.download.nemotron_chat_prompts import restore_chat_row
 from marin.datakit.download.nemotron_lean_upgrade import load_lean_upgrade
 from marin.datakit.download.nemotron_sft_v3 import (
+    INSTRUCTION_FOLLOWING_CHAT_SCHEMA,
     load_excluded_uuids,
     load_jsonl_with_skips,
     row_to_chat_doc,
+    train_messages_from_source,
     transform_chat,
 )
 
@@ -92,7 +99,7 @@ def test_v3_chat_enrichment_joins_seed_conversations(tmp_path, monkeypatch):
     assert [message["content"] for message in restored["messages"]] == ["Help with coding.", prompt]
 
 
-def test_v3_chat_retains_source_training_turn_annotation():
+def test_v3_chat_supervises_only_the_final_assistant_turn(tmp_path, gpt2_tokenizer):
     row = {
         "uuid": "chat-example",
         "messages": [
@@ -116,7 +123,50 @@ def test_v3_chat_retains_source_training_turn_annotation():
         "assistant",
     ]
     assert document["source_train_turns"] == [False, False, False, True]
+    assert document["train_messages"] == [False, False, False, True, True]
     assert document["source_id"] == "chat-example"
+
+    processed = tmp_path / "processed"
+    processed.mkdir()
+    pq.write_table(pa.Table.from_pylist(documents, schema=INSTRUCTION_FOLLOWING_CHAT_SCHEMA), processed / "chat.parquet")
+    normalized = normalize_chat_to_parquet(
+        input_path=str(processed),
+        output_path=str(tmp_path / "normalized"),
+        output_schema=INSTRUCTION_FOLLOWING_CHAT_SCHEMA,
+    )
+    cache_dir = str(tmp_path / "cache")
+    cache = build_masked_chat_cache(normalized.main_output_dir, cache_dir, gpt2_tokenizer)
+    dataset = dataset_for_component(
+        DatasetComponent(format=MASKED_CHAT_FORMAT, cache_dir=cache_dir, pack=False),
+        Axis("position", 512),
+        cache,
+        eos_id=gpt2_tokenizer.eos_token_id,
+        block_cross_document_attention=True,
+        remainder="pad",
+    )
+    example = dataset.as_sync_dataset()[0]
+    tokens = np.asarray(example.tokens)
+    weights = np.asarray(example.loss_weight)
+    context = gpt2_tokenizer.decode(tokens.tolist())
+    supervised = gpt2_tokenizer.decode(tokens[1:][weights[:-1] > 0].tolist())
+
+    assert "Earlier answer" in context
+    assert supervised == "<|start_think|>I should clarify.<|end_think|>Final answer<|eot_id|>"
+
+
+def test_train_messages_follow_split_assistant_turns():
+    flags = train_messages_from_source(
+        ["user", "assistant", "user", "assistant"],
+        [False, True, False, False],
+        ["user", "assistant", "assistant", "user", "assistant"],
+    )
+
+    assert flags == [False, True, True, False, False]
+
+
+def test_train_messages_reject_mismatched_assistant_turns():
+    with pytest.raises(ValueError):
+        train_messages_from_source(["user", "assistant"], [False, True], ["user", "assistant", "user", "assistant"])
 
 
 def test_v2_anonymized_name_is_retained():
