@@ -27,6 +27,7 @@ DEFAULT_WEB_BRIDGE_PORT = 8791
 DEFAULT_UPSTREAM_TIMEOUT = 25.0
 DEFAULT_BRIDGE_REQUEST_TIMEOUT = 35.0
 MCP_PROTOCOL_VERSION = "2024-11-05"
+_SUPPORTED_MCP_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18"})
 
 WEB_SEARCH_TOOL_SCHEMA: dict[str, Any] = {
     "name": "web_search",
@@ -60,6 +61,7 @@ class WebBridgeConfig:
     fetch_url: str = field(repr=False)
     port: int = DEFAULT_WEB_BRIDGE_PORT
     caller_id: str | None = None
+    shim_dir: str = "/usr/local/bin"
     upstream_timeout: float = DEFAULT_UPSTREAM_TIMEOUT
     bridge_request_timeout: float = DEFAULT_BRIDGE_REQUEST_TIMEOUT
 
@@ -132,10 +134,16 @@ def build_bridge_handler(
         params = msg.get("params") or {}
 
         if method == "initialize":
+            requested_version = params.get("protocolVersion") if isinstance(params, dict) else None
+            negotiated = (
+                requested_version
+                if isinstance(requested_version, str) and requested_version in _SUPPORTED_MCP_VERSIONS
+                else MCP_PROTOCOL_VERSION
+            )
             return _mcp_result(
                 req_id,
                 {
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "protocolVersion": negotiated,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "marin-keyless-web", "version": "0.1.0"},
                 },
@@ -231,13 +239,31 @@ def mcp_config_for_opencode(port: int = DEFAULT_WEB_BRIDGE_PORT) -> dict[str, An
     return {"marin_web": {"type": "remote", "url": f"http://127.0.0.1:{port}/mcp"}}
 
 
-async def install_cli_shims(machine: Machine, *, port: int = DEFAULT_WEB_BRIDGE_PORT) -> None:
-    """Install ``web_search`` and ``web_fetch`` stdlib CLI shims into ``/usr/local/bin``."""
+async def install_cli_shims(
+    machine: Machine,
+    *,
+    port: int = DEFAULT_WEB_BRIDGE_PORT,
+    shim_dir: str = "/usr/local/bin",
+) -> str:
+    """Install ``web_search`` and ``web_fetch`` stdlib CLI shims, falling back to ``/tmp/bin``."""
     search_script = render_cli_shim("web_search", "/v1/search", "query", port=port)
     fetch_script = render_cli_shim("web_fetch", "/v1/fetch", "url", port=port)
-    await machine.write_file("/usr/local/bin/web_search", search_script.encode("utf-8"))
-    await machine.write_file("/usr/local/bin/web_fetch", fetch_script.encode("utf-8"))
-    await machine.run(Command(("chmod", "+x", "/usr/local/bin/web_search", "/usr/local/bin/web_fetch")))
+    candidates = (shim_dir, "/tmp/bin") if shim_dir != "/tmp/bin" else ("/tmp/bin",)
+    last_error: Exception | None = None
+    for target_dir in candidates:
+        try:
+            await machine.run(Command(("mkdir", "-p", target_dir)))
+            search_path = f"{target_dir.rstrip('/')}/web_search"
+            fetch_path = f"{target_dir.rstrip('/')}/web_fetch"
+            await machine.write_file(search_path, search_script.encode("utf-8"))
+            await machine.write_file(fetch_path, fetch_script.encode("utf-8"))
+            await machine.run(Command(("chmod", "+x", search_path, fetch_path)))
+            return target_dir
+        except Exception as exc:
+            last_error = exc
+            logger.warning("Failed to install CLI shims in %s (%s); trying fallback", target_dir, type(exc).__name__)
+    assert last_error is not None
+    raise last_error
 
 
 @asynccontextmanager
@@ -258,7 +284,7 @@ async def serve_web_bridge(
     handler = build_bridge_handler(config, client)
     try:
         if install_shims:
-            await install_cli_shims(machine, port=config.port)
+            await install_cli_shims(machine, port=config.port, shim_dir=config.shim_dir)
         async with asyncio.TaskGroup() as services:
             async with serve_http(
                 machine,

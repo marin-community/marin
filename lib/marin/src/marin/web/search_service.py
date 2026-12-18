@@ -67,7 +67,7 @@ DEFAULT_ENGINE_SPECS: dict[str, EngineSpec] = {
     "bing": EngineSpec("bing", rate_per_sec=0.5, burst=2, max_inflight=2, weight=1.2),
     "quark": EngineSpec("quark", rate_per_sec=0.5, burst=2, max_inflight=2, weight=1.2),
     "mwmbl": EngineSpec("mwmbl", rate_per_sec=1.0, burst=2, max_inflight=2, weight=0.9),
-    "wikipedia": EngineSpec("wikipedia", rate_per_sec=5.0, burst=10, max_inflight=4, weight=1.0),
+    "wikipedia": EngineSpec("wikipedia", rate_per_sec=2.0, burst=5, max_inflight=4, weight=1.0),
     "wikidata": EngineSpec("wikidata", rate_per_sec=5.0, burst=10, max_inflight=4, weight=0.7),
     "duckduckgo": EngineSpec("duckduckgo", rate_per_sec=0.33, burst=2, max_inflight=1, weight=1.0),
     "baidu": EngineSpec("baidu", rate_per_sec=0.2, burst=1, max_inflight=1, weight=1.0),
@@ -115,6 +115,8 @@ SEARCH_EGRESS_ALLOWLIST: tuple[str, ...] = (
     "www.so.com:443",
     # Mojeek
     "www.mojeek.com:443",
+    # Hugging Face container registry CDN for pinned SearXNG image pulls
+    "*.cr.hf.co:443",
 )
 
 
@@ -288,7 +290,11 @@ def classify_unresponsive_reason(reason: str) -> EngineOutcome:
         return EngineOutcome.RATE_LIMITED
     if "403" in lowered or "access denied" in lowered or "forbidden" in lowered or "suspended" in lowered:
         return EngineOutcome.BLOCKED
-    if "name or service not known" in lowered or "temporary failure in name resolution" in lowered or "refused" in lowered:
+    if (
+        "name or service not known" in lowered
+        or "temporary failure in name resolution" in lowered
+        or "refused" in lowered
+    ):
         return EngineOutcome.DNS_REFUSED
     if "timeout" in lowered or "timed out" in lowered:
         return EngineOutcome.TIMEOUT
@@ -345,8 +351,8 @@ class SearchConfig:
     max_cache_bytes: int = 1024 * 1024 * 1024
     cache_ttl: float = 3600.0
     negative_cache_ttl: float = 300.0
-    engine_timeout: float = 12.0
-    max_total_timeout: float = 20.0
+    engine_timeout: float = 20.0
+    max_total_timeout: float = 25.0
     global_max_inflight: int = 64
     queue_max_wait: float = 2.0
     default_limit: int = 8
@@ -628,12 +634,10 @@ class WebSearcher:
             if remaining <= 0 or not batch:
                 return False
             tasks = {
-                eng: asyncio.create_task(
-                    self._query_one_engine(eng, cleaned, lang=effective_lang, freshness=freshness)
-                )
+                eng: asyncio.create_task(self._query_one_engine(eng, cleaned, lang=effective_lang, freshness=freshness))
                 for eng in batch
             }
-            done, pending = await asyncio.wait(tasks.values(), timeout=remaining)
+            _, pending = await asyncio.wait(tasks.values(), timeout=remaining)
             timed_out = bool(pending)
             for t in pending:
                 t.cancel()
@@ -752,7 +756,9 @@ class WebSearcher:
     def health_summary(self) -> dict[str, Any]:
         engines_status = self.health.snapshot(tuple(self.engine_specs))
         healthy_primary = any(
-            engines_status[e]["state"] == "healthy" for e in (*PRIMARY_ENGLISH_ENGINES, *PRIMARY_CHINESE_ENGINES) if e in engines_status
+            engines_status[e]["state"] == "healthy"
+            for e in (*PRIMARY_ENGLISH_ENGINES, *PRIMARY_CHINESE_ENGINES)
+            if e in engines_status
         )
         return {
             "status": "ok" if healthy_primary else "degraded",

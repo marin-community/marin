@@ -157,7 +157,10 @@ async def test_searcher_wikimedia_fallback_and_non_json_safety(tmp_path: Path) -
     async def searx_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text="<html>not json</html>")
 
-    async def wiki_handler(_request: httpx.Request) -> httpx.Response:
+    seen_wiki_uas: list[str] = []
+
+    async def wiki_handler(request: httpx.Request) -> httpx.Response:
+        seen_wiki_uas.append(request.headers.get("user-agent", ""))
         return httpx.Response(
             200,
             json={
@@ -171,7 +174,10 @@ async def test_searcher_wikimedia_fallback_and_non_json_safety(tmp_path: Path) -
 
     async with (
         httpx.AsyncClient(base_url="http://searx.local", transport=httpx.MockTransport(searx_handler)) as searx_client,
-        httpx.AsyncClient(transport=httpx.MockTransport(wiki_handler)) as wiki_client,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(wiki_handler),
+            headers={"User-Agent": "MarinResearchBot/1.0 (+https://marin.community)"},
+        ) as wiki_client,
     ):
         searcher = WebSearcher(
             SearchConfig(
@@ -188,6 +194,7 @@ async def test_searcher_wikimedia_fallback_and_non_json_safety(tmp_path: Path) -
             assert res["engines"]["wikimedia_fallback"] == EngineOutcome.OK.value
             assert res["results"][0]["engine"] == "wikimedia_fallback"
             assert "<b>" not in res["results"][0]["snippet"]
+            assert seen_wiki_uas and all("MarinResearchBot" in ua for ua in seen_wiki_uas)
         finally:
             await searcher.aclose()
 

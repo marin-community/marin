@@ -60,8 +60,8 @@ server:
   public_instance: false
   image_proxy: false
 outgoing:
-  request_timeout: 10.0
-  max_request_timeout: 15.0
+  request_timeout: 20.0
+  max_request_timeout: 25.0
   pool_connections: 64
   pool_maxsize: 32
   enable_http2: false
@@ -86,6 +86,14 @@ engines:
     disabled: false
   - name: mojeek
     disabled: false
+  - name: google
+    disabled: true
+  - name: brave
+    disabled: true
+  - name: startpage
+    disabled: true
+  - name: qwant
+    disabled: true
 """
 
 
