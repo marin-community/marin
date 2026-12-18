@@ -21,7 +21,7 @@
         "label": "Cluster",
         "type": "custom",
         "description": "The clusters the bridge serves (infra/grafana/src/config.py). A custom list rather than a query so a cluster that has gone silent -- exactly when you want to select it -- is still in the dropdown.",
-        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin,marin-dev",
+        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin",
         "options": [
           {
             "selected": false,
@@ -42,11 +42,6 @@
             "selected": false,
             "text": "marin",
             "value": "marin"
-          },
-          {
-            "selected": false,
-            "text": "marin-dev",
-            "value": "marin-dev"
           }
         ],
         "current": {
@@ -171,7 +166,7 @@
       "id": 1,
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 6,
         "x": 0,
         "y": 1
       },
@@ -181,38 +176,18 @@
       "id": 2,
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 4,
+        "w": 6,
+        "x": 6,
         "y": 1
       },
       "panelRef": "iris_controller_up"
     },
     {
-      "id": 3,
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 8,
-        "y": 1
-      },
-      "panelRef": "healthy_workers_count"
-    },
-    {
-      "id": 4,
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 12,
-        "y": 1
-      },
-      "panelRef": "tpu_chips_count"
-    },
-    {
       "id": 5,
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 16,
+        "w": 6,
+        "x": 12,
         "y": 1
       },
       "panelRef": "pending_pods_count"
@@ -221,8 +196,8 @@
       "id": 6,
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 20,
+        "w": 6,
+        "x": 18,
         "y": 1
       },
       "panelRef": "crashloops_count"
@@ -492,21 +467,6 @@
                 }
               }
             ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "marin-dev"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#008300"
-                }
-              }
-            ]
           }
         ]
       },
@@ -655,21 +615,6 @@
                 }
               }
             ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "marin-dev"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#008300"
-                }
-              }
-            ]
           }
         ]
       },
@@ -815,21 +760,6 @@
                 "value": {
                   "mode": "fixed",
                   "fixedColor": "#d55181"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "marin-dev"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#008300"
                 }
               }
             ]
@@ -1066,12 +996,22 @@
           "panelRef": "finelog_fleet_health"
         },
         {
-          "id": 53,
+          "id": 54,
           "gridPos": {
             "h": 8,
             "w": 24,
             "x": 0,
             "y": 7
+          },
+          "panelRef": "finelog_table_segments"
+        },
+        {
+          "id": 53,
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 15
           },
           "panelRef": "finelog_forwarding_events"
         },
@@ -1088,7 +1028,7 @@
             "h": 9,
             "w": 24,
             "x": 0,
-            "y": 15
+            "y": 23
           },
           "fieldConfig": {
             "defaults": {
@@ -1198,7 +1138,7 @@
             "h": 8,
             "w": 24,
             "x": 0,
-            "y": 24
+            "y": 32
           },
           "fieldConfig": {
             "defaults": {

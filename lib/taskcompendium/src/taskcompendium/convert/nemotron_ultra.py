@@ -15,11 +15,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import JsonValue, ValidationError
+from verifyit.spec import CONTRACT_FILENAME as VERIFYIT_CONTRACT_FILENAME
+from verifyit.spec import Spec
 
 from taskcompendium.chat import message_text
 from taskcompendium.convert.answers import source_defect, unsupported
-from taskcompendium.grader import GraderPackage
+from taskcompendium.grader import GraderPackage, verifyit_package
 from taskcompendium.models import (
+    SUBSET_LABEL,
     AnswerType,
     AssistantToolCalls,
     ConversationEvent,
@@ -28,6 +31,7 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     FinalAction,
     FunctionDefinition,
+    GraderMachine,
     PlainText,
     ReasoningMarkupPolicy,
     ResourceGroups,
@@ -36,6 +40,7 @@ from taskcompendium.models import (
     ToolResult,
 )
 from taskcompendium.pipeline.models import ImportRejection, NormalizationChange, NormalizedTask, RawRow
+from taskcompendium.runtime.resources import inline_resource
 
 AGENT_COMPONENT_PREFIX = "agent:"
 REQUEST_FIELD = "responses_create_params"
@@ -230,6 +235,33 @@ def blend_task(
             grader=package.grader,
             reasoning_markup=reasoning_markup,
             resources=ResourceGroups(verifier=package.resources),
+            labels={SUBSET_LABEL: blend_component(request.contract)},
         ),
         (*changes, *request.changes),
     )
+
+
+CONTRACT_FILENAME = VERIFYIT_CONTRACT_FILENAME
+"""The name every blend converter stages a request's grading contract under ``tests/``."""
+
+
+def contract_task(
+    row: RawRow,
+    request: BlendRequest,
+    spec: Spec,
+    environment: EnvironmentRequirements | None,
+) -> NormalizedTask | ImportRejection:
+    """A blend task whose request's grading contract is staged as its verifyit ``tests/`` input.
+
+    The spec's ``contract`` default names :data:`CONTRACT_FILENAME`; converters that stage
+    additional files or edit the row before decoding call ``text_request`` and
+    ``blend_task`` themselves.
+    """
+    if isinstance(request, ImportRejection):
+        return request
+    package = verifyit_package(
+        spec,
+        (inline_resource(CONTRACT_FILENAME, json.dumps(request.contract, allow_nan=False, sort_keys=True).encode()),),
+        placement=None if environment is None else GraderMachine(environment=environment),
+    )
+    return blend_task(row, request, package)

@@ -90,6 +90,14 @@ measured statements. Keep necessary negation such as `the test has not run`.
 
 Check prose against code and artifacts. A concise false claim is still slop.
 
+A PR body follows `docs/dev-guide/writing-style/pull-requests.md`. It says
+what the PR changed and why, and separates prior from post-PR behavior. Headings
+are optional; keep `Before`/`After` labels when they help and delete scaffold
+headings such as `Summary` or `Testing`. Rewrite passive constructions in active
+voice. Do not cut the body below what a cold reader needs: if it does not name
+the prior behavior or symptom, or drops a measured result or caveat, restore it
+from the issue, logs, or diff.
+
 ## Review The Diff As A Design
 
 After the test and prose passes, inspect each new file, helper, type, flag,
@@ -106,6 +114,9 @@ dependency, compatibility path, and public API:
 
 When edits are authorized, make the cleanup. Do not stop at a findings table
 while safe fixes remain.
+
+For automated deslop follow-ups, use the validation in
+[Deslop follow-through](../review-pr/references/holistic.md#deslop-follow-through).
 
 For PR preparation, follow `manage-pr`'s validation schedule: finish formatting
 and the initial commit, then overlap advisory review with affected tests and

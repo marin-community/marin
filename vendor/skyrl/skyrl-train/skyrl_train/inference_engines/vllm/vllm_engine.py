@@ -424,21 +424,13 @@ class WorkerWrap:
         world_size,
         group_name,
         backend="nccl",
-        override_existing: bool = False,
     ):
         """Init torch process group for model weights update"""
         assert torch.distributed.is_initialized(), "default torch process group must be initialized"
         assert group_name != "", "group name must not be empty"
 
         if getattr(self, "_model_update_group", None):
-            if override_existing:
-                logger.info("Destroying existing model update group")
-                destroy_process_group(self._model_update_group)
-                self._model_update_group = None
-            else:
-                warnings.warn(
-                    "Detected an existing weights update group. For overriding, use `generator.override_existing_update_group=True`"
-                )
+            warnings.warn("Detected an existing weights update group.")
 
         rank = torch.distributed.get_rank() + rank_offset
         logger.info(
@@ -1297,12 +1289,11 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
             engine_args = vllm.AsyncEngineArgs(**kwargs)
 
         if data_parallel_master_ports is not None:
-            # Explicit rendezvous ports identify a coordinated DP launch. Rank
-            # 0 transfers the reservation immediately before vLLM binds; every
-            # rank then joins that generation exactly once. The driver retries
-            # the whole actor gang if any rank fails.
-            self._release_rendezvous_port_reservation()
-            engine = _create_async_engine(engine_args, stat_loggers, data_parallel_master_ports)
+            # The driver retries the whole actor gang if any rank fails.
+            try:
+                engine = _create_async_engine(engine_args, stat_loggers, data_parallel_master_ports)
+            finally:
+                self._release_rendezvous_port_reservation()
         else:
             # Independent engines still use opportunistically selected vLLM
             # ports, so a rank-local retry cannot strand any peers.
@@ -1310,18 +1301,9 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
 
         # Adapted from https://github.com/volcengine/verl/blob/e90f18c40aa639cd25092b78a5ff7e2d2508c088/verl/workers/rollout/vllm_rollout/vllm_async_server.py#L327
         model_config = engine.model_config
-        model_path = kwargs.get("model")
-        # Allow overriding the served model name (similar to vLLM's --served-model-name flag).
-        # Useful for Harbor/LiteLLM compatibility where model names must have exactly one '/'.
-        # See https://github.com/NovaSky-AI/SkyRL/pull/238#discussion_r2326561295
-        served_model_name = kwargs.get("served_model_name")
-        model_name = served_model_name if served_model_name else model_path
-
-        base_model_paths = [BaseModelPath(name=model_name, model_path=model_path)]
-
         models = OpenAIServingModels(
             engine_client=engine,
-            base_model_paths=base_model_paths,
+            base_model_paths=[BaseModelPath(name=model_config.served_model_name, model_path=model_config.model)],
         )
 
         # The pinned fork shares one renderer between chat, completion, and
@@ -1403,13 +1385,8 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         (typical case: vLLM serving_chat ValueError on 32k-token validation).
         Without this, the failed task unwinds Python but its sibling tasks'
         Ray ObjectRefs leak into the entrypoint actor's distributed-refcount
-        state — that's the `reference_count.cc:1619` SIGABRT pattern that's
-        been killing the v3 maxgn09_hint chain links one after another even
-        after the harbor rollback_on_exception hook landed (the hook fires
-        AFTER the trial, but the ObjectRefs leak DURING the generate batch).
-        See agent_logs/2026-05-25_v6a-agrs_507771_moe_combine_stack_pinned.md
-        and project_ray_workercrashed_harbor_rollback.md for the chain of
-        evidence.
+        state and can cause a `reference_count.cc:1619` SIGABRT before a
+        rollout cleanup hook runs.
         """
         prompt_token_ids, sampling_params = self._preprocess_prompts(input_batch)
 
@@ -1484,12 +1461,12 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         await self.llm.sleep(level=level)
 
     async def init_weight_update_communicator(
-        self, master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing: bool = False
+        self, master_addr, master_port, rank_offset, world_size, group_name, backend
     ):
         engine = self.llm
         return await engine.collective_rpc(
             "init_weight_update_communicator",
-            args=(master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing),
+            args=(master_addr, master_port, rank_offset, world_size, group_name, backend),
         )
 
     async def begin_online_eagle_capture(self, config: Dict[str, Any]):
@@ -1720,9 +1697,8 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         generator transport (``num_returns="streaming"``).  Each ``yield``
         produces one ``ObjectRef`` that the caller resolves to the SSE string.
 
-        ``_ensure_token_ids_in_sse_chunk`` is applied per-chunk so that
-        ``provider_specific_fields.token_ids`` is present for harbor's literal
-        accumulator.
+        Each chunk also carries its token IDs in the delta metadata, including
+        chunks with control tokens and empty text.
         """
         body = request_payload.get("json", {})
         headers = request_payload.get("headers", {})

@@ -19,8 +19,8 @@ from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
-# Full population of the pinned openai/mrcr revision, before run-time eligibility.
-MRCR_SOURCE_POPULATION = 2400
+# tiktoken downloads the o200k vocabulary from this host on first use in a process.
+OFFICIAL_TOKENIZER_HOST = "openaipublic.blob.core.windows.net"
 
 
 @cache
@@ -81,11 +81,11 @@ def convert_mrcr(row: RawRow, context: ConversionContext) -> TaskSpec:
 
 def mrcr_item(task: TaskSpec) -> EvaluationItem:
     row = source_evidence(task)
-    return chat_item(task).model_copy(
-        update={
-            "operation": ChatGeneration(historical_assistant_reasoning="empty"),
-            "groups": {"cell": f"{row['mrcr_bin_upper']}_{row['n_needles']}needle"},
-        }
+    return EvaluationItem(
+        task_id=task.id,
+        source_row=task.source.row,
+        operation=ChatGeneration(response_selection="final_only", historical_assistant_reasoning="empty"),
+        groups={"cell": f"{row['mrcr_bin_upper']}_{row['n_needles']}needle"},
     )
 
 
@@ -105,7 +105,7 @@ def convert_graphwalks(row: RawRow, context: ConversionContext) -> TaskSpec:
 
 def graphwalks_item(task: TaskSpec) -> EvaluationItem:
     row = source_evidence(task)
-    return chat_item(task).model_copy(
+    return chat_item(task, response_selection="final_only").model_copy(
         update={
             "prompt_characters": row["prompt_chars"],
             "reference_text": FINAL_ANSWER_PREFIX + " [" + ", ".join(row["answer_nodes"]) + "]",

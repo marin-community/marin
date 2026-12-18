@@ -33,7 +33,7 @@ from jax import ShapeDtypeStruct
 from jax import numpy as jnp
 from rigging import telemetry
 from rigging.filesystem.storage_path import StoragePath
-from rigging.testing import RecordingTelemetryTransport
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 from levanter.testing.helpers import MLP, arrays_only, assert_trees_not_close, use_test_mesh
 
 from levanter.callbacks import StepInfo
@@ -51,6 +51,7 @@ from levanter.checkpoint import (
     latest_checkpoint_path,
     load_checkpoint,
     load_checkpoint_or_initialize,
+    resolve_checkpoint,
     save_checkpoint,
 )
 from levanter.trainer import TrainerConfig
@@ -550,7 +551,7 @@ def test_checkpointer_config_propagates_debug_settings():
 def test_debug_checkpoint_exports_phase_and_staging_telemetry(tmp_path, monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     monkeypatch.setattr(
         tensorstore_serialization,
         "flush_debug_output",
@@ -599,7 +600,7 @@ def test_debug_checkpoint_exports_phase_and_staging_telemetry(tmp_path, monkeypa
 def test_debug_checkpoint_nonprimary_process_finishes_local_telemetry(tmp_path, monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     monkeypatch.setattr(jax, "process_index", lambda: 1)
     telemetry.configure(endpoint="http://finelog/v1/telemetry", service="levanter", attributes={"run_id": "run-42"})
 
@@ -632,7 +633,7 @@ def test_debug_checkpoint_nonprimary_process_finishes_local_telemetry(tmp_path, 
 def test_debug_checkpoint_nonprimary_serialization_failure_omits_total_telemetry(tmp_path, monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     monkeypatch.setattr(jax, "process_index", lambda: 1)
 
     def fail_serialization(*args, **kwargs):
@@ -923,6 +924,40 @@ def test_checkpointer_commits_application_metadata_with_every_save(tmp_path):
     assert (permanent["placement"], permanent["step"]) == ({"fingerprint": "abc"}, 2)
 
 
+def test_preemption_checkpoint_preserves_milestones_and_reuses_committed_recovery(tmp_path):
+    permanent = tmp_path / "checkpoints"
+    rolling = tmp_path / "rolling"
+    policies = [CheckpointInterval(every=2, until=2)]
+    checkpointer = Checkpointer(permanent, None, policies, temporary_base_path=rolling)
+    checkpointer.save_final_checkpoint(tree={"model": jnp.asarray(1)}, step=1)
+
+    milestone = {"model": jnp.asarray(2)}
+    checkpointer.save_preemption_checkpoint(tree=milestone, step=2)
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-1")
+    checkpointer.on_step(tree=milestone, step=2)
+    checkpointer.wait_until_finished()
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-2")
+
+    state = {"model": jnp.asarray(3)}
+    checkpointer.save_preemption_checkpoint(tree=state, step=3)
+    recovered = latest_checkpoint_path(permanent, rolling)
+    assert recovered == str(rolling / "step-3")
+    assert load_checkpoint_metadata(recovered)["is_temporary"]
+    assert not (permanent / "step-3").exists()
+
+    restarted = Checkpointer(permanent, None, policies, temporary_base_path=rolling)
+    template = {"model": jnp.asarray(0)}
+    restarted.save_preemption_checkpoint(tree={"model": jnp.asarray(99)}, step=3)
+    assert_trees_all_equal(load_checkpoint(template, recovered), state)
+
+    restarted.save_final_checkpoint(tree=state, step=3)
+    restarted.wait_until_finished()
+    final = latest_checkpoint_path(permanent, rolling)
+    assert final == str(permanent / "step-3")
+    assert not load_checkpoint_metadata(final)["is_temporary"]
+    assert_trees_all_equal(load_checkpoint(template, final), state)
+
+
 def test_final_checkpoint_waits_for_pending_temporary_save_and_restores_completed_state(tmp_path):
     permanent_path = tmp_path / "checkpoints"
     temporary_path = tmp_path / "temporary"
@@ -943,6 +978,29 @@ def test_final_checkpoint_waits_for_pending_temporary_save_and_restores_complete
     restored = load_checkpoint(jax.tree.map(jnp.zeros_like, state), path)
     assert_trees_all_equal(restored, state)
     assert load_checkpoint_metadata(path)["is_temporary"] is False
+
+
+def test_checkpoint_promotion_preserves_model_metadata(tmp_path):
+    class Model:
+        def checkpoint_metadata(self):
+            return {"outputs": 2}
+
+    checkpointer = Checkpointer(tmp_path, None, [], metadata={"format": "test"})
+    state = {"model": jnp.asarray([1.0, 2.0])}
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    checkpointer.on_step(tree=state, step=1, metadata_provider=Model())
+    checkpointer.wait_until_finished()
+
+    temporary = resolve_checkpoint(tmp_path)
+    assert temporary.path == str(tmp_path / "step-1")
+    assert temporary.metadata["is_temporary"] is True
+    assert temporary.metadata["outputs"] == 2
+
+    checkpointer.save_final_checkpoint(tree=state, step=1)
+    permanent = resolve_checkpoint(temporary.path)
+    assert permanent.metadata["is_temporary"] is False
+    assert permanent.metadata["outputs"] == 2
+    assert permanent.metadata["format"] == "test"
 
 
 _FORCED_SAVE_CRASH_SCRIPT = """
@@ -1336,3 +1394,179 @@ def test_mpmd_checkpoint_uses_standard_format_across_destination_shardings(tmp_p
     assert loaded["weights"].sharding == source_sharding
     np.testing.assert_array_equal(loaded["progress"]["step"], 7)
     assert loaded["unused"] is None
+
+
+def _run_temp_prune_with_fs_wrapper(tmp_path, monkeypatch, wrapper_factory):
+    permanent_path = tmp_path / "checkpoints"
+    temporary_path = tmp_path / "temporary"
+    checkpointer = Checkpointer(
+        permanent_path,
+        None,
+        [],
+        temporary_base_path=temporary_path,
+        keep_last_temporary_checkpoints=1,
+    )
+
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    _on_step(checkpointer, 1)
+    checkpointer.wait_until_finished()
+    step1_dir = temporary_path / "step-1"
+    before_files = sorted(str(p.relative_to(step1_dir)) for p in step1_dir.rglob("*") if p.is_file())
+    assert "metadata.json" in before_files
+
+    real_get_fs = checkpoint_module._get_fs_and_plain_path
+
+    def wrapped_get_fs(path, fs=None):
+        inner, plain = real_get_fs(path, fs=fs)
+        if str(path) == str(step1_dir):
+            return wrapper_factory(inner, step1_dir, temporary_path), plain
+        return inner, plain
+
+    monkeypatch.setattr(checkpoint_module, "_get_fs_and_plain_path", wrapped_get_fs)
+
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    _on_step(checkpointer, 2)
+    checkpointer.wait_until_finished()
+    return step1_dir, temporary_path, before_files
+
+
+def test_prune_removes_metadata_before_payload_so_interrupted_delete_is_skipped(tmp_path, monkeypatch):
+    observed_candidates_at_payload_rm: list[list[int]] = []
+
+    class InterruptedPayloadRmFs:
+        def __init__(self, inner, step1_dir, temporary_path):
+            self._inner = inner
+            self._step1_dir = step1_dir
+            self._temporary_path = temporary_path
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def rm(self, path, recursive=False):
+            if recursive:
+                assert not (self._step1_dir / "metadata.json").exists()
+                observed_candidates_at_payload_rm.append(
+                    [c.step for c in discover_checkpoint_candidates(self._temporary_path)]
+                )
+                raise OSError("simulated mid-delete failure")
+            return self._inner.rm(path, recursive=False)
+
+    step1_dir, temporary_path, _ = _run_temp_prune_with_fs_wrapper(tmp_path, monkeypatch, InterruptedPayloadRmFs)
+
+    assert observed_candidates_at_payload_rm == [[2]]
+    assert step1_dir.exists()
+    assert not (step1_dir / "metadata.json").exists()
+    assert [c.step for c in discover_checkpoint_candidates(temporary_path)] == [2]
+
+
+@pytest.mark.parametrize("failure_mode", ["raise", "silent_noop"])
+def test_prune_aborts_payload_removal_when_metadata_delete_fails(tmp_path, monkeypatch, failure_mode):
+    recursive_rm_called = False
+
+    class FailingMetadataRmFs:
+        def __init__(self, inner, _step1_dir, _temporary_path):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def rm(self, path, recursive=False):
+            nonlocal recursive_rm_called
+            if recursive:
+                recursive_rm_called = True
+                return self._inner.rm(path, recursive=True)
+            if failure_mode == "raise":
+                raise PermissionError("metadata delete denied")
+            return None
+
+    step1_dir, temporary_path, before_files = _run_temp_prune_with_fs_wrapper(
+        tmp_path, monkeypatch, FailingMetadataRmFs
+    )
+
+    assert not recursive_rm_called
+    after_files = sorted(str(p.relative_to(step1_dir)) for p in step1_dir.rglob("*") if p.is_file())
+    assert after_files == before_files
+    assert _get_checkpoint_steps(temporary_path) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "cp_url,plain_path",
+    [
+        ("s3://bucket/run/step-1", "bucket/run/step-1"),
+        ("gs://bucket/run/step-1", "bucket/run/step-1"),
+    ],
+)
+def test_prune_uses_delete_prefix_after_removing_object_store_metadata(tmp_path, monkeypatch, cp_url, plain_path):
+    events: list[tuple[str, str]] = []
+    metadata_path = os.path.join(plain_path, checkpoint_module.CHECKPOINT_METADATA_FILENAME)
+
+    class FakeObjectStoreFs:
+        def __init__(self):
+            self.metadata_present = True
+
+        def exists(self, path):
+            if path == metadata_path:
+                return self.metadata_present
+            return True
+
+        def rm(self, path, recursive=False):
+            assert not recursive, "object-store payload removal should delegate to delete_prefix"
+            events.append(("rm", path))
+            if path == metadata_path:
+                self.metadata_present = False
+
+        def invalidate_cache(self, path=None):
+            events.append(("invalidate_cache", path))
+
+    checkpointer = Checkpointer(tmp_path, None, [])
+    fake_fs = FakeObjectStoreFs()
+    monkeypatch.setattr(checkpoint_module, "_get_fs_and_plain_path", lambda path, fs=None: (fake_fs, plain_path))
+
+    def fake_delete_prefix(url):
+        assert not fake_fs.metadata_present, "metadata.json must be removed before delete_prefix runs"
+        events.append(("delete_prefix", url))
+
+    monkeypatch.setattr(checkpoint_module, "delete_prefix", fake_delete_prefix)
+
+    checkpointer._do_rm_checkpoint(cp_url)
+
+    assert events == [
+        ("rm", metadata_path),
+        ("delete_prefix", cp_url),
+        ("invalidate_cache", plain_path),
+    ]
+
+
+@pytest.mark.parametrize("failure_mode", ["raise", "silent_noop"])
+def test_prune_skips_delete_prefix_when_object_store_metadata_delete_fails(tmp_path, monkeypatch, failure_mode):
+    cp_url = "s3://bucket/run/step-1"
+    plain_path = "bucket/run/step-1"
+    metadata_path = os.path.join(plain_path, checkpoint_module.CHECKPOINT_METADATA_FILENAME)
+    delete_prefix_called = False
+
+    class FailingObjectStoreFs:
+        def exists(self, path):
+            return path in (metadata_path, plain_path)
+
+        def rm(self, path, recursive=False):
+            assert not recursive
+            if failure_mode == "raise":
+                raise PermissionError("metadata delete denied")
+
+        def invalidate_cache(self, path=None):
+            pass
+
+    checkpointer = Checkpointer(tmp_path, None, [])
+    monkeypatch.setattr(
+        checkpoint_module, "_get_fs_and_plain_path", lambda path, fs=None: (FailingObjectStoreFs(), plain_path)
+    )
+
+    def fake_delete_prefix(_url):
+        nonlocal delete_prefix_called
+        delete_prefix_called = True
+
+    monkeypatch.setattr(checkpoint_module, "delete_prefix", fake_delete_prefix)
+
+    checkpointer._do_rm_checkpoint(cp_url)
+
+    assert not delete_prefix_called

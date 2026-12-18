@@ -21,6 +21,7 @@ from pathlib import Path
 
 from finelog.client import LogClient, Table
 from finelog.rpc import logging_pb2
+from rigging.port_lease import PortAllocator
 from rigging.secrets import SECRETS_DIR, SECRETS_DIR_ENV, secret_file_environment, validate_secret_name
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 
@@ -38,6 +39,7 @@ from iris.cluster.runtime.env import (
     TASK_OUTPUT_FINALIZING_STATUS,
     UV_LINK_MODE_ENV,
     build_common_iris_env,
+    port_env_var,
 )
 from iris.cluster.runtime.output_capture import capture_task_outputs_for_attempt
 from iris.cluster.runtime.sandbox import TaskNetwork, task_isolation
@@ -64,7 +66,6 @@ from iris.cluster.stats.tables import TASK_STATS_NAMESPACE, IrisTaskStat, build_
 from iris.cluster.types import AttemptUid, JobName, WellKnownAttribute, is_task_finished
 from iris.cluster.types import TaskAttempt as TaskAttemptIdentity
 from iris.cluster.worker.egress_dns import EgressDnsFilters
-from iris.cluster.worker.port_allocator import PortAllocator
 from iris.cluster.worker.tpu_health import detect_tpu_init_failure
 from iris.cluster.worker.worker_types import LogLine
 from iris.preemption import (
@@ -230,7 +231,7 @@ def build_iris_env(
 
     # Override port placeholders with real allocated values
     for name, port in task.ports.items():
-        env[f"IRIS_PORT_{name.upper()}"] = str(port)
+        env[port_env_var(name)] = str(port)
 
     return env
 
@@ -435,7 +436,7 @@ class TaskAttempt:
         # Restore host-port reservations and re-mark them taken so the worker
         # never re-allocates an in-use port to a new task after restart.
         instance.ports = dict(discovered.ports)
-        port_allocator.reserve(list(discovered.ports.values()))
+        port_allocator.reserve(instance.ports.values())
         # The previous worker's DNS filter died with it; the container's resolv.conf still names its address.
         if egress_dns is not None and instance.workdir is not None:
             egress_dns.restore(instance.workdir.name)

@@ -3,7 +3,7 @@
 import asyncio
 import re
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, NotRequired, Protocol
 from uuid import uuid4
@@ -11,15 +11,19 @@ from uuid import uuid4
 import numpy as np
 from transformers import PreTrainedTokenizerBase
 from rolloutengine.harness.core import OUTPUT_LIMIT_OPTION_KEYS
-from rolloutengine.models import RolloutContractError
+from rolloutengine.models import ModelRequestError, RenderedRequestFailure, RolloutContractError
 
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text
 from verifyit.reasoning_markup import (
     REASONING_DELIMITERS,
+    TURN_END_MARKERS,
     ReasoningViolation,
     first_reasoning_violation,
     reasoning_span_violation,
+    reasoning_closer_from_prompt,
 )
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation, compile_structure, localize_sampled_tokens
+from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 
 from skyrl_train.inference_engines.base import (
     CHOICE_POLICY_STEPS_KEY,
@@ -71,6 +75,7 @@ class ModelClientOutput(InferenceEngineOutput):
     generation_token_budgets: NotRequired[list[int | None]]
     reasoning_violations: NotRequired[list[ReasoningViolation | None]]
     reasoning_violation_tokens: NotRequired[list[int | None]]
+    closure_violations: NotRequired[list[list[dict[str, Any]]]]
 
 
 class ModelClient(Protocol):
@@ -79,13 +84,21 @@ class ModelClient(Protocol):
     async def generate(self, request: InferenceEngineInput) -> ModelClientOutput: ...
 
 
-class ModelServerError(RuntimeError):
+class ModelServerError(ModelRequestError):
     """A model-serving failure with safe diagnostics for retained trajectories."""
 
-    def __init__(self, category: str, request_id: str | None, status_code: int | None):
+    def __init__(
+        self,
+        category: str,
+        request_id: str | None,
+        status_code: int | None,
+        *,
+        prompt_token_ids: tuple[int, ...] | None = None,
+    ):
         self.category = category
         self.request_id = request_id
         self.status_code = status_code
+        self.prompt_token_ids = prompt_token_ids
         super().__init__(f"Model server error: {category}; request_id={request_id}")
 
 
@@ -97,8 +110,9 @@ class GenerationBudgetExceededError(ContextLengthExceededError):
     """A local token limit stopped the request before inference."""
 
     def __init__(self, prompt_token_ids: list[int]):
-        self.prompt_token_ids = tuple(prompt_token_ids)
-        super().__init__(category="context_overflow", request_id=None, status_code=None)
+        super().__init__(
+            category="context_overflow", request_id=None, status_code=None, prompt_token_ids=tuple(prompt_token_ids)
+        )
 
 
 def _generation_token_budget(
@@ -138,23 +152,29 @@ class _ChatResult:
     policy_steps: list[int] | None = None
     reasoning_violation: ReasoningViolation | None = None
     reasoning_violation_token: int | None = None
+    closure_violations: tuple[StructuralViolation, ...] = ()
 
 
-# Chat-template turn terminators that can differ from the tokenizer's EOS, e.g. Llama-style templates end
-# turns with `<|eot_id|>` while `eos_token` is `<|end_of_text|>`. Other special tokens, such as a template's
-# `<|tool_call_end|>`, can end a reply cut off at the output budget without ending the turn.
-TURN_END_MARKERS = frozenset({"<|eot_id|>", "<|im_end|>"})
+def _ends_turn(tokenizer: PreTrainedTokenizerBase, response_ids: list[int], stop_reason: str) -> bool:
+    """Whether the response ended its turn with the EOS or a chat template's turn terminator.
 
-
-def _ends_turn(tokenizer, response_ids: list[int], finish_reason: str) -> bool:
-    """Whether the response ends with the EOS or a chat template's turn terminator."""
-    if not response_ids or finish_reason == "length":
+    A length stop never ended its turn, even when its last sampled token is a terminator.
+    """
+    if not response_ids or stop_reason == "length":
         return False
     return response_ids[-1] in _turn_end_tokens(tokenizer)
 
 
+def _visible_text(tokenizer: PreTrainedTokenizerBase, response_ids: list[int], stop_reason: str, text: str) -> str:
+    """Return ``text`` without its trailing terminator when the turn ended; a length stop keeps all its text."""
+    if not _ends_turn(tokenizer, response_ids, stop_reason):
+        return text
+    return text.removesuffix(tokenizer.decode(response_ids[-1:], skip_special_tokens=False))
+
+
 def _turn_end_tokens(tokenizer: PreTrainedTokenizerBase) -> set[int]:
     tokens = {tokenizer.eos_token_id}
+    # Llama-style templates can use <|eot_id|> for turns and <|end_of_text|> for EOS.
     for marker in TURN_END_MARKERS:
         token_ids = tokenizer.encode(marker, add_special_tokens=False)
         if len(token_ids) == 1:
@@ -188,6 +208,10 @@ def _assemble_chat_results(results: list[_ChatResult]) -> ModelClientOutput:
     if any(result.reasoning_violation is not None for result in results):
         output[REASONING_VIOLATIONS_KEY] = [result.reasoning_violation for result in results]
         output[REASONING_VIOLATION_TOKENS_KEY] = [result.reasoning_violation_token for result in results]
+    if any(result.closure_violations for result in results):
+        output[CLOSURE_VIOLATIONS_KEY] = [
+            [asdict(error) for error in result.closure_violations] for result in results
+        ]
     if all(rows is not None for rows in selected_indices):
         output["student_topk_indices"] = selected_indices
         output["behavior_topk_logprobs"] = selected_scores
@@ -299,24 +323,54 @@ def _reasoning_violation(
     return violation, positions[error.marker_index]
 
 
+async def _chat_closure_violations(
+    tokenizer: PreTrainedTokenizerBase,
+    response_ids: Sequence[int],
+    decoded: str,
+    stop_reason: str,
+    prompt_ids: Sequence[int],
+    tools: Sequence[dict[str, Any]],
+    submission_schema: dict[str, Any] | None,
+) -> tuple[StructuralViolation, ...]:
+    prompt_text = tokenizer.decode(prompt_ids, skip_special_tokens=False)
+    errors = compile_structure(
+        decoded, stop_reason, tools=tools, submission_schema=submission_schema,
+        prompt_reasoning_closer=reasoning_closer_from_prompt(prompt_text),
+    )
+    # Cumulative decoding is CPU work on the reply's token IDs, so keep it off the rollout loop.
+    return await asyncio.to_thread(localize_sampled_tokens, errors, response_ids, tokenizer)
+
+
 class DirectModelClient:
     """Delegate model requests to the colocated inference-engine client."""
 
-    def __init__(self, inference_engine_client: InferenceEngineClient):
+    def __init__(
+        self,
+        inference_engine_client: InferenceEngineClient,
+        compiler: ClosureCompilerConfig = ClosureCompilerConfig(),
+    ):
         self._client = inference_engine_client
+        self._compiler = compiler
 
     async def generate(self, request: InferenceEngineInput) -> ModelClientOutput:
         if request.get("chat_completion_params") is not None:
             return await self._generate_chat(request)
+        if self._compiler.enabled:
+            raise ValueError("Closure compilation requires the normal chat transport")
         output = await self._client.generate(request)
-        return ModelClientOutput(**output, token_provenance=TokenProvenance.ENGINE)
+        responses = [
+            _visible_text(self._client.tokenizer, response_ids, stop_reason, text)
+            for response_ids, stop_reason, text in zip(
+                output["response_ids"], output["stop_reasons"], output["responses"], strict=True
+            )
+        ]
+        return ModelClientOutput(**{**output, "responses": responses}, token_provenance=TokenProvenance.ENGINE)
 
     async def _generate_assistant_prefix(
         self, request: InferenceEngineInput, messages: list[dict[str, Any]], options: dict[str, Any], session_id: str
     ) -> _ChatResult:
         prompt_ids = assistant_prefix_token_ids(self._client.tokenizer, messages, options)
         sampling = dict(request.get("sampling_params") or {})
-        skip_special_tokens = options.get("skip_special_tokens", sampling.get("skip_special_tokens", True))
         token_budget = _generation_token_budget(request, prompt_ids, options)
         if token_budget is not None:
             sampling["max_tokens"] = token_budget
@@ -333,11 +387,8 @@ class DirectModelClient:
         )
         if output.get("prompt_ids") != [prompt_ids]:
             raise RolloutContractError("Assistant prefix inference did not report the rendered prompt token IDs")
-        # Training keeps the stop token; default grader text omits it so a closing fence stays closed.
-        text = output["responses"][0]
         response_ids = output["response_ids"][0]
-        if skip_special_tokens and _ends_turn(self._client.tokenizer, response_ids, output["stop_reasons"][0]):
-            text = text.removesuffix(self._client.tokenizer.decode(response_ids[-1:], skip_special_tokens=False))
+        text = _visible_text(self._client.tokenizer, response_ids, output["stop_reasons"][0], output["responses"][0])
         message = {**(output.get("assistant_messages") or [{"role": "assistant"}])[0], "content": text}
         return _ChatResult(
             prompt_ids,
@@ -357,6 +408,7 @@ class DirectModelClient:
     def _chat_options(options: dict[str, Any]) -> dict[str, Any]:
         result = dict(options)
         result.pop("input", None)
+        result.pop("model", None)
         if not result.get("tools"):
             result.pop("tools", None)
         for key in OUTPUT_LIMIT_OPTION_KEYS:
@@ -374,20 +426,39 @@ class DirectModelClient:
         continuations = request.get("chat_continuations") or [None] * len(prompts)
         if len(continuations) != len(prompts):
             raise ValueError("chat_continuations and prompts must have the same batch size")
+        submission_schemas = request.get("submission_schemas") or [None] * len(prompts)
+        if len(submission_schemas) != len(prompts):
+            raise ValueError(
+                "submission schemas and prompts must have the same batch size"
+            )
         sampling_params = dict(request.get("sampling_params") or {})
         requested_top_k = sampling_params.get("logprobs")
         requested_top_k = requested_top_k if isinstance(requested_top_k, int) and requested_top_k > 0 else None
 
-        async def generate_one(messages, row_options, session_id, continuation):
+        async def generate_one(
+            messages, row_options, session_id, continuation, submission_schema
+        ):
             if row_options.get("extra_body", {}).get("continue_final_message") is True:
+                if self._compiler.enabled:
+                    raise ValueError("Closure compilation requires the normal chat transport")
                 if continuation is not None:
                     raise ValueError("An initial assistant prefix cannot reuse a sampled chat continuation")
                 return await self._generate_assistant_prefix(request, messages, row_options, session_id)
+            # Agent relays use the OpenAI client's extra_body convention. The direct client
+            # sends raw vLLM requests and tokenizes that same flattened body.
+            row_options = dict(row_options)
+            extra = row_options.pop("extra_body", {})
+            template = {**row_options.get("chat_template_kwargs", {}), **extra.get("chat_template_kwargs", {})}
+            row_options.update(extra)
+            if template:
+                row_options["chat_template_kwargs"] = template
             chat_options = self._chat_options(row_options)
+            response_format = chat_options.get("response_format") or {}
+            if submission_schema is None and response_format.get("type") == "json_schema":
+                submission_schema = response_format["json_schema"]["schema"]
             tokenize_options = {key: value for key, value in chat_options.items() if key in CHAT_TOKENIZE_FIELDS}
             render_request = {
                 "json": {
-                    "model": self._client.model_name,
                     "messages": messages,
                     **tokenize_options,
                     "add_generation_prompt": True,
@@ -401,7 +472,6 @@ class DirectModelClient:
                 chat_options["max_completion_tokens"] = token_budget
 
             body = {
-                "model": self._client.model_name,
                 "messages": messages,
                 "session_id": session_id,
                 **{key: value for key, value in sampling_params.items() if key not in _CHAT_SAMPLING_EXCLUSIONS},
@@ -421,7 +491,13 @@ class DirectModelClient:
             headers = {"x-request-id": request_id}
             if session_id is not None:
                 headers[SESSION_ID_HEADER] = str(session_id)
-            response = await self._client.chat_completion({"json": body, "headers": headers})
+            try:
+                response = await self._client.chat_completion({"json": body, "headers": headers})
+            except ModelRequestError as error:
+                error.prompt_token_ids = tuple(prompt_ids)
+                raise
+            except Exception as error:
+                raise RenderedRequestFailure(error, tuple(prompt_ids)) from error
             if "choices" not in response:
                 error = response.get("error") or {}
                 error_type = (
@@ -433,37 +509,34 @@ class DirectModelClient:
                     category=response.get("error_category", "server_error"),
                     request_id=response.get("request_id", request_id),
                     status_code=error.get("code") if isinstance(error, dict) else None,
+                    prompt_token_ids=tuple(prompt_ids),
                 )
             choice = response["choices"][0]
             response_ids = choice.get("token_ids")
             if not isinstance(response_ids, list) or not all(isinstance(token, int) for token in response_ids):
-                raise RuntimeError("vLLM chat completion did not return exact token IDs")
-            message = _replace_lone_surrogates(choice["message"])
-            text = message.get("content") or ""
-            # Some serving configurations omit reasoning parsers and remove
-            # special delimiters from content. Exact tokens retain the boundary.
+                error = RuntimeError("vLLM chat completion did not return exact token IDs")
+                raise RenderedRequestFailure(error, tuple(prompt_ids)) from error
             tokenizer = self._client.tokenizer
             stop_reason = choice["finish_reason"]
+            message = _replace_lone_surrogates(choice["message"])
+            text = _visible_text(tokenizer, response_ids, stop_reason, message.get("content") or "")
+            if message.get("content") is not None:
+                message = {**message, "content": text}
+            # Some serving configurations omit reasoning parsers and remove
+            # special delimiters from content. Exact tokens retain the boundary.
             semantic_ids = response_ids[:-1] if _ends_turn(tokenizer, response_ids, stop_reason) else response_ids
-            terminator_text = (
-                tokenizer.decode(response_ids[-1:], skip_special_tokens=False)
-                if response_ids and response_ids[-1] in _turn_end_tokens(tokenizer)
-                else ""
-            )
-            if len(semantic_ids) != len(response_ids):
-                text = text.removesuffix(terminator_text)
-                if message.get("content") is not None:
-                    message = {**message, "content": text}
             decoded = tokenizer.decode(semantic_ids, skip_special_tokens=False)
             if any(marker in decoded for pair in REASONING_DELIMITERS for marker in pair):
-                text = final_answer_text(decoded)
+                answer = final_answer_text(decoded)
+                # The answer extractor drops a final `<|eot_id|>`; a length stop keeps the terminator its text kept.
+                unended = len(semantic_ids) == len(response_ids)
+                if unended and response_ids and response_ids[-1] in _turn_end_tokens(tokenizer):
+                    terminator = tokenizer.decode(response_ids[-1:], skip_special_tokens=False)
+                    if text.endswith(terminator):
+                        answer = answer.removesuffix(terminator) + terminator
+                text = answer
                 if not message.get("tool_calls"):
                     message = {**message, "content": text}
-            # Extract the answer before restoring a requested turn terminator.
-            if terminator_text and not body.get("skip_special_tokens", True):
-                text = text.removesuffix(terminator_text) + terminator_text
-                if message.get("content") is not None:
-                    message = {**message, "content": message["content"].removesuffix(terminator_text) + terminator_text}
             logprob_items = (choice.get("logprobs") or {}).get("content")
             response_logprobs = (
                 [float(item["logprob"]) for item in logprob_items] if logprob_items is not None else None
@@ -488,6 +561,12 @@ class DirectModelClient:
             reasoning_violation, reasoning_violation_token = _reasoning_violation(
                 tokenizer, response_ids, decoded, stop_reason
             )
+            closure_violations = ()
+            if self._compiler.enabled:
+                closure_violations = await _chat_closure_violations(
+                    tokenizer, response_ids, decoded, stop_reason, prompt_ids,
+                    chat_options.get("tools") or (), submission_schema,
+                )
             return _ChatResult(
                 prompt_ids,
                 response_ids,
@@ -502,12 +581,20 @@ class DirectModelClient:
                 choice.get(CHOICE_POLICY_STEPS_KEY),
                 reasoning_violation,
                 reasoning_violation_token,
+                closure_violations,
             )
 
         results = await asyncio.gather(
             *(
-                generate_one(messages, row_options, session_id, continuation)
-                for messages, row_options, session_id, continuation in zip(prompts, options, session_ids, continuations)
+                generate_one(messages, row_options, session_id, continuation, schema)
+                for messages, row_options, session_id, continuation, schema in zip(
+                    prompts,
+                    options,
+                    session_ids,
+                    continuations,
+                    submission_schemas,
+                    strict=True,
+                )
             )
         )
         return _assemble_chat_results(results)

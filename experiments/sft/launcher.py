@@ -56,7 +56,6 @@ Launch (a CPU coordinator job submits the training sub-job)::
 
     uv run iris --cluster=marin job run --job-name sft-coord --region us-east5 \\
       --cpu 1 --memory 2G --extra cpu --priority interactive --no-wait \\
-      -e HF_TOKEN "$HF_TOKEN" -e WANDB_API_KEY "$WANDB_API_KEY" \\
       -- python -m experiments.sft.configs.delphi_1e22 --accelerator v4-64
 
 CoreWeave H100 runs use an ``s3://`` ``MARIN_PREFIX``. Use the recipe's H100 resources or pass
@@ -123,6 +122,7 @@ _GPU_HOST_RAM_GB_PER_DEVICE = 96
 _GPU_HOST_DISK_GB_PER_DEVICE = 48
 LLAMA3_CHAT_EOS_TOKEN_IDS = (128001, 128009)  # <|end_of_text|> and <|eot_id|>
 _HF_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+_XLA_FLAGS_ENV = "XLA_FLAGS"
 
 
 @dataclass(frozen=True)
@@ -238,7 +238,8 @@ def _levanter_train_config(
         hf_save_dtype=jnp.dtype(spec.hf_save_dtype) if spec.hf_save_dtype is not None else None,
         hf_save_chat_template=spec.chat_template,
         hf_generation_eos_token_ids=list(eos_token_ids),
-        z_loss_weight=0.0,
+        z_loss_weight=spec.z_loss_weight,
+        token_weighted_accumulation=spec.token_weighted_accumulation,
     )
 
 
@@ -281,6 +282,9 @@ def _levanter_pod_config(
     gpu_allocator = not ctx.is_fingerprint and isinstance(resources.device, GpuConfig)
     if gpu_allocator:
         _validate_gpu_mesh(spec, resources)
+    env_vars = dict(spec.env_vars)
+    if spec.xla_flags:
+        env_vars[_XLA_FLAGS_ENV] = " ".join(spec.xla_flags)
     return TrainLmOnPodConfig(
         train_config=_levanter_train_config(
             spec,
@@ -295,7 +299,7 @@ def _levanter_pod_config(
         ),
         resources=resources,
         output_path=ctx.output_path,
-        env_vars={"XLA_FLAGS": " ".join(spec.xla_flags)} if spec.xla_flags else None,
+        env_vars=env_vars or None,
         auto_build_caches=data_config.auto_build_caches,
     )
 
@@ -402,21 +406,22 @@ class PreparedModel(_LevanterModelSource):
     """Init from a base checkpoint produced by a preparation :class:`ArtifactStep` (Levanter backend).
 
     ``step`` builds the base (e.g. the Delphi reserved-slot rename + embedding reinit); ``sft_step``
-    adds it as a dependency and resolves both ``initialize_from_hf`` and the tokenizer to its output
-    directory. Otherwise identical to :class:`HFModel` (verbatim ``initialize_from_hf`` +
-    ``use_hf_model_config``).
+    adds it as a dependency and resolves ``initialize_from_hf`` and, unless ``tokenizer_path`` names
+    another, the tokenizer to its output directory. Otherwise identical to :class:`HFModel` (verbatim
+    ``initialize_from_hf`` + ``use_hf_model_config``).
     """
 
     step: ArtifactStep[Artifact]
     model: LmConfig = field(default_factory=Qwen3Config)
     eos_token_ids: Sequence[int] = LLAMA3_CHAT_EOS_TOKEN_IDS
+    tokenizer_path: str | None = None  # defaults to the prepared checkpoint
 
     def tokenizer_cache_key(self) -> str:
         # The step's name is stable at graph-construction time; the output path is not yet known.
-        return self.step.name
+        return self.tokenizer_path or self.step.name
 
     def resolve_tokenizer(self, ctx: StepContext) -> str:
-        return ctx.artifact_path(self.step)
+        return self.tokenizer_path or ctx.artifact_path(self.step)
 
     def init_deps(self) -> tuple[ArtifactStep, ...]:
         return (self.step,)
@@ -578,6 +583,14 @@ class PreparedData:
     file: str
     tokenizer: str
 
+    def load(self, ctx: StepContext) -> LmDataConfig:
+        """Read the manifest, checking its declared tokenizer."""
+        with (StoragePath(ctx.artifact_path(self.step)) / self.file).open("r") as stream:
+            data = draccus.decode(LmDataConfig, json.load(stream))
+        if data.tokenizer != self.tokenizer:
+            raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
+        return data
+
 
 @dataclass(frozen=True)
 class SFTSpec:
@@ -605,10 +618,15 @@ class SFTSpec:
     num_train_steps: int | None = None
     num_train_epochs: int | None = None
     hf_save_dtype: str | None = None
+    mp: str = field(default=_MARIN_PRECISION, metadata={"fingerprint_omit_value": _MARIN_PRECISION})
+    """jmp dtype policy string, e.g. ``p=bfloat16,c=bfloat16,o=bfloat16`` for 16-bit training."""
+    field_dtype_overrides: Mapping[str, str] = field(default_factory=dict)
     wandb_project: str = "marin-sft-launcher"
     prepared_data: PreparedData | None = None
     per_device_parallelism: int = -1
     xla_flags: tuple[str, ...] = ()
+    env_vars: tuple[tuple[str, str], ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
+    """Extra environment variables for the training pod; ``XLA_FLAGS`` comes from ``xla_flags``."""
     checkpointer: CheckpointerConfig = field(
         default_factory=lambda: CheckpointerConfig(
             save_interval=timedelta(minutes=30), keep=None, keep_last_temporary_checkpoints=1
@@ -622,10 +640,19 @@ class SFTSpec:
 
     timeout: Duration | None = None
     """Time limit for the training task when the backend supports it."""
+    z_loss_weight: float = 0.0
+    token_weighted_accumulation: bool = field(default=False, metadata={"fingerprint_omit_value": False})
+    """Weight each accumulated microbatch by its supervised-token count instead of counting equally.
+
+    Use this for prompt-masked next-token training, where microbatches hold different amounts of
+    supervision. Auxiliary losses are weighted the same way. Off by default.
+    """
 
     def __post_init__(self) -> None:
         if self.per_device_parallelism != -1 and self.per_device_parallelism <= 0:
             raise ValueError("per_device_parallelism must be -1 or positive")
+        if any(name == _XLA_FLAGS_ENV for name, _ in self.env_vars):
+            raise ValueError(f"Set {_XLA_FLAGS_ENV} through xla_flags, not env_vars")
         if (self.num_train_steps is None) == (self.num_train_epochs is None):
             raise ValueError("Set exactly one of num_train_steps or num_train_epochs.")
         if self.prepared_data is not None and self.num_train_epochs is not None:
@@ -681,14 +708,24 @@ class SFTPreset[RecipeT: SFTRecipe]:
         )
 
 
+_COREWEAVE_CLUSTER_PREFIX = "cw-"
+
+
 def sft_child_resources(resources: ResourceConfig, coordinator_cluster: str | None) -> ResourceConfig:
-    """Route same-cluster SFT jobs through the coordinator's local Iris controller."""
+    """Route SFT jobs through the coordinator's local Iris controller.
+
+    CoreWeave clusters read each other's object storage without transfer fees, so a CoreWeave
+    coordinator also trains an SFT preset pinned to another CoreWeave cluster.
+    """
     if coordinator_cluster is None or resources.target_cluster is None:
         return resources
-    if resources.target_cluster != coordinator_cluster:
+    on_coreweave = coordinator_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    if resources.target_cluster != coordinator_cluster and not (
+        on_coreweave and resources.target_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    ):
         raise ValueError(f"SFT targets {resources.target_cluster}, but the RL coordinator targets {coordinator_cluster}")
     # A CoreWeave peer already places the coordinator and its children in one region.
-    regions = () if coordinator_cluster.startswith("cw-") else resources.regions
+    regions = () if on_coreweave else resources.regions
     return replace(resources, target_cluster=None, regions=regions)
 
 
@@ -813,7 +850,8 @@ def _trainer(
         num_train_steps=num_train_steps,
         steps_per_eval=500,
         jax_config=jax_config,
-        mp=jmp.get_policy(_MARIN_PRECISION),
+        mp=jmp.get_policy(spec.mp),
+        field_dtype_overrides={name: jnp.dtype(dtype) for name, dtype in spec.field_dtype_overrides.items()},
         per_device_parallelism=spec.per_device_parallelism,
         use_explicit_mesh_axes=use_explicit_mesh_axes,
         mesh=spec.mesh if spec.mesh is not None else MeshConfig(),
@@ -924,10 +962,7 @@ def sft_step(spec: SFTSpec, resources: ResourceConfig) -> ArtifactStep[LevanterC
             if ctx.is_fingerprint:
                 data_config = LmDataConfig(tokenizer=prepared.tokenizer, auto_build_caches=False)
                 return {"prepared_data_manifest": path, "training": train_config(ctx, data_config, spec.num_train_steps)}
-            with StoragePath(path).open("r") as stream:
-                data_config = draccus.decode(LmDataConfig, json.load(stream))
-            if data_config.tokenizer != prepared.tokenizer:
-                raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
+            data_config = prepared.load(ctx)
             if data_config.tokenizer != model.resolve_tokenizer(ctx):
                 raise ValueError("prepared_data file tokenizer must match the resolved SFT model tokenizer")
             return train_config(ctx, data_config, spec.num_train_steps)
