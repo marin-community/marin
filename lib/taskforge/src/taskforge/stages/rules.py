@@ -6,6 +6,7 @@
 
 import math
 from collections import Counter
+from collections.abc import Sequence
 
 from taskcompendium.grading_result import GradeResult, Outcome
 
@@ -84,8 +85,6 @@ def assess(result: ValidationResult, band: BandRules, origin: Origin) -> Decisio
     if result.lowering_error is not None:
         decision = Modify if result.lowering_cause is Cause.INVALID_TASK else Incomplete
         return decision((f"Lowering failed: {result.lowering_error}",))
-    if not result.solver:
-        return Incomplete(("Required solver evidence is absent",))
     trials = (*result.solver, *result.controls, *(f for a in result.adversary for f in a.findings))
     causes = Counter(
         t.cause or (Cause.NO_GRADE if t.grade is None else None)
@@ -126,6 +125,10 @@ def assess(result: ValidationResult, band: BandRules, origin: Origin) -> Decisio
         for finding in trial.findings
         if finding.met or CAUSE_DECISIONS.get(finding.cause) is Modify
     )
+    if findings and NO_CONTROLS not in findings:
+        return Modify(findings)
+    if not result.solver:
+        return Incomplete(("Required solver evidence is absent",))
     solved = sum(
         passed(trial.grade)
         for trial in result.solver
@@ -176,3 +179,14 @@ def assess(result: ValidationResult, band: BandRules, origin: Origin) -> Decisio
     elif repaired and place is BandOutcome.TOO_HARD:
         finding += f". {REPAIR_TOO_HARD_GUIDANCE}"
     return Modify((finding,), placement=place)
+
+
+def latest_complete_validation(
+    evidence: Sequence[ValidationResult], task_digest: str, band: BandRules, origin: Origin
+) -> tuple[int, ValidationResult] | None:
+    """Return the newest validation matching ``task_digest`` when it is complete (not ``Incomplete``)."""
+    for index in range(len(evidence) - 1, -1, -1):
+        result = evidence[index]
+        if result.task_digest == task_digest:
+            return None if isinstance(assess(result, band, origin), Incomplete) else (index, result)
+    return None

@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import PurePosixPath
+from types import MappingProxyType
 
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
@@ -41,7 +42,12 @@ from taskforge.resources.env import (
     write_files,
 )
 from taskforge.resources.execution import close_resource
-from taskforge.stages.summary import validation_path
+from taskforge.stages.rules import latest_complete_validation
+from taskforge.stages.summary import validation_path, validation_summary
+
+CACHED_VALIDATION_PREFIX = (
+    "Unchanged draft; reusing previous validation result. Edit task.json or controls.json before re-validating.\n"
+)
 
 
 def system_prompt(policy: Policy, machine: EnvironmentRequirements, origin: Origin) -> str:
@@ -229,14 +235,28 @@ def author_tools(base: Mapping[str, Tool[object]], origin: Origin, policy: Polic
             return wrapped
 
 
-def _apply_validate_budget(
-    tools: Mapping[str, Tool[object]], used: int, limit: int | None
+def _configure_validate_tool(
+    tools: Mapping[str, Tool[object]], workpiece: Workpiece, config: TaskforgeConfig, workdir: str
 ) -> Mapping[str, Tool[object]]:
-    """Bound Arm T ``validate`` tool calls in the current session by executed validations."""
+    """Bind Arm T ``validate`` tool to the workpiece budget and cached complete validations."""
     validate_tool = tools.get(ValidateTool.name)
-    if limit is None or not isinstance(validate_tool, ValidateTool):
+    if not isinstance(validate_tool, ValidateTool):
         return tools
-    return {**tools, ValidateTool.name: replace(validate_tool, remaining_calls=max(0, limit - used))}
+    limit = config.budget.max_validate_calls
+    remaining = None if limit is None else max(0, limit - len(workpiece.tool_validations))
+    summary_limit = max(0, config.policy.setting("tools.output_chars", int) - len(CACHED_VALIDATION_PREFIX))
+    cached: dict[str, str] = {}
+    for task_digest in dict.fromkeys(result.task_digest for result in workpiece.evidence):
+        found = latest_complete_validation(workpiece.evidence, task_digest, config.band, workpiece.origin)
+        if found is not None:
+            index, result = found
+            cached[task_digest] = CACHED_VALIDATION_PREFIX + validation_summary(
+                result, validation_path(workdir, index), summary_limit
+            )
+    return {
+        **tools,
+        ValidateTool.name: replace(validate_tool, remaining_calls=remaining, cached=MappingProxyType(cached)),
+    }
 
 
 async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Exit:
@@ -285,9 +305,7 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
                 ),
                 tuple(tool.schema for tool in tools.values()),
             )
-            tools = _apply_validate_budget(
-                tools, len(workpiece.session_tool_validations), config.budget.max_validate_calls
-            )
+            tools = _configure_validate_tool(tools, workpiece, config, str(workdir))
             if setup_failure is not None:
                 await ctx.emit(Note(f"Author falls back to author.image: {setup_failure}"))
                 notice = policy.prompt("author.environment_failure").render(

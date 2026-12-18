@@ -910,7 +910,7 @@ async def test_run_launches_past_a_malformed_source_task_and_reports_it(
     assert sorted(launched) == ["good.task.json", "slot-3.proposal.json"]
 
 
-async def test_arm_t_revalidates_on_submit_if_same_draft_validated_twice(proposal: TaskProposal) -> None:
+async def test_arm_t_reuses_validation_when_same_draft_validated_twice(proposal: TaskProposal) -> None:
     log = EventLog()
     responses = (
         call("shell", {"command": "write-draft", "timeout": 5}, "write"),
@@ -926,8 +926,9 @@ async def test_arm_t_revalidates_on_submit_if_same_draft_validated_twice(proposa
         install=install,
     )
     assert wp.terminal == Terminal.ACCEPTED
+    assert len(wp.evidence) == 1
     stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
-    assert stages == ["author", "validate", "author", "validate", "author", "validate", "review"]
+    assert stages == ["author", "validate", "author", "review"]
 
 
 async def test_arm_t_revalidates_on_submit_when_tool_validation_was_incomplete(proposal: TaskProposal) -> None:
@@ -968,7 +969,7 @@ async def test_arm_t_revalidates_on_submit_when_tool_validation_was_incomplete(p
     assert stages == ["author", "validate", "author", "validate", "review"]
 
 
-async def test_arm_t_revalidates_unchanged_submit_without_validate_in_current_session() -> None:
+async def test_arm_t_reuses_prior_validation_on_unchanged_repaired_submit() -> None:
     task = arithmetic_task()
     controls = (
         Control(Candidate("12"), RewardBand(Outcome.GRADED, 1, 1), ControlKind.POSITIVE),
@@ -982,15 +983,20 @@ async def test_arm_t_revalidates_unchanged_submit_without_validate_in_current_se
 
         async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
             self.calls += 1
-            # Round 0 scores 0/2 (too_hard -> Modify); round 1 scores 1/2 (in_band -> Accept).
+            # Round 0 scores 0/2 (too_hard -> Modify); any reroll would score 1/2 (in_band -> Accept).
             solved = self.calls == 3
             reply = "12" if solved else "9"
             grade = GradeResult(Outcome.GRADED, 1.0 if solved else 0.0, None, passed=solved)
             return GradedRollout(Rollout(spec.task.id, (), reply, {}, {}), grade)
 
+    solver = FlippingSolverEngine()
+    responses = (
+        call("submit", {"notes": "unchanged-1"}, "submit-1"),
+        call("submit", {"notes": "unchanged-2"}, "submit-2"),
+    )
     bundle = replace(
-        resources(Envs(), (call("submit", {"notes": "unchanged"}, "submit"),)),
-        rollouts=RolloutResource(FlippingSolverEngine(), solver_model, "solver"),
+        resources(Envs(), responses),
+        rollouts=RolloutResource(solver, solver_model, "solver"),
     )
     log = EventLog()
     wp = await run_workpiece(
@@ -1000,9 +1006,10 @@ async def test_arm_t_revalidates_unchanged_submit_without_validate_in_current_se
         log,
         install=install,
     )
-    assert wp.terminal == Terminal.ACCEPTED
+    assert wp.terminal == Terminal.ABANDONED
+    assert solver.calls == 2
     stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
-    assert stages == ["validate", "review", "author", "validate", "review"]
+    assert stages == ["validate", "review", "author", "review", "author", "review"]
 
 
 async def test_arm_t_revalidates_on_submit_when_reuse_policy_is_disabled(proposal: TaskProposal) -> None:
@@ -1073,11 +1080,12 @@ async def test_arm_t_enforces_max_validate_calls_per_session(proposal: TaskPropo
     assert stages == ["author", "validate", "author", "review"]
 
 
-async def test_arm_t_resets_validate_budget_and_reuse_across_modify_rounds(proposal: TaskProposal) -> None:
+async def test_arm_t_keeps_validate_budget_across_modify_rounds(proposal: TaskProposal) -> None:
     policy = load_policy(DEFAULTS_DIR).overlaid(
         {"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1, "budget.max_validate_calls": 1}
     )
     cfg = build_config(policy, "T", ShellboxContext())
+    edited_task = arithmetic_task(id="edited-round-1")
 
     class RoundAwareSolverEngine:
         def __init__(self) -> None:
@@ -1097,8 +1105,9 @@ async def test_arm_t_resets_validate_budget_and_reuse_across_modify_rounds(propo
         call("validate", {}, "r0-validate-1"),
         call("validate", {}, "r0-validate-blocked"),
         call("submit", {"notes": "r0"}, "r0-submit"),
-        # Round 1: budget is reset so validate executes again; submit unchanged -> reused to review -> Accept.
-        call("validate", {}, "r1-validate-1"),
+        # Round 1: budget stays exhausted across Modify so validate is blocked; edited submit validates and accepts.
+        call("write_file", {"path": "/workspace/task.json", "content": edited_task.model_dump_json()}, "r1-edit"),
+        call("validate", {}, "r1-validate-blocked"),
         call("submit", {"notes": "r1"}, "r1-submit"),
     )
     bundle = replace(
@@ -1115,8 +1124,9 @@ async def test_arm_t_resets_validate_budget_and_reuse_across_modify_rounds(propo
     )
     assert wp.terminal == Terminal.ACCEPTED
     assert wp.round == 1
+    assert len(wp.tool_validations) == 1
     stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
-    assert stages == ["author", "validate", "author", "review", "author", "validate", "author", "review"]
+    assert stages == ["author", "validate", "author", "review", "author", "validate", "review"]
 
 
 async def test_arm_t_resume_after_tool_validation_preserves_budget_and_submit_reuse(
@@ -1161,7 +1171,7 @@ async def test_arm_t_resume_after_tool_validation_preserves_budget_and_submit_re
     )
     assert resumed.terminal is Terminal.ACCEPTED
     assert len(resumed.evidence) == 1
-    assert len(resumed.session_tool_validations) == 1
+    assert len(resumed.tool_validations) == 1
     assert isinstance(resumed_bundle.inference, FakeInference)
     assert any(
         msg.tool_call_id == "validate-2-refused" and "budget" in msg.content.lower()
