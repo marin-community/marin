@@ -77,6 +77,31 @@ def freeze_block1(expected_rows: int, workers: int) -> None:
     package_review(rows, FINAL_REVIEW, FINAL_SEED, workers)
 
 
+def audit_block1() -> None:
+    """Recheck the frozen membership against the latest guards without mutating the bank."""
+    frozen = json.loads(common.StoragePath(f"{block1.ROOT}/final-bank.json").read_text())
+    original = set(frozen["rollout_ids"])
+    text = (
+        row
+        for row in block1.accepted_rows(list(TEXT_LANES))
+        if row["rollout_id"] in original and row["family"] in block1.TEXT_FAMILIES
+    )
+    sandbox = [row for row in block1.accepted_rows([AGENTIC_LANE]) if row["rollout_id"] in original]
+    blocked = {row["rollout_id"] for row in sandbox if agentic.post_cut_shell_probe(row["messages"], row["cut"]["turn"])}
+    kept = {row["rollout_id"] for row in text} | {row["rollout_id"] for row in sandbox} - blocked
+    universe = {row["rollout_id"]: row for row in pool_rows()}
+    removed = original - kept
+    summary = {
+        "before": len(original),
+        "kept": len(kept),
+        "removed": Counter(universe[rollout_id]["family"] for rollout_id in removed),
+        "shell_filter": Counter(universe[rollout_id]["family"] for rollout_id in blocked),
+    }
+    target = common.StoragePath(f"{block1.ROOT}/final-bank-revalidation.json")
+    target.write_text(json.dumps({"summary": summary, "removed": sorted(removed), "kept": sorted(kept)}))
+    print("BLOCK1_FINAL_REVALIDATION", json.dumps(summary), flush=True)
+
+
 def plan_pool(wave_size: int, text_shards: int) -> None:
     """Partition the remaining pool once, recording prior attempts and scope exclusions."""
     target = common.StoragePath(f"{ROOT}/plan.json")
@@ -221,6 +246,7 @@ def main() -> None:
     freeze = phases.add_parser("freeze-block1")
     freeze.add_argument("--expected-rows", type=int, required=True, choices=(999, 1000))
     freeze.add_argument("--workers", type=int, default=16)
+    phases.add_parser("audit-block1")
     plan = phases.add_parser("plan")
     plan.add_argument("--wave-size", type=int, default=1000)
     plan.add_argument("--text-shards", type=int, default=4)
@@ -240,6 +266,8 @@ def main() -> None:
     match args.phase:
         case "freeze-block1":
             freeze_block1(args.expected_rows, args.workers)
+        case "audit-block1":
+            audit_block1()
         case "plan":
             if args.wave_size <= 0 or args.text_shards <= 0:
                 parser.error("wave size and text shards must be positive")

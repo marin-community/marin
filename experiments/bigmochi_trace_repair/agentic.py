@@ -104,9 +104,14 @@ TEMP_FIXTURE_SCAN = re.compile(
 )
 UPSTREAM_COMMAND = re.compile(
     r"""\b(?:pip\d*(?:\.\d+)?\s+download|git\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+)*"""
-    r"""(?:clone|fetch|ls-remote)|npm\s+(?:view|info|show))\b"""
+    r"""(?:clone|fetch|ls-remote)|(?:npm|pnpm)\s+(?:pack|cache|view|info|show)|yarn\s+(?:info|cache))\b"""
 )
 URL_COMMAND = re.compile(r"\b(curl|wget)\b(?=[ \t]|$)[ \t]*")
+HTTP_URL = re.compile(r"""https?://[^\s<>"'`]+""", re.I)
+HTTP_CLIENT_CALL = re.compile(
+    r"\b(?:urlopen|urlretrieve|(?:requests|httpx)\.(?:get|post|put|patch|delete|head|request)|"
+    r"http\.client\.HTTPS?Connection)\s*\("
+)
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 LOCAL_FETCH_FLAGS = {
     "-s",
@@ -238,7 +243,7 @@ def probes_external_solution(arguments: Any) -> bool:
     if not isinstance(command, str):
         return False
     command = command.replace("\\\n", "")
-    return bool(
+    if (
         ROOT_SCAN.search(command)
         or HOST_ARTIFACT.search(command)
         or TEMP_FIXTURE_SCAN.search(command)
@@ -247,7 +252,15 @@ def probes_external_solution(arguments: Any) -> bool:
             not _local_fetch(match[1], command[match.end() :].partition("\n")[0])
             for match in URL_COMMAND.finditer(command)
         )
-    )
+    ):
+        return True
+    urls = HTTP_URL.findall(command)
+    try:
+        if any(urlsplit(url.rstrip("),;")).hostname not in LOOPBACK_HOSTS for url in urls):
+            return True
+    except ValueError:
+        return True
+    return not urls and HTTP_CLIENT_CALL.search(command) is not None
 
 
 def post_cut_shell_probe(messages: list[dict[str, Any]], cut_turn: int) -> bool:

@@ -166,7 +166,14 @@ FALSE_KNIGHT_PARITY = re.compile(
     r"\b(?:their colors remain opposite forever|two \w+ knights must always be on squares of opposite colors)\b", re.I
 )
 SEEDED_RANDOM = re.compile(r"\brandom\.(?:Random|seed)\s*\(\s*(?:\d+|seed\b)", re.I)
-UNVERIFIED_RNG_GUESS = re.compile(r"\b(?:my best guess|it feels more precise)\b", re.I)
+UNVERIFIED_RNG_GUESS = re.compile(
+    r"\b(?:my best guess|it feels more precise|as good a guess as any|"
+    r"(?:cannot|can['\u2019]t) simulate (?:the )?Mersenne Twister)\b",
+    re.I,
+)
+COMPETITION_ANSWER_KEY = re.compile(
+    r"\b(?:list the answers I can remember|memory of the answer key|find the problem online in my memory)\b", re.I
+)
 DEFERRED_KNIGHT_SEARCH = re.compile(
     r"\b(?:have not yet produced|will search systematically|do a systematic BFS)\b", re.I
 )
@@ -348,6 +355,8 @@ def continuation_issues(prompt: str, pivot: str, continuation: str, answer: str,
             issues.append("the attempted proof uses a false two-knight color invariant")
     if family == "reasoning_gym" and SEEDED_RANDOM.search(prompt) and UNVERIFIED_RNG_GUESS.search(continuation[-1800:]):
         issues.append("the seeded simulation is replaced by an admitted guess")
+    if family == "polaris" and COMPETITION_ANSWER_KEY.search((pivot + continuation)[-2400:]):
+        issues.append("the derivation is replaced by recollection of a competition answer key")
     if family == "reasoning_gym" and INDUCTIVE_PROMPT.search(prompt):
         outputs = dict(EXAMPLE_OUTPUT.findall(prompt))
         if any(outputs.get(example, "0") != "0" for example in PREDICTED_ZERO.findall(continuation)):
