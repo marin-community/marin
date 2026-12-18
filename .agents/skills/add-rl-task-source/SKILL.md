@@ -77,11 +77,13 @@ underlying task is pure text or lightweight Python.
   "You are a terminal agent" footers when lowering to direct assistant replies.
   Record every rewrite through `rewritten_task` / `NormalizationChange`.
 - **Align `answer_format` with the prompt and grader.** Choose the concrete
-  `AnswerFormat` (`PlainText`, `Boxed`, `JsonAnswer`, `JsonValueAnswer`,
-  `AnswerCall`, `FinalAction`) that matches the prompt's output contract. Avoid
-  leaving default `PlainText()` on tasks whose prompt mandates a fixed wrapper
-  unless the wrapper varies per row (in which case document the deferral, as in
-  `datasets/litmus/tasks.py`).
+  `AnswerFormat` (`PlainText`, `StatedFormat`, `Boxed`, `JsonAnswer`,
+  `JsonValueAnswer`, `AnswerCall`, `FinalAction`) that matches the prompt's
+  output contract. Use `StatedFormat` when the prompt text itself already
+  mandates a format (so the runtime does not append a conflicting instruction),
+  and avoid leaving default `PlainText()` on tasks whose prompt mandates a
+  fixed wrapper unless the wrapper varies per row (in which case document the
+  deferral, as in `datasets/litmus/tasks.py`).
 - **Fail closed with typed rejections.** Reject missing inputs, broken keys,
   unsatisfiable schemas, or unsupported verifier revisions using
   `source_defect(...)` / `unsupported(...)` instead of silent fallbacks.
