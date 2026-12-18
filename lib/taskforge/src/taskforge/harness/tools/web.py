@@ -23,7 +23,7 @@ class FetchArgs:
 @dataclass(frozen=True, slots=True)
 class WebSearchTool(ValidatedTool[SearchArgs]):
     name = "web_search"
-    description = "Search the web for a query."
+    description = "Search the live web (cached, up to 8 ranked results with per-engine status)."
     args_type = SearchArgs
 
     @override
@@ -34,7 +34,7 @@ class WebSearchTool(ValidatedTool[SearchArgs]):
 @dataclass(frozen=True, slots=True)
 class WebFetchTool(ValidatedTool[FetchArgs]):
     name = "web_fetch"
-    description = "Fetch the contents of a web page."
+    description = "Fetch a URL and return its readable text (truncated; respects robots.txt)."
     args_type = FetchArgs
 
     @override

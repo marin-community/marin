@@ -15,6 +15,7 @@ from taskforge.llm.glm_client import FixedEndpoint, GlmClient, GlmEndpoint, Pool
 from taskforge.llm.policy import LLMPolicy, LLMProviderConfig
 from taskforge.policy import load_policy
 from taskforge.resources.provider import WaitingBackend
+from taskforge.resources.web import WebBackend
 from taskforge.wiring import provider_policy
 
 
@@ -106,7 +107,9 @@ async def test_endpoint_request_body_has_no_client_output_allowance(monkeypatch:
     assert len(bodies) == 1
     assert "max_tokens" not in bodies[0] and "max_completion_tokens" not in bodies[0]
     policy = load_policy(Path(__file__).parents[2] / "src/taskforge/policy/defaults")
-    async with wiring.runtime(policy, "S", source, "fake") as (_, resources):
+    async with wiring.runtime(
+        policy, "S", source, wiring.WebConnection(WebBackend.PARALLEL, parallel_api_key="fake")
+    ) as (_, resources):
         for role in ("author", "solver", "adversary"):
             await resources.inference_for(role).complete(request())
         assert resources.inference_for("author") is resources.inference

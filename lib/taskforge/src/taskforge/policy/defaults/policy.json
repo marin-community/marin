@@ -42,5 +42,7 @@
   "sampling.reasoning_effort": "high",
   "sampling.max_continuations": 0,
   "judge.model": "",
-  "judge.pool": "high"
+  "judge.pool": "high",
+  "web.backend": "parallel",
+  "web.identity": "keyless-v1"
 }

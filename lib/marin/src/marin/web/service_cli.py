@@ -1,0 +1,270 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""CLI and Iris service entrypoint for the keyless web search and fetch gateways."""
+
+import argparse
+import asyncio
+import contextlib
+import logging
+import os
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import uvicorn
+
+from marin.web.cache import CallerBudget
+from marin.web.fetch import FetchConfig, WebFetcher
+from marin.web.gateway import ServiceRole, create_app
+from marin.web.search_service import SearchConfig, WebSearcher
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_SEARXNG_PORT = 8080
+
+
+def render_searxng_settings(*, port: int = DEFAULT_SEARXNG_PORT, secret_key: str | None = None) -> str:
+    """Render SearXNG settings.yml for the local keyless search backend."""
+    key = secret_key or secrets.token_hex(32)
+    return f"""use_default_settings: true
+general:
+  debug: false
+  instance_name: "Marin Keyless Search"
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "all"
+  formats:
+    - html
+    - json
+server:
+  port: {port}
+  bind_address: "127.0.0.1"
+  secret_key: "{key}"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+outgoing:
+  request_timeout: 10.0
+  max_request_timeout: 15.0
+  pool_connections: 64
+  pool_maxsize: 32
+  enable_http2: false
+engines:
+  - name: bing
+    disabled: false
+  - name: quark
+    disabled: false
+  - name: mwmbl
+    disabled: false
+  - name: wikipedia
+    disabled: false
+  - name: wikidata
+    disabled: false
+  - name: duckduckgo
+    disabled: false
+  - name: baidu
+    disabled: false
+  - name: sogou
+    disabled: false
+  - name: 360search
+    disabled: false
+  - name: mojeek
+    disabled: false
+"""
+
+
+@contextlib.contextmanager
+def managed_searxng(*, port: int, work_dir: Path) -> Iterator[subprocess.Popen[bytes]]:
+    """Start local SearXNG inside the container and wait until it answers HTTP requests."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = work_dir / "settings.yml"
+    settings_path.write_text(render_searxng_settings(port=port), encoding="utf-8")
+
+    searx_python = Path("/usr/local/searxng/.venv/bin/python")
+    python_bin = str(searx_python) if searx_python.exists() else sys.executable
+    env = {
+        **os.environ,
+        "SEARXNG_SETTINGS_PATH": str(settings_path),
+        "PYTHONPATH": "/usr/local/searxng" + (f":{os.environ['PYTHONPATH']}" if os.environ.get("PYTHONPATH") else ""),
+    }
+    cmd = [python_bin, "-m", "searx.webapp"]
+    logger.info("Starting SearXNG on 127.0.0.1:%d using %s", port, python_bin)
+    proc = subprocess.Popen(cmd, env=env)
+    url = f"http://127.0.0.1:{port}"
+    try:
+        with httpx.Client(timeout=3.0, trust_env=False) as client:
+            for _ in range(60):
+                if proc.poll() is not None:
+                    raise RuntimeError(f"SearXNG exited early with code {proc.returncode}")
+                try:
+                    resp = client.get(f"{url}/healthz")
+                    if resp.status_code < 500:
+                        logger.info("SearXNG ready on %s (status=%d)", url, resp.status_code)
+                        break
+                except httpx.HTTPError:
+                    try:
+                        resp = client.get(f"{url}/")
+                        if resp.status_code < 500:
+                            logger.info("SearXNG ready on %s (root status=%d)", url, resp.status_code)
+                            break
+                    except httpx.HTTPError:
+                        pass
+                time.sleep(0.5)
+            else:
+                raise RuntimeError("SearXNG did not become ready within 30s")
+        yield proc
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def _default_cache_dir() -> Path:
+    nvme = Path("/mnt/local/keyless-web-search")
+    try:
+        nvme.mkdir(parents=True, exist_ok=True)
+        return nvme
+    except OSError:
+        fallback = Path("/tmp/keyless-web-search")
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+def _bind_socket(host: str, port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    sock.listen(128)
+    return sock
+
+
+@contextlib.contextmanager
+def _maybe_register_iris_endpoint(
+    endpoint_name: str | None,
+    *,
+    role: ServiceRole,
+    bound_port: int,
+    proxy_timeout_seconds: int = 180,
+) -> Iterator[None]:
+    if not endpoint_name:
+        yield
+        return
+    from iris.client.client import iris_ctx
+    from iris.cluster.client.job_info import get_job_info
+    from iris.cluster.types import PROXY_TIMEOUT_METADATA_KEY, EndpointAccess
+
+    ctx = iris_ctx()
+    info = get_job_info()
+    if info is None:
+        raise RuntimeError("--register-endpoint requires running inside an Iris task")
+    address = f"http://{info.advertise_host}:{bound_port}"
+    metadata = {
+        "role": role.value,
+        PROXY_TIMEOUT_METADATA_KEY: str(proxy_timeout_seconds),
+    }
+    with ctx.registry.registered(
+        endpoint_name,
+        address,
+        metadata,
+        access=EndpointAccess.ENDPOINT_ACCESS_LINK,
+    ):
+        logger.info("Registered Iris endpoint name=%s address=%s role=%s", endpoint_name, address, role.value)
+        yield
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run the Marin keyless web search / fetch HTTP gateway.")
+    parser.add_argument("--role", type=ServiceRole, choices=list(ServiceRole), required=True)
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--cache-dir", type=Path, default=None)
+    parser.add_argument("--searxng-url", default=f"http://127.0.0.1:{DEFAULT_SEARXNG_PORT}")
+    parser.add_argument("--searxng-port", type=int, default=DEFAULT_SEARXNG_PORT)
+    parser.add_argument("--start-searxng", action="store_true")
+    parser.add_argument("--register-endpoint", default=None, help="Iris endpoint name (e.g. /websearch or /webfetch).")
+    parser.add_argument("--enable-caller-budgets", action="store_true")
+    parser.add_argument("--search-budget-per-hour", type=int, default=60)
+    parser.add_argument("--fetch-budget-per-hour", type=int, default=120)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    args = build_parser().parse_args(argv)
+    cache_dir: Path = args.cache_dir or _default_cache_dir()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    searxng_url = f"http://127.0.0.1:{args.searxng_port}" if args.start_searxng else args.searxng_url
+
+    searcher: WebSearcher | None = None
+    fetcher: WebFetcher | None = None
+    if args.role in {ServiceRole.SEARCH, ServiceRole.BOTH}:
+        searcher = WebSearcher(
+            SearchConfig(
+                searxng_url=searxng_url,
+                cache_path=cache_dir / "search_cache.sqlite",
+                health_db_path=cache_dir / "engine_health.sqlite",
+            )
+        )
+    if args.role in {ServiceRole.FETCH, ServiceRole.BOTH}:
+        fetcher = WebFetcher(
+            FetchConfig(
+                cache_path=cache_dir / "fetch_cache.sqlite",
+            )
+        )
+
+    search_budget = CallerBudget(args.search_budget_per_hour) if args.enable_caller_budgets else None
+    fetch_budget = CallerBudget(args.fetch_budget_per_hour) if args.enable_caller_budgets else None
+
+    app = create_app(
+        role=args.role,
+        searcher=searcher,
+        fetcher=fetcher,
+        search_budget=search_budget,
+        fetch_budget=fetch_budget,
+    )
+
+    with contextlib.ExitStack() as stack:
+        if args.start_searxng and args.role in {ServiceRole.SEARCH, ServiceRole.BOTH}:
+            stack.enter_context(managed_searxng(port=args.searxng_port, work_dir=cache_dir / "searxng"))
+
+        sock = _bind_socket(args.host, args.port)
+        stack.callback(sock.close)
+        bound_port = sock.getsockname()[1]
+        stack.enter_context(_maybe_register_iris_endpoint(args.register_endpoint, role=args.role, bound_port=bound_port))
+
+        config = uvicorn.Config(app, log_level="info", access_log=False)
+        server = uvicorn.Server(config)
+
+        def _handle_signal(signum: int, _frame: Any) -> None:
+            logger.info("Received signal %d; shutting down gateway", signum)
+            server.should_exit = True
+
+        signal.signal(signal.SIGTERM, _handle_signal)
+        signal.signal(signal.SIGINT, _handle_signal)
+
+        try:
+            asyncio.run(server.serve(sockets=[sock]))
+        finally:
+            async def _cleanup() -> None:
+                if searcher is not None:
+                    await searcher.aclose()
+                if fetcher is not None:
+                    await fetcher.aclose()
+
+            asyncio.run(_cleanup())
+
+
+if __name__ == "__main__":
+    main()
