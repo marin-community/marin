@@ -11,14 +11,14 @@ from verifyit.json_comparison import NumericTypePolicy
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
     RUBRIC_LABELS,
-    JsonSchemaSpec,
-    SchemaResponse,
     EmptyOutputPolicy,
     ExactSpec,
+    JsonSchemaSpec,
     JudgeSpec,
     McqSpec,
     NumericSpec,
     ReasoningMarkupSpec,
+    SchemaResponse,
     ScriptSpec,
     Spec,
     StructuredExactSpec,
