@@ -34,6 +34,7 @@ from verifyit.spec import (
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
+    Boxed,
     ConversationInput,
     EnvironmentRequirements,
     NormalAnswerFormat,
@@ -44,8 +45,17 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from taskcompendium.submission import submission_instruction
 
 EVIDENCE_PATH = "reference/source-evidence.json"
+
+BOXED_ANSWER_FORMAT = PlainText(instruction=submission_instruction(Boxed()))
+r"""The boxed instruction with the whole reply preserved.
+
+The verifyit math comparator extracts the last ``\boxed{...}`` itself, and it must see the whole
+reply: unwrapping first leaves only the box's last line, which grades the wrong expression. The
+instruction is the one ``Boxed`` appends, so the appended turn is the boxed one the sources expect.
+"""
 
 
 def source_defect(reason: str, detail: str) -> ImportRejection:

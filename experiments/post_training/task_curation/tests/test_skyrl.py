@@ -18,6 +18,7 @@ from taskcompendium.models import (
     ConversationTrace,
     GradingAttempt,
     NoGrader,
+    PlainText,
     ScriptGrader,
     StatedFormat,
     TaskSpec,
@@ -31,6 +32,7 @@ from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
 from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
+from taskcompendium.submission import submission_instruction
 
 from experiments.post_training.task_curation.datasets.skyrl import code, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
@@ -254,11 +256,19 @@ def test_in_process_grader_scores_the_known_answer(name):
     assert grade_reply(task, wrong).reward == 0.0
 
 
-def test_hendrycks_math_declares_the_boxed_format_the_comparator_grades():
-    """The math comparator reads the last boxed expression, else the final line."""
+def test_hendrycks_math_keeps_the_whole_reply_for_the_comparator():
+    """The comparator reads the last boxed expression itself, so the reply must reach it whole."""
     task = converted_task(RECIPES["hendrycks_math"], ROWS["hendrycks_math"])
-    assert task.answer_format == Boxed()
+    assert task.answer_format == PlainText(instruction=submission_instruction(Boxed()))
     assert grade_reply(task, "The answer is \\boxed{5}").reward == 1.0
+    # A box spanning two lines grades its whole content, not the last line alone.
+    assert grade_reply(task, "So \\boxed{6\n+5}").reward == 0.0
+
+
+def test_hendrycks_math_grades_a_multiline_list_inside_the_box():
+    row = {**ROWS["hendrycks_math"], "problem": "List $1$ and $2$.", "solution": "They are $\\boxed{[1,2]}$."}
+    task = converted_task(RECIPES["hendrycks_math"], row)
+    assert grade_reply(task, "\\boxed{[1,\n2]}").reward == 1.0
 
 
 def test_deepscaler_relabels_a_hand_verified_wrong_label():

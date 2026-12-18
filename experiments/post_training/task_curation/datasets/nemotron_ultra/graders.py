@@ -21,7 +21,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
 from shellbox.image import TaskResource
-from taskcompendium.convert.answers import math_type, source_defect, unsupported
+from taskcompendium.convert.answers import BOXED_ANSWER_FORMAT, math_type, source_defect, unsupported
 from taskcompendium.convert.code import (
     CODE_GRADER_MEMORY_MB,
     THREAD_ENVIRONMENT,
@@ -43,7 +43,6 @@ from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
     BaseAnswerFormat,
-    Boxed,
     ConversationInput,
     EnvironmentRequirements,
     FinalAction,
@@ -1127,10 +1126,8 @@ def convert_math(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
     )
     changes = (*changes, replacement)
     if request.tools:
-        return _agent_task(row, request, _agent_provider(request), package, changes, answer_format=Boxed())
-    # The verifyit math comparator reads the last boxed expression, else the final line; a boxed
-    # declaration makes the appended instruction agree with that contract.
-    return blend_task(row, request, package, changes=changes, answer_format=Boxed())
+        return _agent_task(row, request, _agent_provider(request), package, changes, answer_format=BOXED_ANSWER_FORMAT)
+    return blend_task(row, request, package, changes=changes, answer_format=BOXED_ANSWER_FORMAT)
 
 
 def mcqa_reference(contract: Mapping[str, Any]) -> str | None:
