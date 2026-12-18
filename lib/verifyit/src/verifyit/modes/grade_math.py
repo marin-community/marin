@@ -95,7 +95,7 @@ PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 TEXT_COMMAND_OPEN = re.compile(r"\\(?:text(?:normal|bf|it|rm)?|mbox|math(?:rm|it|bf))\s*\{")
-UNIT_TEXT_ALLOWED = re.compile(r"[A-Za-z\s/.\-\u00b0]+")
+UNIT_TEXT_ALLOWED = re.compile(r"[A-Za-z\s/.\-'\u00b0]+")
 NON_UNIT_TEXT_WORDS = frozenset(
     {
         "and",
@@ -161,10 +161,13 @@ TEXT_MATH_NAMES = frozenset(
         "tanh",
     }
 )
+MAX_TEX_OVER_DEPTH = 64
+TEX_OVER_RELATION = re.compile(r"\\(?:leqslant|geqslant|leq?|geq?|lt|gt|neq?)(?![A-Za-z])")
 TEX_OVER_TOKEN = re.compile(
     r"\\left(?![A-Za-z])\s*(?:\\(?:[A-Za-z]+|.)|.)"
     r"|\\right(?![A-Za-z])\s*(?:\\(?:[A-Za-z]+|.)|.)"
     r"|\\over(?![A-Za-z])"
+    r"|\\(?:leqslant|geqslant|leq?|geq?|lt|gt|neq?)(?![A-Za-z])"
     r"|\\.|[{}]"
 )
 TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
@@ -178,6 +181,7 @@ TERMINAL_UNIT_SUFFIX = re.compile(
     rf"(?:{TERMINAL_UNIT_POWER})?(?:\s*(?:/|\\cdot|\\times)\s*{TERMINAL_UNIT_GROUP}(?:{TERMINAL_UNIT_POWER})?)*"
 )
 UNIT_GROUP_CONTENT = re.compile(UNIT_GROUP_CONTENT_PATTERN)
+TERMINAL_TEXT_TAIL = re.compile(r"\}(?:" + TERMINAL_UNIT_POWER + r")?\s*$")
 ORDINAL_SUFFIX = re.compile(r"^(\s*[0-9]+)\^\{\\text\{(?:st|nd|rd|th)\}\}(?=\s*(?:" + TEXT_GROUP_COMMAND + r"\{|$))")
 
 _CHOICE_LETTER = r"[A-E]"
@@ -269,19 +273,28 @@ def _normalize_degrees(text: str) -> str:
     return NUMERIC_BARE_CIRC.sub(r"^{\\circ}", value)
 
 
+def _is_unit_word_count(words: list[str]) -> bool:
+    if len(words) <= 3:
+        return True
+    lower = [word.lower() for word in words]
+    if lower.count("per") == 1:
+        per_index = lower.index("per")
+        return 1 <= per_index <= 2 and 1 <= len(words) - per_index - 1 <= 2
+    return False
+
+
 def _is_unit_text(content: str) -> bool:
     cleaned = content.replace("~", " ").replace(r"\ ", " ").strip()
+    if cleaned.startswith("(") and cleaned.endswith(")"):
+        cleaned = cleaned[1:-1].strip()
     if not cleaned:
         return True
     if not UNIT_TEXT_ALLOWED.fullmatch(cleaned):
         return False
     words = cleaned.split()
-    if len(words) > 3:
+    if not _is_unit_word_count(words):
         return False
     return all(word.rstrip(".").lower() not in NON_UNIT_TEXT_WORDS for word in words)
-
-
-TERMINAL_TEXT_TAIL = re.compile(r"\}(?:" + TERMINAL_UNIT_POWER + r")?\s*$")
 
 
 class _OverGroup(NamedTuple):
@@ -293,24 +306,41 @@ class _OverGroup(NamedTuple):
 
 def _text_group_body(text: str, open_brace: int) -> tuple[str, int] | None:
     """Return ``(content, close_index)`` for the braced group starting at ``open_brace``."""
-    _, offset = _scan_brackets(text[open_brace:])
-    if offset is None:
+    if open_brace < 0 or open_brace >= len(text) or text[open_brace] != "{":
         return None
-    close_index = open_brace + offset
-    return text[open_brace + 1 : close_index], close_index
+    depth = 0
+    index = open_brace
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace + 1 : index], index
+        index += 1
+    return None
 
 
 def _has_non_unit_text_suffix(text: str) -> bool:
     """Whether an expression ending in a text group contains any non-leading non-unit text group."""
     if not TERMINAL_TEXT_TAIL.search(text):
         return False
-    for match in TEXT_COMMAND_OPEN.finditer(text):
-        if not text[: match.start()].strip():
-            continue
+    first_nonspace = len(text) - len(text.lstrip())
+    pos = 0
+    while (match := TEXT_COMMAND_OPEN.search(text, pos)) is not None:
         group = _text_group_body(text, match.end() - 1)
         if group is None:
+            pos = match.end()
             continue
-        content, _ = group
+        content, close_index = group
+        pos = close_index + 1
+        if match.start() <= first_nonspace:
+            continue
         if re.fullmatch(TEXT_CONNECTOR_CONTENT, content, re.IGNORECASE):
             continue
         if not _is_unit_text(content):
@@ -341,7 +371,12 @@ def _rewrite_tex_over(text: str) -> str:
     if r"\over" not in text:
         return text
 
-    def rewrite_group(start: int, closer: str | None) -> _OverGroup:
+    class _DepthExceeded(Exception):
+        pass
+
+    def rewrite_group(start: int, closer: str | None, depth: int) -> _OverGroup:
+        if depth > MAX_TEX_OVER_DEPTH:
+            raise _DepthExceeded
         parts: list[str] = []
         over_index: int | None = None
         ambiguous = False
@@ -351,13 +386,13 @@ def _rewrite_tex_over(text: str) -> str:
             token = TEX_OVER_TOKEN.search(text, index)
             if token is None:
                 chunk = text[index:]
-                if "," in chunk or "=" in chunk:
+                if any(ch in chunk for ch in ",=<>"):
                     ambiguous = True
                 parts.append(chunk)
                 index = len(text)
                 break
             chunk = text[index : token.start()]
-            if "," in chunk or "=" in chunk:
+            if any(ch in chunk for ch in ",=<>"):
                 ambiguous = True
             if chunk:
                 parts.append(chunk)
@@ -370,17 +405,20 @@ def _rewrite_tex_over(text: str) -> str:
                 closing_token = tok
                 break
             if tok == "{":
-                prev = text[token.start() - 1] if token.start() > 0 else ""
-                group = rewrite_group(index, "}")
+                prev_index = token.start() - 1
+                while prev_index >= 0 and text[prev_index].isspace():
+                    prev_index -= 1
+                prev = text[prev_index] if prev_index >= 0 else ""
+                group = rewrite_group(index, "}", depth + 1)
                 index = group.index
                 keep_braces = not group.rewrote or not group.close or (bool(prev) and (prev in "^_}]" or prev.isalpha()))
                 parts.append(f"{{{group.text}{group.close}" if keep_braces else group.text)
             elif tok == r"\{":
-                group = rewrite_group(index, r"\}")
+                group = rewrite_group(index, r"\}", depth + 1)
                 index = group.index
                 parts.append(rf"\{{{group.text}{group.close}")
             elif tok.startswith(r"\left"):
-                group = rewrite_group(index, r"\right")
+                group = rewrite_group(index, r"\right", depth + 1)
                 index = group.index
                 parts.append(f"{tok}{group.text}{group.close}")
             elif tok == r"\over":
@@ -388,6 +426,9 @@ def _rewrite_tex_over(text: str) -> str:
                     over_index = len(parts)
                 else:
                     ambiguous = True
+                parts.append(tok)
+            elif TEX_OVER_RELATION.fullmatch(tok):
+                ambiguous = True
                 parts.append(tok)
             else:
                 parts.append(tok)
@@ -407,7 +448,10 @@ def _rewrite_tex_over(text: str) -> str:
             return _OverGroup("".join(parts), index, False, closing_token)
         return _OverGroup(rf"\frac{{{numerator}}}{{{denominator}}}", index, True, closing_token)
 
-    return rewrite_group(0, None).text
+    try:
+        return rewrite_group(0, None, 0).text
+    except _DepthExceeded:
+        return text
 
 
 def _has_degree_percent_mismatch(reference: str, candidate: str) -> bool:
@@ -417,7 +461,9 @@ def _has_degree_percent_mismatch(reference: str, candidate: str) -> bool:
     ref_percent = bool(PERCENT_MARKER.search(ref))
     cand_degree = bool(DEGREE_MARKER.search(cand))
     cand_percent = bool(PERCENT_MARKER.search(cand))
-    return (ref_degree and not ref_percent and cand_percent) or (ref_percent and not ref_degree and cand_degree)
+    return (ref_degree and not ref_percent and cand_percent and not cand_degree) or (
+        ref_percent and not ref_degree and cand_degree and not cand_percent
+    )
 
 
 def _has_ellipsis_mismatch(reference: _ParsedReference, candidate: str, *, is_set: bool) -> bool:
@@ -437,27 +483,34 @@ def _prepare_math_latex(text: str) -> str:
     return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value)
 
 
+def _prepare_candidate_for_parse(text: str, strip_units: bool) -> tuple[str, bool, bool]:
+    value = _prepare_math_latex(text)
+    has_non_unit = _has_non_unit_text_suffix(value)
+    if strip_units and has_non_unit:
+        strip_units = False
+    return value, strip_units, has_non_unit
+
+
 def _parse(text: str, strip_units: bool) -> list:
     """Parse a candidate as anchored LaTeX, else as written."""
     from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig  # noqa: PLC0415
+    from math_verify.utils import timeout as with_timeout  # noqa: PLC0415
 
-    timeout = _timeout()
-    value = _prepare_math_latex(text)
-    if strip_units and _has_non_unit_text_suffix(value):
-        strip_units = False
+    parse_timeout = _timeout()
+    value, strip_units, has_non_unit = with_timeout(parse_timeout)(_prepare_candidate_for_parse)(text, strip_units)
     latex = LatexExtractionConfig()
     if not strip_units:
         latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
-    extraction_config = [latex, ExprExtractionConfig()]
+    extraction_config = [latex] if has_non_unit else [latex, ExprExtractionConfig()]
     return _math_verify_parse(
         f"${value}$",
         extraction_config=extraction_config,
-        parsing_timeout=timeout,
+        parsing_timeout=parse_timeout,
         raise_on_error=True,
     ) or _math_verify_parse(
         DELIMITER_SIZE.sub("", text),
         extraction_config=extraction_config,
-        parsing_timeout=timeout,
+        parsing_timeout=parse_timeout,
         raise_on_error=True,
     )
 
@@ -599,10 +652,63 @@ def _has_inequality(value: Any) -> bool:
     return _is_relation_chain(value) and any(not isinstance(arg, Eq) for arg in value.args)
 
 
-def _is_assignment_lhs(lhs: object) -> bool:
-    from math_verify.grader import is_expr_of_only_symbols, unwrap_fcs  # noqa: PLC0415
+def _is_closed_lhs(lhs: Any) -> bool:
+    from sympy import Basic  # noqa: PLC0415
+    from sympy.core.function import AppliedUndef  # noqa: PLC0415
 
-    return bool(is_expr_of_only_symbols(unwrap_fcs(lhs)))
+    return isinstance(lhs, Basic) and not lhs.free_symbols and not lhs.atoms(AppliedUndef)
+
+
+def _is_true_closed_equation(target: Any) -> bool:
+    from math_verify.utils import timeout  # noqa: PLC0415
+    from sympy import Add, Expr, Float, Rational, simplify  # noqa: PLC0415
+
+    if not isinstance(target.lhs, Expr) or not isinstance(target.rhs, Expr):
+        return False
+    if _is_undefined(target.lhs) or _is_undefined(target.rhs):
+        return False
+    if target.lhs == target.rhs:
+        return True
+
+    @timeout(_timeout())
+    def holds() -> bool:
+        lhs, rhs = target.lhs, target.rhs
+        floats = {atom for expr in (lhs, rhs) for atom in expr.atoms(Float) if atom.is_finite}
+        if floats:
+            replacements = {
+                atom: Rational(value.numerator, value.denominator)
+                for atom in floats
+                if (value := numeric_literal(str(atom))) is not None
+            }
+            lhs = lhs.xreplace(replacements)
+            rhs = rhs.xreplace(replacements)
+        difference = Add(lhs, -rhs)
+        if simplify(difference, doit=False).is_zero is True:
+            return True
+        return simplify(difference).is_zero is True
+
+    return holds()
+
+
+def _finite_set_matches_inequality(finite_set: Any, relation: Any, allow_set_relation_comp: bool) -> bool:
+    """Compare a finite set against an inequality using its actual real solution set."""
+    from math_verify.utils import timeout  # noqa: PLC0415
+    from sympy import FiniteSet  # noqa: PLC0415
+
+    if len(relation.free_symbols) != 1:
+        return False
+
+    @timeout(_timeout())
+    def solve_set() -> Any:
+        try:
+            return relation.as_set()
+        except (NotImplementedError, ValueError, TypeError):
+            return None
+
+    solution = solve_set()
+    if not isinstance(solution, FiniteSet):
+        return False
+    return _verify_pair(finite_set, solution, allow_set_relation_comp)
 
 
 def _is_undefined(value: object) -> bool:
@@ -710,15 +816,19 @@ def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
     from sympy import Eq, FiniteSet, Ne, Set  # noqa: PLC0415
 
     # math-verify turns an open inequality chain into Interval.open(a, b) and equates
-    # any open interval with a two-element FiniteSet; an inequality never equals a finite set.
-    if (isinstance(gold, FiniteSet) and _has_inequality(target)) or (
-        isinstance(target, FiniteSet) and _has_inequality(gold)
-    ):
-        return False
+    # any open interval with a two-element FiniteSet. Resolve the inequality's real solution
+    # set directly so finite-solution inequalities (e.g. x^2 <= 0) still match {0} while
+    # intervals (e.g. -1 < x < 3) never match {-1, 3}.
+    if isinstance(gold, FiniteSet) and _has_inequality(target):
+        return _finite_set_matches_inequality(gold, target, allow_set_relation_comp)
+    if isinstance(target, FiniteSet) and _has_inequality(gold):
+        return _finite_set_matches_inequality(target, gold, allow_set_relation_comp)
     # math-verify drops the LHS of any candidate equation against a non-equation reference,
-    # even for false/numeric equations such as 2 = 13/3. Only unwrap variable assignments.
-    if isinstance(target, Eq) and not isinstance(gold, Eq) and not _is_assignment_lhs(target.lhs):
-        return False
+    # even for false closed equations such as 2 = 13/3. Reject false symbol-free equations
+    # while preserving true closed identities (e.g. 7! = 5040) and symbolic assignments.
+    if isinstance(target, Eq) and not isinstance(gold, Eq) and _is_closed_lhs(target.lhs):
+        if not _is_true_closed_equation(target):
+            return False
 
     # A set reply is compared with the whole chain: math-verify turns a reference relation
     # into a set when the reply is a set, so [1, 2] matches 1 <= x <= 2.
@@ -1113,17 +1223,41 @@ def _grade_math_candidate(spec: MathSpec, candidate: str, parse_candidate: Calla
     if spec.profile is MathProfile.RAW:
         return _grade_raw_math(spec, candidate)
     if spec.profile is MathProfile.BOXED:
+        from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig  # noqa: PLC0415
+        from math_verify.utils import timeout as with_timeout  # noqa: PLC0415
 
         if spec.math_type is not MathType.SCALAR:
             raise InvalidTask("boxed math profile requires scalar math_type")
+        if _has_degree_percent_mismatch(spec.expected, candidate):
+            return scored(0.0, extracted=candidate, expected=spec.expected)
+        parse_timeout = _timeout()
         with _deadline_phase(MATH_DEADLINE_REFERENCE_PARSE):
-            expected = _math_verify_parse(f"\\boxed{{{spec.expected}}}", parsing_timeout=_timeout(), raise_on_error=True)
+            expected_text = with_timeout(parse_timeout)(_prepare_math_latex)(spec.expected)
+            expected = _math_verify_parse(
+                f"\\boxed{{{expected_text}}}", parsing_timeout=parse_timeout, raise_on_error=True
+            )
         if not expected:
             raise InvalidTask("math-verify cannot parse boxed reference")
-        with _deadline_phase(MATH_DEADLINE_CANDIDATE_PARSE):
-            parsed = _candidate_parse(
-                lambda: _math_verify_parse(f"\\boxed{{{candidate}}}", parsing_timeout=_timeout(), raise_on_error=True)
+        if _has_ellipsis_mismatch(_ParsedReference(spec.expected, expected, True), candidate, is_set=False):
+            return scored(0.0, extracted=candidate, expected=spec.expected)
+
+        def parse_boxed_candidate() -> list:
+            prepared, strip_units, has_non_unit = with_timeout(parse_timeout)(_prepare_candidate_for_parse)(
+                candidate, True
             )
+            latex = LatexExtractionConfig()
+            if not strip_units:
+                latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
+            extraction_config = [latex] if has_non_unit else [latex, ExprExtractionConfig()]
+            return _math_verify_parse(
+                f"\\boxed{{{prepared}}}",
+                extraction_config=extraction_config,
+                parsing_timeout=parse_timeout,
+                raise_on_error=True,
+            )
+
+        with _deadline_phase(MATH_DEADLINE_CANDIDATE_PARSE):
+            parsed = _candidate_parse(parse_boxed_candidate)
         if not parsed:
             return scored(0.0, reason="missing_parse", expected_parsed=bool(expected), candidate_parsed=bool(parsed))
         with _deadline_phase(MATH_DEADLINE_COMPARISON):
