@@ -10,7 +10,7 @@ from pydantic import JsonValue
 from taskcompendium.fetch import FETCH_TOOL, NOT_FOUND_STATUS, FetchState, NetworkFailure
 from taskcompendium.models import FunctionDefinition, ProviderRequirement
 
-from rolloutengine.harness.shell import ToolCallResult, ToolContext
+from rolloutengine.harness.tool import ToolCallResult, ToolContext
 
 
 @dataclass

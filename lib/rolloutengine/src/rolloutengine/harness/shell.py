@@ -13,11 +13,12 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any
 
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from taskcompendium.chat import assistant_message
+from taskcompendium.fetch import FETCH_ACTION_INTERFACE
 from taskcompendium.models import (
     ANSWER_CALL_NAME,
     CONVERSATION_ANSWERS,
@@ -41,6 +42,13 @@ from taskcompendium.submission import (
 )
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.harness.fetch import FetchProvider
+from rolloutengine.harness.tool import (
+    ToolCallResult,
+    ToolContext,
+    ToolProvider,
+    ToolProviderSession,
+)
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
     ContextRecovery,
@@ -54,6 +62,9 @@ from rolloutengine.tool_stall import ToolAction
 
 UNKNOWN_TOOL_ERROR = "Unknown tool"
 DEFAULT_SHELL_TOOL = ShellToolConfig()
+SHELLBOX_HARNESS = "shellbox"
+"""The harness name whose settings and tools this module restores."""
+_SHELLBOX_PREFIX = SHELLBOX_HARNESS + ":"
 WORKSPACE_INSTRUCTION = (
     "Use the {tool_name} tool to inspect and change the workspace. Send a final response when the task is completed."
 )
@@ -62,42 +73,6 @@ _WAIT_COMMANDS = frozenset({"ps", "sleep", "wait"})
 _JOBS_LIST_ARGUMENT = re.compile(r"--|-[lnprs]+|%\S*")
 _SHELL_SYNTAX = re.compile(r"[;&|<>`$()\\\n\r]")
 _QUOTED_SHELL_VARIABLE = re.compile(r'(?<!\S)"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"(?=\s|$)', re.ASCII)
-
-
-@dataclass(frozen=True)
-class ToolContext:
-    """The attempt's task machine and the task requirement a provider session serves."""
-
-    machine: Machine | None
-    requirement: ProviderRequirement
-
-
-@dataclass(frozen=True)
-class ToolCallResult:
-    """A tool observation; ``done`` ends the rollout after this call, and later calls of the turn do not run."""
-
-    content: str
-    done: bool = False
-
-
-class ToolProviderSession(Protocol):
-    """One attempt's provider state for one task requirement."""
-
-    async def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallResult: ...
-
-    async def close(self) -> None: ...
-
-
-class ToolProvider(Protocol):
-    """Host tools for one action interface, served beside the shell tool."""
-
-    def tools(self, requirement: ProviderRequirement) -> tuple[FunctionDefinition, ...]:
-        """The functions advertised to the model for one task requirement."""
-        ...
-
-    async def open(self, context: ToolContext) -> ToolProviderSession:
-        """Start the state of one attempt, typically from ``context.requirement.initial_state``."""
-        ...
 
 
 NO_TOOLS: Mapping[str, ToolProvider] = MappingProxyType({})
@@ -345,3 +320,36 @@ def _is_wait_command(command: str) -> bool:
     else:
         is_poll = executable in _WAIT_COMMANDS
     return is_poll and _SHELL_SYNTAX.search(_QUOTED_SHELL_VARIABLE.sub("", command)) is None
+
+
+class ShellHarnessSettings(BaseModel):
+    """The per-task Shellbox settings carried inside the harness identifier."""
+
+    command_timeout: float | None
+    shell_tool: ShellToolConfig
+
+
+def encode_shell_harness(command_timeout: float | None, shell_tool: ShellToolConfig) -> str:
+    """The harness identifier that restores these Shellbox settings."""
+    settings = ShellHarnessSettings(command_timeout=command_timeout, shell_tool=shell_tool)
+    return _SHELLBOX_PREFIX + json.dumps(settings.model_dump(), sort_keys=True, separators=(",", ":"))
+
+
+def shell_harness(name: str) -> "ShellHarness":
+    """Restore the shell configuration encoded in a task's harness name."""
+    if not is_shell_harness(name):
+        raise ValueError(f"Not a Shellbox harness: {name!r}")
+    settings = ShellHarnessSettings.model_validate_json(name[len(_SHELLBOX_PREFIX) :])
+    return ShellHarness(
+        command_timeout=settings.command_timeout,
+        shell_tool=settings.shell_tool,
+        tools=TOOL_PROVIDERS,
+    )
+
+
+def is_shell_harness(name: str) -> bool:
+    return name.startswith(_SHELLBOX_PREFIX)
+
+
+TOOL_PROVIDERS: Mapping[str, ToolProvider] = MappingProxyType({FETCH_ACTION_INTERFACE: FetchProvider()})
+"""The host tools every Shellbox harness serves, by action interface."""
