@@ -443,13 +443,13 @@ image backend, and Local in that order. Use `--image-backend iris` or
 `--image-backend daytona` for image-backed graders. Iris uses the enclosing
 job's controller or an explicit `--controller-url`. For Daytona, install
 `./lib/shellbox[daytona]` and provide `DAYTONA_API_KEY` where the controls run.
-Check [snapshot quota][snapshot-quota] for each image and machine size.
 
-Use `--image-backend daytona` for Lean kernel replay. The shared proof controls
-request 8 GiB of memory and 20 GiB of disk for ProofNet-Verified,
-NuminaMath-LEAN, Goedel-Prover-V3 and Lean evals. `Controls.storage_mb` sets
-the disk size in MiB for image-backed task and grader machines unless the
-environment specifies its own size.
+Image-backed controls can request memory and disk space through
+`Controls.memory_mb` and `Controls.storage_mb`, both in MiB. Explicit resource
+requirements in the task or grader environment take precedence. Size the disk
+to accommodate the unpacked image and working files. Daytona rounds memory
+and disk up to whole GiB and uses a distinct snapshot for each image and
+machine size. Check your [snapshot quota][snapshot-quota] before launching.
 
 Package locks run in local bubblewrap. Iris workers default to
 `CONTAINER_PROFILE_PRIVILEGED` for in-pod grading. CPU and memory limits on
