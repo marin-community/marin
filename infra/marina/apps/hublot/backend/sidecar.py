@@ -13,8 +13,11 @@ warning and leaves the page unavailable; the sidecar never signals the run.
 import argparse
 import logging
 import os
+import socket
 import subprocess
 import threading
+import time
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 from urllib.parse import urlencode
@@ -23,21 +26,25 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from filelock import FileLock, Timeout
 from finelog.client import LogClient
+from finestore.rl.run_records import AttemptRecord, write_attempt
 from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.endpoints import LOG_SERVER_ENDPOINT_NAME
-from iris.cluster.types import Namespace
+from iris.cluster.types import JobName, Namespace
 from marina.applets import APPLET_MANIFEST, parse_applet_manifest
 from rigging.connect import proxy_path
 from rigging.filesystem.storage_path import StoragePath
 from rigging.port_lease import allocate_tcp_port
 
 from .app import RunArchive, hublot_api
+from .queries import Execution
 
 logger = logging.getLogger(__name__)
 
 ENDPOINT_NAME = "hublot"
+IRIS_DASHBOARD_URL = "https://iris.oa.dev"
 APP_DIR = Path(__file__).resolve().parents[1]
 BUILD_TIMEOUT = 900
 OUTPUT_TAIL_CHARS = 4000
@@ -62,20 +69,32 @@ class WebBuild:
         self._command = command
         self.state = BuildState.BUILDING
 
-    def start(self) -> None:
-        threading.Thread(target=self._run, name="hublot-web-build", daemon=True).start()
+    def start(self, on_ready: Callable[[], None] | None = None) -> None:
+        def build() -> None:
+            self._run()
+            if self.state is BuildState.READY and on_ready is not None:
+                on_ready()
+
+        threading.Thread(target=build, name="hublot-web-build", daemon=True).start()
 
     def _run(self) -> None:
         try:
-            completed = subprocess.run(
-                self._command,
-                shell=True,
-                cwd=self._app_dir,
-                capture_output=True,
-                text=True,
-                timeout=BUILD_TIMEOUT,
-            )
-        except (OSError, subprocess.SubprocessError):
+            with FileLock(self._app_dir / ".hublot-build.lock", timeout=BUILD_TIMEOUT):
+                ready = self.dist / ".hublot-ready"
+                if ready.is_file():
+                    self.state = BuildState.READY
+                    return
+                completed = subprocess.run(
+                    self._command,
+                    shell=True,
+                    cwd=self._app_dir,
+                    capture_output=True,
+                    text=True,
+                    timeout=BUILD_TIMEOUT,
+                )
+                if completed.returncode == 0:
+                    ready.touch()
+        except (OSError, Timeout, subprocess.SubprocessError):
             logger.warning("Hublot web build could not run; the page stays unavailable", exc_info=True)
             self.state = BuildState.FAILED
             return
@@ -111,14 +130,22 @@ def sidecar_app(api: FastAPI, build: WebBuild, *, run: str) -> FastAPI:
     return app
 
 
+def sidecar_url(job_id: JobName, endpoint: str) -> str:
+    """Return the dashboard proxy URL for the task's registered endpoint."""
+    path = proxy_path(f"/{Namespace.from_job_id(job_id)}/{endpoint}")
+    return f"{IRIS_DASHBOARD_URL}{path}/"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archive", required=True, help="FineStore rollout archive root of this task's run")
+    parser.add_argument("--endpoint", default=ENDPOINT_NAME, help="Iris endpoint name within this job's namespace")
+    parser.add_argument("--run-id", help="Native RL run that owns the archive")
+    parser.add_argument("--attempt-id", help="Native RL attempt to record the endpoint on")
     arguments = parser.parse_args()
+    if bool(arguments.run_id) != bool(arguments.attempt_id):
+        parser.error("--run-id and --attempt-id must be supplied together")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-
-    build = WebBuild(APP_DIR)
-    build.start()
 
     ctx = iris_ctx()
     job_info = get_job_info()
@@ -130,22 +157,49 @@ def main() -> None:
 
     # The run's entry point shares this task, so the run's execution is this task attempt.
     job = job_info.job_id.to_wire()
-    run_archive = RunArchive(f"iris:{job_info.attempt_uid}", job, StoragePath(arguments.archive))
+    execution = Execution(job_info.worker_region or "local", f"iris:{job_info.attempt_uid}", job)
+    run_archive = RunArchive(
+        execution, StoragePath(arguments.archive), int(time.time() * 1000), arguments.run_id, arguments.attempt_id
+    )
     api = hublot_api(connect, finelog_key=LOG_SERVER_ENDPOINT_NAME, run_archive=run_archive)
-    port = allocate_tcp_port(job_info.ports.get(ENDPOINT_NAME, 0))
+    port = allocate_tcp_port(job_info.ports.get(arguments.endpoint, 0))
     address = f"http://{job_info.advertise_host}:{port}"
-    endpoint_id = ctx.registry.register(ENDPOINT_NAME, address, {"job_id": ctx.job_id.to_wire()})
-    public = proxy_path(f"/{Namespace.from_job_id(ctx.job_id)}/{ENDPOINT_NAME}")
-    logger.info("Hublot for %s at Iris proxy path %s/", run_archive.execution_uid, public)
-    try:
-        uvicorn.run(
-            sidecar_app(api, build, run=job),
-            host=os.environ.get("IRIS_BIND_HOST", "0.0.0.0"),
-            port=port,
-            log_level="warning",
-        )
-    finally:
-        ctx.registry.unregister(endpoint_id)
+    url = sidecar_url(job_info.job_id, arguments.endpoint)
+    ready_lock = threading.Lock()
+    serving = True
+    published = False
+
+    def record_endpoint(value: str | None) -> None:
+        nonlocal published
+        if arguments.attempt_id is not None:
+            try:
+                write_attempt(
+                    str(run_archive.root.parent),
+                    AttemptRecord(run_id=arguments.run_id, attempt_id=arguments.attempt_id, hublot_url=value),
+                )
+                published = value is not None
+            except Exception:
+                logger.warning("Could not update Hublot URL for %s", arguments.attempt_id, exc_info=True)
+
+    def publish_ready() -> None:
+        with ready_lock:
+            if serving:
+                record_endpoint(url)
+
+    build = WebBuild(APP_DIR)
+    with socket.create_server((os.environ.get("IRIS_BIND_HOST", "0.0.0.0"), port)) as listener:
+        endpoint_id = ctx.registry.register(arguments.endpoint, address, {"job_id": job})
+        logger.info("Hublot for %s registered at %s", execution.uid, url)
+        try:
+            build.start(publish_ready)
+            config = uvicorn.Config(sidecar_app(api, build, run=job), log_level="warning")
+            uvicorn.Server(config).run(sockets=[listener])
+        finally:
+            with ready_lock:
+                serving = False
+                if published:
+                    record_endpoint(None)
+            ctx.registry.unregister(endpoint_id)
 
 
 if __name__ == "__main__":

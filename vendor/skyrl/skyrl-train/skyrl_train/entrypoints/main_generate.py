@@ -10,7 +10,6 @@ from typing import Any, Protocol
 import ray
 from loguru import logger
 from omegaconf import DictConfig
-from marinskyrl.runtime_options import EvaluationRunner
 
 from skyrl_train.evaluation_profiles import (
     additional_evaluation_metrics,
@@ -42,8 +41,6 @@ async def load_initial_policy_adapter(inference_engine_client: PolicyAdapterClie
     adapter_path = cfg.trainer.policy.model.lora.adapter_path
     if adapter_path is None:
         return
-    if not cfg.generator.run_engines_locally:
-        raise ValueError("evaluation-only LoRA loading requires local inference engines")
     if cfg.generator.backend != "vllm":
         raise ValueError("evaluation-only LoRA loading currently requires the vLLM backend")
     path = Path(adapter_path)
@@ -79,14 +76,7 @@ class EvalOnlyEntrypoint(BasePPOExp):
 
         inference_engine_client = self.create_inference_engine_client(operation=EntrypointOperation.GENERATE)
         await load_initial_policy_adapter(inference_engine_client, self.cfg)
-        evaluation_runner = EvaluationRunner(self.cfg.trainer.evaluation_runner)
-        trajectory_runner = (
-            self.get_trajectory_runner(self.cfg, self.tokenizer, inference_engine_client)
-            if evaluation_runner is EvaluationRunner.TRAINING
-            else self.get_task_runner(self.cfg, inference_engine_client)
-        )
-
-        local_engines = self.cfg.generator.run_engines_locally
+        trajectory_runner = self.get_task_runner(self.cfg, inference_engine_client)
 
         async def publish_engine_stats():
             snapshot = await inference_engine_client.get_stats(read_mode=IntervalReadMode.RESET)
@@ -113,18 +103,17 @@ class EvalOnlyEntrypoint(BasePPOExp):
                     PROMPTS_DROPPED_TOO_LONG_METRIC: self.eval_dataset.prompts_dropped_too_long,
                 }
             )
-            if local_engines:
-                snapshot = await publish_engine_stats()
-                generated_tokens = sum(engine.cumulative.generation_tokens for engine in snapshot.engines)
-                results.update(
-                    {
-                        f"generate/{key}": value
-                        for key, value in trainer_metrics(snapshot).items()
-                        if key.startswith("vllm/")
-                    }
-                )
-                results["generate/vllm/generation_tokens"] = generated_tokens
-                results["generate/tokens_per_second_per_gpu"] = generated_tokens / elapsed / num_rollout_gpus(self.cfg)
+            snapshot = await publish_engine_stats()
+            generated_tokens = sum(engine.cumulative.generation_tokens for engine in snapshot.engines)
+            results.update(
+                {
+                    f"generate/{key}": value
+                    for key, value in trainer_metrics(snapshot).items()
+                    if key.startswith("vllm/")
+                }
+            )
+            results["generate/vllm/generation_tokens"] = generated_tokens
+            results["generate/tokens_per_second_per_gpu"] = generated_tokens / elapsed / num_rollout_gpus(self.cfg)
             for name, profile in profiles.items():
                 profile_cfg = evaluation_profile_config(self.cfg, profile)
                 dataset = datasets.get(name, self.eval_dataset)
@@ -137,7 +126,7 @@ class EvalOnlyEntrypoint(BasePPOExp):
                     val_set_name=name,
                 )
                 results.update(additional_evaluation_metrics(profile_results, name))
-            if local_engines and profiles:
+            if profiles:
                 await publish_engine_stats()
         finally:
             await trajectory_runner.shutdown()

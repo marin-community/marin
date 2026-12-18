@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from skyrl_train.trajectory_runners.routed_experts import decode_routed_experts
+from skyrl_train.weight_sync.expert_block.publication import ExpertBlockPublication, gather_rank_transfers
 import base64
 import io
 import numpy as np
@@ -89,19 +90,12 @@ class InferenceEngineClient(InferenceEngineInterface):
     ):
         """
         Args:
-            engines: List[InferenceEngineInterface] - The inference engines, remote or local.
+            engines: List[InferenceEngineInterface] - The run's inference engines.
             tokenizer: PreTrainedTokenizerBase - The tokenizer to use.
             full_config: DictConfig - See ppo_base_config.yaml
         """
         self.engines = engines
         self.tokenizer = tokenizer
-        # Use served_model_name if configured (for Harbor/LiteLLM compatibility),
-        # otherwise fall back to the full model path.
-        # See https://github.com/NovaSky-AI/SkyRL/pull/238#discussion_r2326561295
-        served_model_name = None
-        if hasattr(full_config.generator, "engine_init_kwargs"):
-            served_model_name = getattr(full_config.generator.engine_init_kwargs, "served_model_name", None)
-        self.model_name = served_model_name if served_model_name else full_config.trainer.policy.model.path
         self.max_model_len = next((getattr(engine, "max_model_len", None) for engine in engines), None)
         self.backend = full_config.generator.backend
         self.enable_http_endpoint = full_config.generator.enable_http_endpoint
@@ -112,6 +106,9 @@ class InferenceEngineClient(InferenceEngineInterface):
         self.generation_paused_event = threading.Event()
         self._generation_transition = asyncio.Lock()
         self._pause_ready = False
+        self.expert_block_publication = ExpertBlockPublication(
+            verify=(full_config.generator.get("expert_block_sync") or {}).get("verify", False)
+        )
         # One wake-up event per event loop that has passed the pause barrier since the last
         # release: the trainer's loop and, with the HTTP endpoint, the server thread's loop.
         self._resume_events: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
@@ -255,13 +252,14 @@ class InferenceEngineClient(InferenceEngineInterface):
         Call a method on all live engines concurrently and gather the results.
         """
         if not self.engines:
-            # A zero-engine client (static preference-pair training) has nothing to fan out to.
             return []
         live_engines = [engine for i, engine in enumerate(self.engines) if i not in self._dead_engines]
         if not live_engines:
             raise RuntimeError("All inference engines have died")
 
         awaitables = [getattr(engine, method_name)(*args, **kwargs) for engine in live_engines]
+        if method_name == "expert_block_rpc" and args[0] in ("receive_weights", "verify"):
+            return await gather_rank_transfers(args[0], *awaitables)
         return await asyncio.gather(*awaitables)
 
     async def _run_on_all_engines_before_deadline(self, method_name: str, *args):
@@ -1069,7 +1067,6 @@ class InferenceEngineClient(InferenceEngineInterface):
         world_size,
         group_name,
         backend,
-        override_existing: bool = False,
     ):
         tasks = []
         for engine, engine_rank_offset in self._live_engine_communicator_offsets(rank_offset):
@@ -1081,7 +1078,6 @@ class InferenceEngineClient(InferenceEngineInterface):
                     world_size=world_size,
                     group_name=group_name,
                     backend=backend,
-                    override_existing=override_existing,
                 )
             )
         await asyncio.gather(*tasks)
@@ -1175,14 +1171,16 @@ class InferenceEngineClient(InferenceEngineInterface):
         async with self._generation_transition:
             if not self.generation_paused_event.is_set():
                 await self._pause_schedulers()
-            self._require_ready_pause()
+            self.require_ready_pause()
+            self.expert_block_publication.require_idle()
             # A failed gather can leave sibling RPCs running. Restore permission
             # to resume only when the entire operation returns successfully.
             self._pause_ready = False
             yield
             self._pause_ready = True
 
-    def _require_ready_pause(self) -> None:
+    def require_ready_pause(self) -> None:
+        """Require all scheduler acknowledgments before using the paused engines."""
         if not self._pause_ready:
             raise RuntimeError("Cannot continue after a failed generation transition or shutdown")
 
@@ -1196,10 +1194,11 @@ class InferenceEngineClient(InferenceEngineInterface):
         async with self._generation_transition:
             if not self.generation_paused_event.is_set():
                 raise RuntimeError("Generation is not paused, cannot resume.")
-            self._require_ready_pause()
-            self._pause_ready = False
-            await self._run_on_all_engines_before_deadline("resume_generation", policy_step)
-            self._release_generation_waiters()
+            self.require_ready_pause()
+            with self.expert_block_publication.resuming():
+                self._pause_ready = False
+                await self._run_on_all_engines_before_deadline("resume_generation", policy_step)
+                self._release_generation_waiters()
 
     # ----------------------------
     # HTTP endpoint related methods

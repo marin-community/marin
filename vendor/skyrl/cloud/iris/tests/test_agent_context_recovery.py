@@ -47,7 +47,6 @@ def agent_harnesses(monkeypatch):
                     }
                 }
             ),
-            "fixture",
             tokenize,
         )
 

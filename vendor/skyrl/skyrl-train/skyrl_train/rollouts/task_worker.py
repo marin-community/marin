@@ -1,12 +1,14 @@
 """TaskCompendium execution and projection into SkyRL training batches."""
 
 import asyncio
+
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY
 import math
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
@@ -69,6 +71,7 @@ from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
+from skyrl_train.rollouts.activity import ResponseActivity
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
@@ -86,6 +89,7 @@ from skyrl_train.trajectory_runners.model_clients import (
     ModelClient,
     ModelServerError,
 )
+from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
@@ -122,7 +126,9 @@ async def _tokenize(
     inference: InferenceEngineClient, template_kwargs: Mapping[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Tokenize agent prompts on the same serving actors that sample replies."""
-    body = {**payload, "model": inference.model_name}
+    # Pi includes its provider's model ID when asking the relay to count tokens.
+    body = dict(payload)
+    body.pop("model", None)
     if "messages" in body and template_kwargs:
         body["chat_template_kwargs"] = {**template_kwargs, **body.get("chat_template_kwargs", {})}
     result = await inference.tokenize({"json": body, "headers": {}})
@@ -170,6 +176,7 @@ async def _model_turn(
             else:
                 model_input = InferenceEngineInput(
                     prompts=[list(request.messages)],
+                    submission_schemas=[request.submission_schema],
                     chat_completion_params=[options],
                     chat_continuations=[continuation],
                     session_ids=[session_id],
@@ -192,14 +199,21 @@ async def _model_turn(
     )
     return ModelTurn(
         message=message,
-        prompt_token_ids=request.prompt_token_ids
-        if request.prompt_token_ids is not None
-        else tuple(output["prompt_ids"][0]),
+        prompt_token_ids=(
+            request.prompt_token_ids
+            if request.prompt_token_ids is not None
+            else tuple(output["prompt_ids"][0])
+        ),
         response_token_ids=tuple(output["response_ids"][0]),
         logprobs=None if logprobs is None else tuple(logprobs[0]),
         stop_reason=output["stop_reasons"][0],
         text=output.get("responses", [message.get("content") or ""])[0],
         metadata={
+            **(
+                {"submission_schema": request.submission_schema}
+                if request.submission_schema is not None
+                else {}
+            ),
             **{
                 name: output[name][0]
                 for name in (
@@ -207,11 +221,16 @@ async def _model_turn(
                     "behavior_topk_logprobs",
                     ROUTED_EXPERTS_KEY,
                     RESPONSE_POLICY_STEPS_KEY,
+                    CLOSURE_VIOLATIONS_KEY,
                 )
                 if output.get(name) is not None
             },
-            "generation_token_budget": (output.get("generation_token_budgets") or [None])[0],
-            REASONING_VIOLATION_TOKEN_METADATA_KEY: (output.get(REASONING_VIOLATION_TOKENS_KEY) or [None])[0],
+            "generation_token_budget": (
+                output.get("generation_token_budgets") or [None]
+            )[0],
+            REASONING_VIOLATION_TOKEN_METADATA_KEY: (
+                output.get(REASONING_VIOLATION_TOKENS_KEY) or [None]
+            )[0],
         },
         reasoning_violation=(output.get(REASONING_VIOLATIONS_KEY) or [None])[0],
     )
@@ -425,12 +444,14 @@ def _unkeyed_trajectory_ids(task_ids: Sequence[str]) -> tuple[TrajectoryID, ...]
 
 async def _collect_responses(
     specs: Sequence[TaskRolloutSpec],
+    activity: ResponseActivity,
     run: Callable[[int, TaskRolloutSpec], Awaitable[TrainingRollout]],
     finish_response: Callable[[int], Awaitable[None]] | None,
 ) -> list[TrainingRollout]:
     """Release slots in completion order and return results in request order."""
     async def response(index: int, spec: TaskRolloutSpec) -> TrainingRollout:
-        result = await run(index, spec)
+        with activity.response(spec.task.source.dataset):
+            result = await run(index, spec)
         if finish_response is not None:
             await finish_response(index)
         return result
@@ -470,6 +491,7 @@ class TaskRolloutWorker:
         self.judge_connection = judge_connection
         self.training_machines = machines
         self.evaluation_machines = machines if evaluation_machines is None else evaluation_machines
+        self.activity = ResponseActivity(machine_limit=concurrent_training_machine_tasks, task_limit=concurrent_tasks)
         self.active_requests: set[asyncio.Task] = set()
         self.closing = False
         self.shutdown_timeout = shutdown_timeout
@@ -481,12 +503,6 @@ class TaskRolloutWorker:
         self.retry_wait = retry_wait
         self.retry = retry
         self.group_graders = group_graders
-        self.task_slots = asyncio.Semaphore(concurrent_tasks) if concurrent_tasks is not None else nullcontext()
-        self.training_machine_slots = (
-            asyncio.Semaphore(concurrent_training_machine_tasks)
-            if concurrent_training_machine_tasks is not None
-            else nullcontext()
-        )
         self.error_handling = ErrorHandlingConfig.from_mapping(trajectory_runner_cfg.get("error_handling", {}))
         self.projection = replace(projection, error_handling=self.error_handling)
         loop_judge_config = LoopJudgeConfig.from_mapping(trajectory_runner_cfg.get("loop_judge", {}))
@@ -591,14 +607,17 @@ class TaskRolloutWorker:
 
             engine = engines[index]
             retries = 0
-            machine_slots = (
-                self.training_machine_slots if phase == "train" and lowered.task_machine is not None else nullcontext()
-            )
+            needs_machine = phase == "train" and lowered.task_machine is not None
+
             async def run_attempt(retry_index: int) -> TrainingRollout:
                 rollout_id = uuid4().hex
                 result = None
+                machine_wait = task_wait = None
                 try:
-                    async with machine_slots, self.task_slots:
+                    async with (
+                        self.activity.machines.hold(required=needs_machine) as machine_wait,
+                        self.activity.tasks.hold() as task_wait,
+                    ):
                         try:
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
                         except RolloutContractError as error:
@@ -633,6 +652,8 @@ class TaskRolloutWorker:
                             group_ids[trajectory.instance_id],
                             retry_index,
                             time.time_ns() // 1_000_000,
+                            machine_wait=machine_wait,
+                            task_wait=task_wait,
                         )
                 return result
 
@@ -666,7 +687,7 @@ class TaskRolloutWorker:
                 attempt_id = f"{session_id}:retry-{retries}"
 
         with rollout_phase("collect"):
-            responses = await _collect_responses(lowered_tasks, run, finish_response)
+            responses = await _collect_responses(lowered_tasks, self.activity, run, finish_response)
             if evidence:
                 assert self.task_health_export is not None
                 await asyncio.to_thread(write_attempt_receipts, self.task_health_export, evidence)
@@ -866,12 +887,21 @@ class TaskRolloutWorkerSpec:
             )
         client_config = OmegaConf.merge(self.config, {"generator": {"enable_http_endpoint": False}})
         inference = InferenceEngineClient(self.engines, tokenizer, client_config)
-        client = DirectModelClient(inference)
+        shaping = runner_config.get("trajectory_reward_shaping") or {}
+        client = DirectModelClient(
+            inference,
+            (
+                ClosureCompilerConfig.from_section(
+                    shaping.get("closure_compiler") or {}
+                )
+                if shaping.get("enabled")
+                else ClosureCompilerConfig()
+            ),
+        )
         agents = None
         if configured_agents := task_sessions.get("agent_harnesses"):
             agents = TaskAgentHarnesses(
                 AgentHarnessSettings.model_validate(OmegaConf.to_container(configured_agents, resolve=True)),
-                inference.model_name,
                 partial(_tokenize, inference, dict(runner_config.get("chat_template_kwargs", {}))),
             )
         machines, evaluation_machines = machine_contexts(task_sessions)

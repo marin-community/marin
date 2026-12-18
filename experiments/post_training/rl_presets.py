@@ -397,6 +397,16 @@ def validate_agentic_recipe(config: RecipePatch) -> None:
 
 
 CheckpointPolicy = Literal["none", "latest", "best"]
+NO_DRAFT = "none"
+
+
+@dataclass(frozen=True)
+class Draft:
+    """A speculative-decoding draft and the initializer it was trained to propose for."""
+
+    name: str
+    target: ArtifactStep
+    model: sections.DraftModel
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -420,7 +430,8 @@ class Preset:
     data_settings: frozenset[str] = frozenset()
     tasks: str
     model: ArtifactHfModel
-    speculative_decoding_model: sections.SpeculatorModel | None = None
+    default_draft: Draft | None = None
+    optional_drafts: tuple[Draft, ...] = ()
     evaluations: tuple[Evaluation, ...]
     seed: int
     sample_namespace: str
@@ -443,6 +454,8 @@ class Preset:
     def __post_init__(self) -> None:
         if not set(self.measured).issubset(self.recipe.layout.workload.planned_steps(self.updates)):
             raise ValueError("measured window must lie within the planned steps")
+        if self.gated and self.checkpoints != "none":
+            raise ValueError('gated presets require checkpoints="none"')
         if self.held_out is not None and not self.held_out_tasks:
             raise ValueError("held-out evaluations require a held-out task selection")
         cadence = self.checkpoint_every

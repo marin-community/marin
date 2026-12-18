@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 import taskcompendium.runtime.grading as grading_runtime
+from rigging.task_errors import ErrorIdentity
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -30,6 +31,7 @@ from shellbox.machine import (
     DockerImage,
     ExitReason,
     Machine,
+    MachineOperationFailed,
     MachineSpec,
     PackageSpec,
     Result,
@@ -91,6 +93,7 @@ from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
     ATTEMPT_SECONDS_METRIC,
     LENGTH_STOP_REASON,
+    REPEAT_STALL_STOP_REASON,
     AttemptEnded,
     AttemptStarted,
     ContextRecovery,
@@ -104,6 +107,7 @@ from rolloutengine.models import (
     MachineReady,
     ModelTurn,
     ModelTurnCompleted,
+    OverlappingModelRequest,
     Prompt,
     RolloutContractError,
     RolloutEnded,
@@ -132,6 +136,7 @@ from rolloutengine.test_support import (
     rollout_spec,
     shell_call,
 )
+from rolloutengine.tool_stall import ToolAction
 
 FIXTURE_IMAGE = "fixture@sha256:" + "0" * 64
 GRADER_ENVIRONMENT = EnvironmentRequirements(
@@ -944,7 +949,7 @@ async def test_session_replays_exact_initial_tokens_and_rejects_transport_change
         assert (result.rollout.conversations[-1].loss_mask, result.rollout.conversations[-1].logprobs) == ((0, 0), None)
 
 
-@pytest.mark.parametrize("stop_reason", ["stop", "length"])
+@pytest.mark.parametrize("stop_reason", ["stop", "length", "repetition"])
 async def test_reasoning_only_response_grades_missing_answer_or_existing_files(stop_reason):
     empty = {"role": "assistant", "content": None, "reasoning": "Still working."}
 
@@ -973,6 +978,12 @@ async def test_reasoning_only_response_grades_missing_answer_or_existing_files(s
         verifier_machine=machine_runtime(),
     )
     assert (submitted.grade.status, submitted.grade.reward) == (Outcome.GRADED, 1.0)
+    conversation = submitted.rollout.conversations[-1]
+    assert submitted.rollout.stop_reason == stop_reason
+    assert conversation.response_token_ids == (20, 90, 91, 21)
+    assert conversation.logprobs == (-0.5, 0.0, 0.0, -0.5)
+    assert conversation.loss_mask == (1, 0, 0, 1)
+    assert conversation.steps[-1].transition.done
 
 
 @pytest.mark.parametrize("answer,reward", [("12", 1.0), ("13", 0.0)])
@@ -1159,7 +1170,8 @@ async def test_docker_builds_the_task_context_and_grades_in_the_built_machine():
         capabilities=("shell", "filesystem"),
         docker_build=DockerBuildContext(
             files=(
-                inline_resource("Dockerfile", b"FROM ubuntu:22.04\nWORKDIR /srv\nCOPY payload /srv/payload\n"),
+                # CI pre-pulls this base from mirror.gcr.io; an image it does not pre-pull is fetched from Docker Hub.
+                inline_resource("Dockerfile", b"FROM ubuntu:24.04\nWORKDIR /srv\nCOPY payload /srv/payload\n"),
                 inline_resource("payload", b"built"),
             )
         ),
@@ -1385,6 +1397,96 @@ async def test_shell_calls_keep_private_files_hidden_and_mask_tool_observations(
     assert response["tool_calls"][0]["function"]["name"] == name
 
 
+@pytest.mark.parametrize(
+    "commands,copies,reason,turns",
+    [
+        (["cat /workspace/answer"] * 8, 4, REPEAT_STALL_STOP_REASON, 5),
+        (["echo a", "echo b"] * 5, 4, REPEAT_STALL_STOP_REASON, 9),
+        (["echo a", "echo b"] * 5, None, "stop", 12),
+        (["ps"] * 8, 4, "stop", 10),
+        (["jobs -p"] * 8, 4, "stop", 10),
+        (["jobs -x printf done"] * 8, 4, REPEAT_STALL_STOP_REASON, 5),
+        (['sleep "$POLL_SECONDS"', 'sleep "${POLL_SECONDS}"'] * 5, 4, "stop", 12),
+        (['sleep "$(printf 0)"'] * 8, 4, REPEAT_STALL_STOP_REASON, 5),
+        (['sleep "$POLL_SECONDS"; printf done'] * 8, 4, REPEAT_STALL_STOP_REASON, 5),
+        (["echo a >> /workspace/progress; cat /workspace/progress"] * 8, 4, "stop", 10),
+    ],
+)
+async def test_shell_stalls_stop_only_repeated_completed_tool_cycles(commands, copies, reason, turns):
+    actions = [shell_call(command) for command in ["echo 12 > /workspace/answer", *commands]]
+    for index, action in enumerate(actions):
+        action["tool_calls"][0]["id"] = str(index)
+    model = ReplayModel([*actions, {"role": "assistant", "content": "Done."}])
+
+    task = file_task()
+    environment = task.environment_requirements.model_copy(update={"environment_variables": {"POLL_SECONDS": "0"}})
+    result = await engine(model, {"local": FixtureImageFactory()}, harnesses=shell_harnesses()).run_task(
+        rollout_spec(
+            task.model_copy(update={"environment_requirements": environment}),
+            machine=machine_runtime(),
+            verifier_machine=machine_runtime(),
+            max_turns=16,
+            repeat_stall_copies=copies,
+        )
+    )
+
+    assert (result.rollout.stop_reason, result.grade.reward) == (reason, 1.0)
+    conversation = result.rollout.conversations[-1]
+    assert len(conversation.steps) == len(model.requests) == turns
+    assert conversation.loss_mask == (1,) + (0, 0, 1) * (turns - 1)
+    if reason == REPEAT_STALL_STOP_REASON:
+        [last_result] = conversation.steps[-1].transition.observations
+        assert last_result["tool_call_id"] == str(turns - 1)
+        first_run = commands.index(commands[turns - 2]) + 1
+        assert last_result["content"] == conversation.steps[first_run].transition.observations[0]["content"]
+        assert conversation.logprobs[-1] == -0.5
+
+
+@pytest.mark.parametrize(
+    "limits,reason",
+    [
+        ({}, REPEAT_STALL_STOP_REASON),
+        ({"max_total_tokens": 8}, "budget_reached"),
+        ({"total_turn_timeout": 1}, "total_turn_timeout"),
+    ],
+)
+async def test_rollout_limits_win_on_the_tool_stall_boundary(limits, reason, monkeypatch):
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+
+    class RepeatedTool(Harness):
+        context_recovery = ContextRecovery.NEVER
+
+        async def run(self, _context, session):
+            nonlocal now
+            turn = await session.start(Prompt(({"role": "user", "content": "Check a file."},), {}))
+            for index in range(3):
+                call_id = turn.message["tool_calls"][0]["id"]
+                observations = ({"role": "tool", "tool_call_id": call_id, "content": "unchanged output"},)
+                if index == 2 and "total_turn_timeout" in limits:
+                    # The third result is available when the deadline cancels its delivery.
+                    now += 2
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.Future()
+                turn = await session.reply(
+                    observations, tool_actions=(ToolAction("shell", '{"command": "cat notes.txt"}', is_wait=False),)
+                )
+
+    class Model(ReplayModel):
+        async def complete(self, request):
+            return replace(await super().complete(request), usage=TokenUsage(prompt_tokens=1, completion_tokens=1))
+
+    model = Model([shell_call("cat notes.txt", call_id=str(index)) for index in range(4)])
+    runner = engine(model, harnesses={"fixture": RepeatedTool()})
+    with monkeypatch.context() as clock:
+        clock.setattr(loop, "time", lambda: now)
+        result = await runner.run_task(
+            rollout_spec(arithmetic_task(), harness="fixture", max_turns=5, repeat_stall_copies=3, **limits)
+        )
+
+    assert (result.rollout.stop_reason, len(model.requests)) == (reason, 3)
+
+
 async def test_shell_binding_collision_rejects_before_machine_or_model_start():
     task = file_task(final_tools=(FunctionDefinition(name="terminal", parameters={"type": "object"}),))
     factory = RecordingShellSimFactory()
@@ -1446,6 +1548,41 @@ def tool_message(*calls: tuple[str, str, str]) -> dict:
             for call_id, name, arguments in calls
         ],
     }
+
+
+@pytest.mark.parametrize(
+    "batches,reason,turns",
+    [
+        ((("echo a", "echo b"),) * 2, REPEAT_STALL_STOP_REASON, 3),
+        ((("echo a", "echo b"), ("echo b", "echo a")), "stop", 4),
+        ((("sleep 0", "cat /workspace/answer"),) * 2, REPEAT_STALL_STOP_REASON, 3),
+    ],
+    ids=["same-order", "swapped-order", "wait-and-action"],
+)
+async def test_shell_stalls_compare_whole_tool_turns(batches, reason, turns):
+    actions = [shell_call("echo 12 > /workspace/answer")]
+    for turn, commands in enumerate(batches):
+        actions.append(
+            tool_message(
+                *(
+                    (f"{turn}-{index}", "shell", json.dumps({"command": command}))
+                    for index, command in enumerate(commands)
+                )
+            )
+        )
+    model = ReplayModel([*actions, {"role": "assistant", "content": "Done."}])
+    result = await engine(model, {"local": FixtureImageFactory()}, harnesses=shell_harnesses()).run_task(
+        rollout_spec(
+            file_task(),
+            machine=machine_runtime(),
+            verifier_machine=machine_runtime(),
+            max_turns=5,
+            repeat_stall_copies=2,
+        )
+    )
+
+    assert (result.rollout.stop_reason, result.grade.reward) == (reason, 1.0)
+    assert len(model.requests) == turns
 
 
 async def test_shell_and_provider_calls_share_one_dispatch_and_a_done_result_ends_the_rollout():
@@ -3234,7 +3371,10 @@ async def test_an_agent_with_two_open_requests_ends_only_its_own_attempt():
         await engine(model, harnesses={"agent": AgentHarness(agent)}).run_task(
             rollout_spec(arithmetic_task(), harness="agent")
         )
-    assert (interrupted.value.operation, type(interrupted.value.__cause__)) == (RolloutOperation.ADVANCE, RuntimeError)
+    assert (interrupted.value.operation, type(interrupted.value.__cause__)) == (
+        RolloutOperation.ADVANCE,
+        OverlappingModelRequest,
+    )
     assert len(model.requests) == 2
 
 
@@ -4451,6 +4591,30 @@ async def test_a_grading_failure_after_a_model_failure_keeps_the_model_failure()
     assert failure_record.exception_type == "ConnectionError"
     assert failure_record.operation == "model"
     assert failure_record.diagnostics["notes"] == [note]
+
+
+async def test_a_stored_failure_keeps_the_producer_diagnostics_but_not_the_provider_message():
+    producer = ErrorIdentity(exception_type="MachineOperationFailed", diagnostics={"provider_sdk_call": "sdk.create"})
+
+    class FailingModel(ReplayModel):
+        async def complete(self, request):
+            if self.requests:
+                try:
+                    raise RuntimeError("Sandbox creation failed: https://user:secret@provider.example/")
+                except RuntimeError as error:
+                    raise MachineOperationFailed("Machine provider operation failed", failure=producer) from error
+            return await super().complete(request)
+
+    spec = rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
+    with pytest.raises(GradedRolloutInterrupted) as caught:
+        await engine(FailingModel([shell_call("echo 1")]), {"local": RecordingShellSimFactory()}).run_task(spec)
+    failure_record = caught.value.rollout.failure
+    assert failure_record is not None
+    assert (failure_record.exception_type, failure_record.operation) == ("MachineOperationFailed", "model")
+    assert failure_record.diagnostics == {
+        "provider_sdk_call": "sdk.create",
+        "error": "Machine provider operation failed",
+    }
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["generation-limit", "transport-rejection"])

@@ -38,7 +38,7 @@ from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_pa
 from marinskyrl.hf_model import validate_portable_hf_model_files
 from skyrlrecipe.model_staging import HuggingFaceModelCache
 from marinskyrl.packed_tasks import select_task_references
-from marinskyrl.speculative_decoding import SpeculatorModelConfig, SpeculatorModelSourceKind
+from marinskyrl.speculative_decoding import DraftModelConfig, DraftModelSourceKind
 from marinskyrl.task_sources import TaskTroveParquetSource, TaskTroveSelectionSnapshot, data_source, data_source_dict
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import launch_provenance
@@ -61,6 +61,8 @@ class LaunchOutcome:
     exit_code: int
     started_at: str | None = None
     finished_at: str | None = None
+    error: str | None = None
+    task_exit_code: int | None = None
 
 
 class LaunchBackend(Protocol):
@@ -109,13 +111,13 @@ def _prepare_model_caches(config: DictConfig) -> None:
     speculative = config.skyrl.get("generator", {}).get("speculative_decoding") or {}
     draft_mapping = speculative.get("model") if config.run.mode != RunMode.CHECKPOINT_EXPORT else None
     draft = (
-        SpeculatorModelConfig.from_mapping(
+        DraftModelConfig.from_mapping(
             OmegaConf.to_container(draft_mapping, resolve=True), context="generator.speculative_decoding.model"
         )
         if draft_mapping
         else None
     )
-    hub_draft = draft is not None and draft.source_kind is SpeculatorModelSourceKind.HUGGING_FACE
+    hub_draft = draft is not None and draft.source_kind is DraftModelSourceKind.HUGGING_FACE
     if not models and not hub_draft:
         return
     if get_job_info() is None:
@@ -171,7 +173,7 @@ def _prepare_model_caches(config: DictConfig) -> None:
                 draft.hugging_face_repo_id, draft.source_identity, uri, manifest.identity, manifest.revision
             )
             caches.append(cached)
-        config.skyrl.generator.speculative_decoding.model = asdict(SpeculatorModelConfig(cached.uri, cached.identity))
+        config.skyrl.generator.speculative_decoding.model = asdict(DraftModelConfig(cached.uri, cached.identity))
     config.inputs.hugging_face_models = caches
 
 
@@ -241,6 +243,8 @@ def _result(
         runtime_profile=str(config.runtime.profile),
         model=model,
         failure=failure,
+        iris_error=outcome.error if outcome else None,
+        iris_exit_code=outcome.task_exit_code if outcome else None,
         started_at=outcome.started_at if outcome else None,
         finished_at=outcome.finished_at if outcome else None,
     )

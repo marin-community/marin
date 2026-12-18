@@ -127,7 +127,7 @@ _DERIVED_RECIPE_KEYS = frozenset(
         "generator.inference_engine_expert_parallel_size",
     }
 )
-RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.trajectory_retention", "generator.run_engines_locally"}
+RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.run_engines_locally"}
 _GATED_KEYS = frozenset(
     {
         "trainer.max_steps",
@@ -237,6 +237,7 @@ def apply_settings(config: RecipePatch, settings: tuple[str, ...], preset: Prese
 
     trainer = values.get("trainer", {})
     generator = values.get("generator", {})
+    decoding = generator.get("speculative_decoding", {})
     workload = preset.recipe.layout.workload
     setting_sections = workload.setting_sections
     derived = workload.plan.config_values().keys() - BATCH_SETTINGS.keys()
@@ -249,6 +250,10 @@ def apply_settings(config: RecipePatch, settings: tuple[str, ...], preset: Prese
             key.startswith("NCCL_") for key in values.get("extra_env", {})
         ),
         "evaluation requests are fixed by the preset": any(key.startswith("eval_") for key in (*trainer, *generator)),
+        "select a registered draft with --draft; --draft none decodes plain": (
+            has("generator.speculative_decoding")
+            and (not isinstance(decoding, dict) or bool(decoding.keys() - {"num_speculative_tokens"}))
+        ),
         "select curated data with --tasks": has("data") and bool(values["data"].keys() - preset.data_settings),
         "use the preset's permitted setting sections": (
             setting_sections is not None and (bool(values.keys() - setting_sections) or has("generator.sampling_params"))
@@ -440,27 +445,54 @@ def utc_millis(value: str) -> int:
     return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() * 1000)
 
 
-def _recipe_config_for_model(preset: presets.Preset, model: SkyRLModelSource | ResolvedModelLocator) -> RecipePatch:
+def _served_draft(
+    preset: presets.Preset, model: SkyRLModelSource | ResolvedModelLocator, requested: str | None
+) -> presets.Draft | None:
+    drafts = {draft.name: draft for draft in (preset.default_draft, *preset.optional_drafts) if draft}
+    if requested not in (None, presets.NO_DRAFT, *drafts):
+        raise click.BadParameter(f"choose from {[*drafts, presets.NO_DRAFT]}", param_hint="--draft")
+    draft = preset.default_draft if requested is None else drafts.get(requested)
+    if draft is None:
+        return None
     workload = preset.recipe.layout.workload
-    if isinstance(workload, presets.Training) and workload.plan.colocate_all:
+    colocated = isinstance(workload, presets.Training) and workload.plan.colocate_all
+    identity = model.identity if isinstance(model, ResolvedModelLocator) else artifact_identity(model.step)
+    if requested is None:
+        return draft if not colocated and identity == artifact_identity(draft.target) else None
+    if colocated:
+        raise click.BadParameter(
+            "drafts need separate inference engines; this layout is colocated", param_hint="--draft"
+        )
+    if identity != artifact_identity(draft.target):
+        raise click.BadParameter(f"draft {requested!r} was trained for other initial weights", param_hint="--draft")
+    return draft
+
+
+def recorded_draft(
+    preset: presets.Preset, model: SkyRLModelSource | ResolvedModelLocator, requested: str | None
+) -> str | None:
+    """Return ``--draft`` when it changes the served draft, so equal launches share one identity."""
+    return requested if _served_draft(preset, model, requested) != _served_draft(preset, model, None) else None
+
+
+def _recipe_config_for_model(
+    preset: presets.Preset, model: SkyRLModelSource | ResolvedModelLocator, requested: str | None
+) -> RecipePatch:
+    draft = _served_draft(preset, model, requested)
+    if draft is None:
         return preset.recipe.config
-    draft = preset.speculative_decoding_model
-    if draft is not None and (
-        model == preset.model
-        or (isinstance(model, ResolvedModelLocator) and model.identity == artifact_identity(preset.model.step))
-    ):
-        decoding = sections.SpeculativeDecoding(method="dspark", model=draft, num_speculative_tokens=_DSPARK_PROPOSALS)
-        return preset.recipe.config.merge(RecipePatch(generator=sections.Generator(speculative_decoding=decoding)))
-    return preset.recipe.config
+    decoding = sections.SpeculativeDecoding(method="dspark", model=draft.model, num_speculative_tokens=_DSPARK_PROPOSALS)
+    return preset.recipe.config.merge(RecipePatch(generator=sections.Generator(speculative_decoding=decoding)))
 
 
 def _training_config(
     preset: presets.Preset,
     settings: tuple[str, ...],
     model: SkyRLModelSource | ResolvedModelLocator,
+    draft: str | None,
 ) -> RecipePatch:
     recipe = preset.recipe
-    recipe_config = _recipe_config_for_model(preset, model)
+    recipe_config = _recipe_config_for_model(preset, model, draft)
     authored = recipe_config.to_skyrl()
     if owned := sorted(key for key in _DERIVED_RECIPE_KEYS if get_path(authored, key) is not MISSING):
         raise ValueError(f"recipe settings are derived by the runner: {', '.join(owned)}")
@@ -565,21 +597,21 @@ def run_spec(
     init: SkyRLModelSource | None = None,
     resume: presets.StoredResume | None = None,
     settings: tuple[str, ...] = (),
-    model_name: str | None = None,
+    draft: str | None = None,
+    model_family: str | None = None,
 ) -> SkyRLSpec:
     """Build the complete default recipe with explicit candidate inputs and settings."""
     model = (resume.model if resume is not None else None) or init or preset.model
-    config = _training_config(preset, settings, model)
-    if config.environment.env_class != "preference_pair" or config.trainer.evaluation_runner != "training":
-        workers = config.trajectory_runner.rollout_workers
-        required_cpus = workers.num_workers * workers.cpus_per_worker
-        driver_cpus = preset.recipe.layout.host_cpu
-        if required_cpus > driver_cpus:
-            raise click.BadParameter(
-                f"trajectory_runner.rollout_workers requests {required_cpus} CPUs "
-                f"({workers.num_workers} workers x {workers.cpus_per_worker}); "
-                f"the driver task's Iris CPU request is {driver_cpus}."
-            )
+    config = _training_config(preset, settings, model, draft)
+    workers = config.trajectory_runner.rollout_workers
+    required_cpus = workers.num_workers * workers.cpus_per_worker
+    driver_cpus = preset.recipe.layout.host_cpu
+    if required_cpus > driver_cpus:
+        raise click.BadParameter(
+            f"trajectory_runner.rollout_workers requests {required_cpus} CPUs "
+            f"({workers.num_workers} workers x {workers.cpus_per_worker}); "
+            f"the driver task's Iris CPU request is {driver_cpus}."
+        )
     explicit = override_document(settings)
     authored = config.to_skyrl()
     batch_changes = {
@@ -692,7 +724,7 @@ def run_spec(
         version=RUN_ARTIFACT_VERSION,
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
-        model_name=model_name,
+        model_family=model_family,
         train_data=workload.training_data(training_selection),
         validation_data=validation_data,
         evaluation_data=tuple(evaluation_data),
