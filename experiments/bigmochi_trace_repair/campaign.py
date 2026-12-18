@@ -12,7 +12,10 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
+from time import sleep
 
+from iris.cluster.types import JobName
+from iris.resources.state import is_job_finished
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.bigmochi_trace_repair import (
@@ -41,6 +44,7 @@ FINAL_SEED = block1.SAMPLE_SEED + 8
 ROOT = f"{common.OUTPUT}/campaign-v1"
 TEXT_BUDGET_SECONDS = 20 * 60
 BLOCK_SIZE = 1000
+SWE_PILOT_LANE = "swe-base-only-pilot"
 
 
 def package_review(
@@ -388,7 +392,7 @@ def run_swe_pilot(count: int, endpoint: str) -> None:
     approved = frozenset(row["rollout_id"] for row in rows)
     references = {row["task_id"]: row for row in json.loads((block1.INPUTS / "reference_grades.json").read_text())}
     block1.repair_lane(
-        "swe-base-only-pilot",
+        SWE_PILOT_LANE,
         rows,
         {"swe_rebench": count},
         count,
@@ -400,6 +404,30 @@ def run_swe_pilot(count: int, endpoint: str) -> None:
         endpoint_record=f"{common.OUTPUT}/serving/{endpoint}.json",
         checkpoint_size=1,
     )
+
+
+def wait_for_clean_swe_repair(pilot: str) -> None:
+    """Open the SWE-rebench waves after the pilot checkpoints a verified repair."""
+    client = common.iris_ctx().client
+    if client is None:
+        raise RuntimeError("the SWE-rebench gate requires an Iris worker")
+    job = JobName.from_wire(pilot)
+    accepted = f"{ROOT}/{SWE_PILOT_LANE}/accepted/*.jsonl.gz"
+    print("SWE_PILOT_GATE_WAIT", pilot, flush=True)
+    while True:
+        finished = is_job_finished(client.job_state(job))
+        for chunk in common.StoragePath(accepted).glob():
+            for row in common.jsonl_gz(str(chunk)):
+                if (
+                    block1.admissible(row)
+                    and row["grade"]["reward"] == 1.0
+                    and row["new_token_start"] == len(row["prompt_token_ids"])
+                ):
+                    print("SWE_PILOT_GATE_OPEN", flush=True)
+                    return
+        if finished:
+            raise ValueError("the SWE-rebench pilot ended without a verified repair")
+        sleep(30)
 
 
 def run_pool_lane(
@@ -449,7 +477,19 @@ def run_pool_lane(
     )
 
 
-def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool) -> None:
+def completed_lane_paths(wave: int, lane: str) -> list[str]:
+    """Resolve the completed checkpoint directories for a frozen lane."""
+    path = f"{ROOT}/wave-{wave:02d}/{lane}"
+    if common.StoragePath(f"{path}/summary.json").exists():
+        return [path]
+    if lane == "sandbox":
+        variants = [f"{path}-other", f"{path}-swe"]
+        if all(common.StoragePath(f"{variant}/summary.json").exists() for variant in variants):
+            return [*variants, path]
+    return []
+
+
+def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool) -> bool:
     """Pack a global output block from completed lanes and verify a mixed-family sample."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())
     if not 1 <= waves <= len(plan["waves"]) or number < 2:
@@ -464,16 +504,13 @@ def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool)
     rejected_checkpoints = Counter()
     for wave, lanes in enumerate(plan["waves"][:waves], start=1):
         for lane in sorted(lanes):
-            path = f"{ROOT}/wave-{wave:02d}/{lane}"
-            variants = [path]
-            if lane == "sandbox" and not common.StoragePath(f"{path}/summary.json").exists():
-                variants = [f"{path}-other", f"{path}-swe"]
-            if any(not common.StoragePath(f"{variant}/summary.json").exists() for variant in variants):
+            variants = completed_lane_paths(wave, lane)
+            if not variants:
                 raise ValueError(f"wave {wave} lane {lane} has not finished")
             chunks = [
                 chunk
-                for variant in sorted(set(variants) | {path})
-                for chunk in sorted(common.StoragePath(f"{variant}/accepted").glob("*.jsonl.gz"), key=str)
+                for variant in variants
+                for chunk in sorted(common.StoragePath(f"{variant}/accepted/*.jsonl.gz").glob(), key=str)
             ]
             for chunk in chunks:
                 for row in common.jsonl_gz(str(chunk)):
@@ -485,7 +522,11 @@ def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool)
                         or len(rows) == BLOCK_SIZE
                     ):
                         continue
-                    if not block1.admissible(row):
+                    if (
+                        not block1.admissible(row)
+                        or row["grade"]["reward"] != 1.0
+                        or row["new_token_start"] != len(row["prompt_token_ids"])
+                    ):
                         rejected_checkpoints[family] += 1
                         continue
                     used.add(row["rollout_id"])
@@ -495,7 +536,7 @@ def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool)
     print("CAMPAIGN_REVALIDATION", json.dumps(rejected_checkpoints), flush=True)
     if not rows or (len(rows) < BLOCK_SIZE and not allow_partial):
         print("CAMPAIGN_BLOCK_PENDING", json.dumps({"block": number, "ready": len(rows), "families": by_family}))
-        return
+        return False
     prefix = f"{ROOT}/block-{number:02d}"
     target = common.StoragePath(f"{prefix}/bank.json")
     manifest = {"count": len(rows), "by_family": by_family, "rollout_ids": [row["rollout_id"] for row in rows]}
@@ -504,6 +545,24 @@ def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool)
     target.write_text(json.dumps(manifest))
     print("CAMPAIGN_BLOCK_FROZEN", json.dumps({"block": number, "count": len(rows), "families": by_family}), flush=True)
     package_review(rows, f"block-{number:02d}-final", FINAL_SEED + number - 1, workers)
+    return True
+
+
+def collect_ready_blocks(workers: int) -> None:
+    """Stage review blocks as the ordered candidate waves finish."""
+    plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())["waves"]
+    finished = 0
+    number = 2
+    while finished < len(plan):
+        previous = finished
+        while finished < len(plan) and all(completed_lane_paths(finished + 1, lane) for lane in plan[finished]):
+            finished += 1
+        if finished > previous:
+            while collect_block(number, finished, workers, allow_partial=finished == len(plan)):
+                number += 1
+        if finished < len(plan):
+            sleep(45)
+    print("CAMPAIGN_ALL_WAVES_COLLECTED", json.dumps({"blocks_staged": number - 2}), flush=True)
 
 
 def main() -> None:
@@ -541,11 +600,14 @@ def main() -> None:
     run.add_argument("--endpoint", required=True)
     run.add_argument("--retry-machine", action="store_true")
     run.add_argument("--sandbox-cohort", default="all", choices=("all", "other", "swe"))
+    run.add_argument("--after-swe-pilot")
     collect = phases.add_parser("collect")
     collect.add_argument("--block", type=int, required=True)
     collect.add_argument("--waves", type=int, required=True)
     collect.add_argument("--workers", type=int, default=16)
     collect.add_argument("--allow-partial", action="store_true")
+    collect_ready = phases.add_parser("collect-ready")
+    collect_ready.add_argument("--workers", type=int, default=16)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     configure_coreweave_s3()
@@ -585,6 +647,10 @@ def main() -> None:
                 parser.error("machine retries and sandbox cohorts require a sandbox lane")
             if len(set(args.wave)) != len(args.wave):
                 parser.error("wave numbers must be unique")
+            if args.after_swe_pilot:
+                if args.sandbox_cohort != "swe":
+                    parser.error("the SWE-rebench proof gate is only for the SWE-rebench cohort")
+                wait_for_clean_swe_repair(args.after_swe_pilot)
             for wave in args.wave:
                 run_pool_lane(
                     wave,
@@ -596,6 +662,8 @@ def main() -> None:
                 )
         case "collect":
             collect_block(args.block, args.waves, args.workers, allow_partial=args.allow_partial)
+        case "collect-ready":
+            collect_ready_blocks(args.workers)
 
 
 if __name__ == "__main__":
