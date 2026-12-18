@@ -25,8 +25,8 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     token_reward_rows,
     validate_trajectory_batch,
 )
+from skyrl_train.trajectory_runners.selected_topk import collate_response_topk
 from skyrl_train.trajectory_runners.types import BatchFields, TrajectoryBatch
-from marinskyrl.runtime_options import AdvantageEstimator
 from skyrl_train.utils.advantage_estimators import batch_advantages, compute_advantages_and_returns
 from marinskyrl.runtime_options import OUTCOME_ADVANTAGE_ESTIMATORS
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
@@ -181,6 +181,7 @@ def assemble_slice(
     *,
     pad_token_id: int,
     algorithm: DictConfig,
+    score_top_k: int | None = None,
 ) -> TrainingInputBatch:
     """Build normalized rows at the plan's global widths and retain whole-batch metadata."""
     batch = trajectory_batch
@@ -241,6 +242,12 @@ def assemble_slice(
         routed_expert_rows=route_rows,
     )
     training_input.update(_validated_distillation_tensors(batch, response))
+    if score_top_k is not None:
+        if logprobs is None:
+            raise ValueError("Score centering requires sampled log probabilities")
+        selected = collate_response_topk(batch, response.shape, score_top_k)
+        training_input["score_topk_indices"] = selected.indices
+        training_input["score_behavior_logprobs"] = selected.logprobs
     if shaping is not None:
         training_input["token_level_shaping"] = shaping
     if tags is not None:
