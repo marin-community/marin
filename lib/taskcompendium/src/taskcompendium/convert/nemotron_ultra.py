@@ -23,9 +23,9 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.grader import GraderPackage, verifyit_package
 from taskcompendium.models import (
     SUBSET_LABEL,
+    AnswerFormat,
     AnswerType,
     AssistantToolCalls,
-    BaseAnswerFormat,
     ConversationEvent,
     ConversationInput,
     ConversationToolCall,
@@ -218,7 +218,7 @@ def blend_task(
     answer_type: AnswerType = AnswerType.TEXT,
     changes: tuple[NormalizationChange, ...] = (),
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
-    answer_format: BaseAnswerFormat | None = None,
+    answer_format: AnswerFormat | None = None,
 ) -> NormalizedTask:
     """A conversation task that ``package`` grades in its own machine.
 
@@ -257,7 +257,7 @@ def contract_task(
     spec: Spec,
     environment: EnvironmentRequirements | None,
     *,
-    answer_format: BaseAnswerFormat | None = None,
+    answer_format: AnswerFormat | None = None,
 ) -> NormalizedTask | ImportRejection:
     """A blend task whose request's grading contract is staged as its verifyit ``tests/`` input.
 

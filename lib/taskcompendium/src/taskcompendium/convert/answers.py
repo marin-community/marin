@@ -34,9 +34,9 @@ from verifyit.spec import (
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
-    BaseAnswerFormat,
     ConversationInput,
     EnvironmentRequirements,
+    NormalAnswerFormat,
     PlainText,
     ResourceGroups,
     TaskSpec,
@@ -76,7 +76,7 @@ def answer_task(
     prompt: str,
     spec: Spec,
     answer_type: AnswerType = AnswerType.TEXT,
-    answer_format: BaseAnswerFormat | None = None,
+    answer_format: NormalAnswerFormat | None = None,
     evidence: Mapping[str, Any] | None = None,
     resources: tuple[TaskResource, ...] = (),
 ) -> TaskSpec:
@@ -127,16 +127,13 @@ def math_answer_task(
     answer: Any,
     evidence: Mapping[str, Any] | None = None,
     positive_symbols: tuple[str, ...] = (),
-    answer_format: BaseAnswerFormat | None = None,
-    math_override: MathType | None = None,
+    answer_format: NormalAnswerFormat | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade a symbolic math answer; a boxed reference is unwrapped.
 
     Positive symbols must also be stated in the public prompt. ``Boxed()`` declares the boxed
     answer format, matching the comparator's last-boxed-else-last-line contract when the task's
-    own text demands ``\\boxed{}``. ``math_override`` forces the comparison type when the
-    reference's own shape does not select it, so ``a and b`` grades as a set rather than a
-    scalar the parser rejects.
+    own text demands ``\\boxed{}``.
     """
     problem, reference = nonempty_text(prompt), nonempty_text(answer)
     if problem is None:
@@ -146,7 +143,7 @@ def math_answer_task(
     expected = extract_boxed(reference) or reference
     spec = MathSpec(
         expected=expected,
-        math_type=math_override or math_type(expected),
+        math_type=math_type(expected),
         positive_symbols=positive_symbols,
     )
     try:

@@ -724,7 +724,7 @@ def _text_answer(response: ConversationEvent) -> str:
 
 
 def _whole_message_submission(attempt: GradingAttempt) -> TextSubmission:
-    """The final assistant message as the submission ``PlainText`` and ``StatedFormat`` share."""
+    """The nonempty text of the final assistant message, verbatim."""
     return TextSubmission(_text_answer(attempt.conversation.events[-1]))
 
 

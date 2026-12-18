@@ -670,15 +670,10 @@ def test_math_cot_appends_the_boxed_instruction_the_comparator_grades(staged):
     assert "boxed" in instructions[-1]
 
 
-def test_abstention_declares_the_stated_boxed_format(staged):
-    """The source system prompt states the \boxed{...} contract, so the judge reads the whole message."""
-    task = task_for("ultra_sft_step3200_abstention", staged)
-    assert task.answer_format == StatedFormat()
-
-
-def test_stem_mcqa_declares_the_stated_format_each_row_names(staged):
-    """Every row states its own answer format, so no instruction is appended beside it."""
-    task = task_for("ultra_sft_step3200_stem_mcqa", staged)
+@pytest.mark.parametrize("component", ["ultra_sft_step3200_abstention", "ultra_sft_step3200_stem_mcqa"])
+def test_the_component_text_owns_the_answer_contract(component, staged):
+    """The abstention prompt states the \boxed{...} contract and each MCQA row names its own format."""
+    task = task_for(component, staged)
     assert task.answer_format == StatedFormat()
 
 

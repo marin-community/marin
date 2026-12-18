@@ -7,13 +7,16 @@ A task whose conversation demands ``\\boxed{}``, a JSON object, a decorated opti
 marker, a fenced code block, or a list states its own answer contract. Declaring ``PlainText``
 for such a task makes the runtime append "Give your answer as plain text." beside the source's
 own requirement, so the model receives two contradictory instructions while the grader reads
-only one format. ``StatedFormat`` declares that the source's own text owns the contract; a
-concrete ``Boxed`` or JSON declaration must agree with the same demand.
+only one format. A list is the exception: a plain reply can be a list, so it conflicts with
+nothing. ``StatedFormat`` declares that the source's own text owns the contract; a concrete
+``Boxed`` or JSON declaration must agree with the same demand.
 """
 
 import re
+from types import MappingProxyType
 
 from taskcompendium.models import (
+    BaseAnswerFormat,
     Boxed,
     JsonAnswer,
     JsonValueAnswer,
@@ -23,39 +26,53 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.models import CheckResult, CheckStatus
-from taskcompendium.submission import visible_format
+from taskcompendium.submission import submission_instruction, visible_format
 
-CHECK_NAME = "answer_contract"
+ANSWER_CONTRACT_CHECK_NAME = "answer_contract"
 
-_BOXED_DEMAND = re.compile(r"\\boxed|\\box\{")
+_ANSWER_MARKER = r"(?i:answer|response|solution|result|value|output)"
+_BOXED_DEMAND = re.compile(
+    rf"{_ANSWER_MARKER}[^.\n]{{0,40}}\\box(?:ed|\{{)" r"|\\box(?:ed)?\{\s*(?:\.{2,}|\\?ldots|\\?dots)?\s*\}"
+)
+"""A demand for a boxed answer, not any mention of a box. An answer word within the same
+sentence as the box marks a demand, as does an empty template: a quoted boxed expression or a
+box in a sentence with no answer word states none."""
 _JSON_DEMAND = re.compile(
     r"answer (?:as|in|with) (?:a |an |one )?(?:json|json object|json value)"
     r"|respond with (?:a |an |one )?json|reply with (?:a |an |one )?json"
-    r"|output (?:a |an |one )?json|valid json|a json object (?:with|containing)"
-    r"|json schema specification|response format:|\"json_schema\""
-    r"|according to (?:the |this )?(?:following |provided )(?:template|data structure|schema)"
-    r"|(?:based on|fit .* to|format .* based on) the (?:given|provided|following) (?:format|schema)",
+    r"|a(?: valid)? json object (?:with|containing)"
+    r"|wrapped in (?:a |an |one )?json format|wrap [^.\n]{0,32}in (?:a |an |one )?json format",
     re.IGNORECASE,
 )
+"""Phrasings that make JSON the reply. A generic formatting heading ("Response format: yes
+or no") or a mention of JSON in another role ("is this valid JSON?") does not demand a JSON
+answer, so no heading or bare "json" token matches: a false demand rejects a good row."""
+_LETTER_END = r"(?=\s*(?:$|\r?\n|[)\]}>*`_%+/]|\.\s*(?:[0-9]|$)))"
+"""What may follow a demanded option letter: the reply's end, a line break, a closing or
+punctuating delimiter, or a period before a numeral or the end. A period before a word is a
+name's initial ("M. Roshdy"), and any other word character is a one-letter word or label
+("A tonsillectomy", "I do agree"), not an option."""
+_LETTER = r"[A-Z](?![A-Za-z])"
 _LETTER_MARKER_DEMAND = re.compile(
-    r"(?i:answer)\s*:\s*(?:\\boxed\{)?\s*[A-Z](?![A-Za-z])(?:\s*/\s*[A-Z](?![A-Za-z]))*\s*\}?"
-    r"|(?i:answer)\s*:\s*[`*_\\<{(\[]?\s*[A-Z](?![A-Za-z])\s*[`*_\\>})\]]?"
-    r"|(?i:answer) is \[?\s*[A-Z](?![A-Za-z])\s*\]?"
-    r"|(?i:answer) choice\s*:?\s*\{?\s*[A-Z](?![A-Za-z])\s*\}?"
-    r"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\[{(]?\s*[A-Z](?![A-Za-z])\s*[>\]})]?"
-    r"|(?i:option) selected\s*:\s*[A-Z](?![A-Za-z])"
-    r"|<(?i:Answer):\s*[A-Z](?![A-Za-z])\s*>"
-    r"|<<\s*[A-Z](?![A-Za-z])\s*>>"
-    r"|\[\[\s*[A-Z](?![A-Za-z])(?:\s*,\s*[A-Z](?![A-Za-z]))*\s*\]\]"
+    rf"(?i:answer)\s*:\s*(?:\\boxed\{{)?\s*{_LETTER}(?:\s*/\s*{_LETTER})*\s*\}}?{_LETTER_END}"
+    rf"|(?i:answer)\s*:\s*[`*_\\<{{(\[]?\s*{_LETTER}\s*[`*_\\>}})\]]?{_LETTER_END}"
+    rf"|(?i:answer) is \[?\s*{_LETTER}\s*\]?{_LETTER_END}"
+    rf"|(?i:answer) choice\s*:?\s*\{{?\s*{_LETTER}\s*\}}?{_LETTER_END}"
+    rf"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\{{(\[]?\s*{_LETTER}\s*[>\]}})]?{_LETTER_END}"
+    rf"|(?i:option) selected\s*:\s*{_LETTER}{_LETTER_END}"
+    rf"|<(?i:Answer):\s*{_LETTER}\s*>"
+    rf"|<<\s*{_LETTER}\s*>>"
+    rf"|\[\[\s*{_LETTER}(?:\s*,\s*{_LETTER})*\s*\]\]"
     r"|(?i:option|answer) identifier"
     r"|single angle brackets:?\s*<X>"
     r"|put your final answer.*inside .*angle brackets"
     r"|enclosed in single angle brackets"
 )
-"""A demand for an option letter, not a word after "answer". The letter tokens stay
-case-sensitive: an ``IGNORECASE`` whole-pattern flag would let ``[A-Z]`` match any letter,
-so "The answer is a positive integer." reads as a letter demand and rejects a good row. Each
-letter token also stops before another letter, so "the answer is True" names no option."""
+"""A demand for an option letter, not a word after "answer". The letter token is an uppercase
+``[A-Z]`` that stops before another letter, so "the answer is True" names no option, and it must
+be followed by a delimiter or the line's end, so "ANSWER: A tonsillectomy" and "answer: M.
+Roshdy" name a word and a name. The token itself stays case-sensitive so a lowercase label
+after "answer" does not widen what counts as a marker."""
 _FENCED_CODE_DEMAND = re.compile(
     r"wrap (?:the|your|it in a|code|solution|program)[^.\n]{0,32}(?:```|fenced|code block)"
     r"|(?:return|submit|provide|place|put).{0,24}(?:final answer|answer|solution|code|program).{0,40}"
@@ -77,12 +94,16 @@ _TAG_DEMAND = re.compile(
     re.IGNORECASE,
 )
 
+_BOXED_FAMILY = "boxed"
+_JSON_FAMILY = "json"
+_LIST_FAMILY = "list"
+
 _DEMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("boxed", _BOXED_DEMAND),
-    ("json", _JSON_DEMAND),
+    (_BOXED_FAMILY, _BOXED_DEMAND),
+    (_JSON_FAMILY, _JSON_DEMAND),
     ("letter_marker", _LETTER_MARKER_DEMAND),
     ("fenced_code", _FENCED_CODE_DEMAND),
-    ("list", _LIST_DEMAND),
+    (_LIST_FAMILY, _LIST_DEMAND),
     ("tag", _TAG_DEMAND),
 )
 """Format families a prompt can name, with high-precision patterns that detect the demand.
@@ -92,52 +113,113 @@ missed demand leaves a convertible row for the source's next recipe revision to 
 """
 
 
+_CLAUSE_BOUNDARY = re.compile(r"[.;:!?\n]")
+_NEGATION = re.compile(
+    r"\b(?:do not|don't|does not|doesn't|do n't|must not|mustn't|should not|shouldn't|never|avoid|without|no need)\b",
+    re.IGNORECASE,
+)
+"""A cue that the clause states what not to do. It is read in the clause before the match, so
+"Reply with the number only. Do not use \boxed{}." states no boxed demand."""
+
+
+def _states_affirmatively(pattern: re.Pattern[str], text: str) -> bool:
+    """Whether ``text`` states a demand for ``pattern`` outside a negated clause."""
+    for match in pattern.finditer(text):
+        boundary = 0
+        for delimiter in _CLAUSE_BOUNDARY.finditer(text, 0, match.start()):
+            boundary = delimiter.end()
+        if _NEGATION.search(text, boundary, match.start()) is None:
+            return True
+    return False
+
+
 def demanded_formats(task: TaskSpec) -> tuple[str, ...]:
-    """The format families the task's own conversation text asks the solver to use."""
-    text = "\n".join(
-        event.content for event in task.context.events if isinstance(event, TextMessage) and event.role != "assistant"
+    """The format families the task's own conversation text asks the solver to use.
+
+    The runtime appends its instruction beside the final user turn, so the scan reads the
+    system prompt and that turn. A demand in an earlier turn is not beside the appended
+    text and cannot contradict it.
+    """
+    parts = [event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "system"]
+    final_user = next(
+        (event for event in reversed(task.context.events) if isinstance(event, TextMessage) and event.role == "user"),
+        None,
     )
-    return tuple(name for name, pattern in _DEMAND_PATTERNS if pattern.search(text))
+    if final_user is not None:
+        parts.append(final_user.content)
+    text = "\n".join(parts)
+    return tuple(name for name, pattern in _DEMAND_PATTERNS if _states_affirmatively(pattern, text))
 
 
-_AGREEING_FORMATS: dict[type, tuple[str, ...]] = {
-    Boxed: ("boxed",),
-    JsonAnswer: ("json",),
-    JsonValueAnswer: ("json",),
-}
+_AGREEING_FORMATS = MappingProxyType(
+    {
+        Boxed: (_BOXED_FAMILY,),
+        JsonAnswer: (_JSON_FAMILY,),
+        JsonValueAnswer: (_JSON_FAMILY,),
+    }
+)
+
+
+def _agreeing_families(answer_format: BaseAnswerFormat) -> tuple[str, ...]:
+    """The demand families the declared format satisfies, including a subclass's."""
+    for format_type, families in _AGREEING_FORMATS.items():
+        if isinstance(answer_format, format_type):
+            return families
+    return ()
 
 
 def answer_contract_check(task: TaskSpec) -> CheckResult:
     """Require the declared answer format to agree with the format the task text demands.
 
     The check reads the format the runtime presents, so an ejection-wrapped submission counts
-    as the format it shows. ``StatedFormat`` passes by construction: it appends no instruction
-    and the source's own text owns the contract. A ``PlainText`` carrying an ``instruction``
-    passes the same way: the converter wrote that instruction to agree with the source text. A
-    concrete format passes when the text demands that family, even beside other families, or
-    demands nothing. ``PlainText`` without an instruction fails when the text names another
-    family, because the runtime would append "Give your answer as plain text." beside the
-    source's requirement.
+    as the format it shows. A declared format that offers no competing instruction passes —
+    ``StatedFormat``, a native action, and a ``PlainText`` whose converter-written instruction
+    replaces the generic one — as does one whose family the demanded format names: a concrete
+    format satisfies the family it names, even beside other families, and plain text satisfies
+    a list. A bare ``PlainText`` fails any demand it cannot satisfy, because the runtime
+    appends "Give your answer as plain text." beside the source's requirement.
     """
     answer_format = visible_format(task.answer_format)
     if isinstance(answer_format, StatedFormat):
-        return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="The source text owns the answer contract")
+        return CheckResult(
+            check=ANSWER_CONTRACT_CHECK_NAME, status=CheckStatus.PASS, detail="The source text owns the answer contract"
+        )
     if isinstance(answer_format, PlainText) and answer_format.instruction is not None:
         return CheckResult(
-            check=CHECK_NAME, status=CheckStatus.PASS, detail="The converter's instruction owns the answer contract"
+            check=ANSWER_CONTRACT_CHECK_NAME,
+            status=CheckStatus.PASS,
+            detail="The converter's instruction owns the answer contract",
+        )
+    if submission_instruction(task.answer_format) == "":
+        return CheckResult(
+            check=ANSWER_CONTRACT_CHECK_NAME,
+            status=CheckStatus.PASS,
+            detail="The declared format appends no instruction",
         )
     demands = demanded_formats(task)
     if not demands:
-        return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="No format demand in the task text")
-    accepted = _AGREEING_FORMATS.get(type(answer_format), ())
+        return CheckResult(
+            check=ANSWER_CONTRACT_CHECK_NAME, status=CheckStatus.PASS, detail="No format demand in the task text"
+        )
+    if isinstance(answer_format, PlainText):
+        # A plain reply can be a comma-separated list, so the appended plain-text
+        # instruction cannot contradict a list demand.
+        demands = tuple(demand for demand in demands if demand != _LIST_FAMILY)
+        if not demands:
+            return CheckResult(
+                check=ANSWER_CONTRACT_CHECK_NAME,
+                status=CheckStatus.PASS,
+                detail="A plain reply can satisfy the demanded list",
+            )
+    accepted = _agreeing_families(answer_format)
     if any(demand in accepted for demand in demands):
         return CheckResult(
-            check=CHECK_NAME,
+            check=ANSWER_CONTRACT_CHECK_NAME,
             status=CheckStatus.PASS,
             detail=f"The declared format agrees with the demanded {', '.join(demands)}",
         )
     return CheckResult(
-        check=CHECK_NAME,
+        check=ANSWER_CONTRACT_CHECK_NAME,
         status=CheckStatus.FAIL,
         detail=(
             f"The task text demands {', '.join(demands)} while the declared "
