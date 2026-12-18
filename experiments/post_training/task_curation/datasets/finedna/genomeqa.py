@@ -16,7 +16,7 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.genomeqa import EVAL_REPO, EVAL_REVISION
-from taskcompendium.models import SUBSET_LABEL, TaskSpec, TextMessage
+from taskcompendium.models import SUBSET_LABEL, PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
@@ -34,6 +34,9 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
 
 OPTION_LABEL = re.compile(r"^[ \t]*([A-Z])[).:][ \t]*", re.MULTILINE)
+ANSWER_FORMAT = PlainText(
+    instruction="End your response with ANSWER: <letter>, replacing <letter> with the letter of your chosen option."
+)
 
 # FineDNA leaves task_type empty for GenomeQA. Classify the question stem so choices cannot change its label.
 QUESTION_WRAPPER = re.compile(
@@ -99,7 +102,12 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         McqSpec(expected=expected.strip().upper(), options=len(labels), extraction=McqExtraction.FINAL_CHOICE)
     )
     task = conversation_task(row, events=events, package=package)
-    return task.model_copy(update={"labels": {**task.labels, SUBSET_LABEL: subtask_id(events[-1].content)}})
+    return task.model_copy(
+        update={
+            "labels": {**task.labels, SUBSET_LABEL: subtask_id(events[-1].content)},
+            "answer_format": ANSWER_FORMAT,
+        }
+    )
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -119,7 +127,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="finedna-genomeqa",
                 source=HfSource(FINEDNA_REPO, RELEASE, (SHARD,), SourceFormat.PARQUET, select=is_genomeqa),
                 convert=convert,
-                version="6",
+                version="8",
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=reference_reply),
             ),
