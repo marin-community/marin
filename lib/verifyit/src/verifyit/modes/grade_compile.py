@@ -48,11 +48,6 @@ def scaffolded_program(spec: CompileSpec, completion: str) -> str:
     return "\n".join(pieces) + "\n"
 
 
-def lean_compiler(spec: CompileSpec) -> LocalLeanSandbox:
-    """The compile sandbox for the spec's (already validated) language."""
-    return LocalLeanSandbox(user=65534)
-
-
 def compiler_status(compiler: dict) -> str:
     """The toolchain's status, refusing a result the grader cannot interpret."""
     status = compiler.get("process_status")
@@ -87,7 +82,7 @@ def grade(spec: CompileSpec, _tests_dir: Path, workspace: Path) -> Reward:
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
-    sandbox = lean_compiler(spec)
+    sandbox = LocalLeanSandbox(user=65534)
     health = sandbox.execute(LEAN_HEALTH_PROBE, language=spec.language, timeout_seconds=spec.timeout)
     if health.get("process_status") != "completed" or health.get("output_truncated"):
         raise RuntimeError(f"the toolchain could not compile its trusted probe: {health}")
