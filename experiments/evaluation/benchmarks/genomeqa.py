@@ -18,6 +18,8 @@ from taskcompendium.evaluation.spec import (
 from taskcompendium.importers.evalchemy.grader import scorer_revision
 from taskcompendium.importers.evalchemy.scorers.genomeqa import MACRO_METRIC
 from taskcompendium.importers.genomeqa import (
+    EVAL_REPO,
+    EVAL_REVISION,
     PROMPT_FILENAME,
     convert_genomeqa,
     genomeqa_item,
@@ -53,8 +55,8 @@ def benchmarks() -> list[EvaluationBenchmark]:
     source = evaluation_source(
         name="genomeqa",
         source=HfSource(
-            "HuggingFaceBio/genomeqa",
-            "e655e415fa30681dddbaf4acc182bcbd8ac41943",
+            EVAL_REPO,
+            EVAL_REVISION,
             ("binary/train-00000-of-00001.parquet", "mcq/train-00000-of-00001.parquet"),
             SourceFormat.PARQUET,
             read=read_genomeqa,

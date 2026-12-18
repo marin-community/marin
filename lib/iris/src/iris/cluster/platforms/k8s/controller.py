@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Protocol
 
 from rigging.filesystem.cluster_config import StoreType, store_config
-from rigging.filesystem.s3_compat import configure_fsspec_s3, fsspec_s3_conf, s3_credentials
+from rigging.filesystem.s3_compat import configure_fsspec_s3, fsspec_s3_conf, s3_auth_kwargs
 from rigging.secrets import (
     AWS_SHARED_CREDENTIALS_FILE_ENV,
     FILE_SCHEME,
@@ -39,6 +39,7 @@ from rigging.secrets import (
 from rigging.timing import Deadline, Duration
 
 from iris.cluster.config import (
+    OPENBAO_SA_TOKEN_PATH,
     AuthConfig,
     ControllerVmConfig,
     CoreweavePlatformConfig,
@@ -50,6 +51,7 @@ from iris.cluster.config import (
 )
 from iris.cluster.node_agent import SERVICE_NAME as _NODE_AGENT_NAME
 from iris.cluster.platforms.k8s.constants import (
+    CONTROLLER_APP,
     CONTROLLER_SECRET_NAME,
     CONTROLLER_SECRETS_DIR,
     COREWEAVE_INTERRUPTABLE_TOLERATION,
@@ -140,14 +142,16 @@ _CONTROLLER_STATE_PVC_NAME = "iris-controller-state"
 # process falls back to when storage.local_state_dir is unset.
 _DEFAULT_STATE_MOUNT_PATH = "/var/cache/iris/controller"
 _CONTROLLER_STATE_PVC_SIZE = "50Gi"
+_OPENBAO_TOKEN_VOLUME_NAME = "openbao-sa-token"
+# Kubernetes accepts no shorter projected token lifetime.
+_OPENBAO_TOKEN_EXPIRATION_SECONDS = 600
 
 
 def configure_client_s3(config: IrisClusterConfig) -> None:
     """Configure S3 env vars for fsspec access on CoreWeave (CoreWeave keys → AWS mapping).
 
-    Maps the CoreWeave store's credential variables to their AWS equivalents and sets
-    FSSPEC_S3 with the correct endpoint and addressing style. No-op if the config has no
-    CoreWeave object storage endpoint.
+    Leave renewable profiles to the SDK and pass explicit credentials with their
+    session token. Keep the existing settings if there is no storage endpoint.
 
     This configures the operator's own process, which runs outside the cluster, so it
     prefers ``external_object_storage_endpoint``; ``object_storage_endpoint`` is the
@@ -159,9 +163,7 @@ def configure_client_s3(config: IrisClusterConfig) -> None:
     endpoint = coreweave.external_object_storage_endpoint or coreweave.object_storage_endpoint
     if not endpoint:
         return
-    credentials = s3_credentials(StoreType.COREWEAVE)
-    key, secret = credentials if credentials else (None, None)
-    configure_fsspec_s3(endpoint, key=key, secret=secret)
+    configure_fsspec_s3(endpoint, **(s3_auth_kwargs(StoreType.COREWEAVE) or {}))
 
 
 # ============================================================================
@@ -251,10 +253,13 @@ def _build_controller_deployment(
     state_mount_path: str = _DEFAULT_STATE_MOUNT_PATH,
     local_state_hostpath: bool = False,
     checkpoint_interval_seconds: float = 0,
+    openbao_token_audience: str = "",
 ) -> dict:
     """Build the controller Deployment manifest as a dict.
 
-    Controller credentials are mounted separately from task credentials.
+    Controller credentials are mounted separately from task credentials. A
+    non-empty ``openbao_token_audience`` mounts a service account token for that
+    audience at ``OPENBAO_SA_TOKEN_PATH``. Kubelet renews the token.
     """
     mounts = [
         {
@@ -264,6 +269,27 @@ def _build_controller_deployment(
         }
         for volume in secret_volumes
     ]
+    token_volumes = []
+    if openbao_token_audience:
+        token_volumes.append(
+            {
+                "name": _OPENBAO_TOKEN_VOLUME_NAME,
+                "projected": {
+                    "sources": [
+                        {
+                            "serviceAccountToken": {
+                                "audience": openbao_token_audience,
+                                "expirationSeconds": _OPENBAO_TOKEN_EXPIRATION_SECONDS,
+                                "path": OPENBAO_SA_TOKEN_PATH.name,
+                            }
+                        }
+                    ]
+                },
+            }
+        )
+        mounts.append(
+            {"name": _OPENBAO_TOKEN_VOLUME_NAME, "mountPath": str(OPENBAO_SA_TOKEN_PATH.parent), "readOnly": True}
+        )
     # Reserve controller CPU/memory so Kubernetes doesn't classify this Pod as
     # BestEffort. Only memory has a limit, so the Pod is Burstable (not
     # Guaranteed): the controller can burst onto spare node CPU during reconcile
@@ -280,10 +306,10 @@ def _build_controller_deployment(
     # strategy is belt-and-suspenders for any in-place apply path.
     deploy_spec: dict = {
         "replicas": 1,
-        "selector": {"matchLabels": {"app": "iris-controller"}},
+        "selector": {"matchLabels": {"app": CONTROLLER_APP}},
         "strategy": {"type": "Recreate"},
         "template": {
-            "metadata": {"labels": {"app": "iris-controller"}},
+            "metadata": {"labels": {"app": CONTROLLER_APP}},
             "spec": {
                 "serviceAccountName": "iris-controller",
                 **({"securityContext": {"fsGroup": SECRET_GROUP}} if secret_volumes else {}),
@@ -349,6 +375,7 @@ def _build_controller_deployment(
                 ],
                 "volumes": [
                     *secret_volumes,
+                    *token_volumes,
                     {"name": "config", "configMap": {"name": "iris-cluster-config"}},
                     (
                         {"name": "local-state", "hostPath": {"path": state_mount_path, "type": "DirectoryOrCreate"}}
@@ -368,7 +395,7 @@ def _build_controller_deployment(
         "metadata": {
             "name": "iris-controller",
             "namespace": namespace,
-            "labels": {"app": "iris-controller"},
+            "labels": {"app": CONTROLLER_APP},
         },
         "spec": deploy_spec,
     }
@@ -495,7 +522,7 @@ def _build_controller_state_pvc(*, namespace: str) -> dict:
         "metadata": {
             "name": _CONTROLLER_STATE_PVC_NAME,
             "namespace": namespace,
-            "labels": {"app": "iris-controller"},
+            "labels": {"app": CONTROLLER_APP},
         },
         "spec": {
             "accessModes": ["ReadWriteOnce"],
@@ -1021,6 +1048,7 @@ class K8sControllerProvider:
             self._kubectl.apply_json(_build_controller_state_pvc(namespace=self._namespace))
             logger.info("PersistentVolumeClaim %s applied", _CONTROLLER_STATE_PVC_NAME)
 
+        broker = config.auth.storage_credentials_broker if config.auth is not None else None
         secret_volumes = [
             volume
             for volume, projected in (
@@ -1045,6 +1073,7 @@ class K8sControllerProvider:
             state_mount_path=state_mount_path,
             local_state_hostpath=local_state_hostpath,
             checkpoint_interval_seconds=config.controller.checkpoint_interval_seconds,
+            openbao_token_audience=broker.k8s_auth_audience if broker is not None else "",
         )
         deploy_manifest = _build_controller_deployment(**deploy_kwargs, fresh=fresh)
         # Always stop the old controller before starting the new one. The
@@ -1064,7 +1093,7 @@ class K8sControllerProvider:
             "kind": "Service",
             "metadata": {"name": service_name, "namespace": self._namespace},
             "spec": {
-                "selector": {"app": "iris-controller"},
+                "selector": {"app": CONTROLLER_APP},
                 "ports": [{"port": port, "targetPort": port}],
                 "type": "ClusterIP",
             },
@@ -1078,7 +1107,7 @@ class K8sControllerProvider:
             "metadata": {"name": "iris-controller-pdb", "namespace": self._namespace},
             "spec": {
                 "minAvailable": 1,
-                "selector": {"matchLabels": {"app": "iris-controller"}},
+                "selector": {"matchLabels": {"app": CONTROLLER_APP}},
             },
         }
         self._kubectl.apply_json(pdb_manifest)
@@ -1116,7 +1145,7 @@ class K8sControllerProvider:
         deadline = Deadline.from_seconds(_DEPLOYMENT_DELETE_TIMEOUT)
         while not self._shutdown_event.is_set():
             deployment_gone = self._kubectl.get_json(K8sResource.DEPLOYMENTS, "iris-controller") is None
-            pods = self._kubectl.list_json(K8sResource.PODS, labels={"app": "iris-controller"})
+            pods = self._kubectl.list_json(K8sResource.PODS, labels={"app": CONTROLLER_APP})
             if deployment_gone and not pods:
                 logger.info("Controller Deployment iris-controller and its Pods deleted")
                 return
@@ -1177,7 +1206,7 @@ class K8sControllerProvider:
 
     def debug_report(self) -> None:
         """Log controller pod termination reason and previous container logs."""
-        pods = self._kubectl.list_json(K8sResource.PODS, labels={"app": "iris-controller"})
+        pods = self._kubectl.list_json(K8sResource.PODS, labels={"app": CONTROLLER_APP})
         if not pods:
             logger.warning("Post-mortem: no controller pods found")
             return
@@ -1453,7 +1482,7 @@ class K8sControllerProvider:
         2. Container crash loops (CrashLoopBackOff)
         3. Volume/secret mount failures (via events)
         """
-        pods = self._kubectl.list_json(K8sResource.PODS, labels={"app": "iris-controller"})
+        pods = self._kubectl.list_json(K8sResource.PODS, labels={"app": CONTROLLER_APP})
         for pod in pods:
             pod_name = pod.get("metadata", {}).get("name", "")
             status = pod.get("status", {})
@@ -1509,7 +1538,7 @@ class K8sControllerProvider:
         (e.g. FailedMount for a missing Secret) cause an immediate failure
         instead of waiting for the full deployment timeout.
         """
-        pods = self._kubectl.list_json(K8sResource.PODS, labels={"app": "iris-controller"})
+        pods = self._kubectl.list_json(K8sResource.PODS, labels={"app": CONTROLLER_APP})
         for pod in pods:
             pod_name = pod.get("metadata", {}).get("name", "")
             if not pod_name:

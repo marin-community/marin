@@ -57,6 +57,8 @@ class CompletedRollout:
     group_id: str
     retry_index: int
     finished_at_ms: int
+    machine_wait: float | None = None
+    task_wait: float | None = None
 
 
 class RolloutArchive:
@@ -124,6 +126,11 @@ class RolloutArchive:
                     unanswered_request=_unanswered_request(request, context_rejected=True),
                 )
             )
+        metrics = dict(rollout.metrics)
+        if finished.machine_wait is not None:
+            metrics["timing/training_machine_slot_wait"] = finished.machine_wait
+        if finished.task_wait is not None:
+            metrics["timing/task_slot_wait"] = finished.task_wait
         attempt = RolloutAttempt(
             attempt_id=self.attempt_id,
             rollout_id=rollout.rollout_id,
@@ -151,7 +158,7 @@ class RolloutArchive:
             ),
             failure=_failure(rollout.failure),
             artifacts=artifacts,
-            metrics=_metrics(rollout.metrics),
+            metrics=_metrics(metrics),
         )
         return RolloutRecord(attempt, tuple(conversations))
 

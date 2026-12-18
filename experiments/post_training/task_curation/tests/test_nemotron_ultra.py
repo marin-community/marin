@@ -4,6 +4,7 @@
 """Nemotron Ultra blend components become tasks with their NeMo Gym agent's grader, or none."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -374,6 +375,61 @@ def braced_letter_task(path: str, instruction: str, output_regex: str) -> TaskSp
     return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
 
 
+@pytest.mark.parametrize(
+    ("marker", "expected_marker"),
+    [("{answer_letter}", "{X}"), ("{X}", "{X}"), ("{{X}}", "{{X}}")],
+)
+def test_mcqa_prompt_scan_repairs_templates_and_keeps_answer_decorations(marker, expected_marker):
+    instruction = f"Place your final answer as '{marker}' at the end of your response."
+    question = "Which expression is equal to $2^{2}$?\nA. 2\nB. 4"
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        f"{instruction}\n\n{question}\n\n{{reasoning effort: efficient}}",
+        options=[{"A": "2"}, {"B": "4"}],
+        expected_answer="B",
+        template_metadata={"output_regex": r"\{\{([A-Za-z])\}\}"},
+    )
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    (message,) = task.context.events
+    assert isinstance(message, TextMessage)
+    answer_instruction, rendered_question = message.content.split("\n\n", maxsplit=1)
+    assert re.findall(r"\{+\w+\}+", answer_instruction) == [expected_marker]
+    assert rendered_question == question
+
+
+def test_mcqa_prompt_scan_rejects_an_unresolved_reasoning_placeholder():
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(path, "mcqa_simple_agent", "Which expression equals {reasoning effort: high}?\nA. 2\nB. 4")
+    result = convert_row(RECIPES[pipeline_name("rlvr2", path)], row)
+    assert isinstance(result, ImportRejection)
+    assert result.kind is ImportFailureKind.SOURCE_DEFECT
+    assert result.reason == "unresolved_mcqa_prompt_template"
+
+
+def test_mcqa_answer_slot_is_rendered_wherever_the_prompt_names_it():
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(path, "mcqa_simple_agent", "Which expression equals {answer_letter}?\nA. 2\nB. 4")
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    (message,) = task.context.events
+    assert isinstance(message, TextMessage)
+    assert message.content == "Which expression equals {X}?\nA. 2\nB. 4"
+
+
+def letter_choice_task(path: str, output_regex: str) -> TaskSpec:
+    """A row whose options carry the shuffled letters of the augmented source questions."""
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        "Which gas do plants absorb for photosynthesis?\nF: Oxygen\nG: Nitrogen\nH: Helium\nI: Carbon dioxide",
+        options=[{"F": "Oxygen"}, {"G": "Nitrogen"}, {"H": "Helium"}, {"I": "Carbon dioxide"}],
+        expected_answer="I",
+        template_metadata={"output_regex": output_regex},
+    )
+    return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+
+
 # The source fills these prompts from str.format templates such as "... as '{{answer_letter}}' ...", and the
 # rows' regexes keep the template's doubled braces.
 @pytest.mark.parametrize(
@@ -407,6 +463,54 @@ def test_mcqa_regex_keeps_the_double_braces_a_prompt_shows(answer, reward, tmp_p
     instruction = "Place your final answer as {{X}} at the end of your response."
     task = braced_letter_task("ultra_sft_step3200_stem_mcqa", instruction, r"\{\{([A-Za-z])\}\}")
     assert grade_script_reward(task, answer, tmp_path) == reward
+
+
+def test_mcqa_prompt_shows_the_answer_slot_instead_of_its_name():
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        "Place your final answer as '{answer_letter}' at the end of your response.\n\nWhat is 2 + 2?\nA. 3\nB. 4",
+        options=[{"A": "3"}, {"B": "4"}],
+        expected_answer="B",
+        template_metadata={"output_regex": r"\{\{([A-Za-z])\}\}"},
+    )
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    assert task.context.events[0].content.startswith("Place your final answer as '{X}' at the end of your response.")
+
+
+@pytest.mark.parametrize(
+    ("path", "output_regex", "label", "decorated"),
+    [
+        ("ultra_sft_step3200_stem_mcqa_cot_rima_new", r"Answer:\s*\*([A-Za-z])\*", "Answer:", "*I*"),
+        ("ultra_sft_step3200_stem_mcqa", r"Correct Option:\s*\[\s*([A-Za-z0-9])\s*\]", "Correct Option:", "[ I ]"),
+    ],
+    ids=["rima", "stem_mcqa"],
+)
+@pytest.mark.parametrize(
+    ("choice", "reward"),
+    [(None, 1.0), ("I", 1.0), ("I (carbon dioxide).", 1.0), ("G", 0.0), ("I think it is G", 0.0)],
+    ids=["decorated", "bare", "bare-before-punctuation", "wrong", "word-after-letter"],
+)
+def test_mcqa_labeled_choice_does_not_need_its_decoration(
+    path, output_regex, label, decorated, choice, reward, tmp_path
+):
+    task = letter_choice_task(path, output_regex)
+    answer = f"Plants take in carbon dioxide.\n\n{label} {decorated if choice is None else choice}"
+    assert grade_script_reward(task, answer, tmp_path) == reward
+
+
+@pytest.mark.parametrize(("answer", "reward"), [("<I>", 1.0), ("I", 0.0)])
+def test_mcqa_decoration_without_a_label_stays_required(answer, reward, tmp_path):
+    task = letter_choice_task("ultra_sft_step3200_stem_mcqa_cot_rima_new", r"<([A-Za-z])>")
+    assert grade_script_reward(task, f"Plants take in carbon dioxide.\n\n{answer}", tmp_path) == reward
+
+
+def test_mcqa_long_space_run_after_the_label_grades_zero(tmp_path):
+    # The scorer has 60 seconds; the relaxed regex must not try every split of this run between two \s*.
+    task = letter_choice_task("ultra_sft_step3200_stem_mcqa", r"Correct Option:\s*\[\s*([A-Za-z0-9])\s*\]")
+    answer = "Correct Option: " + " " * 200_000 + "I think it is G"
+    assert grade_script_reward(task, answer, tmp_path) == 0.0
 
 
 @pytest.mark.parametrize(("box", "golden"), [(False, "((1))"), (True, "\\boxed{1}")])
@@ -548,6 +652,26 @@ def test_abstention_idk_gets_source_partial_credit_after_reasoning_is_removed(st
     assert isinstance(spec, JudgeSpec)
     result = grade_judge_candidate(spec, r"<think>I cannot verify this.</think>\boxed{[IDK]}", runtime=None)
     assert (result.status, result.reward) == ("scored", 0.5)
+
+
+def test_abstention_rejects_questions_citing_an_absent_passage(staged):
+    row = {
+        **COMPONENT_ROWS["ultra_sft_step3200_abstention"],
+        "question": "During which years was Bleak House originally published, as cited in the passage?",
+        "answer": "1852-1853",
+    }
+    result = convert_row(RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_abstention")], row, inputs=staged)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "missing_referenced_context")
+
+
+def test_abstention_keeps_software_documentation_questions_without_a_passage(staged):
+    row = {
+        **COMPONENT_ROWS["ultra_sft_step3200_abstention"],
+        "question": "What does the new slice function in the text/template package return?",
+    }
+    converted = convert_row(RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_abstention")], row, inputs=staged)
+    assert not isinstance(converted, ImportRejection), converted
 
 
 def test_instruction_following_accepts_source_null_constraint_parameters(staged):
