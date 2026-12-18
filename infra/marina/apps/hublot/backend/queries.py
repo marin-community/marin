@@ -150,12 +150,12 @@ WHERE attempt_uid = {_literal(uid.removeprefix(_IRIS_PREFIX))}
   AND ts >= to_timestamp_millis({search.start}) AND ts < to_timestamp_millis({search.end})"""
 
 
-def _execution_bounds_sql(run: str, search: Window, predicate: str) -> str:
+def _execution_bounds_sql(run: str, search: Window, predicate: str, extra: str = "") -> str:
     return f"""
 SELECT {_CLUSTER} AS cluster, execution_uid, {_JOB} AS job_id, min(run_id) AS run_id,
        min(timestamp_ms) AS first_ms, max(timestamp_ms) AS last_ms,
        min(CASE WHEN {_START} THEN timestamp_ms END) AS start_ms,
-       max(CASE WHEN {_END} THEN timestamp_ms END) AS end_ms
+       max(CASE WHEN {_END} THEN timestamp_ms END) AS end_ms{extra}
 FROM "{NAMESPACE}"
 WHERE timestamp_ms >= {search.start} AND timestamp_ms < {search.end} AND {_SERVICE_FILTER}
   AND execution_uid IS NOT NULL AND execution_uid <> ''
@@ -170,22 +170,31 @@ def lifecycle_sql(run: str, search: Window) -> str:
     return _execution_bounds_sql(run, search, f"name IN ({names}) AND (({_START}) OR ({_END}))")
 
 
-def activity_sql(run: str, search: Window) -> str:
-    markers = (
-        CONFIG_EVENT,
-        CAPACITY_EVENT,
-        PHASE_WINDOW_EVENT,
-        "rollout_queue_depth",
-        *DETAIL_NAMES["generation"],
-        TRAINING_METRIC_EVENT,
-        "weight_sync_completed",
-        "work_completed",
-    )
-    names = _names(markers)
-    candidates = _names((_LIFECYCLE_EVENT, _TERMINAL_EVENT, *markers))
+def activity_sql(run: str, search: Window, after_seq: int = 0) -> str:
+    """Find new records by ingestion order, including late completions and corrections."""
+    markers = {CONFIG_EVENT, CAPACITY_EVENT, *OVERVIEW_NAMES, _ROLLOUT_CALL, ROLLOUT_GROUP_EVENT}
+    for group in DETAIL_NAMES.values():
+        markers.update(group)
+    names = _names(tuple(sorted(markers)))
+    candidates = _names((_LIFECYCLE_EVENT, _TERMINAL_EVENT, *sorted(markers)))
+    # A newly finished batch wait can join readings anywhere inside the wait.
+    extra = f""",
+       COUNT(*) AS observations, MAX(seq) AS cursor_seq,
+       COUNT(CASE WHEN seq > {after_seq} THEN 1 END) AS appended,
+       MIN(CASE WHEN seq > {after_seq} THEN
+           CASE WHEN {_BATCH_WAIT} THEN coalesce({_STARTED}, timestamp_ms) ELSE timestamp_ms END
+       END) AS changed_ms"""
     return _execution_bounds_sql(
-        run, search, f"name IN ({candidates}) AND (name IN ({names}) OR ({_START}) OR ({_END}))"
+        run, search, f"name IN ({candidates}) AND (name IN ({names}) OR ({_START}) OR ({_END}))", extra
     )
+
+
+def response_activity_sql(execution: Execution, search: Window) -> str:
+    return f"""
+SELECT timestamp_ms, body_json FROM "{NAMESPACE}"
+WHERE timestamp_ms >= {search.start} AND timestamp_ms < {search.end}
+  AND {_SERVICE_FILTER} AND ({execution.predicate}) AND name = 'rollout_response_activity'
+ORDER BY timestamp_ms DESC, seq DESC LIMIT 1"""
 
 
 def telemetry_sql(

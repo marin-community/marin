@@ -33,9 +33,10 @@ def test_native_model_matches_named_hf_weights_loss_and_all_gradients(kv_heads, 
     )
 
 
-def test_native_sm100_fa4_rejects_fp32_attention_upcast():
+@pytest.mark.parametrize("implementation", ["gpu_fa4_cute_sm100", "gpu_fa4_cute_sm100_deterministic"])
+def test_native_sm100_fa4_rejects_fp32_attention_upcast(implementation):
     with pytest.raises(ValueError, match="SM100 FA4 requires BF16 queries and keys"):
-        NativeLlamaConfig(vocab_size=32, attention_implementation="gpu_fa4_cute_sm100", upcast_attn=True)
+        NativeLlamaConfig(vocab_size=32, attention_implementation=implementation, upcast_attn=True)
 
 
 def test_native_bfloat16_reference_attention_upcasts_before_query_scaling():
