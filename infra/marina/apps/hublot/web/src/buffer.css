@@ -4,6 +4,9 @@
   margin: 8px auto; max-width: 1320px; overflow: hidden;
   box-shadow: 0 3px 9px #163c5910; font-variant-numeric: tabular-nums;
 }
+.buffer-empty h2 { font-size: 1.05rem; }
+.buffer-empty p { color: var(--muted); line-height: 1.5; margin: 7px 0; }
+.buffer-empty button { border: 0; background: none; padding: 4px 0; font-weight: 600; color: var(--blue); }
 .buffer-replay section, .buffer-empty { padding: 15px 22px; }
 .buffer-line, .buffer-actions, .buffer-legend {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;

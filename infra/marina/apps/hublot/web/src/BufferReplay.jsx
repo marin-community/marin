@@ -57,7 +57,7 @@ function useBufferHistory(resolved, read, paused) {
   return { history, checked, ended, error, busy, refresh };
 }
 
-export default function BufferReplay({ resolved, read }) {
+export default function BufferReplay({ resolved, read, onOverview }) {
   const [position, setPosition] = useState(null);
   const [speed, setSpeed] = useState(60);
   const [playing, setPlaying] = useState(false);
@@ -103,9 +103,12 @@ export default function BufferReplay({ resolved, read }) {
         refresh();
       }}>{ended || !paused ? 'Check latest' : 'Return to live'}</button>}
     </LiveStatus>
-    {!frames ? <p className="buffer-empty" role="status">{error ? 'Replay unavailable.' : history
-      ? 'No buffer snapshots found in this window. Buffer counts are unknown.'
-      : 'Reading buffer snapshots…'}</p> :
+    {!frames ? <section className="buffer-empty" role="status">{error ? 'Replay unavailable.' : history
+      ? <>
+        <h2>{ended ? 'No buffer snapshots in this window' : 'No buffer snapshots yet'}</h2>
+        <p>Buffer counts are unknown. SkyRL needs to record snapshots to show which groups were ready for each batch.</p>
+        <button onClick={onOverview}>View trainer waits in Overview</button>
+      </> : 'Reading buffer snapshots…'}</section> :
       <article className="buffer-replay">
         <section>
           <div className="buffer-line">

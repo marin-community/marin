@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { hasRolloutDetail } from './rolloutLinks.js';
 import { LiveStatus, usePoll } from './Live.jsx';
@@ -29,8 +29,7 @@ const metricCacheSize = 3;
 const rulerWidth = 1000;
 const sampledPrefix = 'sampled:';
 const runReadSteps = 2;
-const metricOrder = [...Object.values(inferenceTabGroups).flat(), ROLLOUT_CARD];
-const dashboardReadSteps = runReadSteps + metricOrder.length;
+const graphMetrics = [...deferredCards, ROLLOUT_CARD];
 const metricGroupByCard = Object.fromEntries(Object.entries(inferenceTabGroups)
   .flatMap(([group, ids]) => ids.map((id) => [id, group])));
 const metricNames = {
@@ -302,15 +301,14 @@ function RunHeading({ model }) {
     <section className="run-heading" aria-label="Resolved execution"
       data-execution={model.run.execution_uid} data-cluster={model.run.cluster} data-job={model.run.job_id}>
       <div className="run-title">
-        <time>{new Date(model.window.from).toISOString().slice(0, 10)}</time>
         <h2 title={model.run.run_id ?? model.run.job_id}>{shortName(model.run.run_id || model.run.job_id)}</h2>
       </div>
       <div className="run-origin">
-        <span>{model.run.cluster}</span>
         <details>
           <summary>Run details</summary>
           <dl>
             <dt>Run ID</dt><dd>{model.run.run_id || 'Unavailable'}</dd>
+            <dt>Cluster</dt><dd>{model.run.cluster}</dd>
             <dt>Execution UID</dt><dd>{model.run.execution_uid}</dd>
             <dt>Iris job</dt><dd>{model.run.job_id || 'Unavailable'}</dd>
             <dt>Source</dt><dd>Finelog · {model.deployment} · {model.namespace}</dd>
@@ -360,7 +358,7 @@ function useRunRefresh(resolved, overview, navigation, enabled, detailRequest, o
       const result = await readForeground('run', query, { signal, onRetry });
       if (signal.aborted) return;
       const since = view === 'overview' ? refreshStart(resolved, result) : null;
-      const next = since != null || overview?.run.driverReadFailed
+      const next = since != null || (view === 'overview' && overview?.run.driverReadFailed)
         ? await readOverview(result, signal, overview, since ?? result.window.from, onRetry) : null;
       if (signal.aborted) return;
       onRefresh(result, next, since);
@@ -374,6 +372,9 @@ function useRunRefresh(resolved, overview, navigation, enabled, detailRequest, o
   return { ...status, busy, retrying: busy && retrying };
 }
 
+// Keep one execution in this tab. Reopening the run always bypasses the cache.
+const reuseMs = 60 * 60 * 1000;
+
 function App() {
   const [navigation, setNavigation] = useState(runLocation);
   const { id, date, view: runView } = navigation;
@@ -384,10 +385,13 @@ function App() {
   const [rolloutLocation, setRolloutLocation] = useState(null);
   const [paused, setPaused] = useState(false);
   const [checked, setChecked] = useState(null);
+  const [timelineRun, setTimelineRun] = useState(null);
+  const [timelineError, setTimelineError] = useState(null);
   const [overview, setOverview] = useState(null);
   const [resolution, setResolution] = useState(null);
-  const resolved = resolution?.id === id && resolution.date === date && resolution.runView === runView
-    ? resolution.result : null;
+  const sameRun = resolution && (id === resolution.result.run.id || id === resolution.id) && date === resolution.date;
+  const resolved = sameRun && runRequest === resolution.request ? resolution.result : null;
+  const [rolloutsEnded, setRolloutsEnded] = useState(false);
   const [load, setLoad] = useState(() => ({ state: navigation.id ? 'finding' : 'idle' }));
   const [metricCache, setMetricCache] = useState({});
   const [metricErrors, setMetricErrors] = useState({});
@@ -491,6 +495,9 @@ function App() {
   const detailBusy = detailLoad != null;
   const openMetrics = inspectorOpen ? chartOrder.map((id) => metricCard(id, inferenceUnit, range))
     .filter((id) => metricCards.has(id)) : [];
+  // Timing and KV counters are only visible in their respective tabs.
+  const metricOrder = [...graphMetrics, ...inferenceTabGroups.inferenceOtherTabs.filter((id) => openMetrics.includes(id))];
+  const dashboardReadSteps = runReadSteps + metricOrder.length;
   const missingMetrics = metricOrder.filter((id) => !fineViews[id]);
   const focusedMetric = inspectorOpen ? metricCard(selected, inferenceUnit, range) : null;
   const nextAutomaticMetric = [focusedMetric, ...openMetrics, ...missingMetrics].find((id) =>
@@ -533,14 +540,22 @@ function App() {
   }, []);
 
   useEffect(() => {
+    setInputError('');
+    if (resolved && Date.now() - resolution.loadedAt < reuseMs) {
+      setHover(null);
+      return;
+    }
     setRunInput(id);
     setDateHint(date);
-    setInputError('');
-    const sameRun = resolution && (id === resolution.result.run.id || id === resolution.id) && date === resolution.date;
+    if (detailRequest.current) detailRequest.current.cancelled = true;
+    setRolloutLocation(null);
+    setRolloutsEnded(false);
     const heldRange = sameRun && paused ? range : null;
     if (!sameRun) setPaused(false);
     setChecked(null);
+    setTimelineRun(null);
     setOverview(null);
+    setTimelineError(null);
     setResolution(null);
     setMetricCache({});
     setMetricErrors({});
@@ -562,31 +577,17 @@ function App() {
       return;
     }
     const params = lookupParams(id, date);
-    if (runView === 'overview') params.set('overview', 'true');
+    params.set('overview', 'true');
     pendingUpdate.current = null;
     setLoad({ state: 'finding' });
     const pending = new AbortController();
     (async () => {
-      let locating = true;
       try {
         await detailRequest.current?.done;
         if (pending.signal.aborted) return;
         const result = await readForeground('run', params, { signal: pending.signal });
         if (pending.signal.aborted) return;
-        locating = false;
-        const execution = result.run;
-        setResolution({ id, date, runView, result });
-        if (runView !== 'overview') {
-          setLoad({ state: 'ready' });
-          return;
-        }
-        const linkId = !date && id === execution.execution_uid ? id : execution.id;
-        history.replaceState(null, '', runViewLink(linkId, date, runView, navigation.commitId));
-        setLoad({ state: 'overview' });
-        const next = await readOverview(result, pending.signal);
-        if (!next) return;
-        setChecked(Date.now());
-        setOverview(next);
+        setResolution({ id, date, request: runRequest, loadedAt: Date.now(), result });
         setChartWindow({ range: heldRange && covers(result, heldRange) ? heldRange : result.window });
         setLoad({ state: 'ready' });
       } catch (error) {
@@ -595,20 +596,48 @@ function App() {
             state: 'error',
             message: error instanceof RunRequestError ? error.message : 'Hublot could not load the run from Marina.',
             choices: error.choices,
-            canSearchDate: locating && [404, 502, 504].includes(error.status),
+            canSearchDate: [404, 502, 504].includes(error.status),
           });
         }
       }
     })();
-    return () => {
-      pending.abort();
-      // Let Finelog finish the current page before resolving a different run.
-      if (detailRequest.current) detailRequest.current.cancelled = true;
-    };
+    return () => pending.abort();
   }, [id, date, runView, runRequest]);
 
+  const linkId = resolved && (!date && id === resolved.run.execution_uid ? id : resolved.run.id);
+  useEffect(() => {
+    if (linkId && runView === 'overview') history.replaceState(null, '', runViewLink(linkId, date, runView, navigation.commitId));
+  }, [linkId, date, runView, navigation.commitId]);
+
+  // Once requested, let the timeline finish even if the user changes panes.
+  useEffect(() => {
+    if (runView === 'overview' && resolved && !overview) setTimelineRun(resolved);
+  }, [runView, resolved, overview]);
+
+  const needsTimeline = !!resolved && !overview && runView === 'overview';
+  useEffect(() => {
+    if (!timelineRun) return;
+    const controller = new AbortController();
+    setTimelineError(null);
+    readOverview(timelineRun, controller.signal).then((next) => {
+      if (!next || controller.signal.aborted) return;
+      setChecked(Date.now());
+      setOverview(next);
+    }).catch((error) => {
+      if (!controller.signal.aborted) setTimelineError(error.message);
+    });
+    return () => controller.abort();
+  }, [timelineRun]);
+
+  const canRefresh = runView === 'rollouts' ? !rolloutsEnded : !!overview && !paused;
   const refresh = useRunRefresh(resolved, overview, navigation,
-    load.state === 'ready' && (runView === 'rollouts' || !paused), detailRequest, (result, next, start) => {
+    load.state === 'ready' && canRefresh, detailRequest, (result, next, start) => {
+      if (runView === 'rollouts') {
+        // An archive poll has no overview cursor or worker activity.
+        setRolloutsEnded(result.run.end_ms != null);
+        return;
+      }
+      setChecked(Date.now());
       if (next) {
         if (start != null) {
           const earliest = Math.min(pendingUpdate.current ?? start, start);
@@ -616,7 +645,7 @@ function App() {
         }
         setOverview(next);
       }
-      setResolution({ id, date, runView, result });
+      setResolution((previous) => ({ ...previous, result }));
     });
 
   // Finish the current metric pass before advancing. A later poll may bring
@@ -636,7 +665,7 @@ function App() {
   }, [chartOrder, inferenceUnit, inspectorOpen, range]);
 
   useEffect(() => {
-    if (runView !== 'overview' || !overview || !range || !nextRead || detailBusy || refresh.busy) return;
+    if (runView !== 'overview' || !resolved || !overview || !range || !nextRead || detailBusy || refresh.busy) return;
     const sampled = nextRead.startsWith(sampledPrefix);
     const background = nextRead !== nextDetail;
     const card = sampled ? nextRead.slice(sampledPrefix.length) : nextRead;
@@ -827,7 +856,7 @@ function App() {
   function progressForMetrics() {
     if (!overview || !range) {
       if (load.state === 'finding') return { label: 'Finding execution', percent: 0 };
-      if (load.state === 'overview') return { label: 'Loading timeline', percent: Math.floor(100 / dashboardReadSteps) };
+      if (needsTimeline && !timelineError) return { label: 'Loading timeline', percent: Math.floor(100 / dashboardReadSteps) };
       return null;
     }
     function fractionRead(id) {
@@ -864,9 +893,17 @@ function App() {
     <div className="app">
       <header className="top-bar">
         <div className="brand">
-          <img className="brand-mark" src={appBase + 'hublot.svg'} width="44" height="44" alt="" />
-          <div><h1>Hublot</h1><p>RL performance</p></div>
+          <img className="brand-mark" src={appBase + 'hublot.svg'} width="30" height="30" alt="" />
+          <h1>Hublot</h1>
         </div>
+        {resolved && <nav className="run-navigation" aria-label="Run views">
+          {[['overview', 'Overview'], ['buffer', 'Buffer'], ['rollouts', 'Rollouts']].map(([key, label]) =>
+            <a key={key} href={key === runView ? navigation.search
+              : key === 'rollouts' && rolloutLocation?.run === resolved.run.id
+                ? rolloutLocation.search : runViewLink(resolved.run.id, date, key, navigation.commitId)} onClick={followLink}
+              aria-current={runView === key ? 'page' : undefined}>{label}</a>)}
+        </nav>}
+        {resolved && <RunHeading model={model ?? resolved} />}
         <div className="top-controls">
           <form className="run-form" onSubmit={(event) => {
             event.preventDefault();
@@ -881,22 +918,12 @@ function App() {
         </div>
       </header>
       {inputError && <div className="form-error" role="alert">{inputError}</div>}
-      {resolved && <div className="run-banner">
-        <RunHeading model={model ?? resolved} />
-        <nav className="run-navigation" aria-label="Run views">
-          {[['overview', 'Overview'], ['buffer', 'Buffer'], ['rollouts', 'Rollouts']].map(([key, label]) =>
-            <a key={key} href={key === runView ? navigation.search
-              : key === 'rollouts' && rolloutLocation?.run === resolved.run.id
-                ? rolloutLocation.search : runViewLink(resolved.run.id, date, key, navigation.commitId)} onClick={followLink}
-              aria-current={runView === key ? 'page' : undefined}>{label}</a>)}
-        </nav>
-      </div>}
       {load.state !== 'ready' && <main className="empty">
         {load.state === 'idle' && <div className="empty-box">
           <h2>Open a run</h2>
           <p>Paste an exact run ID, Iris job path, or execution UID to inspect activity across the loop.</p>
         </div>}
-        {(load.state === 'finding' || load.state === 'overview') && <OpeningRun />}
+        {load.state === 'finding' && <OpeningRun />}
         {load.state === 'error' && <div className="empty-box">
           <div role="alert"><h2>Run unavailable</h2><p>{load.message}</p></div>
           {load.canSearchDate && <form className="lookup-date" onSubmit={(event) => {
@@ -917,18 +944,32 @@ function App() {
           </ul>}
         </div>}
       </main>}
-      {runView === 'buffer' && resolved && <main className="buffer-page">
-        <Suspense fallback={<p role="status">Opening buffer…</p>}>
-          <BufferReplay key={resolved.run.id} resolved={resolved} read={readForeground} />
-        </Suspense>
+      {needsTimeline && <main className="empty">
+        {timelineError ? <div role="alert">{timelineError} <button onClick={() => openRun(id, date)}>Retry</button></div> : <OpeningRun />}
       </main>}
-      {runView === 'rollouts' && resolved && <main className="rollouts-page">
-        <Suspense fallback={<p role="status">Opening Rollouts…</p>}>
-          <Rollouts setRolloutLocation={setRolloutLocation} ended={ended} runError={refresh.error} key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
-            read={readForeground} navigate={navigate} followLink={followLink} />
-        </Suspense>
-      </main>}
-      {runView === 'overview' && model && range && resolved && <main className="dashboard">
+      {resolved && <Activity mode={runView === 'buffer' ? 'visible' : 'hidden'}>
+        <main className="buffer-page">
+          <Suspense fallback={<p role="status">Opening buffer…</p>}>
+            <BufferReplay key={resolution.loadedAt} resolved={resolved} read={readForeground}
+              onOverview={() => {
+                setInspectorOpen(true);
+                setSelected('trainer');
+                navigate(runViewLink(resolved.run.id, date, 'overview', navigation.commitId));
+              }} />
+          </Suspense>
+        </main>
+      </Activity>}
+      {resolved && <Activity mode={runView === 'rollouts' ? 'visible' : 'hidden'}>
+        <main className="rollouts-page">
+          <Suspense fallback={<p role="status">Opening Rollouts…</p>}>
+            <Rollouts setRolloutLocation={setRolloutLocation} ended={ended || rolloutsEnded} runError={refresh.error}
+              key={resolution.loadedAt} run={resolved.run.id} date={date}
+              urlSearch={runView === 'rollouts' ? navigation.search : rolloutLocation?.search ?? ''}
+              read={readForeground} navigate={navigate} followLink={followLink} />
+          </Suspense>
+        </main>
+      </Activity>}
+      {model && range && resolved && <Activity mode={runView === 'overview' ? 'visible' : 'hidden'}><main className="dashboard">
         <LiveStatus ended={ended} paused={paused} checked={refresh.checked ?? checked} latest={resolved.latest_ms}
           retrying={refresh.retrying || detailLoad?.retrying || Boolean(nextRead && backgroundPace.current.retry)}
           partial={!!missingMetrics.length || model.run.driverReadFailed || model.run.phasesOnly || resolved.activity?.unavailable}
@@ -1016,7 +1057,7 @@ function App() {
           </aside>
         </div>
         {infoNode && <NodeInfo id={infoNode} model={model} onClose={() => setInfoNode(null)} />}
-      </main>}
+      </main></Activity>}
       {runView === 'overview' && metricsProgress && <MetricsProgress {...metricsProgress} />}
     </div>
   );

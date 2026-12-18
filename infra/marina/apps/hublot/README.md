@@ -9,6 +9,11 @@ by cluster. If automatic lookup fails, try the run's UTC start date. Links
 opened with a date keep it in the URL. If a name matches multiple executions,
 choose one by cluster and job. The time bar controls the chart range.
 
+Switching panes keeps the current run in tab memory for up to an hour.
+You can return to your charts, buffer position and last rollout page.
+Hidden panes stop polling. **Open run** starts a fresh read. Reloading
+or closing the tab clears the data.
+
 For active runs, **Overview** checks Finelog every 15 seconds after the
 previous check finishes. **Checked** shows the last successful check.
 **Latest activity** shows when the run last reported work. A worker
@@ -122,9 +127,9 @@ The graph reads up to
 twelve short slices, starting near recent activity. Open charts can read
 more samples while waiting for detail, up to 72 slices per overview.
 The first request reads up to four slices. Later requests read up to twelve
-and skip the intervening data. Background detail reads requests and token
-rates before inference timing and KV cache. Opening a tab brings its metrics
-forward in the queue. Selections over two hours start with a 20-minute page.
+and skip the intervening data. Request counts and token rates load
+automatically. Opening the timing or KV cache tab requests those counters.
+Selections over two hours start with a 20-minute page.
 Later pages cover up to two hours. Charts fill in as each page arrives.
 Each Marina worker runs one Hublot read at a time and waits at least two seconds
 after a background read before accepting another. Detail uses time buckets
