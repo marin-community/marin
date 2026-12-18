@@ -92,7 +92,7 @@ DEFAULT_SANDBOX_TTL_MINUTES = 360
 DEFAULT_AUTO_STOP_MINUTES = 30
 DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
 COMMAND_POLL_DELAY = 5 * 60
-COMMAND_POLL_INTERVAL = 5
+COMMAND_POLL_INTERVAL = 30
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
@@ -480,6 +480,10 @@ class DaytonaOutputUnavailable(ConnectionError):
     """A command ran, but its output could not be read back from the sandbox."""
 
 
+class _CommandShellGone(RuntimeError):
+    """The command shell died before its exit trap recorded a status."""
+
+
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
 
@@ -664,7 +668,7 @@ class DaytonaMachine(ProcessMachine):
         if CLAIMED_MARKER not in diagnostic.splitlines():
             # No earlier request started the command, so this response is the command's own.
             return response.exit_code, diagnostic
-        backoff = ExponentialBackoff(initial=0.5, maximum=COMMAND_POLL_INTERVAL, factor=2, jitter=0)
+        backoff = ExponentialBackoff(initial=0.5, maximum=5, factor=2, jitter=0)
         while True:
             code = await self._command_status(pidfile, completed)
             if code is not None:
@@ -685,7 +689,7 @@ class DaytonaMachine(ProcessMachine):
         if match is not None:
             return int(match.group(1))
         if re.search(rf"(?m)^{GONE_MARKER}$", status):
-            raise RuntimeError("Daytona command ended without an exit code")
+            raise _CommandShellGone("Daytona command ended without an exit code")
         return None
 
     async def _watch_command(self, pidfile: str, completed: str) -> ExecuteResponse:
@@ -697,6 +701,10 @@ class DaytonaMachine(ProcessMachine):
                     code = await self._command_status(pidfile, completed)
                 if code is not None:
                     return ExecuteResponse(exit_code=code, result="")
+            except _CommandShellGone:
+                # A killed shell leaves no exit file, but the pending exec can still report its signal status.
+                await asyncio.sleep(INTERRUPT_TIMEOUT)
+                raise
             except (DaytonaError, TimeoutError) as error:
                 # A failed probe says nothing about the pending exec or its command.
                 logger.warning("Cannot check a pending Daytona command: %s", type(error).__name__)
