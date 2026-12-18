@@ -227,7 +227,7 @@ def timeout_handler(signum, frame):
 class Capturing(list):
     def __enter__(self):
         self._stdout = sys.stdout
-        sys.stdout = self._stringio = StringIO()
+        sys.stdout = self._stringio = _TextStdout()
         # Make closing the StringIO a no-op
         self._stringio.close = lambda x: 1
         return self
@@ -280,6 +280,28 @@ def make_function(code: str) -> str:
         return main_code
     except Exception:
         return code
+
+
+class _BytesToText:
+    """Byte stream that decodes each write into a text stream."""
+
+    def __init__(self, text: StringIO):
+        self._text = text
+
+    def write(self, data: bytes) -> int:
+        self._text.write(data.decode())
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+
+class _TextStdout(StringIO):
+    """Captured stdout that also accepts bytes written to ``buffer``."""
+
+    def __init__(self):
+        super().__init__()
+        self.buffer = _BytesToText(self)
 
 
 class _TextStdin(StringIO):
