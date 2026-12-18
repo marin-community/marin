@@ -1,3 +1,5 @@
+import { share } from './findingLabels.js';
+
 const BUCKETS = ['<0', '0', '1', '2', '3', '4–7', '8+'];
 const MIN_WINDOW_STEPS = 2;
 const MIN_WINDOW_COUNT = 20;
@@ -69,16 +71,30 @@ export function lagAreaSeries(stats) {
   }] : []);
 }
 
-export function lagResumeChange(stats, boundaries, window) {
+function staleShare(rows) {
+  const total = rows.reduce((sum, row) => sum + row.total, 0);
+  const stale = rows.reduce((sum, row) => sum + row.distribution.at(-1).count, 0);
+  return rows.length >= MIN_WINDOW_STEPS && total >= MIN_WINDOW_COUNT ? stale / total : null;
+}
+
+function describeChange(before, after) {
+  if (before == null || after == null || Math.abs(after - before) < MIN_SHARE_CHANGE) return null;
+  const direction = after > before ? 'rose' : 'fell';
+  return { direction, before: share(before, 1), after: share(after, 1) };
+}
+
+export function lagTrendText(stats, boundaries, window) {
   const resume = boundaries.findLast((step) => step <= (stats.steps.at(-1)?.step ?? -Infinity));
-  if (resume == null) return null;
-  const rates = [resume - window, resume].map((start) => {
-    const rows = stats.steps.filter(({ step, lowCoverage }) => !lowCoverage && step >= start && step < start + window);
-    const total = rows.reduce((sum, row) => sum + row.total, 0);
-    const stale = rows.reduce((sum, row) => sum + row.distribution.at(-1).count, 0);
-    return rows.length >= MIN_WINDOW_STEPS && total >= MIN_WINDOW_COUNT ? stale / total : null;
-  });
-  const [before, after] = rates;
-  return before != null && after != null && Math.abs(after - before) >= MIN_SHARE_CHANGE
-    ? { before, after, resume } : null;
+  if (resume == null) return '';
+  const covered = stats.steps.filter(({ lowCoverage }) => !lowCoverage);
+  const before = staleShare(covered.filter(({ step }) => step >= resume - window && step < resume));
+  const after = staleShare(covered.filter(({ step }) => step >= resume && step < resume + window));
+  const latestRows = covered.filter(({ step }) => step >= resume + window).slice(-window);
+  const reset = describeChange(before, after);
+  const later = describeChange(after, staleShare(latestRows));
+  if (reset) {
+    const text = `Lag 8+ share ${reset.direction} from ${reset.before} to ${reset.after} after resume ${resume}`;
+    return later ? `${text}, then ${later.direction} to ${later.after} by step ${latestRows.at(-1).step}.` : text + '.';
+  }
+  return later ? `Lag 8+ share ${later.direction} from ${later.before} to ${later.after} by step ${latestRows.at(-1).step} after resume ${resume}.` : '';
 }

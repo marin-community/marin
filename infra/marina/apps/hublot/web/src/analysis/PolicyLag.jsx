@@ -78,7 +78,7 @@ export const PolicyLag = memo(function PolicyLag({ stats, selection, unit, bound
         ratio max={1} domain={domain} series={series} boundaries={boundaries} labelResumes directLabels tooltip={tooltip}
         select={inspect ? ({ value }) => inspect({ step: value[0], consumed: true }) : undefined} />
       <p className="analysis-note">Hover or tap a step for counts and quantiles.
-        {stats.steps.some((row) => row.lowCoverage) && ' Faded steps have stage evidence for fewer than half of archived rollouts at the matching lease step.'}
+        {stats.steps.some((row) => row.lowCoverage) && ' Hatched steps (grey strips) have stage evidence for fewer than half of archived rollouts at the matching lease step.'}
       </p>
     </> : <p className="analysis-note">No policy lag observations in this range.</p>}
   </div>;

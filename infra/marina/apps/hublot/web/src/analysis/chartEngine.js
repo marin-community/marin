@@ -39,15 +39,21 @@ function stroke(ctx, x, y, endX, endY) {
   ctx.stroke();
 }
 
-function fillHatch(ctx, left, top, width, height, color) {
+function fillHatch(ctx, left, top, width, height, colors, opacity = 1, spacing = 5) {
   ctx.save();
   ctx.beginPath();
   ctx.rect(left, top, width, height);
   ctx.clip();
-  ctx.strokeStyle = color;
   ctx.lineWidth = .75;
-  for (let offset = -height; offset < width; offset += 5) {
-    stroke(ctx, left + offset, top + height, left + offset + height, top);
+  ctx.globalAlpha = opacity;
+  for (const [index, color] of colors.entries()) {
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    for (let offset = -height + index * spacing; offset < width; offset += spacing * colors.length) {
+      ctx.moveTo(left + offset, top + height);
+      ctx.lineTo(left + offset + height, top);
+    }
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -101,7 +107,8 @@ function* drawArea(ctx, row, px, py, start, end, color) {
 }
 
 export function* drawChart(canvas, options, hits) {
-  const { series, width, height, domain, x, y, format, colors, boundaries, labelResumes, directLabels, threshold, max, ratioAxis } = options;
+  const { series, width, height, domain, x, y, format, colors, boundaries, labelResumes, directLabels, threshold, max, ratioAxis,
+    coverageColors } = options;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(width * pixelRatio);
   canvas.height = Math.round(height * pixelRatio);
@@ -113,7 +120,7 @@ export function* drawChart(canvas, options, hits) {
   const areas = series.filter((row) => row.type === 'area');
   const labelWidth = directLabels ? (areas.length ? 58 : width > 500 ? 126 : 74) : 0;
   const left = areas.length ? 38 : 52, right = width - (ratioAxis ? 48 : 12) - labelWidth;
-  const top = labelResumes ? 38 : 25, bottom = height - 31;
+  const top = labelResumes ? 38 : 25, bottom = height - (areas.length ? 35 : 31);
   const [xMin, xMax, yMin, yMax] = extents(series);
   const [start, end] = domain?.[0] < domain?.[1] ? domain : [xMin, xMax];
   const limit = Math.max(yMax, ...(threshold?.data ?? []).map((mark) => (mark.yAxis ?? 0) * 1.03));
@@ -144,12 +151,20 @@ export function* drawChart(canvas, options, hits) {
     if (labelWidth && point) labels.push({ name: row.name, color, point });
   }
   const areaPoints = areas[0]?.data ?? [];
-  ctx.fillStyle = '#ffffff80';
+  const coverageRanges = [];
   for (const point of areaPoints) {
     const [step, share] = valueOf(point);
     if (!point.lowCoverage || !Number.isFinite(share) || step < start || step > end) continue;
     const from = px(Math.max(start, step - .5)), to = px(Math.min(end, step + .5));
-    ctx.fillRect(from, top, to - from, bottom - top);
+    const previous = coverageRanges.at(-1);
+    if (previous && previous[1] === from) previous[1] = to;
+    else coverageRanges.push([from, to]);
+  }
+  for (const [from, to] of coverageRanges) {
+    fillHatch(ctx, from, top, to - from, bottom - top, coverageColors.slice(0, 2), .65, 6);
+    ctx.fillStyle = coverageColors[2];
+    ctx.fillRect(from, bottom + 2, to - from, 3);
+    yield;
   }
   ctx.lineWidth = 1;
   ctx.textAlign = 'right';
@@ -179,7 +194,7 @@ export function* drawChart(canvas, options, hits) {
   }
   if (first !== last) xTicks.push(last);
   for (const value of xTicks) {
-    ctx.fillText(options.formatX(value === 0 ? 0 : value), px(value), bottom + 10);
+    ctx.fillText(options.formatX(value === 0 ? 0 : value), px(value), bottom + (areas.length ? 14 : 10));
   }
   ctx.fillText(x, (left + right) / 2, height - 7);
   ctx.textAlign = 'left';
@@ -256,7 +271,7 @@ export function* drawChart(canvas, options, hits) {
         const [barLeft, barRight] = barBounds(at, barWidth, left, right);
         ctx.fillStyle = color;
         ctx.fillRect(barLeft, upper, barRight - barLeft, lower - upper);
-        if (row.itemStyle?.hatch) fillHatch(ctx, barLeft, upper, barRight - barLeft, lower - upper, row.itemStyle.hatch);
+        if (row.itemStyle?.hatch) fillHatch(ctx, barLeft, upper, barRight - barLeft, lower - upper, [row.itemStyle.hatch]);
         hits.push({ x: barLeft, y: upper, width: barRight - barLeft, height: lower - upper, seriesName: row.name, data: point, value });
       } else if (row.type !== 'bar') {
         const vertical = py(yValue, second);

@@ -113,9 +113,11 @@ export function Chart({ title, series, select, x = 'Lease step', y = '', ratio =
       hover(null);
       canvas.dataset.painted = 'false';
     }
+    const style = area ? getComputedStyle(canvas) : null;
     const drawing = drawChart(canvas, {
       ...size, domain, series, x, y, format: ratio ? (value) => axisPercent.format(value) : display, formatX: display,
       max, ratioAxis, threshold, colors,
+      coverageColors: style ? ['--navy', '--line', '--muted'].map((name) => style.getPropertyValue(name).trim()) : undefined,
       labelResumes, directLabels,
       boundaries: boundaries.filter((step) => !domain || step >= domain[0] && step <= domain[1]),
     }, points);

@@ -3,7 +3,7 @@ import { Chart, display, groupLabel, Keys, label, line, Missing, Panel, percent,
 import { largestExcess, share, STAGES } from './findingLabels.js';
 import { GRAD_SPIKE_Z, VERL_ESS, VERL_KL } from './runHealth.js';
 import { groupSmallSegments } from './barGeometry.js';
-import { lagResumeChange, summarizePolicyLag } from './policyLag.js';
+import { lagTrendText, summarizePolicyLag } from './policyLag.js';
 import { PolicyLag } from './PolicyLag.jsx';
 
 const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -247,13 +247,12 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain,
     : metric === 'ess_fraction' && minimum < VERL_ESS
       ? `Effective sample size fell to ${percent(minimum)} of the batch.`
       : null;
-  const change = lagResumeChange(lag, data.boundaries, data.lagWindow);
-  const trend = change ? ` Lag 8+ share ${change.after > change.before ? 'rose' : 'fell'} from ${share(change.before, 1)} to ${share(change.after, 1)} after resume ${change.resume}.` : '';
-  const takeaway = lag.total ? `${share(lag.older, lag.total)} of consumed ${data.lag_unit} used an older model version. Typical lag ${lag.median}.${trend}`
+  const trend = lagTrendText(lag, data.boundaries, data.lagWindow);
+  const takeaway = lag.total ? `${share(lag.older, lag.total)} of consumed ${data.lag_unit} used an older model version. Typical lag ${lag.median}.${trend ? ' ' + trend : ''}`
     : 'No policy lag observations in this range.';
   return <Panel id="analysis-mismatch" title="How closely do sampling and training agree?"
     guide="Lag counts model versions. Mismatch compares the sampler’s probabilities with the trainer’s."
-    help={`Lag change compares recorded shares within ${data.lagWindow} steps either side of the resume, excluding low stage coverage.${data.unit_ppo_ratio ? ' Recorded updates use one optimizer step per batch and a PPO ratio of 1.' : ''}`}
+    help={`Lag change compares ${data.lagWindow}-step windows around the resume, followed by up to the last ${data.lagWindow} later covered steps. Low stage coverage is excluded.${data.unit_ppo_ratio ? ' Recorded updates use one optimizer step per batch and a PPO ratio of 1.' : ''}`}
     takeaway={takeaway}>
     <PolicyLag stats={lag} selection={lagSelection} unit={data.lag_unit} boundaries={data.boundaries}
       inspect={byRollout ? inspect : undefined} runDomain={domain} />

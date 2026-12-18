@@ -12,7 +12,7 @@ import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLin
 import { cardCopy, trendText } from '../src/analysis/findingCopy.js';
 import { largestExcess } from '../src/analysis/findingLabels.js';
 import { optimizerHealth, policyHealth } from '../src/analysis/runHealth.js';
-import { lagAreaSeries, lagResumeChange, summarizePolicyLag } from '../src/analysis/policyLag.js';
+import { lagAreaSeries, lagTrendText, summarizePolicyLag } from '../src/analysis/policyLag.js';
 import { barCountForWidth, groupSmallSegments } from '../src/analysis/barGeometry.js';
 import { drawChart } from '../src/analysis/chartEngine.js';
 
@@ -56,49 +56,85 @@ test('policy lag uses exact count-weighted distances within the selected optimiz
   assert.equal(areas[0].data[0].value[1], 2 / 6);
   assert.equal(areas.at(-1).data[1].value[1], 4 / 5);
 
-  const polygons = [], fades = [], hits = [];
-  let path;
-  const context = {
-    scale() {}, setLineDash() {}, beginPath() { path = []; },
-    moveTo(x, y) { path.push([x, y]); }, lineTo(x, y) { path.push([x, y]); },
-    closePath() {}, stroke() {}, fillText() {},
-    fill() { polygons.push(path.slice()); }, fillRect(x, y, width, height) { fades.push({ x, y, width, height }); },
-  };
+  function render(series) {
+    const polygons = [], strips = [], hatches = [], hits = [];
+    let path, rectangle, clipping, previous;
+    const context = {
+      globalAlpha: 1,
+      scale() {}, setLineDash() {}, beginPath() { path = []; },
+      moveTo(x, y) { path.push([x, y]); }, lineTo(x, y) { path.push([x, y]); },
+      closePath() {}, fillText() {},
+      save() { previous = { clipping, alpha: this.globalAlpha }; },
+      restore() { clipping = previous.clipping; this.globalAlpha = previous.alpha; },
+      rect(x, y, width, height) { rectangle = { x, y, width, height }; },
+      clip() { clipping = rectangle; },
+      stroke() {
+        if (clipping) hatches.push({ ...clipping, color: this.strokeStyle, alpha: this.globalAlpha, path: path.slice() });
+      },
+      fill() { polygons.push({ path: path.slice(), color: this.fillStyle, alpha: this.globalAlpha }); },
+      fillRect(x, y, width, height) { strips.push({ x, y, width, height, color: this.fillStyle, alpha: this.globalAlpha }); },
+    };
+    for (const _ of drawChart({ getContext: () => context }, {
+      series, domain: [.5, 4.5], width: 334, height: 252, x: 'Optimizer step', y: 'Share',
+      format: String, formatX: String, boundaries: [], colors: ['#e1eef5', '#549cba', '#236d96', '#123e65'],
+      coverageColors: ['#152b40', '#d4dfe9', '#566b7d'], max: 1,
+    }, hits)) {}
+    return { polygons, strips, hatches, hits };
+  }
   const previous = globalThis.window;
   globalThis.window = { devicePixelRatio: 1 };
   try {
-    for (const _ of drawChart({ getContext: () => context }, {
-      series: areas, domain: [.5, 4.5], width: 334, height: 252, x: 'Optimizer step', y: 'Share',
-      format: String, formatX: String, boundaries: [], colors: ['#125643'], max: 1,
-    }, hits)) {}
+    const { polygons, strips, hatches, hits } = render(areas);
+    const unmarked = render(areas.map((row) => ({ ...row, data: row.data.map((point) => ({ ...point, lowCoverage: false })) })));
     assert.deepEqual(hits.map(({ value }) => value[0]), [1, 2, 4]);
     assert.ok(hits.every(({ width, height }) => width === 71 && height > 100));
     assert.equal(polygons.length, 2 * areas.length);
-    for (const polygon of polygons) {
-      const xs = polygon.map(([x]) => x);
+    for (const { path } of polygons) {
+      const xs = path.map(([x]) => x);
       assert.ok(Math.max(...xs) <= 180.001 || Math.min(...xs) >= 250.999);
     }
-    assert.equal(fades.length, 1);
-    assert.deepEqual([fades[0].x, fades[0].width], [hits[1].x, hits[1].width]);
+    assert.deepEqual(polygons, unmarked.polygons);
+    assert.deepEqual([...new Set(polygons.map(({ color, alpha }) => [color, alpha].join('/')))],
+      ['#e1eef5/1', '#549cba/1', '#236d96/1', '#123e65/1']);
+    assert.deepEqual(unmarked.hatches, []);
+    assert.deepEqual(unmarked.strips, []);
+    const { x, y, width, height } = hits[1];
+    assert.deepEqual(strips, [{ x, y: y + height + 2, width, height: 3, color: '#566b7d', alpha: 1 }]);
+    assert.deepEqual(hatches.map(({ path, ...rest }) => rest), [
+      { x, y, width, height, color: '#152b40', alpha: .65 },
+      { x, y, width, height, color: '#d4dfe9', alpha: .65 },
+    ]);
+    assert.ok(hatches.every(({ path }) => path.length > 2 && path[0][0] !== path[1][0] && path[0][1] !== path[1][1]));
   } finally {
     globalThis.window = previous;
   }
 });
 
-test('lag resume change weights covered windows and omits incomplete or steady comparisons', () => {
+test('lag trend describes the resume and later covered steps independently', () => {
   const events = [
     { step: 1, lag: 0, count: 90 }, { step: 1, lag: 9, count: 10 },
     { step: 2, lag: 0, count: 20 }, { step: 2, lag: 8, count: 30 },
     { step: 3, lag: 10, count: 100 },
     { step: 4, lag: 0, count: 12 }, { step: 4, lag: 8, count: 18 },
     { step: 5, lag: 0, count: 28 }, { step: 5, lag: 8, count: 42 },
+    { step: 7, lag: 8, count: 100 },
+    { step: 8, lag: 8, count: 100 },
+    { step: 9, lag: 0, count: 10 },
+    { step: 10, lag: 0, count: 30 }, { step: 10, lag: 8, count: 10 },
+    { step: 11, lag: 8, count: 100 },
+    { step: 12, lag: 0, count: 40 }, { step: 12, lag: 8, count: 10 },
+    { step: 13, lag: 8, count: 100 },
   ];
-  const stats = summarizePolicyLag(events, [], {}, [3]);
-  assert.deepEqual(lagResumeChange(stats, [4], 3), { before: 40 / 150, after: 60 / 100, resume: 4 });
-  const narrow = summarizePolicyLag(events, [], { first: 2 }, [3]);
-  assert.equal(lagResumeChange(narrow, [4], 3), null);
-  const steady = summarizePolicyLag(events.map((row) => ({ ...row, lag: 0 })), [], {}, [3]);
-  assert.equal(lagResumeChange(steady, [4], 3), null);
+  const low = [3, 8, 11, 13];
+  const stats = summarizePolicyLag(events, [], {}, low);
+  assert.equal(lagTrendText(stats, [4], 3),
+    'Lag 8+ share rose from 26.7% to 60% after resume 4, then fell to 20% by step 12.');
+  const narrow = summarizePolicyLag(events, [], { first: 2 }, low);
+  assert.equal(lagTrendText(narrow, [4], 3), 'Lag 8+ share fell from 60% to 20% by step 12 after resume 4.');
+  const early = summarizePolicyLag(events, [], { last: 7 }, low);
+  assert.equal(lagTrendText(early, [4], 3), 'Lag 8+ share rose from 26.7% to 60% after resume 4.');
+  const steady = summarizePolicyLag(events.map((row) => ({ ...row, lag: 0 })), [], {}, low);
+  assert.equal(lagTrendText(steady, [4], 3), '');
 });
 
 test('small stack segments conserve counts and dense stop bins retain eight pixels at the final edge', () => {
