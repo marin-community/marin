@@ -9,7 +9,6 @@ data:
   train_data: ["${oc.env:HOME}/data/gsm8k/train.parquet"]
   val_data: ["${oc.env:HOME}/data/gsm8k/validation.parquet"]
   shuffle: true
-  preference_pair_format: text # text completions or tokenized conversations with assistant masks
   sampling:
     kind: null # null = seeded passes (data.shuffle); domain-weighted|naive|thompson|learnability|grade-uniform|grade-adaptive|grade-prior
     domain_weights: {} # exact teacher-route mixture in every train_batch_size prompts drawn when kind=domain-weighted
@@ -42,7 +41,6 @@ trainer:
   # Best selection queues only the final export, after the last evaluation.
   hf_export_checkpoint: latest  # latest or best native checkpoint for HF export
   batch_builder: driver  # driver, worker
-  evaluation_runner: training # task selects generated validation for offline preference training
   trajectory_selector:
     type: null # null | best_of_n; selection runs after reward postprocessing and before teacher scoring
   # light is the shared default: fatal Python stacks, bounded NCCL flight recording,
@@ -176,14 +174,10 @@ trainer:
     # FTPOConfig owns the defaults. policy_loss_type=ftpo selects standalone
     # supervision; ftpo.auxiliary_weight adds it to a task-reward policy loss.
     ftpo: {}
-    # DPO pairing parameters; set policy_loss_type=dpo (and loss_reduction=pair_mean,
-    # environment.env_class=preference_pair) to activate.
-    dpo:
-      beta: 0.1
-      label_smoothing: 0.0
     loss_reduction: "token_mean"
     grpo_norm_by_std: true
     rloo_n_filter_zero_reward_groups: true
+    rloo_clamp_all_fail_positive_advantage: false
     gamma: 1.0
     eps_clip_low: 0.2
     eps_clip_high: 0.2
@@ -226,10 +220,13 @@ trainer:
   rollout_buffer:
     # How many steps the generating policy may lag the step that trains on its group. colocate_all requires 0.
     max_staleness_steps: 0
+    # Maximum outstanding prompt groups in units of training batches, including the current batch.
+    # Defaults to max_staleness_steps + 1. A smaller window lets late rolling groups keep their original deadline.
+    dispatch_batches: null
     # How committed groups form batches when max_staleness_steps > 0. full_batch trains each step on exactly the
     # groups leased for it, waiting for the slowest, so training never favors rollouts that finish quickly. rolling
-    # fills each batch in commit order and regenerates groups that miss the staleness window, so a slow rollout never
-    # blocks training, but quick rollouts train more often and at lower staleness.
+    # fills slots in commit order within each family when groups_per_family is set, or across the whole batch
+    # otherwise. This favors quick rollouts. The loader retries prompts that miss the staleness window.
     batch_policy: full_batch
     # How many times in a row rolling regenerates a prompt whose group missed the staleness window; after that the
     # prompt waits until the prompt order offers it again.
@@ -238,8 +235,11 @@ trainer:
     # prompt may produce before it sits out 10 training steps. Each pool keeps enough eligible prompts to fill its
     # open batches and one spare.
     max_unusable_groups: 3
-    # Cap on prompt groups generating at once. Iris defaults to 1.5 training batches, rounded up.
-    # Elsewhere null bounds generation only by staleness.
+    # group frees capacity on commit. completion starts a prompt when a full group's worth of responses
+    # have finished across any prompts. Both train only complete groups.
+    refill: group
+    # Generation capacity in prompt groups. Iris defaults to 1.5 training batches, rounded up.
+    # Elsewhere null bounds generation only by the dispatch window.
     max_in_flight: null
     # Directory, usually an S3 prefix, that holds each trainable group as its own object; a checkpoint then
     # records URIs instead of copying groups. Nothing deletes the objects, so use an expiring prefix. null keeps
@@ -309,6 +309,8 @@ trainer:
   # Deterministically sample this many validation prompts. Null evaluates the
   # complete validation dataset.
   eval_num_prompts: null
+  # Let active training requests finish alongside evaluation while new dispatch stays paused.
+  overlap_eval_with_rollouts: false
   eval_before_train: true
   eval_interval: 5
   preflight_gate:
@@ -338,12 +340,9 @@ trainer:
 
 generator:
   model_loading: stream # stage_local copies immutable model weights before Ray starts on each node
-  model_name: ${trainer.policy.model.path}
   model_dtype: "bfloat16"
   timeout_multiplier: 1.0
   engine_init_timeout_seconds: 1800
-  # TOPOLOGY-SENSITIVE: switching between local and remote engines adds or removes the local rollout resource pool.
-  # Wrappers must update endpoint configuration and the compiled physical plan at the same time.
   run_engines_locally: true
   # TOPOLOGY-SENSITIVE: this is a replica count; local disaggregated launchers compile replica geometry into a packed
   # whole-node rollout pool. Wrappers must not assume that changing replicas leaves the requested gang unchanged.
@@ -394,7 +393,6 @@ generator:
   inference_stats_interval: 1
   gpu_memory_utilization: 0.8
   max_num_seqs: 1024
-  remote_inference_engine_urls: ["127.0.0.1:8001"]
   enable_http_endpoint: false
   http_endpoint_host: "127.0.0.1"
   http_endpoint_port: 8000
@@ -423,7 +421,6 @@ generator:
   # SkyRL mirrors pinned Hugging Face drafts and streams object-store checkpoints into vLLM through Run:ai.
   speculative_decoding: null
 
-  override_existing_update_group: "auto"
   # Objectives that consume rollout logprobs use processed probabilities and
   # require full-distribution, temperature-only sampling.
   sampling_params:
@@ -455,6 +452,15 @@ generator:
 
   eval_n_samples_per_prompt: 1
 
+  loop_judge:
+    enabled: false
+    penalty: 1.0
+    # Terminal-reward floor for judged failed rows; 0 disables the floor.
+    reward_floor: -2.0
+    max_concurrent: 4
+    # Judge a masked wall-clock timeout and un-mask it when the verdict flags a loop; requires whole-trajectory projection.
+    judge_masked_timeouts: false
+    trace_root: ""
   trajectory_reward_shaping:
     schema_version: 3
     enabled: false
@@ -500,36 +506,14 @@ generator:
       # `rollout` subtracts it once from the reward. `marker` subtracts it from the loop credit at the token
       # where each span goes wrong, or charges the reward when a violation has no such token.
       target: rollout
-
-  # Sampled export for static preference pairs.
-  trajectory_retention:
-    enabled: true
-    output_path: ${trainer.export_path}/training_trajectories
-    # The initiator names the run so retained trajectories and telemetry share an identity.
-    run_id: "${oc.env:SKYRL_RUN_ID,${trainer.run_name}}"
-    phases: [train]
-    sample_count_per_step: 1
-    sample_fraction: 0.0
-    # null uses sample_fraction for evaluation as well.
-    eval_sample_fraction: null
-    always_retain_failures: true
-    always_retain_non_terminating: true
-    always_retain_loops: true
-    accepted_stop_reasons: ${generator.trajectory_reward_shaping.non_termination.accepted_stop_reasons}
-    reward_below: null
-    reward_above: null
-    # Set either bound to null to make that dimension unlimited.
-    max_bytes_per_step: 838860800
-    max_bytes_per_run: 26843545600
-    required: false
-    publish_timeout_seconds: 120
-    shutdown_timeout_seconds: 30
-    model_path: ${trainer.policy.model.path}
-    model_source_identity: ${trainer.policy.model.source_identity}
-    # Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance.
-    model_checkpoint_step: null
-    resume_path: ${trainer.resume_path}
-    inference_backend: ${generator.backend}
+    closure_compiler:
+      # Failed-only token penalties; max_penalty=0 collects diagnostics without charging them.
+      enabled: false
+      markup_weight: 0.25
+      json_weight: 0.25
+      schema_weight: 0.15
+      stray_weight: 0.1
+      max_penalty: 1.0
 
   apply_overlong_filtering: false
 
@@ -549,8 +533,10 @@ trajectory_runner:
   max_concurrent_tasks: 1024
   # Training machine trajectories across the rollout worker pool, with at least one slot per worker.
   max_concurrent_training_machine_tasks: null
-  # One worker pool executes all task families on the trainer's node.
+  # One worker pool executes all task families.
   rollout_workers:
+    # Pin workers to the driver or spread them across Ray nodes with a shared trainer.export_path.
+    placement: driver
     num_workers: 4
     cpus_per_worker: 8
     executor_threads: 256 # Default thread pool for blocking task operations.

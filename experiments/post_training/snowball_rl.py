@@ -25,6 +25,7 @@ from skyrlrecipe.sampling import EvalSamplingParams
 
 from experiments.post_training import rl
 from experiments.post_training.rl_agentic_recipe import (
+    IMAGE_SANDBOX_DEPLOYMENT,
     NO_AGENTIC_TASKS,
     NO_IMAGE_SANDBOX,
     agentic_limits,
@@ -37,6 +38,7 @@ from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
+    Draft,
     Evaluation,
     Generation,
     Layout,
@@ -53,20 +55,18 @@ from experiments.post_training.task_curation.selection import (
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
 )
+from experiments.post_training.task_sets import task_set_ref
 
 SEED = 20261020
 MODEL_ID = "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
 MODEL_REVISION = "fe666478454e79fe6027a0bab0388d9abd68f51a"
 MODEL_URI = "s3://marin-us-east-02a/models/open-athena--Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
-DEFAULT_SELECTION_VERSION = "2026.11.25.1"
-DEFAULT_EVAL_LITE_NAME = "eval-lite"
-DEFAULT_EVAL_LITE_VERSION = "2026.11.25.1"
 EVAL_REPLY_TOKENS = 8192
 _RENO_CLUSTER = "cw-rno2a"
-_DEFAULT_TASKS = f"snowball-100k@{DEFAULT_SELECTION_VERSION}"
-_DEFAULT_EVAL_LITE = f"{DEFAULT_EVAL_LITE_NAME}@{DEFAULT_EVAL_LITE_VERSION}"
+_DEFAULT_TASKS = task_set_ref("snowball-100k")
+_DEFAULT_EVAL_LITE = task_set_ref("eval-lite", "eval_lite")
 
-_DSPARK = sections.SpeculatorModel(
+_DSPARK = sections.DraftModel(
     source_uri="hf://atutej/dspark_grug-67b-a2b-datakit-sft-dr-doom_datakit-sft-mix_targetgen-warm80k-20261020",
     source_identity="d22f4f21ce5cc0968dfd8e2c0d06aaf4adacbbf2",
 )
@@ -189,7 +189,7 @@ P40 = Layout(
     host_disk="2TB",
     priority="interactive",
     coordinator_timeout_hours=72,
-    job_timeout_seconds=72 * 3600,
+    job_timeout_seconds=12 * 3600,
 )
 
 E8 = replace(
@@ -278,7 +278,7 @@ _snowball = partial(
     Preset,
     tasks=_DEFAULT_TASKS,
     model=_DEFAULT_MODEL,
-    speculative_decoding_model=_DSPARK,
+    default_draft=Draft("dspark-dr-doom", target=_DEFAULT_MODEL.step, model=_DSPARK),
     seed=SEED,
     sample_namespace="datasets/snowball-rl",
     wandb_entity="marin-community",
@@ -289,8 +289,7 @@ _snowball = partial(
 
 _LEARNING_MEDIUM = _snowball(
     held_out_tasks=_DEFAULT_EVAL_LITE,
-    checkpoints="best",
-    export="best",
+    checkpoints="none",
     name="learning-medium",
     recipe=replace(
         _REPORTING_P40,
@@ -308,7 +307,6 @@ _LEARNING_MEDIUM = _snowball(
     owned_keys=_OWNED_KEYS,
     updates=25,
     measured=range(21, 26),
-    checkpoint_every=26,
     accepts_init=True,
     data_settings=frozenset({"shuffle", "sampling"}),
     evaluations=(replace(EVALUATIONS["eval_lite"], at_start=True),),
@@ -358,6 +356,7 @@ _TRAIN_LONG = _snowball(
     owned_keys=_OWNED_KEYS,
     updates=100,
     measured=range(1, 101),
+    budget="about 6 h; about 230 H100-h",
     tasks_input="optional",
     accepts_init=True,
     checkpoint_every=10,
@@ -553,6 +552,13 @@ _PRESETS = (
     replace(
         _TRAIN_LONG,
         name="train-long-checkpoint-eval",
+        # Eleven agentic checkpoint evaluations of about 47 minutes each run inside the training job.
+        recipe=replace(
+            _TRAIN_LONG.recipe,
+            config=_TRAIN_LONG.recipe.config.merge(IMAGE_SANDBOX_DEPLOYMENT),
+            layout=replace(_TRAIN_LONG.recipe.layout, job_timeout_seconds=24 * 3600),
+        ),
+        budget="about 14 h; about 570 H100-h plus Daytona sandboxes",
         checkpoint_evaluation=CHECKPOINT_EVALUATION,
         gaps=(*_TRAIN_LONG.gaps, "agentic-eval-on-daytona"),
     ),

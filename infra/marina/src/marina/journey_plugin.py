@@ -39,7 +39,7 @@ VIEWPORT = {"width": 1280, "height": 900}
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("marina journeys")
     group.addoption(APPS_DIR_OPTION, default=None, help="Apps directory the kernel serves.")
-    group.addoption(DATA_ROOT_OPTION, default=None, help="Data root (directory or gs:// URL).")
+    group.addoption(DATA_ROOT_OPTION, default=None, help="Data root (directory or s3:// URL).")
     group.addoption(SHOTS_OPTION, default=None, help="Where screenshots and videos go.")
     group.addoption(VIDEO_OPTION, action="store_true", default=False, help="Record a video per spec.")
     group.addoption(HEADED_OPTION, action="store_true", default=False, help="Show the browser.")
@@ -92,7 +92,6 @@ def marina_kernel(request: pytest.FixtureRequest, marina_database: DatabaseSpec)
     install_preview_sources(apps_dir, marina_database)
     config = MarinaConfig(
         data_root=data_root,
-        iap_audience=None,
         database=marina_database,
     )
     with running_kernel(config) as kernel:

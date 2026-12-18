@@ -11,25 +11,27 @@ import pytest
 from evalrecords.records import (
     CuratedAgentRef,
     CuratedSettings,
-    TaskImageBuild,
-    TaskMachineBackend,
     TaskMachineSettings,
 )
+from iris.client.client import JobFailedError, TaskLogEntry
+from iris.cluster.types import JobName
+from iris.resources.state import JobState
 from iris.rpc import job_pb2
-from marin.evaluation.dataset_evaluator import DatasetEvaluator, runtime_config
+from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS, DatasetEvaluator, runtime_config
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig, load_model_config
+from marin.evaluation.runner import EvaluationError
 from marin.evaluation.task_worker import (
-    DAYTONA_API_KEY,
-    DAYTONA_EGRESS,
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
-    machine_factories,
 )
 from marin.inference.types import InferenceBackendState
 from openai import OpenAI
+from rigging.timing import Timestamp
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
-from shellbox.backends.daytona.connection import DaytonaConnection
+from shellbox.deployment import DAYTONA_EGRESS
+from shellbox.machine import Backend
 
 from experiments.evaluation.evals import resolve_evaluations
 from experiments.evaluation.launch import LaunchSpec, prepare_evaluation_batch
@@ -117,6 +119,7 @@ def test_frontierscience_worker_receives_named_judge(track, tmp_path, created, s
     assert submitted["environment"].secrets[JUDGE_API_KEY] == "fixture-key"
     assert submitted["environment"].secrets[JUDGE_ENDPOINT] == "https://api.together.xyz/v1"
     assert config.judge.default_model == "openai/gpt-oss-120b"
+    assert submitted["container_profile"] == job_pb2.CONTAINER_PROFILE_USERNS
 
 
 def test_context_admission_uses_server_limit_and_resume_identity_ignores_server_timestamp(created):
@@ -160,42 +163,33 @@ def test_runs_take_terminus_reasoning_replay_from_the_models_catalog_entry(
     assert ("terminus_interleaved_thinking" in config.model_dump(mode="json")) is interleaved
 
 
-@pytest.mark.parametrize("backend", list(TaskMachineBackend))
+@pytest.mark.parametrize("backend", CURATED_IMAGE_BACKENDS)
 def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_for_daytona(created, submitted, backend):
     model = replace(MODEL, serve=ServeConfig(max_model_len=SERVED_CONTEXT))
     settings = CuratedSettings(task_machine=TaskMachineSettings(backend=backend, cpus=2, memory_mb=4096))
     evaluator = DatasetEvaluator(("s3://corpora/agent",), model, settings, agent=AGENT)
-    daytona = backend is TaskMachineBackend.DAYTONA
+    daytona = backend is Backend.DAYTONA
     # The launcher grants the eval-org key only to Daytona evaluations.
-    env_vars = {DAYTONA_API_KEY: "eval-org-key"} if daytona else {}
+    env_vars = {DAYTONA_EVAL_API_KEY_ENV: "eval-org-key"} if daytona else {}
 
     evaluator(SESSION, "s3://results/agent", env_vars, backend_state=lambda: InferenceBackendState.READY)
 
     _, args, _ = submitted["entrypoint"].resolve()
     task_machine = args[2].task_machine
-    assert (task_machine.backend, task_machine.cpus, task_machine.memory_mb) == (backend, 2, 4096)
+    assert (args[2].deployment.order[0], task_machine.cpus, task_machine.memory_mb) == (backend, 2, 4096)
     assert submitted["tags"] == job_pb2.JobTags(category="evaluation")
     environment = submitted["environment"]
-    assert (environment.secrets.get(DAYTONA_API_KEY) == "eval-org-key") is daytona
+    assert (environment.secrets.get(DAYTONA_EVAL_API_KEY_ENV) == "eval-org-key") is daytona
     assert (tuple(submitted["egress_allow"]) == DAYTONA_EGRESS) is daytona
     assert ("daytona" in environment.setup_scripts[0]) is daytona
-
-
-@pytest.mark.parametrize("image_build", list(TaskImageBuild))
-def test_daytona_task_machines_get_images_as_the_settings_select(created, image_build):
-    # The Daytona factory needs the optional Daytona SDK (marin-core's daytona extra).
-    daytona_machine = pytest.importorskip("shellbox.backends.daytona.machine")
-    settings = CuratedSettings(task_machine=TaskMachineSettings(image_build=image_build))
-
-    config = runtime_config(MODEL, settings, SESSION)
-    factories = machine_factories(config, DaytonaConnection(api_key="eval-org-key"))
-
-    assert factories["daytona"].image_build is daytona_machine.DaytonaImageBuild(image_build.value)
+    assert submitted["container_profile"] == job_pb2.CONTAINER_PROFILE_USERNS
 
 
 def test_agent_worker_receives_task_secrets_as_secrets_its_run_may_resolve(created, submitted):
     model = replace(MODEL, serve=ServeConfig(max_model_len=SERVED_CONTEXT))
-    settings = CuratedSettings(task_machine=TaskMachineSettings(backend=TaskMachineBackend.LOCAL))
+    settings = CuratedSettings(
+        task_machine=TaskMachineSettings(backend=Backend.LOCAL), agent_timeout=900, max_attempts=1
+    )
     evaluator = DatasetEvaluator(
         ("s3://corpora/agent",), model, settings, agent=AGENT, task_secrets=("SEC_EDGAR_API_KEY",)
     )
@@ -209,6 +203,7 @@ def test_agent_worker_receives_task_secrets_as_secrets_its_run_may_resolve(creat
 
     _, args, _ = submitted["entrypoint"].resolve()
     assert args[2].task_secrets == ("SEC_EDGAR_API_KEY",)
+    assert (args[2].agent_timeout, args[3]) == (900, 1)
     environment = submitted["environment"]
     assert environment.secrets["SEC_EDGAR_API_KEY"] == "edgar-key"
 
@@ -220,3 +215,31 @@ def test_agent_worker_rejects_a_server_window_other_than_the_planned_one(created
     with pytest.raises(ValueError, match="planned agent window"):
         evaluator(SESSION, "s3://results/agent", {}, backend_state=lambda: InferenceBackendState.READY)
     assert submitted == {}
+
+
+def test_failed_curated_worker_keeps_iris_log_text(created, monkeypatch):
+    job_id = JobName.from_wire("/test/eval")
+
+    def wait(**_kwargs):
+        raise JobFailedError(job_id, SimpleNamespace(state=JobState.FAILED, error_message="worker failed"))
+
+    def logs(**_kwargs):
+        return [TaskLogEntry(Timestamp.now(), job_id.task(0), "stderr", "model turn timed out\n")]
+
+    worker = SimpleNamespace(job_id=job_id, wait=wait, logs=logs)
+    client = SimpleNamespace(submit=lambda **_kwargs: worker)
+    monkeypatch.setattr("marin.evaluation.dataset_evaluator.iris_ctx", lambda: SimpleNamespace(client=client))
+    evaluator = DatasetEvaluator(("s3://corpora/chat",), MODEL, CuratedSettings())
+
+    with pytest.raises(EvaluationError, match="worker failed") as failed:
+        evaluator(SESSION, "s3://results/chat", {}, backend_state=lambda: InferenceBackendState.READY)
+
+    assert failed.value.log_tails == {"eval": ("model turn timed out",)}
+
+
+def test_runs_carry_the_serving_chat_template_override_without_changing_runs_that_have_none(created):
+    template = "{% for message in messages %}{{ message['content'] }}{% endfor %}"
+    model = replace(MODEL, serve=replace(MODEL.serve, chat_template=template))
+
+    assert runtime_config(model, CuratedSettings(), SESSION).model.chat_template == template
+    assert "chat_template" not in runtime_config(MODEL, CuratedSettings(), SESSION).model.model_dump(mode="json")

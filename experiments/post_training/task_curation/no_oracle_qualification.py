@@ -10,7 +10,7 @@ A source whose tasks carry no oracle solution (``has_solution`` false, or an
 empty ``solution_binary``) cannot be qualified by executing its oracle. This
 module checks payload preservation and setup execution for cohorts rebuilt onto
 shared environments. Empty-submission grading runs separately through
-``no_oracle_liveness``:
+``verify_empty_submissions``:
 
 1. **Payload preservation** (offline). Every file the native recipe copies into
    the workspace must appear in the rebuilt task's setup payload with identical
@@ -21,7 +21,7 @@ shared environments. Empty-submission grading runs separately through
    set. Preservation proves the bytes travel; this proves the script lands them.
    Package installation runs by default. ``--stub-apt`` skips installs for a
    payload-only diagnostic and does not establish dependency provisioning.
-3. **Empty-submission grading** (separate command). ``no_oracle_liveness``
+3. **Empty-submission grading** (separate command). ``verify_empty_submissions``
    samples the grader on a fresh machine. Qualification requires a successful
    verifier exit, a reward below 1.0, and a positive structured executed-test
    count.
@@ -39,7 +39,7 @@ Run the offline phase with::
         --output /path/to/qc-report.json
 
 Attach the separate liveness JSONL with ``--liveness`` to combine receipts.
-Use ``no_oracle_liveness`` through the procedure in
+Use ``verify_empty_submissions`` through the procedure in
 ``docs/references/task-curation.md`` for the separate reward sample.
 """
 
@@ -49,15 +49,15 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from experiments.post_training.task_curation.no_oracle_liveness import (
+from experiments.post_training.task_curation.no_oracle_preservation import PreservationResult, check_preservation
+from experiments.post_training.task_curation.no_oracle_setup import SetupExecution, _execute_lowered, _execute_setups
+from experiments.post_training.task_curation.task_tars import iter_task_payloads
+from experiments.post_training.task_curation.verify_empty_submissions import (
     UNKNOWN_BASE,
     LivenessOutcome,
     load_specs,
     manifest_bases,
 )
-from experiments.post_training.task_curation.no_oracle_preservation import PreservationResult, check_preservation
-from experiments.post_training.task_curation.no_oracle_setup import SetupExecution, _execute_lowered, _execute_setups
-from experiments.post_training.task_curation.task_tars import iter_task_payloads
 
 
 @dataclass(frozen=True)
@@ -219,7 +219,7 @@ def main() -> None:
     parser.add_argument("--retry-failed", type=Path, help="re-run the tasks a previous report failed")
     parser.add_argument("--lowered", action="store_true", help="execute the lowered specs instead of the tar setups")
     parser.add_argument("--task", action="append", default=[], help="limit to these task ids")
-    parser.add_argument("--liveness", type=Path, help="JSONL receipts from no_oracle_liveness")
+    parser.add_argument("--liveness", type=Path, help="JSONL receipts from verify_empty_submissions")
     args = parser.parse_args()
     if args.stub_apt and (not args.docker or args.lowered):
         parser.error("--stub-apt requires --docker without --lowered")

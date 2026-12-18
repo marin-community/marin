@@ -65,6 +65,15 @@ def _parse_expr_non_math_names() -> frozenset[str]:
 
 
 PARSE_EXPR_NON_MATH_NAMES = _parse_expr_non_math_names()
+# A reply that wraps the question in one of these classes earns full reward without solving it: the integration
+# scorers differentiate the reply, which turns an unevaluated ``Integral`` back into the integrand, and ``Poly``
+# expands the product it wraps.
+UNEVALUATED_INTEGRAL = re.compile(r"\bIntegral\b")
+TASK_SOLVING_CLASSES = {
+    "intermediate_integration": UNEVALUATED_INTEGRAL,
+    "polynomial_multiplication": re.compile(r"\b(?:Pure)?Poly\b"),
+    "simple_integration": UNEVALUATED_INTEGRAL,
+}
 
 
 def _puzzle24_value(node: ast.expr) -> tuple[Fraction, list[int]]:
@@ -232,7 +241,8 @@ def _evaluates_only_data(dataset: str, answer: str) -> bool:
 def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: Callable[[str, dict], float]) -> float:
     """Score with targeted fixes while retaining unaffected upstream scorers.
 
-    An upstream scorer that evaluates text as code receives a reply only when evaluating it cannot run code.
+    An upstream scorer that evaluates text as code receives a reply only when evaluating it cannot run code. A reply
+    that wraps the question in ``Integral`` or ``Poly`` scores 0.
     """
     if scorer := REPAIRED_SCORERS.get(dataset):
         return scorer(answer, entry)
@@ -268,4 +278,6 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         # Scored as the empty reply, which none of these scorers parses: 0.0, or the 0.01 that countdown gives any
         # reply it cannot parse.
         answer = ""
+    if dataset in TASK_SOLVING_CLASSES and TASK_SOLVING_CLASSES[dataset].search(answer):
+        return 0.0
     return upstream(answer, entry)

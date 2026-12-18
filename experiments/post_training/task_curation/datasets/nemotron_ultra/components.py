@@ -80,6 +80,7 @@ from experiments.post_training.task_curation.pipeline import (
     RowDecoder,
     process_rows,
 )
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 ULTRA_REPO = "nvidia/Nemotron-RL-Ultra-Training-Blends"
@@ -473,12 +474,15 @@ COMPONENTS: dict[str, Component] = {
 
 BASE_RECIPE_VERSION = "4"
 REPAIRED_RECIPE_VERSION = "5"
+ABSTENTION_FILTER_RECIPE_VERSION = "11"
 TOOLCALL_SCHEMA_RECIPE_VERSION = "7"
 EXECUTABLE_GRADER_RECIPE_VERSION = "7"
-REASONING_GYM_RECIPE_VERSION = "10"
+REASONING_GYM_RECIPE_VERSION = "11"
 REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
+MCQA_RECIPE_VERSION = "7"
 RECIPE_VERSIONS = {
+    "ultra_sft_step3200_abstention": ABSTENTION_FILTER_RECIPE_VERSION,
     "ultra_sft_step3200_nvarc_transductive": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
@@ -488,8 +492,11 @@ RECIPE_VERSIONS = {
     "ultra_sft_step3200_comp_coding": PARENT_COMPARISON_RECIPE_VERSION,
     "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa": MCQA_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa_cot_rima_new": MCQA_RECIPE_VERSION,
 }
-"""Recipe revisions for components with calibrated or deterministic graders."""
+"""Recipe revisions for components with calibrated or deterministic graders; a repaired component
+re-mints under its bumped version."""
 
 
 # Counts come from a complete selection audit of ULTRA_REVISION's blend files,
@@ -937,6 +944,12 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            notes=(
+                "The 2026-12-04 canonical release is minted by "
+                "experiments/post_training/task_curation/scripts/release_mint.py @ "
+                "71f91c2cd0a184350d1686f5ef4efd130ad60a5f on the atlas-env-audit branch from this "
+                "module's converter."
+            ),
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1258,7 +1271,48 @@ def pipeline_name(blend: str, path: str) -> str:
     return NAME_PREFIX + blend + "_" + re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_")
 
 
-def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
+# Build provenance: this release is the QC pass over the build-recipe release
+# s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-build-recipe-20261211-v1
+# (the 1,501-row dedup release re-imaged per the build-recipe conversion, itself derived from
+# datasets/nemotron_ultra/math_tir_image/ and datasets/repair_releases.py at commit
+# 7a782db697). The QC pass appends the boxed-only answer instruction to every task,
+# fixes or drops unparsable and wrong references, rewrites AMC option-letter references, and
+# drops open-ended rows; every row change and its reason is in the release manifest. Its builder
+# ran outside the repo, so no in-repo producer revision can be pinned here; the manifest in the
+# pinned release is the change record.
+MATHTIR_QC_COHORT = PrebuiltCohort(
+    name=pipeline_name("rlvr1", "ultra_sft_step3200_math_tir"),
+    version="2026.12.15.4",
+    repo="open-athena/nemotron-ultra-rlvr1-math-tir-qc-20261215-v4",
+    revision="285b929a0b84c38bb227d3b0707fde1798cf7fe6",
+    expected_rows=1401,
+)
+
+PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
+    ("rlvr1", "ultra_sft_step3200_math_tir"): MATHTIR_QC_COHORT,
+    ("rlvr1", "ultra_sft_step3200_reasoning_gym"): PrebuiltCohort(
+        name=pipeline_name("rlvr1", "ultra_sft_step3200_reasoning_gym"),
+        version="2026.12.09.1",
+        repo="open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1",
+        revision="e30b2811d1e6f0a3a1a83bce45476d485f802612",
+        expected_rows=2064,
+    ),
+}
+
+
+def _source(blend: str, path: str) -> RlDataSource:
+    cohort = PREBUILT_COHORTS.get((blend, path))
+    if cohort is not None:
+        return RlDataSource(
+            pipeline=import_canonical_prebuilt,
+            info=replace(
+                BLENDS[blend][path],
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                upstream_url=f"https://huggingface.co/datasets/{ULTRA_REPO}/tree/{ULTRA_REVISION}",
+                dataset=cohort.dataset,
+            ),
+            config=cohort,
+        )
     component = COMPONENTS[path]
     name, _, split = path.partition("/")
     select = SweRows(name, SweSplit(split)) if split else ComponentRows(name)
@@ -1289,5 +1343,5 @@ def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
     )
 
 
-def sources() -> list[RlDataSource[CurationRecipe]]:
+def sources() -> list[RlDataSource]:
     return [_source(blend, path) for blend, paths in BLENDS.items() for path in paths]

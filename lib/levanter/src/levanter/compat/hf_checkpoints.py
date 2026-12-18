@@ -83,9 +83,11 @@ from transformers import (  # noqa: E402  # noqa: E402
     PreTrainedTokenizerBase,
     PreTrainedTokenizerFast,
     ProcessorMixin,
+    TokenizersBackend,
 )
 from transformers import PretrainedConfig as HfConfig  # noqa: E402
 from transformers.dynamic_module_utils import get_class_from_dynamic_module  # noqa: E402
+from transformers.models.auto.tokenization_auto import get_tokenizer_config  # noqa: E402
 
 DEFAULT_MAX_SHARD_SIZE = int(5e9)
 MAX_CONCURRENT_HF_SHARDS = 16
@@ -296,6 +298,27 @@ class HFCompatConfig(LmConfig["LmWithHfSerializationMixin"]):
         """The default HfLmCheckpointConverter to use for this config class. We recommend that you
         define this as a @cached_property on your config class."""
         pass
+
+    def hf_checkpoint_converter_for_source(
+        self,
+        ref: RepoRef | str | None,
+        tokenizer: MarinTokenizer | PreTrainedTokenizerBase,
+        *,
+        check_tokenizer: bool = False,
+    ) -> "HfLmCheckpointConverter":
+        """Bind the converter to the source and tokenizer chosen by the caller."""
+        converter = self.hf_checkpoint_converter()
+        if check_tokenizer:
+            converter.warn_if_tokenizer_mismatch(tokenizer)
+        return converter.replaced(reference_checkpoint=ref, tokenizer=tokenizer)
+
+    def hf_checkpoint_vocab(self, hf_config: HfConfig, tokenizer_vocab: Axis) -> Axis:
+        """Resolve the source vocabulary axis before building a model template."""
+        return tokenizer_vocab.resize(hf_config.vocab_size)
+
+    def with_hf_architecture(self, converter: "HfLmCheckpointConverter") -> "HFCompatConfig":
+        """Read architecture from the converter's reference checkpoint."""
+        return converter.config_from_hf_config(converter.default_hf_config)
 
 
 class HfSerializableConfig(Protocol):
@@ -1118,7 +1141,11 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         )
 
     @staticmethod
-    def from_hf(model_name_or_path: Union[RepoRef, str], trust_remote_code: bool = False) -> "HfLmCheckpointConverter":
+    def from_hf(
+        model_name_or_path: Union[RepoRef, str],
+        trust_remote_code: bool = False,
+        tokenizer: Optional[Any] = None,
+    ) -> "HfLmCheckpointConverter":
         ref = _coerce_to_rr(model_name_or_path)
         # Trigger LmConfig plugin discovery (imports every `levanter.models` module) before resolving
         # the HF config. Models with a custom HF config not built into transformers — e.g. snowball's
@@ -1126,7 +1153,9 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         # inside `_infer_config_class` needs those imports to have already run.
         LmConfig.get_known_choices()
         config_class = HfLmCheckpointConverter._infer_config_class(None, ref, trust_remote_code)
-        tokenizer = HfLmCheckpointConverter._infer_tokenizer(None, ref, trust_remote_code)
+        # None infers the tokenizer from the checkpoint itself; a str/RepoRef loads it from that
+        # source instead, for checkpoints that ship without tokenizer files.
+        tokenizer = HfLmCheckpointConverter._infer_tokenizer(tokenizer, ref, trust_remote_code)
 
         # TODO: this is very hacky, we should add another registry or something
         # attempt to find the Levanter config class by checking the registry
@@ -1284,7 +1313,7 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
 
         # Vocab: first we have to resize the vocab as loaded from the checkpoint
         tokenizer_Vocab = self.Vocab
-        Vocab = tokenizer_Vocab.resize(hf_config.vocab_size)
+        Vocab = config.hf_checkpoint_vocab(hf_config, tokenizer_Vocab)
 
         def initialize():
             return model_cls.init(Vocab, config, key=PRNGKey(0))
@@ -1636,12 +1665,23 @@ def _is_retryable_hf_exception(exc: Exception) -> bool:
 
 
 def load_tokenizer(model_name_or_path, revision=None, local_cache_dir=None, trust_remote_code=True) -> HfTokenizer:
-    """Like AutoTokenizer.from_pretrained, but works with gs:// paths or anything on fsspec"""
+    """Load a tokenizer from Hugging Face or an fsspec path."""
     with _patch_hf_hub_download():
+        tokenizer_config = _hf_hub_retry(
+            lambda: get_tokenizer_config(model_name_or_path, revision=revision, cache_dir=local_cache_dir),
+            action=f"read tokenizer config for {model_name_or_path!r}",
+        )
+        # AutoTokenizer parses the model config first, which can fail for models with a usable generic tokenizer.
+        tokenizer_class = (
+            TokenizersBackend
+            if tokenizer_config.get("tokenizer_class") == _TRANSFORMERS_V5_FAST_TOKENIZER_CLASS
+            and "auto_map" not in tokenizer_config
+            else AutoTokenizer
+        )
         return cast(
             HfTokenizer,
             _hf_hub_retry(
-                lambda: AutoTokenizer.from_pretrained(
+                lambda: tokenizer_class.from_pretrained(
                     model_name_or_path,
                     revision=revision,
                     cache_dir=local_cache_dir,
