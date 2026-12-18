@@ -5,7 +5,10 @@
 
 import dataclasses
 
-from experiments.mathtir_teacher_rollouts import common, records
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from experiments.mathtir_teacher_rollouts import assemble, common, records
 
 
 def _record(**overrides):
@@ -109,3 +112,17 @@ def test_reasoning_from_turn_metadata_lands_beside_its_message():
 
     records.lift_reasoning([conversation])
     assert conversation["messages"][1]["reasoning_content"] == "think first"
+
+
+def test_parquet_rows_keep_one_schema_when_fields_are_null(tmp_path):
+    plain = _record()
+    with_failure = _record(grade_reward=None, grade_error="boom", failure={"category": "infra"})
+    local = tmp_path / "rows.parquet"
+    writer = pq.ParquetWriter(local, assemble.ROW_SCHEMA, compression="zstd")
+    writer.write_table(pa.Table.from_pylist([assemble.row(plain)], schema=assemble.ROW_SCHEMA))
+    writer.write_table(pa.Table.from_pylist([assemble.row(with_failure)], schema=assemble.ROW_SCHEMA))
+    writer.close()
+    table = pq.read_table(local)
+    assert table.num_rows == 2
+    assert table.column("grade_error")[1].as_py() == "boom"
+    assert table.column("grade_reward")[1].as_py() is None

@@ -28,6 +28,44 @@ from experiments.mathtir_teacher_rollouts import common, records
 logger = logging.getLogger(__name__)
 
 LENGTH_STOPS = frozenset({"length", "budget_reached"})
+ROW_SCHEMA = pa.schema(
+    [
+        pa.field("task_id", pa.string()),
+        pa.field("task_sha256", pa.string()),
+        pa.field("task_index", pa.int32()),
+        pa.field("source_dataset", pa.string()),
+        pa.field("source_revision", pa.string()),
+        pa.field("attempt", pa.int32()),
+        pa.field("try_index", pa.int32()),
+        pa.field("rollout_id", pa.string()),
+        pa.field("status", pa.string()),
+        pa.field("stop_reason", pa.string()),
+        pa.field("ended_on_length", pa.bool_()),
+        pa.field("has_length_turn", pa.bool_()),
+        pa.field("turns", pa.int32()),
+        pa.field("tool_calls", pa.int32()),
+        pa.field("finish_reasons", pa.list_(pa.string())),
+        pa.field("prompt_tokens", pa.int64()),
+        pa.field("completion_tokens", pa.int64()),
+        pa.field("grade_status", pa.string()),
+        pa.field("grade_reward", pa.float64()),
+        pa.field("grade_error", pa.string()),
+        pa.field("grade_source", pa.string()),
+        pa.field("failure", pa.string()),
+        pa.field("grade_diagnostics", pa.string()),
+        pa.field("metrics", pa.string()),
+        pa.field("sampling", pa.string()),
+        pa.field("server", pa.string()),
+        pa.field("tool_definitions", pa.string()),
+        pa.field("conversations", pa.string()),
+        pa.field("messages", pa.string()),
+        pa.field("started_at", pa.string()),
+        pa.field("duration_seconds", pa.float64()),
+        pa.field("job_id", pa.string()),
+        pa.field("commit", pa.string()),
+        pa.field("notes", pa.string()),
+    ]
+)
 BATCH = 200
 COPY_BLOCK = 8 << 20
 
@@ -206,9 +244,9 @@ def write_parquet(root: str, output: str) -> tuple[str, int, int]:
         local = Path(directory) / "rollouts.parquet"
         writer: pq.ParquetWriter | None = None
         for batch in itertools.batched(iter_best(root), BATCH):
-            table = pa.Table.from_pylist([row(record) for record in batch])
+            table = pa.Table.from_pylist([row(record) for record in batch], schema=ROW_SCHEMA)
             if writer is None:
-                writer = pq.ParquetWriter(local, table.schema, compression="zstd")
+                writer = pq.ParquetWriter(local, ROW_SCHEMA, compression="zstd")
             writer.write_table(table)
             rows += table.num_rows
         assert writer is not None
