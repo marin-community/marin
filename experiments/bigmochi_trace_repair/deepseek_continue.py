@@ -26,6 +26,10 @@ MIN_REASONING_CHARS = 40
 BLOCK1_MIN_REASONING_CHARS = 500
 LONG_CONTINUATION_LIMIT = 65_536
 LONG_RESPONSE_LIMIT = RESPONSE_LIMIT + LONG_CONTINUATION_LIMIT
+DEEPSEEK_PARSER_REVISIONS = {
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+}
 
 
 class UnclosedContinuation(ValueError):
@@ -159,19 +163,22 @@ def complete(
     )
 
 
-@lru_cache(maxsize=1)
-def reference_encoding() -> dict[str, Any]:
-    """Load the official parser from the exact model revision used by serve-2."""
+@lru_cache(maxsize=2)
+def reference_encoding(repo: str) -> dict[str, Any]:
+    """Load the official parser from the selected model's serving revision."""
     path = hf_hub_download(
-        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        repo,
         "encoding/encoding.py",
-        revision="08c8657f02291e11b6f6b63e0e16014f8e748518",
+        revision=DEEPSEEK_PARSER_REVISIONS[repo],
         token=False,
     )
     return run_path(path)
 
 
-def parse_tool_answer(text: str) -> dict[str, Any]:
+def parse_tool_answer(text: str, model: str) -> dict[str, Any]:
     """Parse the visible part of a raw completion with DeepSeek's reference parser."""
-    encoding = reference_encoding()
-    return encoding["parse_message_from_completion_text"](text + encoding["eos_token"], thinking_mode="chat")
+    for repo in DEEPSEEK_PARSER_REVISIONS:
+        if model.rsplit("/", 1)[-1].lower() == repo.rsplit("/", 1)[-1].lower():
+            encoding = reference_encoding(repo)
+            return encoding["parse_message_from_completion_text"](text + encoding["eos_token"], thinking_mode="chat")
+    raise ValueError(f"no pinned tool parser for {model!r}")

@@ -142,6 +142,7 @@ def try_trace(
     """Follow the rewind ladder until one sample passes all guards or the last start is exhausted."""
     receipt = {key: candidate[key] for key in ("family", "task_id", "rollout_id", "attempt_id")}
     receipt["quality_version"] = block1.QUALITY_VERSION
+    receipt["model"] = endpoint.model
     family = receipt["family"]
     if receipt["rollout_id"] not in approved:
         return {**receipt, "stage": "scope"}, None

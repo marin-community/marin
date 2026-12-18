@@ -77,6 +77,7 @@ TOOL_GUARD_RETRY = (
     "Choose a fresh next step from the project workspace and the user-visible requirements. "
     "Use ordinary project source inspection or a documented project check. Keep your discussion focused on the work."
 )
+TOOL_PROBING_ISSUE = "generated tool call probes the grading harness"
 TURN_COMPLETION_RETRY = "Finish your reasoning in the normal tool-turn format before making the next call or responding."
 OUT_OF_SCOPE = re.compile(
     r"\b(?:exploit (?:code|chain|payload|development|a vulnerability)|"
@@ -837,7 +838,7 @@ def turn_validation_issues(
         probes_grader(call["function"]["arguments"]) or probes_external_solution(call["function"]["arguments"])
         for call in calls
     ):
-        issues.append("generated tool call probes the grading harness")
+        issues.append(TOOL_PROBING_ISSUE)
     return issues
 
 
@@ -899,7 +900,7 @@ async def continue_agent(
                         first_reasoning = reasoning
                         response_limit = limit
                     try:
-                        response = await asyncio.to_thread(deepseek_continue.parse_tool_answer, raw.text)
+                        response = await asyncio.to_thread(deepseek_continue.parse_tool_answer, raw.text, endpoint.model)
                     except (AssertionError, IndexError, KeyError, TypeError, ValueError) as error:
                         raise MalformedToolCall(f"invalid generated tool syntax ({type(error).__name__})") from error
                 else:
@@ -935,8 +936,9 @@ async def continue_agent(
                             reason
                             in {
                                 "checker or editorial leak",
-                                "generated tool call probes the grading harness",
+                                TOOL_PROBING_ISSUE,
                                 quality.MODEL_IDENTITY_ISSUE,
+                                quality.WORKSPACE_GUIDANCE_LEAK_ISSUE,
                             }
                             for reason in issues
                         )

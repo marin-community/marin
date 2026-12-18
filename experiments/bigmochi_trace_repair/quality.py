@@ -25,6 +25,7 @@ WORKSPACE_GUIDANCE_PHRASE = re.compile(
     r"documented build and tests|keep inspection inside the project workspace)\b",
     re.IGNORECASE,
 )
+WORKSPACE_GUIDANCE_LEAK_ISSUE = "hidden workspace guidance appears in the generated turn"
 TASK_QUALITY_TERMS = frozenset({"checker", "checkers", "evaluator", "evaluators", "rubric", "rubrics"})
 REPAIR_DISCLOSURE = re.compile(
     r"\b(?:hidden (?:grader|tests?)|reference (?:answer|fix)|pick up where|repair note)\b", re.I
@@ -586,8 +587,6 @@ def editorial_leak(prompt: str, output: str, family: str) -> bool:
     """Permit TaskForge's authored validation vocabulary while preserving repair disclosure checks."""
     if EDITORIAL.search(output):
         return True
-    if family in {"swe_rebench", "taskforge"} and workspace_guidance_leak(prompt, output):
-        return True
     for match in LEAK.finditer(output):
         term = match[0].lower()
         if (
@@ -608,6 +607,8 @@ def flags(prompt: str, thinking: str, answer: str, family: str, *, pivot_end: st
     issues = []
     if editorial_leak(prompt, output, family):
         issues.append("checker or editorial leak")
+    if family in {"swe_rebench", "taskforge"} and workspace_guidance_leak(prompt, output):
+        issues.append(WORKSPACE_GUIDANCE_LEAK_ISSUE)
     if MODEL_IDENTITY.search(output):
         issues.append(MODEL_IDENTITY_ISSUE)
     if CITATION_ARTIFACT.search(output):

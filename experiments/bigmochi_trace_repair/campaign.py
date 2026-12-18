@@ -25,6 +25,7 @@ from experiments.bigmochi_trace_repair import (
     block1_agentic,
     block1_machine_audit,
     common,
+    quality,
     sample,
 )
 from experiments.bigmochi_trace_repair.block1_inventory import pool_rows
@@ -333,15 +334,20 @@ def extend_pool(scope_manifest: Path, wave_size: int) -> None:
     print("CAMPAIGN_PLAN_EXTENSION", json.dumps(extension), flush=True)
 
 
-def machine_failures(path: str) -> frozenset[str]:
-    """Find candidates whose latest receipt shows a failed workspace startup or operation."""
+def latest_receipts(path: str) -> dict[str, dict]:
+    """Read the last checkpointed disposition for each rollout in a lane."""
     latest = {}
     for chunk in sorted(common.StoragePath(f"{path}/receipts/*.jsonl.gz").glob(), key=str):
         for receipt in common.jsonl_gz(str(chunk)):
             latest[receipt["rollout_id"]] = receipt
+    return latest
+
+
+def machine_failures(path: str) -> frozenset[str]:
+    """Find candidates whose latest receipt shows a failed workspace startup or operation."""
     return frozenset(
         rollout
-        for rollout, receipt in latest.items()
+        for rollout, receipt in latest_receipts(path).items()
         if receipt["stage"] != "accepted"
         and (receipt["stage"] == "machine" or any(trial["stage"] == "machine" for trial in receipt.get("trials", [])))
     )
@@ -386,13 +392,13 @@ def prove_swe_workspace(count: int) -> None:
         raise RuntimeError("at least one sandbox failed base-only verification")
 
 
-def run_swe_pilot(count: int, endpoint: str) -> None:
+def run_swe_pilot(count: int, endpoint: str, checkpoint: str) -> None:
     """Run a small set of early rewinds with clean Git state and the original grader."""
     rows = quarantined_swe_tasks(count)
     approved = frozenset(row["rollout_id"] for row in rows)
     references = {row["task_id"]: row for row in json.loads((block1.INPUTS / "reference_grades.json").read_text())}
     block1.repair_lane(
-        SWE_PILOT_LANE,
+        checkpoint,
         rows,
         {"swe_rebench": count},
         count,
@@ -406,13 +412,61 @@ def run_swe_pilot(count: int, endpoint: str) -> None:
     )
 
 
-def wait_for_clean_swe_repair(pilot: str) -> None:
+def report_swe_pilots(checkpoints: list[str]) -> None:
+    """Count distinct attempts and record guard rejects observed on any generated sample."""
+    cohorts = []
+    for checkpoint in checkpoints:
+        prefix = f"{ROOT}/{checkpoint}"
+        receipts = latest_receipts(prefix)
+        outcomes = Counter()
+        for receipt in receipts.values():
+            trials = receipt.get("trials", [])
+            reasons = {reason for trial in trials for reason in trial.get("validation", {}).get("reasons", [])}
+            outcomes["full_credit"] += any(trial.get("reward") == 1.0 for trial in trials)
+            outcomes["quote_leak_rejects"] += quality.WORKSPACE_GUIDANCE_LEAK_ISSUE in reasons
+            outcomes["probing_rejects"] += agentic.TOOL_PROBING_ISSUE in reasons
+        accepted = {
+            row["rollout_id"]
+            for chunk in common.StoragePath(f"{prefix}/accepted/*.jsonl.gz").glob()
+            for row in common.jsonl_gz(str(chunk))
+            if row["rollout_id"] in receipts
+            and row["grade"]["reward"] == 1.0
+            and row["new_token_start"] == len(row["prompt_token_ids"])
+            and block1.admissible(row)
+        }
+        cohorts.append(
+            {
+                "checkpoint": checkpoint,
+                "attempted": len(receipts),
+                "accepted": len(accepted),
+                **outcomes,
+                "terminal_stages": Counter(receipt["stage"] for receipt in receipts.values()),
+            }
+        )
+    print("SWE_PILOT_COMPARISON", json.dumps(cohorts), flush=True)
+
+
+def wait_for_serving_record(endpoint: str, server: str) -> None:
+    """Wait for the serving root to publish its regional connection record."""
+    client = common.iris_ctx().client
+    if client is None:
+        raise RuntimeError("waiting for a serving record requires an Iris worker")
+    job = JobName.from_wire(server)
+    target = common.StoragePath(f"{common.OUTPUT}/serving/{endpoint}.json")
+    print("SWE_PILOT_WAITING_FOR_SERVING", endpoint, flush=True)
+    while not target.exists():
+        if is_job_finished(client.job_state(job)):
+            raise RuntimeError("the serving root ended before publishing its endpoint")
+        sleep(15)
+
+
+def wait_for_clean_swe_repair(pilot: str, checkpoint: str) -> None:
     """Open the SWE-rebench waves after the pilot checkpoints a verified repair."""
     client = common.iris_ctx().client
     if client is None:
         raise RuntimeError("the SWE-rebench gate requires an Iris worker")
     job = JobName.from_wire(pilot)
-    accepted = f"{ROOT}/{SWE_PILOT_LANE}/accepted/*.jsonl.gz"
+    accepted = f"{ROOT}/{checkpoint}/accepted/*.jsonl.gz"
     print("SWE_PILOT_GATE_WAIT", pilot, flush=True)
     while True:
         finished = is_job_finished(client.job_state(job))
@@ -431,7 +485,14 @@ def wait_for_clean_swe_repair(pilot: str) -> None:
 
 
 def run_pool_lane(
-    wave: int, lane: str, workers: int, endpoint: str, *, retry_machine: bool, sandbox_cohort: str
+    wave: int,
+    lane: str,
+    workers: int,
+    endpoint: str,
+    *,
+    retry_machine: bool,
+    retry_prior_model: bool,
+    sandbox_cohort: str,
 ) -> None:
     """Repair one frozen wave lane using the shared interactive endpoint."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())
@@ -440,11 +501,13 @@ def run_pool_lane(
     path = f"{ROOT}/wave-{wave:02d}"
     checkpoint_lane = lane if sandbox_cohort == "all" else f"{lane}-{sandbox_cohort}"
     prior = (lane,) if checkpoint_lane != lane else ()
-    retries = (
-        machine_failures(f"{path}/{lane}") | machine_failures(f"{path}/{checkpoint_lane}")
-        if retry_machine
-        else frozenset()
-    )
+    checkpoint = f"{path}/{checkpoint_lane}"
+    endpoint_record = f"{common.OUTPUT}/serving/{endpoint}.json"
+    retries = machine_failures(f"{path}/{lane}") | machine_failures(checkpoint) if retry_machine else frozenset()
+    if retry_prior_model:
+        model = common.read_endpoint_record(endpoint_record).model
+        latest = latest_receipts(f"{path}/{lane}") | latest_receipts(checkpoint)
+        retries |= frozenset(rollout_id for rollout_id, receipt in latest.items() if receipt.get("model") != model)
     if not retries and common.StoragePath(f"{path}/{checkpoint_lane}/summary.json").exists():
         print(f"CAMPAIGN_LANE_ALREADY_COMPLETE {wave} {lane}", flush=True)
         return
@@ -472,7 +535,7 @@ def run_pool_lane(
         retry_checkpoint_rollouts=retries,
         text_budget=None if sandbox else TEXT_BUDGET_SECONDS,
         storage_root=path,
-        endpoint_record=f"{common.OUTPUT}/serving/{endpoint}.json",
+        endpoint_record=endpoint_record,
         task_cap=len(rows),
     )
 
@@ -593,14 +656,20 @@ def main() -> None:
     pilot = phases.add_parser("pilot-swe-workspace")
     pilot.add_argument("--count", type=int, default=8)
     pilot.add_argument("--endpoint", required=True)
+    pilot.add_argument("--checkpoint", default=SWE_PILOT_LANE)
+    pilot.add_argument("--wait-for-serve")
+    report_pilot = phases.add_parser("report-swe-pilots")
+    report_pilot.add_argument("--checkpoint", action="append", required=True)
     run = phases.add_parser("run")
     run.add_argument("--wave", type=int, action="append", required=True)
     run.add_argument("--lane", required=True)
     run.add_argument("--workers", type=int, required=True)
     run.add_argument("--endpoint", required=True)
     run.add_argument("--retry-machine", action="store_true")
+    run.add_argument("--retry-prior-model", action="store_true")
     run.add_argument("--sandbox-cohort", default="all", choices=("all", "other", "swe"))
     run.add_argument("--after-swe-pilot")
+    run.add_argument("--pilot-checkpoint", default=SWE_PILOT_LANE)
     collect = phases.add_parser("collect")
     collect.add_argument("--block", type=int, required=True)
     collect.add_argument("--waves", type=int, required=True)
@@ -639,18 +708,22 @@ def main() -> None:
         case "pilot-swe-workspace":
             if args.count <= 0:
                 parser.error("pilot count must be positive")
-            run_swe_pilot(args.count, args.endpoint)
+            if args.wait_for_serve:
+                wait_for_serving_record(args.endpoint, args.wait_for_serve)
+            run_swe_pilot(args.count, args.endpoint, args.checkpoint)
+        case "report-swe-pilots":
+            report_swe_pilots(args.checkpoint)
         case "run":
             if args.workers <= 0:
                 parser.error("worker count must be positive")
-            if args.lane != "sandbox" and (args.retry_machine or args.sandbox_cohort != "all"):
+            if args.lane != "sandbox" and (args.retry_machine or args.retry_prior_model or args.sandbox_cohort != "all"):
                 parser.error("machine retries and sandbox cohorts require a sandbox lane")
             if len(set(args.wave)) != len(args.wave):
                 parser.error("wave numbers must be unique")
             if args.after_swe_pilot:
                 if args.sandbox_cohort != "swe":
                     parser.error("the SWE-rebench proof gate is only for the SWE-rebench cohort")
-                wait_for_clean_swe_repair(args.after_swe_pilot)
+                wait_for_clean_swe_repair(args.after_swe_pilot, args.pilot_checkpoint)
             for wave in args.wave:
                 run_pool_lane(
                     wave,
@@ -658,6 +731,7 @@ def main() -> None:
                     args.workers,
                     args.endpoint,
                     retry_machine=args.retry_machine,
+                    retry_prior_model=args.retry_prior_model,
                     sandbox_cohort=args.sandbox_cohort,
                 )
         case "collect":

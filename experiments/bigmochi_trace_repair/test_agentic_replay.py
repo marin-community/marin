@@ -82,7 +82,7 @@ def test_agentic_length_stop_retries_the_same_turn_with_a_larger_budget(monkeypa
         )
 
     monkeypatch.setattr(deepseek_continue, "complete", complete)
-    monkeypatch.setattr(deepseek_continue, "parse_tool_answer", lambda text: {"content": text})
+    monkeypatch.setattr(deepseek_continue, "parse_tool_answer", lambda text, _model: {"content": text})
     monkeypatch.setattr(agentic, "tool_schema", lambda task: [])
     history = [{"role": "user", "content": "Summarize the local report."}]
     result = asyncio.run(
@@ -136,7 +136,7 @@ def test_multi_turn_reasoning_budget_counts_work_after_tool_observation(monkeypa
     monkeypatch.setattr(
         deepseek_continue,
         "parse_tool_answer",
-        lambda text: {"content": "", "tool_calls": [call]} if text == "shell call" else {"content": text},
+        lambda text, _model: {"content": "", "tool_calls": [call]} if text == "shell call" else {"content": text},
     )
     monkeypatch.setattr(agentic, "tool_schema", lambda _: [])
     monkeypatch.setattr(agentic, "run_shell_call", read_file)
