@@ -1687,54 +1687,45 @@ def test_stage_index_correct_with_join(local_client, tmp_path):
         assert main_idx == expected_idx, f"{main_name!r} has current_stage_index={main_idx}, expected {expected_idx}"
 
 
-def test_heartbeat_failures_fail_actor_context():
-    """After max consecutive heartbeat failures, the worker records a
-    ``CoordinatorUnreachable`` on its actor context and sets the host
-    shutdown event so ``_host_actor`` re-raises it.
+@pytest.mark.parametrize("stalled", [False, True])
+def test_heartbeat_failures_fail_actor_context(stalled):
+    pending: Future = Future()
+    actor_failure: Future = Future()
 
-    Without this, the worker would set only its internal ``_shutdown_event``
-    and exit cleanly — iris would mark the task SUCCEEDED and never retry.
-    """
-
-    class _FailingMethod:
+    class Heartbeat:
         def remote(self, *args, **kwargs):
-            f: Future = Future()
-            f.set_exception(ConnectionError("simulated coordinator unreachable"))
-            return f
-
-    class _FailingCoordinator:
-        def __getattr__(self, name):
-            return _FailingMethod()
-
-    shutdown_event = threading.Event()
-    actor_ctx = ActorContext(
-        handle=MagicMock(),
-        index=0,
-        group_name="test-worker",
-        shutdown_event=shutdown_event,
-    )
+            if stalled:
+                return pending
+            failure: Future = Future()
+            failure.set_exception(ConnectionError("simulated coordinator unreachable"))
+            return failure
 
     worker = ZephyrWorker.__new__(ZephyrWorker)
-    worker._actor_ctx = actor_ctx
+    worker._actor_ctx = MagicMock(spec=ActorContext, fail=actor_failure.set_exception)
     worker._shutdown_event = threading.Event()
     worker._active_shards = []
     worker._resources_lock = threading.Lock()
     worker._last_reported_counters = {}
     worker._counter_generation = 0
     worker._worker_id = "test-worker-0"
-    worker._report_worker_iris_status = lambda: None
 
-    t = threading.Thread(
+    thread = threading.Thread(
         target=worker._heartbeat_loop,
-        kwargs={"coordinator": _FailingCoordinator(), "interval": 0.01, "max_consecutive_failures": 3},
+        kwargs={
+            "coordinator": MagicMock(heartbeat=Heartbeat()),
+            "interval": 1.0 if stalled else 0.01,
+            "max_consecutive_failures": 3,
+            "heartbeat_timeout": 0.05,
+        },
     )
-    t.start()
-    t.join(timeout=5.0)
-
-    assert not t.is_alive(), "heartbeat loop did not exit after exhausting failure budget"
-    assert shutdown_event.is_set(), "actor_ctx.shutdown_event should have been set by fail()"
-    assert actor_ctx._errors, "expected at least one error recorded on actor_ctx"
-    assert isinstance(actor_ctx._errors[0], CoordinatorUnreachable)
+    thread.start()
+    try:
+        with pytest.raises(CoordinatorUnreachable):
+            actor_failure.result(timeout=2.0)
+    finally:
+        worker._shutdown_event.set()
+        pending.set_exception(ConnectionError("test finished"))
+        thread.join(timeout=2.0)
 
 
 def test_registration_retries_a_failed_rpc_and_waits_out_a_slow_one():
