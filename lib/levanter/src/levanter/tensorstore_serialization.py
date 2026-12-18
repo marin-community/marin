@@ -24,7 +24,6 @@ from functools import lru_cache, partial
 from typing import Any, Callable, Literal, Optional, Sequence
 
 import equinox
-import haliax as hax
 import jax
 import jax.experimental.array_serialization.serialization as array_ser
 import jax.numpy as jnp
@@ -32,9 +31,6 @@ import jax.tree_util as jtu
 import numpy as np
 import tensorstore as ts
 from jax.experimental.array_serialization import tensorstore_impl as ts_impl
-from haliax.jax_utils import is_jax_array_like
-from haliax.partitioning import ResourceMapping
-from haliax.util import is_named_array
 from jax._src.mesh import get_concrete_mesh
 from jax._src.sharding import IndivisibleError
 from jax.sharding import Mesh, NamedSharding, PartitionSpec, Sharding, SingleDeviceSharding
@@ -45,7 +41,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from levanter._debug_logging import flush_debug_output
 from levanter.checkpoint_manifest import CheckpointArray, build_manifest, read_manifest, write_manifest
-from levanter.utils import jax_utils, multihost
+from levanter.utils import multihost, tree_utils
 from levanter.utils.byte_budget import HostByteBudget
 
 logger = logging.getLogger(__name__)
@@ -808,8 +804,8 @@ async def _list_ocdbt_keys(checkpoint_root: str) -> list[str]:
     return [key.decode("utf-8") for key in keys_bytes]
 
 
-def _is_named_or_none(x):
-    return x is None or is_named_array(x)
+def _is_none(x):
+    return x is None
 
 
 def _flatten_serializable_leaves(pytree) -> tuple[list[str], list[Any]]:
@@ -818,32 +814,16 @@ def _flatten_serializable_leaves(pytree) -> tuple[list[str], list[Any]]:
     Paths come from tree position with dots turned into slashes: ``model.layers.0.w_q``
     becomes ``model/layers/0/w_q``. Python scalars become arrays.
     """
-    leaf_key_paths = jax_utils.leaf_key_paths(pytree, is_leaf=is_named_array)
-    assert len(jax.tree.leaves(leaf_key_paths, is_leaf=is_named_array)) == len(
-        jax.tree.leaves(pytree, is_leaf=is_named_array)
-    )
-
-    paths = jtu.tree_map(lambda key_path: "/".join(key_path.split(".")), leaf_key_paths)
-
-    # make a dataclass since tuples are pytrees
-    @dataclass
-    class Pair:
-        path: str
-        leaf: Any
-
-    zipped = jax.tree.map(lambda x, y: Pair(x, y), paths, pytree, is_leaf=lambda x: x is None)
-    paired_leaves = jax.tree.leaves(zipped)
-
-    def to_array(leaf):
-        if is_named_array(leaf):
-            return leaf.array
+    paths = jax.tree.leaves(tree_utils.leaf_key_paths(pytree))
+    arrays = jax.tree.leaves(pytree)
+    keys, values = [], []
+    for path, leaf in zip(paths, arrays, strict=True):
         if isinstance(leaf, (int, float, bool, complex)):
-            return jnp.array(leaf)
-        return leaf
-
-    with_arrays = [(pair.path, to_array(pair.leaf)) for pair in paired_leaves]
-    keep = [(path, array) for path, array in with_arrays if equinox.is_array_like(array)]
-    return [path for path, _ in keep], [array for _, array in keep]
+            leaf = jnp.array(leaf)
+        if equinox.is_array_like(leaf):
+            keys.append(path.replace(".", "/"))
+            values.append(leaf)
+    return keys, values
 
 
 def _log_write_share(
@@ -1577,39 +1557,31 @@ def _serialize_arrays(
             writer_lease.release()
 
 
-def _sharding_from_leaf(leaf, axis_mapping, mesh) -> Optional[jax.sharding.Sharding]:
+def restore_sharding(leaf, mesh: Mesh | None) -> Sharding | None:
+    """Resolve an array template's placement on the concrete restore mesh."""
+    if leaf is None:
+        return None
+
     def _concretize_sharding(sharding: jax.sharding.Sharding) -> jax.sharding.Sharding:
         # `eqx.filter_eval_shape` can produce `NamedSharding(mesh=AbstractMesh(...))`, but JAX array
         # deserialization requires a concrete device assignment (i.e., a concrete Mesh).
         if isinstance(sharding, jax.sharding.NamedSharding) and isinstance(sharding.mesh, jax.sharding.AbstractMesh):
-            concrete_mesh = mesh or hax.partitioning._get_mesh()
-            if isinstance(concrete_mesh, jax.sharding.AbstractMesh) or concrete_mesh is None or concrete_mesh.empty:
-                # Fall back to JAX's concrete mesh getter when available.
-                concrete_mesh = get_concrete_mesh()
-
+            concrete_mesh = mesh or get_concrete_mesh()
             if concrete_mesh is not None and not concrete_mesh.empty:
                 # Preserve memory_kind: an offloaded run's leaves carry `pinned_host`, and dropping it
                 # here would silently reload the state into device memory.
                 return jax.sharding.NamedSharding(concrete_mesh, sharding.spec, memory_kind=sharding.memory_kind)
         return sharding
 
-    if is_named_array(leaf):
-        if not is_jax_array_like(leaf.array):
-            return None
-        return hax.partitioning.sharding_for_axis(leaf.axes, axis_mapping, mesh)
-    elif hasattr(leaf, "sharding") and getattr(leaf, "sharding") is not None:
+    if getattr(leaf, "sharding", None) is not None:
         return _concretize_sharding(leaf.sharding)
-    elif is_jax_array_like(leaf):
-        return _fully_replicated_sharding(mesh)
-    elif isinstance(leaf, (bool, float, complex, int, np.ndarray)):
-        return _fully_replicated_sharding(mesh)
-    else:
-        logger.warning(f"Unknown leaf type {type(leaf)}")
-        return None
-
-
-def _fully_replicated_sharding(mesh):
-    return hax.partitioning.sharding_for_axis((), {}, mesh)
+    if equinox.is_array_like(leaf) or isinstance(leaf, jax.ShapeDtypeStruct):
+        concrete_mesh = mesh or get_concrete_mesh()
+        if concrete_mesh.empty:
+            raise ValueError("A concrete mesh is required to restore a leaf without sharding")
+        return NamedSharding(concrete_mesh, PartitionSpec())
+    logger.warning("Unknown leaf type %s", type(leaf))
+    return None
 
 
 def _replica_staging_sharding(sharding: Sharding, shape: tuple[int, ...]) -> NamedSharding | None:
@@ -1913,7 +1885,7 @@ def _restore_ocdbt(
             )
         else:
             to_log = f"Several keys were missing from the OCDBT checkpoint {checkpoint_root}:"
-            leaf_paths = jtu.tree_leaves(leaf_key_paths, is_leaf=_is_named_or_none)
+            leaf_paths = jtu.tree_leaves(leaf_key_paths, is_leaf=_is_none)
             for i in missing_indices:
                 to_log += f"\n  - {leaf_paths[i]}"
             logger.warning(to_log)
@@ -1964,7 +1936,7 @@ def _restore_old_ts(
             raise FileNotFoundError(f"Missing paths: {missing_paths}")
         else:
             to_log = f"Several keys were missing from the checkpoint directory {checkpoint_dir}:"
-            leaf_paths = jtu.tree_leaves(leaf_key_paths, is_leaf=_is_named_or_none)
+            leaf_paths = jtu.tree_leaves(leaf_key_paths, is_leaf=_is_none)
             for i in missing_indices:
                 to_log += f"\n  - {leaf_paths[i]}"
             logger.warning(to_log)
@@ -1977,40 +1949,32 @@ def _restore_old_ts(
 def tree_deserialize_leaves_tensorstore(
     checkpoint_dir,
     pytree,
-    axis_mapping: Optional[ResourceMapping] = None,
-    mesh: Optional[Mesh] = None,
     *,
+    mesh: Optional[Mesh] = None,
+    shardings: PyTree[Sharding | None] | None = None,
     allow_missing: bool = False,
     read_config: Optional[TensorStoreReadConfig] = None,
 ):
     """Deserialize a checkpoint into the shape of ``pytree``.
 
-    ``pytree`` may hold ShapeDtypeStructs from ``eval_shape``; ``axis_mapping`` and ``mesh``
-    supply the shardings. ``allow_missing`` keeps absent leaves as they are.
+    Infer placement from the template and concrete mesh, or supply resolved
+    a sharding tree matching the template. Missing leaves retain their template values
+    when ``allow_missing`` is set.
     """
     read_config = read_config or TensorStoreReadConfig()
 
     # Pre-charge the cross-region budget from the exemplar pytree, an upper bound under
     # `allow_missing=True`. See the save path.
-    estimated_bytes = sum(
-        _estimate_array_nbytes(leaf.array if is_named_array(leaf) else leaf)
-        for leaf in jtu.tree_leaves(pytree, is_leaf=_is_named_or_none)
-        if leaf is not None
-    )
-    record_transfer(estimated_bytes, checkpoint_dir)
+    out_leaves, structure = jtu.tree_flatten(pytree, is_leaf=_is_none)
+    record_transfer(sum(_estimate_array_nbytes(leaf) for leaf in out_leaves if leaf is not None), checkpoint_dir)
 
-    shardings: PyTree[Optional[Sharding]] = jtu.tree_map(
-        partial(_sharding_from_leaf, axis_mapping=axis_mapping, mesh=mesh), pytree, is_leaf=_is_named_or_none
-    )
-
-    # TODO: support ShapeDtypeStructs that are not NamedArrays
-    leaf_key_paths = jax_utils.leaf_key_paths(shardings, is_leaf=_is_named_or_none)
-    paths = jtu.tree_map(lambda kp: "/".join(kp.split(".")), leaf_key_paths)
-    paths = jtu.tree_leaves(paths, is_leaf=lambda x: x is None)
-
-    shardings_leaves, shardings_structure = jtu.tree_flatten(shardings, is_leaf=_is_named_or_none)
-
-    assert len(shardings_leaves) == len(paths)
+    if shardings is None:
+        shardings = jtu.tree_map(partial(restore_sharding, mesh=mesh), pytree, is_leaf=_is_none)
+    leaf_key_paths = tree_utils.leaf_key_paths(shardings, is_leaf=_is_none)
+    paths = jtu.tree_map(lambda kp: kp.replace(".", "/"), leaf_key_paths)
+    paths = jtu.tree_leaves(paths, is_leaf=_is_none)
+    shardings_leaves = structure.flatten_up_to(shardings)
+    assert len(out_leaves) == len(shardings_leaves) == len(paths)
     # ok, so, jax really doesn't want any Nones in the leaves here, so we need to temporarily partition the pytree
     real_indices = [i for i, x in enumerate(shardings_leaves) if x is not None]
 
@@ -2052,24 +2016,8 @@ def tree_deserialize_leaves_tensorstore(
             checkpoint_dir, paths, real_indices, shardings_leaves, leaf_key_paths, read_config, allow_missing
         )
 
-    # now we need to recreate the original structure
-    out_leaves = jax.tree.leaves(pytree, is_leaf=_is_named_or_none)
-    assert len(out_leaves) == len(shardings_leaves)
-    # out_leaves = [None] * len(shardings_leaves)
-    for i, x in zip(indices_to_load, deser_leaves):
+    for i, x in zip(indices_to_load, deser_leaves, strict=True):
         out_leaves[i] = x
 
-    deser_arrays = jtu.tree_unflatten(shardings_structure, out_leaves)
-
-    # deser_arrays only has arrays for the deserialized arrays, but we need named arrays for at least some.
-    # The original pytree has the structure we want, so we'll use that to rebuild the named arrays
-    def _rebuild_named_array(like, array):
-        if is_named_array(array):
-            return array
-
-        if is_named_array(like):
-            return hax.NamedArray(array, like.axes)
-        else:
-            return array
-
-    return jtu.tree_map(_rebuild_named_array, pytree, deser_arrays, is_leaf=_is_named_or_none)
+    # The original treedef restores array wrappers and their static metadata.
+    return jtu.tree_unflatten(structure, out_leaves)
