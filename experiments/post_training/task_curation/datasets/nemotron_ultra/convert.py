@@ -484,7 +484,8 @@ def convert_code(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     normalized = _scored(row, request, spec, context, resources=(cases,), reasoning_markup=ReasoningMarkupPolicy.REJECT)
     golden = row.data.get("gold_standard_solution")
     if isinstance(golden, str) and golden.strip():
-        package = normalized.task.resources.verifier + (
+        package = (
+            *normalized.task.resources.verifier,
             inline_resource("golden.json", json.dumps({"solution": golden}, ensure_ascii=False).encode()),
         )
         task = normalized.task.model_copy(update={"resources": ResourceGroups(verifier=package)})
