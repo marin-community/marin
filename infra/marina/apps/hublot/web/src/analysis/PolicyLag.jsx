@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react';
-import { groupSmallSegments } from './barGeometry.js';
+import { groupSmallSegments, MIN_BAR_WIDTH } from './barGeometry.js';
 import { Chart, line } from './Chart.jsx';
 import { count, share } from './findingLabels.js';
 
@@ -19,23 +19,28 @@ function LagDistribution({ distribution, total }) {
     observer.observe(element.current);
     return () => observer.disconnect();
   }, []);
-  const groups = groupSmallSegments(distribution, width, width < 500 ? 38 : 46, 30);
+  const groups = groupSmallSegments(distribution, width, width < 500 ? 38 : 46, MIN_BAR_WIDTH);
+  const fitsLabel = ({ items, count }) => count * width / total >= (items.length === 1 ? 38 : 28);
   const breakdown = (items) => distribution.filter((item) => items.includes(item))
     .map(({ name, count: amount }) => `${lagLabel(name)} · ${share(amount, total)}`);
-  const remainder = groups.find(({ items }) => items.length > 1);
+  const remainder = groups.find((group) => group.items.length > 1 || !fitsLabel(group));
   return <>
     <div ref={element} className="analysis-lag-distribution" role="img"
       aria-label={breakdown(distribution.filter((item) => item.count)).join(', ')}>
-      {groups.map(({ items, count: amount }) => {
+      {groups.map((group) => {
+        const { items, count: amount } = group;
         const single = items.length === 1;
         const [background, color] = single ? COLORS[items[0].name] : ['#e3e7eb', '#26334a'];
         return <div key={items.map(({ name }) => name).join('/')} style={{ flex: amount, background, color }}
           title={items.map(({ name, count: size }) => `${lagLabel(name)}: ${count(size)} (${share(size, total)})`).join('\n')}>
-          <span>{single ? lagLabel(items[0].name) : 'Other'}</span><strong>{share(amount, total)}</strong>
+          {fitsLabel(group) && <><span>{single ? lagLabel(items[0].name) : 'Other'}</span><strong>{share(amount, total)}</strong></>}
         </div>;
       })}
     </div>
-    {remainder && <p className="analysis-note analysis-lag-remainder">Other: {breakdown(remainder.items).join(' · ')}</p>}
+    {remainder && <p className="analysis-note analysis-lag-remainder">
+      {remainder.items.length > 1 && `Other${fitsLabel(remainder) ? '' : ' ' + share(remainder.count, total)}: `}
+      {breakdown(remainder.items).join(' · ')}
+    </p>}
   </>;
 }
 
