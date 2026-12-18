@@ -7,7 +7,7 @@ from typing import Any
 from rolloutengine.models import ModelTurn
 from taskcompendium.grading_result import GradeResult, Outcome
 from verifyit.adapters.open_instruct_ifeval import compute_score as instruction_score
-from verifyit.modes.grade_mcq import extract_final_choice, grade_mcq_candidate
+from verifyit.modes.grade_mcq import OPTION_LETTERS, extract_final_choice, grade_mcq_candidate
 from verifyit.spec import McqSpec
 
 from skyrl_gym.task_records import TaskTransition
@@ -20,7 +20,6 @@ from skyrl_gym.task_records import grade_result, graded_transition, rollout_evid
 from skyrl_gym.verification import VerificationResult, VerificationStatus
 
 logger = logging.getLogger(__name__)
-MCQ_LETTERS = tuple(chr(ord("A") + index) for index in range(26))
 COMPLETED_STOP_REASONS = frozenset({"stop", "complete", "eos", "end_turn"})
 
 
@@ -106,12 +105,12 @@ def grade_sequence(turn: ModelTurn, _config: dict, extras: dict) -> TaskTransiti
 
 def grade_mcq(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
     expected = str(ground_truth(extras)).strip().upper()
-    answer = extract_final_choice(turn.text, MCQ_LETTERS, ())
-    reward = grade_mcq_candidate(McqSpec(expected=expected, options=26), answer or "").reward
+    answer = extract_final_choice(turn.text, OPTION_LETTERS, ())
+    reward = grade_mcq_candidate(McqSpec(expected=expected, options=len(OPTION_LETTERS)), answer or "").reward
     return TaskTransition(done=True, reward=reward, grade=GradeResult(Outcome.GRADED, reward))
 
 
-def grade_ifeval(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
+def grade_ifeval(turn: ModelTurn, _config: dict, extras: dict) -> TaskTransition:
     result = instruction_score(turn.text, ground_truth(extras))
     reward = result["score"]
     metrics = {key: value for key, value in result.items() if key != "score"}
@@ -125,7 +124,7 @@ def grade_ifeval(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
 
 
 
-def grade_reasoning_gym(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
+def grade_reasoning_gym(turn: ModelTurn, _config: dict, extras: dict) -> TaskTransition:
     specification = extras.get("reward_model")
     expected = specification.get("ground_truth") if isinstance(specification, Mapping) else None
     try:
