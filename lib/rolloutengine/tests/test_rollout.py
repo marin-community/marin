@@ -2541,8 +2541,15 @@ async def test_queued_start_waits_outside_the_startup_budget():
     admitted = asyncio.Event()
     release = asyncio.Event()
     closed = asyncio.Event()
+    setup_ran = asyncio.Event()
 
     class QueuedMachine:
+        async def run(self, command):
+            # A real machine suspends; the setup must survive a budget check here.
+            await asyncio.sleep(0)
+            setup_ran.set()
+            return Result(0, b"", b"", False, False, ExitReason.EXITED)
+
         async def close(self):
             closed.set()
 
@@ -2557,8 +2564,9 @@ async def test_queued_start_waits_outside_the_startup_budget():
             await release.wait()
             return QueuedMachine()
 
+    environment = GRADER_ENVIRONMENT.model_copy(update={"setup_commands": ("true",)})
     spec = rollout_spec(
-        arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
+        arithmetic_task(environment_requirements=environment),
         machine=machine_runtime(startup_timeout=0.05),
     )
     model = ReplayModel([{"role": "assistant", "content": "12"}])
@@ -2570,6 +2578,8 @@ async def test_queued_start_waits_outside_the_startup_budget():
         release.set()
         await asyncio.wait_for(closed.wait(), timeout=5)
     await pending
+    # The queue wait is also not the setup's budget: the setup command still runs.
+    assert setup_ran.is_set(), "a queued start must still run its setup"
 
 
 async def test_start_after_the_queue_fails_within_the_startup_budget():
@@ -2588,12 +2598,16 @@ async def test_start_after_the_queue_fails_within_the_startup_budget():
         arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
         machine=machine_runtime(startup_timeout=0.05),
     )
-    with pytest.raises(RolloutInterrupted) as caught:
-        await asyncio.wait_for(
-            engine(ReplayModel([]), {"local": QueuingFactory()}).run_task(spec),
-            timeout=5,
-        )
-    assert caught.value.operation is RolloutOperation.START
+    pending = asyncio.create_task(engine(ReplayModel([]), {"local": QueuingFactory()}).run_task(spec))
+    try:
+        await asyncio.wait_for(admitted.wait(), timeout=5)
+        with pytest.raises(RolloutInterrupted) as caught:
+            await asyncio.wait_for(pending, timeout=5)
+        assert caught.value.operation is RolloutOperation.START
+    finally:
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
 
 
 @pytest.mark.parametrize("cancel", [False, True])

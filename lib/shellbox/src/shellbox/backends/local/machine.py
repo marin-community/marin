@@ -1486,12 +1486,7 @@ class LocalMachineFactory(MachineFactory):
         return cast(LocalMachine, task.primary)
 
     async def create_queued(self, spec: MachineSpec, admitted: asyncio.Event) -> LocalMachine:
-        """Start a machine and set ``admitted`` once it leaves the node's admission queue.
-
-        Starts queue behind the node's concurrent-machine cap, so a caller that
-        bounds startup work waits for ``admitted`` before its budget starts and a
-        start queued behind other machines keeps its whole budget.
-        """
+        """Start a machine and set ``admitted`` once it leaves the node's admission queue."""
         task = await self._start_task(single_container_task(spec), admitted=admitted)
         return cast(LocalMachine, task.primary)
 
@@ -1591,16 +1586,9 @@ class LocalMachineFactory(MachineFactory):
     ) -> LocalMachine:
         """Take an admission slot for the machine's lifetime, then start the machine.
 
-        Starts queue on this cache directory's slots while the slot is held, so
-        factories sharing one image cache on a node run no more concurrent starts
-        than its memory reserves room for. The kernel drops the slot's lock if the
-        holder dies, so an OOM-killed worker frees its slots without running cleanup.
-        ``admitted`` is set as soon as the slot is granted: that is where a caller's
-        startup budget starts, so the queue wait is not startup work.
-
-        A grouped task holds one slot, for its primary, and its peers start inside
-        that slot: a slot per container would let two concurrent two-container tasks
-        take the cap with their primaries and wait forever for their peers.
+        ``admitted`` is set as soon as the slot is granted, which is where a caller's
+        startup budget starts, so the queue wait is not startup work. A grouped task
+        holds one slot for its primary, and its peers start inside that slot.
         """
         if peer is not None:
             return await self._create(spec, peer._bwrap, peer=peer, aliases=aliases)
