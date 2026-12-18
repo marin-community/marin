@@ -29,7 +29,7 @@ import statistics
 import string
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -139,6 +139,9 @@ class JudgeConnection:
 
     ``default_model=None`` permits the environment fallback for generic callers.
     An explicit string supplies that fallback; an empty string disables it.
+    ``model_routes`` translates a spec's pinned model name to the name the
+    endpoint serves; an unmapped pin resolves unchanged, so the provider's own
+    404 (not a silent re-route) is what a caller sees.
     """
 
     base_url: str
@@ -148,6 +151,7 @@ class JudgeConnection:
     """Allowlisted judge request overrides (OpenRouter ``provider`` routing and ``reasoning_effort``)."""
     transport: Any = field(default=None, kw_only=True, repr=False, compare=False)
     """Optional in-process HTTP transport; runtime-only, like the endpoint credentials."""
+    model_routes: Mapping[str, str] = field(default_factory=dict, kw_only=True)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "extra_body", validate_judge_extra_body(self.extra_body))
@@ -845,6 +849,13 @@ def normalize(text: str) -> str:
 
 
 def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[_JudgeClient, str]:
+    """Resolve the endpoint and the model name a request carries.
+
+    The spec's pin wins; without one the connection's default or the environment
+    fallback names the model. A connection then translates the resolved name
+    through its ``model_routes`` — the same mapping applies to a pin and to the
+    fallback — so the request names the identity the endpoint serves.
+    """
     base_url = connection.base_url.strip() if connection else os.environ.get(BASE_URL_ENV, "").strip()
     fallback = (
         connection.default_model
@@ -856,6 +867,8 @@ def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[_Judge
         raise InvalidTask(f"no judge endpoint: set {BASE_URL_ENV}")
     if not model:
         raise InvalidTask(f"no judge model: set {MODEL_ENV} or the spec's model field")
+    if connection is not None:
+        model = connection.model_routes.get(model, model)
     http_client = None
     if connection is not None and connection.transport is not None:
         # Only an in-process host transport needs httpx; staged grader runtimes need not ship it.
