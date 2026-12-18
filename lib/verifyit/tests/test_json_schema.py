@@ -309,39 +309,38 @@ CSV_SCHEMA = {
 
 
 @pytest.mark.parametrize(
-    ("document", "reward"),
+    ("schema", "candidate_format", "document", "reward"),
     [
-        ("<row><count>3</count><label>true</label></row>", 1.0),
-        ("<row><count>three</count><label>true</label></row>", 0.0),
+        (XML_SCHEMA, SchemaFormat.XML, "<row><count>3</count><label>true</label></row>", 1.0),
+        (XML_SCHEMA, SchemaFormat.XML, "<row><count>three</count><label>true</label></row>", 0.0),
+        (CSV_SCHEMA, SchemaFormat.CSV, "value,active\n1.5,true\n", 1.0),
+        (CSV_SCHEMA, SchemaFormat.CSV, "value,active\nsix,true\n", 0.0),
     ],
 )
-def test_xml_leaves_are_coerced_to_the_declared_types(document, reward, tmp_path):
+def test_text_formats_are_coerced_to_the_declared_types(schema, candidate_format, document, reward, tmp_path):
     tests = tmp_path / "tests"
     tests.mkdir()
-    (tests / "schema.json").write_text(json.dumps(XML_SCHEMA))
+    (tests / "schema.json").write_text(json.dumps(schema))
     workspace = tmp_path / "app"
     workspace.mkdir()
     (workspace / "answer.txt").write_text(document)
-    verdict = grade_json_schema.grade(JsonSchemaSpec(format=SchemaFormat.XML), tests, workspace)
+    verdict = grade_json_schema.grade(JsonSchemaSpec(format=candidate_format), tests, workspace)
     assert (verdict.reward, verdict.status) == (reward, Status.SCORED)
 
 
-@pytest.mark.parametrize(
-    ("document", "reward"),
-    [
-        ("value,active\n1.5,true\n", 1.0),
-        ("value,active\nsix,true\n", 0.0),
-    ],
-)
-def test_csv_cells_are_coerced_to_the_column_types(document, reward, tmp_path):
+def test_a_csv_the_parser_rejects_scores_zero(monkeypatch, tmp_path):
+    def reject(_stream):
+        raise grade_json_schema.csv.Error("field larger than the parser limit")
+
+    monkeypatch.setattr(grade_json_schema.csv, "DictReader", reject)
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "schema.json").write_text(json.dumps(CSV_SCHEMA))
     workspace = tmp_path / "app"
     workspace.mkdir()
-    (workspace / "answer.txt").write_text(document)
+    (workspace / "answer.txt").write_text("value,active\n1.5,true\n")
     verdict = grade_json_schema.grade(JsonSchemaSpec(format=SchemaFormat.CSV), tests, workspace)
-    assert (verdict.reward, verdict.status) == (reward, Status.SCORED)
+    assert (verdict.reward, verdict.detail["reason"]) == (0.0, "parse_error")
 
 
 def _tool_conversation(tests, calls):
@@ -354,6 +353,15 @@ def _call(name="report", arguments=None):
         "content": "",
         "tool_calls": [{"id": "1", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}],
     }
+
+
+def test_a_document_resource_cannot_grade_a_tool_call(tmp_path):
+    with pytest.raises(InvalidTask):
+        grade_json_schema.grade_json_resource_candidate(
+            JsonSchemaSpec(response=SchemaResponse.TOOL_CALL, conversation="conversation.json"),
+            "{}",
+            b"{}",
+        )
 
 
 @pytest.mark.parametrize(

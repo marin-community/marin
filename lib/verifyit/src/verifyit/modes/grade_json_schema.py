@@ -55,6 +55,45 @@ def has_nonfinite_number(node: Any) -> bool:
     return False
 
 
+BOOLEAN_TRUE = frozenset({"true", "1"})
+BOOLEAN_FALSE = frozenset({"false", "0"})
+
+
+def coerce_scalar(value: Any, target_type: Any) -> Any:
+    """Coerce one text leaf to the declared scalar type, keeping a value it cannot convert.
+
+    A union type with ``null`` maps an empty value to ``None``; a union otherwise takes the first
+    member that converts, and any other value stays as text so validation reports it.
+    """
+    if isinstance(target_type, list):
+        if (value is None or value == "") and "null" in target_type:
+            return None
+        for member in target_type:
+            if member == "null":
+                continue
+            converted = coerce_scalar(value, member)
+            if not isinstance(converted, str) or member == "string":
+                return converted
+        return value
+    if value is None:
+        return "" if target_type == "string" else value
+    if not isinstance(value, str):
+        return value
+    if target_type == "integer":
+        try:
+            return int(value)
+        except ValueError:
+            return value
+    if target_type == "number":
+        try:
+            return float(value)
+        except ValueError:
+            return value
+    if target_type == "boolean" and value.lower() in BOOLEAN_TRUE | BOOLEAN_FALSE:
+        return value.lower() in BOOLEAN_TRUE
+    return value
+
+
 def coerce_xml(node: Any, schema: dict) -> Any:
     """Coerce xmltodict's string leaves to the schema's declared types.
 
@@ -73,53 +112,16 @@ def coerce_xml(node: Any, schema: dict) -> Any:
         if not isinstance(node, list):
             node = [] if node is None else [node]
         return [coerce_xml(item, schema.get("items", {})) for item in node]
-    if node is None and schema_type == "string":
-        return ""
     if isinstance(node, dict) and set(node) == {"#text"}:
         node = node["#text"]
-    if isinstance(node, str):
-        try:
-            if schema_type == "integer":
-                return int(node)
-            if schema_type == "number":
-                return float(node)
-            if schema_type == "boolean" and node.lower() in {"true", "1", "false", "0"}:
-                return node.lower() in {"true", "1"}
-        except (ValueError, AttributeError):
-            pass
-    return node
-
-
-def _coerce_csv_scalar(value: str, target_type: Any) -> Any:
-    if isinstance(target_type, list):
-        if (value is None or value == "") and "null" in target_type:
-            return None
-        for item_type in target_type:
-            if item_type == "null":
-                continue
-            result = _coerce_csv_scalar(value, item_type)
-            if not isinstance(result, str) or item_type == "string":
-                return result
-        return value
-    if value is None or value == "":
-        return value
-    try:
-        if target_type == "integer":
-            return int(value)
-        if target_type == "number":
-            return float(value)
-        if target_type == "boolean" and value.lower() in {"true", "1", "false", "0"}:
-            return value.lower() in {"true", "1"}
-    except (ValueError, AttributeError):
-        pass
-    return value
+    return coerce_scalar(node, schema_type)
 
 
 def coerce_csv(rows: list[dict[str, str]], schema: dict) -> list[dict[str, Any]]:
     """Coerce CSV cells to the column types the row schema declares."""
     properties = schema.get("items", schema).get("properties", {})
     return [
-        {key: _coerce_csv_scalar(value, properties.get(key, {}).get("type", "string")) for key, value in row.items()}
+        {key: coerce_scalar(value, properties.get(key, {}).get("type", "string")) for key, value in row.items()}
         for row in rows
     ]
 
@@ -201,7 +203,7 @@ def grade_json_document(schema: dict, candidate_format: SchemaFormat, text: str)
     """Parse a document and return the full schema verdict with diagnostics."""
     try:
         instance = parse_candidate(unwrap_fence(text), candidate_format)
-    except (ValueError, yaml.YAMLError, RecursionError, xmltodict.expat.ExpatError) as error:
+    except (ValueError, yaml.YAMLError, RecursionError, xmltodict.expat.ExpatError, csv.Error) as error:
         return scored(0.0, reason="parse_error", error=str(error))
     if candidate_format is SchemaFormat.XML:
         instance = coerce_xml(instance, schema)
@@ -274,6 +276,8 @@ def validate_json_schema(spec: JsonSchemaSpec) -> None:
 
 def grade_json_resource_candidate(spec: JsonSchemaSpec, text: str, schema_data: bytes) -> Reward:
     """Grade document text against a schema supplied as UTF-8 resource bytes."""
+    if spec.response is SchemaResponse.TOOL_CALL:
+        raise InvalidTask("tool-call grading reads the conversation, not a document resource")
     try:
         schema_text = schema_data.decode()
     except UnicodeDecodeError as error:

@@ -33,6 +33,7 @@ from verifyit.spec import (
     DEFAULT_WORKSPACE,
     EmptyOutputPolicy,
     GotestSpec,
+    JsonSchemaSpec,
     JudgeSpec,
     JunitSpec,
     PytestSpec,
@@ -499,13 +500,10 @@ def _require_finite_json(value: JsonValue) -> None:
 
 
 def verifyit_conversation_file(spec: Spec) -> str | None:
-    """The tests-relative conversation file a verifyit mode reads, or ``None``.
-
-    A spec that declares ``conversation`` needs the trial's chat messages, which the runtime stages
-    beside the verifier contract. The path is relative to the tests directory.
-    """
-    conversation = getattr(spec, "conversation", "")
-    return conversation or None
+    """The tests-relative conversation file ``spec`` reads, or ``None``."""
+    if not isinstance(spec, JsonSchemaSpec):
+        return None
+    return spec.conversation or None
 
 
 def verifyit_answer_file(spec: Spec) -> str | None:
