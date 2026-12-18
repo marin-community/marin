@@ -14,7 +14,6 @@ from jax.sharding import AbstractMesh, AxisType, Mesh, NamedSharding, use_abstra
 from jax.sharding import PartitionSpec as P
 
 from levanter.grug.attention import (
-    xla_flash_attention,
     AttentionMask,
     RotaryConfig,
     apply_rotary_embedding,
@@ -24,6 +23,7 @@ from levanter.grug.attention import (
     token_validity_from_attention_mask,
 )
 
+from levanter.grug.attention._xla_flash import xla_flash_attention
 from levanter.testing.devices import use_cpu_devices
 
 
