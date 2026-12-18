@@ -1,13 +1,13 @@
 {
-  "content_sha256": "e34546d3bc41e33529c5e7207bf2ec946a7a31dc33832d59da3e414c027a59f2",
-  "definition_sha256": "0e5dd9039f118e1a08b3c243eeaac5f42f99b1c1205b50eeede0ea0d26848fd1",
+  "content_sha256": "0af109c76bbafc8422e5e891be70f093290eb4564491dd8ccec3b0652da1a474",
+  "definition_sha256": "8cefd92c46ac763fa9fb4dea0574b08bae11f13ef829158c6106b147798bc370",
   "held_out": {
     "eval-lite": "2026.11.25.1"
   },
   "kind": "selection",
   "rows": {
     "skipped": 0,
-    "train": 76547
+    "train": 76545
   },
   "sources": {
     "AllenAI:rlvr_ifeval": {
@@ -39,5 +39,5 @@
       "source_key": "2a3d5e2c5a84815f8dee178c0127579c9c060b9e9428e98b327a462d7583c406"
     }
   },
-  "version": "2026.12.17.15612094"
+  "version": "2026.12.18.13937318"
 }
