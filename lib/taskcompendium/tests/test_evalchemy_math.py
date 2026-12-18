@@ -110,6 +110,26 @@ def test_source_math_scorers_read_percentages(scorer, config, response, reward):
     assert score(scorer, config, response).reward == reward
 
 
+# latex2sympy2_extended 1.11.0 adds juxtaposed integer factors as if they were a mixed number, so a correct
+# \boxed{2(3)} scored 0 against the reference 6. A written mixed number such as 1\frac{4}{5} is still 9/5.
+@pytest.mark.parametrize(
+    ("expected", "response", "reward"),
+    [
+        ("6", r"\boxed{2(3)}", 1),
+        ("5", r"\boxed{2(3)}", 0),
+        ("12", r"\boxed{2\binom{4}{2}}", 1),
+        ("8", r"\boxed{2\binom{4}{2}}", 0),
+        # POLARIS-53K's count of 13-card hands with all four suits.
+        (r"\binom{52}{13}-4\binom{39}{13}+6\binom{26}{13}-4\binom{13}{13}", r"\boxed{602586261420}", 1),
+        (r"\binom{52}{13}-4\binom{39}{13}+6\binom{26}{13}-4\binom{13}{13}", r"\boxed{626901534753}", 0),
+        (r"1\frac{4}{5}", r"\boxed{\frac{9}{5}}", 1),
+        (r"-159\frac{1}{2}", r"\boxed{-\frac{319}{2}}", 1),
+    ],
+)
+def test_boxed_math_multiplies_juxtaposed_integers_and_adds_mixed_numbers(expected, response, reward):
+    assert score("boxed_math", {"expected": expected}, response).reward == reward
+
+
 def test_minerva_math_verify_metric_reads_a_percent_solution():
     document = {"solution": r"So the rate is $\boxed{7\%}$."}
     response = "Final Answer: The final answer is $0.07$. I hope it is correct."

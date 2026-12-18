@@ -909,6 +909,28 @@ def test_percentages_are_hundredths(profile, expected, candidate, reward):
     assert grade_math.grade_math_candidate(spec, candidate).reward == reward
 
 
+# latex2sympy2_extended 1.11.0 adds juxtaposed integer factors as if they were a mixed number: 2(3) matched 5.
+# The workspace's build (pyproject.toml) multiplies them and still reads 1\frac{4}{5} as a mixed number.
+@pytest.mark.parametrize("profile", [MathProfile.ANCHORED, MathProfile.BOXED])
+@pytest.mark.parametrize(
+    ("expected", "candidate", "reward"),
+    [
+        ("6", "2(3)", 1),
+        ("5", "2(3)", 0),
+        ("12", r"2\binom{4}{2}", 1),
+        ("8", r"2\binom{4}{2}", 0),
+        # POLARIS-53K's count of 13-card hands with all four suits.
+        (r"\binom{52}{13}-4\binom{39}{13}+6\binom{26}{13}-4\binom{13}{13}", "602586261420", 1),
+        (r"\binom{52}{13}-4\binom{39}{13}+6\binom{26}{13}-4\binom{13}{13}", "626901534753", 0),
+        (r"1\frac{4}{5}", r"\frac{9}{5}", 1),
+        (r"-159\frac{1}{2}", r"-\frac{319}{2}", 1),
+    ],
+)
+def test_juxtaposed_integers_multiply_and_mixed_numbers_add(profile, expected, candidate, reward):
+    spec = MathSpec(expected=expected, profile=profile)
+    assert grade_math.grade_math_candidate(spec, candidate).reward == reward
+
+
 def test_an_undefined_reference_is_an_invalid_task():
     with pytest.raises(InvalidTask, match="undefined"):
         grade_math.grade_math_candidate(MathSpec(expected=r"\frac{1}{0}"), "1")
