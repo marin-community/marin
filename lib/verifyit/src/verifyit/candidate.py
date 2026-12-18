@@ -30,6 +30,7 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     FunctionCall,
     JsonSchemaSpec,
+    JudgeSpec,
     Mode,
     PredictedActionSpec,
     ReasoningMarkupSpec,
