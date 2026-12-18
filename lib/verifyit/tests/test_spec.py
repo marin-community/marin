@@ -37,7 +37,7 @@ def test_round_trip_every_field_kind():
         McqSpec(
             expected="C",
             options=4,
-            extraction=McqExtraction.SUPERGPQA_REFERENCE,
+            extraction=McqExtraction.SUPERGPQA_BENCHMARK,
             option_texts=("4", "6", "7", "{9}"),
         ),
         StructuredExactSpec(expected={"values": [None, True, 1, 1.0, {"text": "value"}]}),

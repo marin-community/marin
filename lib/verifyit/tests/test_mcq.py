@@ -22,8 +22,8 @@ def _answer(workspace: Path, text: str) -> None:
     [
         (" c ", 1.0, {"extracted": "C", "expected": "C"}),
         ("B", 0.0, {"extracted": "B", "expected": "C"}),
-        ("E", 0.0, {"reason": "out_of_range", "extracted": "E", "expected": "C"}),
-        ("", 0.0, {"reason": "no_answer_line", "expected": "C"}),
+        ("E", 0.0, {"extracted": None, "expected": "C"}),
+        ("", 0.0, {"extracted": None, "expected": "C"}),
     ],
 )
 def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detail):
@@ -64,7 +64,8 @@ def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detai
         ("Answer: 3\n", 0.0),
         # Prose alone is not an answer.
         ("The answer is obviously C\n", 0.0),
-        ("I worked through every option and settled on the third one.\nC\n", 0.0),
+        # The final line states the choice, so it is an answer even after prose.
+        ("I worked through every option and settled on the third one.\nC\n", 1.0),
         ("", 0.0),
         ("   \n\n", 0.0),
     ],
@@ -88,7 +89,29 @@ def test_mcq_reward_detail_carries_the_extracted_letter(tmp_path):
 def test_mcq_letter_beyond_the_option_count_is_wrong_not_a_task_defect(tmp_path):
     _answer(tmp_path, "Answer: E\n")
     result = grade_mcq.grade(McqSpec(expected="C", options=4), tmp_path, tmp_path)
-    assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 0.0, "E")
+    assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 0.0, None)
+
+
+@pytest.mark.parametrize(
+    ("text", "reward"),
+    [
+        ("Answer: B", 1.0),
+        ("**Answer**: B", 1.0),
+        ("The answer is (B).", 1.0),
+        (r"\boxed{\text{B}}", 1.0),
+        (r"\boxed{B}, not C", 1.0),
+        ("Answer: B, not C", 1.0),
+        ("Answer: B because the evidence supports it", 1.0),
+        # A second, different choice makes the reply ambiguous.
+        (r"\boxed{B} or C", 0.0),
+        (r"Answer: C, not \boxed{B}", 0.0),
+        ("Answer: B and C", 0.0),
+        ("Option B", 0.0),
+    ],
+)
+def test_final_choice_accepts_unambiguous_choices_and_rejects_contradictions(tmp_path, text, reward):
+    _answer(tmp_path, text)
+    assert grade_mcq.grade(McqSpec(expected="B", options=4), tmp_path, tmp_path).reward == reward
 
 
 @pytest.mark.parametrize("spec", [McqSpec(expected="E", options=4), McqSpec(expected="A", options=0)])

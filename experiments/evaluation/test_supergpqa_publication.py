@@ -71,7 +71,7 @@ def test_publication_renders_reference_prompt_with_discipline_and_difficulty_gro
     [event] = cases[0].task.context.events
     assert event.role == "user"
     assert event.content.endswith("\n\nWhich number is prime?\nA) 4\nB) 6\nC) 7\nD) 9\n")
-    reference = McqExtraction.SUPERGPQA_REFERENCE
+    reference = McqExtraction.SUPERGPQA_BENCHMARK
     assert [verifyit_spec(case.task.grader) for case in cases] == [
         McqSpec("C", options=4, extraction=reference, option_texts=("4", "6", "7", "9")),
         McqSpec("A", options=5, extraction=reference, option_texts=("8", "3", "5", "7", "9")),

@@ -73,7 +73,7 @@ def test_publication_renders_lm_eval_cot_prompt_with_subject_groups(tmp_path):
     assert {case.item.operation.response_selection for case in cases} == {"final_only"}
     [event] = cases[0].task.context.events
     assert (event.role, event.content) == ("user", SCURVY_PROMPT)
-    reference = McqExtraction.MEDMCQA_COT_REFERENCE
+    reference = McqExtraction.MEDMCQA_BENCHMARK
     assert [verifyit_spec(case.task.grader) for case in cases] == [
         McqSpec("B", options=4, extraction=reference),
         McqSpec("A", options=4, extraction=reference),
