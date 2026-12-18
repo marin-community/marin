@@ -37,6 +37,11 @@ def test_required_word_stuffed_between_other_words_is_padding():
     )
 
 
+@pytest.mark.parametrize("artifact", ["\ue200cite\ue202turn0file0\ue201", "turn0file"])
+def test_serialized_citation_is_rejected_in_the_repaired_turn(artifact):
+    assert "serialized citation in the repaired turn" in quality.flags("", f"I checked the file. {artifact}", "", "")
+
+
 def test_locate_can_see_the_discarded_text_but_rewrite_cannot(monkeypatch):
     prefix = "I have three groups of two items. "
     full_reasoning = prefix + "The discarded draft has twenty rows."

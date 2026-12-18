@@ -343,8 +343,8 @@ def machine_failures(path: str) -> frozenset[str]:
     )
 
 
-def prove_swe_workspace(count: int) -> None:
-    """Verify quarantined SWE-rebench tasks provision with a base-only checkout."""
+def quarantined_swe_tasks(count: int) -> list[dict]:
+    """Select distinct reviewed SWE-rebench tasks from the original Block 1 bank."""
     frozen = json.loads(common.StoragePath(f"{block1.ROOT}/final-bank.json").read_text())
     rollout_ids = set(frozen["rollout_ids"])
     tasks = {}
@@ -353,6 +353,12 @@ def prove_swe_workspace(count: int) -> None:
             tasks.setdefault(row["task_id"], row)
     if len(tasks) < count:
         raise ValueError("the frozen bank has too few distinct SWE-rebench tasks")
+    return list(tasks.values())[:count]
+
+
+def prove_swe_workspace(count: int) -> None:
+    """Verify quarantined SWE-rebench tasks provision with a base-only checkout."""
+    rows = quarantined_swe_tasks(count)
 
     async def verify(row: dict) -> None:
         _, compact, spec = block1.extract(row, {})
@@ -370,10 +376,30 @@ def prove_swe_workspace(count: int) -> None:
         return "base_only_no_unreachable_objects"
 
     with ThreadPoolExecutor(max_workers=count) as executor:
-        result = Counter(executor.map(check, list(tasks.values())[:count]))
+        result = Counter(executor.map(check, rows))
     print("SWE_BASE_PROOF", json.dumps(result), flush=True)
     if result["failed"]:
         raise RuntimeError("at least one sandbox failed base-only verification")
+
+
+def run_swe_pilot(count: int, endpoint: str) -> None:
+    """Run a small set of early rewinds with clean Git state and the original grader."""
+    rows = quarantined_swe_tasks(count)
+    approved = frozenset(row["rollout_id"] for row in rows)
+    references = {row["task_id"]: row for row in json.loads((block1.INPUTS / "reference_grades.json").read_text())}
+    block1.repair_lane(
+        "swe-base-only-pilot",
+        rows,
+        {"swe_rebench": count},
+        count,
+        references,
+        repair_candidate=partial(
+            block1_agentic.try_trace, approved=approved, early_proof=True, reviewed_maintenance=True
+        ),
+        storage_root=ROOT,
+        endpoint_record=f"{common.OUTPUT}/serving/{endpoint}.json",
+        checkpoint_size=1,
+    )
 
 
 def run_pool_lane(
@@ -505,6 +531,9 @@ def main() -> None:
     extend.add_argument("--wave-size", type=int, default=200)
     prove = phases.add_parser("prove-swe-workspace")
     prove.add_argument("--count", type=int, default=4)
+    pilot = phases.add_parser("pilot-swe-workspace")
+    pilot.add_argument("--count", type=int, default=8)
+    pilot.add_argument("--endpoint", required=True)
     run = phases.add_parser("run")
     run.add_argument("--wave", type=int, action="append", required=True)
     run.add_argument("--lane", required=True)
@@ -545,6 +574,10 @@ def main() -> None:
             if args.count <= 0:
                 parser.error("proof count must be positive")
             prove_swe_workspace(args.count)
+        case "pilot-swe-workspace":
+            if args.count <= 0:
+                parser.error("pilot count must be positive")
+            run_swe_pilot(args.count, args.endpoint)
         case "run":
             if args.workers <= 0:
                 parser.error("worker count must be positive")
