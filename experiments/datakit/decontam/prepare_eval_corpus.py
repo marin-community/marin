@@ -113,7 +113,7 @@ from experiments.evals.task_configs import (
 logger = logging.getLogger(__name__)
 
 AA_INDEX_VERSION = "4.1.1"
-EVAL_CORPUS_VERSION = "aa-index-v4.1.1-v6"
+EVAL_CORPUS_VERSION = "aa-index-v4.1.1-v7"
 EVALS_RELATIVE = f"datakit/decontam/evals/{EVAL_CORPUS_VERSION}"
 LMH_EVALS_RELATIVE = f"{EVALS_RELATIVE}/lmh"
 AA_MANIFEST_RELATIVE = "aa/_manifest.json"
@@ -787,7 +787,6 @@ DECON_EXCLUDED_EVAL_TASKS: frozenset[str] = frozenset(
 )
 
 
-_HUB_ID_REASON = "un-namespaced Hub dataset ID no longer resolves (marin#11503)"
 _SCRIPT_REASON = "the dataset needs a loading script, which datasets 4 does not run (marin#11503)"
 _LANGDETECT_REASON = "the task imports langdetect, which the lm_eval extra does not install (marin#11503)"
 _UNREGISTERED_REASON = "the pinned lm-eval does not register this task name (marin#11503)"
@@ -796,31 +795,6 @@ _UNREGISTERED_REASON = "the pinned lm-eval does not register this task name (mar
 # load. Every other task from ``_lmh_task_names`` is required. To add an eval
 # that cannot load yet, add it here with a reason or an issue.
 BEST_EFFORT_LMH_TASKS: dict[str, str] = {
-    **dict.fromkeys(
-        (
-            "anli_r1",
-            "anli_r2",
-            "anli_r3",
-            "boolq",
-            "copa",
-            "medmcqa",
-            "nq_open",
-            "openbookqa",
-            "qa4mre_2011",
-            "qa4mre_2012",
-            "qa4mre_2013",
-            "sciq",
-            "squadv2",
-            "swag",
-            "triviaqa",
-            "truthfulqa_gen",
-            "truthfulqa_mc1",
-            "truthfulqa_mc2",
-            "webqs",
-            "winogrande",
-        ),
-        _HUB_ID_REASON,
-    ),
     **dict.fromkeys(
         (
             "arithmetic_1dc",
