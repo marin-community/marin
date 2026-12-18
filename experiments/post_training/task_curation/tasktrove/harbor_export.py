@@ -317,11 +317,14 @@ def _verifier_program(
                 f"{shlex.join(grader.argv)} > {GRADER_STDOUT_PATH}\n"
                 "export PYTHONPATH=/tests/runtime\npython3 - <<'PY'\n"
                 "from pathlib import Path\n"
-                "from verifyit.modes.extract import last_line\n"
-                "from verifyit.modes.grade_script import parse_reward_number\n"
+                "from verifyit.modes.grade_script import stdout_reward\n"
                 f"with Path({GRADER_STDOUT_PATH!r}).open('rb') as stdout:\n"
+                "    stdout.seek(0, 2)\n"
+                "    size = stdout.tell()\n"
+                f"    stdout.seek(max(0, size - {DIAGNOSTIC_OUTPUT_BYTES}))\n"
                 f"    output = stdout.read({DIAGNOSTIC_OUTPUT_BYTES}).decode(errors='replace')\n"
-                "reward = parse_reward_number(last_line(output))\n"
+                f"starts_mid_stream = size > {DIAGNOSTIC_OUTPUT_BYTES}\n"
+                "reward = stdout_reward(output, starts_mid_stream=starts_mid_stream)\n"
                 f"Path({HARBOR_REWARD_PATH!r}).write_text(str(reward))\nPY\n"
             ).encode()
         elif grader.argv == HARBOR_SCRIPT_ARGV and isinstance(grader.reward, FileReward):

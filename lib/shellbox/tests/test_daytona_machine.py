@@ -91,6 +91,7 @@ from shellbox.machine import (
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
+    OutputRetention,
     Result,
     UnsupportedMachineSpec,
     finish_setup,
@@ -1188,6 +1189,15 @@ def test_daytona_binary_command_and_files(tmp_path: Path) -> None:
             assert result.stdout == b"abc\x00"
             assert result.stdout_truncated
             assert result.stderr == b"\x00\xff"
+
+            tail = await machine.run(
+                Command(
+                    ("/bin/sh", "-c", "printf 0123456789abcdef"),
+                    output_limit_bytes=4,
+                    retain_output=OutputRetention.TAIL,
+                )
+            )
+            assert (tail.stdout, tail.stdout_truncated) == (b"cdef", True)
 
             source = tmp_path / "input.bin"
             source.write_bytes(b"\x00\xffpayload")

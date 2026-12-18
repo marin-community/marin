@@ -166,6 +166,20 @@ def parse_reward_number(value: object) -> float:
     return result
 
 
+def stdout_reward(text: str, *, starts_mid_stream: bool) -> float:
+    """Read the reward on the last nonempty stdout line of a capture that reaches stdout's end.
+
+    ``starts_mid_stream`` says the capture dropped stdout's first bytes. Such a capture with no
+    line break holds a fragment of one long line, whose suffix must not read as a reward.
+    """
+    if starts_mid_stream and "\n" not in text:
+        raise ValueError("the capture holds a fragment of one stdout line")
+    line = last_line(text)
+    if line is None:
+        raise ValueError("stdout has no nonempty line")
+    return parse_reward_number(line)
+
+
 def _json_reward(path: Path, reward_key: str) -> Reported:
     try:
         value, payload = parse_json_reward(read_regular_bytes(path).decode(errors="replace"), reward_key)

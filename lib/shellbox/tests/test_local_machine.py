@@ -60,6 +60,7 @@ from shellbox.machine import (
     MachineTerminated,
     Mount,
     NetworkPolicy,
+    OutputRetention,
     PackageSpec,
     Result,
     UnsupportedMachineSpec,
@@ -840,6 +841,16 @@ def test_output_beyond_the_limit_is_truncated(factory):
     result = run_command(factory, Command(("sh", "-c", "yes | head -c 1000000; printf ab >&2"), output_limit_bytes=4))
     assert (result.exit_code, result.stdout, result.stdout_truncated) == (0, b"y\ny\n", True)
     assert (result.stderr, result.stderr_truncated) == (b"ab", False)
+
+
+def test_output_retention_selects_the_head_or_the_tail(factory):
+    output = "printf 0123456789abcdef; printf 9876543210 >&2"
+    head = run_command(factory, Command(("sh", "-c", output), output_limit_bytes=4))
+    assert (head.stdout, head.stdout_truncated) == (b"0123", True)
+    assert (head.stderr, head.stderr_truncated) == (b"9876", True)
+    tail = run_command(factory, Command(("sh", "-c", output), output_limit_bytes=4, retain_output=OutputRetention.TAIL))
+    assert (tail.stdout, tail.stdout_truncated) == (b"cdef", True)
+    assert (tail.stderr, tail.stderr_truncated) == (b"3210", True)
 
 
 def test_files_round_trip_between_host_paths_and_commands(tmp_path, factory):

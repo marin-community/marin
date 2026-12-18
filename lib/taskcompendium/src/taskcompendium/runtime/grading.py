@@ -29,10 +29,20 @@ from uuid import uuid4
 from pydantic import BaseModel
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
-from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result, finish_setup
+from shellbox.machine import (
+    Command,
+    ExitReason,
+    Machine,
+    MachineCapability,
+    MachineSpec,
+    OutputRetention,
+    Result,
+    finish_setup,
+)
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
+from verifyit.modes.grade_script import stdout_reward
 from verifyit.spec import Spec, apply_judge_extra_body, render_spec
 
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
@@ -285,6 +295,7 @@ class ProcessDiagnostics(BaseModel):
     """The process fields present in a sandbox grader's diagnostics."""
 
     stdout: str | None = None
+    """The retained stdout; its end is the stream's true end when capture keeps the tail."""
     stderr: str | None = None
     exit_code: int | None = None
     exit_reason: ExitReason | None = None
@@ -382,6 +393,7 @@ async def _file_reward(machine: Machine, reward: FileReward, timeout: float, dia
 
 
 async def _script_reward(machine: Machine, grader: ScriptGrader, timeout: float, env: Mapping[str, str]) -> GradeResult:
+    retention = OutputRetention.TAIL
     result = await machine.run(
         Command(
             grader.argv,
@@ -389,6 +401,7 @@ async def _script_reward(machine: Machine, grader: ScriptGrader, timeout: float,
             env={**env, **grader.env},
             timeout=timeout,
             output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES,
+            retain_output=retention,
         )
     )
     diagnostics = _diagnostics(result)
@@ -407,15 +420,12 @@ async def _script_reward(machine: Machine, grader: ScriptGrader, timeout: float,
         return _infra_error(
             f"Grader command failed: {result.reason}, exit={result.exit_code}", _grader_failure(result), diagnostics
         )
-    lines = [line.strip() for line in result.stdout.decode(errors="replace").splitlines() if line.strip()]
     try:
-        reward = float(lines[-1])
-    except (IndexError, ValueError):
+        reward = stdout_reward(result.stdout.decode(errors="replace"), starts_mid_stream=result.stdout_truncated)
+    except ValueError:
         return _infra_error(
             "The last line of grader stdout must be a finite numeric reward", GradingFailure.INVALID_REWARD, diagnostics
         )
-    if not math.isfinite(reward):
-        return _infra_error("Grader returned a nonfinite reward", GradingFailure.INVALID_REWARD, diagnostics)
     return GradeResult(Outcome.GRADED, reward, diagnostics=diagnostics)
 
 
@@ -437,6 +447,7 @@ async def _verifyit_reward(
             env=dict(env),
             timeout=timeout,
             output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES,
+            retain_output=OutputRetention.TAIL,
         )
     )
     diagnostics = _diagnostics(result)
