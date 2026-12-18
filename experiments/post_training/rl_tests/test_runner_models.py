@@ -862,3 +862,70 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
         assert completed.exit_code == 0, (completed.output, completed.exception)
         saved = run_path / "checkpoint-scores" / "final" / "cached-mini" / "3.json"
         assert json.loads(saved.read_text())["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
+
+
+@pytest.mark.parametrize(
+    "name,learner_hosts,engines,batch_size,calibforge_groups,polaris_groups",
+    [
+        ("train-long-levanter", 12, 1, 32, 4, 8),
+        ("train-long-levanter-3rack", 16, 8, 32, 4, 8),
+        ("train-long-levanter-10rack", 16, 36, 128, 16, 31),
+    ],
+)
+@pytest.mark.timeout(180)
+def test_levanter_mixed_training_plan(
+    selection, source_provenance, name, learner_hosts, engines, batch_size, calibforge_groups, polaris_groups
+):
+    preset = MOCHI.by_name[name]
+    write_big_mochi_selections(preset, preset.tasks)
+    panel = StoragePath(rl_compose.selection_artifact(preset.tasks).path())
+    experiment = rl.build_experiment(preset, table=MOCHI, validate_plan=True)
+    config = experiment.nominal_config
+    assert config is not None
+    assert config["inputs"]["train_data"][0]["uri"] == str(panel)
+    recipe = config["skyrl"]
+    trainer = recipe["trainer"]
+    generator = recipe["generator"]
+    assert trainer["strategy"] == "levanter"
+    assert trainer["max_steps"] == 200
+    assert trainer["resume_mode"] == "latest"
+    assert trainer["overlap_eval_with_rollouts"]
+    callbacks = {callback["type"]: callback for callback in trainer["callbacks"]}
+    assert callbacks["checkpoint"]["save_steps"] == 5
+    assert callbacks["evaluation"]["eval_before_train"]
+    assert callbacks["evaluation"]["eval_steps"] == 10
+    assert callbacks["evaluation"]["eval_on_train_end"]
+    assert "hf_model_save" not in callbacks
+    assert trainer["placement"]["policy_num_nodes"] == learner_hosts
+    assert generator["num_inference_engines"] == engines
+    assert generator["inference_engine_expert_parallel_size"] == 16
+    assert generator["engine_init_kwargs"]["max_model_len"] == 262_144
+    task_spec = recipe["environment"]["task_sessions"]["task_spec"]
+    calibforge = task_spec["by_dataset"]["smartie-calibforge-rebuilt"]
+    assert calibforge["max_turns"] == generator["max_turns"] == 128
+    assert calibforge["total_turn_timeout"] == 2700
+    assert calibforge["attempt_timeout"] == 3600
+    groups = trainer["rollout_buffer"]["groups_per_family"]
+    assert task_spec["task_machine"]["network"] == "deny"
+    if engines == 36:
+        assert groups["structural"] == 1
+        workers = recipe["trajectory_runner"]["rollout_workers"]
+        assert workers["num_workers"] == 32 and workers["placement"] == "spread"
+        assert recipe["trajectory_runner"]["max_concurrent_training_machine_tasks"] == 512
+        buffer = trainer["rollout_buffer"]
+        assert (buffer["max_in_flight"], buffer["dispatch_batches"], buffer["max_staleness_steps"]) == (256, 8, 16)
+        assert buffer["refill"] == "completion"
+        assert generator["sampling_params"]["logprobs"] == 8
+    assert (groups["calibforge"], groups["polaris"]) == (calibforge_groups, polaris_groups)
+    assert sum(groups.values()) == trainer["train_batch_size"] == batch_size
+    assert generator["n_samples_per_prompt"] == 8
+    (step,) = experiment.runs
+    assert preset.output_ttl_days is None
+    prefix = artifact_prefix(preset.recipe.layout.cluster)
+    first, retry = [yaml.safe_load(materialized_config(step, prefix).launch_config_yaml) for _ in range(2)]
+    assert first["run"]["attempt_id"] != retry["run"]["attempt_id"]
+    for launch in (first, retry):
+        assert launch["artifacts"]["checkpoint_root"] == f"{step.path(prefix)}/checkpoints"
+        assert launch["artifacts"]["resume_checkpoint_count"] == 2
+    execution = skyrl_execution(step)
+    assert execution is not None and "DAYTONA_RL_API_KEY" in execution.required_env_vars

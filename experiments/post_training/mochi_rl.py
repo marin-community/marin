@@ -12,13 +12,14 @@ from marin.execution.lazy import ArtifactStep
 from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from rigging.task_errors import AGENT_TIMEOUT_ERROR
-from skyrlrecipe import ContextBudget, RecipePatch, sections
+from skyrlrecipe import ContextBudget, RecipePatch, RLEntrypoint, sections
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.locality import RoleTopologyMode
 from skyrlrecipe.sampling import EvalSamplingParams
 
 from experiments.post_training import rl
 from experiments.post_training.mochi_assets import (
+    MOCHI_ENGINES_PER_RACK,
     MOCHI_STEP_400407_EXPORT,
     MOCHI_TOKENIZER_REVISION,
     MOCHI_TOKENIZER_URI,
@@ -107,7 +108,7 @@ def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_b
             replace(
                 _ONE_RACK_PLAN,
                 policy_num_nodes=16,
-                num_inference_engines=4 * (racks - 1),
+                num_inference_engines=MOCHI_ENGINES_PER_RACK * (racks - 1),
                 inference_engine_data_parallel_size=16,
                 inference_engine_expert_parallel_size=16,
                 train_batch_size=train_batch_size,
@@ -242,6 +243,7 @@ _AGENTIC_LIMITS = agentic_limits(
 
 
 _BIG_MOCHI_UPDATES = 1_000
+_LEVANTER_UPDATES = 200
 _BIG_MOCHI_CHECKPOINT_EVERY = 5
 _BIG_MOCHI_CORE = Preset(
     name="big-mochi",
@@ -343,10 +345,8 @@ _BIG_MOCHI_BATCH_MIX = BatchMix(
 )
 
 
-def _big_mochi_preset() -> Preset:
-    base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
-    turn_limit = base.recipe.config.context_budget.max_turns
-    environment = sections.Environment(
+def _big_mochi_environment(turn_limit: int) -> sections.Environment:
+    return sections.Environment(
         task_sessions={
             "task_spec": {
                 "by_dataset": {
@@ -365,10 +365,125 @@ def _big_mochi_preset() -> Preset:
             }
         }
     )
+
+
+def _levanter_base(layout: Layout) -> Preset:
+    entrypoint = RLEntrypoint.LEVANTER_TRAIN
+    assert isinstance(layout.workload, Training)
+    plan = replace(
+        layout.workload.plan,
+        inference_engine_expert_parallel_size=16,
+        inference_engine_data_parallel_size=16,
+        entrypoint=entrypoint.value,
+    )
+    layout = replace(layout, workload=Training(plan, policy_strict_spread_pg=True), priority="batch")
+    config = _TRAIN_LONG_3RACK.recipe.config.merge(
+        RecipePatch(
+            trainer=sections.Trainer(
+                strategy=entrypoint.strategy,
+                training_metrics=True,
+                model_load_retry=sections.ModelLoadRetry(max_retries=0),
+                distributed=sections.Distributed(
+                    placement_group_timeout_seconds=900, worker_collective_timeout_seconds=1800
+                ),
+                batch_builder="driver",
+            ),
+            generator=sections.Generator(
+                r3_transport="by_value",
+                model_loading="stream",
+                inference_stats_interval=1,
+                engine_init_kwargs={"enable_return_routed_experts": True},
+            ),
+        )
+    )
+    return replace(
+        _TRAIN_LONG_3RACK,
+        recipe=replace(_TRAIN_LONG_3RACK.recipe, layout=layout, config=config),
+        model=replace(_MODEL, step=replace(_MODEL.step, read_only=True)),
+        accepts_init=False,
+        evaluations=(replace(_EVALUATION, at_start=True, every=10),),
+    )
+
+
+def _levanter_preset(name: str, layout: Layout) -> Preset:
+    layout = replace(
+        layout,
+        job_timeout_seconds=_BIG_MOCHI_JOB_HOURS * 3600,
+        coordinator_timeout_hours=_BIG_MOCHI_COORDINATOR_HOURS,
+    )
+    base = _levanter_base(layout).with_updates(_LEVANTER_UPDATES)
+    mixed = agentic_preset(base, name=name, limits=_AGENTIC_LIMITS)
+    config = mixed.recipe.config
+    assert config.context_budget is not None
+    config = config.merge(
+        RecipePatch(
+            environment=_big_mochi_environment(config.context_budget.max_turns),
+            trainer=sections.Trainer(overlap_eval_with_rollouts=True),
+            generator=sections.Generator(
+                gpu_memory_utilization=0.80,
+                error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
+            ),
+        )
+    )
+    return replace(
+        mixed,
+        tasks=task_set_ref("big-mochi"),
+        tasks_input="optional",
+        batch_mix=_BIG_MOCHI_BATCH_MIX,
+        recipe=replace(mixed.recipe, config=config),
+        checkpoints=_BIG_MOCHI_CORE.checkpoints,
+        checkpoint_every=_BIG_MOCHI_CORE.checkpoint_every,
+        retention=_BIG_MOCHI_CORE.retention,
+        temporary_output=False,
+        checkpoint_evaluation=(),
+    )
+
+
+def _ten_rack_levanter() -> Preset:
+    layout = _big_mochi_layout(10, _BIG_MOCHI_BATCH_BY_RACKS[10])
+    preset = _levanter_preset("train-long-levanter-10rack", layout)
+    config = preset.recipe.config
+    assert config.context_budget is not None
+    config = config.merge(
+        RecipePatch(
+            context_budget=config.context_budget.replace(max_new_tokens_per_turn=49_152),
+            # Keeping all 32 workers and their live multi-turn histories on the driver exhausted its host RAM.
+            trajectory_runner=sections.TrajectoryRunner(
+                max_concurrent_training_machine_tasks=512,
+                rollout_workers=sections.RolloutWorkers(placement="spread"),
+            ),
+            extra_env={"OT_AGENT_RAY_OBJECT_STORE_CAP_GIB": "96"},
+            trainer=sections.Trainer(
+                rollout_buffer=sections.RolloutBuffer(
+                    batch_policy="rolling",
+                    refill="completion",
+                    max_staleness_steps=16,
+                    dispatch_batches=8,
+                    max_in_flight=256,
+                )
+            ),
+            generator=sections.Generator(sampling_params=sections.SamplingParams(logprobs=8)),
+        )
+    )
+    # Reserve one prompt group for closure without changing the quotas for machine-backed tasks.
+    shares = dict(_BIG_MOCHI_BATCH_MIX.shares)
+    shares["structural"] = Fraction(1, _BIG_MOCHI_BATCH_BY_RACKS[10])
+    shares["polaris"] -= shares["structural"]
+    return replace(
+        preset,
+        tasks=task_set_ref("big-mochi-structural"),
+        batch_mix=BatchMix(shares),
+        recipe=replace(preset.recipe, config=config),
+    )
+
+
+def _big_mochi_preset() -> Preset:
+    base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
+    turn_limit = base.recipe.config.context_budget.max_turns
     # Expert-block synchronization needs GPU memory outside the vLLM allocation.
     config = base.recipe.config.merge(
         RecipePatch(
-            environment=environment,
+            environment=_big_mochi_environment(turn_limit),
             trainer=sections.Trainer(
                 policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024))
             ),
@@ -410,6 +525,9 @@ MOCHI = ModelPresets(
         _TRAIN_MEDIUM,
         _TRAIN_LONG,
         _TRAIN_LONG_3RACK,
+        _levanter_preset("train-long-levanter", ONE_RACK),
+        _levanter_preset("train-long-levanter-3rack", THREE_RACK),
+        _ten_rack_levanter(),
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(

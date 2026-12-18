@@ -680,3 +680,16 @@ export. The uploader rejects an existing repository with different visibility. I
 `.marinskyrl-model-manifest.json` and the files it lists, then checks each file's size and SHA-256 at
 the upload commit. With `hf_upload_mode: all`, the step archive receives the same checks as the
 repository root.
+
+## Mixed Mochi training with Levanter
+
+Plan one, three or ten GB200 racks with `train-long-levanter`, `train-long-levanter-3rack` or
+`train-long-levanter-10rack`. For example, run
+`uv run python -m experiments.post_training.mochi_rl --preset train-long-levanter-10rack --version dev --plan`.
+All three plans save every five updates and evaluate every ten over 200 updates.
+
+The ten-rack plan uses 64 learner GPUs and 36 compiled vLLM engines of 16 GPUs each.
+It takes one of the 32 Polaris groups for structural tasks in every 128-group batch.
+The 32 rollout workers use Ray spread scheduling. The plan allows 512 concurrent training
+machine tasks and 256 groups in flight. These are separate limits from the eight batches
+that may be outstanding and the maximum policy age of 16 updates.
