@@ -203,7 +203,7 @@ def write_record(record: RolloutRecord) -> str:
     return url
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, order=True)
 class AttemptKey:
     task_id: str
     attempt: int
