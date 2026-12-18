@@ -23,7 +23,7 @@ from levanter.grug.attention import (
     reference_attention,
 )
 from levanter.grug.attention._fa4_cute import _simple_causal_lower_bounds, fa4_cute_segment_bounds
-from levanter.grug.attention._fa4_cute_config import SM100_GQA_RATIOS, SM100_HEAD_DIM
+from levanter.grug.attention._fa4_cute_config import SM100_GQA_RATIOS, SM100_HEAD_DIM, sm100_flash4_cute_kernel_config
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
 
@@ -911,3 +911,59 @@ def test_real_gpu_fa4_cute_sm100_gradients_with_changing_packed_segments(
             error = f"{name}: max absolute error {difference.max()}, mean {difference.mean()}"
             np.testing.assert_allclose(got, want, atol=7e-2, rtol=7e-2, err_msg=error)
             np.testing.assert_array_equal(got[ids < 0], 0, err_msg=name)
+
+
+@pytest.mark.timeout(300)
+def test_real_gpu_fa4_cute_sm100_deterministic_short_halo():
+    if jax.default_backend() != "gpu" or fa4_cute.gpu_compute_capability() != 100:
+        pytest.skip("Native SM100 backward correctness requires an SM100 GPU.")
+    pytest.importorskip("cutlass.cute")
+    pytest.importorskip("flash_attn.cute.flash_bwd_sm100")
+
+    # Model the second context shard on one GPU. The first segment crosses the
+    # shard boundary, so its queries must contribute to gradients in the halo.
+    offset = 256
+    length = 2 * offset
+    ids = (jnp.arange(length)[None, :] >= 385).astype(jnp.int32)
+    mask = AttentionMask.causal().with_segment_ids(ids)
+    bounds, valid = fa4_cute_segment_bounds(mask, batch_size=1, seq_len=length, sliding_window=None)
+    config = sm100_flash4_cute_kernel_config(deterministic=True)
+
+    def local_attention(q, k, v):
+        return fa4_cute_backend.fa4_cute_attention_forward(
+            q,
+            k,
+            v,
+            bounds[:, offset:],
+            valid[:, offset:],
+            kernel_config=config,
+            q_offset=jnp.array([offset], jnp.int32),
+        )
+
+    def reference(q, k, v):
+        full_q = jnp.pad(q, ((0, 0), (offset, 0), (0, 0), (0, 0)))
+        return attention(full_q, k, v, mask, implementation="reference")[:, offset:]
+
+    @jax.jit(static_argnums=0)
+    def evaluate(implementation, q, k, v, cotangent):
+        output, backward = jax.vjp(implementation, q, k, v)
+        return output, *backward(cotangent)
+
+    query_shape = (1, offset, 6, 128)
+    kv_shape = (1, length, 1, 128)
+    inputs = tuple(
+        jax.random.normal(key, shape, dtype=jnp.bfloat16)
+        for key, shape in zip(
+            jax.random.split(jax.random.key(42), 4), (query_shape, kv_shape, kv_shape, query_shape), strict=True
+        )
+    )
+    actual = evaluate(local_attention, *inputs)
+    repeated = evaluate(local_attention, *inputs)
+    expected = evaluate(reference, *inputs)
+    for name, first, second, want in zip(("out", "dq", "dk", "dv"), actual, repeated, expected, strict=True):
+        np.testing.assert_array_equal(
+            np.asarray(first).view(np.uint16), np.asarray(second).view(np.uint16), err_msg=name
+        )
+        np.testing.assert_allclose(
+            np.asarray(first, np.float32), np.asarray(want, np.float32), atol=7e-2, rtol=7e-2, err_msg=name
+        )
