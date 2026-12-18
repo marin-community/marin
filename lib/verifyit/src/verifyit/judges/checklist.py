@@ -3,14 +3,14 @@
 
 """Judge a reply against a rubric of independent yes or no criteria."""
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from verifyit.judges import JUDGE_REQUEST_TIMEOUT
 from verifyit.spec import RUBRIC_CHECKLIST, EmptyOutputPolicy, JudgeSpec, StripReasoningBlocks
 
-CHECKLIST_CONTEXT = "multichallenge_context.json"
-"""The name a converter stages this checklist's context under; it is opaque to the judge."""
+CHECKLIST_CONTEXT = "checklist_context.json"
 
 
 def checklist_criteria(criteria: Sequence[tuple[str, str]]) -> tuple[str, ...]:
@@ -32,6 +32,23 @@ def checklist_criteria(criteria: Sequence[tuple[str, str]]) -> tuple[str, ...]:
             "criterion. Score this requirement from the response itself, not from the expected-verdict text."
         )
     return tuple(rendered)
+
+
+def checklist_context(
+    criteria: Sequence[tuple[str, str]],
+    source_context: str,
+    conversation: Sequence[Mapping[str, Any]],
+) -> bytes:
+    """The JSON the judge reads at :data:`CHECKLIST_CONTEXT`."""
+    return json.dumps(
+        {
+            "source_context": source_context,
+            "public_conversation": list(conversation),
+            "criteria": [{"question": question, "expected": expected} for question, expected in criteria],
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    ).encode()
 
 
 def checklist_spec(
