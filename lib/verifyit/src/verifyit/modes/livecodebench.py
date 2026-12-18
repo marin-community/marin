@@ -1,40 +1,40 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 # Taken from https://github.com/LiveCodeBench/LiveCodeBench/blob/998c52d394b836f15fff3b9a29866191108ff81b/lcb_runner/evaluation/testing_util.py
 # Adapt from rllm: https://github.com/agentica-project/rllm/blob/main/rllm/rewards/reward_types.py#L24
 import ast
+import faulthandler
 import json
 import logging
+import multiprocessing
 import os
-import sys
-import faulthandler
 import platform
 import re
-import threading
-from dataclasses import dataclass
-from datetime import datetime
+import resource
 import signal
 import struct
-
-from io import BytesIO, StringIO
-from unittest.mock import patch, mock_open
-from types import ModuleType
-from enum import Enum, StrEnum
-from decimal import Decimal
-from fractions import Fraction
+import sys
+import threading
 import time
-
-import multiprocessing
-import resource
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from enum import Enum, StrEnum
+from fractions import Fraction
+from io import BytesIO, StringIO
+from types import ModuleType
 from typing import Any, NotRequired, TypedDict
+from unittest.mock import mock_open, patch
 
 # The sandbox prelude imports numpy and pandas after reliability_guard() has set
 # os.putenv to None; on Linux their first import assigns os.environ entries, which
 # calls os.putenv and fails every test with "'NoneType' object is not callable".
 # A verifier child re-imports this module before the guard runs, so importing both
 # here makes the prelude's imports sys.modules cache hits.
-import numpy  # noqa: F401
+import numpy
 import pandas  # noqa: F401
-
 
 BASE_IMPORTS = """from itertools import accumulate, chain, combinations, count, permutations, product, groupby, islice, repeat
 from copy import deepcopy
@@ -321,7 +321,7 @@ def get_function(compiled_sol, fn_name: str):  # type: ignore
         assert hasattr(compiled_sol, fn_name)
         return getattr(compiled_sol, fn_name)
     except Exception:
-        return
+        return None
 
 
 def compile_code(code: str, timeout: int):
@@ -893,7 +893,7 @@ def reliability_guard(maximum_memory_bytes=None):
     if isinstance(__builtins__, dict):
         __builtins__["help"] = None
     elif hasattr(__builtins__, "help"):
-        setattr(__builtins__, "help", None)
+        __builtins__.help = None
 
     import sys
 
@@ -916,9 +916,9 @@ def postprocess_lcb_sample(sample):
     if sample[0].get("testtype") == FUNCTIONAL_TEST_TYPE:
         metadata = sample[0].get("metadata", {})
         fn_name = metadata.get(FUNCTION_NAME_KEY, None)
-        assert fn_name is not None, (
-            f"Function name is not found, check if your LCB data is preprocessed correctly: {metadata}"
-        )
+        assert (
+            fn_name is not None
+        ), f"Function name is not found, check if your LCB data is preprocessed correctly: {metadata}"
         # Fill in the blank
         sample_dict["fn_name"] = fn_name
 
@@ -949,20 +949,22 @@ _verifier_slots: threading.BoundedSemaphore | None = None
 _logger = logging.getLogger(__name__)
 
 
-def verifier_slots() -> threading.BoundedSemaphore:
-    """Process-wide verifier-child slots, sized once from SKYRL_GYM_LCB_MAX_CONCURRENT.
+MAX_CONCURRENT_ENV = "VERIFYIT_LCB_MAX_CONCURRENT"
 
-    The trainer runs up to `max_env_workers` env threads, each able to hold one
-    verifier child; a slot count keeps concurrent children (and their memory caps)
-    summable. Default 8.
+
+def verifier_slots() -> threading.BoundedSemaphore:
+    """Process-wide verifier-child slots, sized once from :data:`MAX_CONCURRENT_ENV`.
+
+    A grader that runs several programs concurrently can hold one verifier child each; a slot
+    count keeps concurrent children (and their memory caps) summable. Default 8.
     """
     global _verifier_slots
     with _verifier_slots_lock:
         if _verifier_slots is None:
             try:
-                count = int(os.environ.get("SKYRL_GYM_LCB_MAX_CONCURRENT", "8"))
+                count = int(os.environ.get(MAX_CONCURRENT_ENV, "8"))
             except ValueError:
-                _logger.warning("Invalid SKYRL_GYM_LCB_MAX_CONCURRENT value; using 8 verifier slots")
+                _logger.warning("Invalid %s value; using 8 verifier slots", MAX_CONCURRENT_ENV)
                 count = 8
             _verifier_slots = threading.BoundedSemaphore(max(1, count))
         return _verifier_slots

@@ -92,6 +92,9 @@ class Compare(StrEnum):
     DECIMAL_LINES = "decimal_lines"
 
 
+DEFAULT_FLOAT_TOLERANCE = 1e-6
+
+
 class ProgramRunner(StrEnum):
     """How ``stdio`` runs the submission: a shell command, or a Python program over LCB cases."""
 
@@ -319,7 +322,7 @@ class StdioSpec:
     special_judge: str | None = None
     per_case_timeout: float = 10.0
     min_cases: int = 1
-    float_tolerance: float = 1e-6
+    float_tolerance: float = DEFAULT_FLOAT_TOLERANCE
     workspace: str = DEFAULT_WORKSPACE
     runner: ProgramRunner = ProgramRunner.SHELL
     output: str | None = None

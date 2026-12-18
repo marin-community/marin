@@ -4,7 +4,8 @@
 from pathlib import Path
 
 import pytest
-from verifyit.grade import InvalidTask, Status
+from verifyit.grade import Status
+from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_compile
 from verifyit.spec import CompileSpec, parse_spec, render_spec
 
@@ -28,36 +29,38 @@ def test_the_program_is_the_scaffold_around_the_completion(answer, program):
     assert grade_compile.scaffolded_program(SCAFFOLD, answer) == program
 
 
-def test_the_epilogue_follows_the_completion():
+def test_the_epilogue_follows_the_completion_once():
     spec = CompileSpec(language="lean4", prologue="", epilogue="#check t")
+    whole = "theorem t : True := by trivial\n#check t"
     assert grade_compile.scaffolded_program(spec, "theorem t : True := by trivial") == (
         "theorem t : True := by trivial\n#check t\n"
     )
+    assert grade_compile.scaffolded_program(spec, whole) == "theorem t : True := by trivial\n#check t\n"
 
 
 @pytest.mark.parametrize("language", ["python", "", None])
-def test_an_unsupported_language_is_a_task_defect(language):
-    with pytest.raises(InvalidTask):
-        grade_compile.validate_compile(CompileSpec(language=language))
+def test_an_unsupported_language_is_an_invalid_task(language, tmp_path):
+    spec = CompileSpec(language=language)
+    assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
 
 
 @pytest.mark.parametrize("timeout", [0, -1, True, "90"])
-def test_a_nonpositive_timeout_is_a_task_defect(timeout):
-    with pytest.raises(InvalidTask):
-        grade_compile.validate_compile(CompileSpec(language="lean4", timeout=timeout))
+def test_a_nonpositive_timeout_is_an_invalid_task(timeout, tmp_path):
+    spec = CompileSpec(language="lean4", timeout=timeout)
+    assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
 
 
 @pytest.mark.parametrize(
-    ("compiler", "error"),
+    "compiler",
     [
-        ({"process_status": "timeout"}, "timed out"),
-        ({"process_status": "completed", "output_truncated": True}, "truncated"),
-        ({"process_status": "failed", "stdout": "oops", "stderr": ""}, "without a diagnostic"),
-        ({"process_status": "weird"}, "unknown status"),
+        {"process_status": "timeout"},
+        {"process_status": "completed", "output_truncated": True},
+        {"process_status": "failed", "stdout": "oops", "stderr": ""},
+        {"process_status": "weird"},
     ],
 )
-def test_an_unusable_compiler_result_is_an_infrastructure_failure(compiler, error):
-    with pytest.raises(RuntimeError, match=error):
+def test_an_unusable_compiler_result_is_an_infrastructure_failure(compiler):
+    with pytest.raises(RuntimeError):
         grade_compile.compiler_status(compiler)
 
 

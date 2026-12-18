@@ -21,7 +21,7 @@ from verifyit.file_ops.read import read_text
 from verifyit.grade import InvalidTask, Reward, read_output, scored
 from verifyit.modes.extract import last_line
 from verifyit.modes.run import STDERR_TAIL, split_command, workdir
-from verifyit.spec import Compare, ProgramRunner, StdioSpec
+from verifyit.spec import DEFAULT_FLOAT_TOLERANCE, Compare, ProgramRunner, StdioSpec
 
 INPUT_PATTERN = re.compile(r"^input_(.+)\.txt$")
 JUDGE_ACCEPT = "1"
@@ -92,7 +92,7 @@ def _grade_python_cases(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Re
         or spec.build
         or spec.special_judge
         or spec.compare is not Compare.TOKENS
-        or spec.float_tolerance != 1e-6
+        or spec.float_tolerance != DEFAULT_FLOAT_TOLERANCE
     ):
         raise InvalidTask("python-case grading takes no command, build, special judge or shell comparison")
     cases_path = tests_dir / spec.cases

@@ -14,8 +14,8 @@ import re
 from pathlib import Path
 
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
-from verifyit.spec import CompileSpec
 from verifyit.modes.local_lean_sandbox import LocalLeanSandbox
+from verifyit.spec import DEFAULT_WORKSPACE, CompileSpec
 
 SUPPORTED_LANGUAGES = frozenset({"lean4"})
 FENCE = re.compile(r"```(?:[A-Za-z0-9_+-]*)\s*\n(.*?)```", re.DOTALL)
@@ -32,8 +32,8 @@ def last_code_block(text: str) -> str:
 def scaffolded_program(spec: CompileSpec, completion: str) -> str:
     """The program the toolchain sees: prologue, completion, epilogue.
 
-    A completion that begins with the prologue restates the scaffold; the restatement is removed so
-    the program does not declare the same header twice.
+    A completion may write only the hole or the whole file: a restated prologue and a repeated
+    epilogue are removed, so the program contains each scaffold piece once.
     """
     body = last_code_block(completion)
     prologue = spec.prologue.rstrip()
@@ -41,14 +41,15 @@ def scaffolded_program(spec: CompileSpec, completion: str) -> str:
         stripped = body.lstrip()
         if stripped.startswith(prologue):
             body = stripped[len(prologue) :].lstrip()
-    pieces = [piece for piece in (spec.prologue.rstrip(), body, spec.epilogue.rstrip()) if piece]
+    epilogue = spec.epilogue.rstrip()
+    if epilogue and body.rstrip().endswith(epilogue):
+        body = body.rstrip()[: -len(epilogue)].rstrip()
+    pieces = [piece for piece in (spec.prologue.rstrip(), body, epilogue) if piece]
     return "\n".join(pieces) + "\n"
 
 
 def lean_compiler(spec: CompileSpec) -> LocalLeanSandbox:
-    """The compile sandbox for the spec's language."""
-    if spec.language not in SUPPORTED_LANGUAGES:
-        raise InvalidTask(f"unsupported compile language {spec.language!r}")
+    """The compile sandbox for the spec's (already validated) language."""
     return LocalLeanSandbox(user=65534)
 
 
@@ -77,11 +78,11 @@ def validate_compile(spec: CompileSpec) -> None:
     if not isinstance(spec.timeout, int | float) or isinstance(spec.timeout, bool) or spec.timeout <= 0:
         raise InvalidTask("compile timeout must be positive")
     path = Path(spec.output)
-    if not spec.output or (path.is_absolute() and not str(path).startswith("/app/")):
+    if not spec.output or (path.is_absolute() and not str(path).startswith(DEFAULT_WORKSPACE + "/")):
         raise InvalidTask("compile output must be the task's answer file")
 
 
-def grade(spec: CompileSpec, tests_dir: Path, workspace: Path) -> Reward:
+def grade(spec: CompileSpec, _tests_dir: Path, workspace: Path) -> Reward:
     validate_compile(spec)
     text = read_output(spec, workspace)
     if text is None:
