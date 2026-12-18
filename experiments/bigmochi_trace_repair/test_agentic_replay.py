@@ -204,6 +204,11 @@ def test_machine_pivot_requires_an_exact_archived_citation(monkeypatch, citation
         ("cat /app/solver.py", "I created a test file at /app/imagined.json.", "file write absent"),
         ("cat > /app/solver.py <<'EOF'\nprint(42)\nEOF", "The last run produced no output.", "wrote a file"),
         ("cat tests/parser.py", "The case at message 15 gives me an example.", "internal transcript indexing"),
+        (
+            "xxd -l 16 image.png",
+            "I can inspect the chunks, including the typo'd I4AT/IDTx entries.",
+            "misspelling absent",
+        ),
     ],
 )
 def test_pivot_checks_recorded_truncation_file_writes_and_runs(command, pivot, expected):

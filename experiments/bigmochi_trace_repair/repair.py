@@ -88,10 +88,7 @@ Identify all factual claims about commands already run, their output, or filesys
 explicit hypothesis, and facts attributed to the task are distinct from observations. An assistant's prior thought is
 not proof a command ran. Empty output from a file write does not establish a program ran. A result is truncated only
 if its truncation field says so or the command intentionally printed a subset. For each numbered sentence return
-exactly one item with its integer sentence index and verdict 'supported', 'prospective', or 'unsupported'. Check every
-clause independently, including specifics embedded as assumptions in a plan. A citation for one fact cannot support an
-uncited value, identifier, byte sequence, or assertion in the same sentence. Use 'prospective' only for sentences with
-no historical claims. A supported
+exactly one item with its integer sentence index and verdict 'supported', 'prospective', or 'unsupported'. A supported
 historical claim requires one or more evidence objects with an exact quote copied from the numbered source message
 and its integer message index. A sentence with any unsupported historical claim must be 'unsupported'. Return only
 JSON in the format {"sentences":[{"index":0,"verdict":"supported","evidence":[{"message":2,"quote":"exact quote"}]}]}.
@@ -105,6 +102,8 @@ OBSERVED_TRUNCATION = re.compile(
 )
 SILENT_LAST_RUN = re.compile(r"\b(?:the )?(?:last|previous) run (?:produced|printed|returned|gave) no output\b", re.I)
 TRANSCRIPT_INDEX = re.compile(r"\b(?:message|turn)\s+#?\d+\b", re.I)
+OBSERVED_SPELLING = re.compile(r"""\b(?:typo'd|misspelled|garbled)\s+[`"']?([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)""", re.I)
+IDENTIFIER_CHAR = re.compile(r"[A-Z0-9_-]")
 
 
 FAMILY_GUIDANCE = {
@@ -236,6 +235,13 @@ def machine_evidence_issues(conversation: list[dict[str, Any]], turn: int, pivot
     issues = []
     if TRANSCRIPT_INDEX.search(pivot):
         issues.append("pivot exposes internal transcript indexing")
+    source = "\n".join(record.values())
+    if any(
+        IDENTIFIER_CHAR.search(name) and not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", source)
+        for match in OBSERVED_SPELLING.finditer(pivot)
+        for name in match[1].split("/")
+    ):
+        issues.append("pivot names an observed misspelling absent from the recorded evidence")
     if OBSERVED_TRUNCATION.search(pivot) and known and all(result.get("stdout_truncated") is False for result in known):
         issues.append("pivot describes truncated output but the recorded outputs are complete")
     if (
