@@ -23,11 +23,11 @@ def _answer(workspace: Path, text: str) -> None:
         (" c ", 1.0, {"extracted": "C", "expected": "C"}),
         ("B", 0.0, {"extracted": "B", "expected": "C"}),
         ("E", 0.0, {"reason": "out_of_range", "extracted": "E", "expected": "C"}),
-        ("", 0.0, {"reason": "no_answer_line", "expected": "C"}),
+        ("", 0.0, {"reason": "no_choice", "expected": "C"}),
     ],
 )
 def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detail):
-    result = grade_mcq.grade_mcq_candidate(McqSpec(expected=" C ", options=4), candidate)
+    result = grade_mcq.grade_mcq_choice(McqSpec(expected=" C ", options=4), candidate)
     assert (result.status, result.reward, result.detail) == (Status.SCORED, expected_reward, detail)
 
 
@@ -64,7 +64,15 @@ def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detai
         ("Answer: 3\n", 0.0),
         # Prose alone is not an answer.
         ("The answer is obviously C\n", 0.0),
-        ("I worked through every option and settled on the third one.\nC\n", 0.0),
+        # The final line states the choice, so it is an answer even after prose.
+        ("I worked through every option and settled on the third one.\nC\n", 1.0),
+        ("The answer is (C).", 1.0),
+        (r"\boxed{\text{C}}", 1.0),
+        ("Answer: C, not B", 1.0),
+        ("Answer: C because the evidence supports it", 1.0),
+        # A second, different choice in the final answer makes the reply ambiguous.
+        (r"\boxed{C} or B", 0.0),
+        ("Answer: C and B", 0.0),
         ("", 0.0),
         ("   \n\n", 0.0),
     ],
@@ -88,7 +96,7 @@ def test_mcq_reward_detail_carries_the_extracted_letter(tmp_path):
 def test_mcq_letter_beyond_the_option_count_is_wrong_not_a_task_defect(tmp_path):
     _answer(tmp_path, "Answer: E\n")
     result = grade_mcq.grade(McqSpec(expected="C", options=4), tmp_path, tmp_path)
-    assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 0.0, "E")
+    assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 0.0, None)
 
 
 @pytest.mark.parametrize("spec", [McqSpec(expected="E", options=4), McqSpec(expected="A", options=0)])

@@ -7,7 +7,7 @@ from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_mcq
 from verifyit.spec import McqExtraction, McqSpec
 
-SPEC = McqSpec("B", options=4, extraction=McqExtraction.MEDMCQA_COT_REFERENCE)
+SPEC = McqSpec("B", options=4, extraction=McqExtraction.MEDMCQA_BENCHMARK)
 
 
 # Expected letters follow lm-eval's medmcqa_cot regex filter with take_first, applied after any inline
