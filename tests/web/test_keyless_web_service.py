@@ -128,20 +128,20 @@ async def test_searcher_cjk_routing_bing_unwrap_dedupe_and_cooldown(tmp_path: Pa
             http_client=client,
         )
         try:
-            # 100 concurrent identical CJK queries -> single-flight coalesces to 1 fan-out (3 engines).
+            # 100 concurrent identical CJK queries -> single-flight coalesces to 1 fan-out (2 primary zh engines).
             responses = await asyncio.gather(*(searcher.search("2025年女篮亚洲杯 冠军") for _ in range(100)))
-            assert len(upstream_calls) == 3
+            assert len(upstream_calls) == 2
             assert all(lang == "zh-CN" for _, lang in upstream_calls)
-            assert {eng for eng, _ in upstream_calls} == {"quark", "bing", "wikipedia"}
+            assert {eng for eng, _ in upstream_calls} == {"bing", "wikipedia"}
             first = responses[0]
-            assert len(first["results"]) == 1  # bing redirect unwrapped and deduped with quark URL
+            assert len(first["results"]) == 1  # bing redirect unwrapped
             assert first["results"][0]["url"] == target_url
             assert unwrap_bing_redirect(bing_redirect) == target_url
 
             # Subsequent call hits cache with zero extra upstream calls.
             cached = await searcher.search("2025年女篮亚洲杯 冠军")
             assert cached["cached"] is True
-            assert len(upstream_calls) == 3
+            assert len(upstream_calls) == 2
 
             # Explicit captcha engine enters cooldown and refuses without hammering on second call.
             with pytest.raises(Exception) as exc_info:

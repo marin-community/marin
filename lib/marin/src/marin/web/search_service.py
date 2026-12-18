@@ -79,8 +79,8 @@ DEFAULT_ENGINE_SPECS: dict[str, EngineSpec] = {
 # Primary default engine sets calibrated from live liveness checks.
 PRIMARY_ENGLISH_ENGINES: tuple[str, ...] = ("bing", "mwmbl", "wikipedia")
 FALLBACK_ENGLISH_ENGINES: tuple[str, ...] = ("duckduckgo", "wikidata", "mojeek")
-PRIMARY_CHINESE_ENGINES: tuple[str, ...] = ("quark", "bing", "wikipedia")
-FALLBACK_CHINESE_ENGINES: tuple[str, ...] = ("baidu", "sogou", "360search")
+PRIMARY_CHINESE_ENGINES: tuple[str, ...] = ("bing", "wikipedia")
+FALLBACK_CHINESE_ENGINES: tuple[str, ...] = ("quark", "baidu", "sogou", "360search")
 
 # Exact ALLOWLIST egress rules for the cw-rno2a web-search Iris job (<= 64 rules).
 SEARCH_EGRESS_ALLOWLIST: tuple[str, ...] = (
