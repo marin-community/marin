@@ -512,6 +512,9 @@ def _training_config(
         policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(**geometry)),
         ref=sections.Ref(megatron_config=sections.RefMegatronConfig(**geometry)),
     )
+    workload = recipe.layout.workload
+    if isinstance(workload, presets.Training) and workload.policy_strict_spread_pg:
+        trainer = trainer.replace(placement=sections.Placement(policy_strict_spread_pg=True))
     if preset.checkpoints != "none":
         trainer = trainer.replace(checkpoint_retention=preset.checkpoints)
     if preset.keep_every is not None:
