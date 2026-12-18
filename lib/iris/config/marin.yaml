@@ -151,7 +151,6 @@ user_budgets:
       - principal:human-079
       - principal:human-080
       - principal:human-088
-      - principal:human-089
       - ruili
       - quevedo
       - pc0618
@@ -169,3 +168,7 @@ user_budgets:
       - morrisy
     budget_limit: 0
     max_band: PRIORITY_BAND_SCAVENGER
+  # Collaborator Batch ceiling.
+  - user_ids: [principal:human-089]
+    budget_limit: 0
+    max_band: PRIORITY_BAND_BATCH
