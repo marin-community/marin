@@ -5,10 +5,13 @@
 
 import argparse
 import asyncio
+import base64
 import contextlib
+import json
 import logging
 import os
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -20,6 +23,10 @@ from typing import Any
 
 import httpx
 import uvicorn
+from iris.client.client import iris_ctx
+from iris.cluster.client.job_info import get_job_info
+from iris.cluster.types import PROXY_TIMEOUT_METADATA_KEY, EndpointAccess
+from rigging.secrets import get_secret
 
 from marin.web.cache import CallerBudget
 from marin.web.fetch import FetchConfig, WebFetcher
@@ -82,27 +89,111 @@ engines:
 """
 
 
-@contextlib.contextmanager
-def managed_searxng(*, port: int, work_dir: Path) -> Iterator[subprocess.Popen[bytes]]:
-    """Start local SearXNG inside the container and wait until it answers HTTP requests."""
-    work_dir.mkdir(parents=True, exist_ok=True)
-    settings_path = work_dir / "settings.yml"
-    settings_path.write_text(render_searxng_settings(port=port), encoding="utf-8")
+def _prepare_searxng_rootfs(*, image: str, work_dir: Path) -> Path:
+    """Pull and unpack a digest-pinned SearXNG OCI image via skopeo + umoci."""
+    oci_dir = work_dir / "oci"
+    bundle_dir = work_dir / "bundle"
+    rootfs = bundle_dir / "rootfs"
+    marker = work_dir / "image.txt"
+    if rootfs.is_dir() and marker.is_file() and marker.read_text(encoding="utf-8").strip() == image:
+        return rootfs
 
-    searx_python = Path("/usr/local/searxng/.venv/bin/python")
-    python_bin = str(searx_python) if searx_python.exists() else sys.executable
-    env = {
-        **os.environ,
-        "SEARXNG_SETTINGS_PATH": str(settings_path),
-        "PYTHONPATH": "/usr/local/searxng" + (f":{os.environ['PYTHONPATH']}" if os.environ.get("PYTHONPATH") else ""),
-    }
-    cmd = [python_bin, "-m", "searx.webapp"]
-    logger.info("Starting SearXNG on 127.0.0.1:%d using %s", port, python_bin)
+    shutil.rmtree(oci_dir, ignore_errors=True)
+    shutil.rmtree(bundle_dir, ignore_errors=True)
+    cmd = [
+        "skopeo",
+        "--insecure-policy",
+        "copy",
+        "--override-os",
+        "linux",
+        "--override-arch",
+        "amd64",
+    ]
+    auth_file: Path | None = None
+    if "cr.hf.co" in image:
+        token = get_secret("HF_TOKEN")
+        if token:
+            auth_file = work_dir / "cr-hf-auth.json"
+            creds = base64.b64encode(f"hf:{token}".encode()).decode()
+            auth_file.write_text(json.dumps({"auths": {"cr.hf.co": {"auth": creds}}}), encoding="utf-8")
+            os.chmod(auth_file, 0o600)
+            cmd.extend(["--src-authfile", str(auth_file)])
+    cmd.extend([f"docker://{image}", f"oci:{oci_dir}:pinned"])
+    logger.info("Pulling pinned SearXNG image %s via skopeo", image)
+    try:
+        subprocess.run(cmd, check=True)
+    finally:
+        if auth_file is not None and auth_file.exists():
+            auth_file.unlink()
+    logger.info("Unpacking SearXNG OCI bundle into %s", bundle_dir)
+    subprocess.run(["umoci", "unpack", "--rootless", "--image", f"{oci_dir}:pinned", str(bundle_dir)], check=True)
+    marker.write_text(image, encoding="utf-8")
+    return rootfs
+
+
+@contextlib.contextmanager
+def managed_searxng(*, port: int, work_dir: Path, image: str | None = None) -> Iterator[subprocess.Popen[bytes]]:
+    """Start local SearXNG (native or unpacked OCI image in bwrap) and wait for readiness."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    settings_content = render_searxng_settings(port=port)
+
+    if image:
+        rootfs = _prepare_searxng_rootfs(image=image, work_dir=work_dir)
+        settings_path = rootfs / "etc" / "searxng" / "settings.yml"
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings_path.write_text(settings_content, encoding="utf-8")
+        if Path("/etc/resolv.conf").exists():
+            shutil.copy2("/etc/resolv.conf", rootfs / "etc" / "resolv.conf")
+        venv_py = "/usr/local/searxng/.venv/bin/python"
+        if not (rootfs / venv_py.lstrip("/")).exists():
+            venv_py = "/usr/bin/python3"
+        cmd = [
+            "bwrap",
+            "--bind",
+            str(rootfs),
+            "/",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--share-net",
+            "--setenv",
+            "SEARXNG_SETTINGS_PATH",
+            "/etc/searxng/settings.yml",
+            "--setenv",
+            "PYTHONPATH",
+            "/usr/local/searxng",
+            "--setenv",
+            "PATH",
+            "/usr/local/searxng/.venv/bin:/usr/local/bin:/usr/bin:/bin",
+            venv_py,
+            "-m",
+            "searx.webapp",
+        ]
+        env = None
+        logger.info("Starting SearXNG in bwrap on 127.0.0.1:%d from %s", port, image)
+    else:
+        settings_path = work_dir / "settings.yml"
+        settings_path.write_text(settings_content, encoding="utf-8")
+        searx_python = Path("/usr/local/searxng/.venv/bin/python")
+        python_bin = str(searx_python) if searx_python.exists() else sys.executable
+        env = {
+            **os.environ,
+            "SEARXNG_SETTINGS_PATH": str(settings_path),
+            "PYTHONPATH": (
+                "/usr/local/searxng" + (f":{os.environ['PYTHONPATH']}" if os.environ.get("PYTHONPATH") else "")
+            ),
+        }
+        cmd = [python_bin, "-m", "searx.webapp"]
+        logger.info("Starting SearXNG on 127.0.0.1:%d using %s", port, python_bin)
+
     proc = subprocess.Popen(cmd, env=env)
     url = f"http://127.0.0.1:{port}"
     try:
         with httpx.Client(timeout=3.0, trust_env=False) as client:
-            for _ in range(60):
+            for _ in range(90):
                 if proc.poll() is not None:
                     raise RuntimeError(f"SearXNG exited early with code {proc.returncode}")
                 try:
@@ -120,7 +211,7 @@ def managed_searxng(*, port: int, work_dir: Path) -> Iterator[subprocess.Popen[b
                         pass
                 time.sleep(0.5)
             else:
-                raise RuntimeError("SearXNG did not become ready within 30s")
+                raise RuntimeError("SearXNG did not become ready within 45s")
         yield proc
     finally:
         proc.terminate()
@@ -160,9 +251,6 @@ def _maybe_register_iris_endpoint(
     if not endpoint_name:
         yield
         return
-    from iris.client.client import iris_ctx
-    from iris.cluster.client.job_info import get_job_info
-    from iris.cluster.types import PROXY_TIMEOUT_METADATA_KEY, EndpointAccess
 
     ctx = iris_ctx()
     info = get_job_info()
@@ -192,6 +280,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--searxng-url", default=f"http://127.0.0.1:{DEFAULT_SEARXNG_PORT}")
     parser.add_argument("--searxng-port", type=int, default=DEFAULT_SEARXNG_PORT)
     parser.add_argument("--start-searxng", action="store_true")
+    parser.add_argument(
+        "--searxng-image",
+        default=None,
+        help="Optional digest-pinned OCI image (e.g. cr.hf.co/open-athena/searxng-keyless@sha256:...) to run in bwrap.",
+    )
     parser.add_argument("--register-endpoint", default=None, help="Iris endpoint name (e.g. /websearch or /webfetch).")
     parser.add_argument("--enable-caller-budgets", action="store_true")
     parser.add_argument("--search-budget-per-hour", type=int, default=60)
@@ -237,7 +330,9 @@ def main(argv: list[str] | None = None) -> None:
 
     with contextlib.ExitStack() as stack:
         if args.start_searxng and args.role in {ServiceRole.SEARCH, ServiceRole.BOTH}:
-            stack.enter_context(managed_searxng(port=args.searxng_port, work_dir=cache_dir / "searxng"))
+            stack.enter_context(
+                managed_searxng(port=args.searxng_port, work_dir=cache_dir / "searxng", image=args.searxng_image)
+            )
 
         sock = _bind_socket(args.host, args.port)
         stack.callback(sock.close)
@@ -257,6 +352,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             asyncio.run(server.serve(sockets=[sock]))
         finally:
+
             async def _cleanup() -> None:
                 if searcher is not None:
                     await searcher.aclose()
