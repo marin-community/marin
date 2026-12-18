@@ -44,7 +44,9 @@ SNAPSHOT_BUILD_RETRIES = 2
 """Failed builds to replace before a snapshot's name is reported as unusable."""
 SNAPSHOT_REQUEST_POLLS = 10
 """Create-or-wait rounds to spend before a snapshot's record is treated as lost."""
-FAILED_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED, SnapshotState.INACTIVE})
+# Daytona reactivates INACTIVE snapshots on demand, so only these states are failed builds.
+FAILED_BUILD_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED})
+FAILED_SNAPSHOT_STATES = FAILED_BUILD_SNAPSHOT_STATES | {SnapshotState.INACTIVE}
 _SNAPSHOT_POLL_INITIAL = 1
 _SNAPSHOT_POLL_MAXIMUM = 10
 
@@ -258,7 +260,11 @@ class SnapshotClassification(StrEnum):
     GENERAL = "general"
     STALE = "stale"
     FRESH = "fresh"
+    FAILED = "failed"
     UNCLASSIFIED = "unclassified"
+
+
+DELETABLE_SNAPSHOT_CLASSIFICATIONS = frozenset({SnapshotClassification.STALE, SnapshotClassification.FAILED})
 
 
 def classify_snapshot(
@@ -271,10 +277,12 @@ def classify_snapshot(
 
     Provider-owned general snapshots are outside account cleanup scope, and a
     snapshot without usable last-use evidence stays unclassified rather than
-    being treated as fresh or stale.
+    being treated as fresh or stale. A failed build is classified as failed.
     """
     if snapshot.general:
         return SnapshotClassification.GENERAL
+    if snapshot.state in FAILED_BUILD_SNAPSHOT_STATES:
+        return SnapshotClassification.FAILED
     used = snapshot_last_used(snapshot)
     if used is None:
         return SnapshotClassification.UNCLASSIFIED
@@ -311,13 +319,13 @@ async def purge_stale_snapshots(
     now: datetime | None = None,
     minimum_idle: timedelta = SNAPSHOT_STALE_AFTER,
 ) -> SnapshotPurgeReport:
-    """Delete every stale snapshot in the account after revalidating its last use.
+    """Delete every stale or failed-build snapshot in the account after revalidating it.
 
     Every non-general account snapshot is a candidate, including names Shellbox
     did not create; provider-owned general snapshots are outside cleanup scope.
     Sandbox references are enumerated before any deletion, so reference evidence
-    that cannot be obtained aborts the purge entirely, and a stale snapshot that
-    an existing sandbox still references is preserved and reported as
+    that cannot be obtained aborts the purge entirely, and a deletable snapshot
+    that an existing sandbox still references is preserved and reported as
     ``referenced``. Revalidating each target preserves a snapshot that was used
     after the inventory was taken, and a target whose last-use evidence
     disappears between the inventory and the revalidation is recorded as
@@ -328,8 +336,10 @@ async def purge_stale_snapshots(
     observed_at = now or datetime.now(UTC)
     referenced = await referenced_snapshots(client)
     inventory_classes = classify_inventory(await list_snapshots(client), now=observed_at, minimum_idle=minimum_idle)
-    stale = [
-        name for name, classification in inventory_classes.items() if classification is SnapshotClassification.STALE
+    deletable = [
+        name
+        for name, classification in inventory_classes.items()
+        if classification in DELETABLE_SNAPSHOT_CLASSIFICATIONS
     ]
     unclassified = [
         name
@@ -339,7 +349,7 @@ async def purge_stale_snapshots(
     deleted: list[str] = []
     skipped: list[str] = []
     referenced_kept: list[str] = []
-    for name in stale:
+    for name in deletable:
         if name in referenced:
             referenced_kept.append(name)
             continue
@@ -348,7 +358,7 @@ async def purge_stale_snapshots(
         except DaytonaNotFoundError:
             continue
         current_class = classify_snapshot(current, now=observed_at, minimum_idle=minimum_idle)
-        if current_class is SnapshotClassification.STALE:
+        if current_class in DELETABLE_SNAPSHOT_CLASSIFICATIONS:
             await client.snapshot.delete(current)
             deleted.append(current.name)
         elif current_class is SnapshotClassification.UNCLASSIFIED:
