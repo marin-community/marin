@@ -146,7 +146,9 @@ def fused_linear_softmax_cross_entropy_loss(
         if reduction_mode == "sum":
             return total_sum
         total_denom = _psum_over_axes(local_denom, token_sharding_axes)
-        return jnp.where(total_denom != 0, total_sum / total_denom, jnp.zeros_like(total_denom))
+        # The transpose differentiates the division even when the batch has no scored tokens.
+        safe_denom = jnp.where(total_denom != 0, total_denom, jnp.ones_like(total_denom))
+        return jnp.where(total_denom != 0, total_sum / safe_denom, jnp.zeros_like(total_denom))
 
     if not has_mesh:
         return _loss_shard(hidden, lm_head, labels, weight_array)
