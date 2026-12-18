@@ -9,10 +9,11 @@ what ``marin.datakit.chat_normalize`` consumes. Nothing here trains a model or c
 """
 
 import argparse
-import io
 import json
 import logging
+import tempfile
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 import jinja2
@@ -28,6 +29,7 @@ from experiments.mathtir_teacher_rollouts import assemble, common, records
 logger = logging.getLogger(__name__)
 
 SOURCE_NAME = "mathtir-teacher-rollouts-20261217"
+COPY_BLOCK = 8 << 20
 # The template marks trainable spans with a transformers-only tag, which renders no text.
 RENDER_TEMPLATE = MARIN_CHAT_TEMPLATE.replace("{% generation %}", "").replace("{% endgeneration %}", "")
 SOURCE_CHAT_SCHEMA = pa.schema(
@@ -147,15 +149,70 @@ def render_check(record: records.RolloutRecord) -> dict[str, Any]:
     }
 
 
-def rows(chosen: list[records.RolloutRecord]) -> tuple[list[dict[str, Any]], Counter]:
-    converted: list[dict[str, Any]] = []
+def convert(root: str, output: str | None, verify: int) -> dict[str, Any]:
+    """Stream the rollouts through the Harmony conversion, writing the release in batches."""
     rejected: Counter = Counter()
-    for record in chosen:
-        try:
-            converted.append(chat_row(record))
-        except (ValueError, UnicodeError) as error:
-            rejected[f"{type(error).__name__}: {error}"] += 1
-    return converted, rejected
+    stray: list[records.RolloutRecord] = []
+    checks: list[dict[str, Any]] = []
+    url = None if output is None else f"{output.rstrip('/')}/chat/rollouts.parquet"
+    writer: pq.ParquetWriter | None = None
+    local: Path | None = None
+    directory = tempfile.TemporaryDirectory(prefix="mathtir-convert-")
+    rows = index = converted = 0
+    try:
+        if url is not None:
+            local = Path(directory.name) / "chat.parquet"
+        for record in assemble.iter_best(root):
+            if not record.turns:
+                continue
+            try:
+                document = chat_row(record)
+            except (ValueError, UnicodeError) as error:
+                rejected[f"{type(error).__name__}: {error}"] += 1
+                continue
+            converted += 1
+            if verify and index % 137 == 0 and len(stray) < verify:
+                stray.append(record)
+            index += 1
+            if url is None:
+                continue
+            table = pa.Table.from_pylist([document], schema=SOURCE_CHAT_SCHEMA)
+            if writer is None:
+                assert local is not None
+                writer = pq.ParquetWriter(local, SOURCE_CHAT_SCHEMA, compression="zstd")
+            writer.write_table(table)
+            rows += 1
+        if writer is not None:
+            writer.close()
+        size = 0
+        if url is not None and local is not None:
+            with local.open("rb") as handle, StoragePath(url).open("wb") as target:
+                while block := handle.read(COPY_BLOCK):
+                    target.write(block)
+            size = local.stat().st_size
+            logger.info("%s holds %d rows in %d bytes", url, rows, size)
+    finally:
+        directory.cleanup()
+    for record in stray:
+        checks.append(render_check(record))
+    return {
+        "converted": converted,
+        "rejected": dict(rejected.most_common(5)),
+        "rejected_total": sum(rejected.values()),
+        "parquet": url,
+        "parquet_rows": rows,
+        "parquet_bytes": size,
+        "rendered": [
+            {key: value for key, value in check.items() if key != "rendered"} | {"head": check["rendered"][:400]}
+            for check in checks
+        ],
+        "render_totals": {
+            "samples": len(checks),
+            "reasoning": sum(check["reasoning"] for check in checks),
+            "tool_call": sum(check["tool_call"] for check in checks),
+            "tool_response": sum(check["tool_response"] for check in checks),
+        },
+    }
 
 
 def main() -> None:
@@ -165,38 +222,25 @@ def main() -> None:
     parser.add_argument("--output", default=common.OUTPUT)
     parser.add_argument("--verify", type=int, default=0, help="Render this many samples through Mochi's template.")
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--totals", action="store_true", help="Print the conversion summary, on one line.")
     args = parser.parse_args()
-    chosen = [record for record in assemble.selected_records(assemble.read_tries(args.tries_root)) if record.turns]
-    converted, rejected = rows(chosen)
-    logger.info("%d rollouts converted, %d rejected", len(converted), sum(rejected.values()))
-    for reason, count in rejected.most_common(5):
-        logger.warning("%d rejected: %s", count, reason)
-    if args.write:
-        table = pa.Table.from_pylist(converted, schema=SOURCE_CHAT_SCHEMA)
-        buffer = io.BytesIO()
-        pq.write_table(table, buffer, compression="zstd")
-        url = f"{args.output.rstrip('/')}/chat/rollouts.parquet"
-        with StoragePath(url).open("wb") as handle:
-            handle.write(buffer.getvalue())
-        logger.info("wrote %s (%d rows, %d bytes)", url, table.num_rows, buffer.getbuffer().nbytes)
-    if args.verify:
-        ordered = sorted(chosen, key=lambda record: record.started_at)
-        step = max(1, len(ordered) // args.verify)
-        sample = [record for record in ordered[::step] if record.task_id in {row["task_id"] for row in converted}]
-        checks = [render_check(record) for record in sample[: args.verify]]
-        for check in checks:
-            rendered = check.pop("rendered")
-            logger.info("%s", json.dumps(check, sort_keys=True))
-            print(rendered[:400], flush=True)
-        logger.info(
-            "%d/%d render reasoning, %d/%d render tool calls, %d/%d render tool responses",
-            sum(check["reasoning"] for check in checks),
-            len(checks),
-            sum(check["tool_call"] for check in checks),
-            len(checks),
-            sum(check["tool_response"] for check in checks),
-            len(checks),
+    result = convert(args.tries_root, args.output if args.write else None, args.verify)
+    logger.info(
+        "%d converted, %d rejected; render %s",
+        result["converted"],
+        result["rejected_total"],
+        json.dumps(result["render_totals"], sort_keys=True),
+    )
+    if args.totals:
+        print(
+            json.dumps(
+                {key: result[key] for key in ("converted", "rejected_total", "parquet_rows", "parquet_bytes")},
+                sort_keys=True,
+            ),
+            flush=True,
         )
+        return
+    print(json.dumps(result, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":

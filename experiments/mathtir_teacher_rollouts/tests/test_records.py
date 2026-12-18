@@ -53,8 +53,8 @@ def test_kept_and_retried_tries_parse_to_one_attempt_state():
     assert records.part_path(kept) == f"{root}/task=task-a/attempt=1/try=2.kept.json.gz"
     assert records.part_path(retried) == f"{root}/task=task-a/attempt=1/try=3.json.gz"
 
-    with_kept = records._parse_part_url(records.part_path(kept))
-    without = records._parse_part_url(records.part_path(retried))
+    with_kept = records.parse_part_url(records.part_path(kept))
+    without = records.parse_part_url(records.part_path(retried))
     assert with_kept == ("task-a", 1, 2, True)
     assert without == ("task-a", 1, 3, False)
 

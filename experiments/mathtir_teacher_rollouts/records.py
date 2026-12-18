@@ -222,7 +222,7 @@ def completed_attempts(root: str) -> dict[AttemptKey, AttemptState]:
     """Read the checkpoint: which attempts are terminal and how many tries the others spent."""
     state: dict[AttemptKey, AttemptState] = {}
     for url in StoragePath(f"{root.rstrip('/')}/task=*/attempt=*/try=*").glob():
-        task_id, attempt, try_index, kept = _parse_part_url(str(url))
+        task_id, attempt, try_index, kept = parse_part_url(str(url))
         key = AttemptKey(task_id, attempt)
         previous = state.get(key, AttemptState(False, 0))
         state[key] = AttemptState(
@@ -238,7 +238,7 @@ def failed_record_urls(state: dict[AttemptKey, AttemptState]) -> list[str]:
     return [attempt.kept_url for attempt in state.values() if attempt.kept and attempt.kept_url is not None]
 
 
-def _parse_part_url(url: str) -> tuple[str, int, int, bool]:
+def parse_part_url(url: str) -> tuple[str, int, int, bool]:
     parts = url.rstrip("/").split("/")
     task_id = parts[-3].removeprefix("task=")
     attempt = int(parts[-2].removeprefix("attempt="))
