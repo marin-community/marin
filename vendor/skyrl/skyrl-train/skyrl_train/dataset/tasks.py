@@ -23,8 +23,8 @@ from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.validation import task_machine_reason
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
-from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
-from skyrl_gym.source_task import session_parameters, source_task
+from rolloutengine.harness.shell import is_shell_harness, shell_harness
+from rolloutengine.session import rollout_spec, session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.models import (

@@ -87,8 +87,9 @@ from rolloutengine.cleanup import finish_cleanup
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
-from rolloutengine.harness.shell import ShellHarness, ToolCallResult, ToolContext
+from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.harness.step import StepHarness
+from rolloutengine.harness.tool import ToolCallResult, ToolContext
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
     ATTEMPT_SECONDS_METRIC,

@@ -60,7 +60,7 @@ from rolloutengine.models import (
 )
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
-from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
+from rolloutengine.harness.shell import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
 from skyrl_train.config.utils import DATASET_ROLLOUT_OVERRIDES, generation_context_limit
