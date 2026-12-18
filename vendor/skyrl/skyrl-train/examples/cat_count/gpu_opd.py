@@ -20,6 +20,8 @@ from pathlib import Path
 
 from omegaconf import DictConfig, OmegaConf
 from skyrlrecipe import ContextBudget, SkyRLRecipe, sections
+from taskcompendium.convert.answers import exact_answer_task, source_row
+from taskcompendium.pipeline.models import ImportRejection
 from skyrlrecipe.declared import (
     EvaluationCallback,
     EvaluationProfile,
@@ -54,6 +56,10 @@ def data_source(word: str, n: int) -> str:
 
 
 EVENS_ROUTE = "evens"
+CAT_WORD = "cat"
+SOURCE = "skyrl-example-cat-count"
+SOURCE_REVISION = "skyrl-example-cat-count-v1"
+IMPORTER_REVISION = "skyrl-answer-task-v1"
 
 
 def exact_metric(route: str) -> str:
@@ -62,33 +68,19 @@ def exact_metric(route: str) -> str:
 
 
 def record(word: str, n: int, split: str, index: int, routed: bool) -> dict:
+    """One counting task: the requested word repeated ``n`` times, or the first ``n`` even numbers."""
     if word == EVENS_ROUTE:
-        items = [str(2 * i) for i in range(1, n + 1)]
-        row = {
-            "data_source": data_source(word, n),
-            "prompt": [
-                {
-                    "role": "user",
-                    "content": f"List the first {n} positive even numbers, separated by single spaces. Nothing else.",
-                }
-            ],
-            "env_class": "sequence",
-            "reward_spec": {"method": "rule", "ground_truth": " ".join(items)},
-            "extra_info": {"n": n, "items": items, "split": split, "index": index},
-        }
+        prompt = f"List the first {n} positive even numbers, separated by single spaces. Nothing else."
+        answer = " ".join(str(2 * i) for i in range(1, n + 1))
     else:
-        row = {
-            "data_source": data_source(word, n),
-            "prompt": [
-                {
-                    "role": "user",
-                    "content": f"Reply with the word {word} exactly {n} times, separated by single spaces. Nothing else.",
-                }
-            ],
-            "env_class": "cat_count",
-            "reward_spec": {"method": "rule", "ground_truth": n},
-            "extra_info": {"n": n, "word": word, "split": split, "index": index},
-        }
+        prompt = f"Reply with the word {word} exactly {n} times, separated by single spaces. Nothing else."
+        answer = " ".join([word] * n)
+    task = exact_answer_task(
+        source_row(SOURCE, SOURCE_REVISION, index, IMPORTER_REVISION), prompt=prompt, answers=(answer,), ignore_case=True
+    )
+    if isinstance(task, ImportRejection):
+        raise ValueError(f"cat-count row {word}/{n}/{index} is unusable: {task.reason}")
+    row = {"task_spec": task.model_dump_json(), "data_source": data_source(word, n)}
     if routed:
         row["teacher_route"] = word
     return row
@@ -166,7 +158,9 @@ def opd_config(args: argparse.Namespace) -> DictConfig:
             overlong_cache_fraction=0,
         ),
         data=sections.Data(train_data=(str(train),), val_data=(str(validation),), shuffle=False),
-        environment=sections.Environment(env_class="cat_count"),
+        environment=sections.Environment(
+            task_sessions={"task_spec": {"harness_by_dataset": {SOURCE: "exact_chat"}}}
+        ),
         trainer=sections.Trainer(
             strategy="megatron",
             flash_attn=False,

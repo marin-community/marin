@@ -20,6 +20,13 @@ import re
 import os
 
 import datasets
+from taskcompendium.convert.answers import math_answer_task, source_row
+from taskcompendium.pipeline.models import ImportRejection
+
+DATASET = "openai/gsm8k"
+SOURCE = "skyrl-example-gsm8k"
+SOURCE_REVISION = "skyrl-example-gsm8k-v1"
+IMPORTER_REVISION = "skyrl-answer-task-v1"
 
 
 def extract_solution(solution_str):
@@ -38,9 +45,7 @@ if __name__ == "__main__":
 
     args.output_dir = os.path.expanduser(args.output_dir)
 
-    data_source = "openai/gsm8k"
-
-    dataset = datasets.load_dataset(data_source, "main")
+    dataset = datasets.load_dataset(DATASET, "main")
 
     train_dataset = dataset["train"]
     val_dataset = dataset["test"]
@@ -50,33 +55,14 @@ if __name__ == "__main__":
     # add a row to each data item that represents a unique id
     def make_map_fn(split):
         def process_fn(example, idx):
-            question_raw = example.pop("question")
-
-            question = question_raw + " " + instruction_following
-
-            answer_raw = example.pop("answer")
-            solution = extract_solution(answer_raw)
-            data = {
-                "data_source": data_source,
-                "prompt": [
-                    {
-                        "role": "user",
-                        "content": question,
-                    }
-                ],
-                "env_class": "gsm8k",
-                "reward_spec": {
-                    "method": "rule",
-                    "ground_truth": solution,
-                },
-                "extra_info": {
-                    "split": split,
-                    "index": idx,
-                    "answer": answer_raw,
-                    "question": question_raw,
-                },
-            }
-            return data
+            question = example.pop("question") + " " + instruction_following
+            solution = extract_solution(example.pop("answer"))
+            task = math_answer_task(
+                source_row(SOURCE, SOURCE_REVISION, idx, IMPORTER_REVISION), prompt=question, answer=solution
+            )
+            if isinstance(task, ImportRejection):
+                raise ValueError(f"GSM8K row {split}/{idx} is unusable: {task.reason}")
+            return {"task_spec": task.model_dump_json(), "data_source": DATASET, "split": split}
 
         return process_fn
 
