@@ -16,10 +16,12 @@ from taskcompendium.models import (
     ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
+    JsonSubmission,
     ScriptGrader,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
+    grader_environment,
     verifyit_spec,
 )
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
@@ -300,7 +302,7 @@ def test_math_uses_verifyit_in_the_sandbox_and_keeps_source_evidence_and_oracle(
         assert problem in prompt
     grader = task.grader
     assert isinstance(grader, VerifyitGrader)
-    assert grader.environment == fixture_context(RECIPES[name]).grader_environment
+    assert grader_environment(grader) == fixture_context(RECIPES[name]).grader_environment
     verifier = verifier_files(task)
     assert verifier["source/verifier.py"] == files["tests/verifier.py"]
     assert verifier["source/test.sh"] == files["tests/test.sh"]
@@ -610,8 +612,9 @@ def test_calendar_runs_the_source_verifier_with_its_timeout_and_witness_golden()
     assert verifier_files(task)["verifier.py"] == b"print('scored')\n"
     assert "return your final calendar as a JSON list in the assistant response" in prompt_of(task)
     golden = calendar_sources.calendar_golden(task)
-    assert golden is not None and isinstance(golden.event, TextMessage)
-    assert json.loads(golden.event.content) == CALENDAR_EVENTS
+    assert golden is not None
+    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, golden.event)))
+    assert task.answer_format.extract(attempt, task.answer_type) == JsonSubmission(CALENDAR_EVENTS)
 
 
 def test_calendar_without_a_witness_has_no_golden():
@@ -688,6 +691,54 @@ def test_puzzles_grade_by_answer_type_and_pass_their_reference(gold, expected):
 @pytest.mark.parametrize("gold", [{"gold": "", "answer_type": "exact"}, {"gold": "x", "answer_type": "regex"}])
 def test_puzzles_reject_unusable_keys(gold):
     assert rejection_of("tasktrove-puzzles", puzzle_row(gold)).reason == "invalid_puzzle_key"
+
+
+def test_math_gym_replaces_a_hand_verified_wrong_reference():
+    instruction = (
+        b"You are a careful mathematical reasoner.\n\n---\n\nSolve the following math problem. Make sure to put "
+        b"the answer (and only answer) inside \\boxed{}.\n\nLast Sunday at noon the date on the calendar was 15 "
+        b"(April 15, 2007).  What will be the date on the calendar one million minutes after that time?\n\n"
+        b"## Submitting the answer\nWrite your final answer at the path `/app/answer.txt`."
+    )
+    row = tasktrove_row({**MATH_GYM, "instruction.md": instruction}, path="Nemotron-RL-Math-v2-0332aa73dacb.tar.gz")
+    task = task_of("tasktrove-math_gym", row)
+    spec = verifyit_spec(task.grader)
+    assert spec.expected == "March 9, 2009"
+    resources = verifier_files(task)
+    shipped = json.loads(MATH_GYM["tests/verifier_data.json"])["expected_answer"]
+    patched = json.loads(resources["verifier_data.json"])
+    assert patched["shipped_expected_answer"] == shipped != patched["expected_answer"]
+    assert grade_candidate(spec, r"\boxed{March 9, 2009}", resources).reward == 1.0
+    assert grade_candidate(spec, r"\boxed{8}", resources).reward == 0.0
+
+
+def test_puzzles_regenerate_a_descending_sort_gold_the_archive_wrote_ascending():
+    row = tasktrove_row(
+        {
+            "instruction.md": (
+                b"# Alphabetical Sorting Puzzle\n\nSort these words in descending order "
+                b"(using ASCII/Unicode ordering) and return them as a comma-separated list: Salt, chair, Defect"
+            ),
+            "tests/gold.json": json.dumps({"gold": "Defect, Salt, chair", "answer_type": "ordered_list"}).encode(),
+        }
+    )
+    task = task_of("tasktrove-puzzles", row)
+    assert grade_reply(task, answer_reply(task, "chair, Salt, Defect")) == 1.0
+    assert grade_reply(task, answer_reply(task, "Defect, Salt, chair")) == 0.0
+
+
+def test_puzzles_keep_a_sort_gold_whose_words_do_not_match_the_instruction():
+    row = tasktrove_row(
+        {
+            "instruction.md": (
+                b"Sort these words in descending order (using ASCII/Unicode ordering) and return them as a "
+                b"comma-separated list: chair, Defect, river"
+            ),
+            "tests/gold.json": json.dumps({"gold": "chair, Defect, Salt", "answer_type": "ordered_list"}).encode(),
+        }
+    )
+    spec = verifyit_spec(task_of("tasktrove-puzzles", row).grader)
+    assert spec.expected == ("chair", "Defect", "Salt")
 
 
 def test_multichallenge_judges_each_source_requirement_against_the_conversation():

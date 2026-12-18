@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,6 @@ from daytona import (
     AsyncDaytona,
     CreateSnapshotParams,
     DaytonaConflictError,
-    DaytonaError,
     DaytonaNotFoundError,
     Image,
     Resources,
@@ -33,14 +33,20 @@ from daytona.common.snapshot import Snapshot
 from daytona_api_client_async import SnapshotState
 from rigging.timing import ExponentialBackoff
 
+from shellbox.backends.daytona.transient import retry_transient
 from shellbox.image import DockerfileSource, RegistryImage, image_source_key
 from shellbox.machine import MachineSpec, UnsupportedMachineSpec
 
 SNAPSHOT_PREFIX = "shellbox-"
 SNAPSHOT_STALE_AFTER = timedelta(hours=1)
 SNAPSHOT_PAGE_SIZE = 100
-TRANSIENT_SNAPSHOT_STATUS = frozenset({502, 503, 504})
+SNAPSHOT_BUILD_RETRIES = 2
+"""Failed builds to replace before a snapshot's name is reported as unusable."""
+SNAPSHOT_REQUEST_POLLS = 10
+"""Create-or-wait rounds to spend before a snapshot's record is treated as lost."""
 FAILED_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED, SnapshotState.INACTIVE})
+_SNAPSHOT_POLL_INITIAL = 1
+_SNAPSHOT_POLL_MAXIMUM = 10
 
 
 @dataclass(frozen=True)
@@ -114,13 +120,18 @@ def validate_source(
     source = DockerfileSource(source.context.resolve(), source.dockerfile.resolve())
     if source.dockerfile.parent != source.context:
         raise UnsupportedMachineSpec("Daytona requires the Dockerfile at the build context root")
+    validate_dockerfile(source.dockerfile.read_text())
+    return source
+
+
+def validate_dockerfile(contents: str) -> None:
+    """Require a prebuilt image for Dockerfiles that use ADD."""
     if re.search(
         r"^\s*ADD(?:\s|$)",
-        source.dockerfile.read_text(),
+        contents,
         re.IGNORECASE | re.MULTILINE,
     ):
         raise UnsupportedMachineSpec("Daytona Dockerfiles with ADD require a prebuilt registry image")
-    return source
 
 
 def snapshot_resources(*, cpus: int | None, memory_mb: int | None, storage_mb: int | None, gpus: int) -> Resources:
@@ -164,40 +175,61 @@ def snapshot_request_for_spec(spec: MachineSpec) -> SnapshotRequest:
     )
 
 
-async def _snapshot_metadata(client: AsyncDaytona, name: str) -> Snapshot:
-    """Retry transient snapshot metadata reads within the caller's deadline."""
-    backoff = ExponentialBackoff(initial=1, maximum=2, factor=2, jitter=0)
-    attempts = 0
-    while True:
-        try:
-            return await client.snapshot.get(name)
-        except DaytonaError as error:
-            attempts += 1
-            if error.status_code not in TRANSIENT_SNAPSHOT_STATUS or attempts == 3:
-                raise
-            await asyncio.sleep(backoff.next_interval())
-
-
 async def ensure_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> str:
-    """Create or await the active snapshot identified by ``request``."""
+    """Create or await the active snapshot identified by ``request``.
+
+    A failed build keeps its failed state until the snapshot is recreated, so the
+    failed record is deleted and the build requested again: one transient build
+    hiccup must not poison a name every task on the image shares.
+    """
     name = request.name
+    snapshot = await _find_or_request_snapshot(client, request)
+    backoff = ExponentialBackoff(initial=_SNAPSHOT_POLL_INITIAL, maximum=_SNAPSHOT_POLL_MAXIMUM)
+    rebuilds = 0
+    while snapshot.state != SnapshotState.ACTIVE:
+        if snapshot.state in FAILED_SNAPSHOT_STATES:
+            if rebuilds >= SNAPSHOT_BUILD_RETRIES:
+                raise RuntimeError(f"Daytona snapshot {name} is {snapshot.state}: {snapshot.error_reason}")
+            rebuilds += 1
+            await client.snapshot.delete(snapshot)
+            snapshot = await _find_or_request_snapshot(client, request)
+            continue
+        await asyncio.sleep(backoff.next_interval())
+        snapshot = await _find_or_request_snapshot(client, request)
+    return name
+
+
+async def _find_or_request_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> Snapshot:
+    snapshot = await _snapshot_record(client, request.name)
+    return snapshot if snapshot is not None else await _request_snapshot(client, request)
+
+
+async def _snapshot_record(client: AsyncDaytona, name: str) -> Snapshot | None:
+    """The snapshot's current record, or None when the provider does not know it."""
     try:
-        snapshot = await _snapshot_metadata(client, name)
+        return await retry_transient(lambda: client.snapshot.get(name))
     except DaytonaNotFoundError:
+        return None
+
+
+async def _request_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> Snapshot:
+    """Create the snapshot and return its record, riding out the provider's lag."""
+    name = request.name
+    backoff = ExponentialBackoff(initial=_SNAPSHOT_POLL_INITIAL, maximum=_SNAPSHOT_POLL_MAXIMUM)
+    for _ in range(SNAPSHOT_REQUEST_POLLS):
         try:
-            snapshot = await client.snapshot.create(
+            record = await client.snapshot.create(
                 CreateSnapshotParams(name=name, image=daytona_image(request.source), resources=request.resources)
             )
         except DaytonaConflictError:
-            # Another rollout can create this image through a separate client.
-            snapshot = await _snapshot_metadata(client, name)
-    backoff = ExponentialBackoff(initial=1, maximum=10)
-    while snapshot.state != SnapshotState.ACTIVE:
-        if snapshot.state in FAILED_SNAPSHOT_STATES:
-            raise RuntimeError(f"Daytona snapshot {name} is {snapshot.state}: {snapshot.error_reason}")
+            # Another rollout is creating this image, or a delete is still landing.
+            record = None
+        if record is None:
+            record = await _snapshot_record(client, name)
+        if record is not None:
+            return record
         await asyncio.sleep(backoff.next_interval())
-        snapshot = await _snapshot_metadata(client, name)
-    return name
+    raise RuntimeError(f"Daytona snapshot {name} did not register a build")
 
 
 async def list_snapshots(client: AsyncDaytona) -> list[Snapshot]:
@@ -312,7 +344,7 @@ async def purge_stale_snapshots(
             referenced_kept.append(name)
             continue
         try:
-            current = await _snapshot_metadata(client, name)
+            current = await retry_transient(partial(client.snapshot.get, name))
         except DaytonaNotFoundError:
             continue
         current_class = classify_snapshot(current, now=observed_at, minimum_idle=minimum_idle)

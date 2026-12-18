@@ -3,30 +3,30 @@ from collections import defaultdict
 from math import fsum
 from enum import StrEnum
 import numpy as np
-from skyrl_train.group_admission import group_is_fully_excluded_from_training
-from skyrl_train.task_inputs import TaskInput, PreferenceInput
+from skyrl_train.group_admission import ROLLOUT_LOGPROBS_AVAILABLE_KEY, group_is_fully_excluded_from_training
 from skyrl_train.trajectory_runners.types import (
+    ERROR_IDENTITIES_KEY,
     TrajectoryBatch,
-    TrajectoryRequestBatch,
+    TaskRequestBatch,
     TrajectoryID,
     BatchMetadata,
     TrainingPhase,
-    TaskRequestBatch,
-    PreferenceRequestBatch,
 )
-from skyrl_train.trajectory_runners.trajectory_retention import RETENTION_METRIC_PREFIX
 from skyrl_train.metric_names import (
     ENVIRONMENT_METRIC_PREFIX,
+    LOOP_JUDGE_METRIC_PREFIX,
+    GENERATE_OUTCOME_METRIC_PREFIX,
     IDENTITY_AWARE_REWARD_METRIC_PREFIX,
+    MASKED_TIMEOUTS_METRIC,
+    MASKED_TIMEOUT_FRACTION_METRIC,
     TASK_ROLLOUT_METRIC_PREFIX,
+    TASK_TIMING_KEYS,
+    TIMEOUTS_METRIC,
     TIS_ALIGNED_TOKENS_METRIC,
     TIS_ALIGNMENT_ALERT_METRIC,
     TIS_EXACT_MATCH_FRACTION_METRIC,
-    TIS_LCS_FALLBACK_FRACTION_METRIC,
     TIS_UNALIGNED_FRACTION_METRIC,
     TIS_ALIGNMENT_FAIL_COUNT_METRIC,
-    TIS_LCS_FALLBACK_MESSAGES_METRIC,
-    TIS_LCS_FALLBACK_ALERT_METRIC,
     TIS_TITO_FULL_ATTEMPTS_METRIC,
     TIS_TITO_FULL_SUCCESS_FRACTION_METRIC,
     TIS_TITO_FULL_DECLINE_COUNT_METRIC,
@@ -172,15 +172,19 @@ def get_trajectory_passes(trajectory_batch: TrajectoryBatch) -> List[bool]:
     return passes
 
 
-def _rollout_logprob_presence(trajectory_batches: List[TrajectoryBatch], *, required: bool) -> List[bool]:
-    """Validate missing logprobs and return their per-group presence mask."""
-    presence = [output.get("rollout_logprobs") is not None for output in trajectory_batches]
-    if not required:
-        return presence
-    for output, has_logprobs in zip(trajectory_batches, presence, strict=True):
-        if not has_logprobs and not group_is_fully_excluded_from_training(output):
-            raise ValueError("rollout_logprobs are required for every generated group")
-    return presence
+def _require_rollout_logprobs(trajectory_batches: Sequence[TrajectoryBatch]) -> None:
+    """Check sampled scores before padding, including rows from a previous concatenation."""
+    for output in trajectory_batches:
+        if output.get("rollout_logprobs") is None:
+            if group_is_fully_excluded_from_training(output):
+                continue
+        else:
+            available = output.get(ROLLOUT_LOGPROBS_AVAILABLE_KEY)
+            if available is None or all(
+                present or not any(mask) for present, mask in zip(available, output["loss_masks"], strict=True)
+            ):
+                continue
+        raise ValueError("rollout_logprobs are required for every generated group")
 
 
 def scalar_reward_token_credit(reward: float, response_ids: Sequence[int]) -> List[float]:
@@ -237,17 +241,11 @@ def _concatenate_environment_metrics(
         ]
 
 
-def concatenate_trajectory_batches(
-    trajectory_batches: List[TrajectoryBatch],
-    *,
-    require_rollout_logprobs: bool = False,
-    tis_lcs_alert_threshold: float,
-    metrics: dict[str, float] | None = None,
+def normalize_trajectory_batches(
+    trajectory_batches: Sequence[TrajectoryBatch], *, fields: BatchFields
 ) -> TrajectoryBatch:
-    """Concatenate and validate rollout rows using whole-batch channel presence."""
+    """Concatenate rows using whole-batch field presence and route geometry."""
     assert trajectory_batches
-    _rollout_logprob_presence(trajectory_batches, required=require_rollout_logprobs)
-    fields = BatchFields.from_groups([BatchFields.from_batch(batch) for batch in trajectory_batches])
     any_has_logprobs = "rollout_logprobs" in fields.present
 
     # Handle mixed rollout_logprobs: if some batches have logprobs and others don't,
@@ -301,7 +299,7 @@ def concatenate_trajectory_batches(
             ]
 
     disposition_channels: dict[str, list[Any]] = {}
-    for key in ("exception_types", "error_treatments", "server_errors"):
+    for key in ("exception_types", "error_treatments", "server_errors", ERROR_IDENTITIES_KEY):
         if key in fields.present:
             disposition_channels[key] = [
                 value
@@ -390,6 +388,15 @@ def concatenate_trajectory_batches(
                 or [np.full(len(ids), UNSTAMPED_POLICY_STEP, dtype=np.int32) for ids in output["response_ids"]]
             )
         ]
+    if ROLLOUT_LOGPROBS_AVAILABLE_KEY in fields.present:
+        result[ROLLOUT_LOGPROBS_AVAILABLE_KEY] = [
+            available
+            for output in trajectory_batches
+            for available in output.get(
+                ROLLOUT_LOGPROBS_AVAILABLE_KEY,
+                [output.get("rollout_logprobs") is not None] * len(output["response_ids"]),
+            )
+        ]
     if selected_topk_concat is not None:
         result["student_topk_indices"] = selected_topk_concat
         result["behavior_topk_logprobs"] = behavior_topk_concat
@@ -417,6 +424,23 @@ def concatenate_trajectory_batches(
         ]
     if response_span_tags_concat is not None:
         result["response_span_tags"] = response_span_tags_concat
+    if "closure_violations" in fields.present:
+        result["closure_violations"] = [
+            row
+            for batch in trajectory_batches
+            for row in (
+                batch.get("closure_violations") or [[] for _ in batch["response_ids"]]
+            )
+        ]
+    if "closure_advantages" in fields.present:
+        result["closure_advantages"] = [
+            row
+            for batch in trajectory_batches
+            for row in (
+                batch.get("closure_advantages")
+                or [[0.0] * len(ids) for ids in batch["response_ids"]]
+            )
+        ]
     if unshaped_rewards_concat is not None:
         result["unshaped_rewards"] = unshaped_rewards_concat
     if unshaped_reward_available_concat is not None:
@@ -427,7 +451,7 @@ def concatenate_trajectory_batches(
         result["exclude_from_baseline"] = baseline_exclusions_concat
 
     _concatenate_environment_metrics(result, trajectory_batches, fields=fields)
-    for key in ("verification_results", "evidence_messages"):
+    for key in ("verification_results", "evidence_messages", "task_ids", "task_outcomes", "rollout_ids"):
         if key in fields.present:
             result[key] = [
                 value
@@ -442,6 +466,22 @@ def concatenate_trajectory_batches(
     for key in additional_keys:
         result[key] = sum([trajectory_batch[key] for trajectory_batch in trajectory_batches], [])
 
+    return result
+
+
+def concatenate_trajectory_batches(
+    trajectory_batches: List[TrajectoryBatch],
+    *,
+    require_rollout_logprobs: bool = False,
+    metrics: dict[str, float] | None = None,
+) -> TrajectoryBatch:
+    """Concatenate and validate rollout rows using whole-batch channel presence."""
+    assert trajectory_batches
+    if require_rollout_logprobs:
+        _require_rollout_logprobs(trajectory_batches)
+    fields = BatchFields.from_groups([BatchFields.from_batch(batch) for batch in trajectory_batches])
+    result = normalize_trajectory_batches(trajectory_batches, fields=fields)
+
     if metrics is None:
         metrics = get_rollout_metrics(
             result["response_ids"],
@@ -450,12 +490,7 @@ def concatenate_trajectory_batches(
             result.get("env_classes"),
             verification_results=result.get("verification_results"),
         )
-        metrics.update(
-            rollout_counter_metrics(
-                [batch.get("rollout_metrics") or {} for batch in trajectory_batches],
-                tis_lcs_alert_threshold=tis_lcs_alert_threshold,
-            )
-        )
+        metrics.update(rollout_counter_metrics([batch.get("rollout_metrics") or {} for batch in trajectory_batches]))
         result["rollout_metrics"] = metrics
         refresh_trajectory_reward_shaping_metrics(result)
     else:
@@ -467,15 +502,12 @@ def concatenate_trajectory_batches(
     return result
 
 
-def rollout_counter_metrics(
-    group_metrics: Sequence[dict[str, float]], *, tis_lcs_alert_threshold: float
-) -> dict[str, float]:
+def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[str, float]:
     """Aggregate token-weighted alignment and per-group failure and retention counters."""
     rollout_metrics = {}
     # TIS alignment metrics use token-weighted fractions across batches.
     total_aligned = 0.0
-    sum_exact = sum_lcs = sum_unaligned = 0.0
-    sum_fail = sum_lcs_msgs = 0.0
+    sum_exact = sum_unaligned = sum_fail = 0.0
     saw_tis = False
     for rm in group_metrics:
         n = rm.get(TIS_ALIGNED_TOKENS_METRIC)
@@ -484,20 +516,14 @@ def rollout_counter_metrics(
         saw_tis = True
         total_aligned += n
         sum_exact += rm.get(TIS_EXACT_MATCH_FRACTION_METRIC, 0.0) * n
-        sum_lcs += rm.get(TIS_LCS_FALLBACK_FRACTION_METRIC, 0.0) * n
         sum_unaligned += rm.get(TIS_UNALIGNED_FRACTION_METRIC, 0.0) * n
         sum_fail += rm.get(TIS_ALIGNMENT_FAIL_COUNT_METRIC, 0.0)
-        sum_lcs_msgs += rm.get(TIS_LCS_FALLBACK_MESSAGES_METRIC, 0.0)
     if saw_tis:
         denom = max(total_aligned, 1.0)
         rollout_metrics[TIS_ALIGNED_TOKENS_METRIC] = total_aligned
         rollout_metrics[TIS_EXACT_MATCH_FRACTION_METRIC] = sum_exact / denom
-        rollout_metrics[TIS_LCS_FALLBACK_FRACTION_METRIC] = sum_lcs / denom
         rollout_metrics[TIS_UNALIGNED_FRACTION_METRIC] = sum_unaligned / denom
         rollout_metrics[TIS_ALIGNMENT_FAIL_COUNT_METRIC] = sum_fail
-        rollout_metrics[TIS_LCS_FALLBACK_MESSAGES_METRIC] = sum_lcs_msgs
-        lcs_alert = 1.0 if (sum_lcs / denom) > tis_lcs_alert_threshold else 0.0
-        rollout_metrics[TIS_LCS_FALLBACK_ALERT_METRIC] = lcs_alert
         total_tito_attempts = sum(output.get(TIS_TITO_FULL_ATTEMPTS_METRIC, 0.0) for output in group_metrics)
         total_tito_successes = sum(
             output.get(TIS_TITO_FULL_SUCCESS_FRACTION_METRIC, 0.0) * output.get(TIS_TITO_FULL_ATTEMPTS_METRIC, 0.0)
@@ -509,9 +535,7 @@ def rollout_counter_metrics(
         )
         total_tito_declines = sum(output.get(TIS_TITO_FULL_DECLINE_COUNT_METRIC, 0.0) for output in group_metrics)
         rollout_metrics[TIS_TITO_FULL_DECLINE_COUNT_METRIC] = total_tito_declines
-        rollout_metrics[TIS_ALIGNMENT_ALERT_METRIC] = (
-            1.0 if sum_unaligned > 0 or lcs_alert or total_tito_declines > 0 else 0.0
-        )
+        rollout_metrics[TIS_ALIGNMENT_ALERT_METRIC] = 1.0 if sum_unaligned > 0 or total_tito_declines > 0 else 0.0
         for reason in TitoFullDeclineReason:
             name = f"{TIS_TITO_FULL_DECLINE_METRIC_PREFIX}{reason.value}"
             rollout_metrics[name] = sum(output.get(name, 0.0) for output in group_metrics)
@@ -521,9 +545,22 @@ def rollout_counter_metrics(
     for output in group_metrics:
         for name, value in output.items():
             if name.startswith(
-                (RETENTION_METRIC_PREFIX, IDENTITY_AWARE_REWARD_METRIC_PREFIX, TASK_ROLLOUT_METRIC_PREFIX)
+                (
+                    LOOP_JUDGE_METRIC_PREFIX,
+                    IDENTITY_AWARE_REWARD_METRIC_PREFIX,
+                    TASK_ROLLOUT_METRIC_PREFIX,
+                    GENERATE_OUTCOME_METRIC_PREFIX,
+                )
             ):
                 rollout_metrics[name] = rollout_metrics.get(name, 0.0) + value
+
+    # The masked-timeout fraction is derived from the summed counts here;
+    # summing the per-batch fractions would weight batches wrongly.
+    total_timeouts = rollout_metrics.get(TIMEOUTS_METRIC, 0.0)
+    if total_timeouts:
+        rollout_metrics[MASKED_TIMEOUT_FRACTION_METRIC] = (
+            rollout_metrics.get(MASKED_TIMEOUTS_METRIC, 0.0) / total_timeouts
+        )
 
     return rollout_metrics
 
@@ -596,6 +633,11 @@ def validate_trajectory_batch(num_prompts: int, trajectory_batch: TrajectoryBatc
         )
 
 
+def is_truncated_response(response_ids: Sequence[int], eos_token_id: int) -> bool:
+    """Return whether DAPO overlong filtering treats a response as truncated."""
+    return not response_ids or response_ids[-1] != eos_token_id
+
+
 def apply_overlong_filtering(
     loss_masks: List[List[int]],
     response_ids: List[List[int]],
@@ -610,9 +652,27 @@ def apply_overlong_filtering(
     """
     assert len(loss_masks) == len(response_ids), "loss_masks and response_ids must have the same length"
     return [
-        [0] * len(mask) if not response or response[-1] != eos_token_id else mask
+        [0] * len(mask) if is_truncated_response(response, eos_token_id) else mask
         for mask, response in zip(loss_masks, response_ids)
     ]
+
+
+def task_timing_metrics(env_metrics: Sequence[dict[str, Any]]) -> dict[str, float]:
+    """Summarize each per-answer task timer over the rows that record it."""
+    metrics = {}
+    for key in TASK_TIMING_KEYS:
+        values = [row[key] for row in env_metrics if key in row]
+        if values:
+            p50, p95 = np.percentile(values, [50, 95])
+            metrics.update(
+                {
+                    f"{key}/mean": float(np.mean(values)),
+                    f"{key}/p50": float(p50),
+                    f"{key}/p95": float(p95),
+                    f"{key}/max": float(np.max(values)),
+                }
+            )
+    return metrics
 
 
 def get_rollout_metrics(
@@ -681,9 +741,12 @@ def rollout_length_metrics(
         "generate/avg_tokens_zero_rewards": avg_tokens_zero_rewards.item(),
     }
 
+    if env_metrics is not None:
+        rollout_metrics.update(task_timing_metrics(env_metrics))
     if env_metrics is not None and env_classes is not None:
         env_to_metrics = defaultdict(list)
         for i, metrics in enumerate(env_metrics):
+            metrics = {key: value for key, value in metrics.items() if key not in TASK_TIMING_KEYS}
             # Skipped episodes (e.g. over-length prompts) never step the environment and
             # report an empty dict; per-environment aggregators only see stepped episodes.
             if metrics:
@@ -755,7 +818,7 @@ def prepare_trajectory_request(
     sampling_params: Dict[str, Any],
     training_phase: TrainingPhase,
     global_step: int,
-) -> Tuple[TrajectoryRequestBatch, List[str]]:
+) -> Tuple[TaskRequestBatch, List[str]]:
     """Return repeated typed inputs with attempt IDs and one UID per repeated input."""
     inputs = tuple(row["input"] for row in rows for _ in range(n_samples_per_prompt))
     trajectory_ids = tuple(
@@ -764,24 +827,12 @@ def prepare_trajectory_request(
         for repetition in range(n_samples_per_prompt)
     )
     metadata = BatchMetadata(global_step=global_step, training_phase=training_phase)
-    if all(isinstance(row, TaskInput) for row in inputs):
-        request = TaskRequestBatch(
-            rows=inputs,
-            sampling_params=sampling_params,
-            trajectory_ids=trajectory_ids,
-            batch_metadata=metadata,
-        )
-    elif all(isinstance(row, PreferenceInput) for row in inputs):
-        request = PreferenceRequestBatch(
-            prompts=tuple(row.prompt for row in inputs),
-            preferences=tuple(row.preference for row in inputs),
-            metadata=tuple(row.metadata for row in inputs),
-            sampling_params=sampling_params,
-            trajectory_ids=trajectory_ids,
-            batch_metadata=metadata,
-        )
-    else:
-        raise TypeError("A request must contain TaskInput rows or static PreferenceInput rows, not a mixture")
+    request = TaskRequestBatch(
+        rows=inputs,
+        sampling_params=sampling_params,
+        trajectory_ids=trajectory_ids,
+        batch_metadata=metadata,
+    )
     return request, [item.instance_id for item in trajectory_ids]
 
 

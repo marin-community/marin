@@ -136,20 +136,6 @@ def get_model_size(model: nn.Module, scale="auto"):
     return n_params, scale
 
 
-def freeze_moe_router(model):
-    for layer in model.decoder.layers:
-        if hasattr(layer.mlp, "router"):
-            if hasattr(layer.mlp.router, "weight"):
-                layer.mlp.router.weight.requires_grad = False
-            if hasattr(layer.mlp.router, "bias"):
-                layer.mlp.router.bias.requires_grad = False
-        if hasattr(layer.mlp, "shared_experts"):
-            if hasattr(layer.mlp.shared_experts, "gate_weight"):
-                layer.mlp.shared_experts.gate_weight.requires_grad = False
-            if hasattr(layer.mlp.shared_experts, "gate_bias"):
-                layer.mlp.shared_experts.gate_bias.requires_grad = False
-
-
 @torch.no_grad()
 def offload_megatron_grads_to_cpu(models):
     for model_chunk in models:
@@ -536,8 +522,9 @@ def unpack_packed_token_values(
     cp_size = mpu.get_context_parallel_world_size()
     # All-gather scalar values across context-parallel ranks.
     if cp_size > 1:
-        output_list = [torch.empty_like(output) for _ in range(cp_size)]
-        torch.distributed.all_gather(output_list, output.detach(), group=mpu.get_context_parallel_group())
+        gathered_input = output.detach().contiguous()
+        output_list = [torch.empty_like(gathered_input) for _ in range(cp_size)]
+        torch.distributed.all_gather(output_list, gathered_input, group=mpu.get_context_parallel_group())
         output_list[mpu.get_context_parallel_rank()] = output
     else:
         output_list = [output]

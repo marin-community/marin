@@ -5,9 +5,10 @@
 
 import hashlib
 import json
+import threading
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -49,6 +50,7 @@ from marin.evaluation.runner import (
     HostedJudge,
     InferenceBackendFinished,
     LaunchProvenance,
+    SubmittedEvaluation,
     run_with_inference_recovery,
 )
 from marin.evaluation.serving_config import inference_config_for_model
@@ -59,7 +61,12 @@ from marin.inference.config import (
     SpeculativeMethod,
     SpeculativeServingConfig,
 )
-from marin.inference.iris import RemoteInferenceSession, RemoteInferenceStartupError
+from marin.inference.iris import (
+    InferenceStartupPhase,
+    PreparedInference,
+    RemoteInferenceSession,
+    RemoteInferenceStartupError,
+)
 from marin.inference.types import InferenceBackendState, OpenAIEndpoint, RunningModel
 from prometheus_client.parser import text_string_to_metric_families
 from rigging.filesystem.cluster_config import marin_temp_bucket
@@ -73,6 +80,7 @@ from experiments.evaluation.evals import (
     HarborDefinition,
     resolve_evaluations,
 )
+from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
 from experiments.evaluation.launch import (
     LaunchSpec,
     build_evaluation_batch,
@@ -81,6 +89,7 @@ from experiments.evaluation.launch import (
 )
 from experiments.evaluation.models import models
 from experiments.evaluation.pipeline import (
+    EVALUATION_SUBMISSION_FILE,
     EvalStepConfig,
     run_eval_pipeline_step,
 )
@@ -265,7 +274,8 @@ def _patch_inference_runtime(monkeypatch: pytest.MonkeyPatch, remote) -> None:
             client=SimpleNamespace(resolve_endpoint=lambda _name: "http://10.0.0.1:8000"),
         ),
     )
-    monkeypatch.setattr("marin.evaluation.runner.remote_inference", remote)
+    monkeypatch.setattr("marin.evaluation.runner.prepare_inference", PreparedInference)
+    monkeypatch.setattr("marin.evaluation.runner.serve_inference", lambda prepared: remote(prepared.config))
     monkeypatch.setattr(
         "marin.evaluation.runner.inference_config_for_model",
         lambda model, *_args, **_kwargs: SimpleNamespace(
@@ -321,7 +331,8 @@ def _evaluate_with_session(
     with (
         patch("marin.evaluation.runner.configure_coreweave_s3", lambda: None),
         patch("marin.evaluation.runner.iris_ctx", lambda: context),
-        patch("marin.evaluation.runner.remote_inference", lambda _config: nullcontext(session)),
+        patch("marin.evaluation.runner.prepare_inference", PreparedInference),
+        patch("marin.evaluation.runner.serve_inference", lambda _prepared: nullcontext(session)),
         patch(
             "marin.evaluation.runner.inference_config_for_model",
             lambda model, *_args, **_kwargs: SimpleNamespace(
@@ -515,6 +526,107 @@ def test_evaluation_steps_record_each_hosted_judge_startup_failure(tmp_path, mon
         assert _step_status(batch, index) == STATUS_SUCCESS
 
 
+def test_evaluation_steps_prepare_evaluation_judges_with_the_candidate_and_serve_only_the_candidate(
+    tmp_path, monkeypatch
+):
+    events: list[str] = []
+    judge_prepare_started = threading.Event()
+
+    def prepare(config):
+        model = config.model.model_id
+        if model == "policy-judge":
+            judge_prepare_started.set()
+        else:
+            assert judge_prepare_started.wait(timeout=5)
+        events.append(f"prepared {model}")
+        return PreparedInference(config)
+
+    def serve(prepared):
+        events.append(f"serve {prepared.config.model.model_id}")
+        return nullcontext(_remote_session(f"https://{prepared.config.model.model_id}.example/v1"))
+
+    _patch_inference_runtime(monkeypatch, lambda _config: pytest.fail("serve_inference is patched below"))
+    monkeypatch.setattr("marin.evaluation.runner.prepare_inference", prepare)
+    monkeypatch.setattr("marin.evaluation.runner.serve_inference", serve)
+    monkeypatch.setattr("marin.evaluation.runner.record_rollout_run", lambda _record: None)
+    hosted = _hosted_judge_batch(tmp_path, (_evaluation(tmp_path, "one", _successful_evaluation),))
+    policy_judge = HostedJudge(
+        model=ModelConfig(name="policy-judge", location="org/policy-judge", resource_hint=ResourceHint(hbm_gb=3)),
+        accelerator=hosted.accelerator,
+        api_model="org/policy-judge",
+    )
+    batch = replace(hosted, judge=None, prepared_judges=(policy_judge,))
+
+    _run_test_batch(batch)
+
+    assert sorted(events[:2]) == ["prepared candidate", "prepared policy-judge"]
+    assert events[2:] == ["serve candidate"]
+
+
+@dataclass(frozen=True)
+class _PrepareJob:
+    job_id: str
+
+    def logs(self, max_lines: int) -> tuple[str, ...]:
+        return ("snapshot download failed",)
+
+
+def test_judge_prepare_failure_submits_no_serving_job(tmp_path, monkeypatch):
+    def prepare(config):
+        if config.model.model_id == "judge":
+            raise RemoteInferenceStartupError(
+                "Model cache preparation failed",
+                jobs=(_PrepareJob("/prepare/judge"),),
+                phase=InferenceStartupPhase.PREPARATION,
+            )
+        return PreparedInference(config)
+
+    _patch_inference_runtime(monkeypatch, lambda _config: pytest.fail("no model may be served"))
+    monkeypatch.setattr("marin.evaluation.runner.prepare_inference", prepare)
+    evaluations = (
+        _evaluation(tmp_path, "one", _successful_evaluation),
+        _evaluation(tmp_path, "two", _successful_evaluation),
+    )
+    batch = _hosted_judge_batch(tmp_path, evaluations)
+
+    with pytest.raises(RuntimeError, match=r"step\(s\) failed"):
+        _run_test_batch(batch)
+
+    for index, evaluation in enumerate(evaluations):
+        record = read_record(str(tmp_path / "records" / evaluation.identity.run_id / "record.json"))
+        assert record.status is RunStatus.INFRA_FAILED
+        assert _step_status(batch, index) == STATUS_FAILED
+        assert record.jobs == {"orchestrator": "/orchestrator", "judge": "/prepare/judge"}
+        assert record.log_tails == {"judge": ("snapshot download failed",)}
+        assert "Model cache preparation failed" in (record.error or "")
+
+
+def test_startup_failure_records_every_task_of_a_server_spanning_tasks(tmp_path, monkeypatch):
+    def prepare(config):
+        raise RemoteInferenceStartupError("model did not become ready", jobs=())
+
+    _patch_inference_runtime(monkeypatch, lambda _config: pytest.fail("no model may be served"))
+    monkeypatch.setattr("marin.evaluation.runner.prepare_inference", prepare)
+    model = ModelConfig(
+        name="candidate",
+        location="org/candidate",
+        resource_hint=ResourceHint(gpu={"GB200": 4}),
+        serve=ServeConfig(tensor_parallel_size=1, data_parallel_size=16, auto_overrides=False),
+    )
+    hosted = _hosted_judge_batch(tmp_path, (_evaluation(tmp_path, "one", _successful_evaluation),))
+    batch = replace(
+        hosted, judge=None, model=model, accelerator=MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
+    )
+
+    with pytest.raises(RuntimeError, match=r"step\(s\) failed"):
+        _run_test_batch(batch)
+
+    record = read_record(str(tmp_path / "records" / batch.evaluations[0].identity.run_id / "record.json"))
+    assert record.status is RunStatus.INFRA_FAILED
+    assert record.serving is not None
+    assert record.serving.task_count == 4
+
+
 def test_evaluation_steps_record_failures_without_blocking_other_steps(tmp_path, monkeypatch):
     records = tmp_path / "records"
     endpoint = "https://iris.example/proxy/t/token/inference/v1"
@@ -567,8 +679,10 @@ def test_evaluation_steps_record_failures_without_blocking_other_steps(tmp_path,
     assert succeeded.provenance.eval_runtime == "test-runtime"
     assert succeeded.model.config is not None
     expected_config = json.loads(json.dumps(asdict(batch.model)))
-    # An unset NCCL setting is omitted from records so that earlier records keep their config digests.
+    # Unset optional serve settings are omitted from records so that earlier records keep their config digests.
     del expected_config["serve"]["vllm_use_nccl_symm_mem"]
+    del expected_config["serve"]["vllm_nightly"]
+    del expected_config["serve"]["pipeline_layer_partition"]
     assert succeeded.model.config.model_dump(mode="json") == expected_config
     assert (tmp_path / "success" / "endpoint.txt").read_text() == endpoint
     assert {(row.run_id, row.status) for row in catalog_rows} == {
@@ -768,7 +882,10 @@ def test_speculative_pipeline_launch_selects_gpu(tmp_path, monkeypatch):
         return SimpleNamespace(
             group_id=batch.group_id,
             records_prefix=batch.records_prefix,
-            evaluations=tuple(SimpleNamespace(run_id=evaluation.identity.run_id) for evaluation in batch.evaluations),
+            evaluations=tuple(
+                SubmittedEvaluation(evaluation.identity.run_id, evaluation.identity.eval_ref.name)
+                for evaluation in batch.evaluations
+            ),
             job=SimpleNamespace(wait=lambda *, timeout: None),
         )
 
@@ -797,6 +914,7 @@ def test_speculative_pipeline_launch_selects_gpu(tmp_path, monkeypatch):
 def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, version, retry_limit, reuse_completed):
     completed: list[str] = []
     attempts: list[str] = []
+    cancelled: list[str] = []
 
     def successful(session, output_dir, env_vars, *, backend_state, judge=None):
         completed.append(output_dir)
@@ -814,12 +932,23 @@ def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, v
             replace(evaluation, executor=executor)
             for evaluation, executor in zip(batch.evaluations, executions, strict=True)
         )
-        _run_test_batch(replace(batch, evaluations=evaluations))
+
+        def wait(*, timeout):
+            try:
+                _run_test_batch(replace(batch, evaluations=evaluations))
+            except RuntimeError as error:
+                if reuse_completed:
+                    raise TimeoutError("evaluation deadline") from error
+                raise
+
         return SimpleNamespace(
             group_id=batch.group_id,
             records_prefix=batch.records_prefix,
-            evaluations=tuple(SimpleNamespace(run_id=evaluation.identity.run_id) for evaluation in evaluations),
-            job=SimpleNamespace(wait=lambda *, timeout: None),
+            evaluations=tuple(
+                SubmittedEvaluation(evaluation.identity.run_id, evaluation.identity.eval_ref.name)
+                for evaluation in evaluations
+            ),
+            job=SimpleNamespace(wait=wait, cancel=lambda: cancelled.append(batch.group_id)),
         )
 
     monkeypatch.setattr("experiments.evaluation.launch.DEFAULT_RECORDS_PREFIX", str(tmp_path / "records"))
@@ -840,10 +969,21 @@ def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, v
         version=version,
     )
 
-    with pytest.raises(RuntimeError, match="1 step"):
-        run_eval_pipeline_step(config)
+    failure = (
+        pytest.raises(TimeoutError, match="evaluation deadline")
+        if reuse_completed
+        else pytest.raises(RuntimeError, match="1 step")
+    )
+    with failure:
+        run_eval_pipeline_step(config, timeout=1)
+    receipt = Path(config.artifact_path) / EVALUATION_SUBMISSION_FILE
+    submitted = json.loads(receipt.read_text()) if reuse_completed else None
     result = run_eval_pipeline_step(replace(config, limit=retry_limit))
 
+    if submitted is not None:
+        assert submitted["run_ids"] == list(result.run_ids)
+        assert submitted["eval_names"] == result.eval_names
+        assert cancelled == [submitted["group_id"]]
     assert len(completed) == (1 if reuse_completed else 2)
     assert (attempts[0] == attempts[1]) == reuse_completed
     assert len(result.run_ids) == 2
@@ -852,11 +992,14 @@ def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, v
 def test_launch_group_resolves_declared_secrets_outside_the_pickled_batch(tmp_path, monkeypatch):
     captured: dict = {}
     resolved_value = "resolved-evaluation-secret"
-    runtime_values = {"DAYTONA_TARGET": "test-target", "DAYTONA_API_URL": "https://daytona.example/api"}
+    runtime_values = {"WANDB_PROJECT": "test-project"}
     for name, value in runtime_values.items():
         monkeypatch.setenv(name, value)
 
+    received_secrets = []
+
     def executor(session, output_dir, env_vars, *, backend_state, judge=None):
+        received_secrets.append(env_vars["DAYTONA_API_KEY"])
         assert {name: env_vars[name] for name in runtime_values} == runtime_values
         return _successful_evaluation(session, output_dir, env_vars, backend_state=backend_state, judge=judge)
 
@@ -875,6 +1018,7 @@ def test_launch_group_resolves_declared_secrets_outside_the_pickled_batch(tmp_pa
             eval_runtime="test-runtime",
         ),
         executor=executor,
+        secret_env_keys=("DAYTONA_API_KEY",),
         endpoint_route=EndpointRoute.CAPABILITY,
     )
     batch = EvaluationBatch(
@@ -902,12 +1046,16 @@ def test_launch_group_resolves_declared_secrets_outside_the_pickled_batch(tmp_pa
 
     launch_group(batch, Client())
 
-    assert captured["environment"].env_vars["DAYTONA_API_KEY"] == resolved_value
+    assert captured["environment"].secrets["DAYTONA_API_KEY"] == resolved_value
+    assert "DAYTONA_API_KEY" not in captured["environment"].env_vars
+    (tmp_path / "DAYTONA_API_KEY").write_text(resolved_value)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
     assert {name: captured["environment"].env_vars[name] for name in runtime_values} == runtime_values
     assert resolved_value.encode() not in captured["entrypoint"].workdir_files["_callable.pkl"]
     for name, value in captured["environment"].env_vars.items():
         monkeypatch.setenv(name, value)
     _evaluate_with_session(batch, _remote_session(), "/orchestrator")
+    assert received_secrets == [resolved_value]
     assert (tmp_path / "secret" / "endpoint.txt").is_file()
 
 
@@ -993,11 +1141,11 @@ def test_launch_group_uses_resolved_federated_cluster_and_priority(monkeypatch):
         assert marin_temp_bucket(14, prefix="eval") == "s3://marin-rno2a/tmp/ttl=14d/eval"
 
 
-def test_build_evaluation_batch_places_hosted_judge_with_candidate(monkeypatch):
+def test_build_evaluation_batch_places_hosted_judge_with_candidate(tmp_path, monkeypatch):
     _install_fake_harbor_preflight(monkeypatch)
     monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
     spec = LaunchSpec(
-        evals=resolve_evaluations("aime-harbor"),
+        evals=(HarborDefinition("judged", _write_harbor_config(tmp_path / "policy.yaml")),),
         model=models()["qwen3-8b"],
         platform=Platform.GPU,
         accelerator="H100x1",
@@ -1041,11 +1189,11 @@ def test_build_evaluation_batch_uses_submission_cluster_for_capability_origin(mo
     assert batch.capability_origin == "https://custom-controller.example"
 
 
-def test_build_evaluation_batch_merges_the_shared_daytona_spec(monkeypatch):
+def test_build_evaluation_batch_merges_the_shared_daytona_spec(monkeypatch, tmp_path):
     _install_fake_harbor_preflight(monkeypatch)
     monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
     spec = LaunchSpec(
-        evals=resolve_evaluations("aime-harbor,tb2"),
+        evals=tuple(HarborDefinition(name, _write_harbor_config(tmp_path / f"{name}.yaml")) for name in ("aime", "tb2")),
         model=models()["qwen3-8b"],
         platform=Platform.TPU,
         accelerator=None,
@@ -1062,12 +1210,7 @@ def test_build_evaluation_batch_merges_the_shared_daytona_spec(monkeypatch):
         "tester",
     )
 
-    assert batch.secret_env == {
-        "DAYTONA_API_KEY": (
-            "env:DAYTONA_EVAL_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
-        )
-    }
+    assert batch.secret_env == {"DAYTONA_API_KEY": ("secret:DAYTONA_EVAL_API_KEY",)}
     assert all(evaluation.endpoint_route is EndpointRoute.CAPABILITY for evaluation in batch.evaluations)
     assert all(evaluation.identity.eval_ref.harbor.config_digest for evaluation in batch.evaluations)
     assert all(evaluation.identity.eval_ref.harbor.task_limit == 1 for evaluation in batch.evaluations)
@@ -1092,14 +1235,8 @@ def test_build_evaluation_batch_routes_declared_verifier_host_secrets(monkeypatc
     batch = build_evaluation_batch(spec, LaunchProvenance(git_sha="abc", launch_host="host"), "tester")
 
     assert batch.secret_env == {
-        "DAYTONA_API_KEY": (
-            "env:DAYTONA_EVAL_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/DAYTONA_EVAL_API_KEY/versions/latest",
-        ),
-        "TOGETHER_API_KEY": (
-            "env:TOGETHER_API_KEY",
-            "gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest",
-        ),
+        "DAYTONA_API_KEY": ("secret:DAYTONA_EVAL_API_KEY",),
+        "TOGETHER_API_KEY": ("secret:TOGETHER_API_KEY",),
     }
     assert batch.evaluations[0].secret_env_keys == ("DAYTONA_API_KEY", "TOGETHER_API_KEY")
 
@@ -1407,7 +1544,7 @@ def test_launch_reuses_compatible_harbor_results_path(tmp_path, monkeypatch):
     assert record.results_path == output_dir
 
 
-def test_launch_rejects_resume_for_multiple_evaluations(monkeypatch):
+def test_launch_rejects_resume_for_multiple_evaluations(monkeypatch, tmp_path):
     _install_fake_harbor_preflight(monkeypatch)
     monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
 
@@ -1417,8 +1554,10 @@ def test_launch_rejects_resume_for_multiple_evaluations(monkeypatch):
             "launch",
             "--model",
             "qwen3-8b",
-            "--evals",
-            "aime-harbor,tb2",
+            "--harbor-config",
+            str(_write_harbor_config(tmp_path / "aime.yaml")),
+            "--harbor-config",
+            str(_write_harbor_config(tmp_path / "tb2.yaml")),
             "--resume-results-path",
             "memory://existing-harbor-results",
             "--dry-run",
@@ -1429,7 +1568,7 @@ def test_launch_rejects_resume_for_multiple_evaluations(monkeypatch):
     assert "requires exactly one Harbor evaluation" in result.output
 
 
-def test_policy_launch_rejects_resume_outside_an_evaldash_run(monkeypatch):
+def test_policy_launch_rejects_resume_outside_an_evaldash_run(monkeypatch, tmp_path):
     _install_fake_harbor_preflight(monkeypatch)
     monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
     finalization = (
@@ -1443,8 +1582,8 @@ def test_policy_launch_rejects_resume_outside_an_evaldash_run(monkeypatch):
             "launch",
             "--model",
             "qwen3-8b",
-            "--evals",
-            "tb2",
+            "--harbor-config",
+            str(_write_harbor_config(tmp_path / "tb2.yaml")),
             "--policy-finalization-config",
             str(finalization),
             "--resume-results-path",

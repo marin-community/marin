@@ -4,13 +4,14 @@
 import abc
 import dataclasses
 from dataclasses import dataclass
-from typing import Generic, Optional, Protocol, Type, TypeVar, cast
+from typing import Any, Generic, Mapping, Optional, Protocol, Type, TypeVar, cast
 
 import draccus
 import equinox as eqx
 import jax.numpy as jnp
 import haliax.nn as hnn
 from haliax.jax_utils import maybe_rng_split
+from haliax.partitioning import ResourceMapping, round_axis_for_partitioning
 from jaxtyping import PRNGKeyArray
 from typing_extensions import Self
 
@@ -18,6 +19,7 @@ import haliax as hax
 from haliax import Axis, NamedArray, NamedOrNumeric
 
 from levanter.layers.attention import AttentionMask
+from levanter.metrics import Metric
 from levanter.models.loss import maybe_fused_next_token_loss
 
 
@@ -150,6 +152,25 @@ class LmExample(eqx.Module):
         return loss_weight
 
 
+@dataclass(frozen=True)
+class ModelPlacement:
+    """Framework mappings available to a model under the active device mesh."""
+
+    parameter_mapping: ResourceMapping
+    compute_mapping: ResourceMapping
+    batch_axis_name: str = "batch"
+
+    @property
+    def batch_axes(self):
+        return self.compute_mapping.get(self.batch_axis_name, self.compute_mapping.get("batch"))
+
+    def evaluation_mapping(self, mesh) -> ResourceMapping:
+        """Remove unit mesh axes from the batch placement used by named evaluation."""
+        batch = self.batch_axes
+        axes = (batch,) if isinstance(batch, str) else batch or ()
+        return {**self.compute_mapping, self.batch_axis_name: tuple(axis for axis in axes if mesh.shape[axis] > 1)}
+
+
 # TODO: for some reason, pyrefly doesn't like the discover_packages_path argument?
 @dataclass(frozen=True)
 class LmConfig(draccus.PluginRegistry, abc.ABC, Generic[LmT], discover_packages_path="levanter.models"):  # type: ignore
@@ -179,6 +200,28 @@ class LmConfig(draccus.PluginRegistry, abc.ABC, Generic[LmT], discover_packages_
         decide whether to set ``TrainerConfig.use_explicit_mesh_axes``.
         """
         return False
+
+    @property
+    def owns_parameter_placement(self) -> bool:
+        """Whether checkpoint templates carry the model's complete parameter placement."""
+        return False
+
+    def vocab_axis_for_mesh(self, Vocab: Axis, placement: ModelPlacement) -> Axis:
+        """Round a fresh model vocabulary to its parameter partition size."""
+        return round_axis_for_partitioning(Vocab, placement.parameter_mapping)
+
+    def checkpoint_vocab(self, Vocab: Axis, metadata: Mapping[str, Any]) -> Axis:
+        """Use the stored vocabulary after validating the checkpoint architecture."""
+        size = self.checkpoint_vocab_size(metadata)
+        if size is None:
+            return Vocab
+        if Vocab.size > size:
+            raise ValueError("Tokenizer vocabulary exceeds the checkpoint vocabulary")
+        return Vocab.resize(size)
+
+    def checkpoint_vocab_size(self, metadata: Mapping[str, Any]) -> int | None:
+        """Return the complete checkpoint vocabulary when the model records it."""
+        return None
 
     @property
     @abc.abstractmethod
@@ -334,8 +377,34 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         If `reduction` is None, the loss is returned unreduced as a `NamedArray` with axes
         (*batch axes, sequence_length).
         """
-        activations, aux_loss = split_activations(self.activations(example.tokens, example.attn_mask, key=key))
+        return self._loss_from_activations(
+            example,
+            self.activations(example.tokens, example.attn_mask, key=key),
+            reduction=reduction,
+            reduction_axis=reduction_axis,
+            logsumexp_weight=logsumexp_weight,
+            loss_dtype=loss_dtype,
+            logit_soft_cap=logit_soft_cap,
+        )
 
+    def next_token_loss_and_metrics(
+        self, example: LmExample, *, key=None, **kwargs
+    ) -> tuple[jnp.ndarray | NamedArray, dict[str, Metric]]:
+        """Compute the training loss and any metrics returned by its forward pass."""
+        return self.compute_next_token_loss(example, key=key, **kwargs), {}
+
+    def _loss_from_activations(
+        self,
+        example: LmExample,
+        activations: NamedArray | tuple[NamedArray, NamedOrNumeric],
+        *,
+        reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
+        reduction_axis: Optional[hax.AxisSelection] = None,
+        logsumexp_weight: Optional[float] = None,
+        loss_dtype: Optional[jnp.dtype] = jnp.float32,
+        logit_soft_cap: Optional[float] = None,
+    ) -> jnp.ndarray | NamedArray:
+        activations, aux_loss = split_activations(activations)
         loss = maybe_fused_next_token_loss(
             self.Pos,
             self.Embed,

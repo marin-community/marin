@@ -7,16 +7,18 @@ name = "marin-verifyit"
 version = "0.1.0"
 description = "One grader for TaskTrove Clean tasks: reads tests/verifier.toml, writes /logs/verifier/reward.json."
 readme = "README.md"
-requires-python = ">=3.11"
-# Grading dependencies remain optional.
-dependencies = ["tomli-w>=1.2"]
+requires-python = ">=3.10"
+# Grading dependencies remain optional; pip installs need tomli below 3.11, while the grader
+# staging ships the package directories themselves.
+dependencies = ["tomli-w>=1.2", 'tomli>=2.0.1; python_version < "3.11"']
 
 [project.scripts]
 verifyit = "verifyit.grade:main"
 
 [project.optional-dependencies]
 math = ["math-verify>=0.9", "sympy>=1.12"]
-schema = ["jsonschema>=4.20", "pyyaml>=6.0"]
+# xmltodict and openapi-schema-validator feed the Cascade structured-outputs scorer.
+schema = ["jsonschema>=4.20", "pyyaml>=6.0", "xmltodict>=0.14", "openapi-schema-validator>=0.6"]
 judge = ["openai>=1.59.9"]
 reasoning-gym = ["reasoning-gym>=0.1.25"]
 all = ["marin-verifyit[math,schema,judge,reasoning-gym]"]
@@ -28,6 +30,8 @@ test = [
     "pytest-timeout",
     "pytest-xdist",
     "pytest-json-report>=1.5",
+    # The interpreter test copies the host's tomli package directory into the staged runtime.
+    "tomli>=2.0.1",
     # Editable candidate installs run with --no-build-isolation, so the grading
     # environment itself must carry the build backend.
     "setuptools",

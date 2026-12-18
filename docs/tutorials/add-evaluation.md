@@ -2,8 +2,9 @@
 
 This guide adds a non-agentic benchmark to Marin's curated evaluation catalog
 and validates it end to end: unit tests, a local corpus build, a smoke run on a
-small served model, and a comparison with a reference. Agentic benchmarks run
-through Harbor instead; see [Harbor integration](../harbor-integration.md).
+small served model, and a comparison with a reference. Agentic benchmarks are
+Harbor task packages declared in `experiments.evaluation.benchmarks.agentic`; see
+[evaluation tasks](../references/evaluation-tasks.md).
 
 A curated benchmark is an immutable corpus of `TaskSpec` rows plus an
 `EvaluationProtocol`. The protocol fixes the request type, sampling, trials,
@@ -32,11 +33,11 @@ machine with a pinned Python environment.
 
 | Piece | Location |
 | --- | --- |
-| Prompt rendering, row conversion, item builder | `lib/taskcompendium/src/taskcompendium/importers/evalchemy/<family>.py` |
+| Prompt rendering, row conversion, item builder | `lib/taskcompendium/src/taskcompendium/importers/`, under the benchmark's source package |
 | New answer scorer | `lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/`, registered in `scorers/main.py` and `importers/evalchemy/grader.py` |
-| Source pin, population, protocol | `experiments/evaluation/benchmarks/<family>.py`, exposing `benchmarks()` |
+| Source pin, protocol | `experiments/evaluation/benchmarks/<family>.py`, exposing `benchmarks()` |
 | Catalog registration | `experiments/evaluation/catalog.py` |
-| Non-default selections, judge bindings, suites | `experiments/evaluation/configs/evalchemy.yaml` |
+| Non-default selections, judge bindings, suites | `experiments/evaluation/configs/evaluations.yaml` |
 | Prompt and scorer tests | `lib/taskcompendium/tests/`: `test_checkpoint_harness.py` for likelihood templates, `test_evalchemy_<family>.py` for converters and scorers |
 
 Reuse an existing scorer when its answer format fits. `choices.py` extracts
@@ -73,9 +74,9 @@ print(info.sha, [file.rfilename for file in info.siblings])
 
 Pin the exact files and split the reference evaluates. A dataset that ships
 only a loading script usually has Parquet exports on the `refs/convert/parquet`
-revision; pin that revision's commit. Set `expected_population` to the row
-count of the pinned files, not a count from a paper; publication fails when the
-two differ.
+revision; pin that revision's commit. Publication counts the rows conversion
+processes; selectors and custom readers can change that population. A hand
+count or a paper's stated count never enters the declaration.
 
 Record the license in the benchmark module docstring. Do not commit benchmark
 questions or answers to the repository; tests use synthetic rows.
@@ -110,6 +111,29 @@ The compiler adds a space before each choice, matching lm-eval-harness's
 default target delimiter. A nonzero `FewshotPolicy` reproduces lm-eval-harness
 demonstration sampling.
 
+Two `ChoiceLikelihood` fields cover likelihood protocols that score a chat
+model or combine several prompts per item. Build the operation in a read
+function when you need either; `importers/evalchemy/spp.py` uses both.
+
+- `context_format=LikelihoodContext.USER_TURN` renders each request's context
+  as one user message with the served model's chat template (the serving
+  config's `chat_template` override when it sets one), its generation prompt and
+  the run's `chat_template_kwargs`. The corpus stays model-agnostic. Only the
+  token after the generation prompt is scored, so a model that reasons by
+  default needs reasoning turned off in `chat_template_kwargs`, or its score
+  measures where it starts thinking rather than its answer.
+- `terms` maps several requests to each choice. Choice `i` scores the sum over
+  `terms[i]` of the log-sum-exp of each group's request log-likelihoods. A group
+  pools alternative spellings of one answer, such as `"A"` and `" A"`; it keeps
+  only those the run's tokenizer encodes, by itself, as one token, and an item is
+  invalid when such a token changes after the context (as with SentencePiece's
+  dummy prefix). Summing
+  groups combines prompt variants, such as every cyclic option order, so a
+  fixed preference for one letter or position cancels.
+
+Grading, `model_choice` and the archived per-choice log-likelihoods use the
+folded scores. Ties select the first choice.
+
 For a chat benchmark, a converter turns a source row into a `TaskSpec`: the user
 message, the scorer packaged with the row's private answer, and the source row
 as evidence. MMLU-Redux's, from `importers/evalchemy/mmlu_redux.py`:
@@ -130,12 +154,20 @@ def convert_mmlu_redux(row: RawRow, context: ConversionContext) -> TaskSpec:
 
 
 def mmlu_redux_item(task: TaskSpec) -> EvaluationItem:
-    return chat_item(task).model_copy(update={"groups": {"subject": source_evidence(task)["config"]}})
+    return chat_item(task, response_selection="final_only").model_copy(
+        update={"groups": {"subject": source_evidence(task)["config"]}}
+    )
 ```
 
 The item builder maps each task to an `EvaluationItem`. Use `chat_item` alone
 unless the benchmark reports subgroup scores; with `groups`, the reducer adds
 one score per group, such as `subject=anatomy/accuracy`.
+
+Every chat item states which part of the reply is graded. Generation evals
+grade the final answer (`final_only`), so graders never see reasoning and a
+reply cut off mid-reasoning scores as empty. Choose a content-first selection
+only when the benchmark's reference harness requires it, as MATH500, AIME and
+MMLU-Pro do.
 
 ## 4. Grade responses
 
@@ -148,9 +180,11 @@ text, and returns a `verifyit` `Reward`. To add one:
 4. Add its third-party requirements to an `Environment` in
    `experiments/evaluation/benchmarks/environments.py`, or reuse `BASIC_GRADER`.
 
-`scorer_revision(name)` hashes the scorer files, so a scorer change publishes a
-new corpus automatically. Grade the final answer only; a response the scorer
-cannot parse is a scored zero, not an infrastructure failure. Use the
+For a standalone source package, keep the grader alongside the converter and
+stage it with `grade_script`, as in `importers/tatsu_lab/`. Include the grader's
+content digest in the corpus recipe version. For Evalchemy scorers,
+`scorer_revision(name)` supplies that digest. Grade the final answer only. A
+response the scorer cannot parse is a scored zero. Use the
 `audit-grader` skill before relying on a new LLM judge.
 
 ## 5. Declare the benchmark
@@ -171,7 +205,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 ("pubmed_qa_labeled_fold0_source/test/0000.parquet",),
                 SourceFormat.PARQUET,
             ),
-            population=500,
             template=pubmedqa_template(),
             metrics=(LikelihoodMetric(name="acc,none", normalization=LikelihoodNormalization.RAW),),
         )
@@ -203,7 +236,6 @@ def benchmarks() -> list[EvaluationBenchmark]:
         metrics=(Metrics.ACCURACY,),
         primary_metric="accuracy",
         summary=SummaryKind.MEAN,
-        expected_population=MMLU_REDUX_POPULATION,
     )
     source = evaluation_source(
         name="mmlu-redux",
@@ -231,11 +263,10 @@ Protocol fields that need a deliberate choice:
 | `trials` | `TrialPolicy(count=1, seed=None)` unless the reference averages repeated samples. |
 | `metrics`, `primary_metric` | The reference's headline metric first. Use `Metrics.ACCURACY` for binary correctness. |
 | `summary` | `MEAN` for most benchmarks; `CLASSIFICATION` for judged correct, incorrect or abstained answers; `WEIGHTED_MEAN` when graders return weights. |
-| `expected_population` | The row count of the pinned files. |
 
 Register the module in `experiments/evaluation/catalog.py` by adding it to the
 imported families and the tuple in `evaluation_benchmarks()`. The benchmark is
-then available as `--evals <key>`. Add an entry to `configs/evalchemy.yaml`
+then available as `--evals <key>`. Add an entry to `configs/evaluations.yaml`
 only for a non-default selection, such as a judge binding or a bounded smoke
 variant. Add it to a suite only when the suite's owners agree.
 
@@ -290,11 +321,9 @@ For likelihood benchmarks, `case.item.operation.requests` holds each choice's
 ## 8. Smoke test on a served model
 
 Check the launch plan, then run a bounded evaluation. Qwen3-0.6B is small
-enough for a quick, cheap run. GPU launches run on CoreWeave and require your
-object-storage keys exported as `CW_KEY_ID` and `CW_KEY_SECRET` (see
-[secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md));
-the launcher refuses a CoreWeave launch without them. Without the keys, omit
-the GPU options to run on the model's default GCP TPU.
+enough for a quick, cheap run. Submit the GPU launch through the Marin hub, which issues temporary CoreWeave
+storage credentials. For gated models and judges, set up the relevant
+[application credentials](installation.md#credentials-for-iris-jobs).
 
 ```bash
 uv run python -m experiments.evaluation.cli launch \

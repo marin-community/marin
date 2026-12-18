@@ -6,11 +6,11 @@ role claims, physical bundles, and placement arithmetic used before Iris submiss
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
-from marinskyrl.runtime_options import inference_engines_required, reference_model_required
+from marinskyrl.runtime_options import reference_model_required
 from marinskyrl.distillation import (
     LocalInferenceTeacherSpec,
     OpenAICompatibleTeacherSpec,
@@ -23,7 +23,6 @@ from cloud.iris.runtime_environment import RuntimeProfile
 class ModelRoleKind(StrEnum):
     POLICY = "policy"
     REFERENCE = "reference"
-    CRITIC = "critic"
     ROLLOUT = "rollout"
     DRAFT_TRAINER = "draft_trainer"
     TEACHER = "teacher"
@@ -131,6 +130,10 @@ class SkyRLRolePlan:
         if len(gpu_widths) > 1:
             raise ValueError(f"Iris role bundles require one GPUs-per-node value; got {sorted(gpu_widths)}")
 
+    @property
+    def gpus_per_node(self) -> int:
+        return self.bundles[0].gpus_per_node
+
     def claim(self, role_id: str) -> ModelRoleClaim:
         matches = [claim for claim in self.claims if claim.role_id == role_id]
         if len(matches) != 1:
@@ -142,12 +145,10 @@ class SkyRLRolePlan:
         """Whether the policy-side roles and rollout share one bundle."""
         rollout_claims = [claim for claim in self.claims if claim.kind is ModelRoleKind.ROLLOUT]
         if not rollout_claims:
-            # Static preference-pair launches provision no rollout role at all.
+            # Checkpoint export provisions no rollout role.
             return False
         if len(rollout_claims) > 1:
             raise ValueError("role plan contains duplicate rollout claims")
-        if rollout_claims[0].execution is RoleExecution.REMOTE:
-            return False
         groups = {
             claim.colocation_group
             for claim in self.claims
@@ -163,7 +164,6 @@ class _RolePlanValues:
     colocate_policy_ref: bool
     policy_num_nodes: int
     policy_num_gpus_per_node: int
-    run_engines_locally: bool
     num_inference_engines: int
     inference_engine_tensor_parallel_size: int
     inference_engine_pipeline_parallel_size: int
@@ -196,12 +196,13 @@ def _optional_at(config: dict[str, Any], path: str, default: Any = None) -> Any:
 
 
 def _role_plan_values(config: dict[str, Any]) -> _RolePlanValues:
+    if _at(config, "generator.run_engines_locally") is not True:
+        raise ValueError("SkyRL requires generator.run_engines_locally=true")
     return _RolePlanValues(
         colocate_all=bool(_at(config, "trainer.placement.colocate_all")),
         colocate_policy_ref=bool(_optional_at(config, "trainer.placement.colocate_policy_ref", True)),
         policy_num_nodes=int(_at(config, "trainer.placement.policy_num_nodes")),
         policy_num_gpus_per_node=int(_at(config, "trainer.placement.policy_num_gpus_per_node")),
-        run_engines_locally=bool(_at(config, "generator.run_engines_locally")),
         num_inference_engines=int(_at(config, "generator.num_inference_engines")),
         inference_engine_tensor_parallel_size=int(_at(config, "generator.inference_engine_tensor_parallel_size")),
         inference_engine_pipeline_parallel_size=int(
@@ -241,12 +242,10 @@ def _policy_claim(config: dict[str, Any], values: _RolePlanValues) -> ModelRoleC
 def _core_model_claims(config: dict[str, Any], values: _RolePlanValues) -> list[ModelRoleClaim]:
     placement = _at(config, "trainer.placement")
     use_reference = reference_model_required(_at(config, "trainer.algorithm"))
-    use_critic = bool(_optional_at(config, "trainer.critic.model.path"))
     strategy = derive_strategy(config) or RuntimeProfile.MEGATRON.value
     ref_num_nodes = int(placement.get("ref_num_nodes") or values.policy_num_nodes)
     ref_num_gpus_per_node = int(placement.get("ref_num_gpus_per_node") or values.policy_num_gpus_per_node)
 
-    shared_group = ALL_ROLES_COLOCATION_GROUP
     policy = _policy_claim(config, values)
     policy_group = policy.colocation_group
     claims = [policy]
@@ -267,25 +266,6 @@ def _core_model_claims(config: dict[str, Any], values: _RolePlanValues) -> list[
                 tensor_parallel_size=1,
                 pipeline_parallel_size=1,
                 data_parallel_size=ref_num_nodes * ref_num_gpus_per_node,
-                expert_parallel_size=1,
-            )
-        )
-    if use_critic:
-        critic_num_nodes = int(_at(config, "trainer.placement.critic_num_nodes"))
-        critic_num_gpus_per_node = int(_at(config, "trainer.placement.critic_num_gpus_per_node"))
-        claims.append(
-            ModelRoleClaim(
-                role_id=ModelRoleKind.CRITIC.value,
-                kind=ModelRoleKind.CRITIC,
-                execution=RoleExecution.LOCAL,
-                backend=strategy,
-                colocation_group=shared_group if values.colocate_all else ModelRoleKind.CRITIC.value,
-                num_nodes=critic_num_nodes,
-                gpus_per_node=critic_num_gpus_per_node,
-                replicas=critic_num_nodes * critic_num_gpus_per_node,
-                tensor_parallel_size=1,
-                pipeline_parallel_size=1,
-                data_parallel_size=critic_num_nodes * critic_num_gpus_per_node,
                 expert_parallel_size=1,
             )
         )
@@ -341,10 +321,9 @@ def _rollout_claim(config: dict[str, Any], values: _RolePlanValues) -> ModelRole
     rollout_backend = _at(config, "generator.backend")
     if not isinstance(rollout_backend, str) or not rollout_backend.strip():
         raise ValueError("generator.backend must be a non-empty string")
-    rollout_is_local = values.run_engines_locally
     rollout_nodes = (
         values.policy_num_nodes
-        if rollout_is_local and values.colocate_all
+        if values.colocate_all
         else _minimum_disaggregated_rollout_nodes(
             replicas=values.num_inference_engines,
             tensor_parallel_size=values.inference_engine_tensor_parallel_size,
@@ -355,41 +334,32 @@ def _rollout_claim(config: dict[str, Any], values: _RolePlanValues) -> ModelRole
             multiprocessing_backend=values.inference_engine_mp_backend,
             backend=rollout_backend,
         )
-        if rollout_is_local
-        else 0
     )
     claim = ModelRoleClaim(
         role_id=ModelRoleKind.ROLLOUT.value,
         kind=ModelRoleKind.ROLLOUT,
-        execution=RoleExecution.LOCAL if rollout_is_local else RoleExecution.REMOTE,
+        execution=RoleExecution.LOCAL,
         backend=rollout_backend,
-        colocation_group=(ALL_ROLES_COLOCATION_GROUP if values.colocate_all else ModelRoleKind.ROLLOUT.value)
-        if rollout_is_local
-        else None,
+        colocation_group=ALL_ROLES_COLOCATION_GROUP if values.colocate_all else ModelRoleKind.ROLLOUT.value,
         num_nodes=rollout_nodes,
-        gpus_per_node=values.policy_num_gpus_per_node if rollout_is_local else 0,
+        gpus_per_node=values.policy_num_gpus_per_node,
         replicas=values.num_inference_engines,
         tensor_parallel_size=values.inference_engine_tensor_parallel_size,
         pipeline_parallel_size=values.inference_engine_pipeline_parallel_size,
         data_parallel_size=values.inference_engine_data_parallel_size,
         expert_parallel_size=values.inference_engine_expert_parallel_size,
     )
-    if claim.execution is RoleExecution.LOCAL:
-        rollout_gpus = (
-            claim.replicas * claim.tensor_parallel_size * claim.pipeline_parallel_size * claim.data_parallel_size
+    rollout_gpus = claim.replicas * claim.tensor_parallel_size * claim.pipeline_parallel_size * claim.data_parallel_size
+    rollout_capacity = claim.num_nodes * claim.gpus_per_node
+    if values.colocate_all and rollout_gpus != rollout_capacity:
+        raise ValueError(
+            "colocated rollout geometry must consume the policy bundle exactly: "
+            f"{claim.replicas} replicas x TP {claim.tensor_parallel_size} x PP {claim.pipeline_parallel_size} "
+            f"x DP {claim.data_parallel_size} != "
+            f"{claim.num_nodes} nodes x {claim.gpus_per_node} GPUs"
         )
-        rollout_capacity = claim.num_nodes * claim.gpus_per_node
-        if values.colocate_all and rollout_gpus != rollout_capacity:
-            raise ValueError(
-                "colocated rollout geometry must consume the policy bundle exactly: "
-                f"{claim.replicas} replicas x TP {claim.tensor_parallel_size} x PP {claim.pipeline_parallel_size} "
-                f"x DP {claim.data_parallel_size} != "
-                f"{claim.num_nodes} nodes x {claim.gpus_per_node} GPUs"
-            )
-        if rollout_gpus > rollout_capacity:
-            raise ValueError(
-                f"rollout geometry requires {rollout_gpus} GPUs but its bundle contains {rollout_capacity}"
-            )
+    if rollout_gpus > rollout_capacity:
+        raise ValueError(f"rollout geometry requires {rollout_gpus} GPUs but its bundle contains {rollout_capacity}")
     return claim
 
 
@@ -404,11 +374,16 @@ def derive_role_plan(config: dict[str, Any]) -> SkyRLRolePlan:
     """
     values = _role_plan_values(config)
     claims = _core_model_claims(config, values)
-    if inference_engines_required(config):
-        claims.append(_rollout_claim(config, values))
+    claims.append(_rollout_claim(config, values))
     claims.extend(_teacher_claims(config))
     claims.extend(_draft_trainer_claims(config, values))
     return _role_plan(tuple(claims), values)
+
+
+def derive_generation_role_plan(config: dict[str, Any]) -> SkyRLRolePlan:
+    """Derive an evaluation-only launch's inference footprint."""
+    values = replace(_role_plan_values(config), colocate_all=False)
+    return _role_plan((_rollout_claim(config, values),), values)
 
 
 def derive_policy_export_role_plan(config: dict[str, Any]) -> SkyRLRolePlan:
