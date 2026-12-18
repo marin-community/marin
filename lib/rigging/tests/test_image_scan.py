@@ -4,13 +4,22 @@
 import hashlib
 import io
 import json
-import subprocess
 import tarfile
 from pathlib import Path
 
-import yaml
+import pytest
 from click.testing import CliRunner
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from rigging import image_scan
+
+
+def _generate_private_key_pem() -> bytes:
+    return Ed25519PrivateKey.generate().private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
 
 
 def _write_blob(layout: Path, content: bytes) -> str:
@@ -21,15 +30,16 @@ def _write_blob(layout: Path, content: bytes) -> str:
     return digest
 
 
-def _create_minimal_oci_layout(layout: Path) -> None:
-    config_digest = _write_blob(layout, json.dumps({"architecture": "amd64", "os": "linux"}).encode())
+def _create_oci_layout(layout: Path, *, layer_files: dict[str, bytes], config_env: tuple[str, ...] = ()) -> None:
+    config_doc = {"architecture": "amd64", "os": "linux", "config": {"Env": list(config_env)}}
+    config_digest = _write_blob(layout, json.dumps(config_doc).encode())
 
     layer_buf = io.BytesIO()
     with tarfile.open(fileobj=layer_buf, mode="w") as tar:
-        payload = b"dummy-key"
-        info = tarfile.TarInfo("etc/ssl/private/ssl-cert-snakeoil.key")
-        info.size = len(payload)
-        tar.addfile(info, io.BytesIO(payload))
+        for rel_path, payload in layer_files.items():
+            info = tarfile.TarInfo(rel_path)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
     layer_digest = _write_blob(layout, layer_buf.getvalue())
 
     manifest = {
@@ -42,37 +52,28 @@ def _create_minimal_oci_layout(layout: Path) -> None:
     (layout / "index.json").write_text(json.dumps(index), encoding="utf-8")
 
 
-def _extract_volume_host_path(cmd: list[str], container_mount: str) -> Path:
-    for index, arg in enumerate(cmd):
-        if arg == "--volume":
-            host_path, mount_path, *_ = cmd[index + 1].split(":")
-            if mount_path == container_mount:
-                return Path(host_path)
-    raise AssertionError(f"Missing volume mount for {container_mount} in {cmd}")
+@pytest.mark.docker
+def test_cli_allow_path_suppresses_only_matching_layer_secret(tmp_path: Path) -> None:
+    key_pem = _generate_private_key_pem()
+    runner = CliRunner()
 
+    layer_layout = tmp_path / "layer-secret"
+    _create_oci_layout(layer_layout, layer_files={"etc/ssl/private/ssl-cert-snakeoil.key": key_pem})
 
-def test_cli_allow_path_writes_trivy_allow_rule_only_for_layers(tmp_path: Path, monkeypatch) -> None:
-    layout = tmp_path / "oci"
-    _create_minimal_oci_layout(layout)
+    unallowed = runner.invoke(image_scan.main, [str(layer_layout)])
+    assert unallowed.exit_code != 0, unallowed.output
 
-    scanned_allow_rules: dict[str, list[str]] = {}
+    allowed = runner.invoke(
+        image_scan.main,
+        ["--allow-path", r"^etc/ssl/private/ssl-cert-snakeoil\.key$", str(layer_layout)],
+    )
+    assert allowed.exit_code == 0, allowed.output
 
-    def fake_subprocess_run(cmd: list[str]) -> subprocess.CompletedProcess[bytes]:
-        scan_dir = _extract_volume_host_path(cmd, image_scan.SCAN_MOUNT)
-        secret_config_path = _extract_volume_host_path(cmd, image_scan.SECRET_CONFIG_MOUNT)
-        trivy_config = yaml.safe_load(secret_config_path.read_text(encoding="utf-8"))
-        paths = [rule["path"] for rule in trivy_config["allow-rules"]]
-        if (scan_dir / image_scan.IMAGE_CONFIG_FILENAME).is_file():
-            scanned_allow_rules["config"] = paths
-        elif (scan_dir / "etc/ssl/private/ssl-cert-snakeoil.key").is_file():
-            scanned_allow_rules["layer"] = paths
-        return subprocess.CompletedProcess(cmd, 0)
-
-    monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
-
-    pattern = r"^etc/ssl/private/ssl-cert-snakeoil\.key$"
-    result = CliRunner().invoke(image_scan.main, ["--allow-path", pattern, str(layout)])
-    assert result.exit_code == 0, result.output
-    assert set(scanned_allow_rules) == {"config", "layer"}
-    assert pattern not in scanned_allow_rules["config"]
-    assert pattern in scanned_allow_rules["layer"]
+    config_layout = tmp_path / "config-secret"
+    _create_oci_layout(
+        config_layout,
+        layer_files={"etc/hostname": b"postgres\n"},
+        config_env=(f"PRIVATE_KEY={key_pem.decode()}",),
+    )
+    config_result = runner.invoke(image_scan.main, ["--allow-path", ".*", str(config_layout)])
+    assert config_result.exit_code != 0, config_result.output
