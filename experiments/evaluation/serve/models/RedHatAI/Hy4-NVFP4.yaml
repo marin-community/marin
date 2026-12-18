@@ -31,6 +31,7 @@ evaluation_request_timeout: 7200
 serve:
   tensor_parallel_size: 8
   max_model_len: 131072
+  gpu_memory_utilization: 0.95
   limit_mm_per_prompt: '{"image":0,"video":0}'
   object_store_load_mode: stage_local
   reasoning_parser: hy_v4
