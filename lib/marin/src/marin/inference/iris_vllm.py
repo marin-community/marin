@@ -223,7 +223,7 @@ def _wait_for_coordinator_state(
                 check_alive()
         except RuntimeError as exited:
             # The leader may have requested shutdown before or during the health check.
-            # Only a confirmed stop excuses an exit. Don't retry a dead follower for 30 minutes.
+            # Confirm once so a dead follower bypasses the coordinator retry loop.
             try:
                 state = client.state()
             except ConnectError as error:

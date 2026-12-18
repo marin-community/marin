@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-import subprocess
-import sys
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
@@ -43,40 +41,44 @@ def test_healthy_follower_outlives_rendezvous_deadline(monkeypatch):
     assert coordinator.followers_stopped((1,))
 
 
-@pytest.mark.parametrize("shutdown", ["requested", "during-check", "not-requested", "unreachable"])
-def test_exited_follower_requires_confirmed_shutdown(monkeypatch, shutdown):
+@pytest.mark.parametrize("shutdown", ["before-check", "during-check"])
+def test_exited_follower_accepts_coordinated_shutdown(monkeypatch, shutdown):
     coordinator = iris_vllm.VllmCoordinatorActor("127.0.0.1")
     launch = iris_vllm.IrisGangCoordinator("vllm", task_index=1, num_tasks=2)
     monkeypatch.setattr(iris_vllm, "_coordinator_client", lambda _: coordinator)
 
+    def check_alive():
+        if shutdown == "during-check":
+            coordinator.request_shutdown()
+        raise RuntimeError("vLLM exited")
+
+    if shutdown == "before-check":
+        coordinator.request_shutdown()
+    iris_vllm.wait_for_iris_vllm_shutdown(launch, check_alive)
+    assert not coordinator.followers_stopped((1,))
+    iris_vllm.notify_iris_vllm_stopped(launch)
+    assert coordinator.followers_stopped((1,))
+
+
+@pytest.mark.parametrize("unreachable", [False, True], ids=["no-request", "unreachable"])
+def test_follower_propagates_exit_without_confirmed_shutdown(monkeypatch, unreachable):
+    coordinator = iris_vllm.VllmCoordinatorActor("127.0.0.1")
+    launch = iris_vllm.IrisGangCoordinator("vllm", task_index=1, num_tasks=2)
+    monkeypatch.setattr(iris_vllm, "_coordinator_client", lambda _: coordinator)
+    exited = RuntimeError("vLLM exited")
+
+    def check_alive():
+        raise exited
+
     def unavailable():
         raise ConnectError(Code.UNAVAILABLE, "coordinator unavailable")
 
-    if shutdown == "requested":
-        coordinator.request_shutdown()
-    elif shutdown == "unreachable":
+    if unreachable:
         monkeypatch.setattr(coordinator, "state", unavailable)
-
-    with subprocess.Popen([sys.executable, "-c", "pass"]) as process:
-        assert process.wait(timeout=10) == 0
-        exited = RuntimeError(f"vLLM exited with code {process.returncode}")
-
-        def check_alive():
-            if shutdown == "during-check":
-                coordinator.request_shutdown()
-            if process.poll() is not None:
-                raise exited
-
-        if shutdown in ("not-requested", "unreachable"):
-            with pytest.raises(RuntimeError) as stopped:
-                iris_vllm.wait_for_iris_vllm_shutdown(launch, check_alive)
-            assert stopped.value is exited
-            assert not coordinator.followers_stopped((1,))
-            return
-
+    with pytest.raises(RuntimeError) as stopped:
         iris_vllm.wait_for_iris_vllm_shutdown(launch, check_alive)
-        iris_vllm.notify_iris_vllm_stopped(launch)
-        assert coordinator.followers_stopped((1,))
+    assert stopped.value is exited
+    assert not coordinator.followers_stopped((1,))
 
 
 def test_coordinator_tracks_follower_stop_acknowledgements():
