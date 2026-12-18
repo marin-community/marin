@@ -951,20 +951,22 @@ _verifier_slots: threading.BoundedSemaphore | None = None
 _logger = logging.getLogger(__name__)
 
 
-def verifier_slots() -> threading.BoundedSemaphore:
-    """Process-wide verifier-child slots, sized once from SKYRL_GYM_LCB_MAX_CONCURRENT.
+MAX_CONCURRENT_ENV = "VERIFYIT_LCB_MAX_CONCURRENT"
 
-    The trainer runs up to `max_env_workers` env threads, each able to hold one
-    verifier child; a slot count keeps concurrent children (and their memory caps)
-    summable. Default 8.
+
+def verifier_slots() -> threading.BoundedSemaphore:
+    """Process-wide verifier-child slots, sized once from :data:`MAX_CONCURRENT_ENV`.
+
+    A grader that runs several programs concurrently can hold one verifier child each; a slot
+    count keeps concurrent children (and their memory caps) summable. Default 8.
     """
     global _verifier_slots
     with _verifier_slots_lock:
         if _verifier_slots is None:
             try:
-                count = int(os.environ.get("SKYRL_GYM_LCB_MAX_CONCURRENT", "8"))
+                count = int(os.environ.get(MAX_CONCURRENT_ENV, "8"))
             except ValueError:
-                _logger.warning("Invalid SKYRL_GYM_LCB_MAX_CONCURRENT value; using 8 verifier slots")
+                _logger.warning("Invalid %s value; using 8 verifier slots", MAX_CONCURRENT_ENV)
                 count = 8
             _verifier_slots = threading.BoundedSemaphore(max(1, count))
         return _verifier_slots

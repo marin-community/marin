@@ -6,12 +6,7 @@
 from pathlib import Path
 
 import pytest
-
-from experiments.post_training.task_curation.datasets.nemotron_ultra.scorers.local_lean_sandbox import (
-    LEAN_PROJECT_DIR,
-    SCRATCH_DIR_NAME,
-    LocalLeanSandbox,
-)
+from verifyit.modes.local_lean_sandbox import LEAN_PROJECT_DIR, SCRATCH_DIR_NAME, LocalLeanSandbox
 
 # Stands in for `lake env --dir PROJECT lean FILE`: the proof file's first line is a verdict. `ok`
 # prints a line to stdout and exits 0; `fail` reports a Lean-style error at the file's path and

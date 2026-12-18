@@ -63,7 +63,11 @@ BOOLEAN_FALSE = frozenset({"false", "0"})
 
 
 def coerce_value(value: Any, declared: str | list[str]) -> Any:
-    """Coerce a text leaf to a declared type, or to the first member of a union that converts."""
+    """Coerce a text leaf to a declared type.
+
+    A union maps an empty value to ``None`` when it declares ``null``; otherwise it takes the first
+    member that converts.
+    """
     if isinstance(declared, list):
         if (value is None or value == "") and "null" in declared:
             return None
