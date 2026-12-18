@@ -207,9 +207,7 @@ def math_answer_task(
         grade_math_candidate(spec, "")
     except InvalidTask as error:
         return source_defect("invalid_reference", str(error))
-    return answer_task(
-        row, prompt=problem, spec=spec, answer_format=answer_format, evidence=evidence, system=system
-    )
+    return answer_task(row, prompt=problem, spec=spec, answer_format=answer_format, evidence=evidence, system=system)
 
 
 def numeric_answer_task(
