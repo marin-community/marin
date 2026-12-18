@@ -11,6 +11,7 @@ import httpx
 import pytest
 from conftest import (
     FINELOG_DEPLOYMENTS_PATH,
+    FINELOG_RELAY_ENV,
     IRIS_DEPLOY,
     KUEUE_DEPLOY,
     KUEUE_SLICES,
@@ -630,7 +631,9 @@ def test_finelog_health_reports_http_probe_readiness_for_each_mirror():
 
 def test_finelog_health_reports_not_ready_and_k8s_api_failures():
     routes = healthy_k8s_routes()
-    routes[FINELOG_DEPLOYMENTS_PATH] = [deployment("iris", "finelog-cw-a", ready=0, containers=("finelog",))]
+    routes[FINELOG_DEPLOYMENTS_PATH] = [
+        deployment("iris", "finelog-cw-a", ready=0, containers=("finelog",), env=FINELOG_RELAY_ENV)
+    ]
     fleet = _fleet(("cw-a", k8s_api(routes)), ("cw-b", _forbidden))
 
     health = fleet.finelog_health()
@@ -638,6 +641,17 @@ def test_finelog_health_reports_not_ready_and_k8s_api_failures():
         ("cw-a", "finelog-cw-a", False, "readiness"),
         ("cw-b", "finelog-mirror", False, "auth"),
     ]
+
+
+def test_finelog_health_reports_the_forwarding_relay_when_the_hub_shares_the_cluster():
+    routes = healthy_k8s_routes()
+    routes[FINELOG_DEPLOYMENTS_PATH] = [
+        deployment("finelog-hub", "finelog-marin-hub", containers=("finelog",)),
+        deployment("iris", "finelog-cw-a", containers=("finelog",), env=FINELOG_RELAY_ENV),
+    ]
+
+    (health,) = _fleet(("cw-a", k8s_api(routes))).finelog_health()
+    assert (health.server, health.responsive, health.error_class) == ("finelog-cw-a", True, "")
 
 
 def test_finelog_health_reports_missing_deployment():

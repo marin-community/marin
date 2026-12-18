@@ -35,12 +35,14 @@ from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
+from levanter.models.loss import next_token_loss_weight
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.training_control import TrainingDashboard
 from levanter.utils.jax_utils import parameter_count
+from levanter.utils.types import LossAux
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +85,11 @@ class TrainLmConfig:
     merged_hf_upload: Optional[str] = None
 
     data_seed: Optional[int] = None  # if provided, will override the data seed from the trainer
+    token_weighted_accumulation: bool = field(default=False, metadata={"fingerprint_omit_value": False})
+    """Weight each microbatch by its loss-weighted token count when accumulating gradients, so the step
+    optimizes the token-weighted mean over the full batch. By default each microbatch counts equally.
+    Use this with next-token objectives. Auxiliary losses such as MoE router loss are also scaled
+    by the supervised-token weight."""
     initialize_from_checkpoint_path: Optional[str] = None
     """
     If provided, will initialize from this checkpoint, used for llama style ablation. This resets the data loader.
@@ -238,7 +245,12 @@ def main(config: TrainLmConfig):
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
-        return model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+        loss, metrics = model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+        if config.token_weighted_accumulation:
+            Pos = example.tokens.resolve_axis(model.Pos.name)
+            weights = next_token_loss_weight(Pos, example.loss_weight).broadcast_to(example.tokens.axes)
+            return loss, LossAux(metrics, hax.sum(weights.astype(loss.dtype)).scalar())
+        return loss, metrics
 
     # Using the trainer as a context manager does 3 things:
     # 1. Sets the device mesh

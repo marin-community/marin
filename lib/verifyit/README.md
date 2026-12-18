@@ -46,6 +46,14 @@ process exit after a verdict has been written.
 `structure_closure` preserves trailing-output diagnostics separately from its first-region reward.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
 
+`verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
+violations by decoding prefixes of the sampled token IDs. It requires the `schema` extra and
+checks raw JSON submissions only when given an explicit schema. It reports EOF violations only
+when the finish reason is `stop`. SkyRL's
+`trajectory_reward_shaping.closure_compiler` charges failed trajectories through
+`loop_advantages`, with per-layer weights and one cap per trajectory. A response that passes
+after the production parser repairs it receives zero compiler penalty.
+
 The `pytest` mode scores startup and collection errors attributed to editable candidate code as failed attempts.
 `PytestSpec.candidate_modules` names modules the task asks the candidate to implement.
 Missing imports of those modules score zero, including an empty submission.
@@ -79,6 +87,9 @@ the surrounding bold and a trailing period, then parses the whole expression.
 An answer label inside the explanation makes the earlier claim ambiguous and yields zero unless
 it begins a separate claim at a supported boundary.
 An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
+
+To compare two equations, the grader subtracts the right side from the left side of each equation.
+It accepts matching differences up to sign and a nonzero rational factor for symbolic equations.
 
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.

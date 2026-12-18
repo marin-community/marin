@@ -3,15 +3,20 @@
 
 """Cloudflare Zero Trust Access applications, service tokens, and cutover DNS.
 
-Protects `iris.oa.dev` (human SSO + service token for Grafana) and
-`grafana.oa.dev` (human SSO). `openbao.oa.dev` is DNS-only (`proxied=False`) and
-serves an allowlisted machine/CLI API directly over Traefik TLS, while operators
-access the OpenBao UI and admin APIs over `kubectl port-forward`. DNS CNAME
-records pointing control-plane hostnames to CoreWeave Traefik are gated behind
-`enable_dns_cutover` (and `enable_grafana_cutover` for `grafana.oa.dev`) so
-production DNS flips require an explicit configuration change.
+Protects `iris.oa.dev` (human SSO + service tokens for Grafana and Marina),
+`grafana.oa.dev` (human SSO), and `marina.oa.dev` plus its authenticated vanity/applet
+hosts (`echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`, `filer.marina.oa.dev`;
+human SSO + service token for Loom). Public unauthenticated Marina applet hosts
+(`public.applets.marina.oa.dev`, `atlas.oa.dev`) stay outside Cloudflare Access while
+receiving proxied DNS records. `openbao.oa.dev` is DNS-only (`proxied=False`) and serves
+an allowlisted machine/CLI API directly over Traefik TLS, while operators access the
+OpenBao UI and admin APIs over `kubectl port-forward`. DNS CNAME records pointing
+control-plane hostnames to CoreWeave Traefik are gated behind `enable_dns_cutover`,
+`enable_grafana_cutover`, and `enable_marina_cutover` so production DNS flips require an
+explicit configuration change.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pulumi
@@ -19,15 +24,41 @@ import pulumi_cloudflare as cloudflare
 
 IRIS_PUBLIC_HOST = "iris.oa.dev"
 GRAFANA_PUBLIC_HOST = "grafana.oa.dev"
+MARINA_PUBLIC_HOST = "marina.oa.dev"
+MARINA_ECHO_HOST = "echo.oa.dev"
+MARINA_EVALDASH_HOST = "evaldash.oa.dev"
+MARINA_APPLETS_HOST = "applets.marina.oa.dev"
+MARINA_FILER_HOST = "filer.marina.oa.dev"
+MARINA_PUBLIC_APPLETS_HOST = "public.applets.marina.oa.dev"
+MARINA_ATLAS_HOST = "atlas.oa.dev"
+MARINA_AUTH_HOSTS: tuple[str, ...] = (
+    MARINA_PUBLIC_HOST,
+    MARINA_ECHO_HOST,
+    MARINA_EVALDASH_HOST,
+    MARINA_APPLETS_HOST,
+    MARINA_FILER_HOST,
+)
+MARINA_PUBLIC_ONLY_HOSTS: tuple[str, ...] = (
+    MARINA_PUBLIC_APPLETS_HOST,
+    MARINA_ATLAS_HOST,
+)
 OPENBAO_PUBLIC_HOST = "openbao.oa.dev"
 FINELOG_PUBLIC_HOST = "finelog.oa.dev"
 LOOM_PUBLIC_HOST = "loom.oa.dev"
 
 IRIS_SESSION_DURATION = "24h"
 GRAFANA_SESSION_DURATION = "8h"
+MARINA_SESSION_DURATION = "8h"
 SERVICE_TOKEN_DURATION = "8760h"
 
-IRIS_SERVICE_TOKENS: tuple[str, ...] = ("iris-grafana",)
+IRIS_SERVICE_TOKENS: tuple[str, ...] = (
+    "iris-grafana",
+    "iris-marina",
+)
+MARINA_SERVICE_TOKENS: tuple[str, ...] = ("marina-loom",)
+
+IRIS_EXTERNAL_POLICY_NAME = "iris - Allow external collaborators"
+IRIS_SERVICE_POLICY_NAME = "iris - Service Auth (machine callers)"
 
 
 @dataclass(frozen=True)
@@ -47,6 +78,15 @@ CONTROL_PLANE_DNS_RECORDS: tuple[DnsCutoverRecordSpec, ...] = (
     DnsCutoverRecordSpec("loom", LOOM_PUBLIC_HOST, proxied=False),
 )
 GRAFANA_DNS_RECORD = DnsCutoverRecordSpec("grafana", GRAFANA_PUBLIC_HOST, proxied=True)
+MARINA_DNS_RECORDS: tuple[DnsCutoverRecordSpec, ...] = (
+    DnsCutoverRecordSpec("marina", MARINA_PUBLIC_HOST, proxied=True),
+    DnsCutoverRecordSpec("marina-echo", MARINA_ECHO_HOST, proxied=True),
+    DnsCutoverRecordSpec("marina-evaldash", MARINA_EVALDASH_HOST, proxied=True),
+    DnsCutoverRecordSpec("marina-applets", MARINA_APPLETS_HOST, proxied=True),
+    DnsCutoverRecordSpec("marina-filer", MARINA_FILER_HOST, proxied=True),
+    DnsCutoverRecordSpec("marina-public-applets", MARINA_PUBLIC_APPLETS_HOST, proxied=True),
+    DnsCutoverRecordSpec("marina-atlas", MARINA_ATLAS_HOST, proxied=True),
+)
 
 
 @dataclass(frozen=True)
@@ -58,8 +98,11 @@ class CloudflareAccessArgs:
     traefik_target: str
     iris_allowed_email_domain: str = "openathena.ai"
     iris_allowed_emails: tuple[str, ...] = ()
+    marina_allowed_emails: tuple[str, ...] = ()
+    iris_allowed_idps: tuple[str, ...] = ()
     enable_dns_cutover: bool = False
     enable_grafana_cutover: bool = False
+    enable_marina_cutover: bool = False
 
     def __post_init__(self) -> None:
         if not self.zone_id:
@@ -68,19 +111,23 @@ class CloudflareAccessArgs:
             raise ValueError("CloudflareAccessArgs.account_id must be non-empty")
         if not self.iris_allowed_email_domain:
             raise ValueError("CloudflareAccessArgs.iris_allowed_email_domain must be non-empty")
-        if (self.enable_dns_cutover or self.enable_grafana_cutover) and not self.traefik_target:
+        if not self.iris_allowed_idps:
+            raise ValueError("CloudflareAccessArgs.iris_allowed_idps must be non-empty")
+        if (
+            self.enable_dns_cutover or self.enable_grafana_cutover or self.enable_marina_cutover
+        ) and not self.traefik_target:
             raise ValueError(
                 "CloudflareAccessArgs.traefik_target is required when "
-                "enable_dns_cutover or enable_grafana_cutover is True"
+                "enable_dns_cutover, enable_grafana_cutover, or enable_marina_cutover is True"
             )
 
 
-def build_iris_human_includes(
+def build_human_includes(
     *,
     email_domain: str,
     allowed_emails: tuple[str, ...],
 ) -> list[cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs]:
-    """Build Access policy include rules for human SSO to `iris.oa.dev`."""
+    """Build inline Access policy include rules for an email domain and explicit addresses."""
     includes: list[cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs] = [
         cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
             email_domain=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailDomainArgs(
@@ -91,10 +138,84 @@ def build_iris_human_includes(
     for email in allowed_emails:
         includes.append(
             cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
-                email=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailArgs(email=email)
+                email=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailArgs(email=pulumi.Output.secret(email))
             )
         )
     return includes
+
+
+def _service_token_includes(
+    tokens: Sequence[cloudflare.ZeroTrustAccessServiceToken],
+) -> list[cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs]:
+    return [
+        cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
+            service_token=cloudflare.ZeroTrustAccessApplicationPolicyIncludeServiceTokenArgs(
+                token_id=token.id,
+            )
+        )
+        for token in tokens
+    ]
+
+
+def build_iris_policies(
+    args: CloudflareAccessArgs,
+    service_tokens: Sequence[cloudflare.ZeroTrustAccessServiceToken],
+    *,
+    opts: pulumi.ResourceOptions,
+) -> list[cloudflare.ZeroTrustAccessPolicy]:
+    """Build the reusable Iris Access policies in precedence order.
+
+    External collaborators have their own policy, so the organization policy stays domain-only.
+    """
+    policies = [
+        cloudflare.ZeroTrustAccessPolicy(
+            "access-policy-iris-humans",
+            account_id=args.account_id,
+            name=f"iris - Allow humans ({args.iris_allowed_email_domain})",
+            decision="allow",
+            includes=[
+                cloudflare.ZeroTrustAccessPolicyIncludeArgs(
+                    email_domain=cloudflare.ZeroTrustAccessPolicyIncludeEmailDomainArgs(
+                        domain=args.iris_allowed_email_domain,
+                    )
+                )
+            ],
+            opts=opts,
+        )
+    ]
+    # Cloudflare rejects a policy without include rules.
+    if args.iris_allowed_emails:
+        policies.append(
+            cloudflare.ZeroTrustAccessPolicy(
+                "access-policy-iris-external",
+                account_id=args.account_id,
+                name=IRIS_EXTERNAL_POLICY_NAME,
+                decision="allow",
+                includes=[
+                    cloudflare.ZeroTrustAccessPolicyIncludeArgs(
+                        email=cloudflare.ZeroTrustAccessPolicyIncludeEmailArgs(email=pulumi.Output.secret(email))
+                    )
+                    for email in args.iris_allowed_emails
+                ],
+                opts=opts,
+            )
+        )
+    policies.append(
+        cloudflare.ZeroTrustAccessPolicy(
+            "access-policy-iris-service",
+            account_id=args.account_id,
+            name=IRIS_SERVICE_POLICY_NAME,
+            decision="non_identity",
+            includes=[
+                cloudflare.ZeroTrustAccessPolicyIncludeArgs(
+                    service_token=cloudflare.ZeroTrustAccessPolicyIncludeServiceTokenArgs(token_id=token.id)
+                )
+                for token in service_tokens
+            ],
+            opts=opts,
+        )
+    )
+    return policies
 
 
 class CloudflareControlPlaneAccess(pulumi.ComponentResource):
@@ -117,7 +238,7 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
         cf_opts = pulumi.ResourceOptions(parent=self, provider=provider)
 
         self.service_tokens: dict[str, cloudflare.ZeroTrustAccessServiceToken] = {}
-        for token_name in IRIS_SERVICE_TOKENS:
+        for token_name in (*IRIS_SERVICE_TOKENS, *MARINA_SERVICE_TOKENS):
             self.service_tokens[token_name] = cloudflare.ZeroTrustAccessServiceToken(
                 f"service-token-{token_name}",
                 account_id=args.account_id,
@@ -126,14 +247,11 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                 opts=cf_opts,
             )
 
-        service_token_includes = [
-            cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
-                service_token=cloudflare.ZeroTrustAccessApplicationPolicyIncludeServiceTokenArgs(
-                    token_id=token.id,
-                )
-            )
-            for token in self.service_tokens.values()
-        ]
+        marina_service_token_includes = _service_token_includes([self.service_tokens[n] for n in MARINA_SERVICE_TOKENS])
+
+        self.iris_policies = build_iris_policies(
+            args, [self.service_tokens[n] for n in IRIS_SERVICE_TOKENS], opts=cf_opts
+        )
 
         self.iris_app = cloudflare.ZeroTrustAccessApplication(
             "access-app-iris",
@@ -142,25 +260,13 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             domain=IRIS_PUBLIC_HOST,
             type="self_hosted",
             session_duration=IRIS_SESSION_DURATION,
+            allowed_idps=list(args.iris_allowed_idps),
             http_only_cookie_attribute=True,
             same_site_cookie_attribute="lax",
             enable_binding_cookie=True,
             policies=[
-                cloudflare.ZeroTrustAccessApplicationPolicyArgs(
-                    name="Iris Human SSO",
-                    decision="allow",
-                    precedence=1,
-                    includes=build_iris_human_includes(
-                        email_domain=args.iris_allowed_email_domain,
-                        allowed_emails=args.iris_allowed_emails,
-                    ),
-                ),
-                cloudflare.ZeroTrustAccessApplicationPolicyArgs(
-                    name="Iris Service Tokens",
-                    decision="non_identity",
-                    precedence=2,
-                    includes=service_token_includes,
-                ),
+                cloudflare.ZeroTrustAccessApplicationPolicyArgs(id=policy.id, precedence=precedence)
+                for precedence, policy in enumerate(self.iris_policies, start=1)
             ],
             opts=cf_opts,
         )
@@ -180,10 +286,51 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                     name="Grafana Human SSO",
                     decision="allow",
                     precedence=1,
-                    includes=build_iris_human_includes(
+                    includes=build_human_includes(
                         email_domain=args.iris_allowed_email_domain,
-                        allowed_emails=args.iris_allowed_emails,
+                        allowed_emails=(),
                     ),
+                ),
+            ],
+            opts=cf_opts,
+        )
+
+        # All authenticated Marina hosts share one Access application (and one `aud` claim)
+        # so Marina's `CfAccessAssertionVerifier` validates assertions across every vanity/applet
+        # host using a single `MARINA_CF_ACCESS_AUDIENCE`. Public unauthenticated applet hosts
+        # (`public.applets.marina.oa.dev`, `atlas.oa.dev`) are intentionally excluded.
+        self.marina_app = cloudflare.ZeroTrustAccessApplication(
+            "access-app-marina",
+            account_id=args.account_id,
+            name="Marin Marina",
+            domain=MARINA_PUBLIC_HOST,
+            destinations=[
+                cloudflare.ZeroTrustAccessApplicationDestinationArgs(
+                    type="public",
+                    uri=host,
+                )
+                for host in MARINA_AUTH_HOSTS
+            ],
+            type="self_hosted",
+            session_duration=MARINA_SESSION_DURATION,
+            http_only_cookie_attribute=True,
+            same_site_cookie_attribute="lax",
+            enable_binding_cookie=True,
+            policies=[
+                cloudflare.ZeroTrustAccessApplicationPolicyArgs(
+                    name="Marina Human SSO",
+                    decision="allow",
+                    precedence=1,
+                    includes=build_human_includes(
+                        email_domain=args.iris_allowed_email_domain,
+                        allowed_emails=args.marina_allowed_emails,
+                    ),
+                ),
+                cloudflare.ZeroTrustAccessApplicationPolicyArgs(
+                    name="Marina Service Tokens",
+                    decision="non_identity",
+                    precedence=2,
+                    includes=marina_service_token_includes,
                 ),
             ],
             opts=cf_opts,
@@ -195,6 +342,8 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             active_dns_specs.extend(CONTROL_PLANE_DNS_RECORDS)
         if args.enable_grafana_cutover:
             active_dns_specs.append(GRAFANA_DNS_RECORD)
+        if args.enable_marina_cutover:
+            active_dns_specs.extend(MARINA_DNS_RECORDS)
 
         for record_spec in active_dns_specs:
             self.dns_records[record_spec.hostname] = cloudflare.DnsRecord(
@@ -210,6 +359,7 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
 
         self.iris_aud: pulumi.Output[str] = self.iris_app.aud
         self.grafana_aud: pulumi.Output[str] = self.grafana_app.aud
+        self.marina_aud: pulumi.Output[str] = self.marina_app.aud
         self.service_token_client_ids: dict[str, pulumi.Output[str]] = {
             token_name: token.client_id for token_name, token in self.service_tokens.items()
         }
@@ -222,10 +372,12 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
             {
                 "irisAccessAud": self.iris_aud,
                 "grafanaAccessAud": self.grafana_aud,
+                "marinaAccessAud": self.marina_aud,
                 "serviceTokenClientIds": self.service_token_client_ids,
                 "serviceTokenClientSecrets": self.service_token_client_secrets,
                 "dnsCutoverEnabled": args.enable_dns_cutover,
                 "grafanaCutoverEnabled": args.enable_grafana_cutover,
+                "marinaCutoverEnabled": args.enable_marina_cutover,
                 "dnsRecords": sorted(self.dns_records.keys()),
             }
         )
