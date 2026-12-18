@@ -89,12 +89,17 @@ def test_local_image_unpack_applies_layers_and_keeps_each_unpack_independent(tmp
     assert first.entrypoint + first.arguments == ("/bin/service", "--foreground", "--port", "8000")
 
 
+def unpacked_tree(cache: Path, image: PreparedImage) -> Path:
+    """The digest-keyed tree ``unpack_cached_rootfs`` publishes for ``image``."""
+    return cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}"
+
+
 def test_local_image_refuses_nonroot_default_user_before_unpack(tmp_path, oci_image):
     image = oci_image((), {"User": "1000:1000"})
     cache = tmp_path / UNPACK_CACHE_SUBDIR
     with pytest.raises(UnsupportedMachineSpec):
         unpack_cached_rootfs(image, cache, umoci=tmp_path / "must-not-run")
-    assert not (cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}").exists()
+    assert not unpacked_tree(cache, image).exists()
 
 
 def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(
@@ -107,8 +112,7 @@ def test_unpack_cache_unpacks_once_per_digest_and_shares_the_tree(
     first = unpack_cached_rootfs(image, cache, umoci_path)
     second = unpack_cached_rootfs(image, cache, umoci_path)
     assert len(calls) == 1, "the second caller must reuse the digest-keyed tree, not unpack again"
-    tree = cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}"
-    assert first.root == second.root == tree / "rootfs"
+    assert first.root == second.root == unpacked_tree(cache, image) / "rootfs"
     assert (first.root / "data/payload").read_bytes() == b"original"
     assert first.environment == second.environment
 
@@ -126,15 +130,17 @@ def test_unpack_cache_failed_owner_removes_its_tree(tmp_path, layered_oci_image,
     cache = tmp_path / UNPACK_CACHE_SUBDIR
     with pytest.raises(RuntimeError, match="unpack exploded"):
         unpack_cached_rootfs(layered_oci_image, cache, tmp_path / "umoci")
-    tree = cache / f"{UNPACK_TREE_PREFIX}{layered_oci_image.manifest_digest.replace(':', '-')}"
-    assert not tree.exists(), "the failed owner's partial tree must be removed before the lock releases"
+    assert not unpacked_tree(
+        cache, layered_oci_image
+    ).exists(), "the failed owner's partial tree must be removed before the lock releases"
 
 
-def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(tmp_path, layered_oci_image, umoci_path):
+def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(
+    tmp_path, layered_oci_image, umoci_unpack_calls, umoci_path
+):
     """A SIGKILLed owner leaves an unverified tree; the next holder wipes it and unpacks."""
-    digest = layered_oci_image.manifest_digest.replace(":", "-")
     cache = tmp_path / UNPACK_CACHE_SUBDIR
-    tree = cache / f"{UNPACK_TREE_PREFIX}{digest}"
+    tree = unpacked_tree(cache, layered_oci_image)
     # A killed owner's partial tree: files landed, but no umoci.json.
     (tree / "rootfs").mkdir(parents=True)
     (tree / "rootfs" / "partial").write_text("half-written")
@@ -142,9 +148,9 @@ def test_unpack_cache_wipes_a_partial_tree_from_a_killed_owner(tmp_path, layered
     # The holder re-unpacked rather than trusting the partial tree.
     assert not (cached.root / "partial").exists()
     assert (tree / "umoci.json").is_file()
-    # The rebuilt tree verifies as this digest.
-    verified = unpack_cached_rootfs(layered_oci_image, cache, umoci_path)
-    assert verified.root == cached.root
+    # The rebuilt tree verifies, so the next caller reuses it instead of unpacking.
+    assert unpack_cached_rootfs(layered_oci_image, cache, umoci_path).root == cached.root
+    assert len(umoci_unpack_calls) == 1, "the rebuilt tree must verify for the second caller"
 
 
 @pytest.mark.parametrize("tampering", ["config", "tag", "manifest-path"])
@@ -166,8 +172,7 @@ def test_local_image_rejects_changed_or_invalid_identity_before_unpack(tmp_path,
     cache = tmp_path / "unpacked"
     with pytest.raises(ValueError):
         unpack_cached_rootfs(image, cache, tmp_path / "must-not-run")
-    tree = cache / f"{UNPACK_TREE_PREFIX}{image.manifest_digest.replace(':', '-')}"
-    assert not tree.exists()
+    assert not unpacked_tree(cache, image).exists()
 
 
 def test_pinned_registry_image_reuses_verified_local_layout_offline(tmp_path, layered_oci_image, monkeypatch):

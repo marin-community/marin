@@ -767,10 +767,10 @@ def test_cancelled_creation_reclaims_a_process_before_its_handle_is_returned(fac
     asyncio.run(scenario())
 
 
-def test_repeated_image_creation_cancellation_waits_for_external_unpacker_and_keeps_cache(tmp_path, oci_image):
+def test_repeated_image_creation_cancellation_keeps_the_shared_unpack_tree(tmp_path, oci_image):
     image = oci_image((), {})
     unpacker = tmp_path / "umoci"
-    factory = make_factory(umoci=unpacker)
+    factory = make_factory(umoci=unpacker, image_cache=tmp_path / "cache")
 
     async def scenario():
         connected = asyncio.get_running_loop().create_future()
@@ -1771,13 +1771,16 @@ def executable_oci_image(oci_image, busybox_layer):
     )
 
 
-def test_image_machines_unpack_once_per_digest_and_write_privately(executable_oci_image, umoci_unpack_calls, umoci_path):
+def test_image_machines_unpack_once_per_digest_and_write_privately(
+    tmp_path, executable_oci_image, umoci_unpack_calls, umoci_path
+):
     """Two machines of one digest share one node unpack and keep private writes.
 
     The first create unpacks the digest into the node cache; the second reuses that
-    tree, and each machine's writes land in its own layer, not in the shared cache.
+    tree, and each machine's writes land in its own private root, not in the shared
+    cache.
     """
-    factory = make_factory(umoci=umoci_path)
+    factory = make_factory(umoci=umoci_path, image_cache=tmp_path / "cache")
     image = executable_oci_image
     spec = MachineSpec(image, workdir="/app", network=NetworkPolicy.DENY)
 

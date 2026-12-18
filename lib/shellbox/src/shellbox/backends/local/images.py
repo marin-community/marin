@@ -10,7 +10,6 @@ cached tree is read-only by contract; a machine's writable view of it is a copy
 owned by that machine.
 """
 
-import errno
 import fcntl
 import json
 import os
@@ -46,8 +45,8 @@ class PreparedLocalImage:
 def image_process_defaults(image: PreparedImage) -> PreparedLocalImage:
     """Read a prepared image's verified OCI process defaults without unpacking it.
 
-    Raises the same errors as unpacking for an unusable image, so a bad image
-    fails before any tree is written.
+    Validates the image's platform, user, environment and working directory, so an
+    image this backend cannot run fails before any tree is written.
     """
     config = prepared_image_config(image)
     validate_image_platform(config)
@@ -104,24 +103,14 @@ def _unpack(image: PreparedImage, directory: Path, umoci: Path) -> Path:
     return _verified_unpacked_root(directory, image.manifest_digest)
 
 
-def try_lock(descriptor: int) -> bool:
-    """Take an exclusive flock without blocking, or report that another holder has it."""
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except OSError as error:
-        if error.errno != errno.EWOULDBLOCK:
-            raise
-        return False
-
-
 def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> PreparedLocalImage:
     """Return the node's unpacked rootfs for ``image``, unpacking once per digest.
 
     Concurrent callers for one digest share a single unpack and get the same
-    read-only tree, which callers must never write into. A tree that does not
-    verify, or that a failed or killed owner left partial, is wiped and unpacked
-    again by whichever caller holds the digest's lock next.
+    read-only tree, which callers must never write into. A tree whose metadata
+    does not verify as this image is wiped and unpacked again by whichever caller
+    holds the digest's lock next, so a killed owner's partial unpack never poisons
+    the digest for every later start.
     """
     cache.mkdir(parents=True, exist_ok=True)
     defaults = image_process_defaults(image)
@@ -132,10 +121,9 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
     # on creating the lock file.
     descriptor = os.open(lock_path, os.O_CREAT | os.O_APPEND | os.O_RDWR)
     try:
-        if not try_lock(descriptor):
-            # Another process owns this digest's unpack. Wait for it to finish,
-            # then reuse or rebuild what landed.
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        # One process unpacks this digest; concurrent callers wait here for it and
+        # then reuse or rebuild what landed.
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
         if tree.exists():
             try:
                 root = _verified_unpacked_root(tree, image.manifest_digest)
@@ -150,6 +138,8 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
         try:
             root = _unpack(image, tree, umoci)
         except BaseException:
+            # Removing the failed unpack must not mask its error. A removal that
+            # fails leaves a tree the next lock holder's verification wipes.
             shutil.rmtree(tree, ignore_errors=True)
             raise
         return replace(defaults, root=root)
@@ -161,8 +151,8 @@ def unpack_cached_rootfs(image: PreparedImage, cache: Path, umoci: Path) -> Prep
 def copy_rootfs(source: Path, target: Path) -> Path:
     """Copy a cached read-only rootfs tree into a private writable ``target`` directory.
 
-    The caller owns and removes ``target``. Symlinks are copied as links, so an
-    image's absolute in-tree symlinks keep pointing inside the copy.
+    The caller owns and removes ``target``. Symlinks are copied as links rather
+    than followed.
     """
     shutil.copytree(source, target, symlinks=True)
     return target
