@@ -180,7 +180,7 @@ def scan_image_layout(layout: Path, *, allowed_paths: Sequence[str] = ()) -> Non
     Every layer is scanned, including base-image layers and files that later
     layers delete, because all of them are published with the image.
     ``allowed_paths`` are regular expressions for layer-relative files whose
-    findings are accepted upstream artifacts (not applied to image config).
+    findings are accepted upstream artifacts.
     """
     layout = layout.resolve()
     scanned: set[str] = set()

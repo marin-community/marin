@@ -4,6 +4,7 @@
 import hashlib
 import io
 import json
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -41,28 +42,37 @@ def _create_minimal_oci_layout(layout: Path) -> None:
     (layout / "index.json").write_text(json.dumps(index), encoding="utf-8")
 
 
-def test_cli_allow_path_applies_to_layers_not_image_config(tmp_path: Path, monkeypatch) -> None:
+def _extract_volume_host_path(cmd: list[str], container_mount: str) -> Path:
+    for index, arg in enumerate(cmd):
+        if arg == "--volume":
+            host_path, mount_path, *_ = cmd[index + 1].split(":")
+            if mount_path == container_mount:
+                return Path(host_path)
+    raise AssertionError(f"Missing volume mount for {container_mount} in {cmd}")
+
+
+def test_cli_allow_path_writes_trivy_allow_rule_only_for_layers(tmp_path: Path, monkeypatch) -> None:
     layout = tmp_path / "oci"
     _create_minimal_oci_layout(layout)
 
-    calls: list[tuple[str, tuple[str, ...]]] = []
+    scanned_allow_rules: dict[str, list[str]] = {}
 
-    def fake_run_trivy(_mount_source: Path, _target_args: list[str], description: str, allowed_paths) -> None:
-        calls.append((description, tuple(allowed_paths)))
+    def fake_subprocess_run(cmd: list[str]) -> subprocess.CompletedProcess[bytes]:
+        scan_dir = _extract_volume_host_path(cmd, image_scan.SCAN_MOUNT)
+        secret_config_path = _extract_volume_host_path(cmd, image_scan.SECRET_CONFIG_MOUNT)
+        trivy_config = yaml.safe_load(secret_config_path.read_text(encoding="utf-8"))
+        paths = [rule["path"] for rule in trivy_config["allow-rules"]]
+        if (scan_dir / image_scan.IMAGE_CONFIG_FILENAME).is_file():
+            scanned_allow_rules["config"] = paths
+        elif (scan_dir / "etc/ssl/private/ssl-cert-snakeoil.key").is_file():
+            scanned_allow_rules["layer"] = paths
+        return subprocess.CompletedProcess(cmd, 0)
 
-    monkeypatch.setattr(image_scan, "_run_trivy", fake_run_trivy)
+    monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
 
     pattern = r"^etc/ssl/private/ssl-cert-snakeoil\.key$"
     result = CliRunner().invoke(image_scan.main, ["--allow-path", pattern, str(layout)])
     assert result.exit_code == 0, result.output
-    assert len(calls) == 2
-
-    config_desc, config_allowed = calls[0]
-    layer_desc, layer_allowed = calls[1]
-    assert "configuration" in config_desc
-    assert config_allowed == ()
-    assert "layer sha256:" in layer_desc
-    assert layer_allowed == (pattern,)
-
-    parsed = yaml.safe_load(image_scan._secret_config(layer_allowed))
-    assert [rule["path"] for rule in parsed["allow-rules"]] == [image_scan.INSTALLED_PACKAGE_PATHS, pattern]
+    assert set(scanned_allow_rules) == {"config", "layer"}
+    assert pattern not in scanned_allow_rules["config"]
+    assert pattern in scanned_allow_rules["layer"]
