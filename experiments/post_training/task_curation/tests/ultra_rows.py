@@ -246,7 +246,7 @@ COMPONENT_ROWS: dict[str, dict] = {
         expected_action={"type": "function_call", "name": "shell_command", "arguments": '{"command": "ls"}'},
     ),
     "ultra_sft_step3200_toolcall_schema": fixture_row("toolcall_schema.json"),
-    "ultra_v3_agentic_rl_step73_structured_outputs_v2": ultra_row(
+    STRUCTURED_TOOL: ultra_row(
         "ultra_v3_agentic_rl_step73_structured_outputs_v2",
         "structured_outputs_simple_agent",
         "Report the count.",
