@@ -20,6 +20,28 @@ REASONING_DELIMITERS = (
     ("<thinking>", "</thinking>"),
     ("<|start_think|>", "<|end_think|>"),
 )
+
+
+def answer_text(text: str, *, unfinished_error: str | None = None) -> str:
+    """The answer after the last reasoning span, with outer whitespace and a trailing ``<|eot_id|>`` removed.
+
+    An answer that still holds an opening delimiter after its last closing one has no final answer
+    and becomes empty. ``unfinished_error`` raises that message instead when the caller treats
+    unfinished reasoning as a grading fault.
+    """
+    for opening, closing in REASONING_DELIMITERS:
+        text = re.sub(re.escape(opening) + ".*?" + re.escape(closing), "", text, flags=re.DOTALL)
+    last_closing = max(
+        (text.rfind(closing) + len(closing) for _, closing in REASONING_DELIMITERS if closing in text), default=0
+    )
+    text = text[last_closing:]
+    if any(opening in text for opening, _ in REASONING_DELIMITERS):
+        if unfinished_error is not None:
+            raise RuntimeError(unfinished_error)
+        return ""
+    return text.strip().removesuffix("<|eot_id|>").strip()
+
+
 _TRUNCATED_STOP_REASONS = frozenset({"length", "repetition"})
 COMPLETED_STOP_REASON = "stop"
 TURN_END_MARKERS = frozenset({"<|eot_id|>", "<|im_end|>"})

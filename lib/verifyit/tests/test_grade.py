@@ -5,8 +5,8 @@ import json
 
 import pytest
 from verifyit import grade as grade_module
-from verifyit.grade import InvalidTask, Reward, Status, run, write_reward
-from verifyit.spec import McqSpec, Mode
+from verifyit.grade import InvalidTask, Reward, Status, read_output, read_reply, run, write_reward
+from verifyit.spec import ExactSpec, McqSpec, Mode
 
 
 def test_invalid_task_becomes_invalid_task_reward(tmp_path, monkeypatch):
@@ -208,3 +208,32 @@ def test_product_preserves_fractional_components_and_requires_complete_valid_set
     )
     assert failed.reward == 0.0
     assert failed.status == grade_module.Status.INFRA_ERROR
+
+
+@pytest.mark.parametrize(
+    "reply,answer",
+    [
+        ("<|start_think|>Add.<|end_think|>4", "4"),
+        ("4", "4"),
+        ("After.<|end_think|>4", "4"),
+    ],
+)
+def test_answer_file_modes_grade_the_final_answer(reply, answer, tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text(reply)
+    spec = ExactSpec(expected=(answer,), ignore_case=False, ignore_whitespace=False)
+    assert read_output(spec, workspace) == answer
+
+
+def test_a_reply_that_is_only_reasoning_has_no_answer(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text("<|start_think|>Only reasoning")
+    spec = ExactSpec(expected=("4",))
+    assert read_output(spec, workspace) is None
+    assert read_reply(spec, workspace) == "<|start_think|>Only reasoning"

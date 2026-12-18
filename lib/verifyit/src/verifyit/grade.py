@@ -21,6 +21,7 @@ from typing import Any
 from verifyit.compat import StrEnum
 from verifyit.file_ops.read import read_text
 from verifyit.numeric import MAX_NUMERIC_DIGITS, numeric_literal
+from verifyit.reasoning_markup import answer_text
 from verifyit.spec import (
     DEFAULT_WORKSPACE,
     MODE_DESCRIPTORS,
@@ -250,14 +251,33 @@ def empty_output_policy(spec: Spec) -> EmptyOutputPolicy:
     return policy
 
 
-def read_output(spec: Spec, workspace: Path) -> str | None:
-    """Read a present answer under its task policy; an absent file is never an answer."""
+def read_reply(spec: Spec, workspace: Path) -> str | None:
+    """Read the final reply as written, under its task policy; an absent file is never an answer.
+
+    Modes that grade the reply itself (its reasoning markup, or a judge whose candidate steps own
+    preprocessing) use this; every other answer-file mode reads :func:`read_output`.
+    """
     policy = empty_output_policy(spec)
     output = local_output_path(spec.output, workspace)  # type: ignore[union-attr]
     if not output.is_file():
         return None
     text = read_text(output, errors="replace")
     return text if text.strip() or policy is EmptyOutputPolicy.GRADE else None
+
+
+def read_output(spec: Spec, workspace: Path) -> str | None:
+    """Read the answer a reply states: the text after its last reasoning span.
+
+    Reasoning is not part of the answer, so every answer-file mode grades the reply's final answer.
+    A reply that is only reasoning has no answer and follows the task's empty-output policy.
+    """
+    text = read_reply(spec, workspace)
+    if text is None:
+        return None
+    answer = answer_text(text)
+    if answer.strip():
+        return answer
+    return answer if empty_output_policy(spec) is EmptyOutputPolicy.GRADE else None
 
 
 def read_contract(spec: Spec, tests_dir: Path) -> dict[str, Any]:
