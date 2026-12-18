@@ -59,6 +59,7 @@ class _LocalOptions(BaseModel):
     authfile: Path | None = None
     policy: Path | None = None
     max_idle_cgroups: int = 0
+    max_concurrent_machines: int | None = None
     ttl: float | None = None
     image_mode: LocalImageMode = LocalImageMode.HOST_AND_OCI
 

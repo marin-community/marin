@@ -2531,6 +2531,85 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
     assert len(inputs_after_cancellation) == 1
 
 
+async def test_queued_start_waits_outside_the_startup_budget():
+    """A start queued behind a node's machine cap keeps its whole startup budget.
+
+    A local backend queues starts behind the node's admission cap. If the startup
+    budget covers that wait, a start whose queue wait exceeds the budget fails
+    without ever running; a factory reports admission, and the budget starts there.
+    """
+    admitted = asyncio.Event()
+    release = asyncio.Event()
+    closed = asyncio.Event()
+    setup_ran = asyncio.Event()
+
+    class QueuedMachine:
+        async def run(self, command):
+            # A real machine suspends; the setup must survive a budget check here.
+            await asyncio.sleep(0)
+            setup_ran.set()
+            return Result(0, b"", b"", False, False, ExitReason.EXITED)
+
+        async def close(self):
+            closed.set()
+
+    class QueuingFactory(DockerMachineFactory):
+        backend = Backend.DOCKER
+
+        async def create_queued(self, _spec, admitted_event):
+            # The queue wait, longer than the whole startup budget.
+            await asyncio.sleep(0.2)
+            admitted_event.set()
+            admitted.set()
+            await release.wait()
+            return QueuedMachine()
+
+    environment = GRADER_ENVIRONMENT.model_copy(update={"setup_commands": ("true",)})
+    spec = rollout_spec(
+        arithmetic_task(environment_requirements=environment),
+        machine=machine_runtime(startup_timeout=0.05),
+    )
+    model = ReplayModel([{"role": "assistant", "content": "12"}])
+    pending = asyncio.create_task(engine(model, {"local": QueuingFactory()}).run_task(spec))
+    try:
+        await asyncio.wait_for(admitted.wait(), timeout=5)
+        assert not pending.done(), "the queue wait must not spend the startup budget"
+    finally:
+        release.set()
+        await asyncio.wait_for(closed.wait(), timeout=5)
+    await pending
+    # The queue wait is also not the setup's budget: the setup command still runs.
+    assert setup_ran.is_set(), "a queued start must still run its setup"
+
+
+async def test_start_after_the_queue_fails_within_the_startup_budget():
+    """A start that leaves the queue but never finishes fails at the budget, as START."""
+    admitted = asyncio.Event()
+
+    class QueuingFactory(DockerMachineFactory):
+        backend = Backend.DOCKER
+
+        async def create_queued(self, _spec, admitted_event):
+            admitted_event.set()  # The start leaves the queue immediately.
+            admitted.set()
+            await asyncio.Event().wait()
+
+    spec = rollout_spec(
+        arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
+        machine=machine_runtime(startup_timeout=0.05),
+    )
+    pending = asyncio.create_task(engine(ReplayModel([]), {"local": QueuingFactory()}).run_task(spec))
+    try:
+        await asyncio.wait_for(admitted.wait(), timeout=5)
+        with pytest.raises(RolloutInterrupted) as caught:
+            await asyncio.wait_for(pending, timeout=5)
+        assert caught.value.operation is RolloutOperation.START
+    finally:
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_machine_cleanup_is_bounded_despite_repeated_cancellation(cancel):
     started = asyncio.Event()
