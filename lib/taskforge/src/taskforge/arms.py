@@ -15,12 +15,19 @@ from taskforge.model.stage import Stage
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Terminal, Workpiece
 from taskforge.policy import Policy
 from taskforge.stages.exits import Decided, Validated
-from taskforge.stages.rules import assess
+from taskforge.stages.rules import assess, latest_complete_validation
 from taskforge.stages.summary import validation_path, validation_summary
 
 
-def submitted(wp: Workpiece, result: Submitted) -> Workpiece:
-    return wp.with_(submission=result.submission, session=result.session)
+def submitted(wp: Workpiece, result: Submitted, *, band: BandRules | None = None) -> Workpiece:
+    evidence = wp.evidence
+    if band is not None:
+        cached = latest_complete_validation(
+            evidence, result.submission.digest, band, wp.origin, start=wp.reviewed_evidence
+        )
+        if cached is not None and evidence[-1].task_digest != result.submission.digest:
+            evidence = (*evidence, cached[1])
+    return wp.with_(submission=result.submission, session=result.session, evidence=evidence)
 
 
 def returned(wp: Workpiece, result: Returned[ValidateRequest]) -> Workpiece:
@@ -35,23 +42,21 @@ def pending_validate(session: Conversation) -> ToolCall | None:
 
 def validated(wp: Workpiece, result: Validated, *, tool: bool, workdir: str, output_chars: int) -> Workpiece:
     session = wp.session
-    tool_validations = wp.session_tool_validations
+    tool_validations = wp.tool_validations
     if tool and session is not None and (call := pending_validate(session)) is not None:
         content = validation_summary(result.result, validation_path(workdir, len(wp.evidence)), output_chars)
         message = Message(Role.TOOL, content, tool_call_id=call.id)
         session = Conversation((*session.messages, message), session.tool_schemas)
         tool_validations = (*tool_validations, result.result.task_digest)
-    return wp.with_(evidence=(*wp.evidence, result.result), session=session, session_tool_validations=tool_validations)
+    return wp.with_(evidence=(*wp.evidence, result.result), session=session, tool_validations=tool_validations)
 
 
 def after_submit(wp: Workpiece, *, band: BandRules) -> Stage:
-    """Reuse this session's Arm T tool validation when the draft is unchanged and evidence is complete."""
-    if wp.submission is None or not wp.evidence or not wp.session_tool_validations:
+    """Reuse an unreviewed complete validation when the submitted draft digest was already validated in this round."""
+    if wp.submission is None or len(wp.evidence) <= wp.reviewed_evidence:
         return Stage.VALIDATE
     latest = wp.evidence[-1]
-    if latest.task_digest != wp.submission.digest or wp.session_tool_validations[-1] != wp.submission.digest:
-        return Stage.VALIDATE
-    if wp.session_tool_validations.count(wp.submission.digest) != 1:
+    if latest.task_digest != wp.submission.digest:
         return Stage.VALIDATE
     if isinstance(assess(latest, band, wp.origin), Incomplete):
         return Stage.VALIDATE
@@ -101,7 +106,7 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
             return wp.with_(
                 round=wp.round + 1,
                 session=session,
-                session_tool_validations=(),
+                reviewed_evidence=len(wp.evidence),
                 too_easy_baseline=(
                     wp.submission if decision.placement is BandOutcome.TOO_EASY else wp.too_easy_baseline
                 ),
@@ -130,7 +135,10 @@ def transitions(arm: str, band: BandRules, budget: Budget, policy: Policy) -> Tr
     edges = dict(
         (
             transition(
-                Stage.AUTHOR, Submitted, partial(after_submit, band=band) if reuse else Stage.VALIDATE, submitted
+                Stage.AUTHOR,
+                Submitted,
+                partial(after_submit, band=band) if reuse else Stage.VALIDATE,
+                partial(submitted, band=band) if reuse else submitted,
             ),
             transition(Stage.AUTHOR, Stopped, None, stopped),
             transition(

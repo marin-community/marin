@@ -264,11 +264,18 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         raise ValueError("Validation needs at least one solver trial")
     async with ctx.scope("validate"):
         ctx.observe(Resolved, grader_infra_unavailable)
+        if submission.controls:
+            async with asyncio.TaskGroup() as group:
+                control_tasks = [
+                    group.create_task(control_result(ctx, spec, index, control))
+                    for index, control in enumerate(submission.controls)
+                ]
+            controls = tuple(control.result() for control in control_tasks)
+            if any(not control.met for control in controls):
+                return Validated(ValidationResult(submission.digest, (), controls, ()))
+        else:
+            controls = ()
         async with asyncio.TaskGroup() as group:
-            controls = [
-                group.create_task(control_result(ctx, spec, index, control))
-                for index, control in enumerate(submission.controls)
-            ]
             solver = [group.create_task(solver_result(ctx, spec, trial, len(workpiece.evidence))) for trial in range(k)]
             adversary = [
                 group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name))
@@ -278,7 +285,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
             ValidationResult(
                 submission.digest,
                 tuple(trial.result() for trial in solver),
-                tuple(control.result() for control in controls),
+                controls,
                 tuple(result.result() for result in adversary),
             )
         )

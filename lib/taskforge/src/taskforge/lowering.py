@@ -32,12 +32,14 @@ from taskcompendium.models import (
     grader_environment,
     grades_with_judge,
     judge_spec,
+    verifyit_spec,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
 from taskcompendium.submission import require_submission_compatibility
 from verifyit.grade import InvalidTask
 from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import ScriptSpec
 
 from taskforge.model.controls import Candidate
 from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy
@@ -402,15 +404,28 @@ def check_repair_preservation(
             f"{list(original.environment_requirements.capabilities)}; "
             f"got {list(revised.environment_requirements.capabilities)}."
         )
-    if (
-        not isinstance(original.grader, NoGrader)
-        and judge_spec(original.grader) is None
-        and judge_spec(revised.grader) is not None
-    ):
+    original_is_deterministic = not isinstance(original.grader, NoGrader) and judge_spec(original.grader) is None
+    if original_is_deterministic and judge_spec(revised.grader) is not None:
         findings.append(
             "Repair must not replace a deterministic grader with an LLM judge grader; "
             "fix the original deterministic grader or reference answer instead."
         )
+    if original_is_deterministic and isinstance(original.grader, VerifyitGrader):
+        original_is_script = isinstance(verifyit_spec(original.grader), ScriptSpec)
+        switched_to_non_verifyit = not isinstance(revised.grader, VerifyitGrader)
+        switched_to_verifyit_script = (
+            isinstance(revised.grader, VerifyitGrader)
+            and not original_is_script
+            and isinstance(verifyit_spec(revised.grader), ScriptSpec)
+        )
+        if switched_to_non_verifyit or switched_to_verifyit_script:
+            got = "verifyit (mode='script')" if switched_to_verifyit_script else repr(revised.grader.kind)
+            findings.append(
+                f"Repair must keep a non-script deterministic VerifyitGrader (got {got}); fix expected, "
+                "math_type, or mode within deterministic verifyit, or clarify prompt formatting. If the "
+                "source task genuinely cannot be graded by deterministic verifyit (for example, an "
+                "open-ended proof, missing figure, or characterization), call finish explaining why."
+            )
     findings.extend(
         _conversation_preservation_findings(original, revised, min_prompt_token_overlap=min_prompt_token_overlap)
     )
