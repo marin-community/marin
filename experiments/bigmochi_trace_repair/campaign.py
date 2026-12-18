@@ -4,6 +4,7 @@
 """Freeze the Block 1 bank and package campaign spot checks."""
 
 import argparse
+import asyncio
 import json
 import logging
 import random
@@ -33,6 +34,7 @@ TEXT_LANES = (
     "text-independent-derivation",
 )
 AGENTIC_LANE = "agentic-rewind-block1-filtered-v2"
+BLOCK1_REGENERATION = "final-calibforge-regeneration"
 SANDBOX_FAMILIES = block1.MACHINE_FAMILIES | {"swe_rebench"}
 FINAL_REVIEW = "block-01-final"
 FINAL_SEED = block1.SAMPLE_SEED + 8
@@ -42,7 +44,13 @@ BLOCK_SIZE = 1000
 
 
 def package_review(
-    rows: list[dict], review: str, seed: int, workers: int, *, excluded: frozenset[str] = frozenset()
+    rows: list[dict],
+    review: str,
+    seed: int,
+    workers: int,
+    *,
+    excluded: frozenset[str] = frozenset(),
+    include_swe: bool = False,
 ) -> None:
     """Sample across the accepted families and independently verify each archived cut."""
     by_family = defaultdict(list)
@@ -52,8 +60,10 @@ def package_review(
     rng = random.Random(seed)
     for group in by_family.values():
         rng.shuffle(group)
-    eligible = sum(map(len, by_family.values()))
-    picked = sample.proportional_sample(by_family, eligible, min(100, eligible))
+    priority = by_family["swe_rebench"][:20] if include_swe else []
+    other = {family: group for family, group in by_family.items() if not include_swe or family != "swe_rebench"}
+    eligible = sum(map(len, other.values()))
+    picked = priority + sample.proportional_sample(other, eligible, min(100 - len(priority), eligible))
     rng.shuffle(picked)
     source = {row["rollout_id"]: row for row in pool_rows()}
     with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -101,13 +111,15 @@ def audit_block1() -> None:
     )
     sandbox = [
         row
-        for chunk in common.StoragePath(f"{block1.ROOT}/{AGENTIC_LANE}/accepted/*.jsonl.gz").glob()
+        for lane in (BLOCK1_REGENERATION, AGENTIC_LANE)
+        for chunk in common.StoragePath(f"{block1.ROOT}/{lane}/accepted/*.jsonl.gz").glob()
         for row in common.jsonl_gz(str(chunk))
         if row["rollout_id"] in original
     ]
     blocked = {row["rollout_id"] for row in sandbox if agentic.post_cut_shell_probe(row["messages"], row["cut"]["turn"])}
+    quarantined = {row["rollout_id"] for row in sandbox if row["family"] in block1.QUARANTINED_FAMILIES}
     kept = {row["rollout_id"] for row in text} | {
-        row["rollout_id"] for row in sandbox if row["rollout_id"] not in blocked and block1.admissible(row)
+        row["rollout_id"] for row in sandbox if row["rollout_id"] not in quarantined and block1.admissible(row)
     }
     universe = {row["rollout_id"]: row for row in pool_rows()}
     removed = original - kept
@@ -116,13 +128,16 @@ def audit_block1() -> None:
         "kept": len(kept),
         "removed": Counter(universe[rollout_id]["family"] for rollout_id in removed),
         "shell_filter": Counter(universe[rollout_id]["family"] for rollout_id in blocked),
+        "quarantined": Counter(universe[rollout_id]["family"] for rollout_id in quarantined),
     }
     target = common.StoragePath(f"{block1.ROOT}/final-bank-revalidation.json")
     target.write_text(json.dumps({"summary": summary, "removed": sorted(removed), "kept": sorted(kept)}))
     print("BLOCK1_FINAL_REVALIDATION", json.dumps(summary), flush=True)
 
 
-def review_revalidated_block1(previous_sample: Path, workers: int) -> None:
+def review_revalidated_block1(
+    previous_samples: list[Path], review: str, seed: int, workers: int, *, include_swe: bool
+) -> None:
     """Draw a disjoint follow-up from the revalidated Block 1 bank."""
     audit = json.loads(common.StoragePath(f"{block1.ROOT}/final-bank-revalidation.json").read_text())
     kept = set(audit["kept"])
@@ -133,14 +148,32 @@ def review_revalidated_block1(previous_sample: Path, workers: int) -> None:
     ]
     sandbox = [
         row
-        for row in block1.accepted_rows([AGENTIC_LANE])
+        for row in block1.accepted_rows([BLOCK1_REGENERATION, AGENTIC_LANE])
         if row["rollout_id"] in kept and not agentic.post_cut_shell_probe(row["messages"], row["cut"]["turn"])
     ]
     rows = text + sandbox
     if len(rows) != len(kept):
         raise ValueError("the bank changed after the whole-bank revalidation")
-    previous = frozenset(row["rollout_id"] for row in json.loads(previous_sample.read_text())["rows"])
-    package_review(rows, "block-01-final-revalidated", FINAL_SEED + 1, workers, excluded=previous)
+    previous = frozenset(row["rollout_id"] for path in previous_samples for row in json.loads(path.read_text())["rows"])
+    package_review(rows, review, seed, workers, excluded=previous, include_swe=include_swe)
+
+
+def regenerate_calibforge(rollout_id: str, endpoint: str) -> None:
+    """Regenerate a quarantined CalibForge pivot without reusing its earlier model output."""
+    audit = json.loads(common.StoragePath(f"{block1.ROOT}/final-bank-revalidation.json").read_text())
+    rows = [row for row in pool_rows() if row["rollout_id"] == rollout_id and row["family"] == "calibforge"]
+    if len(rows) != 1 or rollout_id not in audit["removed"]:
+        raise ValueError("the requested candidate is not a removed CalibForge repair")
+    references = {row["task_id"]: row for row in json.loads((block1.INPUTS / "reference_grades.json").read_text())}
+    block1.repair_lane(
+        BLOCK1_REGENERATION,
+        rows,
+        {"calibforge": 1},
+        1,
+        references,
+        repair_candidate=partial(block1_agentic.try_trace, approved=frozenset({rollout_id}), reviewed_maintenance=True),
+        endpoint_record=f"{common.OUTPUT}/serving/{endpoint}.json",
+    )
 
 
 def plan_pool(wave_size: int, text_shards: int) -> None:
@@ -199,6 +232,21 @@ def plan_pool(wave_size: int, text_shards: int) -> None:
     print("CAMPAIGN_PLAN", json.dumps(report), flush=True)
 
 
+def task_objective(task: str) -> str:
+    spec = common.task_spec_blob(task)
+    return "\n".join(
+        str(event.get("content") or "") for event in spec["context"]["events"] if event.get("role") == "user"
+    ).strip()
+
+
+def outside_sandbox_scope(task: str, objective: str) -> bool:
+    return bool(
+        "security_" in task
+        or agentic.OUT_OF_SCOPE.search(objective)
+        or block1_machine_audit.SWE_SECURITY.search(objective)
+    )
+
+
 def inventory_scope() -> None:
     """Summarize held sandbox tasks for review without opening or executing their environments."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())
@@ -207,21 +255,14 @@ def inventory_scope() -> None:
     report = defaultdict(Counter)
     for (family, task), attempts in sorted(counts.items()):
         try:
-            spec = common.task_spec_blob(task)
+            objective = task_objective(task)
         except KeyError:
             report[family]["missing_spec"] += attempts
             continue
-        objective = "\n".join(
-            str(event.get("content") or "") for event in spec["context"]["events"] if event.get("role") == "user"
-        ).strip()
         if not objective:
             report[family]["missing_objective"] += attempts
             continue
-        if (
-            "security_" in task
-            or agentic.OUT_OF_SCOPE.search(objective)
-            or block1_machine_audit.SWE_SECURITY.search(objective)
-        ):
+        if outside_sandbox_scope(task, objective):
             report[family]["excluded_scope"] += attempts
             continue
         report[family]["inspect"] += attempts
@@ -240,19 +281,125 @@ def inventory_scope() -> None:
     print("CAMPAIGN_SCOPE_SUMMARY", json.dumps(report), flush=True)
 
 
-def run_pool_lane(wave: int, lane: str, workers: int, endpoint: str) -> None:
+def extend_pool(scope_manifest: Path, wave_size: int) -> None:
+    """Append reviewed sandbox tasks without changing any existing lane assignments."""
+    target = common.StoragePath(f"{ROOT}/plan.json")
+    plan = json.loads(target.read_text())
+    pending = set(plan["withheld"]["unreviewed_scope"])
+    review = json.loads(scope_manifest.read_text())
+    approved = set(review["approved"])
+    excluded = set(review["excluded"])
+    unavailable = set(review.get("incompatible_workspace", ()))
+    if approved & excluded or approved & unavailable or excluded & unavailable:
+        raise ValueError("a reviewed task has multiple scope dispositions")
+    rows = block1.candidate_order(pool_rows())
+    known = {row["task_id"] for row in rows if row["family"] in SANDBOX_FAMILIES}
+    if not (approved | excluded | unavailable) <= known:
+        raise ValueError("the scope review contains a task outside the sandbox pool")
+    for task in {row["task_id"] for row in rows if row["rollout_id"] in pending}:
+        try:
+            if outside_sandbox_scope(task, task_objective(task)):
+                excluded.add(task)
+        except KeyError:
+            continue
+    if approved & excluded:
+        raise ValueError("the approved tasks no longer pass the authored scope check")
+    added = [row for row in rows if row["rollout_id"] in pending and row["task_id"] in approved]
+    rejected = [row for row in rows if row["rollout_id"] in pending and row["task_id"] in excluded]
+    incompatible = [row for row in rows if row["rollout_id"] in pending and row["task_id"] in unavailable]
+    by_family = Counter(row["family"] for row in added)
+    excluded_by_family = Counter(row["family"] for row in rejected)
+    previous_waves = len(plan["waves"])
+    for start in range(0, len(added), wave_size):
+        plan["waves"].append({"sandbox": [row["rollout_id"] for row in added[start : start + wave_size]]})
+    pending.difference_update(row["rollout_id"] for row in added + rejected + incompatible)
+    plan["withheld"]["unreviewed_scope"] = sorted(pending)
+    plan["withheld"].setdefault("excluded_scope", []).extend(row["rollout_id"] for row in rejected)
+    plan["withheld"].setdefault("incompatible_workspace", []).extend(row["rollout_id"] for row in incompatible)
+    extension = {
+        "wave_start": previous_waves + 1,
+        "wave_end": len(plan["waves"]),
+        "added": by_family,
+        "excluded": excluded_by_family,
+        "incompatible_workspace": Counter(row["family"] for row in incompatible),
+        "remaining_unreviewed": len(pending),
+    }
+    plan.setdefault("extensions", []).append(extension)
+    target.write_text(json.dumps(plan))
+    print("CAMPAIGN_PLAN_EXTENSION", json.dumps(extension), flush=True)
+
+
+def machine_failures(path: str) -> frozenset[str]:
+    """Find candidates whose latest receipt shows a failed workspace startup or operation."""
+    latest = {}
+    for chunk in sorted(common.StoragePath(f"{path}/receipts/*.jsonl.gz").glob(), key=str):
+        for receipt in common.jsonl_gz(str(chunk)):
+            latest[receipt["rollout_id"]] = receipt
+    return frozenset(
+        rollout
+        for rollout, receipt in latest.items()
+        if receipt["stage"] != "accepted"
+        and (receipt["stage"] == "machine" or any(trial["stage"] == "machine" for trial in receipt.get("trials", [])))
+    )
+
+
+def prove_swe_workspace(count: int) -> None:
+    """Verify quarantined SWE-rebench tasks provision with a base-only checkout."""
+    frozen = json.loads(common.StoragePath(f"{block1.ROOT}/final-bank.json").read_text())
+    rollout_ids = set(frozen["rollout_ids"])
+    tasks = {}
+    for row in block1.candidate_order(pool_rows()):
+        if row["rollout_id"] in rollout_ids and row["family"] == "swe_rebench":
+            tasks.setdefault(row["task_id"], row)
+    if len(tasks) < count:
+        raise ValueError("the frozen bank has too few distinct SWE-rebench tasks")
+
+    async def verify(row: dict) -> None:
+        _, compact, spec = block1.extract(row, {})
+        if not block1.scope_ok(compact, machine=True) or not block1_machine_audit.maintenance_scope_ok(compact):
+            raise ValueError("the proof task's recorded objective or commands are out of scope")
+        async with agentic.task_machine(spec, agentic.daytona_deployment(), family="swe_rebench") as machine:
+            await agentic.check_swe_workspace(machine, verify=True)
+
+    def check(row: dict) -> str:
+        try:
+            asyncio.run(verify(row))
+        except (RuntimeError, TimeoutError, ValueError) as error:
+            print("SWE_BASE_PROOF_ERROR", f"{type(error).__name__}: {error}"[:280], flush=True)
+            return "failed"
+        return "base_only_no_unreachable_objects"
+
+    with ThreadPoolExecutor(max_workers=count) as executor:
+        result = Counter(executor.map(check, list(tasks.values())[:count]))
+    print("SWE_BASE_PROOF", json.dumps(result), flush=True)
+    if result["failed"]:
+        raise RuntimeError("at least one sandbox failed base-only verification")
+
+
+def run_pool_lane(
+    wave: int, lane: str, workers: int, endpoint: str, *, retry_machine: bool, sandbox_cohort: str
+) -> None:
     """Repair one frozen wave lane using the shared interactive endpoint."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())
     if not 1 <= wave <= len(plan["waves"]) or lane not in plan["waves"][wave - 1]:
         raise ValueError(f"wave {wave} has no lane {lane}")
     path = f"{ROOT}/wave-{wave:02d}"
-    if common.StoragePath(f"{path}/{lane}/summary.json").exists():
+    checkpoint_lane = lane if sandbox_cohort == "all" else f"{lane}-{sandbox_cohort}"
+    prior = (lane,) if checkpoint_lane != lane else ()
+    retries = (
+        machine_failures(f"{path}/{lane}") | machine_failures(f"{path}/{checkpoint_lane}")
+        if retry_machine
+        else frozenset()
+    )
+    if not retries and common.StoragePath(f"{path}/{checkpoint_lane}/summary.json").exists():
         print(f"CAMPAIGN_LANE_ALREADY_COMPLETE {wave} {lane}", flush=True)
         return
     rollout_ids = set(plan["waves"][wave - 1][lane])
     rows = [row for row in block1.candidate_order(pool_rows()) if row["rollout_id"] in rollout_ids]
     if len(rows) != len(rollout_ids):
         raise ValueError("the frozen wave does not match the attempt archive")
+    if sandbox_cohort != "all":
+        rows = [row for row in rows if (row["family"] == "swe_rebench") == (sandbox_cohort == "swe")]
     references = {row["task_id"]: row for row in json.loads((block1.INPUTS / "reference_grades.json").read_text())}
     sandbox = lane == "sandbox"
     repair = (
@@ -261,12 +408,14 @@ def run_pool_lane(wave: int, lane: str, workers: int, endpoint: str) -> None:
         else None
     )
     block1.repair_lane(
-        lane,
+        checkpoint_lane,
         rows,
         dict(Counter(row["family"] for row in rows)),
         workers,
         references,
+        prior=prior,
         repair_candidate=repair,
+        retry_checkpoint_rollouts=retries,
         text_budget=None if sandbox else TEXT_BUDGET_SECONDS,
         storage_root=path,
         endpoint_record=f"{common.OUTPUT}/serving/{endpoint}.json",
@@ -290,9 +439,17 @@ def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool)
     for wave, lanes in enumerate(plan["waves"][:waves], start=1):
         for lane in sorted(lanes):
             path = f"{ROOT}/wave-{wave:02d}/{lane}"
-            if not common.StoragePath(f"{path}/summary.json").exists():
+            variants = [path]
+            if lane == "sandbox" and not common.StoragePath(f"{path}/summary.json").exists():
+                variants = [f"{path}-other", f"{path}-swe"]
+            if any(not common.StoragePath(f"{variant}/summary.json").exists() for variant in variants):
                 raise ValueError(f"wave {wave} lane {lane} has not finished")
-            for chunk in sorted(common.StoragePath(f"{path}/accepted").glob("*.jsonl.gz"), key=str):
+            chunks = [
+                chunk
+                for variant in sorted(set(variants) | {path})
+                for chunk in sorted(common.StoragePath(f"{variant}/accepted").glob("*.jsonl.gz"), key=str)
+            ]
+            for chunk in chunks:
                 for row in common.jsonl_gz(str(chunk)):
                     task_id, family = row["task_id"], row["family"]
                     if (
@@ -331,17 +488,30 @@ def main() -> None:
     freeze.add_argument("--workers", type=int, default=16)
     phases.add_parser("audit-block1")
     review = phases.add_parser("review-block1")
-    review.add_argument("--previous-sample", type=Path, required=True)
+    review.add_argument("--previous-sample", type=Path, action="append", required=True)
+    review.add_argument("--review", default="block-01-final-revalidated")
+    review.add_argument("--seed", type=int, default=FINAL_SEED + 1)
+    review.add_argument("--include-swe", action="store_true")
     review.add_argument("--workers", type=int, default=16)
+    regenerate = phases.add_parser("regenerate-calibforge")
+    regenerate.add_argument("--rollout", required=True)
+    regenerate.add_argument("--endpoint", required=True)
     plan = phases.add_parser("plan")
     plan.add_argument("--wave-size", type=int, default=1000)
     plan.add_argument("--text-shards", type=int, default=4)
     phases.add_parser("inventory-scope")
+    extend = phases.add_parser("extend-pool")
+    extend.add_argument("--scope-manifest", type=Path, required=True)
+    extend.add_argument("--wave-size", type=int, default=200)
+    prove = phases.add_parser("prove-swe-workspace")
+    prove.add_argument("--count", type=int, default=4)
     run = phases.add_parser("run")
-    run.add_argument("--wave", type=int, required=True)
+    run.add_argument("--wave", type=int, action="append", required=True)
     run.add_argument("--lane", required=True)
     run.add_argument("--workers", type=int, required=True)
     run.add_argument("--endpoint", required=True)
+    run.add_argument("--retry-machine", action="store_true")
+    run.add_argument("--sandbox-cohort", default="all", choices=("all", "other", "swe"))
     collect = phases.add_parser("collect")
     collect.add_argument("--block", type=int, required=True)
     collect.add_argument("--waves", type=int, required=True)
@@ -356,17 +526,41 @@ def main() -> None:
         case "audit-block1":
             audit_block1()
         case "review-block1":
-            review_revalidated_block1(args.previous_sample, args.workers)
+            review_revalidated_block1(
+                args.previous_sample, args.review, args.seed, args.workers, include_swe=args.include_swe
+            )
+        case "regenerate-calibforge":
+            regenerate_calibforge(args.rollout, args.endpoint)
         case "plan":
             if args.wave_size <= 0 or args.text_shards <= 0:
                 parser.error("wave size and text shards must be positive")
             plan_pool(args.wave_size, args.text_shards)
         case "inventory-scope":
             inventory_scope()
+        case "extend-pool":
+            if args.wave_size <= 0:
+                parser.error("wave size must be positive")
+            extend_pool(args.scope_manifest, args.wave_size)
+        case "prove-swe-workspace":
+            if args.count <= 0:
+                parser.error("proof count must be positive")
+            prove_swe_workspace(args.count)
         case "run":
             if args.workers <= 0:
                 parser.error("worker count must be positive")
-            run_pool_lane(args.wave, args.lane, args.workers, args.endpoint)
+            if args.lane != "sandbox" and (args.retry_machine or args.sandbox_cohort != "all"):
+                parser.error("machine retries and sandbox cohorts require a sandbox lane")
+            if len(set(args.wave)) != len(args.wave):
+                parser.error("wave numbers must be unique")
+            for wave in args.wave:
+                run_pool_lane(
+                    wave,
+                    args.lane,
+                    args.workers,
+                    args.endpoint,
+                    retry_machine=args.retry_machine,
+                    sandbox_cohort=args.sandbox_cohort,
+                )
         case "collect":
             collect_block(args.block, args.waves, args.workers, allow_partial=args.allow_partial)
 

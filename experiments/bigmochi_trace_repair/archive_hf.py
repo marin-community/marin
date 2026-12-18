@@ -56,7 +56,7 @@ def export_snapshot(directory: Path) -> tuple[Path, Path, Path]:
     text = (row for row in block1.accepted_rows(list(campaign.TEXT_LANES)) if row["family"] in block1.TEXT_FAMILIES)
     sandbox = (
         row
-        for row in block1.accepted_rows([campaign.AGENTIC_LANE])
+        for row in block1.accepted_rows([campaign.BLOCK1_REGENERATION, campaign.AGENTIC_LANE])
         if not agentic.post_cut_shell_probe(row["messages"], row["cut"]["turn"])
     )
     records = []
@@ -69,6 +69,7 @@ def export_snapshot(directory: Path) -> tuple[Path, Path, Path]:
                 continue
             if (
                 rollout_id in seen
+                or row["family"] in block1.QUARANTINED_FAMILIES
                 or row["grade"]["reward"] != 1.0
                 or row["new_token_start"] != len(row["prompt_token_ids"])
             ):
@@ -109,7 +110,8 @@ def export_snapshot(directory: Path) -> tuple[Path, Path, Path]:
         "---\n\n"
         "# Big Mochi trace repair archive\n\n"
         "This private archive tracks full-credit repairs from archived Big Mochi hard-task attempts. "
-        "The initial snapshot contains the Block 1 rows retained by the bank-wide deterministic recheck. "
+        "The current snapshot contains the Block 1 rows retained by the bank-wide recheck and quarantine. "
+        "Use the latest manifest to identify the current dataset revision. "
         "The independent follow-up sample and later blocks are tracked in the logbook. "
         "[Research record](https://github.com/marin-community/marin-logbooks/issues/154)\n\n"
         "Each row includes the original attempt identifiers, cut coordinates, repaired messages, "

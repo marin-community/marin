@@ -28,6 +28,7 @@ REPEATED_WORDS = re.compile(r"\b(?P<word>[A-Za-z]+)\b(?:[\s,;]+(?P=word)\b){3,}"
 REPEATED_PHRASE = re.compile(r"(?P<phrase>\b[A-Za-z]{2,}(?: [A-Za-z]{2,}){1,3})(?:,\s*(?P=phrase)\b){3,}", re.IGNORECASE)
 LETTER_PADDING = re.compile(r"(?m)^[ \t]*(?:(?:#|//|;|--)[ \t]*)?([a-zA-Z])\1{4,}[ \t]*$")
 MODEL_IDENTITY = re.compile(r"\b(?:chatgpt|openai|deepseek|claude|anthropic|gemini|gpt-4)\b", re.I)
+CITATION_ARTIFACT = re.compile(r"[\ue200-\ue202]|\bturn\d+(?:file|search)\d+\b", re.I)
 REPEATED_LETTERS = re.compile(r"([a-zA-Z])\1{4,}")
 HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 LONG_HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]{8,}")
@@ -596,6 +597,8 @@ def flags(prompt: str, thinking: str, answer: str, family: str, *, pivot_end: st
         issues.append("checker or editorial leak")
     if MODEL_IDENTITY.search(output):
         issues.append(MODEL_IDENTITY_ISSUE)
+    if CITATION_ARTIFACT.search(output):
+        issues.append("serialized citation in the repaired turn")
     if family == "ifeval" and (
         REPEATED_WORDS.search(answer) or REPEATED_PHRASE.search(answer) or LETTER_PADDING.search(answer)
     ):

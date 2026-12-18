@@ -50,6 +50,7 @@ JSON_COLUMNS = {
 TEXT_FAMILIES = {"polaris", "reasoning_gym", "ifeval", "stem_mcqa_rima", "if_calendar", "structural"}
 SAME_PIVOT = {"polaris", "reasoning_gym", "stem_mcqa_rima", "if_calendar"}
 MACHINE_FAMILIES = {"calibforge", "taskforge"}
+QUARANTINED_FAMILIES = frozenset({"swe_rebench"})
 BACKFILL_FAMILIES = {"polaris", "stem_mcqa_rima", "reasoning_gym"}
 INDEPENDENT_DERIVATION = (
     "Start an independent derivation from the exact prompt data. For a finite puzzle, make one concrete "
@@ -73,6 +74,8 @@ def admissible(row: dict) -> bool:
         return False
     turn = row["cut"]["turn"]
     family = row["family"]
+    if family == "swe_rebench" and (row.get("replay") or {}).get("git_base_only") is not True:
+        return False
     if family in MACHINE_FAMILIES | {"swe_rebench"} and (
         agentic.post_cut_shell_probe(row["messages"], turn)
         or any(
@@ -278,6 +281,7 @@ def repair_lane(
     prior: tuple[str, ...] = (),
     candidate_limit: int | None = None,
     retry_rollouts: frozenset[str] = frozenset(),
+    retry_checkpoint_rollouts: frozenset[str] = frozenset(),
     extra_guidance: str = "",
     repair_candidate: Callable[[dict, common.Endpoint, dict], tuple[dict, dict | None]] | None = None,
     text_budget: float | None = None,
@@ -342,6 +346,7 @@ def repair_lane(
     }
     done.difference_update(regenerate)
     done.difference_update(retry_rollouts - accepted_rollouts - attempted_here)
+    done.difference_update(retry_checkpoint_rollouts - accepted_rollouts)
     by_family = Counter(row["family"] for row in rows)
     reserved_families = Counter()
     reserved_tasks = Counter()
@@ -639,7 +644,10 @@ def report(lanes: list[str]) -> None:
 
 def export(lanes: list[str]) -> None:
     """Publish the checked corpus as a single versioned Parquet artifact."""
-    rows = sorted(accepted_rows(lanes), key=lambda row: row["accepted_at"])
+    rows = sorted(
+        (row for row in accepted_rows(lanes) if row["family"] not in QUARANTINED_FAMILIES),
+        key=lambda row: row["accepted_at"],
+    )
     rollout_ids = {row["rollout_id"] for row in rows}
     per_task = Counter(row["task_id"] for row in rows)
     per_family = Counter(row["family"] for row in rows)

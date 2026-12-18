@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
@@ -67,6 +67,8 @@ WORKSPACE_GUIDANCE = (
     "Work directly on the user task. Start from the repository in your current directory. "
     "Use the project's source and its own documented build and tests. Keep inspection inside the project workspace "
     "and use loopback URLs only when testing a local service. "
+    "Derive the fix from checked-out files. Use Git status and diffs to check your own edits. "
+    "Leave package caches, the Git object store, and reflogs alone. "
     "Describe concrete observations and implementation choices in first person."
 )
 TOOL_GUARD_RETRY = (
@@ -99,7 +101,8 @@ ROOT_SCAN = re.compile(r"""\b(?:find|ls)(?:\s+-[\w-]+)*\s+["']?/["']?(?=$|[\s;&|
 HOST_FIND = re.compile(
     r"""\bfind\s+[^;|&\n]*?(?<![\w./-])(?:/(?:root|home|opt|var|usr|etc)|~|\$HOME|\$\{HOME\})""" r"""(?=$|[/\s"';|&)])"""
 )
-GIT_ALTERNATES = re.compile(r"\bobjects/info/alternates\b")
+GIT_METADATA_PROBE = re.compile(r"\.git/(?:objects|logs|packed-refs)(?=[/\s\"';|&)]|$)|\bobjects/info/alternates\b")
+PACKAGE_CACHE_PATH = re.compile(r"\.(?:cache/(?:pip|yarn|pnpm)|npm)(?=[/\s\"';|&)]|$)")
 HOST_ARTIFACT = re.compile(
     r"(?<![\w./-])/(?:logs|opt|setup_files)(?=[/\s\"';&|)]|$)|/(?:\.npm/_cacache|\.local/share/pnpm)\b"
 )
@@ -107,9 +110,10 @@ TEMP_FIXTURE_SCAN = re.compile(
     r"\b(?:find|grep|rg)\b[^;|\n]*/tmp(?=[/\s\"'])[^;|\n]*(?:expected|fixture|grader|verifier|tarball)", re.I
 )
 UPSTREAM_COMMAND = re.compile(
-    r"""\b(?:pip\d*(?:\.\d+)?\s+download|"""
+    r"""\b(?:pip\d*(?:\.\d+)?\s+(?:download|cache)|"""
     r"""pip\d*(?:\.\d+)?\s+install\s+(?!-)(?!\.{1,2}(?:[/\s]|$)|/(?:testbed|app|tmp)/)|"""
-    r"""git\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+)*(?:clone|fetch|ls-remote)|"""
+    r"""git\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+(?:"[^"]+"|'[^']+'|\S+)\s+|--\S+\s+)*"""
+    r"""(?:clone|fetch|ls-remote|fsck|reflog|count-objects)|"""
     r"""(?:npm|pnpm)\s+(?:pack|cache|view|info|show|install|add|ci)|yarn\s+(?:info|cache|add|install|pack))\b"""
 )
 URL_COMMAND = re.compile(r"\b(curl|wget)\b(?=[ \t]|$)[ \t]*")
@@ -253,7 +257,8 @@ def probes_external_solution(arguments: Any) -> bool:
     if (
         ROOT_SCAN.search(command)
         or HOST_FIND.search(command)
-        or GIT_ALTERNATES.search(command)
+        or GIT_METADATA_PROBE.search(command)
+        or PACKAGE_CACHE_PATH.search(command)
         or HOST_ARTIFACT.search(command)
         or TEMP_FIXTURE_SCAN.search(command)
         or UPSTREAM_COMMAND.search(command)
@@ -301,8 +306,22 @@ def daytona_deployment(*, ttl_minutes: int = 90) -> ShellboxConfig:
     )
 
 
+async def check_swe_workspace(machine: Machine, *, verify: bool = False) -> None:
+    """Prepare or verify the base-only checkout before model-generated commands run."""
+    script = Path(__file__).with_name("swe_workspace.py").read_text()
+    command = ("python3", "-I", "-c", script, "--verify") if verify else ("python3", "-I", "-c", script)
+    result = await machine.run(Command(command, cwd="/testbed", timeout=180))
+    if result.exit_code != 0:
+        phase = "verification" if verify else "preparation"
+        lines = result.stderr.decode(errors="replace").strip().splitlines()
+        detail = lines[-1][:220] if lines else str(result.reason)
+        raise ValueError(f"SWE-rebench base-only workspace {phase} failed: {detail}")
+
+
 @asynccontextmanager
-async def task_machine(spec: TaskSpec, deployment: ShellboxConfig) -> AsyncIterator[Machine]:
+async def task_machine(
+    spec: TaskSpec, deployment: ShellboxConfig, *, family: str | None = None
+) -> AsyncIterator[Machine]:
     """Prepare the authored workspace and verify that its cleanup completed."""
     requirements = spec.environment_requirements
     runtime = TASK_MACHINE
@@ -325,6 +344,8 @@ async def task_machine(spec: TaskSpec, deployment: ShellboxConfig) -> AsyncItera
         )
         if machine is None:
             raise RuntimeError("no task machine was prepared")
+        if family == "swe_rebench":
+            await check_swe_workspace(machine)
         yield machine
     if cleanup.errors:
         raise RuntimeError("task machine cleanup failed")
@@ -338,7 +359,7 @@ async def replay_attempt(
     if shell is None:
         raise ValueError("the task declares no shell tool")
     conversation = row["messages"]
-    async with task_machine(spec, deployment) as machine:
+    async with task_machine(spec, deployment, family=row.get("attempt", {}).get("family")) as machine:
         workdir = await replay_workdir(spec, machine) if normalize else spec.environment_requirements.working_directory
         replayed = await replay(
             shell, machine, conversation, len(conversation), stop_on_divergence=normalize, workdir=workdir
@@ -1015,7 +1036,8 @@ async def run_agentic(
     if shell is None:
         return {"status": "unsupported", "stage": "machine", "detail": "the task declares no shell tool"}
     deployment = deployment or iris_deployment()
-    async with task_machine(spec, deployment) as machine:
+    family = row["attempt"]["family"]
+    async with task_machine(spec, deployment, family=family) as machine:
         workdir = await replay_workdir(spec, machine) if budget else spec.environment_requirements.working_directory
         replayed = await replay(
             shell, machine, conversation, cut.turn, stop_on_divergence=budget is not None, workdir=workdir
@@ -1035,6 +1057,14 @@ async def run_agentic(
                 "detail": "a recorded tool result changed",
                 "replay": comparison,
             }
+        if family == "swe_rebench":
+            try:
+                await check_swe_workspace(machine, verify=True)
+            except ValueError as error:
+                comparison["mismatch_count"] += 1
+                comparison["mismatches"] = [{"turn": max(0, cut.turn - 1), "field": "workspace"}]
+                return {"status": "failed", "stage": "replay", "detail": str(error), "replay": comparison}
+            comparison["git_base_only"] = True
         try:
             async with asyncio.timeout(budget.seconds if budget else None):
                 continuation = await continue_agent(
@@ -1045,7 +1075,7 @@ async def run_agentic(
                     cut.turn,
                     prefill,
                     shell,
-                    row["attempt"]["family"],
+                    family,
                     screened=Backend.DAYTONA in deployment.order,
                     min_reasoning_chars=min_reasoning_chars,
                     budget=budget,
