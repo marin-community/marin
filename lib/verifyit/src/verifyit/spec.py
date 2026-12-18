@@ -306,8 +306,8 @@ class StdioSpec:
     """Run the submission against hidden cases; every case must pass.
 
     ``SHELL`` runs ``command`` with each case's stdin and compares its stdout. ``PYTHON_CASES``
-    grades the answer's program against a LiveCodeBench case document in an isolated child, accepting
-    stdin and function-call cases and keeping the expected outputs out of the child's reach.
+    grades the program in the answer file against a LiveCodeBench case document: a child receives
+    only the case input, and stdin and function-call cases must all pass.
     """
 
     command: str = ""

@@ -34,6 +34,8 @@ def grade(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Reward:
         raise InvalidTask(f"unknown stdio runner {spec.runner!r}")
     if not spec.command.strip():
         raise InvalidTask("a shell stdio task requires a command")
+    if spec.output is not None:
+        raise InvalidTask("a shell stdio task reads no answer file")
     _validate_comparison(spec)
     cases = _cases(tests_dir / spec.cases)
     if len(cases) < spec.min_cases:
@@ -85,16 +87,24 @@ def _grade_python_cases(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Re
     """Run the answer's program over a LiveCodeBench case document."""
     if spec.output is None:
         raise InvalidTask("python-case grading requires an answer file")
-    if spec.command or spec.build or spec.special_judge:
-        raise InvalidTask("python-case grading takes no command, build or special judge")
+    if (
+        spec.command
+        or spec.build
+        or spec.special_judge
+        or spec.compare is not Compare.TOKENS
+        or spec.float_tolerance != 1e-6
+    ):
+        raise InvalidTask("python-case grading takes no command, build, special judge or shell comparison")
     cases_path = tests_dir / spec.cases
     if not cases_path.is_file():
         raise InvalidTask(f"case document not found: {cases_path}")
     try:
         source = json.loads(read_text(cases_path))
-        cases = json.loads(normalize_cases(source))
+        cases = json.loads(_livecodebench().normalize_lcb_ground_truth(source))
     except ValueError as error:
         raise InvalidTask(f"case document is not a valid LiveCodeBench layout: {error}") from error
+    if len(cases) < spec.min_cases:
+        raise InvalidTask(f"python-case grading needs at least {spec.min_cases} cases, found {len(cases)}")
     timeout = int(spec.per_case_timeout)
     if float(timeout) != spec.per_case_timeout or timeout < 1:
         raise InvalidTask("the python-case runner takes a whole number of seconds per case")
@@ -105,11 +115,6 @@ def _grade_python_cases(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Re
     if code is None:
         return scored(0.0, reason="missing_code")
     return scored(reward, reason="pass" if reward == 1.0 else "failed_tests", total=len(cases))
-
-
-def normalize_cases(source: object) -> str:
-    """The evaluator's canonical JSON for a task's case document."""
-    return _livecodebench().normalize_lcb_ground_truth(source)
 
 
 def _livecodebench():

@@ -35,6 +35,7 @@ from verifyit.spec import (
     GotestSpec,
     JudgeSpec,
     JunitSpec,
+    ProgramRunner,
     PytestSpec,
     ScriptSpec,
     Spec,
@@ -501,7 +502,7 @@ def _require_finite_json(value: JsonValue) -> None:
 def verifyit_answer_file(spec: Spec) -> str | None:
     """The file a verifyit mode reads its answer from, or ``None`` for a workspace mode."""
     if isinstance(spec, StdioSpec):
-        return spec.output
+        return spec.output if spec.runner is ProgramRunner.PYTHON_CASES else None
     if isinstance(spec, PytestSpec | JunitSpec | GotestSpec):
         return None
     if isinstance(spec, ScriptSpec):

@@ -7,7 +7,6 @@ import importlib.util
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -91,9 +90,7 @@ class Solution:
         return _Int(0)"""
 
 
-def livecodebench_reward(
-    tmp_path: Path, cases: list[dict], program: str, total_timeout_seconds: float | None = None
-) -> float:
+def livecodebench_reward(cases: list[dict], program: str, total_timeout_seconds: float | None = None) -> float:
     missing = [module for module in LIVECODEBENCH_REQUIRES if importlib.util.find_spec(module) is None]
     if missing:
         pytest.skip(f"evaluator modules absent locally: {', '.join(missing)}")
@@ -137,13 +134,13 @@ def livecodebench_reward(
     ],
 )
 def test_livecodebench_program_cannot_read_expected_outputs_or_decide_comparisons(
-    cases: list[dict], program: str, reward: float, tmp_path: Path
+    cases: list[dict], program: str, reward: float
 ):
-    assert livecodebench_reward(tmp_path, cases, program) == reward
+    assert livecodebench_reward(cases, program) == reward
 
 
-def test_livecodebench_program_that_stalls_mid_message_fails_at_the_deadline(tmp_path: Path):
-    assert livecodebench_reward(tmp_path, STDIN_ADD, STALLS_MID_MESSAGE, total_timeout_seconds=10.0) == 0.0
+def test_livecodebench_program_that_stalls_mid_message_fails_at_the_deadline():
+    assert livecodebench_reward(STDIN_ADD, STALLS_MID_MESSAGE, total_timeout_seconds=10.0) == 0.0
 
 
 @pytest.mark.parametrize(
@@ -154,5 +151,5 @@ def test_livecodebench_program_that_stalls_mid_message_fails_at_the_deadline(tmp
     ],
     ids=["tuple_for_list", "list_of_numpy_integers"],
 )
-def test_livecodebench_return_value_compares_as_the_value_the_program_returned(program: str, tmp_path: Path):
-    assert livecodebench_reward(tmp_path, FUNCTIONAL_RANGE, program) == 1.0
+def test_livecodebench_return_value_compares_as_the_value_the_program_returned(program: str):
+    assert livecodebench_reward(FUNCTIONAL_RANGE, program) == 1.0

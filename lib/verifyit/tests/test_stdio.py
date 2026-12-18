@@ -237,15 +237,9 @@ def _python_case_task(tmp_path, answer: str | None):
 
 
 def _run_verifier(tmp_path, answer: str | None) -> dict:
-    tests = tmp_path / "tests"
-    tests.mkdir(parents=True)
-    (tests / "cases.json").write_text(json.dumps(CASES))
+    tests, workspace = _python_case_task(tmp_path, answer)
     spec = tests / "verifier.toml"
     spec.write_text('mode = "stdio"\nrunner = "python_cases"\ncases = "cases.json"\noutput = "/app/answer.txt"\n')
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    if answer is not None:
-        (workspace / "answer.txt").write_text(answer)
     logs = tmp_path / "logs"
     command = (
         "from verifyit.grade import main; raise SystemExit(main())",
