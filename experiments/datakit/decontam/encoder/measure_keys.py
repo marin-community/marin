@@ -22,7 +22,13 @@ from collections.abc import Iterator
 import pyarrow as pa
 from fray.types import ResourceConfig
 from marin.datakit.decon import KEYS_FILENAME, reference_shards
-from marin.datakit.decon_keys import MAX_DOC_CHARS, WINDOW, KeyTable, record_window_hashes
+from marin.datakit.decon_keys import (
+    MAX_DOC_CHARS,
+    KeyTable,
+    hashes_for_width,
+    is_cjk_only_width,
+    record_readings,
+)
 from marin.datakit.decon_tables import parquet_files, read_table, write_table
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
@@ -39,16 +45,21 @@ SAMPLE_ROWS_PER_SHARD = 400
 MEASURE_SEED = 7
 
 
-def make_measure(keys_path: str, output: str, width: int):
+def make_measure(keys_path: str, output: str):
     def measure(paths: Iterator[str], shard: ShardInfo) -> Iterator[dict]:
         keys = read_table(keys_path).to_pandas()
         keys = keys[keys["key1_hash"] != 0]
-        # Each key row stands for an item and the stream kind it was taken from.
-        entries = (keys["id"] + "\t" + keys["kind"]).to_numpy()
-        tables = {}
-        for name, column in (("first", "first_hash"), ("key1", "key1_hash"), ("key2", "key2_hash")):
-            present = (keys[column] != 0).to_numpy()
-            tables[name] = KeyTable(keys.loc[present, column].astype("uint64").to_numpy(), entries[present])
+        # Each key row stands for an item and the stream kind it was taken from, grouped by key width.
+        tables_by_width: dict[int, dict[str, KeyTable]] = {}
+        for w_raw, group in keys.groupby("width"):
+            w = int(w_raw)
+            entries = (group["id"] + "\t" + group["kind"]).to_numpy()
+            tables_by_width[w] = {}
+            for name, column in (("first", "first_hash"), ("key1", "key1_hash"), ("key2", "key2_hash")):
+                present = (group[column] != 0).to_numpy()
+                tables_by_width[w][name] = KeyTable(
+                    group.loc[present, column].astype("uint64").to_numpy(), entries[present]
+                )
         rng = random.Random(shard.shard_idx)
         for path in paths:
             started = time.monotonic()
@@ -63,15 +74,22 @@ def make_measure(keys_path: str, output: str, width: int):
                     continue
                 stats["records"] += 1
                 stats["chars"] += len(text)
-                hashes = record_window_hashes(text, width)
-                found = {name: table.found(hashes) for name, table in tables.items()}
-                first = {entry.split("\t")[0] for entry in tables["first"].items_of(found["first"])}
-                kind_of = {}
-                for entry in tables["key1"].items_of(found["key1"]):
-                    item, kind = entry.split("\t")
-                    kind_of.setdefault(item, kind)
+                readings_of = record_readings(text)
+                first: set[str] = set()
+                kind_of: dict[str, str] = {}
+                key2_items: set[str] = set()
+                for w, tables in tables_by_width.items():
+                    hashes = hashes_for_width(readings_of, w, is_cjk_only_width(w))
+                    if not len(hashes):
+                        continue
+                    found = {name: table.found(hashes) for name, table in tables.items()}
+                    first.update(entry.split("\t")[0] for entry in tables["first"].items_of(found["first"]))
+                    for entry in tables["key1"].items_of(found["key1"]):
+                        item, kind = entry.split("\t")
+                        kind_of.setdefault(item, kind)
+                    key2_items.update(entry.split("\t")[0] for entry in tables["key2"].items_of(found["key2"]))
                 items1 = set(kind_of)
-                either = items1 | {entry.split("\t")[0] for entry in tables["key2"].items_of(found["key2"])}
+                either = items1 | key2_items
                 for name, items in (("first", first), ("key1", items1), ("either", either)):
                     stats[f"{name}_records"] += bool(items)
                     stats[f"{name}_pairs"] += len(items)
@@ -116,7 +134,6 @@ def main() -> None:
     parser.add_argument("--input-root", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--ram", default="32g")
-    parser.add_argument("--width", type=int, default=WINDOW, help="key window width; the keys build's width")
     parser.add_argument("--seed", type=int, default=MEASURE_SEED, help="seed of the measure-shard draw")
     parser.add_argument("--per-source", type=int, default=1, help="measure shards drawn per source")
     args = parser.parse_args()
@@ -128,7 +145,7 @@ def main() -> None:
     logger.info("measure: %d shards", len(files))
     resources = ResourceConfig(cpu=1, ram=args.ram)
     context = ZephyrContext(name="decon-measure-keys", resources=resources, max_workers=len(files))
-    scan = make_measure(keys_path, args.output, args.width)
+    scan = make_measure(keys_path, args.output)
     outcome = context.execute(Dataset.from_list(files).map_shard(scan), map_task_resources=resources)
     logger.info("measure done: %d shards", len(outcome.results))
 

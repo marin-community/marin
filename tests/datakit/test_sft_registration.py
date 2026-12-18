@@ -192,6 +192,10 @@ def registration(tmp_path, request):
     for benchmark in ("aa", "uncheatable", "atlas_references", "core"):
         parquet(items_dir / f"{benchmark}.parquet", [{"id": f"{benchmark}-1", "eval": benchmark}])
     keys_file = parquet(paths[SftStage.DECON_KEYS] / "keys.parquet", [{"id": "aa-1", "kind": "question"}])
+    key_sets_file = parquet(
+        paths[SftStage.DECON_KEYS] / "key_sets.parquet",
+        [{"item": "aa-1", "hash": 1, "offset": 0, "width": 20, "count": 0}],
+    )
     locators_file = parquet(
         paths[SftStage.DECON_KEYS] / "locators.parquet",
         [
@@ -245,12 +249,13 @@ def registration(tmp_path, request):
             {
                 "keys_path": keys_file.uri,
                 "locators_path": locators_file.uri,
+                "key_sets_path": key_sets_file.uri,
                 "items_dir": str(items_dir),
                 "width": 20,
                 "counters": {"items": 4, "streams": 4, "keyed_items": 4, "reference_shards": 1},
             },
             [paths[SftStage.EVAL_ITEMS], paths[SftStage.NORMALIZE]],
-            config={"keys_version": 1, "shards_per_source": 2, "seed": 11, "width": 20},
+            config={"keys_version": 2, "shards_per_source": 2, "seed": 11, "width": 20},
         ),
         SftStage.DECON_SCAN: artifact(
             paths[SftStage.DECON_SCAN],
@@ -613,6 +618,7 @@ def test_registration_accepts_copied_relative_item_table_and_pt_key_deps(registr
     keys_record["result"]["items_dir"] = "eval_items/items"
     keys_record["result"]["keys_path"] = "decon_keys/keys.parquet"
     keys_record["result"]["locators_path"] = "decon_keys/locators.parquet"
+    keys_record["result"]["key_sets_path"] = "decon_keys/key_sets.parquet"
     stages[SftStage.DECON_KEYS] = json_file(Path(stages[SftStage.DECON_KEYS].uri), keys_record)
 
     receipt = qualify_sft_variant(plan.model_copy(update={"stages": stages}), str(root / "copied-receipt.json"))
