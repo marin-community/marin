@@ -67,7 +67,9 @@ Run every step; each produces evidence for the PR.
    `--model qwen3-0.6b --evals <key> --limit 50 --version dev --dry-run`.
    Use `--evaluation-config` when the selection needs a separate run settings
    file. Remove `--dry-run` to submit. For CoreWeave, add `--platform gpu
-   --accelerator H100x1 --federated_cluster cw-us-east-02a`.
+   --accelerator H100x1 --federated_cluster cw-us-east-02a`. The orchestrator
+   job is tagged `evaluation`; add `--tracking-gh-issue <owner>/<repo>#<n>`
+   when the benchmark has an issue.
    Follow `use-iris` for job monitoring with a bounded wait. Confirm with
    `cli scores` that every selected item is scored and no infrastructure
    errors remain.
