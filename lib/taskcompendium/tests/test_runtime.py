@@ -28,6 +28,7 @@ from shellbox.machine import (
     ExitReason,
     HostImage,
     MachineSpec,
+    PackageSpec,
     Result,
     UnsupportedMachineSpec,
 )
@@ -82,6 +83,7 @@ from taskcompendium.pipeline.models import CheckStatus, RawRow
 from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime import grading as grading_runtime
 from taskcompendium.runtime.grading import (
+    RUNTIME_PACKAGES_DIR,
     SPEC_PATH,
     STAGING_ARCHIVE,
     _relay_script_judge,
@@ -977,3 +979,61 @@ async def test_script_judge_relay_rewrites_reasoning_effort_for_chat_and_respons
             },
         ),
     ]
+
+
+@pytest.mark.asyncio
+async def test_package_spec_verifyit_grader_stages_runtime_and_pythonpath():
+    source = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.SHELL_SIMULATOR,
+        package_spec=PackageSpec(pypi_packages=()),
+    )
+    package = verifyit_package(ExactSpec(expected=("42",)), placement=GraderMachine(environment=environment))
+    task = TaskSpec(
+        id="shellsim-verifyit-0",
+        source=source,
+        context=ConversationInput(events=(TextMessage(role="user", content="Answer?"),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=package.grader,
+        resources=ResourceGroups(verifier=package.resources),
+    )
+    attempt = GradingAttempt(
+        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="42")))
+    )
+
+    class PackageMachine(FileMachine):
+        def __init__(self):
+            super().__init__()
+            self.commands: list[Command] = []
+
+        async def run(self, command: Command):
+            self.commands.append(command)
+            if command.argv[:2] == ("python3", "-c"):
+                self.files["/logs/verifier/verdict.json"] = b'{"reward": 1.0, "status": "scored", "detail": {}}'
+                return EXITED
+            return await super().run(command)
+
+    class PackageMachines(FileMachines):
+        backend = Backend.SHELLSIM
+
+        def matches(self, spec: MachineSpec) -> bool:
+            return isinstance(spec.source, PackageSpec)
+
+        async def create(self, spec: MachineSpec):
+            machine = PackageMachine()
+            self.machines.append(machine)
+            return machine
+
+    factory = PackageMachines()
+    result = await grade_in_sandbox(
+        task, attempt, ShellboxContext((factory,)), MachineSpec(PackageSpec(pypi_packages=()))
+    )
+
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
+    machine = factory.machines[0]
+    assert isinstance(machine, PackageMachine)
+    assert f"{RUNTIME_PACKAGES_DIR}/verifyit/grade.py" in machine.files
+    verifyit_command = next(cmd for cmd in machine.commands if cmd.argv[:2] == ("python3", "-c"))
+    assert verifyit_command.env["PYTHONPATH"] == RUNTIME_PACKAGES_DIR
