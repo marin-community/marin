@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { hasRolloutDetail } from './rolloutLinks.js';
-import { LiveStatus, runPollMs, usePoll } from './Live.jsx';
+import { LiveStatus, usePoll } from './Live.jsx';
 import { Flow } from './Flow.jsx';
 import { InspectorCard, MetricsProgress } from './Inspector.jsx';
 import { NodeInfo } from './NodeInfo.jsx';
@@ -9,7 +9,7 @@ import { ChartLegend, FlowLegend, TimeLegend } from './Legends.jsx';
 import {
   BACKGROUND_READ_PAUSE_MS, cards, deferredCards, DISPATCH_DETAIL_CARD, FIRST_SAMPLE_BATCH_SIZE, FLEET_CARD,
   flowGraph, GRAPH_SAMPLE_LIMIT, inferenceMetricCards, inferenceTabGroups, metricCards, MAX_WINDOW_ROWS, MIN_WINDOW_MS,
-  RAW_METRIC_WINDOW_MS, ROLLOUT_CARD, rolloutCards, SAMPLE_BATCH_SIZE,
+  RAW_METRIC_WINDOW_MS, ROLLOUT_CARD, rolloutCards, RUN_POLL_MS, SAMPLE_BATCH_SIZE,
 } from './contracts.js';
 import { cardsWithSamples, elapsed, hasValues, shortName, utc } from './display.js';
 import {
@@ -345,7 +345,7 @@ function useRunRefresh(resolved, overview, navigation, enabled, detailRequest, o
   const key = resolved && view + resolved.run.id + date;
   const follow = enabled && resolved && resolved.run.end_ms == null && !(view === 'rollouts' && detail);
   useEffect(() => setStatus(null), [key]);
-  const busy = usePoll(follow && view !== 'buffer' ? key : null, view === 'rollouts' ? 60000 : runPollMs, async (signal) => {
+  const busy = usePoll(follow && view !== 'buffer' ? key : null, view === 'rollouts' ? 60000 : RUN_POLL_MS, async (signal) => {
     try {
       await detailRequest.current?.done;
       if (signal.aborted) return;

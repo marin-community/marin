@@ -4,8 +4,6 @@ import { elapsed, number, utc } from './display.js';
 
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 
-export const runPollMs = 15000;
-
 // Schedule from completion so a slow read never queues more work.
 export function usePoll(key, delay, read, immediate = false) {
   const tick = useEffectEvent(read);
