@@ -275,9 +275,12 @@ def repair_lane(
     total_limit: int | None = None,
     checkpoint_size: int = CHECKPOINT,
     extra_pending: int = 0,
+    storage_root: str = ROOT,
+    endpoint_record: str | None = None,
+    task_cap: int = TASK_CAP,
 ) -> None:
     """Run a bounded queue with acceptance reservations and restartable compact receipts."""
-    prefix = f"{ROOT}/{name}"
+    prefix = f"{storage_root}/{name}"
     worker = repair_candidate or partial(attempt, extra_guidance=extra_guidance)
 
     def run_candidate(row: dict, endpoint: common.Endpoint) -> tuple[dict, dict | None]:
@@ -286,7 +289,7 @@ def repair_lane(
         with common.text_candidate_budget(text_budget):
             return worker(row, endpoint, references)
 
-    endpoints = common.read_endpoints()
+    endpoints = [common.read_endpoint_record(endpoint_record)] if endpoint_record else common.read_endpoints()
     accepted = Counter()
     per_task = Counter()
     done = set()
@@ -295,7 +298,7 @@ def repair_lane(
     attempted_quality = defaultdict(int)
     attempted_here = set()
     chunk = 0
-    lane_prefixes = [*(f"{ROOT}/{lane}" for lane in prior), prefix]
+    lane_prefixes = [*(f"{storage_root}/{lane}" for lane in prior), prefix]
     for lane_prefix in lane_prefixes:
         for path in sorted(str(path) for path in common.StoragePath(f"{lane_prefix}/accepted/*.jsonl.gz").glob()):
             if lane_prefix == prefix:
@@ -364,7 +367,7 @@ def repair_lane(
                 family, task = row["family"], row["task_id"]
                 if (
                     accepted[family] >= limits[family]
-                    or per_task[task] >= TASK_CAP
+                    or per_task[task] >= task_cap
                     or (total_limit is not None and accepted.total() >= total_limit)
                 ):
                     if row["rollout_id"] in regeneration_pending:
@@ -374,7 +377,7 @@ def repair_lane(
                 if (
                     len(pending) >= workers
                     or accepted[family] + reserved_families[family] >= limits[family]
-                    or per_task[task] + reserved_tasks[task] >= TASK_CAP
+                    or per_task[task] + reserved_tasks[task] >= task_cap
                     or (total_limit is not None and accepted.total() + len(pending) >= total_limit + extra_pending)
                 ):
                     deferred.append(row)
@@ -428,7 +431,9 @@ def repair_lane(
                 receipts.clear()
                 keep.clear()
                 chunk += 1
-                if (len(endpoints) == 1 and name == "text") or (text_budget and chunk % CHECKPOINT == 0):
+                if endpoint_record is None and (
+                    (len(endpoints) == 1 and name == "text") or (text_budget and chunk % CHECKPOINT == 0)
+                ):
                     endpoints = common.read_endpoints()
                 if regeneration_finished:
                     print("BLOCK1_REGEN_DONE", json.dumps(regeneration_totals), flush=True)
