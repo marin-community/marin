@@ -5,7 +5,9 @@
 
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
+    acecode_89k,
     big_math,
+    bixbench_instruction_following_fixes,
     campaign_releases,
     facet_terminal,
     fweindel,
@@ -13,12 +15,15 @@ from experiments.post_training.task_curation.datasets import (
     nemo_tool_calls,
     structure_closure,
     taskforge,
+    terminus_pivot,
+    terminus_pivot_v2,
     thoughtcrime,
     unconverted,
     workplace,
 )
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
+from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lean import goedel as lean_goedel
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
@@ -60,6 +65,7 @@ def all_sources() -> dict[str, RlDataSource]:
             evaluation_sources.setdefault(source.info.id, source)
     sources = [
         *evaluation_sources.values(),
+        acecode_89k.source(),
         leetcode_dataset.source(),
         *skyrl_math.sources(),
         *big_math.sources(),
@@ -92,10 +98,14 @@ def all_sources() -> dict[str, RlDataSource]:
         *workplace.sources(),
         *facet_terminal.sources(),
         *fweindel.sources(),
+        *genomeqa.sources(),
         *swe_rebench_sealed.sources(),
+        *terminus_pivot.sources(),
+        *terminus_pivot_v2.sources(),
         *structure_closure.sources(),
         *thoughtcrime.sources(),
         *taskforge.sources(),
+        *bixbench_instruction_following_fixes.sources(),
         *nemo_tool_calls.sources(),
         *campaign_releases.sources(),
         *unconverted.sources(),

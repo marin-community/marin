@@ -15,6 +15,7 @@ from haliax.quantization import Fp8DotGeneralOp
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 
 from levanter.grad_accum import microbatched
+from levanter.utils.types import LossAux
 from levanter.testing.devices import use_test_devices
 from levanter.testing.helpers import use_test_mesh
 
@@ -56,7 +57,7 @@ def test_accumulate_gradients_sharded(parallelism, accum_steps):
     mlp = Mlp.init(In, Out, Mid, key=jax.random.PRNGKey(0))
 
     def loss_fn(mlp, x):
-        return mlp(x).mean().scalar(), {}
+        return mlp(x).mean().scalar(), LossAux({})
 
     x = hax.random.normal(jax.random.PRNGKey(0), (Batch, In))
 
@@ -110,7 +111,7 @@ def test_accumulate_fp8_gradients_preserves_largest_amax_and_scale():
     axis_mapping = {"Batch": ResourceAxis.DATA}
 
     def loss_fn(model, inputs):
-        return hax.mean(model(inputs) ** 2).scalar(), {}
+        return hax.mean(model(inputs) ** 2).scalar(), LossAux({})
 
     @hax.partitioning.named_jit(axis_resources=axis_mapping)
     def accumulated_grads(model, inputs):
@@ -142,7 +143,7 @@ def test_microbatch_explicit_batch_and_context_sharding_matches_full_batch():
             weight = hax.shard(hax.named(jnp.arange(8, dtype=jnp.float32) / 8, Pos))
 
             def objective(w, x):
-                return hax.mean(hax.square(w * x)).scalar(), {}
+                return hax.mean(hax.square(w * x)).scalar(), LossAux({})
 
             gradient = eqx.filter_value_and_grad(objective, has_aux=True)
             accumulated = microbatched(gradient, Batch, 4, mapping, mapping)
