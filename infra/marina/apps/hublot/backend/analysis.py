@@ -25,7 +25,16 @@ from finestore.rl.run_records import METRICS_TABLE, read_attempts
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from .analysis_findings import summarize_findings
-from .analysis_funnel import CellKey, Stage, StageCell, StageOutcome, stage_cells, stage_outcome, summarize_funnel
+from .analysis_funnel import (
+    CellKey,
+    Stage,
+    StageCell,
+    StageOutcome,
+    low_coverage_steps,
+    stage_cells,
+    stage_outcome,
+    summarize_funnel,
+)
 from .analysis_records import (
     FATE_TABLE,
     PRODUCER,
@@ -59,7 +68,7 @@ from .rollouts import RunLookup, _conversation_counts, _summary_rows
 
 _ROW_LIMIT = 50_000
 _REFRESH_SECONDS = 60
-_RESPONSE_FORMAT = 4
+_RESPONSE_FORMAT = 5
 _MISMATCH = "policy/mismatch/"
 _TOKEN_AGE = "async/staleness_tokens_"
 _MISMATCH_FIELDS = {
@@ -395,6 +404,10 @@ class Dataset:
             "unit_ppo_ratio": bool(unit_ratios) and all(unit_ratios),
             "updates": [row.model_dump() for row in self.updates],
         }
+
+    @cached_property
+    def trainer_report(self) -> str:
+        return _compact_json(self.trainer_signals | {"lag_low_coverage_steps": low_coverage_steps(self.cells)})
 
     @cached_property
     def policy_health(self) -> dict:
@@ -1049,9 +1062,7 @@ def analysis_router(
     @router.get("/trainer")
     def trainer(request: Request, key: Annotated[RunLookup, Depends(lookup)], revision: str | None = None) -> Response:
         data = get_data(key, revision)
-        return _revision_response(
-            request, data, lambda: _compact_json(data.trainer_signals), pinned=revision is not None
-        )
+        return _revision_response(request, data, lambda: data.trainer_report, pinned=revision is not None)
 
     @router.get("/stops")
     def stops(

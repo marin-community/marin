@@ -3,7 +3,7 @@ import { Chart, display, groupLabel, Keys, label, line, Missing, Panel, percent,
 import { largestExcess, share, STAGES } from './findingLabels.js';
 import { GRAD_SPIKE_Z, VERL_ESS, VERL_KL } from './runHealth.js';
 import { groupSmallSegments } from './barGeometry.js';
-import { summarizePolicyLag } from './policyLag.js';
+import { lagResumeChange, summarizePolicyLag } from './policyLag.js';
 import { PolicyLag } from './PolicyLag.jsx';
 
 const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -222,8 +222,8 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain,
   const tisValues = tis[0].data.map(([, value]) => value).filter((value) => value != null).sort((a, b) => a - b);
   const cap = data.tis_caps.length ? data.tis_caps : data.recipe_tis_cap != null ? [data.recipe_tis_cap] : [];
   const byRollout = data.lag_unit === 'rollouts';
-  const lag = useMemo(() => summarizePolicyLag(data.lag_events, data.updates, lagSelection),
-    [data.lag_events, data.updates, lagSelection]);
+  const lag = useMemo(() => summarizePolicyLag(data.lag_events, data.updates, lagSelection, data.lag_low_coverage_steps),
+    [data.lag_events, data.updates, lagSelection, data.lag_low_coverage_steps]);
   const tokenAge = useMemo(() => [['Mean', data.token_age.mean], ['Maximum', data.token_age.max]].flatMap(([name, points]) => {
     if (!points?.length) return [];
     const recorded = new Map(points);
@@ -247,11 +247,13 @@ export const Mismatch = memo(function Mismatch({ data, inspect, scatter, domain,
     : metric === 'ess_fraction' && minimum < VERL_ESS
       ? `Effective sample size fell to ${percent(minimum)} of the batch.`
       : null;
-  const takeaway = lag.total ? `${share(lag.older, lag.total)} of consumed ${data.lag_unit} used an older model version. Typical lag ${lag.median}.`
+  const change = lagResumeChange(lag, data.boundaries, data.lagWindow);
+  const trend = change ? ` Lag 8+ share ${change.after > change.before ? 'rose' : 'fell'} from ${share(change.before, 1)} to ${share(change.after, 1)} after resume ${change.resume}.` : '';
+  const takeaway = lag.total ? `${share(lag.older, lag.total)} of consumed ${data.lag_unit} used an older model version. Typical lag ${lag.median}.${trend}`
     : 'No policy lag observations in this range.';
   return <Panel id="analysis-mismatch" title="How closely do sampling and training agree?"
     guide="Lag counts model versions. Mismatch compares the sampler’s probabilities with the trainer’s."
-    help={data.unit_ppo_ratio ? 'Recorded updates use one optimizer step per batch and a PPO ratio of 1.' : undefined}
+    help={`Lag change compares recorded shares within ${data.lagWindow} steps either side of the resume, excluding low stage coverage.${data.unit_ppo_ratio ? ' Recorded updates use one optimizer step per batch and a PPO ratio of 1.' : ''}`}
     takeaway={takeaway}>
     <PolicyLag stats={lag} selection={lagSelection} unit={data.lag_unit} boundaries={data.boundaries}
       inspect={byRollout ? inspect : undefined} runDomain={domain} />

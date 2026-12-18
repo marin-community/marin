@@ -445,6 +445,7 @@ def test_analysis_keeps_stage_denominators_and_reads_one_flagged_trace(monkeypat
         code, math, unknown = api.get("/analysis/slices", params=scope).json()["rows"]
         stops = api.get("/analysis/stops", params=scope).json()
         trainer_signals = api.get("/analysis/trainer", params=KEY | pin).json()
+        assert trainer_signals["lag_low_coverage_steps"] == [6]
         assert trainer_signals["lag_unit"] == "rollouts"
         assert trainer_signals["lag_events"] == [
             {"step": 7, "lag": 2, "count": 2},
@@ -834,6 +835,7 @@ def test_analysis_uses_prior_attempts_for_the_filtered_robust_gradient(tmp_path,
     assert [(row["name"], row["generated"]) for row in full["findings"]["matrix"]["source"]] == [(source, 2), (other, 1)]
     pin = {"revision": full["revision"]}
     trainer = api.get("/analysis/trainer", params=KEY | pin).json()
+    assert trainer["lag_low_coverage_steps"] == [5, 6, 7]
     assert trainer["lag_unit"] == "groups"
     assert trainer["lag_events"] == [
         {"step": 5, "lag": 7, "count": 2},

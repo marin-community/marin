@@ -219,7 +219,9 @@
 }
 .analysis-lag-distribution > div:last-child { box-shadow: none; }
 .analysis-lag-remainder { margin-top: 5px; }
-.analysis-optimizer .analysis-policy-lag .analysis-chart { height: 200px; }
+.analysis-lag-key { display: inline-block; white-space: nowrap; }
+.analysis-lag-key i { display: inline-block; width: 9px; height: 9px; border: 1px solid #9aacbc; border-radius: 2px; margin-right: 3px; }
+.analysis-optimizer .analysis-policy-lag .analysis-chart { height: 252px; }
 @media (min-width: 1200px) {
   #analysis-health .analysis-subgrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }

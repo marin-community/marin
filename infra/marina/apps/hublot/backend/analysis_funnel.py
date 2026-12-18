@@ -237,6 +237,23 @@ def stage_cells(
     return cells
 
 
+def low_stage_coverage(unknown: int, archived: int) -> bool:
+    return unknown * 2 > archived
+
+
+def low_coverage_steps(cells: Mapping[CellKey, StageCell]) -> list[int]:
+    """Lease steps where over half of archived rollouts lack stage evidence."""
+    archived: Counter[int] = Counter()
+    unknown: Counter[int] = Counter()
+    for (step, _, _, outcome), cell in cells.items():
+        if step is None:
+            continue
+        archived[step] += cell.cost.rollouts
+        if outcome.missing_record or outcome.stage is Stage.UNKNOWN:
+            unknown[step] += cell.cost.rollouts
+    return sorted(step for step, count in archived.items() if low_stage_coverage(unknown[step], count))
+
+
 def summarize_funnel(cells: Mapping[CellKey, StageCell]) -> dict:
     generated = Volume()
     stage_totals: dict[Stage, Volume] = defaultdict(Volume)
@@ -293,7 +310,7 @@ def summarize_funnel(cells: Mapping[CellKey, StageCell]) -> dict:
                 "step": step,
                 **{kind: value.pair() for kind, value in totals.items()},
                 "evidenced": [archived.rollouts - unknown.rollouts, archived.tokens - unknown.tokens],
-                "low_coverage": unknown.rollouts * 2 > archived.rollouts,
+                "low_coverage": low_stage_coverage(unknown.rollouts, archived.rollouts),
             }
         )
     return {

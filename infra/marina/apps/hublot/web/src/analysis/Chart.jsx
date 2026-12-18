@@ -82,9 +82,12 @@ export function Chart({ title, series, select, x = 'Lease step', y = '', ratio =
   domain, boundaries = EMPTY, labelResumes = false, directLabels = false, tooltip, max, colors = palette }) {
   const element = useRef(null);
   const hits = useRef([]);
+  const touch = useRef(false);
+  const tapped = useRef(null);
   const [size, setSize] = useState(null);
   const [active, hover] = useState(null);
   const tipId = useId();
+  const area = series.some((row) => row.type === 'area');
   useEffect(() => {
     const canvas = element.current;
     const resize = new ResizeObserver(([{ contentRect }]) => {
@@ -104,6 +107,12 @@ export function Chart({ title, series, select, x = 'Lease step', y = '', ratio =
     if (!size?.width) return;
     const canvas = element.current;
     const points = [];
+    tapped.current = null;
+    if (area) {
+      hits.current = [];
+      hover(null);
+      canvas.dataset.painted = 'false';
+    }
     const drawing = drawChart(canvas, {
       ...size, domain, series, x, y, format: ratio ? (value) => axisPercent.format(value) : display, formatX: display,
       max, ratioAxis, threshold, colors,
@@ -122,7 +131,7 @@ export function Chart({ title, series, select, x = 'Lease step', y = '', ratio =
       queueRender(draw);
     }
     return queueRender(draw);
-  }, [size, series, x, y, ratio, ratioAxis, threshold, domain, boundaries, labelResumes, directLabels, max, colors]);
+  }, [size, series, x, y, ratio, ratioAxis, threshold, domain, boundaries, labelResumes, directLabels, max, colors, area]);
 
   function pointAt(event) {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -151,13 +160,24 @@ export function Chart({ title, series, select, x = 'Lease step', y = '', ratio =
     `${active.seriesName} · ${x} ${display(active.value[0])}\n${(ratio ? percent : display)(active.value[1])}`));
   const anchor = active && size ? Math.min(size.width - Math.min(218, size.width), active.x + 10) : 0;
   return <div className="analysis-chart-frame"><canvas ref={element} className="analysis-chart" role="img"
-    aria-label={title} aria-describedby={detail ? tipId : undefined} tabIndex={0} data-clickable={!!select} onPointerMove={move}
-    onPointerLeave={() => hover(null)} onBlur={() => hover(null)} onKeyDown={keyboard} onClick={(event) => {
+    aria-label={title} aria-describedby={detail ? tipId : undefined} tabIndex={0} data-clickable={!!select}
+    onPointerDown={(event) => { touch.current = event.pointerType === 'touch'; }}
+    onPointerMove={(event) => { if (!area || event.pointerType !== 'touch') move(event); }}
+    onPointerLeave={(event) => { if (!area || event.pointerType !== 'touch') hover(null); }}
+    onBlur={() => { tapped.current = null; hover(null); }} onKeyDown={keyboard} onClick={(event) => {
       const hit = pointAt(event);
+      if (area) {
+        hover(hit ?? null);
+        if (touch.current) {
+          if (hit && !hit.guide && tapped.current === hit) select?.(hit);
+          tapped.current = hit;
+          return;
+        }
+      }
       if (hit && !hit.guide) select?.(hit);
     }} />
     <p className="analysis-chart-wait" role="status">Drawing chart…</p>
-    {select && <small className="analysis-chart-action">Select a point to inspect.</small>}
+    {select && <small className="analysis-chart-action">{area ? 'Select a step to inspect. On touch, tap twice.' : 'Select a point to inspect.'}</small>}
     {detail && <div id={tipId} className="analysis-chart-tip" role="tooltip"
       style={{ left: Math.max(0, anchor), top: active.y < 90 ? active.y + 14 : undefined,
         bottom: active.y >= 90 ? size.height - active.y + 5 : undefined }}>{detail}</div>}

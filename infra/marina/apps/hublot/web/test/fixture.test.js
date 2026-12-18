@@ -12,7 +12,7 @@ import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLin
 import { cardCopy, trendText } from '../src/analysis/findingCopy.js';
 import { largestExcess } from '../src/analysis/findingLabels.js';
 import { optimizerHealth, policyHealth } from '../src/analysis/runHealth.js';
-import { summarizePolicyLag } from '../src/analysis/policyLag.js';
+import { lagAreaSeries, lagResumeChange, summarizePolicyLag } from '../src/analysis/policyLag.js';
 import { barCountForWidth, groupSmallSegments } from '../src/analysis/barGeometry.js';
 import { drawChart } from '../src/analysis/chartEngine.js';
 
@@ -20,7 +20,7 @@ test('policy lag uses exact count-weighted distances within the selected optimiz
   const events = [
     { step: 1, lag: 0, count: 2 }, { step: 1, lag: 5, count: 3 }, { step: 1, lag: 12, count: 1 },
     { step: 2, lag: 3, count: 1 }, { step: 2, lag: 8, count: 4 },
-    { step: 3, lag: 16, count: 1 },
+    { step: 4, lag: 16, count: 1 },
   ];
   const updates = [{ step: 1, timestamp_ms: 100 }, { step: 2, timestamp_ms: 200 }];
   const stats = summarizePolicyLag(events, updates, { first: 1, last: 2 });
@@ -36,7 +36,69 @@ test('policy lag uses exact count-weighted distances within the selected optimiz
   const timed = summarizePolicyLag(events, updates, { start_ms: 200, end_ms: 300 });
   assert.equal(timed.total, 5);
   assert.equal(timed.median, 8);
-  assert.equal(summarizePolicyLag(events, updates, { first: 4 }).mean, null);
+  assert.equal(summarizePolicyLag(events, updates, { first: 5 }).mean, null);
+
+  const full = summarizePolicyLag(events, updates, {}, [2]);
+  const areas = lagAreaSeries(full);
+  assert.deepEqual(full.steps.map(({ step, lowCoverage }) => [step, lowCoverage]),
+    [[1, false], [2, true], [4, false]]);
+  assert.deepEqual(areas.map(({ name }) => name), ['0', '3', '4–7', '8+']);
+  for (const [index, step] of [1, 2, 4].entries()) {
+    let cumulative = 0;
+    for (const area of areas) {
+      const point = area.data[index];
+      assert.equal(point.value[0], step);
+      assert.ok(Math.abs(point.bottom - cumulative) < 1e-12);
+      cumulative += point.value[1];
+    }
+    assert.ok(Math.abs(cumulative - 1) < 1e-12);
+  }
+  assert.equal(areas[0].data[0].value[1], 2 / 6);
+  assert.equal(areas.at(-1).data[1].value[1], 4 / 5);
+
+  const polygons = [], fades = [], hits = [];
+  let path;
+  const context = {
+    scale() {}, setLineDash() {}, beginPath() { path = []; },
+    moveTo(x, y) { path.push([x, y]); }, lineTo(x, y) { path.push([x, y]); },
+    closePath() {}, stroke() {}, fillText() {},
+    fill() { polygons.push(path.slice()); }, fillRect(x, y, width, height) { fades.push({ x, y, width, height }); },
+  };
+  const previous = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1 };
+  try {
+    for (const _ of drawChart({ getContext: () => context }, {
+      series: areas, domain: [.5, 4.5], width: 334, height: 252, x: 'Optimizer step', y: 'Share',
+      format: String, formatX: String, boundaries: [], colors: ['#125643'], max: 1,
+    }, hits)) {}
+    assert.deepEqual(hits.map(({ value }) => value[0]), [1, 2, 4]);
+    assert.ok(hits.every(({ width, height }) => width === 71 && height > 100));
+    assert.equal(polygons.length, 2 * areas.length);
+    for (const polygon of polygons) {
+      const xs = polygon.map(([x]) => x);
+      assert.ok(Math.max(...xs) <= 180.001 || Math.min(...xs) >= 250.999);
+    }
+    assert.equal(fades.length, 1);
+    assert.deepEqual([fades[0].x, fades[0].width], [hits[1].x, hits[1].width]);
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
+test('lag resume change weights covered windows and omits incomplete or steady comparisons', () => {
+  const events = [
+    { step: 1, lag: 0, count: 90 }, { step: 1, lag: 9, count: 10 },
+    { step: 2, lag: 0, count: 20 }, { step: 2, lag: 8, count: 30 },
+    { step: 3, lag: 10, count: 100 },
+    { step: 4, lag: 0, count: 12 }, { step: 4, lag: 8, count: 18 },
+    { step: 5, lag: 0, count: 28 }, { step: 5, lag: 8, count: 42 },
+  ];
+  const stats = summarizePolicyLag(events, [], {}, [3]);
+  assert.deepEqual(lagResumeChange(stats, [4], 3), { before: 40 / 150, after: 60 / 100, resume: 4 });
+  const narrow = summarizePolicyLag(events, [], { first: 2 }, [3]);
+  assert.equal(lagResumeChange(narrow, [4], 3), null);
+  const steady = summarizePolicyLag(events.map((row) => ({ ...row, lag: 0 })), [], {}, [3]);
+  assert.equal(lagResumeChange(steady, [4], 3), null);
 });
 
 test('small stack segments conserve counts and dense stop bins retain eight pixels at the final edge', () => {

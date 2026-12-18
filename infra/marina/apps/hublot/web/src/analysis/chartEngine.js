@@ -52,6 +52,54 @@ function fillHatch(ctx, left, top, width, height, color) {
   ctx.restore();
 }
 
+function* drawArea(ctx, row, px, py, start, end, color) {
+  const runs = [];
+  let run = null;
+  for (const point of row.data) {
+    const [step, share] = valueOf(point);
+    if (!Number.isFinite(share) || step < start || step > end) {
+      run = null;
+      continue;
+    }
+    if (!run || step !== valueOf(run.at(-1))[0] + 1) {
+      run = [];
+      runs.push(run);
+    }
+    run.push(point);
+  }
+  ctx.fillStyle = color;
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = .75;
+  const upper = (point) => py(point.bottom + valueOf(point)[1]);
+  const lower = (point) => py(point.bottom);
+  let lastPoint;
+  for (const points of runs) {
+    const first = points[0], last = points.at(-1);
+    const left = px(Math.max(start, valueOf(first)[0] - .5));
+    const right = px(Math.min(end, valueOf(last)[0] + .5));
+    ctx.beginPath();
+    ctx.moveTo(left, upper(first));
+    for (const [index, point] of points.entries()) {
+      if ((index & 63) === 0) yield;
+      ctx.lineTo(px(valueOf(point)[0]), upper(point));
+    }
+    ctx.lineTo(right, upper(last));
+    ctx.lineTo(right, lower(last));
+    for (let index = points.length - 1; index >= 0; index--) {
+      if ((index & 63) === 0) yield;
+      const point = points[index];
+      ctx.lineTo(px(valueOf(point)[0]), lower(point));
+    }
+    ctx.lineTo(left, lower(first));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    lastPoint = lower(last) - upper(last) >= 12 ? [right, (upper(last) + lower(last)) / 2] : null;
+    yield;
+  }
+  return lastPoint;
+}
+
 export function* drawChart(canvas, options, hits) {
   const { series, width, height, domain, x, y, format, colors, boundaries, labelResumes, directLabels, threshold, max, ratioAxis } = options;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
@@ -62,8 +110,10 @@ export function* drawChart(canvas, options, hits) {
   ctx.font = '11px system-ui, sans-serif';
   ctx.textBaseline = 'middle';
   ctx.lineWidth = 1;
-  const labelWidth = directLabels ? (width > 500 ? 126 : 74) : 0;
-  const left = 52, right = width - (ratioAxis ? 48 : 12) - labelWidth, top = labelResumes ? 38 : 25, bottom = height - 31;
+  const areas = series.filter((row) => row.type === 'area');
+  const labelWidth = directLabels ? (areas.length ? 58 : width > 500 ? 126 : 74) : 0;
+  const left = areas.length ? 38 : 52, right = width - (ratioAxis ? 48 : 12) - labelWidth;
+  const top = labelResumes ? 38 : 25, bottom = height - 31;
   const [xMin, xMax, yMin, yMax] = extents(series);
   const [start, end] = domain?.[0] < domain?.[1] ? domain : [xMin, xMax];
   const limit = Math.max(yMax, ...(threshold?.data ?? []).map((mark) => (mark.yAxis ?? 0) * 1.03));
@@ -87,6 +137,21 @@ export function* drawChart(canvas, options, hits) {
       ctx.fillText(from.name, (left + right) / 2, upper + 10);
     }
   }
+  const labels = [];
+  for (const [index, row] of areas.entries()) {
+    const color = row.itemStyle?.color ?? colors[index % colors.length];
+    const point = yield* drawArea(ctx, row, px, py, start, end, color);
+    if (labelWidth && point) labels.push({ name: row.name, color, point });
+  }
+  const areaPoints = areas[0]?.data ?? [];
+  ctx.fillStyle = '#ffffff80';
+  for (const point of areaPoints) {
+    const [step, share] = valueOf(point);
+    if (!point.lowCoverage || !Number.isFinite(share) || step < start || step > end) continue;
+    const from = px(Math.max(start, step - .5)), to = px(Math.min(end, step + .5));
+    ctx.fillRect(from, top, to - from, bottom - top);
+  }
+  ctx.lineWidth = 1;
   ctx.textAlign = 'right';
   ctx.fillStyle = '#52677a';
   for (const value of ticks) {
@@ -156,11 +221,18 @@ export function* drawChart(canvas, options, hits) {
   ctx.setLineDash([]);
   yield;
 
+  for (const point of areaPoints) {
+    const value = valueOf(point);
+    const [step, share] = value;
+    if (!Number.isFinite(share) || step < start || step > end) continue;
+    const from = px(Math.max(start, step - .5)), to = px(Math.min(end, step + .5));
+    hits.push({ x: from, y: top, width: to - from, height: bottom - top, data: point, value });
+  }
   const stacks = new Map();
-  const labels = [];
   const centers = [...new Set(series.filter((row) => row.type === 'bar').flatMap((row) => row.data.map((point) => valueOf(point)[0])))].sort((a, b) => a - b);
   const spacing = centers.reduce((gap, value, i) => i ? Math.min(gap, px(value) - px(centers[i - 1])) : gap, right - left);
   for (const [index, row] of series.entries()) {
+    if (row.type === 'area') continue;
     const color = row.itemStyle?.color ?? colors[index % colors.length];
     const barWidth = Math.min(row.barWidth ?? row.barMaxWidth ?? 12,
       spacing * 2 / 3, (right - left) / Math.max(1, centers.length));

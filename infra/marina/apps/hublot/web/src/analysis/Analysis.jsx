@@ -157,7 +157,7 @@ function Optimizer({ read, base, data, inspect, domain, evidence, setEvidence })
     if (evidence && revealEvidence(evidence)) setEvidence(null);
   }, [evidence, result.data, result.error, setEvidence]);
   const signals = result.data ? { ...result.data, boundaries: data.boundaries,
-    scatter_available: data.scatter_available, producer: data.producer } : null;
+    lagWindow: data.findings.window, scatter_available: data.scatter_available, producer: data.producer } : null;
   const drill = useCallback((options) => inspect({ ...options, runWide: true }), [inspect]);
   const scatter = useMemo(() => data.scatter_available ? <Scatter read={read} base={query} inspect={drill} /> : null,
     [data.scatter_available, read, query, drill]);
