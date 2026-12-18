@@ -1,0 +1,22 @@
+{
+  "added_variants": [
+    "dense_synthetic"
+  ],
+  "base_sha": "e8eeba00da7aefd98b31620ad8d938e1d442d52d",
+  "head_sha": "7c625c756182558159e43bd10aafe10522639264",
+  "report_count": 1,
+  "reports": [
+    {
+      "closest_variant": "snowball_synthetic",
+      "distance_score": 618,
+      "report_relpath": "dense_synthetic/index.html",
+      "status_counts": {
+        "added": 2,
+        "changed": 2,
+        "removed": 1,
+        "unchanged": 1
+      },
+      "variant": "dense_synthetic"
+    }
+  ]
+}
