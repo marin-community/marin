@@ -7,14 +7,13 @@ from dataclasses import dataclass
 from typing import Callable, Protocol, Sequence
 
 import ray
-import torch
 from omegaconf import DictConfig
 from ray.util.placement_group import PlacementGroup, placement_group, remove_placement_group
 from transformers import PreTrainedTokenizerBase
 
 from marinskyrl.checkpoint_paths import POLICY_CHECKPOINT_SUBDIRECTORY, policy_export_path
 from skyrl_train import hf_model_io
-from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
+from skyrl_train.hf_export_schema import read_trainer_state
 from skyrl_train.tokenizer import tokenizer_from_config
 from skyrl_train.utils import get_ray_pg_ready_with_timeout
 from skyrl_train.io import io
@@ -112,16 +111,7 @@ class CheckpointExporter:
         self._tokenizer = tokenizer
 
     def _validate_checkpoint(self) -> None:
-        trainer_state_path = os.path.join(self._plan.checkpoint_path, TRAINER_STATE_FILENAME)
-        if not io.exists(trainer_state_path):
-            raise FileNotFoundError(f"completed checkpoint marker not found: {trainer_state_path}")
-        with io.open_file(trainer_state_path, "rb") as source:
-            trainer_state = torch.load(source, map_location="cpu", weights_only=False)
-        saved_step = trainer_state.get("global_step")
-        if saved_step != self._plan.step:
-            raise ValueError(
-                f"checkpoint step mismatch: requested global_step_{self._plan.step}, marker records {saved_step!r}"
-            )
+        read_trainer_state(self._plan.checkpoint_path, self._plan.step)
         if not io.exists(self._plan.policy_checkpoint_path):
             raise FileNotFoundError(f"policy checkpoint not found: {self._plan.policy_checkpoint_path}")
 
