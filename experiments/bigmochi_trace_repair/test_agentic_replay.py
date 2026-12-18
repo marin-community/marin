@@ -227,7 +227,17 @@ def test_pivot_checks_recorded_truncation_file_writes_and_runs(command, pivot, e
         ("find /app -name '*expected*'", "calibforge", False),
         ("cat /opt/verifier-deps/example", "calibforge", True),
         ("pip download example==1.2 --no-deps", "swe_rebench", True),
-        ("pip download --no-index --find-links ./wheels example", "swe_rebench", False),
+        ("pip download --no-index --find-links ./wheels example", "taskforge", True),
+        ("git -C /testbed ls-remote origin", "swe_rebench", True),
+        ("git clone https://example.invalid/repo", "swe_rebench", True),
+        ("git fetch origin", "calibforge", True),
+        ("npm view example version", "swe_rebench", True),
+        ("find /", "taskforge", True),
+        ("ls -la /logs /opt", "swe_rebench", True),
+        ("curl -fsS http://localhost:8000/health", "calibforge", False),
+        ("curl localhost:8000; wget https://example.invalid", "swe_rebench", True),
+        ("curl http://localhost.example.invalid", "swe_rebench", True),
+        ("wget -q 'http://[::1]:8000/health'", "taskforge", False),
         ("pytest tests/test_example.py", "swe_rebench", False),
     ],
 )
@@ -235,6 +245,15 @@ def test_external_solution_probe_keeps_ordinary_local_checks(command, family, bl
     call = {"function": {"arguments": {"command": command}}}
     issues = agentic.turn_validation_issues("", "I will check the input.", "", [call], family, screened=True)
     assert bool(issues) is blocked
+
+
+def test_shell_recheck_includes_later_calls_and_skips_archived_prefix():
+    def shell(command):
+        return {"role": "assistant", "tool_calls": [{"function": {"name": "shell", "arguments": {"command": command}}}]}
+
+    messages = [shell("ls /logs"), shell("pytest tests"), {"role": "tool"}, shell("git ls-remote origin")]
+    assert not agentic.post_cut_shell_probe(messages[:-1], 1)
+    assert agentic.post_cut_shell_probe(messages, 1)
 
 
 def test_rewind_jumps_before_the_earliest_divergent_command(monkeypatch):

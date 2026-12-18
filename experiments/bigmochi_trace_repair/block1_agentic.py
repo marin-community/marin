@@ -149,14 +149,7 @@ def try_trace(
         raw, compact, spec = block1.extract(candidate, references)
         if not block1.scope_ok(compact, machine=True):
             return {**receipt, "stage": "scope"}, None
-        if reviewed_maintenance and (
-            not block1_machine_audit.maintenance_scope_ok(compact)
-            or any(
-                agentic.probes_external_solution(call["arguments"], family)
-                for message in compact["messages"]
-                for call in agentic.calls_of(message)
-            )
-        ):
+        if reviewed_maintenance and not block1_machine_audit.maintenance_scope_ok(compact):
             return {**receipt, "stage": "scope"}, None
         if isinstance(spec.grader, NoGrader) or (compact.get("reference") or {}).get("reference_ok") is False:
             return {**receipt, "stage": "broken_task"}, None
@@ -252,7 +245,7 @@ def try_trace(
                 joined["continuation"].pop("prompt_tail_ids", None)
                 joined.pop("trace_text")
                 joined.update(repair_version="block1-agentic-rewind-v3", quality_version=block1.QUALITY_VERSION)
-                if not block1.admissible(joined):
+                if not block1.admissible(joined) or agentic.post_cut_shell_probe(joined["messages"], cut.turn):
                     trial["stage"] = "checkpoint_validation"
                     continue
                 kept_turns = sum(entry["role"] == "assistant" for entry in conversation[: cut.turn])
@@ -380,6 +373,7 @@ def full_block(
     lane: str,
     workers: int,
     excluded_pilot_rollouts: frozenset[str] = frozenset(),
+    recover_from: str | None = None,
 ) -> None:
     """Fill the sandbox allocation from reviewed tasks after a successful frozen rerun."""
     families = {row["family"] for row in cohort}
@@ -399,15 +393,19 @@ def full_block(
         for row in seed
         if row["rollout_id"] not in excluded_pilot_rollouts
         and not TRANSCRIPT_INDEX.search(row.get("rewrite") or "")
-        and not any(
-            agentic.probes_external_solution(call["arguments"], row["family"])
-            for message in row.get("messages", ())
-            for call in agentic.calls_of(message)
-        )
+        and not agentic.post_cut_shell_probe(row.get("messages", []), row.get("cut", {}).get("turn", 0))
     ]
     pilot_counts = Counter(row["family"] for row in seed)
-    if pilot_counts.keys() != families:
-        raise ValueError("every sandbox family needs an eligible pilot repair after review")
+    recovered = []
+    rejected_recovery = Counter()
+    if recover_from:
+        for row in block1.accepted_rows([recover_from]):
+            if row["rollout_id"] in pilot_seed_ids:
+                continue
+            if agentic.post_cut_shell_probe(row["messages"], row["cut"]["turn"]):
+                rejected_recovery[row["family"]] += 1
+                continue
+            recovered.append(row)
 
     if reviewed_tasks.keys() != families or any(not tasks for tasks in reviewed_tasks.values()):
         raise ValueError("reviewed task IDs are required for all sandbox families")
@@ -437,6 +435,8 @@ def full_block(
             {
                 "pilot": pilot,
                 "seed": pilot_counts,
+                "recovered": Counter(row["family"] for row in recovered),
+                "rejected_recovery": rejected_recovery,
                 "excluded_seed_rollouts": sorted(pilot_seed_ids - {row["rollout_id"] for row in seed}),
                 "limits": limits,
                 "candidates": len(candidates),
@@ -444,6 +444,7 @@ def full_block(
         ),
         flush=True,
     )
+    seed.extend(recovered)
     seed_path = f"{block1.ROOT}/{lane}/accepted/0000.jsonl.gz"
     if common.StoragePath(seed_path).exists():
         if {row["rollout_id"] for row in common.jsonl_gz(seed_path)} != {row["rollout_id"] for row in seed}:
@@ -475,9 +476,12 @@ def main() -> None:
     mode.add_argument("--scale-from")
     parser.add_argument("--reviewed-tasks", type=Path)
     parser.add_argument("--pilot-exclusions", type=Path)
+    parser.add_argument("--recover-from")
     args = parser.parse_args()
     if args.scale_from and (args.reviewed_tasks is None or args.lane in {LANE, args.scale_from}):
         parser.error("scaling requires --reviewed-tasks and a separate checkpoint lane")
+    if args.recover_from and (not args.scale_from or args.recover_from in {args.lane, args.scale_from}):
+        parser.error("recovery requires scaling from a distinct, finished checkpoint lane")
     logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     configure_coreweave_s3()
@@ -497,6 +501,7 @@ def main() -> None:
             pilot=args.scale_from,
             lane=args.lane,
             workers=args.workers,
+            recover_from=args.recover_from,
             excluded_pilot_rollouts=(
                 frozenset(json.loads(args.pilot_exclusions.read_text())) if args.pilot_exclusions else frozenset()
             ),

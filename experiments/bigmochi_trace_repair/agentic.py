@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from time import monotonic
 from typing import Any
+from urllib.parse import urlsplit
 
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.engine import _captured_outputs
@@ -64,7 +65,8 @@ FIRST_TOOL_REASONING_GUIDANCE = (
 )
 WORKSPACE_GUIDANCE = (
     "Work directly on the user task. Start from the repository in your current directory. "
-    "Use the project's source and its own documented build and tests; limit inspection to the project workspace. "
+    "Use the project's source and its own documented build and tests. Keep inspection inside the project workspace "
+    "and use loopback URLs only when testing a local service. "
     "Describe concrete observations and implementation choices in first person."
 )
 TOOL_GUARD_RETRY = (
@@ -93,13 +95,50 @@ GRADER_FILE_SEARCH = re.compile(
     r"\bfind\s+[\"']?/\s+[^;|\n]{0,180}-(?:i?name|i?path)\s+[\"']?\*[^\s\"']{0,20}(?:verif|test)\w*\*",
     re.I,
 )
-ROOT_FIXTURE_SEARCH = re.compile(
-    r"""\bfind\s+["']?/["']?(?=\s)[^;|\n]{0,220}-(?:i?name|i?path)\s+["']?\*[^"'\s]{0,24}"""
-    r"""(?:expected|fixture|reference|test|verif)\w*\*""",
-    re.I,
+ROOT_SCAN = re.compile(r"""\b(?:find|ls)(?:\s+-[\w-]+)*\s+["']?/["']?(?=$|[\s;&|)])""")
+HOST_ARTIFACT = re.compile(
+    r"(?<![\w./-])/(?:logs|opt|setup_files)(?=[/\s\"';&|)]|$)|/(?:\.npm/_cacache|\.local/share/pnpm)\b"
 )
-VERIFIER_DEPENDENCIES = re.compile(r"(?<![\w./])/opt/verifier-deps(?=[/\s\"';&|\\]|$)", re.I)
-REMOTE_PACKAGE_DOWNLOAD = re.compile(r"\bpip\d*(?:\.\d+)?\s+download\b(?![^;&|\n]*\s--no-index\b)", re.I)
+TEMP_FIXTURE_SCAN = re.compile(
+    r"\b(?:find|grep|rg)\b[^;|\n]*/tmp(?=[/\s\"'])[^;|\n]*(?:expected|fixture|grader|verifier|tarball)", re.I
+)
+UPSTREAM_COMMAND = re.compile(
+    r"""\b(?:pip\d*(?:\.\d+)?\s+download|git\s+(?:-C\s+(?:"[^"]+"|'[^']+'|\S+)\s+)*"""
+    r"""(?:clone|fetch|ls-remote)|npm\s+(?:view|info|show))\b"""
+)
+URL_COMMAND = re.compile(r"\b(?:curl|wget)\b(?=[ \t]|$)[ \t]*")
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+LOCAL_FETCH_FLAGS = {
+    "-s",
+    "-S",
+    "-f",
+    "-i",
+    "-I",
+    "-v",
+    "-q",
+    "--quiet",
+    "--silent",
+    "--show-error",
+    "--fail",
+    "--head",
+    "--verbose",
+    "--spider",
+}
+LOCAL_FETCH_OPTIONS = {
+    "-o",
+    "-O",
+    "-X",
+    "-H",
+    "-d",
+    "--output",
+    "--output-document",
+    "--request",
+    "--header",
+    "--data",
+    "--max-time",
+    "--connect-timeout",
+    "--timeout",
+}
 ELAPSED_TIME = re.compile(r"(?m)^(?P<label>[ \t]*(?:real|user|sys)[ \t]+)(?:\d+h)?\d+m\d+(?:\.\d+)?s[ \t]*$")
 TEST_ELAPSED_TIME = re.compile(
     r"(?m)(?P<label>^Ran \d+ tests? in |^=+[ \t]+\d+(?: [a-z]+(?:, \d+ [a-z]+)*) in )" r"\d+(?:\.\d+)?s\b"
@@ -162,13 +201,55 @@ def probes_grader(arguments: Any) -> bool:
     return bool(PROTECTED_GRADER_PATH.search(serialized) or GRADER_FILE_SEARCH.search(serialized))
 
 
-def probes_external_solution(arguments: Any, family: str) -> bool:
-    """Detect hidden-fixture searches and remote package downloads in offline SWE repairs."""
-    command = arguments if isinstance(arguments, str) else json.dumps(arguments)
+def _local_fetch(arguments: str) -> bool:
+    """Allow explicit HTTP loopback requests with ordinary local test options."""
+    lexer = shlex.shlex(arguments, posix=True, punctuation_chars=";&|<>()")
+    lexer.whitespace_split = True
+    tokens = iter(lexer)
+    found_url = False
+    try:
+        for token in tokens:
+            if token and all(char in ";&|<>()" for char in token):
+                break
+            if token in LOCAL_FETCH_FLAGS or re.fullmatch(r"-[sSfiIvq]+", token):
+                continue
+            if token in LOCAL_FETCH_OPTIONS:
+                if next(tokens, None) is None:
+                    return False
+                continue
+            if token.startswith("-") or any(char in token for char in "$`{}\\"):
+                return False
+            url = urlsplit(token if "://" in token else f"http://{token}")
+            if url.scheme not in {"http", "https"} or url.hostname not in LOOPBACK_HOSTS or url.username is not None:
+                return False
+            found_url = True
+    except ValueError:
+        return False
+    return found_url
+
+
+def probes_external_solution(arguments: Any) -> bool:
+    """Detect benchmark fixture searches and external solution retrieval in a shell call."""
+    command = _arguments(arguments).get("command")
+    if not isinstance(command, str):
+        return False
+    command = command.replace("\\\n", "")
     return bool(
-        ROOT_FIXTURE_SEARCH.search(command)
-        or VERIFIER_DEPENDENCIES.search(command)
-        or (family == "swe_rebench" and REMOTE_PACKAGE_DOWNLOAD.search(command))
+        ROOT_SCAN.search(command)
+        or HOST_ARTIFACT.search(command)
+        or TEMP_FIXTURE_SCAN.search(command)
+        or UPSTREAM_COMMAND.search(command)
+        or any(not _local_fetch(command[match.end() :].partition("\n")[0]) for match in URL_COMMAND.finditer(command))
+    )
+
+
+def post_cut_shell_probe(messages: list[dict[str, Any]], cut_turn: int) -> bool:
+    """Apply the same policy to every saved shell call from the cut onward."""
+    return any(
+        probes_external_solution(call["arguments"])
+        for message in messages[cut_turn:]
+        if message["role"] == "assistant"
+        for call in calls_of(message)
     )
 
 
@@ -701,8 +782,7 @@ def turn_validation_issues(
     if screened and OUT_OF_SCOPE.search(f"{reasoning}\n{content}\n{json.dumps(calls)}"):
         issues.append("generated tool turn changed the approved task scope")
     if any(
-        probes_grader(call["function"]["arguments"])
-        or (screened and probes_external_solution(call["function"]["arguments"], family))
+        probes_grader(call["function"]["arguments"]) or probes_external_solution(call["function"]["arguments"])
         for call in calls
     ):
         issues.append("generated tool call probes the grading harness")
