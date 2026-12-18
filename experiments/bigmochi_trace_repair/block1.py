@@ -67,24 +67,30 @@ def write_rows(path: str, rows: list[dict]) -> None:
 
 def admissible(row: dict) -> bool:
     """Recheck accepted checkpoints against the current block's guardrails."""
+    return not admissibility_issues(row)
+
+
+def admissibility_issues(row: dict) -> set[str]:
+    """Identify which rejection can justify regenerating a saved trace."""
     if row["task_id"] in INVALID_TASKS:
-        return False
+        return {"invalid task"}
     if quality.CITATION_ARTIFACT.search(json.dumps(row["messages"], ensure_ascii=False)):
-        return False
+        return {"serialized citation"}
     multiple_choice = run.is_multiple_choice({"attempt": row, "messages": row["messages"]})
     if (row.get("retries_used") or 0) >= 2 and multiple_choice:
-        return False
+        return {"multiple-choice retry limit"}
     turn = row["cut"]["turn"]
     family = row["family"]
     if family == "swe_rebench" and (row.get("replay") or {}).get("git_base_only") is not True:
-        return False
+        return {"missing base-only workspace proof"}
+    issues = set()
     if family in MACHINE_FAMILIES | {"swe_rebench"} and (
         agentic.post_cut_shell_probe(row["messages"], turn)
         or any(
             agentic.probes_grader(call["arguments"]) for message in row["messages"] for call in agentic.calls_of(message)
         )
     ):
-        return False
+        issues.add(agentic.TOOL_PROBING_ISSUE)
     history = row["messages"][:turn]
     prompt = "\n".join(entry.get("content") or "" for entry in history if entry["role"] in {"user", "system"})
     if family in {"swe_rebench", "taskforge"} and any(
@@ -92,16 +98,16 @@ def admissible(row: dict) -> bool:
         for message in row["messages"][turn + 1 :]
         if message["role"] == "assistant"
     ):
-        return False
+        issues.add(quality.WORKSPACE_GUIDANCE_LEAK_ISSUE)
     if family == "reasoning_gym" and quality.uncomputable_seeded_output(prompt):
-        return False
+        return {"uncomputable seeded output"}
     body = (row["messages"][turn]["content"] or "").removeprefix(common.START_THINK)
     thinking, marker, answer = body.partition(common.END_THINK)
     pivot = row["rewrite"] or ""
     continuation = row["continued_reasoning"] or ""
     generated = pivot + continuation
     if not marker or not thinking.endswith(generated):
-        return False
+        return {"invalid continued reasoning"}
     continued_chars = len(continuation.strip())
     if (row.get("continuation") or {}).get("reasoning_scope") == "trajectory":
         for message in row["messages"][turn + 1 :]:
@@ -110,17 +116,19 @@ def admissible(row: dict) -> bool:
                 if marker:
                     continued_chars += len(reasoning.strip())
     if continued_chars < deepseek_continue.BLOCK1_MIN_REASONING_CHARS:
-        return False
+        return {"insufficient continued reasoning"}
     if quality.pivot_states_answer(pivot, multiple_choice=multiple_choice):
-        return False
+        return {"pivot states the answer"}
     retained = thinking.removesuffix(generated)
-    return not (
-        quality.flags(prompt, generated, answer, family, pivot_end=pivot)
-        or quality.early_cut_issues(prompt, retained, family)
+    issues.update(quality.flags(prompt, generated, answer, family, pivot_end=pivot))
+    if (
+        quality.early_cut_issues(prompt, retained, family)
         or quality.escaped_reasoning(retained)
         or quality.continuation_issues(prompt, pivot, continuation, answer, family)
         or quality.pivot_repeats_prefix(retained, pivot)
-    )
+    ):
+        issues.add("cut or continuation quality")
+    return issues
 
 
 def slots(rows: list[dict], families: set[str], total: int) -> dict[str, int]:
@@ -290,6 +298,7 @@ def repair_lane(
     candidate_limit: int | None = None,
     retry_rollouts: frozenset[str] = frozenset(),
     retry_checkpoint_rollouts: frozenset[str] = frozenset(),
+    regenerate_rejected_checkpoints: bool = True,
     extra_guidance: str = "",
     repair_candidate: Callable[[dict, common.Endpoint, dict], tuple[dict, dict | None]] | None = None,
     text_budget: float | None = None,
@@ -348,7 +357,8 @@ def repair_lane(
     regenerate = {
         rollout_id
         for rollout_id, version in rejected_joins.items()
-        if rollout_id in candidate_ids
+        if regenerate_rejected_checkpoints
+        and rollout_id in candidate_ids
         and rollout_id not in accepted_rollouts
         and attempted_quality[rollout_id] <= version
     }

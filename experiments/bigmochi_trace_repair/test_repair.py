@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from experiments.bigmochi_trace_repair import block1, common, deepseek_continue, quality, run
+from experiments.bigmochi_trace_repair import agentic, block1, campaign, common, deepseek_continue, quality, run
 
 
 def test_seeded_output_requests_and_guesses_are_rejected():
@@ -62,8 +62,41 @@ def test_saved_swe_repair_cannot_quote_hidden_workspace_guidance_in_a_later_turn
     assert block1.admissible(row)
     row["messages"][-1]["content"] = "The user says to use loopback URLs only. I can run the tests locally."
     assert not block1.admissible(row)
+    assert block1.admissibility_issues(row) == {quality.WORKSPACE_GUIDANCE_LEAK_ISSUE}
     row["messages"][0]["content"] += " Use loopback URLs only."
     assert block1.admissible(row)
+
+
+def test_swe_guidance_retries_only_prior_terminal_guard_rejects(tmp_path):
+    def receipt(rollout_id, *, stage="validate", reasons=(agentic.TOOL_PROBING_ISSUE,), **extra):
+        return {
+            "rollout_id": rollout_id,
+            "family": "swe_rebench",
+            "stage": stage,
+            "trials": [{"stage": stage, "validation": {"reasons": list(reasons)}}],
+            **extra,
+        }
+
+    original, resumed = tmp_path / "sandbox", tmp_path / "sandbox-swe"
+    (original / "receipts").mkdir(parents=True)
+    (resumed / "receipts").mkdir(parents=True)
+    block1.write_rows(
+        str(original / "receipts/0000.jsonl.gz"),
+        [receipt("retry"), receipt("passed-on-resume"), receipt("already-retried")],
+    )
+    block1.write_rows(
+        str(resumed / "receipts/0000.jsonl.gz"),
+        [
+            receipt("quote", reasons=(quality.WORKSPACE_GUIDANCE_LEAK_ISSUE,)),
+            receipt("mixed-failure", reasons=(agentic.TOOL_PROBING_ISSUE, "insufficient reasoning")),
+            receipt("unclassified", reasons=()),
+            receipt("grade-failure", stage="grade"),
+            receipt("passed-on-resume", stage="accepted"),
+            receipt("already-retried", swe_guidance_version=campaign.block1_agentic.SWE_GUIDANCE_VERSION),
+        ],
+    )
+
+    assert campaign.swe_guidance_retries([str(original), str(resumed)]) == {"retry", "quote"}
 
 
 def test_locate_can_see_the_discarded_text_but_rewrite_cannot(monkeypatch):

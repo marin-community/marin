@@ -40,6 +40,7 @@ FIRST_DECISION_RETRY = (
     "This is the opening decision before any shell command. Build a tentative plan from the task's own statements "
     "and the short opening thought. State which observation you will obtain first and why it would matter."
 )
+SWE_GUIDANCE_VERSION = 2
 BIG_MOCHI_TURNS = 128
 CALIBFORGE_TIMEOUT = 45 * 60
 BIG_MOCHI_TIMEOUT = 180 * 60
@@ -144,6 +145,8 @@ def try_trace(
     receipt["quality_version"] = block1.QUALITY_VERSION
     receipt["model"] = endpoint.model
     family = receipt["family"]
+    if family == "swe_rebench":
+        receipt["swe_guidance_version"] = SWE_GUIDANCE_VERSION
     if receipt["rollout_id"] not in approved:
         return {**receipt, "stage": "scope"}, None
     try:

@@ -353,6 +353,34 @@ def machine_failures(path: str) -> frozenset[str]:
     )
 
 
+def swe_guidance_retries(paths: list[str]) -> frozenset[str]:
+    """Select prior SWE failures whose last disposition failed only the revised guidance rules."""
+    guard_issues = {quality.WORKSPACE_GUIDANCE_LEAK_ISSUE, agentic.TOOL_PROBING_ISSUE}
+    latest = {}
+    for path in paths:
+        latest.update(latest_receipts(path))
+    prior = {
+        rollout_id: receipt
+        for rollout_id, receipt in latest.items()
+        if receipt["family"] == "swe_rebench"
+        and receipt.get("swe_guidance_version", 0) < block1_agentic.SWE_GUIDANCE_VERSION
+    }
+    retries = set()
+    for rollout_id, receipt in prior.items():
+        if receipt["stage"] == "validate" and (trials := receipt.get("trials")):
+            reasons = set(trials[-1].get("validation", {}).get("reasons", ()))
+            if reasons and reasons <= guard_issues:
+                retries.add(rollout_id)
+    saved = {rollout_id for rollout_id, receipt in prior.items() if receipt["stage"] == "accepted"}
+    for path in paths:
+        for chunk in common.StoragePath(f"{path}/accepted/*.jsonl.gz").glob():
+            for row in common.jsonl_gz(str(chunk)):
+                rollout_id = row["rollout_id"]
+                if rollout_id in saved and (issues := block1.admissibility_issues(row)) and issues <= guard_issues:
+                    retries.add(rollout_id)
+    return frozenset(retries)
+
+
 def quarantined_swe_tasks(count: int) -> list[dict]:
     """Select distinct reviewed SWE-rebench tasks from the original Block 1 bank."""
     frozen = json.loads(common.StoragePath(f"{block1.ROOT}/final-bank.json").read_text())
@@ -492,6 +520,7 @@ def run_pool_lane(
     *,
     retry_machine: bool,
     retry_prior_model: bool,
+    retry_swe_guidance: bool,
     sandbox_cohort: str,
 ) -> None:
     """Repair one frozen wave lane using the shared interactive endpoint."""
@@ -508,6 +537,10 @@ def run_pool_lane(
         model = common.read_endpoint_record(endpoint_record).model
         latest = latest_receipts(f"{path}/{lane}") | latest_receipts(checkpoint)
         retries |= frozenset(rollout_id for rollout_id, receipt in latest.items() if receipt.get("model") != model)
+    if retry_swe_guidance:
+        guard_retries = swe_guidance_retries([f"{path}/{lane}", checkpoint])
+        retries |= guard_retries
+        print("SWE_GUIDANCE_RETRIES", json.dumps({"wave": wave, "guard_retries": len(guard_retries)}), flush=True)
     if not retries and common.StoragePath(f"{path}/{checkpoint_lane}/summary.json").exists():
         print(f"CAMPAIGN_LANE_ALREADY_COMPLETE {wave} {lane}", flush=True)
         return
@@ -533,6 +566,7 @@ def run_pool_lane(
         prior=prior,
         repair_candidate=repair,
         retry_checkpoint_rollouts=retries,
+        regenerate_rejected_checkpoints=not retry_swe_guidance,
         text_budget=None if sandbox else TEXT_BUDGET_SECONDS,
         storage_root=path,
         endpoint_record=endpoint_record,
@@ -667,6 +701,7 @@ def main() -> None:
     run.add_argument("--endpoint", required=True)
     run.add_argument("--retry-machine", action="store_true")
     run.add_argument("--retry-prior-model", action="store_true")
+    run.add_argument("--retry-swe-guidance", action="store_true")
     run.add_argument("--sandbox-cohort", default="all", choices=("all", "other", "swe"))
     run.add_argument("--after-swe-pilot")
     run.add_argument("--pilot-checkpoint", default=SWE_PILOT_LANE)
@@ -718,6 +753,8 @@ def main() -> None:
                 parser.error("worker count must be positive")
             if args.lane != "sandbox" and (args.retry_machine or args.retry_prior_model or args.sandbox_cohort != "all"):
                 parser.error("machine retries and sandbox cohorts require a sandbox lane")
+            if args.retry_swe_guidance and (args.lane != "sandbox" or args.sandbox_cohort != "swe"):
+                parser.error("the guidance retry is only for the SWE-rebench cohort")
             if len(set(args.wave)) != len(args.wave):
                 parser.error("wave numbers must be unique")
             if args.after_swe_pilot:
@@ -732,6 +769,7 @@ def main() -> None:
                     args.endpoint,
                     retry_machine=args.retry_machine,
                     retry_prior_model=args.retry_prior_model,
+                    retry_swe_guidance=args.retry_swe_guidance,
                     sandbox_cohort=args.sandbox_cohort,
                 )
         case "collect":
