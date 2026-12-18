@@ -457,8 +457,8 @@ def _math_proofs_v3_row(uuid: str, data_type: str) -> dict:
 def test_math_proofs_v3_row_type_selection_keeps_only_its_partition():
     row = _math_proofs_v3_row("proof-row", "proof")
 
-    assert select_row_type(row, family="math_proofs_v3", partition_name="proof") == [row]
-    assert select_row_type(row, family="math_proofs_v3", partition_name="verification") == []
+    assert select_row_type(row, partition_name="proof") == [row]
+    assert select_row_type(row, partition_name="verification") == []
 
 
 def test_math_proofs_v3_row_without_a_data_type_fails():
@@ -466,7 +466,7 @@ def test_math_proofs_v3_row_without_a_data_type_fails():
     row["metadata"] = {"problem": "Problem"}
 
     with pytest.raises(ValueError):
-        select_row_type(row, family="math_proofs_v3", partition_name="proof")
+        select_row_type(row, partition_name="proof")
 
 
 def test_math_proofs_v3_transforms_one_partition_per_data_type(tmp_path):

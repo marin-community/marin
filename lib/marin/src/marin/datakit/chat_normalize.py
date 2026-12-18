@@ -434,11 +434,30 @@ def normalize_chat_to_parquet(
 
 
 def normalize_chat_source(
-    *, source: ConvertedChatData, output_path: str, output_schema: pa.Schema = CHAT_SCHEMA
+    *,
+    source: ConvertedChatData,
+    output_path: str,
+    messages_field: str = "messages",
+    id_field: str = "id",
+    target_partition_bytes: int = 256 * 1024 * 1024,
+    worker_resources: ResourceConfig | None = None,
+    max_workers: int = DEFAULT_MAX_WORKERS,
+    file_extensions: tuple[str, ...] | None = None,
+    dedup_mode: DedupMode = DedupMode.EXACT,
+    output_schema: pa.Schema = CHAT_SCHEMA,
 ) -> ChatSourceData:
     """Normalize converted chats, retaining each stage's counters in the result."""
     normalized = normalize_chat_to_parquet(
-        input_path=source.output_dir, output_path=output_path, output_schema=output_schema
+        input_path=source.output_dir,
+        output_path=output_path,
+        messages_field=messages_field,
+        id_field=id_field,
+        target_partition_bytes=target_partition_bytes,
+        worker_resources=worker_resources,
+        max_workers=max_workers,
+        file_extensions=file_extensions,
+        dedup_mode=dedup_mode,
+        output_schema=output_schema,
     )
     return ChatSourceData(
         main_output_dir=normalized.main_output_dir,
@@ -480,9 +499,11 @@ def normalize_chat_step(
     }
     return StepSpec(
         name=name,
-        fn=lambda output_path: _normalize_chat_step(
-            output_path,
-            download=download,
+        fn=lambda output_path: normalize_chat_source(
+            source=ConvertedChatData(
+                output_dir=download.output_path, counters=conversion_counters(download.output_path)
+            ),
+            output_path=output_path,
             messages_field=messages_field,
             id_field=id_field,
             target_partition_bytes=target_partition_bytes,
@@ -494,42 +515,4 @@ def normalize_chat_step(
         ),
         deps=[download],
         hash_attrs=hash_attrs,
-    )
-
-
-def _normalize_chat_step(
-    output_path: str,
-    *,
-    download: StepSpec,
-    messages_field: str,
-    id_field: str,
-    target_partition_bytes: int,
-    worker_resources: ResourceConfig | None,
-    max_workers: int,
-    file_extensions: tuple[str, ...] | None,
-    dedup_mode: DedupMode,
-    output_schema: pa.Schema,
-) -> ChatSourceData:
-    """Normalize the converted rows and record both stages' counters.
-
-    The converter's counters come from the ``ConvertedChatData`` it records, so a downstream
-    registration receipt keeps the source's drop reasons.
-    """
-    conversion = conversion_counters(download.output_path)
-    normalized = normalize_chat_to_parquet(
-        input_path=download.output_path,
-        output_path=output_path,
-        messages_field=messages_field,
-        id_field=id_field,
-        target_partition_bytes=target_partition_bytes,
-        worker_resources=worker_resources,
-        max_workers=max_workers,
-        file_extensions=file_extensions,
-        dedup_mode=dedup_mode,
-        output_schema=output_schema,
-    )
-    return ChatSourceData(
-        main_output_dir=normalized.main_output_dir,
-        dup_output_dir=normalized.dup_output_dir,
-        counters={"conversion": conversion, "normalization": normalized.counters},
     )

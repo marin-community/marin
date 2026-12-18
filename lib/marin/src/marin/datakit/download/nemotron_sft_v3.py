@@ -85,9 +85,8 @@ _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
 _MULTILINGUAL_V1_LANGUAGES = ("de", "es", "fr", "it", "ja", "zh")
 _MULTILINGUAL_V2_FAMILY = "multilingual_v2"
 _MATH_PROOFS_V3_FAMILY = "math_proofs_v3"
-# The math-proofs v3 export writes every task type into the same split, so its partitions filter
-# rows by this metadata field instead of by file.
-_ROW_TYPE_FIELDS = MappingProxyType({_MATH_PROOFS_V3_FAMILY: "data_type"})
+# The math-proofs v3 export writes every task type into the same split, so its partitions filter rows
+# by this metadata field instead of by file.
 _MATH_PROOFS_V3_DATA_TYPES = ("proof", "refinement", "verification", "meta_verification")
 _ARC_AGI_CONFIGS = (
     "small_reasoning_and_tools",
@@ -437,19 +436,17 @@ def _is_multilingual_math(family: str, partition_name: str) -> bool:
     return family == _MULTILINGUAL_V2_FAMILY and partition_name.startswith("math_")
 
 
-def select_row_type(row: dict, *, family: str, partition_name: str) -> list[dict]:
-    """Keep a row whose ``data_type`` metadata names this partition, and drop the other task types.
+def select_row_type(row: dict, *, partition_name: str) -> list[dict]:
+    """Keep a math-proofs v3 row whose ``metadata.data_type`` names this partition.
 
-    A family whose partitions share one file set declares its metadata field in ``_ROW_TYPE_FIELDS``.
-    A missing or non-string value fails the run: one row cannot be assigned to a partition.
+    A missing or non-string value fails the run: the row would belong to no partition.
     """
-    type_field = _ROW_TYPE_FIELDS[family]
     metadata = row.get("metadata")
-    data_type = metadata.get(type_field) if isinstance(metadata, Mapping) else None
+    data_type = metadata.get("data_type") if isinstance(metadata, Mapping) else None
     if not isinstance(data_type, str) or not data_type:
-        raise ValueError(f"Source row has no {type_field} metadata value")
+        raise ValueError("Source row has no data_type metadata value")
     if data_type != partition_name:
-        counters.pipeline.update_counter(f"nemotron_sft_v3/{family}/other_data_type_skipped", 1)
+        counters.pipeline.update_counter(f"nemotron_sft_v3/{_MATH_PROOFS_V3_FAMILY}/other_data_type_skipped", 1)
         return []
     return [row]
 
@@ -610,8 +607,8 @@ def transform_chat(
         rows = files.flat_map(lambda path: load_jsonl_with_skips(path, skipped_lines))
     else:
         rows = files.load_jsonl()
-    if family in _ROW_TYPE_FIELDS:
-        rows = rows.flat_map(partial(select_row_type, family=family, partition_name=partition_name))
+    if family == _MATH_PROOFS_V3_FAMILY:
+        rows = rows.flat_map(partial(select_row_type, partition_name=partition_name))
 
     context = ZephyrContext(
         name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
