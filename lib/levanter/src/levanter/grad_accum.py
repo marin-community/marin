@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import functools
-from typing import Any, Callable, Optional, ParamSpec, TypeVar, cast
+from typing import Callable, Optional, ParamSpec, TypeVar, cast
 
 import equinox as eqx
 import haliax as hax
@@ -19,6 +19,7 @@ from levanter.metrics import Metric
 from levanter.metrics import fold as fold_metric
 from levanter.pipeline import reshape_array_into_microbatches
 from levanter.utils.jax_utils import zeros_like_tree
+from levanter.utils.types import LossAux, LossValueAndGrad
 
 Args = ParamSpec("Args")
 R = TypeVar("R")
@@ -40,13 +41,16 @@ def microbatched(
     """
     Wraps a gradient-and-loss function so it runs over microbatches and accumulates the results.
 
-    ``fn`` must return ``((loss, metrics), grads)`` (i.e. the output of
-    ``eqx.filter_value_and_grad(loss_fn, has_aux=True)`` where ``loss_fn`` returns
-    ``(loss, metrics)``). The batch axis is split into microbatches; the loss and ordinary gradients
-    are summed then averaged, custom gradient state uses its own reduction without averaging, and
-    ``metrics`` are folded with their own reductions.
-    Named arrays with ``Batch`` and plain arrays whose leading dimension is ``Batch.size`` are split;
-    other inputs are reused for every microbatch.
+    ``fn`` must return ``((loss, aux), grads)`` as produced by
+    ``eqx.filter_value_and_grad(loss_fn, has_aux=True)``, with ``aux`` a ``LossAux``. Each microbatch
+    reports its mean loss and the denominator used to compute it; a weight of one counts that mean
+    equally with the others. The wrapper scales the loss and ordinary gradients by that weight and
+    divides their sums by the total weight. Custom gradient state and metrics use their own
+    reductions. Named arrays with ``Batch`` and plain arrays whose leading dimension is ``Batch.size``
+    are split; other inputs are reused for every microbatch.
+
+    Zero-weight microbatches must report finite loss and ordinary gradients, and a zero total weight
+    yields zero loss and ordinary gradients.
 
     Args:
         fn: the value-and-grad function to wrap.
@@ -90,11 +94,18 @@ def microbatched(
             f"Got batch size {batch_size} and microbatch_size {microbatch_size}."
         )
 
+    def weighted_value_and_grad(*args, **kwargs):
+        (loss, aux), grads = cast(LossValueAndGrad, fn(*args, **kwargs))
+        weight = jnp.asarray(aux.weight, dtype=jnp.result_type(aux.weight, jnp.float32))
+        loss = _scale(loss, weight)
+        grads = _map_ordinary_grads(lambda g: _scale(g, weight), grads)
+        return (loss, LossAux(aux.metrics, weight)), grads
+
     @functools.wraps(fn)
     def wrapped_fn(*args, **kwargs):
 
         # first, determine the shape and make accumulator arrays
-        r_shape = eqx.filter_eval_shape(fn, *args, **kwargs)
+        r_shape = eqx.filter_eval_shape(weighted_value_and_grad, *args, **kwargs)
         acc = zeros_like_tree(r_shape, accum_axis_mapping, accum_dtype)
 
         # then, reshape the inputs from (Batch, ...) to (AccumStep, Microbatch, ...)
@@ -124,47 +135,53 @@ def microbatched(
                 microbatch_kwargs = microbatch_kwargs.copy()
                 if key is not None:
                     microbatch_kwargs[patch_in_rng_key] = key
-                this_r = cast(tuple[tuple[Any, Any], Any], fn(*microbatch, **microbatch_kwargs))
+                (this_loss, this_aux), this_grads = weighted_value_and_grad(*microbatch, **microbatch_kwargs)
 
             with jax.named_scope("accum"):
-                # Unpack structure: ((loss, metrics_dict), grads)
-                (this_loss, this_metrics), this_grads = this_r
-                (acc_loss, acc_metrics), acc_grads = acc
-
-                # Accumulate loss (scalar)
-                new_loss = acc_loss + this_loss
-
-                new_metrics = jax.tree_util.tree_map(
+                (acc_loss, acc_aux), acc_grads = acc
+                metrics = jax.tree_util.tree_map(
                     lambda a, b: fold_metric(a, b),
-                    acc_metrics,
-                    this_metrics,
+                    acc_aux.metrics,
+                    this_aux.metrics,
                     is_leaf=lambda x: isinstance(x, Metric),
                 )
 
-                new_grads = hq.accumulate_gradients(acc_grads, this_grads)
-
-                # Repack and shard
-                acc = ((new_loss, new_metrics), new_grads)
-                acc = hax.shard_with_axis_mapping(acc, accum_axis_mapping)
-
-            return acc
+                aux = LossAux(metrics, acc_aux.weight + this_aux.weight)
+                grads = hq.accumulate_gradients(acc_grads, this_grads)
+                return hax.shard_with_axis_mapping(((acc_loss + this_loss, aux), grads), accum_axis_mapping)
 
         with jax.named_scope("microbatched"):
-            acc = hax.fold(loop, AccumStep)(acc, (batched_inputs, key))
+            (loss, aux), grads = hax.fold(loop, AccumStep)(acc, (batched_inputs, key))
 
-            # Average loss and grads over microbatches. Metrics handle their own reduction internally.
-            (loss, metrics), grads = acc
-            loss = loss / num_micro_steps
-            grads = jax.tree_util.tree_map(
-                lambda x: x if isinstance(x, hq.CustomGradientAccumulation) else x / num_micro_steps,
-                grads,
-                is_leaf=lambda x: isinstance(x, hq.CustomGradientAccumulation),
-            )
-            acc = ((loss, metrics), grads)
+            # Divide the weighted sums by the total weight. Metrics handle their own reduction
+            # internally, and a batch with no weight at all gets zero loss and gradients.
+            denominator = jnp.where(aux.weight > 0, aux.weight, 1.0)
+            loss = _unscale(loss, denominator)
+            grads = _map_ordinary_grads(lambda g: _unscale(g, denominator), grads)
+            acc = ((loss, aux), grads)
 
         return cast(R, acc)
 
     return wrapped_fn
+
+
+def _scale(value, weight):
+    """Multiply ``value`` by ``weight`` without promoting the value's dtype."""
+    return value * weight.astype(value.dtype)
+
+
+def _unscale(value, weight):
+    """Divide ``value`` by ``weight`` without promoting the value's dtype."""
+    return value / weight.astype(value.dtype)
+
+
+def _map_ordinary_grads(fn, grads):
+    """Apply ``fn`` to ordinary gradient leaves; custom gradient state keeps its own reduction."""
+    return jax.tree_util.tree_map(
+        lambda x: x if isinstance(x, hq.CustomGradientAccumulation) else fn(x),
+        grads,
+        is_leaf=lambda x: isinstance(x, hq.CustomGradientAccumulation),
+    )
 
 
 def _reshape_for_microbatch(Batch: Axis, Microbatch: Axis, AccumStep: Axis, inputs, axis_mapping):
