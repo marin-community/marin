@@ -157,6 +157,67 @@ def _service_token_includes(
     ]
 
 
+def build_iris_policies(
+    args: CloudflareAccessArgs,
+    service_tokens: Sequence[cloudflare.ZeroTrustAccessServiceToken],
+    *,
+    opts: pulumi.ResourceOptions,
+) -> list[cloudflare.ZeroTrustAccessPolicy]:
+    """Build the reusable Iris Access policies in precedence order.
+
+    External collaborators have their own policy, so the organization policy stays domain-only.
+    """
+    policies = [
+        cloudflare.ZeroTrustAccessPolicy(
+            "access-policy-iris-humans",
+            account_id=args.account_id,
+            name=f"iris - Allow humans ({args.iris_allowed_email_domain})",
+            decision="allow",
+            includes=[
+                cloudflare.ZeroTrustAccessPolicyIncludeArgs(
+                    email_domain=cloudflare.ZeroTrustAccessPolicyIncludeEmailDomainArgs(
+                        domain=args.iris_allowed_email_domain,
+                    )
+                )
+            ],
+            opts=opts,
+        )
+    ]
+    # Cloudflare rejects a policy without include rules.
+    if args.iris_allowed_emails:
+        policies.append(
+            cloudflare.ZeroTrustAccessPolicy(
+                "access-policy-iris-external",
+                account_id=args.account_id,
+                name=IRIS_EXTERNAL_POLICY_NAME,
+                decision="allow",
+                includes=[
+                    cloudflare.ZeroTrustAccessPolicyIncludeArgs(
+                        email=cloudflare.ZeroTrustAccessPolicyIncludeEmailArgs(email=pulumi.Output.secret(email))
+                    )
+                    for email in args.iris_allowed_emails
+                ],
+                opts=opts,
+            )
+        )
+    policies.append(
+        cloudflare.ZeroTrustAccessPolicy(
+            "access-policy-iris-service",
+            account_id=args.account_id,
+            name=IRIS_SERVICE_POLICY_NAME,
+            decision="non_identity",
+            includes=[
+                cloudflare.ZeroTrustAccessPolicyIncludeArgs(
+                    service_token=cloudflare.ZeroTrustAccessPolicyIncludeServiceTokenArgs(token_id=token.id)
+                )
+                for token in service_tokens
+            ],
+            opts=opts,
+        )
+    )
+    return policies
+
+
 class CloudflareControlPlaneAccess(pulumi.ComponentResource):
     """Cloudflare Zero Trust Access applications, service tokens, and gated DNS."""
 
@@ -188,57 +249,8 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
 
         marina_service_token_includes = _service_token_includes([self.service_tokens[n] for n in MARINA_SERVICE_TOKENS])
 
-        # Iris attaches account-level reusable policies, in precedence order. External
-        # collaborators have their own policy, so the organization policy stays domain-only.
-        self.iris_policies: list[cloudflare.ZeroTrustAccessPolicy] = [
-            cloudflare.ZeroTrustAccessPolicy(
-                "access-policy-iris-humans",
-                account_id=args.account_id,
-                name=f"iris - Allow humans ({args.iris_allowed_email_domain})",
-                decision="allow",
-                includes=[
-                    cloudflare.ZeroTrustAccessPolicyIncludeArgs(
-                        email_domain=cloudflare.ZeroTrustAccessPolicyIncludeEmailDomainArgs(
-                            domain=args.iris_allowed_email_domain,
-                        )
-                    )
-                ],
-                opts=cf_opts,
-            )
-        ]
-        # Cloudflare rejects a policy without include rules.
-        if args.iris_allowed_emails:
-            self.iris_policies.append(
-                cloudflare.ZeroTrustAccessPolicy(
-                    "access-policy-iris-external",
-                    account_id=args.account_id,
-                    name=IRIS_EXTERNAL_POLICY_NAME,
-                    decision="allow",
-                    includes=[
-                        cloudflare.ZeroTrustAccessPolicyIncludeArgs(
-                            email=cloudflare.ZeroTrustAccessPolicyIncludeEmailArgs(email=pulumi.Output.secret(email))
-                        )
-                        for email in args.iris_allowed_emails
-                    ],
-                    opts=cf_opts,
-                )
-            )
-        self.iris_policies.append(
-            cloudflare.ZeroTrustAccessPolicy(
-                "access-policy-iris-service",
-                account_id=args.account_id,
-                name=IRIS_SERVICE_POLICY_NAME,
-                decision="non_identity",
-                includes=[
-                    cloudflare.ZeroTrustAccessPolicyIncludeArgs(
-                        service_token=cloudflare.ZeroTrustAccessPolicyIncludeServiceTokenArgs(
-                            token_id=self.service_tokens[token_name].id,
-                        )
-                    )
-                    for token_name in IRIS_SERVICE_TOKENS
-                ],
-                opts=cf_opts,
-            )
+        self.iris_policies = build_iris_policies(
+            args, [self.service_tokens[n] for n in IRIS_SERVICE_TOKENS], opts=cf_opts
         )
 
         self.iris_app = cloudflare.ZeroTrustAccessApplication(
