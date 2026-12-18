@@ -177,8 +177,9 @@ user_budgets:
     budget_limit: 0
     max_band: PRIORITY_BAND_SCAVENGER
   # Collaborator Batch ceiling.
-  - user_ids:
-      - principal:human-054
-      - principal:human-089
+  - user_ids: [principal:human-054]
     budget_limit: 0
+    max_band: PRIORITY_BAND_BATCH
+  - user_ids: [principal:human-089]
+    budget_limit: 105000
     max_band: PRIORITY_BAND_BATCH
