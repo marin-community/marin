@@ -14,7 +14,7 @@ from typing import Literal
 
 from fray.types import ResourceConfig
 from levanter.checkpoint import discover_checkpoint_candidates
-from levanter.grug.grug_moe import ShadowExperts
+from levanter.grug.grug_moe import OverflowRounds, ShadowExperts
 from levanter.infra.cli_helpers import get_git_commit
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply
 from marin.execution.remote import remote
@@ -67,6 +67,7 @@ class MochiSFT:
     tokenizer_uri: str
     tokenizer_revision: str
     checkpoints: Literal["periodic", "final", "none"]
+    overflow_rounds: OverflowRounds | None = None
     stop_after_steps: int | None = None
     eval_every: int = 0
     expert_placement: ExpertPlacement | None = None
@@ -134,6 +135,7 @@ class MochiSFT:
             router_bias_mode=self.router_bias_mode,
             capacity_factor=self.capacity_factor,
             shadow_experts=self.shadow_experts,
+            overflow_rounds=self.overflow_rounds,
             stop_after_steps=self.stop_after_steps,
             eval_every=self.eval_every,
             expert_placement=self.expert_placement,
