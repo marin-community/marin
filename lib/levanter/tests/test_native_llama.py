@@ -12,7 +12,7 @@ import pytest
 import optax
 from jax.sharding import AxisType, Mesh, PartitionSpec as P
 
-from levanter.layers.attention import AttentionBackend, AttentionMask
+from levanter.layers.attention import AttentionBackend
 from levanter.models.llama import LlamaConfig, LlamaLMHeadModel
 from levanter.models.llama_native_lm import NativeLlamaLmConfig
 from levanter.checkpoint import CheckpointerConfig, discover_latest_checkpoint
@@ -22,11 +22,9 @@ from levanter.data.text.named_examples import named_lm_example_from_grug
 from levanter.eval import TaggedEvaluator
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
-from levanter.models.loss import next_token_ids
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
 from levanter.tracker import NoopTracker, current_tracker
 from levanter.utils.mesh import MeshConfig
-from levanter.models.lm_model import LmExample
 
 
 pytestmark = pytest.mark.tpu
@@ -132,21 +130,16 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
     examples = []
     with jax.set_mesh(mesh), hax.axis_mapping({}):
         for row in range(4):
-            tokens = hax.named((jnp.arange(8) + row * 3) % 19, config.max_Pos)
-            weight = hax.named(jnp.ones(8).at[-1].set(0), config.max_Pos)
-            segments = hax.named(jnp.array([0, 0, 0, 0, 1, 1, 1, 1]), config.max_Pos)
-            examples.append(LmExample(tokens, weight, AttentionMask.causal().with_segment_ids(segments)))
+            tokens = (jnp.arange(8) + row * 3) % 19
+            segments = jnp.array([0, 0, 0, 0, 1, 1, 1, 1])
+            examples.append(GrugLmExample.causal(tokens, segment_ids=segments))
     dataset = ListAsyncDataset(examples)
 
     def loss(model, batch, *, key=None):
-        return model.compute_next_token_loss(batch, key=key)
+        return model.raw_loss(batch, key=key)
 
     def eval_loss(model, batch):
-        return (
-            model.compute_next_token_loss(batch, reduction=None, reduction_axis=()).array,
-            batch.loss_weight.array,
-            next_token_ids(model.Pos, batch.tokens).array,
-        )
+        return model.raw_eval_loss(batch)
 
     evaluator = TaggedEvaluator(
         hax.Axis("batch", 4),
