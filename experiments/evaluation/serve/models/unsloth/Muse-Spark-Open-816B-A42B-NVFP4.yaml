@@ -4,13 +4,18 @@
 # rejects AutoRound/INC checkpoints with NotImplementedError. Uses unsloth's ungated mirror of the
 # ModelOpt NVFP4 checkpoint on two 8x H100 nodes at TP8 x PP2 (16 GPUs, 1,280 GiB HBM, 31 layers
 # per stage) with Hopper W4A16 GEMMs on upstream vLLM nightly (cu132). Served text-only with the
-# muse reasoning and tool-call parsers; the template cannot disable reasoning (low/medium/high/xhigh,
-# default xhigh), so thinking-off benchmarks use low.
+# muse reasoning and tool-call parsers.
+# Reasoning effort (source: unsloth/Muse-Spark-Open-816B-A42B-NVFP4@fc6908f53c6882d4ec48fca5ba144e41d21e1f92
+# chat_template.jinja L3-8 and README.md L88, L97): reasoning_effort_map supports low (8), medium (32),
+# high (256), xhigh (512, default); reasoning cannot be disabled. Configured to maximum (xhigh = 512)
+# via --default-chat-template-kwargs and generation.chat_template_kwargs; thinking-off uses low.
 name: muse-spark-open-816b-a42b-nvfp4-h100
 location: unsloth/Muse-Spark-Open-816B-A42B-NVFP4
 revision: fc6908f53c6882d4ec48fca5ba144e41d21e1f92
 apply_chat_template: true
 generation:
+  chat_template_kwargs:
+    reasoning_effort: xhigh
   thinking_off_template_kwargs:
     reasoning_effort: low
 resource_hint:
@@ -40,6 +45,8 @@ serve:
   # MuseSpark NVFP4 MoE on Hopper requires Marlin; vLLM 0.36 auto-prioritizes Humming, which it rejects.
   - --moe-backend
   - marlin
+  - --default-chat-template-kwargs
+  - '{"reasoning_effort":"xhigh"}'
 agent:
   agent_kwargs:
     thinking_format: chat-template

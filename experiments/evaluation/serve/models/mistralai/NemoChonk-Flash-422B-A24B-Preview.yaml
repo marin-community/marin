@@ -5,10 +5,17 @@
 # Marin's vLLM fork branch benfeuer/mistral-5-flash (0df539f37, based on upstream 5443de9e97 + the
 # mistral/Mistral5-NemoChonk-Preview@16916ca8d8 overlay). Weights use Mistral's consolidated format
 # and tekken tokenizer, so they are staged to local disk with mistral config/load/tokenizer modes.
+# Reasoning effort (source: mistralai/NemoChonk-Flash-422B-A24B-Preview@418b84aa0a1f4c912fe220f544f515a44b259389
+# README.md L68, L85, L96-102, L232-256): supports low, high (default), max via the top-level OpenAI
+# request parameter reasoning_effort (--tokenizer-mode mistral rejects chat_template_kwargs).
+# Configured to maximum (max) via generation.extra_gen_kwargs and agent.agent_kwargs.extra_body.
 name: mistral-5-flash-preview
 location: mistralai/NemoChonk-Flash-422B-A24B-Preview
 revision: 418b84aa0a1f4c912fe220f544f515a44b259389
 apply_chat_template: true
+generation:
+  extra_gen_kwargs:
+    reasoning_effort: '"max"'
 resource_hint:
   gpu:
     H100: 8
@@ -38,4 +45,5 @@ serve:
 agent:
   agent_kwargs:
     thinking_format: chat-template
+    extra_body: '{"reasoning_effort":"max"}'
     interleaved_thinking: true

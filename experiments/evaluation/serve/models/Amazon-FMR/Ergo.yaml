@@ -6,10 +6,17 @@
 # 8x H100 nodes at DP2 x TP8 with expert parallelism (EP16 across 16 GPUs, ~36 GiB experts/GPU).
 # ErgoForCausalLM is not in vLLM 0.35.0 yet, so this pins an upstream nightly wheel that includes it;
 # replace the pin with vLLM 0.36.0 once it ships.
+# Reasoning effort (source: Amazon-FMR/Ergo@6c3135eb42c8ef2ae46eb693e1a503f57432ff26 README.md L123
+# and chat_template.jinja L114-119): fixed always-on reasoning effort with no effort-level knob;
+# template only accepts boolean enable_thinking (default true). Configured to enable_thinking=true
+# explicitly via --default-chat-template-kwargs and generation.chat_template_kwargs.
 name: amazon-ergo-1.0
 location: Amazon-FMR/Ergo
 revision: 6c3135eb42c8ef2ae46eb693e1a503f57432ff26
 apply_chat_template: true
+generation:
+  chat_template_kwargs:
+    enable_thinking: true
 resource_hint:
   gpu:
     H100: 8
@@ -36,6 +43,8 @@ serve:
   - --enable-expert-parallel
   - --tool-strict-level
   - function
+  - --default-chat-template-kwargs
+  - '{"enable_thinking":true}'
 agent:
   agent_kwargs:
     thinking_format: chat-template

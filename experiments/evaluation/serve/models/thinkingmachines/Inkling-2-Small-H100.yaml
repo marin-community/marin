@@ -6,11 +6,17 @@
 # with 131,072 context. Inkling2 requires CUDA 13.2 wheels (Marin's upstream release default is
 # cu129 / vLLM 0.34.0), so this pins the same upstream nightly as Inkling-2-Small.yaml. The repo
 # ships mtp.safetensors outside its weight index, so weights are staged to local disk.
+# Reasoning effort (source: thinkingmachines/Inkling-2-Small@885d78bfca61a7e9a498e33cfa7ad35850533b8c
+# chat_template.jinja L1-16): effort_map supports none (0.0), minimal (0.1), low (0.2), medium (0.7),
+# high (0.9, default), xhigh (0.99), max (0.99). Configured to maximum (xhigh = 0.99) via both
+# --default-chat-template-kwargs and generation.chat_template_kwargs; thinking-off uses none.
 name: inkling-2-small-h100
 location: thinkingmachines/Inkling-2-Small
 revision: 885d78bfca61a7e9a498e33cfa7ad35850533b8c
 apply_chat_template: true
 generation:
+  chat_template_kwargs:
+    reasoning_effort: xhigh
   thinking_off_template_kwargs:
     reasoning_effort: none
 resource_hint:
