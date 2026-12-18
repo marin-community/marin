@@ -778,8 +778,11 @@ def _diagnostic(exc: Exception) -> str:
 def main() -> None:
     host_environment = dict(os.environ)
     try:
-        # Harbor uses UPath directly, so configure its filesystem credentials
-        # before parsing remote job paths or starting artifact writers.
+        # Harbor uses UPath directly, so seed its filesystem configuration before
+        # parsing remote job paths or starting artifact writers. A CoreWeave task
+        # resolves this to an empty mapping: UPath then reads the renewing AWS
+        # profile, exactly as training's clients do, instead of freezing the
+        # launch key in s3fs.
         fsspec.config.conf.setdefault("s3", {}).update(s3_credential_options())
         command = sys.argv[1]
         if command == "preflight":

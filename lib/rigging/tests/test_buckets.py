@@ -19,7 +19,12 @@ import s3fs
 from fsspec.implementations.local import LocalFileSystem
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, load_cluster_config, use_data_config
-from rigging.filesystem.s3_compat import configure_coreweave_s3, polars_s3_storage_options, s3_credentials
+from rigging.filesystem.s3_compat import (
+    configure_coreweave_s3,
+    polars_s3_storage_options,
+    s3_credential_options,
+    s3_credentials,
+)
 from rigging.secrets import AWS_CREDENTIALS_FILENAME, secret_file_contents, secret_file_environment
 
 CLUSTER_YAML = """
@@ -258,9 +263,12 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
             )
         )
         helper = secrets_dir / "helper.py"
-        # The SDK can execute the helper only after the first filesystem lookup.
+        # The launch key also arrives as file-mounted AWS secrets. They are a stale
+        # copy of the key the profile renews and must not be copied into clients.
         (secrets_dir / "CW_KEY_ID").write_text("launch-key")
         (secrets_dir / "CW_KEY_SECRET").write_text("launch-secret")
+        (secrets_dir / "AWS_ACCESS_KEY_ID").write_text("launch-key")
+        (secrets_dir / "AWS_SECRET_ACCESS_KEY").write_text("launch-secret")
         aws_creds = secrets_dir / AWS_CREDENTIALS_FILENAME
         aws_creds.write_text(f"[default]\ncredential_process = {sys.executable} {helper}\n")
 
@@ -278,6 +286,8 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         monkeypatch.setenv("AWS_PROFILE", "default")
         monkeypatch.setenv("CW_S3_ENDPOINT", f"http://127.0.0.1:{port}")
         s3fs.S3FileSystem.clear_instance_cache()
+        configure_coreweave_s3()
+        assert s3_credential_options() == {}
 
         fs, path = filesystem_for("s3://marin-cw/data/shard.bin")
         runs = tmp_path / "helper-runs"
@@ -296,6 +306,7 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         assert "Credential=AKIA_ROTATE_V1/" in auth_headers[-1]
         boto_client.head_object(Bucket="marin-cw", Key="data/shard.bin")
         assert "Credential=AKIA_ROTATE_V1/" in auth_headers[-1]
+        assert s3_credentials(StoreType.COREWEAVE) == ("AKIA_ROTATE_V1", "SECRET_ROTATE_V1")
         assert polars_s3_storage_options("s3://marin-cw/data/shard.parquet")["aws_access_key_id"] == "AKIA_ROTATE_V1"
 
         # Rotate the credential served by credential_process.

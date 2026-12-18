@@ -23,7 +23,6 @@ from enum import StrEnum
 from typing import Any, Callable, List, Optional, ParamSpec, Protocol, Sequence, TypeVar, Union, runtime_checkable
 
 import equinox
-import fsspec
 import haliax.partitioning
 import humanfriendly
 import jax
@@ -36,6 +35,7 @@ from jaxtyping import PyTree
 
 from rigging import telemetry
 from rigging.filesystem.atomic import atomic_rename
+from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.fsutil.deletion import delete_prefix
 
@@ -1358,7 +1358,10 @@ def _discover_checkpoint_paths_single(checkpoint_path: str, fs: AbstractFileSyst
 
 def _get_fs_and_plain_path(path, fs=None):
     if fs is None:
-        fs, _, (path_to_open,) = fsspec.get_fs_token_paths(str(path))
+        # Use the guarded factory so S3 filesystems share rigging's credential and request
+        # policy. A CoreWeave task carries a renewable ``credential_process`` profile;
+        # this keeps checkpoint writes on that profile instead of a copied launch key.
+        fs, path_to_open = url_to_fs(str(path))
     else:
         path_to_open = path
     return fs, path_to_open

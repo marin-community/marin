@@ -204,10 +204,21 @@ def configure_coreweave_s3() -> None:
 
 
 def s3_credential_options() -> dict[str, str]:
-    """Read a complete configured credential set or the named AWS secrets."""
+    """Return literal fsspec credentials, or an empty dict when a renewable profile owns them.
+
+    A task with a CoreWeave ``credential_process`` profile also carries the launch key
+    as file-mounted ``AWS_*`` secrets. Copying those into a client freezes the key the
+    task started with, so the client dies when that key expires even though the profile
+    has already rotated. The profile is the authoritative source: let the SDK reload it.
+    """
     configured = fsspec.config.conf.get("s3") or {}
     if configured.get("key") and configured.get("secret"):
         return {name: configured[name] for name in ("key", "secret", "token") if configured.get(name)}
+    explicit = _aws_credentials(os.environ.get) or _store_credentials(StoreType.COREWEAVE, os.environ.get)
+    if explicit is not None:
+        return _credentials_to_options(explicit)
+    if isinstance(_profile_source(), _ProcessProfile):
+        return {}
     return {
         option: value
         for option, name in (
@@ -295,19 +306,35 @@ def _profile_source() -> _S3Credentials | _ProcessProfile | None:
     return None
 
 
+def _credentials_to_options(credentials: _S3Credentials) -> dict[str, str]:
+    options = {"key": credentials.access_key, "secret": credentials.secret_key}
+    if credentials.token:
+        options["token"] = credentials.token
+    return options
+
+
 def _credential_source(store: StoreType) -> _S3Credentials | _ProcessProfile | None:
-    """Prefer a renewable CoreWeave profile over the mounted launch key. Keep explicit overrides."""
-    override = (
-        _store_credentials(store, os.environ.get) or _aws_credentials(os.environ.get) or _aws_credentials(get_secret)
+    """Prefer a renewable CoreWeave profile over the mounted launch key. Keep environment overrides.
+
+    The launch key is also delivered as file-mounted ``AWS_*`` secrets for native clients.
+    For CoreWeave those files are a snapshot of the same key the profile renews, so they
+    must not outrank the profile; only an explicit environment override may.
+    """
+    if store == StoreType.COREWEAVE:
+        override = _store_credentials(store, os.environ.get) or _aws_credentials(os.environ.get)
+        if override:
+            return override
+        profile = _profile_source()
+        if isinstance(profile, _ProcessProfile):
+            return profile
+        return _store_credentials(store, get_secret) or _aws_credentials(get_secret) or profile
+    return (
+        _store_credentials(store, os.environ.get)
+        or _aws_credentials(os.environ.get)
+        or _aws_credentials(get_secret)
+        or _store_credentials(store, get_secret)
+        or _profile_source()
     )
-    if override:
-        return override
-    if store != StoreType.COREWEAVE:
-        return _store_credentials(store, get_secret) or _profile_source()
-    profile = _profile_source()
-    if isinstance(profile, _ProcessProfile):
-        return profile
-    return _store_credentials(store, get_secret) or profile
 
 
 def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
@@ -319,10 +346,7 @@ def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
         if store == StoreType.COREWEAVE:
             return {}
         credentials = credentials.current()
-    options = {"key": credentials.access_key, "secret": credentials.secret_key}
-    if credentials.token:
-        options["token"] = credentials.token
-    return options
+    return _credentials_to_options(credentials)
 
 
 def _current_credentials(store: StoreType) -> _S3Credentials | None:
