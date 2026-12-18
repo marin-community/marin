@@ -15,6 +15,7 @@ from skyrl_train.config.objective_spec import rollout_logprobs_required
 from skyrl_train.dataset.preprocess import collate_response_token_channel, convert_prompts_responses_to_batch_tensors
 from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
 from skyrl_train.distillation import validate_distillation_attachment
+from skyrl_train.distillation_adapters import collate_student_selected_rollout
 from skyrl_train.group_admission import GroupAdvantageInvariant
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.rollouts.buffer import RowFacts, AdmittedRollout
@@ -26,11 +27,12 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     validate_trajectory_batch,
 )
 from skyrl_train.trajectory_runners.types import BatchFields, TrajectoryBatch
-from marinskyrl.runtime_options import AdvantageEstimator
 from skyrl_train.utils.advantage_estimators import batch_advantages, compute_advantages_and_returns
 from marinskyrl.runtime_options import OUTCOME_ADVANTAGE_ESTIMATORS
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 from skyrl_train.config.driver_validation import moe_router_replay_requested
+
+_SCORE_TOLERANCE = 1e-4
 
 
 @dataclass(frozen=True)
@@ -174,6 +176,38 @@ def _token_staleness(
     return staleness
 
 
+def _score_channels(batch: TrajectoryBatch, data: TrainingInputBatch, top_k: int) -> dict[str, torch.Tensor]:
+    """Validate sampler heads in response coordinates, then pad tool gaps and masked tokens."""
+    sampled = data.get("rollout_logprobs")
+    ids = batch.get("student_topk_indices")
+    scores = batch.get("behavior_topk_logprobs")
+    if sampled is None or ids is None or scores is None:
+        raise ValueError("Score centering requires chosen logprobs, top-K IDs and behavior scores")
+    # Validate one unpadded row at a time to bound scratch space at long context.
+    for i, (tokens, candidates, values) in enumerate(zip(batch["response_ids"], ids, scores, strict=True)):
+        if candidates.shape != (len(tokens), top_k) or values.shape != candidates.shape:
+            raise ValueError("Behavior top-K width must match the requested capture width")
+        valid = data["loss_mask"][i, : len(tokens)].numpy() > 0
+        active = candidates[valid]
+        behavior = values[valid].astype(np.float32, copy=False)
+        if not np.issubdtype(active.dtype, np.integer) or np.any(active < 0):
+            raise ValueError("Behavior candidate IDs must be nonnegative integers")
+        if np.any(np.diff(np.sort(active, axis=-1), axis=-1) == 0):
+            raise ValueError("Behavior candidate IDs must be unique at each trainable position")
+        if not np.isfinite(behavior).all() or np.any(behavior > 0):
+            raise ValueError("Behavior scores must be finite, nonpositive log probabilities")
+        if np.any(np.exp(behavior).sum(axis=-1) > 1 + _SCORE_TOLERANCE):
+            raise ValueError("Behavior probabilities exceed unit mass")
+        rows, columns = np.nonzero(active == np.asarray(tokens)[valid, None])
+        chosen = sampled[i, : len(tokens)].numpy()[valid]
+        if not np.allclose(behavior[rows, columns], chosen[rows], rtol=0, atol=_SCORE_TOLERANCE):
+            raise ValueError("Behavior and sampled scores disagree for the same token")
+    indices, behavior, _ = collate_student_selected_rollout(
+        batch, batch["response_ids"], data["response_mask"].bool(), top_k
+    )
+    return {"score_topk_indices": indices, "score_behavior_logprobs": behavior}
+
+
 def assemble_slice(
     plan: BatchPlan,
     rows: range,
@@ -181,6 +215,7 @@ def assemble_slice(
     *,
     pad_token_id: int,
     algorithm: DictConfig,
+    score_top_k: int | None = None,
 ) -> TrainingInputBatch:
     """Build normalized rows at the plan's global widths and retain whole-batch metadata."""
     batch = trajectory_batch
@@ -241,6 +276,8 @@ def assemble_slice(
         routed_expert_rows=route_rows,
     )
     training_input.update(_validated_distillation_tensors(batch, response))
+    if score_top_k is not None and score_top_k > 0:
+        training_input.update(_score_channels(batch, training_input, score_top_k))
     if shaping is not None:
         training_input["token_level_shaping"] = shaping
     if tags is not None:

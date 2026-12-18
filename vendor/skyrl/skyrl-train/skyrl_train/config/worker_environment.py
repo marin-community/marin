@@ -77,6 +77,10 @@ def worker_nccl_environment(
 def configured_ray_worker_environment(cfg: DictConfig) -> dict[str, str]:
     """Resolve config-defined Ray worker settings before probing hardware."""
     environment = EnvVarManager.from_config(cfg).environment_for(EnvVarScope.RAY_WORKER)
+    if cfg.generator.weight_sync_backend == "nccl":
+        # Both ends of a publication communicator must agree before NCCL initializes.
+        # Levanter also needs cuMem for its device-initiated expert exchange.
+        environment["NCCL_CUMEM_ENABLE"] = "1" if cfg.trainer.strategy == "levanter" else "0"
     # The collective timeout caps the debug preset's heartbeat deadline.
     environment.update(
         worker_nccl_environment(

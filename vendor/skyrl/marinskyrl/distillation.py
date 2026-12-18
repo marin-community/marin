@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from omegaconf import DictConfig, OmegaConf
 from rigging.secrets import is_secret_reference
 
-from marinskyrl.runtime_options import ftpo_requested
+from marinskyrl.runtime_options import BatchBuilder, R3Transport, ftpo_requested
 
 
 class DistillationObjectiveKind(StrEnum):
@@ -718,13 +718,38 @@ def compile_distillation_plan_from_config(cfg: DictConfig) -> DistillationPlan |
     return compile_distillation_plan(resolved)
 
 
+def levanter_score_width(cfg: DictConfig) -> int | None:
+    """Resolve the sampler head shared by Levanter capture, admission and driver collation."""
+    trainer = cfg.get("trainer", {})
+    generator = cfg.get("generator", {})
+    width = generator.get("sampling_params", {}).get("logprobs")
+    if trainer.get("strategy") != "levanter" or width is None or width <= 0:
+        return None
+    if (
+        not isinstance(width, int)
+        or isinstance(width, bool)
+        or trainer.get("batch_builder") != BatchBuilder.DRIVER
+        or generator.get("r3_transport") != R3Transport.BY_VALUE
+        or generator.get("backend") != "vllm"
+        or not generator.get("run_engines_locally")
+        or ftpo_requested(trainer.get("algorithm", {}))
+        or compile_distillation_plan_from_config(cfg) is not None
+    ):
+        raise ValueError(
+            "Levanter score centering requires local vLLM, by_value routes and driver assembly without FTPO or distillation"
+        )
+    return width
+
+
 def validate_generation_logprobs(cfg: DictConfig) -> None:
-    """Validate generation log probabilities against the configured distillation plan."""
+    """Validate generation log probabilities against the configured training objective."""
     generator = cfg.get("generator", {})
     logprobs = generator.get("sampling_params", {}).get("logprobs")
     if logprobs is None:
         return
     assert isinstance(logprobs, int)
+    if levanter_score_width(cfg) is not None:
+        return
     if logprobs > 0 and not ftpo_requested(cfg.get("trainer", {}).get("algorithm", {})):
         plan = compile_distillation_plan_from_config(cfg)
         widths = {teacher.top_k for teacher in plan.teachers} if plan is not None else set()

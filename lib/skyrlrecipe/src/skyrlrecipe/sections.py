@@ -530,7 +530,7 @@ class Trainer(Section):
     model_load_retry: ModelLoadRetry = Field(default_factory=ModelLoadRetry)
     progress: Progress = Field(default_factory=Progress)
     placement: Placement = Field(default_factory=Placement)
-    strategy: Literal["megatron"] = field("megatron")
+    strategy: Literal["megatron", "levanter"] = field("megatron")
     policy: Policy = Field(default_factory=Policy)
     ref: Ref = Field(default_factory=Ref)
     algorithm: Algorithm = Field(default_factory=Algorithm)
@@ -555,6 +555,8 @@ class Trainer(Section):
     reset_global_step_on_resume: bool = field(False)
     callbacks: tuple[Callback, ...] | None = field(None)
     ckpt_interval: int = field(5)
+    verify_levanter_continuation: bool = field(False)
+    "Replay the next Levanter update after each intermediate checkpoint for qualification."
     hf_save_interval: int = field(-1)
     """A positive interval also exports intermediate checkpoints, and pruning keeps each one until its export
     completes. -1 exports only the terminal checkpoint."""

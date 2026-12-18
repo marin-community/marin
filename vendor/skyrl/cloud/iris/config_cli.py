@@ -55,6 +55,15 @@ def main() -> None:
     if args.validate_driver:
         for index, config in enumerate(configs, 1):
             stage(f"Validate driver for document {index}/{len(configs)}")
+            if OmegaConf.select(config, "skyrl.trainer.strategy") == "levanter":
+                # The isolated CPU interpreter needs the experiment's validator
+                # from the same Marin checkout as the verified SkyRL modules.
+                checkout = args.checkout.resolve()
+                if checkout != Path(__file__).resolve().parents[2] or checkout.parent.name != "vendor":
+                    raise RuntimeError("Levanter driver validation requires the vendored SkyRL checkout")
+                workspace = str(checkout.parent.parent)
+                if workspace not in sys.path:
+                    sys.path.append(workspace)
             launch_config.validate_launch_driver_config(config)
     print(json.dumps(documents))
 
