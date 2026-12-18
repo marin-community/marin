@@ -30,6 +30,7 @@ from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
 JUDGE_MAX_COMPLETION_TOKENS = 32768
+JUDGE_REQUEST_TIMEOUT = 300.0
 
 # Appendix B prompts transcribed by bytedance/axion1_0 at 96ce1830d87399f20577790f405fe2407da34156;
 # the Research prompt adds a POINTS line so the scorer sums per-item rubric awards in Python.
@@ -52,6 +53,7 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
         reasoning_effort="high",
         prompt_template=_OLYMPIAD_PROMPT,
         max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+        request_timeout=JUDGE_REQUEST_TIMEOUT,
         exact_gate=False,
         label_scores={"VERDICT: CORRECT": 1.0, "VERDICT: INCORRECT": 0.0},
         label_scan="lines",
@@ -69,7 +71,7 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
         reasoning_effort="high",
         prompt_template=_RESEARCH_PROMPT,
         max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
-        request_timeout=300,
+        request_timeout=JUDGE_REQUEST_TIMEOUT,
         exact_gate=False,
     )
     environment = required_grader_environment(context)

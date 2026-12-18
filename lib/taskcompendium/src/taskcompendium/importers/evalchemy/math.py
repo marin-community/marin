@@ -90,6 +90,7 @@ def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
 
 
 OLYMPIAD_JUDGE_MAX_COMPLETION_TOKENS = 32768
+OLYMPIAD_JUDGE_REQUEST_TIMEOUT = 300.0
 
 
 def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -> TaskSpec:
@@ -99,7 +100,9 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             references=(json.dumps(list(answers), ensure_ascii=False),),
             question=row.data["problem"],
             rubric="labels",
+            request_timeout=OLYMPIAD_JUDGE_REQUEST_TIMEOUT,
             transport_attempts=1,
+            transport_budget=OLYMPIAD_JUDGE_REQUEST_TIMEOUT,
             parse_attempts=1,
             exact_gate=False,
             prompt_template=EQUIVALENCE_JUDGE_TEMPLATE.replace("{reference_answers}", "{reference}").replace(
