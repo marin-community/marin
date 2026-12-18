@@ -204,14 +204,24 @@ def configure_coreweave_s3() -> None:
 
 
 def s3_credential_options() -> dict[str, str]:
-    """Return literal fsspec credentials, or an empty mapping when a renewable CoreWeave profile supplies them."""
+    """Return literal fsspec credentials, or an empty mapping when a renewable profile supplies them."""
     configured = fsspec.config.conf.get("s3") or {}
     if configured.get("key") and configured.get("secret"):
         return {name: configured[name] for name in ("key", "secret", "token") if configured.get(name)}
-    credentials = _credential_source(StoreType.COREWEAVE)
-    if credentials is None or isinstance(credentials, _ProcessProfile):
+    explicit = _aws_credentials(os.environ.get)
+    if explicit is not None:
+        return _credentials_to_options(explicit)
+    if isinstance(_profile_source(), _ProcessProfile):
         return {}
-    return _credentials_to_options(credentials)
+    return {
+        option: value
+        for option, name in (
+            ("key", "AWS_ACCESS_KEY_ID"),
+            ("secret", "AWS_SECRET_ACCESS_KEY"),
+            ("token", "AWS_SESSION_TOKEN"),
+        )
+        if (value := get_secret(name))
+    }
 
 
 def _active_aws_profile() -> str:

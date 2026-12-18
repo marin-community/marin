@@ -158,6 +158,14 @@ def test_credentials_come_from_the_variables_the_backend_declares(config, monkey
         filesystem_for("s3://marin-cw/x")
 
 
+def test_generic_s3_options_keep_the_generic_aws_pair(config, monkeypatch):
+    """A generic s3:// client must not be signed with a CoreWeave pair that is also present."""
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "generic-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "generic-secret")
+    assert s3_credential_options() == {"key": "generic-key", "secret": "generic-secret"}
+    assert filesystem_for("s3://marin-cw/x")[0].key == "cw-key"
+
+
 def test_polars_options_carry_each_declared_stores_keys(config):
     """Polars gets the same per-store resolution as the routed filesystems; anything it
     cannot route — undeclared buckets, non-S3 URLs — returns ``{}`` so the client's own
