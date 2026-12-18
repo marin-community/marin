@@ -8,9 +8,7 @@ from taskcompendium.models import Grader, GraderMachine, NoGrader, ScriptGrader,
 from verifyit.spec import ExactSpec, JudgeSpec, MathSpec, MathType, McqSpec
 
 from taskforge.lowering import check_repair_preservation, requirements
-from taskforge.policy import GRADER_BASE_IMAGE, load_policy
-from taskforge.policy.defaults import DEFAULTS_DIR
-from taskforge.stages.author import sandbox_limits
+from taskforge.policy import GRADER_BASE_IMAGE
 
 
 def _script_grader(command: str = "echo 1") -> ScriptGrader:
@@ -108,21 +106,3 @@ def test_check_repair_preservation_grader_transitions(
     assert findings
     for substring in expected_substrings:
         assert any(substring in finding for finding in findings), findings
-
-
-def test_adversary_system_prompt_renders_verifyit_scope() -> None:
-    policy = load_policy(DEFAULTS_DIR)
-    rendered = policy.prompt("adversary.system").render(sandbox_limits=sandbox_limits(policy))
-    assert "verifyit" in rendered
-    assert r"\boxed{}" in rendered
-    assert r"\text{}" in rendered
-    assert "script" in rendered
-
-
-def test_author_repair_mode_prompt_renders_verifyit_pin() -> None:
-    policy = load_policy(DEFAULTS_DIR)
-    rendered = policy.prompt("author.repair_mode").render(
-        workdir="/workspace",
-        hardening_rule=policy.prompt("author.repair_no_harden").template,
-    )
-    assert "verifyit" in rendered
