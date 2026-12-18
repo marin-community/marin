@@ -24,7 +24,7 @@ from skyrlrecipe import RecipePatch, RLEntrypoint, sections
 
 from experiments.post_training.mochi_assets import MOCHI_RESTART_PROBE
 from experiments.post_training.mochi_levanter.local_turns import local_turns_step
-from experiments.post_training.mochi_rl import _MODEL, MOCHI, _ONE_RACK_PLAN, _TRAIN_LONG_3RACK, ONE_RACK
+from experiments.post_training.mochi_rl import _MODEL, _ONE_RACK_PLAN, _TRAIN_LONG_3RACK, MOCHI, ONE_RACK
 from experiments.post_training.rl_agentic_recipe import TOOL_TURNS
 from experiments.post_training.rl_compose import cluster_config_path, selection_artifact
 from experiments.post_training.rl_presets import Training
@@ -84,9 +84,7 @@ def probe_spec(probe: Probe, version: str) -> SkyRLSpec:
     )
     if probe is Probe.RESTART:
         selection = selection_artifact(preset.tasks)
-        config = config.merge(
-            RecipePatch(trainer=sections.Trainer(run_name=MOCHI_RESTART_PROBE, ckpt_interval=1))
-        )
+        config = config.merge(RecipePatch(trainer=sections.Trainer(run_name=MOCHI_RESTART_PROBE, ckpt_interval=1)))
     else:
         selection = local_turns_step(version)
         mix = MOCHI.by_name["train-long-agentic-3rack"].batch_mix
