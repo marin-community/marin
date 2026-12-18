@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-
 LIVECODEBENCH_REQUIRES = ("numpy", "pandas")
 
 LIVECODEBENCH_CHECK = """
@@ -157,5 +156,3 @@ def test_livecodebench_program_that_stalls_mid_message_fails_at_the_deadline(tmp
 )
 def test_livecodebench_return_value_compares_as_the_value_the_program_returned(program: str, tmp_path: Path):
     assert livecodebench_reward(tmp_path, FUNCTIONAL_RANGE, program) == 1.0
-
-
