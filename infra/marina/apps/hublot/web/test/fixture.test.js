@@ -44,6 +44,8 @@ test('small stack segments conserve counts and dense stop bins retain eight pixe
   const grouped = groupSmallSegments(segments, 95);
   assert.deepEqual(grouped.map(({ count }) => count), [15, 35, 50]);
   assert.equal(grouped[0].items.length, 3);
+  const labeled = groupSmallSegments([2, 3, 4, 19, 72].map((count) => ({ count })), 334, 38, 30);
+  assert.deepEqual(labeled.map(({ count }) => count), [9, 19, 72]);
   assert.equal(barCountForWidth(356), 10);
   const context = {
     scale() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fillText() {}, fillRect() {},

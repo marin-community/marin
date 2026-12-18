@@ -11,15 +11,16 @@ export function barBounds(center, width, left, right) {
   return [start, start + size];
 }
 
-export function groupSmallSegments(items, width, minPixels = MIN_BAR_WIDTH) {
+export function groupSmallSegments(items, width, minPixels = MIN_BAR_WIDTH, remainderPixels = minPixels) {
   const total = items.reduce((sum, item) => sum + item.count, 0);
   const minimum = total * minPixels / Math.max(width, minPixels);
+  const remainderMinimum = total * remainderPixels / Math.max(width, remainderPixels);
   const large = [], small = [];
   for (const item of items) {
     if (item.count > 0) (item.count >= minimum ? large : small).push(item);
   }
   let remainder = small.reduce((sum, item) => sum + item.count, 0);
-  if (remainder > 0 && remainder < minimum && large.length) {
+  if (remainder > 0 && remainder < remainderMinimum && large.length) {
     const smallest = large.reduce((best, item, index) => item.count < large[best].count ? index : best, 0);
     const [item] = large.splice(smallest, 1);
     small.push(item);

@@ -19,7 +19,7 @@ function LagDistribution({ distribution, total }) {
     observer.observe(element.current);
     return () => observer.disconnect();
   }, []);
-  const groups = groupSmallSegments(distribution, width, width < 500 ? 38 : 46);
+  const groups = groupSmallSegments(distribution, width, width < 500 ? 38 : 46, 30);
   const breakdown = (items) => distribution.filter((item) => items.includes(item))
     .map(({ name, count: amount }) => `${lagLabel(name)} · ${share(amount, total)}`);
   const remainder = groups.find(({ items }) => items.length > 1);
