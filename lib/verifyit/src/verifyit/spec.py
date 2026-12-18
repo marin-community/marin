@@ -51,6 +51,7 @@ class Mode(StrEnum):
     SCRIPT = "script"
     CASCADE = "cascade"
     LITMUS = "litmus"
+    CALENDAR = "calendar"
 
 
 class MathType(StrEnum):
@@ -509,6 +510,20 @@ class CascadeSpec:
 
 
 @dataclass(frozen=True)
+class CalendarSpec:
+    """Grade a JSON event schedule against the expected events in a tests-directory contract.
+
+    The contract is an object mapping each event id to its ``duration``, ``min_time``, ``max_time``
+    and optional ``constraint`` (``before HH:MM``, ``after HH:MM``, ``between HH:MM and HH:MM`` or
+    ``at HH:MM``). The answer must carry one event per id, with no pair overlapping.
+    """
+
+    contract: str = CONTRACT_FILENAME
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
 class LitmusSpec:
     """A Nemotron litmus-bench answer contract graded by its source scorer.
 
@@ -544,6 +559,7 @@ Spec = (
     | ScriptSpec
     | CascadeSpec
     | LitmusSpec
+    | CalendarSpec
 )
 
 
@@ -619,6 +635,7 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
     Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
     Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
+    Mode.CALENDAR: ModeDescriptor(CalendarSpec, "grade_calendar"),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 
