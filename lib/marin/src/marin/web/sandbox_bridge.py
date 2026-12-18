@@ -12,7 +12,7 @@ with ``network="deny"``), agents call ``http://127.0.0.1:<port>`` via:
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -64,6 +64,7 @@ class WebBridgeConfig:
     shim_dir: str = "/usr/local/bin"
     upstream_timeout: float = DEFAULT_UPSTREAM_TIMEOUT
     bridge_request_timeout: float = DEFAULT_BRIDGE_REQUEST_TIMEOUT
+    call_logger: Callable[[str, dict[str, Any]], None] | None = field(default=None, repr=False)
 
 
 def _json_response(status: int, payload: Any) -> HttpResponse:
@@ -100,7 +101,37 @@ def build_bridge_handler(
     if config.caller_id:
         extra_headers["X-Caller"] = config.caller_id
 
-    async def _forward(endpoint: str, payload: bytes) -> tuple[int, bytes]:
+    def _log_call(tool: str, payload: bytes, status: int, response_body: bytes) -> None:
+        if config.call_logger is None:
+            return
+        try:
+            args_obj = json.loads(payload) if payload else {}
+        except Exception:
+            args_obj = {}
+        entry: dict[str, Any] = {"tool": tool, "status": status}
+        if isinstance(args_obj, dict):
+            if "query" in args_obj:
+                entry["query"] = str(args_obj["query"])[:200]
+            if "url" in args_obj:
+                entry["url"] = str(args_obj["url"])[:200]
+        try:
+            resp_obj = json.loads(response_body)
+            if isinstance(resp_obj, dict):
+                if "results" in resp_obj and isinstance(resp_obj["results"], list):
+                    entry["n_results"] = len(resp_obj["results"])
+                if "engines" in resp_obj:
+                    entry["engines"] = resp_obj["engines"]
+                if "chars" in resp_obj:
+                    entry["chars"] = resp_obj["chars"]
+                if "cached" in resp_obj:
+                    entry["cached"] = resp_obj["cached"]
+                if "error" in resp_obj:
+                    entry["error"] = resp_obj["error"]
+        except Exception:
+            pass
+        config.call_logger(tool, entry)
+
+    async def _forward(tool: str, endpoint: str, payload: bytes) -> tuple[int, bytes]:
         try:
             async with client.stream(
                 "POST",
@@ -112,15 +143,23 @@ def build_bridge_handler(
                 buf = bytearray()
                 async for chunk in response.aiter_bytes():
                     if len(buf) + len(chunk) > MAX_BODY:
-                        return 502, b'{"error":"too_large","message":"Upstream response exceeded bridge limit"}'
+                        err = b'{"error":"too_large","message":"Upstream response exceeded bridge limit"}'
+                        _log_call(tool, payload, 502, err)
+                        return 502, err
                     buf.extend(chunk)
-                return response.status_code, bytes(buf)
+                raw = bytes(buf)
+                _log_call(tool, payload, response.status_code, raw)
+                return response.status_code, raw
         except httpx.TimeoutException:
-            return 504, b'{"error":"upstream_timeout","message":"Web service timed out","retry_after_ms":1000}'
+            err = b'{"error":"upstream_timeout","message":"Web service timed out","retry_after_ms":1000}'
+            _log_call(tool, payload, 504, err)
+            return 504, err
         except httpx.HTTPError as exc:
             # Never log or return the capability URL.
             logger.warning("Web bridge upstream transport error (%s)", type(exc).__name__)
-            return 502, b'{"error":"upstream_error","message":"Web service unavailable","retry_after_ms":1000}'
+            err = b'{"error":"upstream_error","message":"Web service unavailable","retry_after_ms":1000}'
+            _log_call(tool, payload, 502, err)
+            return 502, err
 
     async def _handle_mcp(body: bytes) -> HttpResponse:
         try:
@@ -165,12 +204,12 @@ def build_bridge_handler(
                 query = arguments.get("query")
                 if not isinstance(query, str) or not query.strip():
                     return _mcp_error(req_id, -32602, "Missing string argument 'query'")
-                status, raw = await _forward(search_endpoint, json.dumps({"query": query}).encode("utf-8"))
+                status, raw = await _forward("web_search", search_endpoint, json.dumps({"query": query}).encode("utf-8"))
             elif name == "web_fetch":
                 url = arguments.get("url")
                 if not isinstance(url, str) or not url.strip():
                     return _mcp_error(req_id, -32602, "Missing string argument 'url'")
-                status, raw = await _forward(fetch_endpoint, json.dumps({"url": url}).encode("utf-8"))
+                status, raw = await _forward("web_fetch", fetch_endpoint, json.dumps({"url": url}).encode("utf-8"))
             else:
                 return _mcp_error(req_id, -32601, f"Unknown tool: {name}")
             text = raw.decode("utf-8", errors="replace")
@@ -184,10 +223,10 @@ def build_bridge_handler(
         if request.method != "POST":
             return _json_response(405, {"error": "method_not_allowed", "message": "Only POST is supported"})
         if request.path == "/v1/search":
-            status, raw = await _forward(search_endpoint, request.body)
+            status, raw = await _forward("web_search", search_endpoint, request.body)
             return HttpResponse(status, raw)
         if request.path == "/v1/fetch":
-            status, raw = await _forward(fetch_endpoint, request.body)
+            status, raw = await _forward("web_fetch", fetch_endpoint, request.body)
             return HttpResponse(status, raw)
         if request.path == "/mcp":
             return await _handle_mcp(request.body)

@@ -6,17 +6,17 @@ Reusable, API-key-free live web search and page extraction for agentic rollouts 
 
 Two long-lived Iris services on `cw-rno2a` separate egress policies cleanly:
 
-1. **`/websearch` (`--role search`, `EGRESS_POLICY_ALLOWLIST`)**: Starlette gateway fronting a local SearXNG instance (`cr.hf.co/open-athena/seedtasks-envs@sha256:5954d545d2dcdda1ea4e50f2c40e8ba160812badfa8df97d6b3ed92326415c9b`) with only the search-engine and captcha hosts allowlisted (`SEARCH_EGRESS_ALLOWLIST`). Owns SQLite WAL caching, single-flight coalescing, per-engine token buckets, persistent cooldowns, weighted RRF fusion, Bing click-redirect unwrapping, CJK language routing, and Wikimedia API fallback.
+1. **`/websearch` (`--role search`, `EGRESS_POLICY_ALLOWLIST`)**: Starlette gateway fronting a local SearXNG instance started via `skopeo + umoci + bwrap` from the pinned `cr.hf.co` image (`--start-searxng --searxng-image cr.hf.co/open-athena/seedtasks-envs@sha256:5954d545d2dcdda1ea4e50f2c40e8ba160812badfa8df97d6b3ed92326415c9b`, no Docker Hub credentials required at runtime) with only the search-engine, captcha, and `*.cr.hf.co` hosts allowlisted (`SEARCH_EGRESS_ALLOWLIST`). Owns SQLite WAL caching, single-flight coalescing, per-engine token buckets, persistent cooldowns, weighted RRF fusion, Bing click-redirect unwrapping, CJK language routing, and Wikimedia API fallback.
 2. **`/webfetch` (`--role fetch`, `EGRESS_POLICY_CLUSTER`)**: Starlette gateway with mandatory application-level SSRF protection (DNS resolve + IP pinning with `Host` and TLS SNI preserved, blocking private/loopback/link-local/CGNAT/ULA/cluster-internal targets on every redirect hop), `robots.txt` enforcement, 3 MiB raw / 1 MiB UTF-8 byte caps, 20 s total deadline, and `BeautifulSoup` readable-text extraction.
 
 Both services register with `EndpointAccess.ENDPOINT_ACCESS_LINK`, `redirect_slashes=False`, and always return JSON error envelopes (`{"error": code, "message": ..., "retry_after_ms": n}`).
 
 ## Capacity and Engine Behaviour
 
-A single datacenter egress IP running keyless scrapers cannot sustain hundreds of agents issuing distinct queries at 1 QPS each. The service is designed to sustain roughly **2-4 distinct queries/second** across engines via per-engine token buckets and absorb rollout-scale concurrency through SQLite caching and single-flight deduplication (100 concurrent identical queries issue 1 upstream fan-out).
+Measured on `cw-rno2a` (`/benfeuer/keyless-calibration-v1`): one replica sustains **~30 served QPS** with 50% cache reuse and **~81% useful (non-empty) results** at 50 concurrent callers (100% HTTP 200 across `c=1..200`, reaching 120.9 served QPS at `c=200` with 53% non-empty and p95 ~4.2 s). Single-flight coalesces 100 concurrent identical queries into **one fan-out (one upstream call per primary engine)**; cache hits absorb repeated rollout queries.
 
 - **English primary**: `bing`, `mwmbl`, `wikipedia` (fallback: `duckduckgo`, `wikidata`, `mojeek`, then Wikimedia MediaWiki API).
-- **Chinese primary**: `bing` (`zh-CN`), `wikipedia` (`zh`) (fallback: `quark`, `baidu`, `sogou`, `360search`, then Wikimedia API). Live probes show `bing` (`zh-CN`) is the primary reliable Chinese web engine from datacenter IPs; `baidu`/`sogou`/`360search`/`quark` frequently captcha and enter exponential cooldown.
+- **Chinese primary**: `bing` (`zh-CN`), `wikipedia` (`zh`) (fallback: `quark`, `baidu`, `sogou`, `360search`, then Wikimedia API). Live probes on `cw-rno2a` show `bing` (`zh-CN`) is the primary reliable Chinese web engine from datacenter IPs; `quark` and `360search` are language-sensitive (returning English results while captcha-gating Chinese), and `baidu`/`sogou`/`duckduckgo` enter exponential cooldown on captcha/challenge.
 - Keep OpenResearcher BM25 retrieval available as a second corpus-search tool where applicable.
 
 ## Sandbox Usage (`pi` and `opencode`)
@@ -24,7 +24,7 @@ A single datacenter egress IP running keyless scrapers cannot sustain hundreds o
 Use `marin.web.sandbox_bridge.serve_web_bridge` over `shellbox.http_service.serve_http`. Capability URLs remain strictly on the host process and are never placed inside sandboxes, logs, or traces:
 
 ```python
-from marin.web.sandbox_bridge import WebBridgeConfig, mcp_config_for_opencode, serve_web_bridge
+from marin.web.sandbox_bridge import WebBridgeConfig, serve_web_bridge
 
 async with serve_web_bridge(
     machine,
@@ -32,10 +32,11 @@ async with serve_web_bridge(
     install_shims=True,
 ) as bridge_url:
     # Guest (even with NetworkPolicy.DENY) can call:
-    # - CLI: web_search "<query>" and web_fetch "<url>"
-    # - MCP: http://127.0.0.1:8791/mcp (tools: web_search, web_fetch)
+    # - CLI shims: web_search "<query>" and web_fetch "<url>"
+    # - MCP endpoint: http://127.0.0.1:8791/mcp (tools: web_search, web_fetch)
     #   * opencode: opencode.json -> {"mcp": {"marin_web": {"type": "remote", "url": "http://127.0.0.1:8791/mcp"}}}
-    #   * pi: $HOME/.pi/agent/mcp.json -> {"mcpServers": {"marin_web": {"url": "http://127.0.0.1:8791/mcp"}}}
+    #   * pi: `pi mcp add marin_web --url http://127.0.0.1:8791/mcp`
+    #     (or $HOME/.pi/agent/mcp.json -> {"mcpServers": {"marin_web": {"url": "http://127.0.0.1:8791/mcp"}}})
     ...
 ```
 
