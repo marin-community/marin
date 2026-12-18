@@ -102,3 +102,11 @@ async def test_provider_failures_preserve_classification_and_retry_bound(
         assert caught.value is error
     if isinstance(error, ContextExhausted):
         assert str(caught.value) == error.body and caught.value.__cause__ is error
+
+
+async def test_glm_inference_omits_tools_field_when_empty() -> None:
+    backend = Backend((provider_completion(),))
+    event = replace(request(), tools=())
+    await complete(event, GlmInference(backend, "provider"), notify=Retries())
+    _, _, fields = backend.calls[-1]
+    assert fields is not None and "tools" not in fields

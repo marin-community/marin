@@ -15,6 +15,7 @@ from taskforge.resources.grading import GradingResource
 from taskforge.resources.ids import Ids
 from taskforge.resources.inference import InferenceClient
 from taskforge.resources.rollouts import RolloutResource
+from taskforge.resources.sandbox.pool import EnvMachinePool
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import WebClient
 
@@ -32,10 +33,19 @@ class Resources:
     role_inference: Mapping[str, InferenceClient] = field(default_factory=dict)
 
     verifiers: RoundVerifier | None = None
+    env_pool: EnvMachinePool | None = None
 
     async def close_round(self) -> None:
         if self.verifiers is not None:
             await self.verifiers.close()
+
+    async def close(self) -> None:
+        try:
+            if self.verifiers is not None:
+                await self.verifiers.shutdown()
+        finally:
+            if self.env_pool is not None:
+                await self.env_pool.close()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "role_inference", MappingProxyType(dict(self.role_inference)))
