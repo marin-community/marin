@@ -257,6 +257,10 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
             return 0.0
         score = upstream(answer, entry)
         return score if math.isfinite(score) else 0.0
+    if dataset == "time_intervals":
+        # The pinned scorer gives 1 - diff / range to a wrong duration, with a range of one day for times and
+        # 100 days for dates. Thus a constant time scores about 0.8. Only the exact duration scores.
+        return float(upstream(answer, entry) == 1.0)
     if dataset == "game_of_life_halting":
         reference = entry["answer"]
         if not isinstance(reference, str) or reference.strip().casefold() not in {"true", "false"}:
