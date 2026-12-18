@@ -16,6 +16,7 @@ import jax.random as jrandom
 from jax import numpy as jnp
 from jax.experimental.pallas.ops.tpu.splash_attention import splash_attention_kernel
 
+from levanter.layers.rotary_named import RotaryEmbeddings
 from levanter.kernels.pallas.splash_attention import (
     DEFAULT_SPLASH_BLOCK_SIZE,
     SplashAttentionMaskSpec,
@@ -49,7 +50,7 @@ from .attention_mask import AttentionMask, materialize_mask
 from .kv_cache import KvPageCache
 from .normalization import LayerNormConfigBase
 from .paged_attention import ragged_paged_attention_append
-from .rotary import RotaryEmbeddings, RotaryEmbeddingsConfig
+from .rotary import RotaryEmbeddingsConfig
 
 logger = logging.getLogger(__name__)
 
@@ -1307,7 +1308,7 @@ class Attention(eqx.Module):
             k_norm = config.qk_norm.build(config.HeadSize)
 
         # Build rotary embeddings once during initialization if configured
-        rot_embs = config.rope.build(config.HeadSize) if config.rope is not None else None
+        rot_embs = RotaryEmbeddings(config.HeadSize, config.rope) if config.rope is not None else None
 
         return Attention(config, q_proj, k_proj, v_proj, o_proj, q_norm, k_norm, rot_embs)
 
@@ -1495,7 +1496,7 @@ class GatedAttention(Attention):
             q_norm = config.qk_norm.build(config.HeadSize)
             k_norm = config.qk_norm.build(config.HeadSize)
 
-        rot_embs = config.rope.build(config.HeadSize) if config.rope is not None else None
+        rot_embs = RotaryEmbeddings(config.HeadSize, config.rope) if config.rope is not None else None
 
         return GatedAttention(config, q_proj, k_proj, v_proj, o_proj, q_norm, k_norm, rot_embs, gate_proj)
 
