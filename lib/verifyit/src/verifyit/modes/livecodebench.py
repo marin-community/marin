@@ -21,11 +21,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from enum import Enum, StrEnum
+from enum import Enum
 from fractions import Fraction
 from io import BytesIO, StringIO
 from types import ModuleType
-from typing import Any, NotRequired, TypedDict
+from typing import Any, TypedDict
 from unittest.mock import mock_open, patch
 
 # The sandbox prelude imports numpy and pandas after reliability_guard() has set
@@ -35,6 +35,8 @@ from unittest.mock import mock_open, patch
 # here makes the prelude's imports sys.modules cache hits.
 import numpy
 import pandas  # noqa: F401
+
+from verifyit.compat import StrEnum
 
 BASE_IMPORTS = """from itertools import accumulate, chain, combinations, count, permutations, product, groupby, islice, repeat
 from copy import deepcopy
@@ -116,7 +118,7 @@ class CanonicalCodeCase(TypedDict):
     input: str
     output: str
     testtype: str
-    metadata: NotRequired[dict[str, str]]
+    metadata: dict[str, str]
 
 
 def _parse_code_ground_truth(ground_truth: CodeGroundTruth) -> ParsedCodeGroundTruth:
