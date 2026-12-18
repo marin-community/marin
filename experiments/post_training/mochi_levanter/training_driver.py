@@ -268,6 +268,11 @@ class MochiTrainer(RayPPOTrainer):
 
 class MochiExperiment(BasePPOExp):
     def trainer_class(self):
+        if self.cfg.trainer.run_name == "mochi-levanter-restart-probe":
+            # The probe subclasses MochiTrainer and imports this module.
+            from experiments.post_training.mochi_levanter.restart import RestartTrainer  # noqa: PLC0415
+
+            return RestartTrainer
         return MochiTrainer
 
     def start_policy(self, trainer) -> int:
