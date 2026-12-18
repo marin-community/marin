@@ -20,6 +20,11 @@ LEAK = re.compile(
     re.IGNORECASE,
 )
 EDITORIAL = re.compile(r"\[\s*(?:continues?|continuing|resum(?:e[sd]?|ing))\b[^\]\n]*\]", re.IGNORECASE)
+WORKSPACE_GUIDANCE_PHRASE = re.compile(
+    r"\b(?:leave package caches|git object store|loopback(?: URLs?)? only|"
+    r"documented build and tests|keep inspection inside the project workspace)\b",
+    re.IGNORECASE,
+)
 TASK_QUALITY_TERMS = frozenset({"checker", "checkers", "evaluator", "evaluators", "rubric", "rubrics"})
 REPAIR_DISCLOSURE = re.compile(
     r"\b(?:hidden (?:grader|tests?)|reference (?:answer|fix)|pick up where|repair note)\b", re.I
@@ -571,9 +576,17 @@ def caesar_conflict(prompt: str, thinking: str, answer: str) -> bool:
     return bool(rejected and not RECONSIDER.search(thinking, rejected[-1].end()))
 
 
+def workspace_guidance_leak(prompt: str, output: str) -> bool:
+    """Flag wording drawn from repair instructions absent from the visible prompt."""
+    visible = {match[0].lower() for match in WORKSPACE_GUIDANCE_PHRASE.finditer(prompt)}
+    return any(match[0].lower() not in visible for match in WORKSPACE_GUIDANCE_PHRASE.finditer(output))
+
+
 def editorial_leak(prompt: str, output: str, family: str) -> bool:
     """Permit TaskForge's authored validation vocabulary while preserving repair disclosure checks."""
     if EDITORIAL.search(output):
+        return True
+    if family in {"swe_rebench", "taskforge"} and workspace_guidance_leak(prompt, output):
         return True
     for match in LEAK.finditer(output):
         term = match[0].lower()

@@ -42,6 +42,30 @@ def test_serialized_citation_is_rejected_in_the_repaired_turn(artifact):
     assert "serialized citation in the repaired turn" in quality.flags("", f"I checked the file. {artifact}", "", "")
 
 
+def test_saved_swe_repair_cannot_quote_hidden_workspace_guidance_in_a_later_turn():
+    prompt = "Fix the output for nullable string inputs."
+    pivot = "I should examine the string encoder. "
+    continuation = "The existing tests can show whether the null value reaches the encoder before type coercion. " * 6
+    row = {
+        "task_id": "maintenance-task",
+        "family": "swe_rebench",
+        "cut": {"turn": 1},
+        "replay": {"git_base_only": True},
+        "rewrite": pivot,
+        "continued_reasoning": continuation,
+        "messages": [
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "content": f"{common.START_THINK}{pivot}{continuation}{common.END_THINK}"},
+            {"role": "assistant", "content": "I can add a test for the null value."},
+        ],
+    }
+    assert block1.admissible(row)
+    row["messages"][-1]["content"] = "The user says to use loopback URLs only. I can run the tests locally."
+    assert not block1.admissible(row)
+    row["messages"][0]["content"] += " Use loopback URLs only."
+    assert block1.admissible(row)
+
+
 def test_locate_can_see_the_discarded_text_but_rewrite_cannot(monkeypatch):
     prefix = "I have three groups of two items. "
     full_reasoning = prefix + "The discarded draft has twenty rows."
