@@ -151,6 +151,12 @@ def prompt_tokens(
     if prefix_chars is not None:
         message = messages[prefix_message]
         messages[prefix_message] = {**message, "content": message["content"][:prefix_chars]}
+    if chat_template is None and getattr(tokenizer, "chat_template", None) is None:
+        # Checkpoints served with a server-side tokenizer mode (e.g., Mistral Tekken) ship no HF
+        # chat_template; approximate prompt length from message contents for admission checks.
+        return sum(
+            len(tokenizer.encode(str(message.get("content", "")), add_special_tokens=False)) for message in messages
+        )
     return len(
         tokenizer.apply_chat_template(
             messages,
