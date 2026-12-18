@@ -12,8 +12,7 @@ from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.rollouts.workers import RolloutWorkerPool, RolloutWorkerResources
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch
-from tests.cpu.test_prompt_quarantine import Prompts
-from tests.test_rollout_buffer import commit_group
+from tests.rollout_support import Prompts, commit_group
 
 
 @pytest.mark.parametrize("overlap", [False, True])
