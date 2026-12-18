@@ -4,15 +4,16 @@
 """Capture the Nemotron Ultra graders' rewards and verifier specs before the verifyit fold.
 
 Run against the pre-fold checkout, with the local grader image built (see
-``tests/local_grader.py``)::
+``tests/local_grader.py``), passing the lock that image was built from::
 
-    uv run python -m experiments.post_training.task_curation.scripts.capture_ultra_grading_golden
+    uv run python -m experiments.post_training.task_curation.scripts.capture_ultra_grading_golden \
+        --lock /path/to/grader-context/requirements.lock
 
 Writes ``tests/fixtures/nemotron_ultra/grading_golden.json``. The replayed fixture proves that
 folding the grading into verifyit kept every component's verdict: the rewards come from the
 pre-fold script graders, and the specs prove the judge and math contracts are byte-identical.
-The Lean entries are the pre-fold lean-image assertions, because that image is not built here;
-``scripts`` records where each entry came from.
+The Lean entries are the pre-fold lean-image assertions, because that image is not built here; a
+``source`` field on those entries names the test they come from.
 """
 
 import argparse
@@ -22,41 +23,42 @@ from typing import Any
 
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import AssistantToolCalls, ConversationToolCall, TaskSpec, TextMessage, verifyit_spec
+from taskcompendium.models import (
+    AssistantToolCalls,
+    ScriptGrader,
+    TaskSpec,
+    TextMessage,
+    VerifyitGrader,
+    verifyit_spec,
+)
 from taskcompendium.pipeline.models import Reply
 from verifyit.spec import render_spec
 
-from experiments.post_training.task_curation.datasets.nemotron_ultra.components import pipeline_name
 from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import rdkit_golden
-from experiments.post_training.task_curation.tests.conversion import converted_task
 from experiments.post_training.task_curation.tests.local_grader import grade, local_grader_machines
-from experiments.post_training.task_curation.tests.ultra_rows import COMPONENT_ROWS, RECIPES
+from experiments.post_training.task_curation.tests.ultra_rows import (
+    EARLY_SCHEDULE,
+    SCHEDULE,
+    STDIN_BUFFER_SUM,
+    STRUCTURED_TOOL,
+    component_task,
+    reply,
+    report_call,
+)
 
 FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/nemotron_ultra/grading_golden.json"
 
-STRUCTURED_TOOL = "ultra_v3_agentic_rl_step73_structured_outputs_v2"
-STDIN_BUFFER_SUM = "```python\nimport sys\na, b = map(int, sys.stdin.buffer.read().split())\nprint(a + b)\n```"
-SCHEDULE = '[{"event_id": 0, "start_time": "10:30", "duration": 30}]'
-EARLY_SCHEDULE = '[{"event_id": 0, "start_time": "09:00", "duration": 30}]'
 BULLETS = "- apple\n- pear\n- plum"
-
-
-def reply(content: str) -> Reply:
-    return Reply(TextMessage(role="assistant", content=content))
-
-
-def report_call(count: object) -> Reply:
-    return Reply(
-        AssistantToolCalls(calls=(ConversationToolCall(call_id="1", name="report", arguments={"count": count}),))
-    )
+RDKIT = "ultra_sft_step3200_rdkit"
 
 
 def task(path: str, lock: Path) -> TaskSpec:
-    blend = "mopd" if path == STRUCTURED_TOOL else "rlvr2"
-    converted = converted_task(RECIPES[pipeline_name(blend, path)], COMPONENT_ROWS[path])
+    converted = component_task(path)
     # The conversion fixtures name a stand-in lock; the local grader image was built from this one,
     # so point the grading placement at it. The image supplies the packages either way.
-    placement = getattr(converted.grader, "placement", None)
+    if not isinstance(converted.grader, ScriptGrader | VerifyitGrader):
+        return converted
+    placement = converted.grader.placement
     if placement is None:
         return converted
     environment = placement.environment.model_copy(update={"packages_lock": str(lock)})
@@ -87,43 +89,46 @@ def lean_rows() -> list[dict[str, Any]]:
 
 
 def rdkit_rows(lock: Path) -> list[dict[str, Any]]:
-    graded = task("ultra_sft_step3200_rdkit", lock)
+    graded = task(RDKIT, lock)
     golden = rdkit_golden(graded)
     assert isinstance(golden.event, TextMessage)
     wrong = golden.event.content.replace("\\boxed{", "\\boxed{9").replace("((", "((9")
     return [
-        {"component": "ultra_sft_step3200_rdkit", "reply": golden.event.content, "expected": 1.0},
-        {"component": "ultra_sft_step3200_rdkit", "reply": wrong, "expected": 0.0},
+        {"component": RDKIT, "reply": golden.event.content, "expected": 1.0},
+        {"component": RDKIT, "reply": wrong, "expected": 0.0},
     ]
 
 
-REPLY_MATRIX: dict[str, list[Reply]] = {
-    "ultra_sft_step3200_calendar_v2": [
-        reply(f"<think>Plan.</think>{SCHEDULE}"),
-        reply(EARLY_SCHEDULE),
-        reply("I cannot schedule that."),
-    ],
-    "ultra_sft_step3200_ds2_freeform": [reply(BULLETS), reply("apple, pear and plum"), reply("")],
-    "ultra_sft_step3200_stem_mcqa": [reply("\\boxed{B}"), reply("\\boxed{A}"), reply("Answer: B"), reply("")],
-    "ultra_sft_step3200_comp_coding": [
-        reply(STDIN_BUFFER_SUM),
-        reply("```python\nprint(0)\n```"),
-        reply("I cannot write that program."),
-    ],
-    "ultra_sft_step3200_structured_outputs_v2": [
-        reply('{"count": 3}'),
-        reply('```json\n{"count": 3}\n```'),
-        reply('{"count": "three"}'),
-        reply(""),
-    ],
-    STRUCTURED_TOOL: [report_call(3), report_call("three")],
-    "ultra_sft_step3200_reasoning_gym": [
-        reply("x = 50 - 8, so <answer>42</answer>"),
-        reply("Work through the grid.\n\n## Answer\n\n**The result is 42.**\n\n---\nExtra notes."),
-        reply("<answer>58</answer>"),
-        reply("I need to find the prime factorization."),
-    ],
-}
+def reply_matrix() -> dict[str, list[Reply]]:
+    """One reply per answer shape the component decides, including empty and contradictory forms."""
+    return {
+        "ultra_sft_step3200_calendar_v2": [
+            reply(f"<think>Plan.</think>{SCHEDULE}"),
+            reply(EARLY_SCHEDULE),
+            reply("I cannot schedule that."),
+        ],
+        "ultra_sft_step3200_ds2_freeform": [reply(BULLETS), reply("apple, pear and plum"), reply("")],
+        "ultra_sft_step3200_stem_mcqa": [reply("\\boxed{B}"), reply("\\boxed{A}"), reply("Answer: B"), reply("")],
+        "ultra_sft_step3200_comp_coding": [
+            reply(STDIN_BUFFER_SUM),
+            reply("```python\nprint(0)\n```"),
+            reply("I cannot write that program."),
+        ],
+        "ultra_sft_step3200_structured_outputs_v2": [
+            reply('{"count": 3}'),
+            reply('```json\n{"count": 3}\n```'),
+            reply('{"count": "three"}'),
+            reply(""),
+        ],
+        STRUCTURED_TOOL: [report_call(3), report_call("three")],
+        "ultra_sft_step3200_reasoning_gym": [
+            reply("x = 50 - 8, so <answer>42</answer>"),
+            reply("Work through the grid.\n\n## Answer\n\n**The result is 42.**\n\n---\nExtra notes."),
+            reply("<answer>58</answer>"),
+            reply("I need to find the prime factorization."),
+        ],
+    }
+
 
 JUDGE_AND_MATH = (
     "ultra_sft_step3200_abstention",
@@ -140,7 +145,7 @@ JUDGE_AND_MATH = (
 
 def captured_rewards(machines, lock: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for path, replies in REPLY_MATRIX.items():
+    for path, replies in reply_matrix().items():
         graded = task(path, lock)
         for submission in replies:
             result = grade(graded, submission, machines, CODE_GRADER_MEMORY_MB)
@@ -175,8 +180,8 @@ def captured_rewards(machines, lock: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def captured_specs(lock: Path) -> list[dict[str, Any]]:
-    specs: list[dict[str, Any]] = []
+def captured_specs(lock: Path) -> list[dict[str, str]]:
+    specs: list[dict[str, str]] = []
     for path in JUDGE_AND_MATH:
         grader = task(path, lock).grader
         spec = verifyit_spec(grader)
