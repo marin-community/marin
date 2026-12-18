@@ -163,7 +163,8 @@ def test_tagged_evaluator_accepts_grug_lm_examples():
     assert "grug" in result.tag_micro_losses
 
 
-def test_tagged_evaluator_accepts_mixed_lm_example_types():
+@pytest.mark.parametrize("first_type", [LmExample, GrugLmExample])
+def test_tagged_evaluator_accepts_mixed_lm_example_types(first_type):
     cfg = ToyLmConfig(max_seq_len=8, embed_dim=16)
     Vocab = Axis("vocab", 32)
     model = ToyLmHeadModel.init(Vocab, cfg, key=jax.random.PRNGKey(0))
@@ -182,8 +183,10 @@ def test_tagged_evaluator_accepts_mixed_lm_example_types():
         grug_tokens = jnp.mod(jnp.arange(cfg.max_seq_len, dtype=jnp.int32) + (batch_size + i), Vocab.size)
         grug_examples.append(GrugLmExample.causal(grug_tokens))
 
-    named_dataset = ListAsyncDataset(named_examples)
-    grug_dataset = ListAsyncDataset(grug_examples)
+    domains = [(named_examples, ["named"]), (grug_examples, ["grug"])]
+    if first_type is GrugLmExample:
+        domains.reverse()
+    (first_examples, first_tags), (last_examples, last_tags) = domains
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
 
@@ -199,12 +202,20 @@ def test_tagged_evaluator_accepts_mixed_lm_example_types():
 
         evaluator = TaggedEvaluator(
             EvalBatch=EvalBatch,
-            tagged_eval_sets=[(named_dataset, ["named"]), (grug_dataset, ["grug"])],
+            tagged_eval_sets=[
+                (ListAsyncDataset(first_examples), first_tags),
+                (ListAsyncDataset(last_examples[:-1]), last_tags),
+            ],
             loss_fn=loss_fn,
             tokenizer=None,
             device_mesh=mesh,
             axis_mapping={EvalBatch.name: ResourceAxis.DATA},
         )
+        (first, _), (last, _) = evaluator.loader
+        assert type(first) is first_type
+        assert type(last) is type(last_examples[0])
+        weights = last.loss_weight.array if isinstance(last, LmExample) else last.loss_weight
+        np.testing.assert_array_equal(weights[-1], 0)
         result = evaluator.evaluate(model)
 
     assert np.isfinite(result.micro_avg_loss)
