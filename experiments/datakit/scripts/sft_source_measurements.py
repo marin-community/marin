@@ -82,6 +82,8 @@ def measure_tokens(args) -> dict:
     tokenizer = tokenizer_from_manifest(args.tokenizer_manifest)
     report: dict = {"token_limits": list(TOKEN_LIMITS), "partitions": {}}
     for name in partitions_of(args.source):
+        if args.partition and name.rsplit("/", 1)[-1] not in args.partition:
+            continue
         lengths = rendered_token_lengths(sources[name].rendered.output_path, tokenizer, args.workers)
         lengths.sort()
         report["partitions"][name] = {
@@ -172,6 +174,7 @@ def main() -> None:
     parser.add_argument("--source", required=True, help="registered source prefix, e.g. nemotron_sft_v3/math_proofs_v3")
     parser.add_argument("--tokenizer-manifest", help="pinned SFT tokenizer manifest; required by tokens")
     parser.add_argument("--compare", action="append", default=[], help="dataset@revision with a top-level problem field")
+    parser.add_argument("--partition", action="append", default=[], help="data type name; default every partition")
     parser.add_argument("--report-uri", required=True)
     parser.add_argument("--workers", type=int, default=int(os.environ.get("MEASURE_THREADS", "16")))
     args = parser.parse_args()
