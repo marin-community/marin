@@ -1,0 +1,19 @@
+name: combined-105-115
+description: >-
+  The mochi-combined-105-115 control and treatment arms as compiled on 2026-12-08: a hard per-family
+  group quota in every 64-group update, seed 20261020, shuffled passes, full_batch with staleness 3,
+  50 updates and 8 samples per prompt.
+kind: family_quota
+batch_size: 64
+seed: 20261020
+shuffle: true
+max_staleness_steps: 3
+horizons: [50, 200, 1000]
+samples_per_prompt: 8
+shares:
+  calibforge: "13/64"
+  goedel: "10/64"
+  math_tir: "9/64"
+  polaris: "8/64"
+  reasoning_gym: "8/64"
+  swe_rebench: "16/64"

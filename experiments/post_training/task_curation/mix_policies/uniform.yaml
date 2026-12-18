@@ -1,0 +1,11 @@
+name: uniform
+description: >-
+  No family quota: seeded passes over all training rows, so every task has the same chance and each
+  family's share of draws equals its share of tasks. Batch, seed and staleness match combined-105-115.
+kind: uniform
+batch_size: 64
+seed: 20261020
+shuffle: true
+max_staleness_steps: 3
+horizons: [50, 200, 1000]
+samples_per_prompt: 8
