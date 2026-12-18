@@ -18,6 +18,7 @@ from iris.rpc import job_pb2
 from marin.execution.lazy import ArtifactStep, materialized_config
 from marin.execution.step_status import StatusFile
 from rigging.filesystem.step_status import STATUS_FAILED, STATUS_SUCCESS
+from rigging.task_errors import RetryDisposition
 from taskcompendium.evaluation.spec import Metrics, SummaryKind
 
 from experiments.evaluation.pipeline import EVALUATION_SUBMISSION_FILE, EvaluationResult
@@ -156,7 +157,13 @@ def test_final_mini_lite_score_ranks_covered_results(
     evidence = {
         "machine": {"failure": {"operation": "start"}},
         "grader": {"grade": {"failure": "missing_reward"}},
-        "timeout": {"failure": {"operation": "model", "exception_type": "TimeoutError"}},
+        "timeout": {
+            "failure": {
+                "operation": "model",
+                "exception_type": "TimeoutError",
+                "retry_disposition": RetryDisposition.TRANSIENT,
+            }
+        },
         None: {},
     }[failure]
     monkeypatch.setattr(
