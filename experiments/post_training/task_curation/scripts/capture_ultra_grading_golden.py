@@ -9,9 +9,10 @@ Run against the pre-fold checkout, with the local grader image built (see
     uv run python -m experiments.post_training.task_curation.scripts.capture_ultra_grading_golden \
         --lock /path/to/grader-context/requirements.lock
 
-Writes ``tests/fixtures/nemotron_ultra/grading_golden.json``. The replayed fixture proves that
-folding the grading into verifyit kept every component's verdict: the rewards come from the
-pre-fold script graders, and the specs prove the judge and math contracts are byte-identical.
+Writes ``tests/fixtures/nemotron_ultra/grading_golden.json``. The cut-over test in the later PR of
+the stack replays the fixture, so folding grading into verifyit can be shown to keep every
+component's verdict: the rewards come from the pre-fold script graders, and the specs show whether
+the judge and math contracts are byte-identical.
 The Lean entries are the pre-fold lean-image assertions, because that image is not built here; a
 ``source`` field on those entries names the test they come from.
 """
@@ -49,6 +50,7 @@ from experiments.post_training.task_curation.tests.ultra_rows import (
 FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/nemotron_ultra/grading_golden.json"
 
 BULLETS = "- apple\n- pear\n- plum"
+LEAN = "ultra_sft_step3200_lean"
 RDKIT = "ultra_sft_step3200_rdkit"
 
 
@@ -76,7 +78,7 @@ def lean_rows() -> list[dict[str, Any]]:
     assertions = (("```lean4\nby trivial\n```", 1.0), ("```lean4\nby no_such_tactic\n```", 0.0))
     return [
         {
-            "component": "ultra_sft_step3200_lean",
+            "component": LEAN,
             "reply": content,
             "status": Outcome.GRADED.value,
             "reward": reward,
@@ -88,7 +90,7 @@ def lean_rows() -> list[dict[str, Any]]:
     ]
 
 
-def rdkit_rows(lock: Path) -> list[dict[str, Any]]:
+def rdkit_rows(lock: Path) -> list[dict[str, str | float]]:
     graded = task(RDKIT, lock)
     golden = rdkit_golden(graded)
     assert isinstance(golden.event, TextMessage)
@@ -100,7 +102,7 @@ def rdkit_rows(lock: Path) -> list[dict[str, Any]]:
 
 
 def reply_matrix() -> dict[str, list[Reply]]:
-    """One reply per answer shape the component decides, including empty and contradictory forms."""
+    """One reply per answer shape the component decides: correct, wrong, empty and contradictory."""
     return {
         "ultra_sft_step3200_calendar_v2": [
             reply(f"<think>Plan.</think>{SCHEDULE}"),
@@ -108,7 +110,13 @@ def reply_matrix() -> dict[str, list[Reply]]:
             reply("I cannot schedule that."),
         ],
         "ultra_sft_step3200_ds2_freeform": [reply(BULLETS), reply("apple, pear and plum"), reply("")],
-        "ultra_sft_step3200_stem_mcqa": [reply("\\boxed{B}"), reply("\\boxed{A}"), reply("Answer: B"), reply("")],
+        "ultra_sft_step3200_stem_mcqa": [
+            reply("\\boxed{B}"),
+            reply("\\boxed{A}"),
+            reply("Answer: B"),
+            reply("\\boxed{B} or A"),
+            reply(""),
+        ],
         "ultra_sft_step3200_comp_coding": [
             reply(STDIN_BUFFER_SUM),
             reply("```python\nprint(0)\n```"),
