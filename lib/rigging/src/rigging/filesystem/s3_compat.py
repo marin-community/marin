@@ -204,30 +204,14 @@ def configure_coreweave_s3() -> None:
 
 
 def s3_credential_options() -> dict[str, str]:
-    """Return literal fsspec credentials, or an empty dict when a renewable profile owns them.
-
-    A task with a CoreWeave ``credential_process`` profile also carries the launch key
-    as file-mounted ``AWS_*`` secrets. Copying those into a client freezes the key the
-    task started with, so the client dies when that key expires even though the profile
-    has already rotated. The profile is the authoritative source: let the SDK reload it.
-    """
+    """Return literal fsspec credentials, or an empty mapping when a renewable CoreWeave profile supplies them."""
     configured = fsspec.config.conf.get("s3") or {}
     if configured.get("key") and configured.get("secret"):
         return {name: configured[name] for name in ("key", "secret", "token") if configured.get(name)}
-    explicit = _aws_credentials(os.environ.get) or _store_credentials(StoreType.COREWEAVE, os.environ.get)
-    if explicit is not None:
-        return _credentials_to_options(explicit)
-    if isinstance(_profile_source(), _ProcessProfile):
+    credentials = _credential_source(StoreType.COREWEAVE)
+    if credentials is None or isinstance(credentials, _ProcessProfile):
         return {}
-    return {
-        option: value
-        for option, name in (
-            ("key", "AWS_ACCESS_KEY_ID"),
-            ("secret", "AWS_SECRET_ACCESS_KEY"),
-            ("token", "AWS_SESSION_TOKEN"),
-        )
-        if (value := get_secret(name))
-    }
+    return _credentials_to_options(credentials)
 
 
 def _active_aws_profile() -> str:
@@ -314,12 +298,7 @@ def _credentials_to_options(credentials: _S3Credentials) -> dict[str, str]:
 
 
 def _credential_source(store: StoreType) -> _S3Credentials | _ProcessProfile | None:
-    """Prefer a renewable CoreWeave profile over the mounted launch key. Keep environment overrides.
-
-    The launch key is also delivered as file-mounted ``AWS_*`` secrets for native clients.
-    For CoreWeave those files are a snapshot of the same key the profile renews, so they
-    must not outrank the profile; only an explicit environment override may.
-    """
+    """Prefer an explicit environment override, then the renewable CoreWeave profile, then the mounted launch key."""
     if store == StoreType.COREWEAVE:
         override = _store_credentials(store, os.environ.get) or _aws_credentials(os.environ.get)
         if override:
