@@ -40,7 +40,7 @@ def grade_gsm8k_cot(document: dict, response: str) -> Reward:
     return scored(metrics["exact_match,flexible-extract"], metrics=metrics, extracted=extracted)
 
 
-def grade_minerva_completion(document: dict, response: str) -> Reward:
+def _minerva_metrics(document: dict, response: str) -> tuple[dict[str, float], str]:
     matches = re.findall(
         r"Final Answer: The final answer is(.*?). I hope it is correct.", response + "I hope it is correct."
     )
@@ -50,7 +50,24 @@ def grade_minerva_completion(document: dict, response: str) -> Reward:
         "exact_match,none": float(is_equiv(answer, expected)),
         "math_verify,none": float(bool(verify(gold=parse(document["solution"]), target=parse(response)))),
     }
+    return metrics, answer
+
+
+def grade_minerva_completion(document: dict, response: str) -> Reward:
+    """lm-eval Minerva parity: the reward is ``exact_match,none``."""
+    metrics, answer = _minerva_metrics(document, response)
     return scored(metrics["exact_match,none"], metrics=metrics, extracted=answer)
+
+
+def grade_minerva_math_verify(document: dict, response: str) -> Reward:
+    """The Minerva metrics with ``math_verify,none`` as the reward.
+
+    lm-eval's Minerva normalization cannot match some references to themselves (tuples, intervals,
+    matrices, decimals without a leading zero, short-form fractions) and misreads mixed numbers and lists,
+    so problems with those answers score 0 for every reply. math-verify grades them correctly.
+    """
+    metrics, answer = _minerva_metrics(document, response)
+    return scored(metrics["math_verify,none"], metrics=metrics, extracted=answer)
 
 
 def final_boxed_answer(response: str) -> str:
