@@ -388,6 +388,14 @@ def _phase_cursor(value: str, visible: Window) -> tuple[int, int]:
     raise RunError(400, "Use Hublot's next phase cursor to continue reading the timeline.")
 
 
+def _trim_page(rows: list[dict[str, Any]], size: int) -> tuple[int, int] | None:
+    """Drop the extra row and return the last included row's cursor when more follow."""
+    if len(rows) <= size:
+        return None
+    rows.pop()
+    return rows[-1]["timestamp_ms"], rows[-1]["seq"]
+
+
 def _read_telemetry(
     read: ReadRows, execution: Execution, visible: Window, card: str | None, after: tuple[int, int] | None = None
 ) -> TelemetryRead:
@@ -413,13 +421,10 @@ def _read_telemetry(
             continue
         if len(samples) > remaining:
             raise _window_too_large()
-        if len(samples) < limit:
-            rows.extend(samples)
-            return TelemetryRead(rows)
-        samples.pop()
+        after = _trim_page(samples, limit - 1)
         rows.extend(samples)
-        last = samples[-1]
-        after = (last["timestamp_ms"], last["seq"])
+        if after is None:
+            return TelemetryRead(rows)
         if card == queries.PHASES_VIEW:
             return TelemetryRead(rows, f"{after[0]}:{after[1]}")
     raise _window_too_large()
@@ -921,15 +926,12 @@ def hublot_api(
         after = _phase_cursor(cursor, visible) if cursor is not None else None
         with finelog_reader() as read:
             page = read(queries.buffer_sql(execution, visible, BUFFER_PAGE_SIZE + 1, after), BUFFER_PAGE_SIZE + 1)
-        next_page = None
-        if len(page) > BUFFER_PAGE_SIZE:
-            page.pop()
-            next_page = f"{page[-1]['timestamp_ms']}:{page[-1]['seq']}"
+        following = _trim_page(page, BUFFER_PAGE_SIZE)
         return _window_response(
             {
                 "rows": [row["body_json"] for row in page if not row["ended"]],
                 "through": page[-1]["timestamp_ms"] if page else None,
-                "next": next_page,
+                "next": f"{following[0]}:{following[1]}" if following else None,
                 "ended": any(row["ended"] for row in page),
             }
         )

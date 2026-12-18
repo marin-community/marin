@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MAX_OVERVIEW_DAYS } from './contracts.js';
-import { LiveStatus, usePoll } from './Live.jsx';
+import { LiveStatus, runPollMs, usePoll } from './Live.jsx';
 import { clock, elapsed, utc } from './display.js';
 import { atTime, counts, policyAges, recordedTimeline, snapshots } from './buffer.js';
 import './buffer.css';
@@ -17,7 +17,7 @@ function useBufferHistory(resolved, read, paused) {
   const [reload, setReload] = useState(0);
   const cache = useRef({});
   const polling = !paused && (!ended || !checked);
-  const busy = usePoll(polling ? run.id + reload : null, 15000, async (signal) => {
+  const busy = usePoll(polling ? run.id + reload : null, runPollMs, async (signal) => {
     try {
       const prior = cache.current;
       const end = ended ? (prior.end ?? range.to) : Math.max(range.to, Date.now());

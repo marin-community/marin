@@ -1,7 +1,7 @@
 import { Activity, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { hasRolloutDetail } from './rolloutLinks.js';
-import { LiveStatus, usePoll } from './Live.jsx';
+import { LiveStatus, runPollMs, usePoll } from './Live.jsx';
 import { Flow } from './Flow.jsx';
 import { InspectorCard, MetricsProgress } from './Inspector.jsx';
 import { NodeInfo } from './NodeInfo.jsx';
@@ -345,7 +345,7 @@ function useRunRefresh(resolved, overview, navigation, enabled, detailRequest, o
   const key = resolved && view + resolved.run.id + date;
   const follow = enabled && resolved && resolved.run.end_ms == null && !(view === 'rollouts' && detail);
   useEffect(() => setStatus(null), [key]);
-  const busy = usePoll(follow && view !== 'buffer' ? key : null, view === 'rollouts' ? 60000 : 15000, async (signal) => {
+  const busy = usePoll(follow && view !== 'buffer' ? key : null, view === 'rollouts' ? 60000 : runPollMs, async (signal) => {
     try {
       await detailRequest.current?.done;
       if (signal.aborted) return;
@@ -539,23 +539,17 @@ function App() {
     return () => window.removeEventListener('popstate', pop);
   }, []);
 
-  useEffect(() => {
-    setInputError('');
-    if (resolved && Date.now() - resolution.loadedAt < reuseMs) {
-      setHover(null);
-      return;
-    }
+  function resetRun() {
     setRunInput(id);
     setDateHint(date);
     if (detailRequest.current) detailRequest.current.cancelled = true;
     setRolloutLocation(null);
     setRolloutsEnded(false);
-    const heldRange = sameRun && paused ? range : null;
     if (!sameRun) setPaused(false);
     setChecked(null);
     setTimelineRun(null);
-    setOverview(null);
     setTimelineError(null);
+    setOverview(null);
     setResolution(null);
     setMetricCache({});
     setMetricErrors({});
@@ -572,12 +566,22 @@ function App() {
       setInfoNode(null);
       setInspectorOpen(false);
     }
+  }
+
+  useEffect(() => {
+    setInputError('');
+    if (resolved && Date.now() - resolution.loadedAt < reuseMs) {
+      setHover(null);
+      return;
+    }
+    const heldRange = sameRun && paused ? range : null;
+    resetRun();
     if (!id) {
       setLoad({ state: 'idle' });
       return;
     }
     const params = lookupParams(id, date);
-    params.set('overview', 'true');
+    if (runView === 'overview') params.set('overview', 'true');
     pendingUpdate.current = null;
     setLoad({ state: 'finding' });
     const pending = new AbortController();
