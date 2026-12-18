@@ -73,8 +73,10 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      short-lived certificates replacing CRL revocation and the public internal root CA synced
      from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
-   - `iris.oa.dev` self-hosted Access application (24h session): human SSO (`openathena.ai` +
-     explicit allowlist) and Service Token policy (`iris-grafana`, `iris-marina`).
+   - `iris.oa.dev` self-hosted Access application (24h session) with three reusable Access
+     policies, in precedence order: `iris - Allow humans (openathena.ai)` (domain only),
+     `iris - Allow external collaborators` (the `irisAllowedPrincipals` addresses), and
+     `iris - Service Auth (machine callers)` (`iris-grafana`, `iris-marina`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
    - `grafana.oa.dev` uses domain-only human SSO with an 8h session.
@@ -145,7 +147,8 @@ rm -f /tmp/state.json
    [the hub config](../../lib/iris/config/marin.yaml). Preview and apply read the hub's
    synced principal directory using the stack's Kubernetes context. For a fresh cluster,
    leave both lists empty until VSO syncs the directory. Set scheduling limits on the hub
-   and grant submission separately on each approved spoke.
+   and grant submission separately on each approved spoke. Iris addresses go only to the
+   `iris - Allow external collaborators` policy. Do not add them to the domain policy.
 2. Preview and apply with `enableDnsCutover: false`:
 
 ```bash
