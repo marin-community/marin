@@ -24,7 +24,8 @@ from taskcompendium.models import (
 
 @pytest.mark.parametrize(
     "response,reward",
-    [("B", 1.0), (" b ", 1.0), ("C", 0.0), ("E", 0.0), ("AB", 0.0), ("Answer: B", 0.0)],
+    # A labelled, unboxed statement of the choice is an answer under the final-choice contract.
+    [("B", 1.0), (" b ", 1.0), ("C", 0.0), ("E", 0.0), ("AB", 0.0), ("Answer: B", 1.0)],
 )
 def test_hand_authored_multiple_choice_answer(response, reward):
     specification = TaskSpec(
