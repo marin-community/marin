@@ -13,12 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from verifyit.modes import livecodebench
 
 DATASETS = Path(__file__).resolve().parents[1] / "datasets"
-ULTRA = DATASETS / "nemotron_ultra" / "scorers"
-SKYRL = DATASETS / "skyrl" / "scorers"
 ARC = DATASETS / "arc" / "scorers"
+SKYRL = DATASETS / "skyrl" / "scorers"
 ULTRA_ENVS = "skyrl_gym/envs/nemotron_ultra"
 APPS_EVALUATOR = SKYRL / "apps_testing_util.py"
 
@@ -48,25 +46,17 @@ class ScorerClosure:
             pytest.skip(f"grader-image modules absent locally: {', '.join(missing)}")
 
 
-ULTRA_BASE = shipped(
-    ULTRA,
+ARC_PACKAGE = shipped(
+    ARC,
     "skyrl_gym/__init__.py",
     "skyrl_gym/envs/__init__.py",
-    "skyrl_gym/envs/aime/utils.py",
     f"{ULTRA_ENVS}/__init__.py",
-    f"{ULTRA_ENVS}/answer_extraction.py",
 )
-"""Every Ultra and NVARC task ships the final-answer extractor and the package around it."""
 
 
 NVARC = ScorerClosure(
-    {**ULTRA_BASE, **shipped(ARC, f"{ULTRA_ENVS}/nvarc.py", f"{ULTRA_ENVS}/sandbox.py", "local_sandbox.py")},
+    {**ARC_PACKAGE, **shipped(ARC, f"{ULTRA_ENVS}/nvarc.py", f"{ULTRA_ENVS}/sandbox.py", "local_sandbox.py")},
     ("requests", "numpy"),
-)
-
-STRUCTURED_OUTPUT = ScorerClosure(
-    {**ULTRA_BASE, **shipped(ULTRA, f"{ULTRA_ENVS}/structured_outputs.py")},
-    ("openapi_schema_validator", "xmltodict", "yaml"),
 )
 
 
@@ -88,50 +78,6 @@ sys.path.insert(0, sys.argv[1])
 from skyrl_gym.envs.nemotron_ultra.nvarc import parse_grid
 print(json.dumps(parse_grid(sys.stdin.read())))
 """
-
-STRUCTURED_OUTPUT_CHECK = """
-import json, sys
-sys.path.insert(0, sys.argv[1])
-from skyrl_gym.envs.nemotron_ultra.structured_outputs import grade_structured_output
-record = {
-    "schema_str": json.dumps({"type": "object", "properties": {"count": {"type": "integer"}}, "required": ["count"]}),
-    "schema_type": "json",
-}
-reward, detail = grade_structured_output(sys.stdin.read(), record, {})
-print(json.dumps([reward, detail["error_type"]]))
-"""
-
-ANSWER_EXTRACTION_CHECK = """
-import json, sys
-sys.path.insert(0, sys.argv[1])
-from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text
-print(json.dumps(final_answer_text(sys.stdin.read())))
-"""
-
-
-def test_ultra_final_answer_excludes_hidden_reasoning(tmp_path: Path):
-    tests = ScorerClosure(ULTRA_BASE).stage(tmp_path)
-    result = subprocess.run(
-        (sys.executable, "-I", "-c", ANSWER_EXTRACTION_CHECK, str(tests)),
-        input="<|start_think|>Tea, maybe coffee.<|end_think|>Tea is brewed from leaves.",
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == "Tea is brewed from leaves."
-
-
-def test_structured_output_accepts_a_markdown_fenced_document(tmp_path: Path):
-    STRUCTURED_OUTPUT.skip_if_unavailable()
-    tests = STRUCTURED_OUTPUT.stage(tmp_path)
-    result = subprocess.run(
-        (sys.executable, "-I", "-c", STRUCTURED_OUTPUT_CHECK, str(tests)),
-        input='The requested document follows.\n```json\n{"count": 2}\n```',
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [1.0, None]
 
 
 @pytest.mark.parametrize(
@@ -268,118 +214,3 @@ def apps_grade(python: Sequence[str], evaluator: Path, problem: dict) -> list:
 def test_patched_apps_evaluator_grades_fixture(name: str):
     problem = APPS_PROBLEMS[name]
     assert apps_grade((sys.executable,), APPS_EVALUATOR, problem) == problem["grade"]
-
-
-ULTRA_CODE = ScorerClosure(
-    {
-        **ULTRA_BASE,
-        **shipped(ULTRA, f"{ULTRA_ENVS}/code_gen.py"),
-        "skyrl_gym/envs/lcb/livecodebench.py": Path(livecodebench.__file__),
-    },
-    ("numpy", "pandas"),
-)
-"""What the Ultra code grade script ships: ``code_gen`` imports the one vendored LiveCodeBench evaluator."""
-
-STDIN_ADD = [
-    {"input": "1 2\n", "output": "3\n", "testtype": "stdin"},
-    {"input": "40 2\n", "output": "42\n", "testtype": "stdin"},
-]
-FUNCTIONAL_ADD = [
-    {"input": [1, 2], "output": 3, "testtype": "functional", "fn_name": "add"},
-    {"input": [40, 2], "output": 42, "testtype": "functional", "fn_name": "add"},
-]
-
-ULTRA_CODE_CHECK = """
-import json, sys, time, tracemalloc
-sys.path.insert(0, sys.argv[1])
-from skyrl_gym.envs.nemotron_ultra.code_gen import grade_code
-tracemalloc.start()
-cpu_start = time.process_time()
-reward, detail = grade_code(sys.stdin.read(), {"verifier_metadata": {"unit_tests": json.loads(sys.argv[2])}})
-cpu_seconds = time.process_time() - cpu_start
-peak_bytes = tracemalloc.get_traced_memory()[1]
-print(json.dumps([reward, detail["result"], detail["test_results"], peak_bytes, cpu_seconds], default=str))
-"""
-"""Grades the reply on stdin with Ultra's ``grade_code`` and prints the result with the peak memory and CPU time it
-used in the grading process; values JSON cannot hold print as text, as in ``code_grade.py``."""
-
-PRINTS_64_MIB = 'print("x" * (64 << 20))'
-"""A stdin program whose output is 64 MiB, for tests that expect a few bytes."""
-
-WRITES_COLLIDING_DICT = """import gc, json, os, struct
-from multiprocessing.connection import Connection
-
-P = (1 << 61) - 1
-# The fractions (1 + 2jP) / 2 all have one hash, and comparing two of them runs Python code.
-pairs = [[["fraction", 1 + 2 * j * P, 2], 0] for j in range(24000)]
-frame = json.dumps(["value", ["dict", pairs], 0], separators=(",", ":")).encode()
-
-class Solution:
-    def add(self, a, b):
-        for item in gc.get_objects():
-            if isinstance(item, Connection) and item.writable:
-                data = struct.pack("!Q", len(frame)) + frame
-                while data:
-                    data = data[os.write(item.fileno(), data):]
-        return a + b"""
-"""Writes its own result to the verifier child's pipe: a dict whose 24,000 keys share one hash, in just under 1 MiB."""
-
-NUMPY_FRAME_ITEMS = 8000
-FUNCTIONAL_ZEROS = [
-    {"input": [NUMPY_FRAME_ITEMS], "output": [0] * NUMPY_FRAME_ITEMS, "testtype": "functional", "fn_name": "zeros"}
-]
-
-WRITES_NUMPY_ARRAY = f"""import gc, json, os, struct
-from multiprocessing.connection import Connection
-
-frame = json.dumps(["value", ["numpy", "float64", [[0]] * {NUMPY_FRAME_ITEMS}], 0], separators=(",", ":")).encode()
-
-def zeros(n):
-    for item in gc.get_objects():
-        if isinstance(item, Connection) and item.writable:
-            data = struct.pack("!Q", len(frame)) + frame
-            while data:
-                data = data[os.write(item.fileno(), data):]
-    return [0] * n"""
-"""Writes its own result to the verifier child's pipe: a NumPy float64 form holding a list of one-item lists, which
-the NumPy constructor would build into an (n, 1) array, in 32 KB."""
-
-
-def ultra_code_grade(tmp_path: Path, cases: list[dict], program: str) -> tuple[float, str, list, int, float]:
-    ULTRA_CODE.skip_if_unavailable()
-    tests = ULTRA_CODE.stage(tmp_path)
-    result = subprocess.run(
-        (sys.executable, "-I", "-c", ULTRA_CODE_CHECK, str(tests), json.dumps(cases)),
-        input=f"```python\n{program}\n```",
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    reward, outcome, test_results, peak_bytes, cpu_seconds = json.loads(result.stdout.splitlines()[-1])
-    return reward, outcome, test_results, peak_bytes, cpu_seconds
-
-
-def test_ultra_code_grade_scores_a_program_without_the_tested_function_zero(tmp_path: Path):
-    program = "class Solution:\n    def solve(self, a, b):\n        return a + b"
-    assert ultra_code_grade(tmp_path, FUNCTIONAL_ADD, program)[:3] == (0.0, "failed_tests", [-4])
-
-
-def test_ultra_code_grade_fails_an_oversized_output_without_reading_it(tmp_path: Path):
-    reward, outcome, test_results, peak_bytes, _ = ultra_code_grade(tmp_path, STDIN_ADD, PRINTS_64_MIB)
-    assert (reward, outcome, test_results) == (0.0, "failed_tests", [-2])
-    # The grading process reads the 64 MiB result in 1 MiB pieces and drops it.
-    assert peak_bytes < 16 << 20
-
-
-def test_ultra_code_grade_fails_a_dict_with_colliding_keys_without_building_it(tmp_path: Path):
-    reward, outcome, test_results, _, cpu_seconds = ultra_code_grade(tmp_path, FUNCTIONAL_ADD, WRITES_COLLIDING_DICT)
-    assert (reward, outcome, test_results) == (0.0, "failed_tests", [False])
-    # Building the dict would take about 24,000 ** 2 / 2 key comparisons in the grading process.
-    assert cpu_seconds < 10
-
-
-def test_ultra_code_grade_fails_a_numpy_frame_holding_a_list_without_broadcasting(tmp_path: Path):
-    reward, outcome, test_results, peak_bytes, _ = ultra_code_grade(tmp_path, FUNCTIONAL_ZEROS, WRITES_NUMPY_ARRAY)
-    assert (reward, outcome, test_results) == (0.0, "failed_tests", [False])
-    # An (n, 1) array compared with the n expected items would allocate n * n = 64 MB in the grading process.
-    assert peak_bytes < 16 << 20
