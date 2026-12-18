@@ -33,6 +33,7 @@ class VllmGpuRelease:
     torch_backend: str
     torch_version: str
     wheels: tuple[VllmGpuWheel, ...]
+    cuda_toolchain_version: str | None = None
 
 
 def gpu_release_url_prefix(release_tag: str) -> str:
@@ -54,6 +55,7 @@ def release_from_manifest(manifest: dict, path: Path) -> VllmGpuRelease:
         version=manifest["distribution"]["version"],
         torch_backend=manifest["abi"]["cuda_variant"],
         torch_version=manifest["abi"]["torch_version"],
+        cuda_toolchain_version=manifest["abi"].get("cuda_toolchain_version"),
         wheels=tuple(
             VllmGpuWheel(
                 architecture=platform["architecture"],
@@ -82,6 +84,12 @@ def validate_vllm_gpu_release(release: VllmGpuRelease, path: Path) -> None:
         raise ValueError(f"{path}: no CUDA toolchain pin registered for {backend}")
     if not torch_version.endswith(f"+{backend}"):
         raise ValueError(f"{path}: torch version {torch_version!r} does not match {backend}")
+    if release.cuda_toolchain_version is not None:
+        cuda_minor = f"{backend[2:4]}.{backend[4:]}"
+        if not release.cuda_toolchain_version.startswith(f"{cuda_minor}."):
+            raise ValueError(
+                f"{path}: cuda_toolchain_version {release.cuda_toolchain_version!r} does not match {backend}"
+            )
     architectures = tuple(wheel.architecture for wheel in wheels)
     if not architectures or len(set(architectures)) != len(architectures):
         raise ValueError(f"{path}: expected one or more unique wheel architectures, found {architectures!r}")

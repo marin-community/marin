@@ -15,7 +15,8 @@
   },
   "abi": {
     "cuda_variant": "cu132",
-    "torch_version": "2.14.0+cu132"
+    "torch_version": "2.14.0+cu132",
+    "cuda_toolchain_version": "13.2.78"
   },
   "platforms": [
     {
