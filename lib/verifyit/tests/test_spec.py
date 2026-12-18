@@ -57,7 +57,6 @@ def test_round_trip_every_field_kind():
             response=SchemaResponse.TOOL_CALL,
             tool="report",
             payload_key="payload",
-            conversation="conversation.json",
         ),
         ExactSpec(expected=("a", "b"), ordered=False, strip_outer_whitespace=False),
         IfevalSpec(constraints=(Constraint("last_word:last_word_answer", {"last_word": "contest"}),)),

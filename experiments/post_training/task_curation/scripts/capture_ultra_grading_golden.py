@@ -3,7 +3,8 @@
 
 """Capture the Nemotron Ultra graders' rewards and verifier specs before the verifyit fold.
 
-Run against the pre-fold checkout, with the local grader image built (see
+Run at the revision that captured this fixture (the pre-fold merge base, `40a71aa977` for
+the committed copy), with the local grader image built (see
 ``tests/local_grader.py``), passing the lock that image was built from::
 
     uv run python -m experiments.post_training.task_curation.scripts.capture_ultra_grading_golden \

@@ -77,10 +77,14 @@ class SchemaFormat(StrEnum):
 
 
 class SchemaResponse(StrEnum):
-    """Where the instance comes from: the answer document or one typed tool call."""
+    """Where the instance comes from: the answer document or the reply's single typed tool call."""
 
     DOCUMENT = "document"
     TOOL_CALL = "tool_call"
+
+
+CONVERSATION_FILENAME = "conversation.json"
+"""Where the runtime stages a trial's chat messages for a mode that grades the reply as an action."""
 
 
 class Compare(StrEnum):
@@ -231,8 +235,8 @@ class JsonSchemaSpec:
     """Validate an answer document, or one typed tool call's payload, against a JSON Schema.
 
     ``format`` reads the answer document as JSON, YAML, TOML, XML or CSV. ``response=tool_call``
-    grades the reply's single call to ``tool`` (any name when blank) from the conversation the task
-    stages at ``conversation``, optionally taking ``payload_key`` from its arguments; a reply with
+    grades the reply's single call to ``tool`` (any name when blank) from the conversation staged at
+    :data:`CONVERSATION_FILENAME`, optionally taking ``payload_key`` from its arguments; a reply with
     no call or more than one scores zero. XML and CSV are text-only formats: their leaf values are
     coerced to the schema's declared types before validation.
     """
@@ -244,7 +248,6 @@ class JsonSchemaSpec:
     response: SchemaResponse = field(default=SchemaResponse.DOCUMENT, kw_only=True)
     tool: str = field(default="", kw_only=True)
     payload_key: str = field(default="", kw_only=True)
-    conversation: str = field(default="", kw_only=True)
 
 
 @dataclass(frozen=True)
