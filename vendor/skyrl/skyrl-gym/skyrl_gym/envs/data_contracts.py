@@ -13,17 +13,14 @@ from typing import Any
 
 from verifyit.adapters.open_instruct_ifeval import compute_score as score_open_instruct_ifeval
 from verifyit.adapters.open_instruct_ifeval import normalize_ground_truth as normalize_open_instruct_ifeval
+from verifyit.modes.grade_mcq import extract_final_choice
 
 from skyrl_gym.envs.aime import utils as aime_utils
 from skyrl_gym.envs.aime.verifier import AIMEVerifier
 from skyrl_gym.envs.gsm8k import utils as gsm8k_utils
 from skyrl_gym.envs.lcb.livecodebench import normalize_lcb_ground_truth
-from skyrl_gym.envs.mcq.utils import extract_mcq_answer
-from skyrl_gym.envs.nupa.answers import parse_ground_truth
-from skyrl_gym.envs.nupa.verifier import NUPAVerifier
 from skyrl_gym.envs.reasoning_gym.scoring import normalize_ground_truth as normalize_reasoning_gym_ground_truth
 from skyrl_gym.envs.reasoning_gym.scoring import score_response as score_reasoning_gym_response
-from skyrl_gym.envs.text_to_sql import scoring as text_to_sql_scoring
 from skyrl_gym.verification import RolloutEvidence
 
 NormalizeGroundTruth = Callable[[Any], str]
@@ -109,18 +106,10 @@ def _gsm8k_is_correct(response: str, ground_truth: str) -> bool:
     return gsm8k_utils.compute_score(response, ground_truth) > 0
 
 
-# ---------------------------------------------------------------------------
-# text_to_sql (result-set equivalence on a rebuilt in-memory SQLite DB)
-# ---------------------------------------------------------------------------
-
-TEXT_TO_SQL_PROMPT_INSTRUCTION = (
-    "\nTarget dialect is SQLite. Write exactly one SELECT statement (a leading WITH is allowed) that "
-    "answers the question. Return only the query, inside <solution></solution>."
-)
-
+MCQ_LETTERS = tuple(chr(ord("A") + index) for index in range(26))
 
 # ---------------------------------------------------------------------------
-# MCQ (multiple choice exact letter match via \boxed{X})
+# MCQ (multiple choice exact letter match)
 # ---------------------------------------------------------------------------
 
 
@@ -132,22 +121,8 @@ def _normalize_mcq(ground_truth: Any) -> str:
 
 
 def _mcq_is_correct(response: str, ground_truth: str) -> bool:
-    answer = extract_mcq_answer(response)
+    answer = extract_final_choice(response, MCQ_LETTERS, ())
     return answer is not None and answer == ground_truth
-
-
-# ---------------------------------------------------------------------------
-# NUPA (representation-sensitive numeric answers, NUPA-Loose semantics)
-# ---------------------------------------------------------------------------
-
-
-def _normalize_nupa(ground_truth: Any) -> str:
-    answer, answer_format = parse_ground_truth(ground_truth)
-    return json.dumps({"answer": answer, "answer_format": answer_format}, sort_keys=True)
-
-
-def _nupa_is_correct(response: str, ground_truth: str) -> bool:
-    return NUPAVerifier(ground_truth=ground_truth).verify(RolloutEvidence(response=response)).passed is True
 
 
 # ---------------------------------------------------------------------------
@@ -203,21 +178,10 @@ CONTRACTS = {
         is_correct=_mcq_is_correct,
         prompt_instruction="\nAnswer with the option letter from the given choices. Put your answer in \\boxed{ANSWER}",
     ),
-    "nupa": VerifierDataContract(
-        env_id="nupa",
-        normalize_ground_truth=_normalize_nupa,
-        is_correct=_nupa_is_correct,
-    ),
     "preference": VerifierDataContract(
         env_id="preference",
         normalize_ground_truth=_normalize_preference,
         is_correct=_preference_is_correct,
-    ),
-    "text_to_sql": VerifierDataContract(
-        env_id="text_to_sql",
-        normalize_ground_truth=text_to_sql_scoring.normalize_ground_truth,
-        is_correct=text_to_sql_scoring.is_correct,
-        prompt_instruction=TEXT_TO_SQL_PROMPT_INSTRUCTION,
     ),
 }
 

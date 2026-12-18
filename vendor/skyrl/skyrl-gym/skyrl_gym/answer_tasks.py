@@ -7,7 +7,7 @@ from typing import Any
 from rolloutengine.models import ModelTurn
 from taskcompendium.grading_result import GradeResult, Outcome
 from verifyit.adapters.open_instruct_ifeval import compute_score as instruction_score
-from verifyit.modes.grade_mcq import grade_mcq_candidate
+from verifyit.modes.grade_mcq import extract_final_choice, grade_mcq_candidate
 from verifyit.spec import McqSpec
 
 from skyrl_gym.task_records import TaskTransition
@@ -15,16 +15,12 @@ from skyrl_gym.envs.aime.verifier import AIMERewardPolicy, AIMEVerifier
 from skyrl_gym.envs.cat_count.reward import TARGET_WORD, cat_count_score
 from skyrl_gym.envs.sequence.reward import sequence_score
 from skyrl_gym.envs.gsm8k.utils import compute_score as gsm8k_score
-from skyrl_gym.envs.instruction_verifyit import grade_standalone_instructions
-from skyrl_gym.envs.mcq.utils import extract_mcq_answer
-from skyrl_gym.envs.nupa.answers import parse_ground_truth
-from skyrl_gym.envs.nupa.verifier import NUPAVerifier
 from skyrl_gym.envs.reasoning_gym.scoring import normalize_ground_truth, score_response
 from skyrl_gym.task_records import grade_result, graded_transition, rollout_evidence
 from skyrl_gym.verification import VerificationResult, VerificationStatus
 
 logger = logging.getLogger(__name__)
-NUPA_METRICS = ("exact_match", "digit_match", "dlength", "format_valid", "no_answer")
+MCQ_LETTERS = tuple(chr(ord("A") + index) for index in range(26))
 COMPLETED_STOP_REASONS = frozenset({"stop", "complete", "eos", "end_turn"})
 
 
@@ -88,6 +84,8 @@ def grade_cat_count(turn: ModelTurn, config: dict, extras: dict) -> TaskTransiti
     )
 
 
+
+
 def grade_sequence(turn: ModelTurn, _config: dict, extras: dict) -> TaskTransition:
     items = [str(item) for item in extras["extra_info"]["items"]]
     count = int(extras["extra_info"].get("n", len(items)))
@@ -108,58 +106,26 @@ def grade_sequence(turn: ModelTurn, _config: dict, extras: dict) -> TaskTransiti
 
 def grade_mcq(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
     expected = str(ground_truth(extras)).strip().upper()
-    answer = extract_mcq_answer(turn.text)
+    answer = extract_final_choice(turn.text, MCQ_LETTERS, ())
     reward = grade_mcq_candidate(McqSpec(expected=expected, options=26), answer or "").reward
     return TaskTransition(done=True, reward=reward, grade=GradeResult(Outcome.GRADED, reward))
 
 
 def grade_ifeval(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
-    use_verifyit = bool(config.get("verifyit_enabled", False))
-    result = (
-        grade_standalone_instructions(turn.text, ground_truth(extras))
-        if use_verifyit
-        else instruction_score(turn.text, ground_truth(extras))
-    )
+    result = instruction_score(turn.text, ground_truth(extras))
     reward = result["score"]
     metrics = {key: value for key, value in result.items() if key != "score"}
     verification = (
         VerificationResult.error("Instruction verifier failed", diagnostics=metrics)
         if result.get("error_type")
-        else VerificationResult.verified(reward, passed=result["acc"] if use_verifyit else None, diagnostics=metrics)
+        else VerificationResult.verified(reward, diagnostics=metrics)
     )
     return TaskTransition(done=True, reward=reward, grade=grade_result(verification), metrics=metrics)
 
 
-def grade_nupa(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
-    try:
-        expected = ground_truth(extras)
-        parse_ground_truth(expected)
-    except ValueError:
-        logger.exception("Invalid NUPA ground truth")
-        return TaskTransition(done=True, reward=0.0, grade=GradeResult(Outcome.INFRA_ERROR, None, "Invalid NUPA task"))
-    verification = NUPAVerifier(ground_truth=expected).verify(rollout_evidence(turn))
-    if verification.status != VerificationStatus.VERIFIED:
-        return TaskTransition(
-            done=True,
-            reward=0.0,
-            grade=grade_result(verification),
-            metrics={"verifier_error": verification.reason},
-        )
-    assert verification.score is not None
-    return TaskTransition(
-        done=True,
-        reward=verification.score,
-        grade=grade_result(verification),
-        metrics={
-            "acc": verification.passed is True,
-            "pred": verification.diagnostics.get("prediction"),
-            **{key: verification.diagnostics[key] for key in NUPA_METRICS},
-        },
-    )
 
 
 def grade_reasoning_gym(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
-    use_verifyit = bool(config.get("verifyit_enabled", False))
     specification = extras.get("reward_model")
     expected = specification.get("ground_truth") if isinstance(specification, Mapping) else None
     try:
@@ -173,7 +139,7 @@ def grade_reasoning_gym(turn: ModelTurn, config: dict, extras: dict) -> TaskTran
             metrics={"verifier_error": "invalid reward_model.ground_truth"},
         )
     try:
-        reward = score_response(turn.text, expected, verifyit_enabled=use_verifyit)
+        reward = score_response(turn.text, expected)
     except (RuntimeError, ValueError) as error:
         return TaskTransition(
             done=True,
