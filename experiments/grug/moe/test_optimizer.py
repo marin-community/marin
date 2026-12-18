@@ -579,18 +579,22 @@ def test_muonh_expert_bank_lr_multiplier_steps_banks_at_the_multiplied_rate():
         fast_updates, _ = fast.update(grads, fast.init(model), model)
         plain_updates, _ = plain.update(grads, plain.init(model), model)
 
+    def bank(tree, block, name):
+        return np.asarray(getattr(tree.transformer.blocks[block].mlp.expert_mlp, name))
+
+    def without_banks(tree):
+        return eqx.tree_at(
+            lambda m: [m.transformer.blocks[b].mlp.expert_mlp for b in range(2)], tree, replace_fn=lambda _: None
+        )
+
     for block in range(2):
         for name in ("w_gate", "w_up", "w_down"):
-            leaf = lambda tree, n=name, b=block: np.asarray(getattr(tree.transformer.blocks[b].mlp.expert_mlp, n))
             # 1e-3 * 10 and 1e-2 round differently in float32, so the two steps agree to rounding.
-            np.testing.assert_allclose(leaf(banked_updates), leaf(fast_updates), rtol=1e-5)
-            assert not np.allclose(leaf(banked_updates), leaf(plain_updates), rtol=1e-2)
-    banks = lambda tree: eqx.tree_at(
-        lambda m: [m.transformer.blocks[b].mlp.expert_mlp for b in range(2)], tree, replace_fn=lambda _: None
-    )
+            np.testing.assert_allclose(bank(banked_updates, block, name), bank(fast_updates, block, name), rtol=1e-5)
+            assert not np.allclose(bank(banked_updates, block, name), bank(plain_updates, block, name), rtol=1e-2)
     for (path, got), (_, want) in zip(
-        jax.tree_util.tree_flatten_with_path(banks(banked_updates))[0],
-        jax.tree_util.tree_flatten_with_path(banks(plain_updates))[0],
+        jax.tree_util.tree_flatten_with_path(without_banks(banked_updates))[0],
+        jax.tree_util.tree_flatten_with_path(without_banks(plain_updates))[0],
         strict=True,
     ):
         np.testing.assert_array_equal(np.asarray(got), np.asarray(want), err_msg=str(path))
