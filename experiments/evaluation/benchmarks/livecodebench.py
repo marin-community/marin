@@ -25,7 +25,7 @@ from evalrecords.records import TaskEvidence
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect, source_evidence, unsupported
 from taskcompendium.convert.code import THREAD_ENVIRONMENT
-from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
+from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import (
@@ -42,12 +42,13 @@ from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.modes import livecodebench
 from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.environments import LIVECODEBENCH_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
-from experiments.post_training.task_curation.datasets.skyrl.code import SCORERS, lcb_test_cases
+from experiments.post_training.task_curation.datasets.skyrl.code import lcb_test_cases
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, RowSelector
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
@@ -85,7 +86,10 @@ HERE = Path(__file__).parent
 SAMPLE_IDS = tuple(json.loads((HERE / "livecodebench_sample.json").read_text()))
 """``release_v6`` question IDs that an early contamination scan did not find in Marin's training data. Later
 scans found contamination it missed, so this is a fixed subset, not a decontaminated one."""
-GRADE = grade_script(HERE / "livecodebench_grade.py", *shipped_files(SCORERS, "livecodebench.py"))
+GRADE = grade_script(
+    HERE / "livecodebench_grade.py",
+    inline_resource("livecodebench.py", Path(livecodebench.__file__).read_bytes()),
+)
 CONVERSION_REVISION = "1-" + canonical_sha256({resource.path: resource.source.content_base64 for resource in GRADE})[:16]
 """Names the prepared corpus. The hash follows the grade scripts; bump the leading counter whenever this
 module's conversion output changes, such as the prompt, the grader config or the test decoding."""
