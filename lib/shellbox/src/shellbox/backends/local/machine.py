@@ -659,7 +659,12 @@ class LocalMachine(ProcessMachine):
                 )
                 self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
             expected = self.root.stat()
-            expected_uid = 0 if self.image is not None else os.geteuid()
+            # The guest's map holds the image's own uid, which is 0 only for a root image.
+            expected_uid = (
+                (self.image.account[0] if self.image is not None and self.image.account else 0)
+                if self.image is not None
+                else os.geteuid()
+            )
             async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
                 while True:
                     # The inherited file description shares bwrap's write
@@ -1233,7 +1238,9 @@ def _prepare_image_guest_on_host(machine: LocalMachine, aliases: str | None) -> 
     """
     assert machine.image is not None and machine.image.account is not None
     root = machine.image.root
-    uid, gid = machine.image.account
+    # The namespace maps the host euid to the image's uid, so host ownership decides what the guest
+    # can write: the host euid and egid, not the image's numbers.
+    uid, gid = os.geteuid(), os.getegid()
     # The bundle lives under a private host directory; the guest uid must be able to traverse it.
     for parent in (root, *root.parents):
         try:
@@ -1254,7 +1261,7 @@ def _prepare_image_guest_on_host(machine: LocalMachine, aliases: str | None) -> 
         os.chown(target, uid, gid)
     apt = root / "etc/apt/apt.conf.d/99shellbox-sandbox"
     apt.parent.mkdir(parents=True, exist_ok=True)
-    apt.write_text(APT_SANDBOX_CONFIG)
+    apt.write_bytes(APT_SANDBOX_CONFIG)
     os.chown(apt, uid, gid)
     home = machine.image.environment.get("HOME")
     for directory in {home, machine.spec.workdir, "/tmp", "/var/tmp"}:
