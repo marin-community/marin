@@ -12,11 +12,20 @@ reference answer is. The converter rejects a task whose solution files cannot pr
 its grader reads, and a task with no golden control: the releases do not carry the controls that
 Taskforge authored, and an empty submission alone never shows that the grader gives credit. It
 rejects a task graded by an LLM judge, which these releases are meant to leave out.
+
+Many GLM tasks in the releases stage their inputs one level too deep: resource paths repeat the
+working directory (``app/app/data.csv`` for working directory ``/app``), so the files land in
+``/app/app`` while the prompt and grader use ``/app``. The converter strips the repeated directory.
+It rejects a task whose prompt, grader or files name the doubled directory, or whose doubled and
+single copies of a file differ, since either one leaves the intended location unclear.
 """
 
 import json
+import re
+from collections.abc import Iterator
 
 from finestore.rl.status_taxonomy import DataRestriction
+from shellbox.image import TaskResource
 from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader, grades_with_judge
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
@@ -41,7 +50,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "4"
+CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
@@ -51,6 +60,8 @@ UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
 MISSING_GOLDEN = "missing_golden_control"
 JUDGE_GRADED = "judge_graded"
+DOUBLED_WORKDIR = "doubled_working_directory"
+WORKDIR_REASON = "inputs repeated the working directory and were staged one level below it"
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
@@ -69,7 +80,94 @@ def _unbuildable_golden(task: TaskSpec) -> str | None:
     return None
 
 
+def _doubled_prefix(task: TaskSpec) -> str | None:
+    """The resource path prefix that repeats the working directory, such as ``app/app/``."""
+    workdir = (task.environment_requirements.working_directory or "").strip("/")
+    return f"{workdir}/{workdir}/" if workdir else None
+
+
+def _strings(value: object, key: str = "") -> Iterator[str]:
+    """Every string in a JSON value, except setup commands.
+
+    Taskforge setup commands that name the doubled directory only copy a file out of it when it
+    exists; once the inputs sit in the working directory they do nothing.
+    """
+    if key == "setup_commands":
+        return
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for name, member in value.items():
+            yield from _strings(member, name)
+    elif isinstance(value, list):
+        for member in value:
+            yield from _strings(member)
+
+
+def _names_doubled_directory(task: TaskSpec, prefix: str) -> bool:
+    """Whether the prompt, grader or any file names the doubled directory as an absolute path."""
+    pattern = re.compile(re.escape("/" + prefix.rstrip("/")) + r"(?![\w.-])")
+    if any(pattern.search(text) for text in _strings(task.model_dump(mode="json", exclude={"resources"}))):
+        return True
+    groups = task.resources
+    resources = groups.all + groups.worker + groups.oracle + groups.verifier
+    return any(pattern.search(resource_bytes(resource).decode(errors="replace")) for resource in resources)
+
+
+def _undoubled_inputs(resources: tuple[TaskResource, ...], prefix: str) -> tuple[TaskResource, ...] | str:
+    """The resources with the repeated directory stripped once, or why that is unsafe.
+
+    A doubled file whose single-level copy already exists is dropped when the bytes match.
+    """
+    by_path = {resource.path: resource for resource in resources}
+    kept: list[TaskResource] = []
+    for resource in resources:
+        if not resource.path.startswith(prefix):
+            kept.append(resource)
+            continue
+        path = resource.path[len(prefix) // 2 :]
+        existing = by_path.get(path)
+        if existing is None:
+            kept.append(resource.model_copy(update={"path": path}))
+        elif resource_bytes(existing) != resource_bytes(resource):
+            return f"{resource.path} and {path} hold different bytes"
+    return tuple(kept)
+
+
+def _fix_doubled_workdir(task: TaskSpec) -> tuple[TaskSpec, NormalizationChange | None] | ImportRejection:
+    prefix = _doubled_prefix(task)
+    groups = task.resources
+    if prefix is None or not any(resource.path.startswith(prefix) for resource in groups.all + groups.worker):
+        return task, None
+    if _names_doubled_directory(task, prefix):
+        return ImportRejection(
+            kind=ImportFailureKind.SOURCE_DEFECT,
+            reason=DOUBLED_WORKDIR,
+            detail=f"{task.id}: the task text names the doubled directory /{prefix.rstrip('/')}",
+        )
+    fixed = {}
+    for group in ("all", "worker"):
+        result = _undoubled_inputs(getattr(groups, group), prefix)
+        if isinstance(result, str):
+            return ImportRejection(
+                kind=ImportFailureKind.SOURCE_DEFECT, reason=DOUBLED_WORKDIR, detail=f"{task.id}: {result}"
+            )
+        fixed[group] = result
+    paths = sorted(resource.path for resource in groups.all + groups.worker if resource.path.startswith(prefix))
+    change = NormalizationChange(
+        field="resources",
+        reason=WORKDIR_REASON,
+        original=json.dumps(paths),
+        replacement=json.dumps([path[len(prefix) // 2 :] for path in paths]),
+    )
+    return task.model_copy(update={"resources": groups.model_copy(update=fixed)}), change
+
+
 def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection:
+    staged = _fix_doubled_workdir(task)
+    if isinstance(staged, ImportRejection):
+        return staged
+    task, staging_change = staged
     reason = missing_environment(task)
     if reason is not None:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=NO_ENVIRONMENT, detail=f"{task.id}: {reason}")
@@ -97,6 +195,7 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
             original=task.source.model_dump_json(),
             replacement=bound.source.model_dump_json(),
         ),
+        *((staging_change,) if staging_change is not None else ()),
     )
     return NormalizedTask(bound, changes)
 
