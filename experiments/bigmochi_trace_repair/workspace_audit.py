@@ -11,14 +11,21 @@ from functools import partial
 
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
-from experiments.bigmochi_trace_repair import block1, block1_agentic, campaign, common, quality
+from experiments.bigmochi_trace_repair import agentic, archive_hf, block1, block1_agentic, campaign, common, quality
 
 AUDIT_PATH = f"{campaign.ROOT}/workspace-guidance-quarantine-v3.json"
-RETRY_PREFIXES = ("workspace-v2-retry", "workspace-v3-retry")
-RETRY_PARTS = 2
+RETRY_PLAN_PATH = f"{campaign.ROOT}/workspace-harness-retry-plan.json"
 WORKERS = 16
 SANDBOX_PILOT = "swe-pilot-1214-harness-only"
 PILOTS = ("swe-pilot-1017", "swe-pilot-1214", "swe-pilot-1214-guidance", "swe-pilot-1214-silent-guidance")
+
+
+def legacy_retry_paths() -> list[str]:
+    return [
+        f"{campaign.ROOT}/workspace-v2-retry-{family}-{part}"
+        for family in campaign.HARNESS_RETRY_FAMILIES
+        for part in range(campaign.HARNESS_RETRY_PARTS)
+    ]
 
 
 def campaign_paths() -> list[str]:
@@ -30,13 +37,7 @@ def campaign_paths() -> list[str]:
         for lane in sorted(lanes)
         for path in campaign.lane_checkpoint_paths(number, lane)
     ]
-    paths.extend(
-        f"{campaign.ROOT}/{prefix}-{family}-{part}"
-        for prefix in RETRY_PREFIXES
-        for family in sorted(campaign.SANDBOX_FAMILIES)
-        for part in range(RETRY_PARTS)
-    )
-    return paths
+    return paths + legacy_retry_paths() + campaign.harness_retry_paths()
 
 
 def has_workspace_quote(row: dict) -> bool:
@@ -53,7 +54,9 @@ def has_workspace_quote(row: dict) -> bool:
     )
 
 
-def scan(paths: list[str], workers: int, *, sandbox_only: bool) -> tuple[dict, dict, set, dict]:
+def scan(
+    paths: list[str], workers: int, *, sandbox_only: bool, exportable: bool = False
+) -> tuple[dict, dict, dict, dict]:
     """Index admissible versions and record guidance leaks and numbered keyword lists."""
     chunks = [
         str(chunk)
@@ -61,7 +64,7 @@ def scan(paths: list[str], workers: int, *, sandbox_only: bool) -> tuple[dict, d
         for chunk in sorted(common.StoragePath(f"{path}/accepted/*.jsonl.gz").glob(), key=str)
     ]
 
-    def inspect(path: str) -> list[tuple[str, str, str, bool, bool, bool]]:
+    def inspect(path: str) -> list[tuple[str, str, str, bool, str | None, bool]]:
         result = []
         for row in common.jsonl_gz(path):
             sandbox = row["family"] in campaign.SANDBOX_FAMILIES
@@ -69,45 +72,174 @@ def scan(paths: list[str], workers: int, *, sandbox_only: bool) -> tuple[dict, d
                 continue
             leaked = sandbox and has_workspace_quote(row)
             issues = block1.admissibility_issues(row)
-            numbered_list = "count padding with a numbered keyword list" in issues
+            padding = next(
+                (
+                    issue
+                    for issue in (quality.VERBAL_KEYWORD_PADDING, "count padding with a numbered keyword list")
+                    if issue in issues
+                ),
+                None,
+            )
             valid = (
                 not leaked
                 and not issues
                 and row["grade"]["reward"] == 1.0
                 and row["new_token_start"] == len(row["prompt_token_ids"])
+                and (not exportable or not archive_hf.SECRET_VALUE.search(json.dumps(row["messages"])))
             )
-            result.append((row["rollout_id"], row["task_id"], row["family"], leaked, numbered_list, valid))
+            result.append((row["rollout_id"], row["task_id"], row["family"], leaked, padding, valid))
         return result
 
     seen = {}
     quotes = {}
-    padding = set()
+    padding = {}
     valid = {}
     with ThreadPoolExecutor(max_workers=workers) as executor:
         for path, batch in zip(chunks, executor.map(inspect, chunks), strict=True):
-            for rollout, task, family, leaked, numbered_list, accepted in batch:
+            for rollout, task, family, leaked, defect, accepted in batch:
                 seen[rollout] = family
                 if leaked:
                     quotes[rollout] = family
-                if numbered_list:
-                    padding.add(rollout)
+                if defect:
+                    padding[rollout] = defect
                 if accepted:
                     valid.setdefault(rollout, (task, family, path))
     return seen, quotes, padding, valid
 
 
+def wave_receipts(paths: list[str], workers: int) -> dict[str, dict]:
+    """Merge saved receipts in lane order, preferring split sandbox and retry lanes."""
+    latest = {}
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        for receipts in executor.map(campaign.latest_receipts, paths):
+            latest.update(receipts)
+    return latest
+
+
+def plan_retries(quotes: dict, valid: dict, workers: int) -> dict[str, int]:
+    """Queue quarantined candidates and terminal quote or probe failures without a clean repair."""
+    paths = campaign_paths()
+    regular = [path for path in paths if path.rsplit("/", 1)[-1] == "sandbox"]
+    variants = [path for path in paths if path.rsplit("/", 1)[-1] in {"sandbox-swe", "sandbox-other"}]
+    latest = wave_receipts(regular + variants + legacy_retry_paths(), workers)
+    guard_issues = {quality.WORKSPACE_GUIDANCE_LEAK_ISSUE, agentic.TOOL_PROBING_ISSUE}
+    candidates = dict(quotes)
+    for rollout, receipt in latest.items():
+        if receipt["stage"] == "validate" and (trials := receipt.get("trials")):
+            reasons = set(trials[-1].get("validation", {}).get("reasons", ()))
+            if reasons and reasons <= guard_issues:
+                candidates[rollout] = receipt["family"]
+    retry = {
+        rollout: family
+        for rollout, family in candidates.items()
+        if rollout not in valid and family in campaign.HARNESS_RETRY_FAMILIES
+    }
+    summary = dict(Counter(retry.values()))
+    common.StoragePath(RETRY_PLAN_PATH).write_text(json.dumps({"retry_rollouts": retry, "planned": summary}))
+    print("HARNESS_RETRY_PLAN", json.dumps(summary), flush=True)
+    return summary
+
+
+def release_block2(excluded_rollout: str, workers: int) -> None:
+    """Remove padding from the approved bank and release an exact 1,000 exportable rows."""
+    prefix = f"{campaign.ROOT}/block-02"
+    bank = common.StoragePath(f"{prefix}/bank.json")
+    release = common.StoragePath(f"{prefix}/release.json")
+    hold = common.StoragePath(f"{prefix}/hold.json")
+    if release.exists():
+        if json.loads(bank.read_text()) != json.loads(release.read_text()):
+            raise ValueError("the released membership differs from the release receipt")
+        if hold.exists():
+            hold.rm()
+        print("BLOCK2_ALREADY_RELEASED", flush=True)
+        return
+    backup = common.StoragePath(f"{prefix}/bank-before-verbal-padding.json")
+    if not backup.exists():
+        backup.write_text(bank.read_text())
+    original = json.loads(backup.read_text())["rollout_ids"]
+    _, quotes, padding, valid = scan(campaign_paths(), workers, sandbox_only=False, exportable=True)
+    if excluded_rollout not in original or padding.get(excluded_rollout) != quality.VERBAL_KEYWORD_PADDING:
+        raise ValueError("the reviewed IFEval defect did not reproduce in the bank")
+    plan_retries(quotes, valid, workers)
+    invalid = (set(original) - valid.keys()) | (set(original) & padding.keys())
+    if any(rollout not in padding for rollout in invalid):
+        raise ValueError("the cleared bank contains another quality defect that needs review")
+    keep = [rollout for rollout in original if rollout not in invalid]
+    reserved = set(json.loads(common.StoragePath(f"{block1.ROOT}/final-bank.json").read_text())["rollout_ids"])
+    used = reserved | set(original)
+    by_task = Counter(valid[rollout][0] for rollout in keep)
+    by_family = Counter(valid[rollout][1] for rollout in keep)
+    for rollout, (task, family, _) in valid.items():
+        if len(keep) == campaign.BLOCK_SIZE:
+            break
+        if family != "ifeval" or rollout in used or by_task[task] >= block1.TASK_CAP or by_family[family] >= 250:
+            continue
+        if rollout in padding:
+            continue
+        keep.append(rollout)
+        by_task[task] += 1
+        by_family[family] += 1
+    if len(keep) != campaign.BLOCK_SIZE or len(set(keep)) != len(keep) or (set(keep) & reserved):
+        raise ValueError("could not refill Block 2 to 1,000 distinct rows with screened IFEval reserves")
+    report = {
+        "count": len(keep),
+        "by_family": by_family,
+        "rollout_ids": keep,
+        "status": "released",
+        "padding_removed": Counter(padding[rollout] for rollout in invalid),
+        "campaign_padding_matches": Counter(padding.values()),
+        "review": "block-02-workspace-v3 (99/100 overall and 39/39 sandbox before the padding sweep)",
+        "checkpoint_by_rollout": {rollout: valid[rollout][2] for rollout in keep},
+    }
+    serialized = json.dumps(report)
+    bank.write_text(serialized)
+    release.write_text(serialized)
+    hold.rm()
+    print(
+        "BLOCK2_RELEASED",
+        json.dumps({k: v for k, v in report.items() if k not in {"rollout_ids", "checkpoint_by_rollout"}}),
+        flush=True,
+    )
+
+
+def report_progress(workers: int) -> None:
+    """Report unique campaign dispositions and separately count the harness-only retry results."""
+    waves = json.loads(common.StoragePath(f"{campaign.ROOT}/plan.json").read_text())["waves"]
+    planned = {rollout for lanes in waves for ids in lanes.values() for rollout in ids}
+    paths = campaign_paths()
+    receipts = wave_receipts(paths, workers)
+    _, _, _, valid = scan(paths, workers, sandbox_only=False)
+    attempts = Counter(receipts[r]["family"] for r in planned & receipts.keys())
+    accepts = Counter(valid[r][1] for r in planned & valid.keys())
+    harness = wave_receipts(campaign.harness_retry_paths(), workers)
+    _, _, _, harness_valid = scan(campaign.harness_retry_paths(), workers, sandbox_only=True)
+    print(
+        "CAMPAIGN_PROGRESS",
+        json.dumps(
+            {
+                "pool": len(planned),
+                "attempted": attempts,
+                "accepted": accepts,
+                "harness_attempted": Counter(row["family"] for row in harness.values()),
+                "harness_accepted": Counter(family for _, family, _ in harness_valid.values()),
+            }
+        ),
+        flush=True,
+    )
+
+
 def regenerate(family: str, part: int, workers: int) -> None:
     """Regenerate quarantined wave repairs on the family's existing endpoint."""
-    audit = json.loads(common.StoragePath(AUDIT_PATH).read_text())
+    audit = json.loads(common.StoragePath(RETRY_PLAN_PATH).read_text())
     rollouts = sorted(rollout for rollout, key in audit["retry_rollouts"].items() if key == family)
-    approved = frozenset(rollouts[part::RETRY_PARTS])
+    approved = frozenset(rollouts[part :: campaign.HARNESS_RETRY_PARTS])
     rows = [r for r in block1.candidate_order(campaign.pool_rows()) if r["rollout_id"] in approved]
     if len(rows) != len(approved):
         raise ValueError("some quarantined rollouts are missing from the campaign pool")
     references = {r["task_id"]: r for r in json.loads((block1.INPUTS / "reference_grades.json").read_text())}
     endpoint = "pool-interactive-1214" if family == "swe_rebench" else "pool-interactive-64"
     block1.repair_lane(
-        f"{RETRY_PREFIXES[-1]}-{family}-{part}",
+        f"{campaign.HARNESS_RETRY_PREFIX}-{family}-{part}",
         rows,
         {family: len(rows)},
         workers,
@@ -116,6 +248,7 @@ def regenerate(family: str, part: int, workers: int) -> None:
         storage_root=campaign.ROOT,
         endpoint_record=f"{common.OUTPUT}/serving/{endpoint}.json",
         task_cap=len(rows),
+        checkpoint_size=1,
     )
 
 
@@ -131,7 +264,7 @@ def quarantine(workers: int) -> None:
         "seen_sandbox": Counter(sandbox.values()),
         "quote_rollouts": Counter(quotes.values()),
         "quarantined": Counter(retry.values()),
-        "numbered_keyword_lists": len(padding - valid.keys()),
+        "padding": Counter(padding[r] for r in padding.keys() - valid.keys()),
         "clean_sandbox": Counter(family for _, family, _ in valid.values() if family in campaign.SANDBOX_FAMILIES),
         "pilot_seen": Counter(pilot_seen.values()),
         "pilot_quotes": Counter(pilot_quotes.values()),
@@ -153,6 +286,8 @@ def quarantine(workers: int) -> None:
             history.write_text(bank.read_text())
         original = json.loads(history.read_text())
         current = json.loads(bank.read_text())
+        if current.get("status") == "released":
+            continue
         preferred = current if current.get("status") == "independent_review_required" else original
         retained = []
         families = Counter()
@@ -184,7 +319,7 @@ def quarantine(workers: int) -> None:
                 "block": number,
                 "quarantined": Counter(seen.get(r, "unknown") for r in unsafe),
                 "quote_rejects": Counter(quotes[r] for r in unsafe if r in quotes),
-                "numbered_keyword_lists": len(unsafe & padding),
+                "padding": Counter(padding[r] for r in unsafe & padding.keys()),
                 "count": len(retained),
                 "by_family": families,
             }
@@ -232,13 +367,18 @@ def main() -> None:
     audit.add_argument("--workers", type=int, default=WORKERS)
     repair = phases.add_parser("regenerate")
     repair.add_argument("--workers", type=int, default=WORKERS)
-    repair.add_argument("--family", choices=sorted(campaign.SANDBOX_FAMILIES), required=True)
-    repair.add_argument("--part", choices=range(RETRY_PARTS), type=int, required=True)
+    repair.add_argument("--family", choices=campaign.HARNESS_RETRY_FAMILIES, required=True)
+    repair.add_argument("--part", choices=range(campaign.HARNESS_RETRY_PARTS), type=int, required=True)
     review = phases.add_parser("review")
     review.add_argument("--block", type=int, required=True, choices=(2, 3))
     review.add_argument("--workers", type=int, default=WORKERS)
     pilot = phases.add_parser("review-pilot")
     pilot.add_argument("--workers", type=int, default=8)
+    release = phases.add_parser("release-block2")
+    release.add_argument("--excluded-rollout", required=True)
+    release.add_argument("--workers", type=int, default=WORKERS)
+    progress = phases.add_parser("progress")
+    progress.add_argument("--workers", type=int, default=WORKERS)
     args = parser.parse_args()
     configure_coreweave_s3()
     if args.phase == "audit":
@@ -247,8 +387,12 @@ def main() -> None:
         regenerate(args.family, args.part, args.workers)
     elif args.phase == "review":
         package_revalidated_block(args.block, args.workers)
-    else:
+    elif args.phase == "review-pilot":
         package_harness_pilot(args.workers)
+    elif args.phase == "release-block2":
+        release_block2(args.excluded_rollout, args.workers)
+    else:
+        report_progress(args.workers)
 
 
 if __name__ == "__main__":

@@ -44,6 +44,17 @@ def test_numbered_keyword_list_after_translation_is_padding():
     assert not quality.word_count_padding(prompt, "The word dismembrate (2) appears in the second glossary entry.")
 
 
+@pytest.mark.parametrize("count", ["four times", "4 times"])
+def test_verbal_keyword_padding_with_intervening_words(count):
+    prompt = "List the even numbers from 0 to 10. The word eventualize should appear 30 times."
+    answer = (
+        "0, 2, 4, 6, 8, 10. I will eventualize this once, eventualize this twice, eventualize this thrice, "
+        f"eventualize this {count}, eventualize this five times."
+    )
+    assert quality.VERBAL_KEYWORD_PADDING in quality.flags(prompt, "", answer, "ifeval")
+    assert not quality.word_count_padding(prompt, "If the first attempt fails, eventualize this twice before stopping.")
+
+
 @pytest.mark.parametrize(
     "phrase",
     [

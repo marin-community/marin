@@ -46,6 +46,18 @@ ROOT = f"{common.OUTPUT}/campaign-v1"
 TEXT_BUDGET_SECONDS = 20 * 60
 BLOCK_SIZE = 1000
 SWE_PILOT_LANE = "swe-base-only-pilot"
+HARNESS_RETRY_PREFIX = "workspace-v3-retry"
+HARNESS_RETRY_PARTS = 2
+HARNESS_RETRY_FAMILIES = ("swe_rebench", "taskforge")
+
+
+def harness_retry_paths() -> list[str]:
+    """Return the checkpoint paths for the authorized harness-only retry lanes."""
+    return [
+        f"{ROOT}/{HARNESS_RETRY_PREFIX}-{family}-{part}"
+        for family in HARNESS_RETRY_FAMILIES
+        for part in range(HARNESS_RETRY_PARTS)
+    ]
 
 
 def package_review(
@@ -609,39 +621,41 @@ def collect_block(
     per_task = Counter()
     by_family = Counter()
     rejected_checkpoints = Counter()
-    for wave, lanes in enumerate(plan["waves"][:waves], start=1):
+    selected_waves = plan["waves"][:waves]
+    allowed_rollouts = {rollout for lanes in selected_waves for ids in lanes.values() for rollout in ids}
+    paths = []
+    for wave, lanes in enumerate(selected_waves, start=1):
         for lane in sorted(lanes):
             variants = completed_lane_paths(wave, lane)
             if not variants:
                 if not available_checkpoints:
                     raise ValueError(f"wave {wave} lane {lane} has not finished")
                 variants = lane_checkpoint_paths(wave, lane)
-            chunks = [
-                chunk
-                for variant in variants
-                for chunk in sorted(common.StoragePath(f"{variant}/accepted/*.jsonl.gz").glob(), key=str)
-            ]
-            for chunk in chunks:
-                for row in common.jsonl_gz(str(chunk)):
-                    task_id, family = row["task_id"], row["family"]
-                    if (
-                        row["rollout_id"] in used
-                        or per_task[task_id] >= block1.TASK_CAP
-                        or (family == "ifeval" and by_family[family] >= 250)
-                        or len(rows) == BLOCK_SIZE
-                    ):
-                        continue
-                    if (
-                        not block1.admissible(row)
-                        or row["grade"]["reward"] != 1.0
-                        or row["new_token_start"] != len(row["prompt_token_ids"])
-                    ):
-                        rejected_checkpoints[family] += 1
-                        continue
-                    used.add(row["rollout_id"])
-                    rows.append(row)
-                    per_task[task_id] += 1
-                    by_family[family] += 1
+            paths.extend(variants)
+    paths.extend(harness_retry_paths())
+    for path in paths:
+        for chunk in sorted(common.StoragePath(f"{path}/accepted/*.jsonl.gz").glob(), key=str):
+            for row in common.jsonl_gz(str(chunk)):
+                task_id, family, rollout = row["task_id"], row["family"], row["rollout_id"]
+                if (
+                    rollout not in allowed_rollouts
+                    or rollout in used
+                    or per_task[task_id] >= block1.TASK_CAP
+                    or (family == "ifeval" and by_family[family] >= 250)
+                    or len(rows) == BLOCK_SIZE
+                ):
+                    continue
+                if (
+                    not block1.admissible(row)
+                    or row["grade"]["reward"] != 1.0
+                    or row["new_token_start"] != len(row["prompt_token_ids"])
+                ):
+                    rejected_checkpoints[family] += 1
+                    continue
+                used.add(rollout)
+                rows.append(row)
+                per_task[task_id] += 1
+                by_family[family] += 1
     print("CAMPAIGN_REVALIDATION", json.dumps(rejected_checkpoints), flush=True)
     if not rows or (len(rows) < BLOCK_SIZE and not allow_partial):
         print("CAMPAIGN_BLOCK_PENDING", json.dumps({"block": number, "ready": len(rows), "families": by_family}))
@@ -657,7 +671,7 @@ def collect_block(
     return True
 
 
-def collect_ready_blocks(workers: int, start_block: int = 2) -> None:
+def collect_ready_blocks(workers: int, start_block: int = 2, *, wait_harness_retries: bool = False) -> None:
     """Stage review blocks as the ordered candidate waves finish."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())["waves"]
     finished = 0
@@ -667,17 +681,23 @@ def collect_ready_blocks(workers: int, start_block: int = 2) -> None:
         if common.StoragePath(f"{ROOT}/block-{previous:02d}/hold.json").exists():
             raise ValueError(f"block {previous} is on hold for independent review")
         review = common.StoragePath(f"{common.OUTPUT}/spotcheck/block-{previous:02d}-final/sample.tar.gz")
-        if not bank.exists() or not review.exists():
+        approved = common.StoragePath(f"{ROOT}/block-{previous:02d}/release.json")
+        if not bank.exists() or not (approved.exists() or review.exists()):
             raise ValueError(f"previous block {previous} must be frozen and packaged before resuming collection")
-    while finished < len(plan):
+    while True:
         previous = finished
         while finished < len(plan) and all(completed_lane_paths(finished + 1, lane) for lane in plan[finished]):
             finished += 1
-        if finished > previous:
-            while collect_block(number, finished, workers, allow_partial=finished == len(plan)):
+        complete = finished == len(plan) and (
+            not wait_harness_retries
+            or all(common.StoragePath(f"{path}/summary.json").exists() for path in harness_retry_paths())
+        )
+        if finished > previous or complete:
+            while collect_block(number, finished, workers, allow_partial=complete):
                 number += 1
-        if finished < len(plan):
-            sleep(45)
+        if complete:
+            break
+        sleep(45)
     print("CAMPAIGN_ALL_WAVES_COLLECTED", json.dumps({"blocks_staged": number - 2}), flush=True)
 
 
@@ -733,6 +753,7 @@ def main() -> None:
     collect_ready = phases.add_parser("collect-ready")
     collect_ready.add_argument("--workers", type=int, default=16)
     collect_ready.add_argument("--start-block", type=int, default=2)
+    collect_ready.add_argument("--wait-harness-retries", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     configure_coreweave_s3()
@@ -804,7 +825,7 @@ def main() -> None:
         case "collect-ready":
             if args.start_block < 2:
                 parser.error("campaign blocks start at 2")
-            collect_ready_blocks(args.workers, args.start_block)
+            collect_ready_blocks(args.workers, args.start_block, wait_harness_retries=args.wait_harness_retries)
 
 
 if __name__ == "__main__":

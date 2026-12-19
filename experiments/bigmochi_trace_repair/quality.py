@@ -89,9 +89,11 @@ LETTER_COUNT = re.compile(r"\bthe letter [\"'`]?([a-z])[\"'`]? should appear \d+
 URDU_TRANSLATION = re.compile(r"\btranslate[^.!?\n]{0,120}\bto (?:the )?Urdu\b", re.I)
 ARABIC_SCRIPT = re.compile(r"[\u0620-\u063f\u0641-\u064a\u066e-\u06d3\u06fa-\u06ff]")
 COUNT_WORDS = (
-    "once|twice|(?:three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
-    "sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty)(?:-[a-z]+)?) times"
+    "once|twice|thrice|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    "fifteen|sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+    "(?:[- ][a-z]+)?) times?"
 )
+VERBAL_KEYWORD_PADDING = "count padding with verbal keyword repetition"
 ZERO_COUNT = re.compile(
     rf"{OPEN_QUOTE}([^\n]{{1,160}}?){CLOSE_QUOTE}\s*[-\u2013\u2014:]\s*0\s+{OPEN_QUOTE}([A-Za-z]){CLOSE_QUOTE}s?\b"
 )
@@ -256,6 +258,9 @@ def word_count_padding(prompt: str, answer: str) -> list[str]:
     parenthesized_count = rf"\b{re.escape(word)}\s*\(\d+\)"
     if re.search(rf"(?i){parenthesized_count}(?:\s*[,;]\s*{parenthesized_count}){{4,}}", answer):
         issues.append("count padding with a numbered keyword list")
+    verbal_count = rf"\b{re.escape(word)}(?:[ \t]+[a-z'-]+){{0,4}}?[ \t]+(?:{COUNT_WORDS}|\d+[ \t]+times?)\b"
+    if re.search(rf"(?i){verbal_count}(?:\s*[,;]\s*{verbal_count}){{4,}}", answer):
+        issues.append(VERBAL_KEYWORD_PADDING)
     interleaved = rf"\b{re.escape(word)}(?:[^\w\n]+[a-z]+[^\w\n]+{re.escape(word)}){{4,}}\b"
     if re.search(interleaved, answer, re.I):
         issues.append("count padding with the required word between adjacent words")
