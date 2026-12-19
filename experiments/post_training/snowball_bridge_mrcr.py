@@ -361,8 +361,8 @@ def arm_run(arm: BridgeArm, updates: int = UPDATES) -> BridgeRun:
             # The CoreWeave default puts rolling resume checkpoints in the shared 08a scratch bucket.
             ("MARIN_TEMP_PREFIX", SCRATCH_PREFIX),
             ("JAX_COMPILATION_CACHE_DIR", COMPILATION_CACHE),
-            # Jobs run without a W&B secret; metrics are read from the job logs.
-            ("WANDB_MODE", "offline"),
+            # A shortened run is a smoke submitted without secrets, so W&B logs offline.
+            *((("WANDB_MODE", "offline"),) if updates != UPDATES else ()),
         ),
         xla_flags=_PACKED_PROD_XLA_FLAGS,
         wandb_project="snowball-sft-bridge-mrcr",
