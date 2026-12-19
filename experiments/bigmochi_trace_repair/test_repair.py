@@ -46,6 +46,22 @@ def test_padding_screen_catches_numbered_sentences_and_long_duplicate_paragraphs
     assert quality.paragraph_padding("Use 8 paragraphs.", "\n\n".join([duplicate] * 8))
 
 
+def test_paragraph_countdown_is_padding_without_repeated_paragraphs():
+    prompt = "Write exactly 8 paragraphs on why the two problems are different."
+    filler = "\n\n".join(
+        (
+            "The explanation is deliberately divided into eight paragraphs.",
+            "Each paragraph is separated by two line breaks.",
+            "Let us confirm the count so far.",
+            "There are three paragraphs preceding this one.",
+            "We are close to the designated paragraph.",
+        )
+    )
+    assert quality.paragraph_padding(prompt, filler)
+    brief_acknowledgement = "This example uses a required word.\n\nThe cases differ in their inputs."
+    assert not quality.paragraph_padding(prompt, brief_acknowledgement)
+
+
 def test_letter_and_emphasis_filler_need_supported_task_constraints():
     tail = "The correct option is (E). Deduced added detail indeed."
     reasoning = "This extra sentence is nonsensical but only adds d's to reach the letter count."

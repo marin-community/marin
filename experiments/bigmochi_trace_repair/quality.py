@@ -129,6 +129,13 @@ HIGHLIGHT_COUNT_FILLER = re.compile(
     r"\bto (?:satisfy|meet) the (?:requirement|constraint) of (?:at least )?\d+ (?:highlighted|emphasized)\b", re.I
 )
 META_PARAGRAPH = re.compile(r"\bthis is the [a-z\d-]+(?: and final)? paragraph(?: of the response)?\b", re.I)
+PARAGRAPH_COUNTDOWN = re.compile(
+    r"\b(?:divided into|delimited by|separated by|counting|numbering of)\b[^.!?\n]{0,60}\b(?:paragraphs?|line breaks)\b"
+    r"|\b(?:confirm|check|verify) the (?:paragraph )?count\b"
+    r"|\b(?:next|designated|required) paragraph\b|\bparagraphs? preceding this one\b"
+    r"|\brequired word\b[^.!?\n]{0,100}\bparagraph\b",
+    re.I,
+)
 MIXED_SCRIPT_WORD = re.compile(r"[A-Za-z][\u4e00-\u9fff]+[A-Za-z]")
 FORMAT_DECISION = re.compile(
     r"\b(?:i (?:will|must|should)|i['\u2019]ll)\b[^.!?\n]{0,145}?(?P<mode>without JSON|not JSON|"
@@ -314,6 +321,7 @@ def paragraph_padding(prompt: str, answer: str) -> bool:
     repeated_short = Counter()
     duplicates = Counter()
     ordinal_placeholders = 0
+    countdown = 0
     for paragraph in re.split(r"\n\s*\n", answer.lower().strip()):
         words = re.findall(r"[a-z]+", paragraph)
         if words:
@@ -321,6 +329,7 @@ def paragraph_padding(prompt: str, answer: str) -> bool:
         if 1 <= len(words) <= 4:
             repeated_short[tuple(words)] += 1
         ordinal_placeholders += bool(ORDINAL_PLACEHOLDER.fullmatch(paragraph.strip()))
+        countdown += len(words) <= 30 and bool(PARAGRAPH_COUNTDOWN.search(paragraph))
         if 4 <= len(words) <= 12:
             starts[tuple(words[:3])] += 1
     return (
@@ -328,6 +337,7 @@ def paragraph_padding(prompt: str, answer: str) -> bool:
         or max(repeated_short.values(), default=0) >= 3
         or max(duplicates.values(), default=0) >= 5
         or ordinal_placeholders >= 3
+        or countdown >= 5
         or len(META_PARAGRAPH.findall(answer)) >= 2
         or FILLER_DISCLAIMER.search(answer) is not None
     )
