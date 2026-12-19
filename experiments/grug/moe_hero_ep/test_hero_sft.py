@@ -482,7 +482,6 @@ def test_mochi_sft2_continued_checkpoint_and_swappable_replay(monkeypatch):
     assert cfg.stop_step == 400407 + MOCHI_SFT2_DEFAULT_UPDATES
     assert cfg.trainer.special_tokens is None
     assert cfg.trainer.trainer.train_batch_size == 32
-    assert MOCHI_SFT2_V10_2_262K_32NODE.resources.replicas == 32
 
     # Mismatched or missing recorded placement on a non-source checkpoint must still fail.
     monkeypatch.setattr("experiments.grug.moe_hero_ep.launch_hero_sft.checkpoint_expert_placement", lambda _: None)

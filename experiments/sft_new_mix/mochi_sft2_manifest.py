@@ -6,10 +6,10 @@
 Mix shares (80 / 10 / 10, carrying over Packed Snowball proportions):
 - 80% new SFT pool (split proportionally by measured Mochi token count so every slice gets equal passes):
   phase3-pooled-nmax, phase1-n31623, lean-arm3-goedel, lean-arm3-nemotron, bigmochi-trace-repair
-- 10% decontaminated 10/05 SFT (216 stores; swappable between control and Arm B EOT-128009)
-- 10% long-context replay block (the ONE open gate: 'v10-2' vs 'clean-books')
+- 10% decontaminated 10/05 SFT (216 stores; swappable between control and EOT-128009)
+- 10% long-context replay block (the single open gate: 'v10-2' vs 'clean-books')
 
-Verifies zero Snowball rno2a cache reuse, 262k packed sequences (BOS, EOT/EOS targets, loss masks,
+Verifies zero Snowball cache reuse, 262k packed sequences (BOS, EOT/EOS targets, loss masks,
 zero cross-segment loss), and realized MixtureDataset schedule proportions.
 """
 
@@ -37,6 +37,23 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
 from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER
+from experiments.sft_new_mix.build_mochi_sft2_stores import (
+    BOS_ID,
+    EOS_ID,
+    EOT_ID,
+    PACK,
+    SEQ_LEN,
+    STORE_SUBDIRS,
+)
+from experiments.sft_new_mix.build_mochi_sft2_stores import (
+    DEFAULT_OUTPUT_ROOT as DEFAULT_STORES_ROOT,
+)
+from experiments.sft_new_mix.mochi_sft2_clean_books_replay import (
+    OUTPUT_RELATIVE as CLEAN_BOOKS_OUTPUT_RELATIVE,
+)
+from experiments.sft_new_mix.mochi_sft2_clean_books_replay import (
+    replay_steps as clean_books_replay_steps,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -47,27 +64,19 @@ class ReplayVariant(StrEnum):
     CLEAN_BOOKS = "clean-books"
 
 
-DEFAULT_STORES_ROOT = "s3://marin-us-east-08a/marin/experiments/mochi-sft2/stores"
 DEFAULT_OUTPUT_ROOT = "s3://marin-us-east-08a/marin/experiments/mochi-sft2/manifests"
 DEFAULT_DECONTAM_1005_MANIFEST = "s3://marin-us-east-02a/marin/grug_sft/stores/1005-decontaminated-2026.12.08.json"
 DEFAULT_V10_2_MANIFEST = "s3://marin-us-east-08a/marin/users/benfeuer/exp3-data-mix/2026.11.25-v10-1-balanced-toolconv/release-v10.1/data.json"
-DEFAULT_CLEAN_BOOKS_CACHE = (
-    "s3://marin-us-east-02a/marin/experiments/mochi-sft2/clean-books-replay/mochi-sft2-clean-books-replay_8508b7a4"
-)
+DEFAULT_CLEAN_BOOKS_PREFIX = "s3://marin-us-east-02a/marin"
 
-SEQ_LEN = 262_144
-BATCH_SIZE = 32  # 2 GB200 racks (128 GB200s) x 16 seqs/rack
 MIXTURE_BLOCK_SIZE = 64_000
-PACK = 256
 PACK_LOOKAHEAD = 128
 
 NEW_SFT_SHARE = 0.80
 SFT_1005_SHARE = 0.10
 REPLAY_SHARE = 0.10
 
-BOS_ID = 128000
-EOS_ID = 128001
-EOT_ID = 128009
+FORBIDDEN_SNOWBALL_SUBSTRINGS = ("marin-rno2a", "sftscale134", "lean-snowball")
 
 STORED_CHAT_FORMAT = {
     "type": "chat",
@@ -78,13 +87,21 @@ STORED_CHAT_FORMAT = {
 }
 TEXT_FORMAT = {"type": "text"}
 
-NEW_SFT_STORES = (
-    ("sft/mochisft2/phase3-pooled-nmax", "phase3-pooled-nmax"),
-    ("sft/mochisft2/phase1-n31623", "phase1-n31623"),
-    ("sft/mochisft2/lean-arm3-goedel", "lean-arm3-goedel"),
-    ("sft/mochisft2/lean-arm3-nemotron", "lean-arm3-nemotron"),
-    ("sft/mochisft2/bigmochi-trace-repair", "bigmochi-trace-repair"),
-)
+
+def _default_clean_books_cache() -> str:
+    store_step, _ = clean_books_replay_steps(prefix_join(DEFAULT_CLEAN_BOOKS_PREFIX, CLEAN_BOOKS_OUTPUT_RELATIVE))
+    return store_step.output_path
+
+
+def _cached_component(cache_dir: str, fmt: dict) -> dict:
+    return {
+        "type": "cached",
+        "cache_dir": cache_dir,
+        "flat_cache": True,
+        "format": fmt,
+        "pack": PACK,
+        "pack_lookahead_window": PACK_LOOKAHEAD,
+    }
 
 
 def _load_ledgers_parallel(paths: dict[str, str], max_workers: int = 32) -> dict[str, CacheLedger]:
@@ -101,39 +118,37 @@ def _load_ledgers_parallel(paths: dict[str, str], max_workers: int = 32) -> dict
 
 
 def _extract_v10_replay_weights(v10_data: dict, replay_keys: list[str]) -> dict[str, float]:
-    tw = v10_data["train_weights"]
-    if isinstance(tw, dict):
-        raw = {k: float(tw.get(k, 0.0)) for k in replay_keys}
-    elif isinstance(tw, list) and tw:
+    train_weights = v10_data["train_weights"]
+    if isinstance(train_weights, dict):
+        raw = {k: float(train_weights.get(k, 0.0)) for k in replay_keys}
+    elif isinstance(train_weights, list) and train_weights:
         acc = dict.fromkeys(replay_keys, 0.0)
-        for _, stage_w in tw:
+        for _, stage_w in train_weights:
             stage_sum = sum(float(stage_w.get(k, 0.0)) for k in replay_keys)
             if stage_sum > 0:
                 for k in replay_keys:
                     acc[k] += float(stage_w.get(k, 0.0)) / stage_sum
-        raw = {k: v / len(tw) for k, v in acc.items()}
+        raw = {k: v / len(train_weights) for k, v in acc.items()}
     else:
-        raise ValueError(f"Unexpected train_weights format in V10 manifest: {type(tw)}")
+        raise ValueError(f"Unexpected train_weights format in V10 manifest: {type(train_weights)}")
     total = sum(raw.values())
     if total <= 0:
         raise ValueError("Non-positive total replay weight in V10 manifest")
     return {k: v / total for k, v in raw.items()}
 
 
+def _assert_no_snowball_path(label: str, path: str) -> None:
+    if any(token in path for token in FORBIDDEN_SNOWBALL_SUBSTRINGS):
+        raise ValueError(f"Forbidden Snowball cache path in {label}: {path}")
+
+
 def _verify_no_snowball_caches(manifest: dict, catalog: CacheCatalog) -> None:
-    """Assert zero paths reference Snowball's cw-rno2a bucket or sftscale134 caches."""
+    """Assert zero paths reference Snowball caches."""
     for name, comp in manifest["components"].items():
-        cdir = comp.get("cache_dir", "")
-        if "marin-rno2a" in cdir or "sftscale134" in cdir or "lean-snowball" in cdir:
-            raise ValueError(f"Forbidden Snowball cache path in component {name}: {cdir}")
+        _assert_no_snowball_path(f"component {name}", comp.get("cache_dir", ""))
     for split_entries in catalog.splits.values():
         for name, entry in split_entries.items():
-            if (
-                "marin-rno2a" in entry.cache_dir
-                or "sftscale134" in entry.cache_dir
-                or "lean-snowball" in entry.cache_dir
-            ):
-                raise ValueError(f"Forbidden Snowball cache path in catalog {name}: {entry.cache_dir}")
+            _assert_no_snowball_path(f"catalog {name}", entry.cache_dir)
 
 
 def _verify_packed_sequences(data: LmDataConfig, component_names: list[str], num_samples: int = 8) -> dict[str, dict]:
@@ -191,7 +206,7 @@ def _verify_packed_sequences(data: LmDataConfig, component_names: list[str], num
     return results
 
 
-def _realized_schedule_shares(data: LmDataConfig, updates: int = 5240) -> dict[str, float]:
+def _realized_schedule_shares(data: LmDataConfig, *, updates: int, batch_size: int) -> dict[str, float]:
     data_key = jax.random.split(jax.random.PRNGKey(0), 4)[0]
     mixture_key = jax.random.split(data_key)[0]
     with warnings.catch_warnings():
@@ -204,7 +219,7 @@ def _realized_schedule_shares(data: LmDataConfig, updates: int = 5240) -> dict[s
             key=mixture_key,
             block_size=data.mixture_block_size,
         )
-    blocks, final_size = divmod(BATCH_SIZE * updates, mixture.block_size)
+    blocks, final_size = divmod(batch_size * updates, mixture.block_size)
     counts = mixture.sequence_counts_before_block(blocks)
     if final_size:
         partial = Counter(mixture.dataset_index[slot >> 16] for slot in mixture._get_block(blocks)[:final_size])
@@ -228,7 +243,9 @@ def _realized_schedule_shares(data: LmDataConfig, updates: int = 5240) -> dict[s
 @click.option("--output-root", default=DEFAULT_OUTPUT_ROOT)
 @click.option("--decontam-1005-manifest", default=DEFAULT_DECONTAM_1005_MANIFEST)
 @click.option("--v10-2-manifest", default=DEFAULT_V10_2_MANIFEST)
-@click.option("--clean-books-cache", default=DEFAULT_CLEAN_BOOKS_CACHE)
+@click.option("--clean-books-cache", default=None)
+@click.option("--updates", type=int, default=5240)
+@click.option("--batch-size", type=int, default=32)
 @click.option("--verify-samples", type=int, default=8)
 def main(
     replay_variant: str,
@@ -236,15 +253,16 @@ def main(
     output_root: str,
     decontam_1005_manifest: str,
     v10_2_manifest: str,
-    clean_books_cache: str,
+    clean_books_cache: str | None,
+    updates: int,
+    batch_size: int,
     verify_samples: int,
 ) -> None:
     configure_coreweave_s3()
     variant = ReplayVariant(replay_variant)
     out_dir = prefix_join(output_root, variant.value)
 
-    # 1. Load new SFT store ledgers
-    new_sft_paths = {comp: prefix_join(stores_root, f"{subdir}/train") for comp, subdir in NEW_SFT_STORES}
+    new_sft_paths = {comp: prefix_join(stores_root, f"{subdir}/train") for comp, subdir in STORE_SUBDIRS.items()}
     s1005_raw = json.loads(StoragePath(decontam_1005_manifest).read_text())
     s1005_stores = s1005_raw["stores"]
     s1005_total_packed = sum(int(rec["packed_sequences"]) for rec in s1005_stores.values())
@@ -267,14 +285,7 @@ def main(
     for comp, split_path in new_sft_paths.items():
         ledger = sft_ledgers[comp]
         w = NEW_SFT_SHARE * (new_sft_tokens[comp] / new_sft_total)
-        components[comp] = {
-            "type": "cached",
-            "cache_dir": split_path,
-            "flat_cache": True,
-            "format": STORED_CHAT_FORMAT,
-            "pack": PACK,
-            "pack_lookahead_window": PACK_LOOKAHEAD,
-        }
+        components[comp] = _cached_component(split_path, STORED_CHAT_FORMAT)
         weights[comp] = w
         catalog_entries[comp] = CacheCatalogEntry(cache_dir=split_path, ledger=ledger)
         slice_summary[comp] = {
@@ -291,14 +302,7 @@ def main(
         split_path = all_sft_paths[comp]
         ledger = sft_ledgers[comp]
         w = SFT_1005_SHARE * (int(rec["packed_sequences"]) / s1005_total_packed)
-        components[comp] = {
-            "type": "cached",
-            "cache_dir": split_path,
-            "flat_cache": True,
-            "format": SERIALIZED_CHAT_FORMAT,
-            "pack": PACK,
-            "pack_lookahead_window": PACK_LOOKAHEAD,
-        }
+        components[comp] = _cached_component(split_path, SERIALIZED_CHAT_FORMAT)
         weights[comp] = w
         catalog_entries[comp] = CacheCatalogEntry(cache_dir=split_path, ledger=ledger)
         s1005_rows += int(ledger.total_num_rows)
@@ -323,14 +327,7 @@ def main(
             entry = v10_catalog.entry("train", key)
             if entry is None:
                 raise ValueError(f"Missing V10.2 catalog entry for {key}")
-            components[key] = {
-                "type": "cached",
-                "cache_dir": entry.cache_dir,
-                "flat_cache": True,
-                "format": TEXT_FORMAT,
-                "pack": PACK,
-                "pack_lookahead_window": PACK_LOOKAHEAD,
-            }
+            components[key] = _cached_component(entry.cache_dir, TEXT_FORMAT)
             weights[key] = REPLAY_SHARE * rel_weights[key]
             catalog_entries[key] = entry
             replay_rows += int(entry.ledger.total_num_rows)
@@ -344,19 +341,13 @@ def main(
         }
     else:
         replay_key = "replay/clean-books"
-        ledger = CacheLedger.load(clean_books_cache)
+        books_path = clean_books_cache or _default_clean_books_cache()
+        ledger = CacheLedger.load(books_path)
         if not ledger.is_finished:
-            raise ValueError(f"Clean books replay ledger not finished at {clean_books_cache}")
-        components[replay_key] = {
-            "type": "cached",
-            "cache_dir": clean_books_cache,
-            "flat_cache": True,
-            "format": TEXT_FORMAT,
-            "pack": PACK,
-            "pack_lookahead_window": PACK_LOOKAHEAD,
-        }
+            raise ValueError(f"Clean books replay ledger not finished at {books_path}")
+        components[replay_key] = _cached_component(books_path, TEXT_FORMAT)
         weights[replay_key] = REPLAY_SHARE
-        catalog_entries[replay_key] = CacheCatalogEntry(cache_dir=clean_books_cache, ledger=ledger)
+        catalog_entries[replay_key] = CacheCatalogEntry(cache_dir=books_path, ledger=ledger)
         replay_sample_comp = replay_key
         slice_summary["replay/clean-books"] = {
             "components": 1,
@@ -389,7 +380,7 @@ def main(
     data = draccus.decode(LmDataConfig, manifest)
     sample_comps = [*new_sft_paths.keys(), "sft/1005/nemotron_sft_v3/math_v3/train", replay_sample_comp]
     packed_checks = _verify_packed_sequences(data, sample_comps, num_samples=verify_samples)
-    realized = _realized_schedule_shares(data)
+    realized = _realized_schedule_shares(data, updates=updates, batch_size=batch_size)
 
     receipt = {
         "replay_variant": variant.value,
@@ -398,7 +389,7 @@ def main(
         "component_count": len(components),
         "new_sft_total_tokens": new_sft_total,
         "slices": slice_summary,
-        "realized_schedule_shares_5240_steps": realized,
+        "schedule_eval": {"updates": updates, "batch_size": batch_size, "realized_shares": realized},
         "packed_sequence_checks": packed_checks,
     }
     (StoragePath(out_dir) / "verification_receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")

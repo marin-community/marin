@@ -116,10 +116,10 @@ V10_1_262K_176NODE = replace(
     ),
     name="v10-1-262k-176node",
 )
-# Continued SFT of Mochi step-400407 on the SFT2 mix (80% Phase3+Phase1+Lean-Arm3+Repair, 10% 10/05,
+# Continued SFT of Mochi step-400407 on the SFT2 mix (80% Phase3+Phase1+Lean+Repair, 10% 10/05,
 # 10% swappable replay) at 2 GB200 racks (128 GB200s, batch 32, 8.39M tok/step).
-# Default 5,240 updates = 44.0B positions (~6.4 passes on the 5.5B new-SFT pool); schedule/LR choices
-# are kept identical to MOCHI_SFT here and flagged as experiment variables in MIX.md.
+# Default 5,240 updates = 44.0B positions (~6.4 passes on the 5.5B new-SFT pool); updates, LR, and
+# warmup/decay stay identical to MOCHI_SFT here until explicitly changed for the training launch.
 MOCHI_SFT2_VERSION = "2026.12.19"
 MOCHI_SFT2_DEFAULT_UPDATES = 5240
 

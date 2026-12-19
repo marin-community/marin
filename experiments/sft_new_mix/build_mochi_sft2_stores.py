@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -58,7 +59,7 @@ from marin.processing.tokenize.tokenize import TokenizeConfig, tokenize
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, BatchEncoding
 
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
 from experiments.post_training.task_curation.datasets.lean.eval_overlap import (
@@ -103,9 +104,18 @@ DEFAULT_OUTPUT_ROOT = "s3://marin-us-east-08a/marin/experiments/mochi-sft2/store
 SEQ_LEN = 262_144
 PACK = 256
 BOS_ID = 128000
+EOS_ID = 128001
 EOT_ID = 128009
 MSG_START_ID = 128006
 ASSISTANT_PREFIX = (128006, 78191, 128007, 198)
+
+STORE_SUBDIRS = {
+    "sft/mochisft2/phase3-pooled-nmax": "phase3-pooled-nmax",
+    "sft/mochisft2/phase1-n31623": "phase1-n31623",
+    "sft/mochisft2/lean-arm3-goedel": "lean-arm3-goedel",
+    "sft/mochisft2/lean-arm3-nemotron": "lean-arm3-nemotron",
+    "sft/mochisft2/bigmochi-trace-repair": "bigmochi-trace-repair",
+}
 
 EXEMPLAR = {
     "input_ids": np.zeros((0,), dtype=np.int32),
@@ -123,16 +133,15 @@ PHASE1_SEED = "snowball-sft-scaling-134-v1"
 
 PHASE3_REPO = "ricdomolm/deepseek-synthetic"
 PHASE3_REV = "68135eb233746d430197a9cc2da295a4e4409857"
-PHASE3_SPLITS = {
-    "deepswe": (3, 14_422, 6_177),
-    "swebench_pro": (2, 6_879, 4_900),
-    "swebench_science": (1, 4_740, 3_408),
-    "paperbench": (2, 5_004, 1_632),
-    "imo_answerbench": (1, 13_128, 13_128),
-    "imo_proofbench": (1, 11_329, 11_329),
-    "healthbench": (1, 51_056, 51_056),
+PHASE3_SPLIT_SHARDS: dict[str, int] = {
+    "deepswe": 3,
+    "swebench_pro": 2,
+    "swebench_science": 1,
+    "paperbench": 2,
+    "imo_answerbench": 1,
+    "imo_proofbench": 1,
+    "healthbench": 1,
 }
-PHASE3_DROP_LIST = "s3://marin-rno2a/marin/experiments/sftscale134/packed-snowball-v1/contam-scan/drop_list.parquet"
 PHASE3_ASSISTANT_WITH_WEIGHTS = """
     {%- set cut = message.get('budget_cut', false) -%}
     {%- set reasoning_cut = cut and message.get('reasoning_content')
@@ -155,7 +164,40 @@ PHASE3_ASSISTANT_WITH_WEIGHTS = """
     {%- if cut -%}{{- '<|eot_id|>' -}}{%- endif -%}
 """
 
+DEFAULT_CONTAM_INDEX = "s3://marin-us-east-02a/marin/analysis/contam_report/sft_1005_update_2026_12_08/index.npz"
+DEFAULT_CONTAM_REFERENCE = "s3://marin-us-east-02a/marin/analysis/contam_report/sft_full_ab_step400407/reference.parquet"
+
 _LEAN_FENCE = re.compile(r"```lean4?\s*\n(.*?)```", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class LeanEvalOverlapIndex:
+    """Formal statement keys and informal shingle index across the four frozen Lean eval suites."""
+
+    formal_keys: frozenset[str]
+    eval_shingles: tuple[frozenset[tuple[str, ...]], ...]
+    inverted: dict[tuple[str, ...], list[int]]
+
+    def matches_informal(self, text: str) -> bool:
+        cand = lean_shingles(text)
+        if not cand:
+            return False
+        hits: dict[int, int] = {}
+        for sh in cand:
+            for idx in self.inverted.get(sh, ()):
+                hits[idx] = hits.get(idx, 0) + 1
+        for idx, inter in hits.items():
+            ref = self.eval_shingles[idx]
+            union = len(cand) + len(ref) - inter
+            if union > 0 and inter / union >= LEAN_OVERLAP_THRESHOLD:
+                return True
+        return False
+
+
+def _as_token_ids(encoded: BatchEncoding | list[int]) -> list[int]:
+    if isinstance(encoded, BatchEncoding):
+        return list(encoded["input_ids"])
+    return list(encoded)
 
 
 def _download_mochi_tokenizer(dst: Path) -> tuple[AutoTokenizer, Path]:
@@ -172,6 +214,40 @@ def _download_mochi_tokenizer(dst: Path) -> tuple[AutoTokenizer, Path]:
     if not tok.chat_template:
         tok.chat_template = MARIN_CHAT_TEMPLATE
     return tok, dst
+
+
+def _mirror_tokenizer_to_s3(tok_dir: Path, output_root: str) -> str:
+    tok_s3 = prefix_join(output_root, "_tokenizer")
+    for name in ("tokenizer.json", "tokenizer_config.json"):
+        dst = StoragePath(tok_s3) / name
+        if not dst.exists():
+            dst.write_bytes((tok_dir / name).read_bytes(), auto_mkdir=True)
+    return tok_s3
+
+
+def _finalize_tokenized_store(out_dir: str, expected_rows: int, extra_receipt: dict) -> dict:
+    train_path = prefix_join(out_dir, "train")
+    cache = TreeCache.load(
+        train_path,
+        {"input_ids": np.zeros(0, dtype=np.int32), "assistant_masks": np.zeros(0, dtype=np.bool_)},
+    )
+    if len(cache) != expected_rows:
+        raise ValueError(f"Expected {expected_rows} cached rows at {train_path}, got {len(cache)}")
+    offsets = blocking_wait(cache.flat_field_document_offsets("input_ids", 0, len(cache)))
+    lengths = np.diff(offsets)
+    if not np.all((lengths > 0) & (lengths <= SEQ_LEN)):
+        raise ValueError(f"Cache {train_path} contains a row outside {SEQ_LEN} context")
+    receipt = {
+        **extra_receipt,
+        "cache_path": out_dir,
+        "train_path": train_path,
+        "rows": len(cache),
+        "total_tokens": int(lengths.sum()),
+        "max_length": int(lengths.max()),
+        "tokenizer": f"{MOCHI_TOKENIZER_URI}@{MOCHI_TOKENIZER_REVISION}",
+    }
+    (StoragePath(out_dir) / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    return receipt
 
 
 def _canonical_json(value: object) -> bytes:
@@ -195,13 +271,13 @@ def _assistant_mask_from_ids(full_ids: list[int], trained_assistant_indices: set
 
 def _write_serial_cache(examples: list[dict[str, np.ndarray]], out_dir: str) -> dict:
     train_dir = prefix_join(out_dir, "train")
-    with SerialCacheWriter(
-        train_dir, EXEMPLAR, metadata={"tokenizer": f"{MOCHI_TOKENIZER_URI}@{MOCHI_TOKENIZER_REVISION}"}
-    ) as writer:
+    metadata = {"tokenizer": f"{MOCHI_TOKENIZER_URI}@{MOCHI_TOKENIZER_REVISION}"}
+    with SerialCacheWriter(train_dir, EXEMPLAR, metadata=metadata) as writer:
         for i in range(0, len(examples), 256):
             writer.write_batch(examples[i : i + 256])
     cache = TreeCache.load(train_dir, EXEMPLAR)
-    assert len(cache) == len(examples), f"Cache row mismatch: {len(cache)} != {len(examples)}"
+    if len(cache) != len(examples):
+        raise ValueError(f"Cache row mismatch at {train_dir}: {len(cache)} != {len(examples)}")
     total_tokens = sum(len(ex["input_ids"]) for ex in examples)
     trained_tokens = sum(int(ex["assistant_masks"].sum()) for ex in examples)
     eot_ok = sum(1 for ex in examples if len(ex["input_ids"]) > 0 and int(ex["input_ids"][-1]) == EOT_ID)
@@ -221,7 +297,7 @@ def _write_serial_cache(examples: list[dict[str, np.ndarray]], out_dir: str) -> 
 
 
 def build_repair(output_root: str) -> None:
-    """Build Mochi-tokenized TreeCache for open-athena/bigmochi-trace-repair@cd45daa1."""
+    """Build Mochi-tokenized TreeCache for open-athena/bigmochi-trace-repair."""
     configure_coreweave_s3()
     with TemporaryDirectory() as tmpdir:
         tok, _ = _download_mochi_tokenizer(Path(tmpdir) / "tokenizer")
@@ -253,14 +329,10 @@ def build_repair(output_root: str) -> None:
             stored_ids = prompt_ids + resp_ids
             msgs = json.loads(row["messages_json"])
 
-            rendered_ids: list[int] | None = None
-            try:
-                out = tok.apply_chat_template(msgs, tokenize=True, add_generation_prompt=False, enable_thinking=True)
-                rendered_ids = list(out.input_ids if hasattr(out, "input_ids") else out)
-            except Exception:
-                rendered_ids = None
-
-            if rendered_ids is not None and stored_ids and rendered_ids == stored_ids:
+            rendered_ids = _as_token_ids(
+                tok.apply_chat_template(msgs, tokenize=True, add_generation_prompt=False, enable_thinking=True)
+            )
+            if stored_ids and rendered_ids == stored_ids:
                 exact_token_parity += 1
                 ids = rendered_ids
                 used_rendered_messages += 1
@@ -268,7 +340,7 @@ def build_repair(output_root: str) -> None:
                 # bigmochi-trace-repair preserves exact Mochi rollout token IDs (including tool schemas).
                 ids = stored_ids
                 used_stored_mochi_tokens += 1
-            elif rendered_ids is not None and rendered_ids[-1] == EOT_ID:
+            elif rendered_ids[-1] == EOT_ID:
                 ids = rendered_ids
                 used_rendered_messages += 1
             else:
@@ -285,7 +357,7 @@ def build_repair(output_root: str) -> None:
                 raise ValueError(f"Repair row {row.get('rollout_id')} has zero assistant tokens")
             examples.append({"input_ids": np.asarray(ids, dtype=np.int32), "assistant_masks": mask})
 
-        out_dir = prefix_join(output_root, "bigmochi-trace-repair")
+        out_dir = prefix_join(output_root, STORE_SUBDIRS["sft/mochisft2/bigmochi-trace-repair"])
         receipt = _write_serial_cache(examples, out_dir)
         receipt.update(
             {
@@ -328,13 +400,8 @@ def build_phase1(output_root: str) -> None:
         ranked.sort()
         selected_global = {global_idx for _, _, global_idx in ranked[:PHASE1_SIZE]}
 
-        # Mirror tokenizer & jsonl shards into output_root staging in 08a so Zephyr workers read in-region.
-        out_dir = prefix_join(output_root, "phase1-n31623")
-        tok_s3 = prefix_join(output_root, "_tokenizer")
-        for name in ("tokenizer.json", "tokenizer_config.json"):
-            dst = StoragePath(tok_s3) / name
-            if not dst.exists():
-                dst.write_bytes((tok_dir / name).read_bytes(), auto_mkdir=True)
+        out_dir = prefix_join(output_root, STORE_SUBDIRS["sft/mochisft2/phase1-n31623"])
+        tok_s3 = _mirror_tokenizer_to_s3(tok_dir, output_root)
 
         jsonl_path = prefix_join(out_dir, "staged/train.jsonl")
         written = 0
@@ -348,7 +415,8 @@ def build_phase1(output_root: str) -> None:
                             handle.write(json.dumps({"messages": row["conversations"]}, ensure_ascii=False) + "\n")
                             written += 1
                         global_idx += 1
-        assert written == PHASE1_SIZE, f"Expected {PHASE1_SIZE} written rows, got {written}"
+        if written != PHASE1_SIZE:
+            raise ValueError(f"Expected {PHASE1_SIZE} written Phase 1 rows, got {written}")
 
         tokenize(
             TokenizeConfig(
@@ -364,24 +432,9 @@ def build_phase1(output_root: str) -> None:
                 levanter_batch_size=16,
             )
         )
-        cache = TreeCache.load(
-            prefix_join(out_dir, "train"),
-            {"input_ids": np.zeros(0, dtype=np.int32), "assistant_masks": np.zeros(0, dtype=np.bool_)},
+        receipt = _finalize_tokenized_store(
+            out_dir, PHASE1_SIZE, {"source": f"{PHASE1_REPO}@{PHASE1_REV}", "seed": PHASE1_SEED}
         )
-        assert len(cache) == PHASE1_SIZE, f"Expected {PHASE1_SIZE} cached rows, got {len(cache)}"
-        offsets = blocking_wait(cache.flat_field_document_offsets("input_ids", 0, len(cache)))
-        lengths = np.diff(offsets)
-        receipt = {
-            "source": f"{PHASE1_REPO}@{PHASE1_REV}",
-            "seed": PHASE1_SEED,
-            "cache_path": out_dir,
-            "train_path": prefix_join(out_dir, "train"),
-            "rows": len(cache),
-            "total_tokens": int(lengths.sum()),
-            "max_length": int(lengths.max()),
-            "tokenizer": f"{MOCHI_TOKENIZER_URI}@{MOCHI_TOKENIZER_REVISION}",
-        }
-        (StoragePath(out_dir) / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
         logger.info("phase1-n31623 complete: %s", json.dumps(receipt, sort_keys=True))
 
 
@@ -399,16 +452,12 @@ def _phase3_chat_format() -> ChatLmDatasetFormat:
 
 
 def build_phase3(output_root: str) -> None:
-    """Build Mochi-tokenized TreeCache for Phase 3 pooled nmax from raw HF (raw pre-decontam store)."""
+    """Build Mochi-tokenized TreeCache for Phase 3 pooled nmax from raw HF (pre-decontamination)."""
     configure_coreweave_s3()
     with TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         _, tok_dir = _download_mochi_tokenizer(tmp / "tokenizer")
-        tok_s3 = prefix_join(output_root, "_tokenizer")
-        for name in ("tokenizer.json", "tokenizer_config.json"):
-            dst = StoragePath(tok_s3) / name
-            if not dst.exists():
-                dst.write_bytes((tok_dir / name).read_bytes(), auto_mkdir=True)
+        tok_s3 = _mirror_tokenizer_to_s3(tok_dir, output_root)
 
         api = HfApi()
         all_files = api.list_repo_files(repo_id=PHASE3_REPO, revision=PHASE3_REV, repo_type="dataset")
@@ -417,7 +466,7 @@ def build_phase3(output_root: str) -> None:
         total_written = 0
         cols = ["id", "trace_id", "messages", "tools", "n_train_tokens"]
 
-        for split, (expected_shards, _, _) in PHASE3_SPLITS.items():
+        for split, expected_shards in PHASE3_SPLIT_SHARDS.items():
             split_files = sorted(f for f in all_files if f.startswith(f"data/{split}/") and f.endswith(".parquet"))
             if len(split_files) != expected_shards:
                 raise ValueError(f"Expected {expected_shards} shards for {split}, found {len(split_files)}")
@@ -457,31 +506,11 @@ def build_phase3(output_root: str) -> None:
                 levanter_batch_size=8,
             )
         )
-        cache = TreeCache.load(
-            prefix_join(out_dir, "train"),
-            {"input_ids": np.zeros(0, dtype=np.int32), "assistant_masks": np.zeros(0, dtype=np.bool_)},
-        )
-        assert len(cache) == total_written, f"Expected {total_written} cached rows, got {len(cache)}"
-        offsets = blocking_wait(cache.flat_field_document_offsets("input_ids", 0, len(cache)))
-        lengths = np.diff(offsets)
-        if not np.all((lengths > 0) & (lengths <= SEQ_LEN)):
-            raise ValueError("Phase 3 cache contains row outside 262,144 context")
-        receipt = {
-            "source": f"{PHASE3_REPO}@{PHASE3_REV}",
-            "cache_path": out_dir,
-            "train_path": prefix_join(out_dir, "train"),
-            "rows": len(cache),
-            "total_tokens": int(lengths.sum()),
-            "max_length": int(lengths.max()),
-            "tokenizer": f"{MOCHI_TOKENIZER_URI}@{MOCHI_TOKENIZER_REVISION}",
-        }
-        (StoragePath(out_dir) / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+        receipt = _finalize_tokenized_store(out_dir, total_written, {"source": f"{PHASE3_REPO}@{PHASE3_REV}"})
         logger.info("phase3-pooled-nmax-raw complete: %s", json.dumps(receipt, sort_keys=True))
 
 
-def _build_lean_eval_overlap(
-    tmp: Path,
-) -> tuple[set[str], list[tuple[str, frozenset[tuple[str, ...]]]], dict[tuple[str, ...], list[int]]]:
+def _build_lean_eval_overlap(tmp: Path) -> LeanEvalOverlapIndex:
     eval_dir = tmp / "evals"
     eval_dir.mkdir(parents=True, exist_ok=True)
     for filename in ("Test.lean", "Valid.lean", "proofnet-verified.jsonl", "putnam.json", "lean_proof_bench_v2.csv"):
@@ -496,7 +525,7 @@ def _build_lean_eval_overlap(
         eval_dir / "lean_proof_bench_v2.csv",
     )
     formal_keys: set[str] = set()
-    informal_shingles: list[tuple[str, frozenset[tuple[str, ...]]]] = []
+    informal_shingles: list[frozenset[tuple[str, ...]]] = []
     for prob in problems:
         if prob.get("formal"):
             key = lean_statement_key(prob["formal"])
@@ -505,40 +534,19 @@ def _build_lean_eval_overlap(
         if prob.get("informal"):
             sh = lean_shingles(prob["informal"])
             if sh:
-                informal_shingles.append((prob["eval"], sh))
-    inv: dict[tuple[str, ...], list[int]] = {}
-    for idx, (_, sh_set) in enumerate(informal_shingles):
+                informal_shingles.append(sh)
+    inverted: dict[tuple[str, ...], list[int]] = {}
+    for idx, sh_set in enumerate(informal_shingles):
         for sh in sh_set:
-            inv.setdefault(sh, []).append(idx)
-    return formal_keys, informal_shingles, inv
+            inverted.setdefault(sh, []).append(idx)
+    return LeanEvalOverlapIndex(
+        formal_keys=frozenset(formal_keys),
+        eval_shingles=tuple(informal_shingles),
+        inverted=inverted,
+    )
 
 
-def _matches_lean_informal(
-    text: str,
-    eval_shingles: list[tuple[str, frozenset[tuple[str, ...]]]],
-    inverted: dict[tuple[str, ...], list[int]],
-) -> bool:
-    cand = lean_shingles(text)
-    if not cand:
-        return False
-    hits: dict[int, int] = {}
-    for sh in cand:
-        for idx in inverted.get(sh, ()):
-            hits[idx] = hits.get(idx, 0) + 1
-    for idx, inter in hits.items():
-        _, ref = eval_shingles[idx]
-        union = len(cand) + len(ref) - inter
-        if union > 0 and inter / union >= LEAN_OVERLAP_THRESHOLD:
-            return True
-    return False
-
-
-def _to_template_messages(raw_messages: list[dict], tools_raw: str | list | None) -> tuple[list[dict], list[dict]]:
-    tools: list[dict] = []
-    if isinstance(tools_raw, str) and tools_raw.strip():
-        tools = json.loads(tools_raw)
-    elif isinstance(tools_raw, list):
-        tools = tools_raw
+def _normalize_messages(raw_messages: list[dict]) -> list[dict]:
     converted: list[dict] = []
     for msg in raw_messages:
         entry: dict = {"role": msg.get("role"), "content": msg.get("content") or ""}
@@ -546,222 +554,226 @@ def _to_template_messages(raw_messages: list[dict], tools_raw: str | list | None
             if msg.get(field):
                 entry[field] = msg[field]
         converted.append(entry)
-    return converted, tools
+    return converted
+
+
+def _parse_tools_json(tools_json: str | None) -> list[dict]:
+    if not tools_json or not tools_json.strip():
+        return []
+    return list(json.loads(tools_json))
+
+
+def _build_lean_goedel(tmp: Path, tok: AutoTokenizer, overlap: LeanEvalOverlapIndex, output_root: str) -> dict:
+    audit_dir = tmp / "audit"
+    for name in (EVAL_OVERLAP_FILE, SUMMARY_TURNS_FILE, ANSWER_SEEKING_TURNS_FILE):
+        downloaded = hf_hub_download(
+            repo_id=AUDIT_DATASET_ID,
+            revision=AUDIT_REVISION,
+            filename=f"{AUDIT_DIRECTORY}/{name}",
+            repo_type="dataset",
+        )
+        dest = audit_dir / AUDIT_DIRECTORY / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(Path(downloaded).read_bytes())
+
+    examples: list[dict[str, np.ndarray]] = []
+    dropped_overlap = 0
+    dropped_long = 0
+    for iteration in GOEDEL_ITERATIONS:
+        audit = load_audit_lists(str(audit_dir), iteration)
+        parquet_path = hf_hub_download(
+            repo_id=GOEDEL_REPO,
+            revision=GOEDEL_REVISION,
+            filename=f"{iteration}/train.parquet",
+            repo_type="dataset",
+        )
+        pf = pq.ParquetFile(parquet_path)
+        row_offset = 0
+        for rg_idx in range(pf.num_row_groups):
+            for row in pf.read_row_group(rg_idx).to_pylist():
+                row_idx = row_offset
+                row_offset += 1
+                if row.get("key") in EVAL_OVERLAP_KEYS:
+                    dropped_overlap += 1
+                    continue
+                entry = audit.rows.get(row_idx)
+                if entry is not None and entry.eval_name is not None:
+                    dropped_overlap += 1
+                    continue
+                target = protected_target(row)
+                if target is not None:
+                    extracted = _extract_main_lean(row["messages"], target)
+                    if extracted is not None:
+                        sk = lean_statement_key(extracted[1])
+                        if sk and sk in overlap.formal_keys:
+                            dropped_overlap += 1
+                            continue
+                messages = list(row["messages"])
+                masked_indices: set[int] = set()
+                if entry is not None:
+                    if entry.drop_turns is not None:
+                        start_drop = entry.drop_turns[0]
+                        cut = (
+                            start_drop - 1
+                            if start_drop > 0 and messages[start_drop - 1].get("role") == "tool"
+                            else start_drop
+                        )
+                        messages = messages[:cut]
+                    if entry.answer_seeking_turns:
+                        masked_indices = set(entry.answer_seeking_turns)
+                user_text = next((m.get("content") or "" for m in messages if m.get("role") == "user"), "")
+                if overlap.matches_informal(user_text):
+                    dropped_overlap += 1
+                    continue
+
+                converted = _normalize_messages(messages)
+                tools = _parse_tools_json(row.get("tools"))
+                assistant_msg_indices = [i for i, m in enumerate(converted) if m.get("role") == "assistant"]
+                trained_assistant_ordinal = {
+                    ord_i for ord_i, msg_i in enumerate(assistant_msg_indices) if msg_i not in masked_indices
+                }
+                if not trained_assistant_ordinal:
+                    continue
+                kwargs = {"tools": tools, "enable_thinking": True} if tools else {"enable_thinking": True}
+                full_ids = _as_token_ids(
+                    tok.apply_chat_template(converted, tokenize=True, add_generation_prompt=False, **kwargs)
+                )
+                if len(full_ids) > SEQ_LEN:
+                    dropped_long += 1
+                    continue
+                mask = _assistant_mask_from_ids(full_ids, trained_assistant_ordinal)
+                examples.append({"input_ids": np.asarray(full_ids, dtype=np.int32), "assistant_masks": mask})
+                if len(examples) % 1000 == 0:
+                    logger.info("Goedel tokenized: %d rows", len(examples))
+
+    out_dir = prefix_join(output_root, STORE_SUBDIRS["sft/mochisft2/lean-arm3-goedel"])
+    receipt = _write_serial_cache(examples, out_dir)
+    receipt.update(
+        {
+            "source": f"{GOEDEL_REPO}@{GOEDEL_REVISION}",
+            "dropped_overlap": dropped_overlap,
+            "dropped_too_long": dropped_long,
+        }
+    )
+    (StoragePath(out_dir) / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    logger.info("Goedel complete: %s", json.dumps(receipt, sort_keys=True))
+    return receipt
+
+
+def _build_lean_nemotron(
+    tok: AutoTokenizer,
+    overlap: LeanEvalOverlapIndex,
+    target_trained_tokens: int,
+    output_root: str,
+) -> dict:
+    upgrade_file = hf_hub_download(
+        repo_id=LEAN_UPGRADE_DATASET_ID,
+        revision=LEAN_UPGRADE_REVISION,
+        filename=LEAN_UPGRADE_FILE,
+        repo_type="dataset",
+    )
+    upgrade = load_lean_upgrade(str(Path(upgrade_file).parent), Path(upgrade_file).name)
+    repo_id, revision, files = NEMOTRON_SFT_V3_REPOSITORIES["math_proofs_v1"]
+    lean_jsonl = hf_hub_download(repo_id=repo_id, revision=revision, filename=files["lean"], repo_type="dataset")
+
+    eligible_uuids = upgrade.unchanged | set(upgrade.renamed.keys())
+    ranked = sorted(eligible_uuids, key=lambda u: hashlib.sha256(f"leansnow-arm2:{u}".encode()).digest())
+    needed_pool = set(ranked[:160_000])
+    rank_order = {u: i for i, u in enumerate(ranked[:160_000])}
+
+    pool_rows: list[tuple[int, str, list[dict]]] = []
+    dropped_overlap = 0
+    dropped_rename = 0
+    with Path(lean_jsonl).open() as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            uuid = row.get("uuid")
+            if uuid not in needed_pool:
+                continue
+            messages = row.get("messages") or []
+            if not messages or messages[-1].get("role") != "assistant":
+                continue
+            if uuid in upgrade.renamed:
+                upgraded = upgrade_messages(messages, upgrade.renamed[uuid])
+                if upgraded is None:
+                    dropped_rename += 1
+                    continue
+                messages = upgraded
+            has_overlap = False
+            for m in messages:
+                content = m.get("content") or ""
+                for block in _LEAN_FENCE.findall(content):
+                    sk = lean_statement_key(block)
+                    if sk and sk in overlap.formal_keys:
+                        has_overlap = True
+                        break
+                if has_overlap:
+                    break
+            if not has_overlap:
+                user_text = next((m.get("content") or "" for m in messages if m.get("role") == "user"), "")
+                if overlap.matches_informal(user_text):
+                    has_overlap = True
+            if has_overlap:
+                dropped_overlap += 1
+                continue
+            if messages[0].get("role") == "system" and not (messages[0].get("content") or "").strip():
+                messages = messages[1:]
+            pool_rows.append((rank_order[uuid], uuid, messages))
+
+    pool_rows.sort(key=lambda x: x[0])
+    examples: list[dict[str, np.ndarray]] = []
+    trained_tokens = 0
+    for _, _, messages in pool_rows:
+        if trained_tokens >= target_trained_tokens:
+            break
+        full_ids = _as_token_ids(
+            tok.apply_chat_template(messages, tokenize=True, add_generation_prompt=False, enable_thinking=True)
+        )
+        if len(full_ids) > SEQ_LEN:
+            continue
+        prompt_ids = _as_token_ids(
+            tok.apply_chat_template(messages[:-1], tokenize=True, add_generation_prompt=True, enable_thinking=True)
+        )
+        mask = np.zeros(len(full_ids), dtype=np.int32)
+        mask[len(prompt_ids) :] = 1
+        examples.append({"input_ids": np.asarray(full_ids, dtype=np.int32), "assistant_masks": mask})
+        trained_tokens += int(mask.sum())
+        if len(examples) % 10_000 == 0:
+            logger.info("Nemotron Lean tokenized: %d rows (%dM trained tok)", len(examples), trained_tokens // 1_000_000)
+
+    out_dir = prefix_join(output_root, STORE_SUBDIRS["sft/mochisft2/lean-arm3-nemotron"])
+    receipt = _write_serial_cache(examples, out_dir)
+    receipt.update(
+        {
+            "source": f"{repo_id}@{revision} + {LEAN_UPGRADE_DATASET_ID}@{LEAN_UPGRADE_REVISION}",
+            "target_trained_tokens": target_trained_tokens,
+            "dropped_overlap": dropped_overlap,
+            "dropped_rename_fail": dropped_rename,
+        }
+    )
+    (StoragePath(out_dir) / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    logger.info("Nemotron Lean complete: %s", json.dumps(receipt, sort_keys=True))
+    return receipt
 
 
 def build_lean(output_root: str) -> None:
-    """Build Mochi-tokenized TreeCaches for Lean Arm 3 ('both': Goedel + matched Nemotron Lean)."""
+    """Build Mochi-tokenized TreeCaches for Goedel-Prover-V3 and token-matched verified Nemotron Lean."""
     configure_coreweave_s3()
     with TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         tok, _ = _download_mochi_tokenizer(tmp / "tokenizer")
-        formal_keys, eval_shingles, inverted = _build_lean_eval_overlap(tmp)
-
-        # 1. Audited Goedel-Prover-V3 (iter1 + iter2)
-        audit_dir = tmp / "audit"
-        for name in (EVAL_OVERLAP_FILE, SUMMARY_TURNS_FILE, ANSWER_SEEKING_TURNS_FILE):
-            downloaded = hf_hub_download(
-                repo_id=AUDIT_DATASET_ID,
-                revision=AUDIT_REVISION,
-                filename=f"{AUDIT_DIRECTORY}/{name}",
-                repo_type="dataset",
-            )
-            dest = audit_dir / AUDIT_DIRECTORY / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(Path(downloaded).read_bytes())
-
-        goedel_examples: list[dict[str, np.ndarray]] = []
-        goedel_dropped_overlap = 0
-        goedel_dropped_long = 0
-        for iteration in GOEDEL_ITERATIONS:
-            audit = load_audit_lists(str(audit_dir), iteration)
-            parquet_path = hf_hub_download(
-                repo_id=GOEDEL_REPO,
-                revision=GOEDEL_REVISION,
-                filename=f"{iteration}/train.parquet",
-                repo_type="dataset",
-            )
-            pf = pq.ParquetFile(parquet_path)
-            row_offset = 0
-            for rg_idx in range(pf.num_row_groups):
-                for row in pf.read_row_group(rg_idx).to_pylist():
-                    row_idx = row_offset
-                    row_offset += 1
-                    if row.get("key") in EVAL_OVERLAP_KEYS:
-                        goedel_dropped_overlap += 1
-                        continue
-                    entry = audit.rows.get(row_idx)
-                    if entry is not None and entry.eval_name is not None:
-                        goedel_dropped_overlap += 1
-                        continue
-                    target = protected_target(row)
-                    if target is not None:
-                        extracted = _extract_main_lean(row["messages"], target)
-                        if extracted is not None:
-                            sk = lean_statement_key(extracted[1])
-                            if sk and sk in formal_keys:
-                                goedel_dropped_overlap += 1
-                                continue
-                    messages = list(row["messages"])
-                    masked_indices: set[int] = set()
-                    if entry is not None:
-                        if entry.drop_turns is not None:
-                            start_drop = entry.drop_turns[0]
-                            cut = (
-                                start_drop - 1
-                                if start_drop > 0 and messages[start_drop - 1].get("role") == "tool"
-                                else start_drop
-                            )
-                            messages = messages[:cut]
-                        if entry.answer_seeking_turns:
-                            masked_indices = set(entry.answer_seeking_turns)
-                    user_text = next((m.get("content") or "" for m in messages if m.get("role") == "user"), "")
-                    if _matches_lean_informal(user_text, eval_shingles, inverted):
-                        goedel_dropped_overlap += 1
-                        continue
-
-                    converted, tools = _to_template_messages(messages, row.get("tools"))
-                    assistant_msg_indices = [i for i, m in enumerate(converted) if m.get("role") == "assistant"]
-                    trained_assistant_ordinal = {
-                        ord_i for ord_i, msg_i in enumerate(assistant_msg_indices) if msg_i not in masked_indices
-                    }
-                    if not trained_assistant_ordinal:
-                        continue
-                    kwargs = {"tools": tools, "enable_thinking": True} if tools else {"enable_thinking": True}
-                    full_ids = tok.apply_chat_template(converted, tokenize=True, add_generation_prompt=False, **kwargs)
-                    full_ids = list(full_ids.input_ids if hasattr(full_ids, "input_ids") else full_ids)
-                    if len(full_ids) > SEQ_LEN:
-                        goedel_dropped_long += 1
-                        continue
-                    mask = _assistant_mask_from_ids(full_ids, trained_assistant_ordinal)
-                    goedel_examples.append({"input_ids": np.asarray(full_ids, dtype=np.int32), "assistant_masks": mask})
-                    if len(goedel_examples) % 1000 == 0:
-                        logger.info("Goedel tokenized: %d rows", len(goedel_examples))
-
-        goedel_dir = prefix_join(output_root, "lean-arm3-goedel")
-        goedel_receipt = _write_serial_cache(goedel_examples, goedel_dir)
-        goedel_receipt.update(
-            {
-                "source": f"{GOEDEL_REPO}@{GOEDEL_REVISION}",
-                "dropped_overlap": goedel_dropped_overlap,
-                "dropped_too_long": goedel_dropped_long,
-            }
-        )
-        (StoragePath(goedel_dir) / "receipt.json").write_text(
-            json.dumps(goedel_receipt, indent=2, sort_keys=True) + "\n"
-        )
-        target_trained_tokens = goedel_receipt["trained_tokens"]
-        logger.info("Goedel complete: %s", json.dumps(goedel_receipt, sort_keys=True))
-
-        # 2. #11648 Verified Nemotron Lean proofs matched to Goedel's trained tokens (Arm 3 exact)
-        upgrade_file = hf_hub_download(
-            repo_id=LEAN_UPGRADE_DATASET_ID,
-            revision=LEAN_UPGRADE_REVISION,
-            filename=LEAN_UPGRADE_FILE,
-            repo_type="dataset",
-        )
-        upgrade = load_lean_upgrade(str(Path(upgrade_file).parent), Path(upgrade_file).name)
-        repo_id, revision, files = NEMOTRON_SFT_V3_REPOSITORIES["math_proofs_v1"]
-        lean_jsonl = hf_hub_download(repo_id=repo_id, revision=revision, filename=files["lean"], repo_type="dataset")
-
-        eligible_uuids = upgrade.unchanged | set(upgrade.renamed.keys())
-        ranked = sorted(eligible_uuids, key=lambda u: hashlib.sha256(f"leansnow-arm2:{u}".encode()).digest())
-        needed_pool = set(ranked[:160_000])
-        rank_order = {u: i for i, u in enumerate(ranked[:160_000])}
-
-        pool_rows: list[tuple[int, str, list[dict]]] = []
-        nemotron_dropped_overlap = 0
-        nemotron_dropped_rename = 0
-        with Path(lean_jsonl).open() as handle:
-            for line in handle:
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                uuid = row.get("uuid")
-                if uuid not in needed_pool:
-                    continue
-                messages = row.get("messages") or []
-                if not messages or messages[-1].get("role") != "assistant":
-                    continue
-                if uuid in upgrade.renamed:
-                    upgraded = upgrade_messages(messages, upgrade.renamed[uuid])
-                    if upgraded is None:
-                        nemotron_dropped_rename += 1
-                        continue
-                    messages = upgraded
-                overlap = False
-                for m in messages:
-                    content = m.get("content") or ""
-                    for block in _LEAN_FENCE.findall(content):
-                        sk = lean_statement_key(block)
-                        if sk and sk in formal_keys:
-                            overlap = True
-                            break
-                    if overlap:
-                        break
-                if not overlap:
-                    user_text = next((m.get("content") or "" for m in messages if m.get("role") == "user"), "")
-                    if _matches_lean_informal(user_text, eval_shingles, inverted):
-                        overlap = True
-                if overlap:
-                    nemotron_dropped_overlap += 1
-                    continue
-                if messages[0].get("role") == "system" and not (messages[0].get("content") or "").strip():
-                    messages = messages[1:]
-                pool_rows.append((rank_order[uuid], uuid, messages))
-
-        pool_rows.sort(key=lambda x: x[0])
-        nemotron_examples: list[dict[str, np.ndarray]] = []
-        nemotron_trained = 0
-        for _, _, messages in pool_rows:
-            if nemotron_trained >= target_trained_tokens:
-                break
-            full_ids = tok.apply_chat_template(
-                messages, tokenize=True, add_generation_prompt=False, enable_thinking=True
-            )
-            full_ids = list(full_ids.input_ids if hasattr(full_ids, "input_ids") else full_ids)
-            if len(full_ids) > SEQ_LEN:
-                continue
-            prompt_ids = tok.apply_chat_template(
-                messages[:-1], tokenize=True, add_generation_prompt=True, enable_thinking=True
-            )
-            prompt_ids = list(prompt_ids.input_ids if hasattr(prompt_ids, "input_ids") else prompt_ids)
-            mask = np.zeros(len(full_ids), dtype=np.int32)
-            mask[len(prompt_ids) :] = 1
-            nemotron_examples.append({"input_ids": np.asarray(full_ids, dtype=np.int32), "assistant_masks": mask})
-            nemotron_trained += int(mask.sum())
-            if len(nemotron_examples) % 10_000 == 0:
-                logger.info(
-                    "Nemotron Lean tokenized: %d rows (%dM trained tok)",
-                    len(nemotron_examples),
-                    nemotron_trained // 1_000_000,
-                )
-
-        nemotron_dir = prefix_join(output_root, "lean-arm3-nemotron")
-        nemotron_receipt = _write_serial_cache(nemotron_examples, nemotron_dir)
-        nemotron_receipt.update(
-            {
-                "source": f"{repo_id}@{revision} + {LEAN_UPGRADE_DATASET_ID}@{LEAN_UPGRADE_REVISION}",
-                "target_trained_tokens": target_trained_tokens,
-                "dropped_overlap": nemotron_dropped_overlap,
-                "dropped_rename_fail": nemotron_dropped_rename,
-            }
-        )
-        (StoragePath(nemotron_dir) / "receipt.json").write_text(
-            json.dumps(nemotron_receipt, indent=2, sort_keys=True) + "\n"
-        )
-        logger.info("Nemotron Lean complete: %s", json.dumps(nemotron_receipt, sort_keys=True))
-
-
-DEFAULT_CONTAM_INDEX = "s3://marin-us-east-02a/marin/analysis/contam_report/sft_1005_update_2026_12_08/index.npz"
-DEFAULT_CONTAM_REFERENCE = "s3://marin-us-east-02a/marin/analysis/contam_report/sft_full_ab_step400407/reference.parquet"
+        overlap = _build_lean_eval_overlap(tmp)
+        goedel_receipt = _build_lean_goedel(tmp, tok, overlap, output_root)
+        _build_lean_nemotron(tok, overlap, goedel_receipt["trained_tokens"], output_root)
 
 
 def decontam_phase3(output_root: str) -> None:
-    """Run #13160 contamination scan on phase3-pooled-nmax-raw and drop matched rows preserving assistant_masks."""
+    """Scan phase3-pooled-nmax-raw against the SFT evaluation reference and drop matched rows."""
     configure_coreweave_s3()
     raw_dir = prefix_join(output_root, "phase3-pooled-nmax-raw")
-    clean_dir = prefix_join(output_root, "phase3-pooled-nmax")
+    clean_dir = prefix_join(output_root, STORE_SUBDIRS["sft/mochisft2/phase3-pooled-nmax"])
     scan_dir = prefix_join(output_root, "phase3-decontam-scan")
     tok_s3 = prefix_join(output_root, "_tokenizer")
 
@@ -793,7 +805,7 @@ def decontam_phase3(output_root: str) -> None:
     collected_dir = prefix_join(scan_dir, "collected")
     drop_list_path = prefix_join(scan_dir, "drop_list.parquet")
 
-    logger.info("Scanning %d Phase 3 chunks against #13160 reference...", len(chunks))
+    logger.info("Scanning %d Phase 3 chunks against evaluation reference...", len(chunks))
     scan_chunks(chunks, DEFAULT_CONTAM_INDEX, tok_s3, chunks_dir, workers=16, worker_ram="8g")
     collect_scan(chunks, chunks_dir, collected_dir)
     write_drop_list(collected_dir, DEFAULT_CONTAM_REFERENCE, stores, None, drop_list_path)
@@ -821,7 +833,8 @@ def decontam_phase3(output_root: str) -> None:
 
     consolidate_shard_cache_ledgers(shard_dests, clean_train)
     clean_ledger = CacheLedger.load(clean_train)
-    assert "assistant_masks" in clean_ledger.field_counts, "Decontaminated Phase 3 missing assistant_masks"
+    if "assistant_masks" not in clean_ledger.field_counts:
+        raise ValueError(f"Decontaminated Phase 3 cache at {clean_train} is missing assistant_masks")
     receipt = {
         "raw_cache_path": raw_dir,
         "cache_path": clean_dir,
