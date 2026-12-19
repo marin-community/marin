@@ -101,7 +101,6 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
     HERO_RACK_GPUS,
     HERO_SCHEDULE_EXTENSION,
     HERO_TENSORSTORE_CACHE_BYTES,
-    HERO_TOKENS_PER_RACK,
     HERO_WATCH_INTERVAL,
     HeroThroughputResult,
     hero_eval_seq_lens,
@@ -195,12 +194,16 @@ LADDER_MAX_RETRIES_FAILURE = 1000
 LADDER_MAX_TASK_FAILURES = 1000
 
 
-def _ladder_model(size: str):
-    """The GrugModelConfig for ``size`` at the hero routing geometry with the QB histogram estimator."""
+def _ladder_model(size: str, num_layers: int | None = None, num_experts: int = 384):
+    """The GrugModelConfig for ``size`` at the hero routing geometry with the QB histogram estimator.
+
+    ``num_layers`` and ``num_experts`` reshape a narrow rung; the d6144 hero keeps its own."""
     if size == "d6144":
         # Only the hero rung is measured with the layer-carry offload.
         return with_transport_remat_mode(HERO_MODEL_CONFIG)
     shape = SMALL_SHAPES[size]
+    if num_layers is not None:
+        shape = dataclasses.replace(shape, num_layers=num_layers)
     return _small_model(
         shape,
         _EP_CAPACITY_FACTOR,
@@ -208,7 +211,7 @@ def _ladder_model(size: str):
         moe_implementation="ragged_all_to_all",
         expert_chunks=1,
         seq_len=SEQ_LEN,
-        num_experts=384,
+        num_experts=num_experts,
         num_experts_per_token=8,
         intermediate_dim=None,
         latent_dim=None,
@@ -248,6 +251,12 @@ def build_ladder_run(
     initialize_from_checkpoint: str | None = None,
     context_phases: Sequence[HarrierContextPhase] | None = None,
     flops_baseline_total: float | None = None,
+    num_layers: int | None = None,
+    num_experts: int | None = None,
+    racks: int | None = None,
+    batch_size: int | None = None,
+    max_grad_norm: float | None = None,
+    output_path: str | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """One scaling-ladder rung at width ``size`` on ``LADDER_RACKS[size]`` GB200 racks.
 
@@ -282,6 +291,11 @@ def build_ladder_run(
 
     d6144 trains past its schedule by the checked-in ``HERO_SCHEDULE_EXTENSION``. ``num_steps`` remains the
     schedule length, which sizes the optimizer, data stages, and checkpoint keeps.
+
+    A narrow rung can be reshaped: ``num_layers`` and ``num_experts`` change the model, ``racks`` the rack count
+    (default ``LADDER_RACKS[size]``), ``batch_size`` the global batch in sequences (default 1024 per rack at 4K), and
+    ``max_grad_norm`` clips the global gradient norm (default: no clipping; the d6144 hero always clips at
+    ``HERO_MAX_GRAD_NORM``). ``output_path`` pins the run's output root instead of deriving it from the name.
     """
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
@@ -289,6 +303,8 @@ def build_ladder_run(
         raise ValueError(f"size must be one of {sorted(LADDER_RACKS)}, got {size!r}")
 
     hero = size == "d6144"
+    if hero and any(v is not None for v in (num_layers, num_experts, racks, batch_size, max_grad_norm)):
+        raise ValueError("d6144 keeps the hero's shape, racks, batch and gradient clip")
     if context_phases is None:
         if flops_baseline_total is not None:
             raise ValueError("flops_baseline_total requires an explicit context_phases")
@@ -298,7 +314,7 @@ def build_ladder_run(
     balance_attention_rows = HERO_BALANCE_ATTENTION_ROWS if hero else False
     expert_axis_size = hero_expert_axis_size(context_axis_size)
 
-    model = _ladder_model(size)
+    model = _ladder_model(size, num_layers=num_layers, num_experts=num_experts if num_experts is not None else 384)
     if qk_mult is not None:
         model = dataclasses.replace(model, qk_mult=qk_mult)
     if qk_mult_long_scale is not None:
@@ -311,10 +327,11 @@ def build_ladder_run(
     flops_baseline = _hero_flops_baseline(context_phases, flops_baseline_total, seq_len)
     validate_model_split(model, context_axis_size=context_axis_size, expert_axis_size=expert_axis_size)
 
-    dp_racks = LADDER_RACKS[size]
-    # Weak scaling holds per-rack token load constant.
-    global_tokens_per_step = HERO_TOKENS_PER_RACK * dp_racks
-    batch_size = hero_rack_batch_size(seq_len) * dp_racks
+    dp_racks = racks if racks is not None else LADDER_RACKS[size]
+    if batch_size is None:
+        # Weak scaling holds per-rack token load constant.
+        batch_size = hero_rack_batch_size(seq_len) * dp_racks
+    global_tokens_per_step = batch_size * seq_len
     batch_axes = validated_batch_axis_size(
         device_count=HERO_RACK_GPUS * dp_racks,
         dp_racks=dp_racks,
@@ -378,7 +395,7 @@ def build_ladder_run(
         context_axis_size=context_axis_size,
         expert_axis_size=expert_axis_size,
         balance_attention_rows=balance_attention_rows,
-        max_grad_norm=HERO_MAX_GRAD_NORM if hero else None,
+        max_grad_norm=HERO_MAX_GRAD_NORM if hero else max_grad_norm,
         gc_interval=100,
     )
     train_resources = ResourceConfig.with_gpu(
@@ -517,6 +534,7 @@ def build_ladder_run(
             *((length_statistics,) if length_statistics is not None else ()),
         ),
         runtime_args={"train_resources": train_resources},
+        override_path=output_path,
     )
 
 
@@ -569,6 +587,24 @@ def build_ladder_run(
     help="Checkpoint directory of another run to resume from under a new --run-id; this run writes only "
     "to its own tree and later restarts prefer its own, newer checkpoints.",
 )
+@click.option("--num-layers", type=click.IntRange(min=1), default=None, help="Narrow rungs: override the depth.")
+@click.option(
+    "--num-experts", type=click.IntRange(min=1), default=None, help="Narrow rungs: routed experts (default 384)."
+)
+@click.option("--racks", type=click.IntRange(min=1), default=None, help="Narrow rungs: GB200 racks (default per rung).")
+@click.option(
+    "--batch-size",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Narrow rungs: global batch in sequences (default 1024 per rack at 4K).",
+)
+@click.option(
+    "--max-grad-norm",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    help="Narrow rungs: clip the global gradient norm (default: no clipping).",
+)
+@click.option("--output-path", default=None, help="Pin the run's output root (e.g. s3://.../grug/<run-id>).")
 @build_options
 def main(
     run_id: str,
@@ -580,6 +616,12 @@ def main(
     eval_every: int | None,
     gate_router_weight_decay: float,
     initialize_from_checkpoint: str | None,
+    num_layers: int | None,
+    num_experts: int | None,
+    racks: int | None,
+    batch_size: int | None,
+    max_grad_norm: float | None,
+    output_path: str | None,
 ) -> ArtifactStep[HeroThroughputResult]:
     return build_ladder_run(
         run_id=run_id,
@@ -591,6 +633,12 @@ def main(
         eval_every=eval_every,
         gate_router_weight_decay=gate_router_weight_decay,
         initialize_from_checkpoint=initialize_from_checkpoint,
+        num_layers=num_layers,
+        num_experts=num_experts,
+        racks=racks,
+        batch_size=batch_size,
+        max_grad_norm=max_grad_norm,
+        output_path=output_path,
     )
 
 
