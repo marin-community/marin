@@ -21,7 +21,9 @@ from marin.datakit.download.nemotron_sft_v3 import (
     INSTRUCTION_FOLLOWING_CHAT_SCHEMA,
     load_excluded_uuids,
     load_jsonl_with_skips,
+    nemotron_sft_v3_chat_normalize_steps,
     row_to_chat_doc,
+    select_row_type,
     train_messages_from_source,
     transform_chat,
 )
@@ -435,3 +437,63 @@ def test_lean_rows_keep_only_source_proofs_that_pass_on_lean_v4_34_1(tmp_path):
 
 def _texts(document: dict) -> list[str]:
     return [part["text"] for message in document["messages"] for part in message["content"]]
+
+
+def _math_proofs_v3_row(uuid: str, data_type: str) -> dict:
+    return {
+        "uuid": uuid,
+        "messages": [
+            {"role": "user", "content": f"Prove the statement in problem {uuid}."},
+            {
+                "role": "assistant",
+                "reasoning_content": f"{data_type} reasoning",
+                "content": f"Solution and Self Evaluation for {uuid}.",
+            },
+        ],
+        "metadata": {"data_type": data_type, "problem": f"Problem {uuid}", "problem_idx": f"idx-{uuid}"},
+    }
+
+
+def test_math_proofs_v3_row_type_selection_keeps_only_its_partition():
+    row = _math_proofs_v3_row("proof-row", "proof")
+
+    assert select_row_type(row, partition_name="proof") == [row]
+    assert select_row_type(row, partition_name="verification") == []
+
+
+def test_math_proofs_v3_row_without_a_data_type_fails():
+    row = _math_proofs_v3_row("untyped-row", "proof")
+    row["metadata"] = {"problem": "Problem"}
+
+    with pytest.raises(ValueError):
+        select_row_type(row, partition_name="proof")
+
+
+def test_math_proofs_v3_transforms_one_partition_per_data_type(tmp_path):
+    data_types = ("proof", "refinement", "verification", "meta_verification")
+    source = tmp_path / "input" / "data" / "train-00000-of-00010.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "".join(json.dumps(_math_proofs_v3_row(f"{data_type}-row", data_type)) + "\n" for data_type in data_types)
+    )
+
+    for data_type in data_types:
+        output = tmp_path / "output" / data_type
+        transform_chat(str(tmp_path / "input"), str(output), family="math_proofs_v3", partition_name=data_type)
+        documents = [doc for path in output.glob("*.parquet") for doc in pq.read_table(path).to_pylist()]
+        assert [document["source_id"] for document in documents] == [f"{data_type}-row"]
+        [document] = documents
+        assert [message["channel"] for message in document["messages"][1:]] == ["analysis", "final"]
+        assert document["messages"][1]["content"][0]["text"] == f"{data_type} reasoning"
+
+
+def test_math_proofs_v3_partitions_share_one_download():
+    steps = nemotron_sft_v3_chat_normalize_steps()
+
+    v3_names = sorted(name for name in steps if name.startswith("nemotron_sft_v3/math_proofs_v3/"))
+    assert v3_names == [
+        f"nemotron_sft_v3/math_proofs_v3/{data_type}"
+        for data_type in ("meta_verification", "proof", "refinement", "verification")
+    ]
+    # One split holds every task type, so the four partitions must read a single shared download.
+    assert len({steps[name][0].output_path for name in v3_names}) == 1
