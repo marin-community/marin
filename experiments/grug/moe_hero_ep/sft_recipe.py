@@ -79,6 +79,11 @@ class MochiSFT:
     """Scales ``muon_lr`` for the routed expert banks only."""
     reseed_special_tokens: bool = True
     """Reseed chat special-token LM-head columns at ``start_step``; disable when continuing an SFT checkpoint."""
+    warmup_fraction: float = 0.0
+    """Linear warmup fraction of ``updates`` starting at ``start_step`` from ``warmup_start_lr_ratio``."""
+    warmup_start_lr_ratio: float = 0.1
+    permanent_checkpoint_updates: tuple[int, ...] = ()
+    """Additional relative update counts to keep as permanent checkpoints alongside periodic saves."""
 
     def trained(
         self,
@@ -148,6 +153,9 @@ class MochiSFT:
             updates=self.updates,
             expert_bank_lr_multiplier=self.expert_bank_lr_multiplier,
             reseed_special_tokens=self.reseed_special_tokens,
+            warmup_fraction=self.warmup_fraction,
+            warmup_start_lr_ratio=self.warmup_start_lr_ratio,
+            permanent_checkpoint_updates=self.permanent_checkpoint_updates,
         )
         if prefix is None:
             return step

@@ -75,6 +75,7 @@ from experiments.grug.moe_hero_ep.launch_scaling_ladder import (
     RESUME_SAVE_INTERVAL,
 )
 from experiments.grug.moe_hero_ep.model import GrugModelConfig
+from experiments.grug.moe_hero_ep.optimizer import ResumeWarmup
 from experiments.grug.moe_hero_ep.train import (
     HERO_TERMINATION_GRACE_SECONDS,
     GrugEvalConfig,
@@ -390,6 +391,21 @@ def sft_model_config(
     return with_transport_remat_mode(model)
 
 
+def _periodic_keep_policies(start_step: int, permanent_checkpoint_updates: tuple[int, ...]) -> list[dict]:
+    """Build CheckpointerConfig.keep policies saving every 500 steps plus any explicit relative updates."""
+    if not permanent_checkpoint_updates:
+        return [{"every": 500}]
+    policies: list[dict] = []
+    for rel_update in sorted(set(permanent_checkpoint_updates)):
+        abs_step = start_step + rel_update
+        if abs_step % 500 == 0:
+            continue
+        policies.append({"every": 500, "until": abs_step - 1})
+        policies.append({"every": 1, "until": abs_step})
+    policies.append({"every": 500, "until": None})
+    return policies
+
+
 def build_sft_run(
     *,
     run_id: str,
@@ -415,6 +431,9 @@ def build_sft_run(
     updates: int | None = None,
     expert_bank_lr_multiplier: float = 1.0,
     reseed_special_tokens: bool = True,
+    warmup_fraction: float = 0.0,
+    warmup_start_lr_ratio: float = 0.1,
+    permanent_checkpoint_updates: tuple[int, ...] = (),
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
@@ -476,6 +495,15 @@ def build_sft_run(
         num_train_steps=HERO_SCHEDULE_STEPS,
         batch_size=hero_rack_batch_size(model.max_seq_len) * LADDER_RACKS["d6144"],
     )
+    resume_warmup = (
+        ResumeWarmup(
+            start_step=start_step,
+            steps=max(1, round(updates * warmup_fraction)),
+            start_lr_ratio=warmup_start_lr_ratio,
+        )
+        if warmup_fraction > 0.0
+        else None
+    )
     optimizer = dataclasses.replace(
         pretrain_optimizer,
         learning_rate=muon_lr,
@@ -486,6 +514,7 @@ def build_sft_run(
         weight_decay=0.0,
         gate_router_weight_decay=0.0,
         schedule_extension=None,
+        resume_warmup=resume_warmup,
         expert_bank_lr_multiplier=expert_bank_lr_multiplier,
     )
     batch_axes = validated_batch_axis_size(
@@ -590,7 +619,11 @@ def build_sft_run(
                 base_path=permanent_path,
                 temporary_base_path=temporary_path,
                 save_interval=RESUME_SAVE_INTERVAL if checkpoints == "periodic" else None,
-                keep=[{"every": 500}] if checkpoints == "periodic" else None,
+                keep=(
+                    _periodic_keep_policies(start_step, permanent_checkpoint_updates)
+                    if checkpoints == "periodic"
+                    else None
+                ),
                 append_run_id_to_base_path=False,
                 delete_old_temp_checkpoints=True,
                 keep_last_temporary_checkpoints=1,

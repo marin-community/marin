@@ -118,10 +118,14 @@ V10_1_262K_176NODE = replace(
 )
 # Continued SFT of Mochi step-400407 on the SFT2 mix (80% Phase3+Phase1+Lean+Repair, 10% 10/05,
 # 10% swappable replay) at 2 GB200 racks (128 GB200s, batch 32, 8.39M tok/step).
-# Default 5,240 updates = 44.0B positions (~6.4 passes on the 5.5B new-SFT pool); updates, LR, and
-# warmup/decay stay identical to MOCHI_SFT here until explicitly changed for the training launch.
+# 5,240 updates = 44.0B positions (~6.4 passes on the 5.5B new-SFT pool), with a permanent
+# checkpoint at update 2,455 (3 passes). Peak LR scales by 1/sqrt(5.5) for the 5.5x smaller batch
+# (32 vs 176) with a 2% linear warmup from step-400407's 0.1x final LR before the 10% linear decay.
 MOCHI_SFT2_VERSION = "2026.12.19"
 MOCHI_SFT2_DEFAULT_UPDATES = 5240
+MOCHI_SFT2_MIDPOINT_CHECKPOINT_UPDATE = 2455
+MOCHI_SFT2_MUON_LR = MOCHI_SFT_MUON_LR / math.sqrt(11 / 2)
+MOCHI_SFT2_WARMUP_FRACTION = 0.02
 
 
 def mochi_sft2_data(replay: ReplayVariant) -> PreparedData:
@@ -146,11 +150,16 @@ def mochi_sft2_preset(
         MOCHI_SFT,
         run_id=f"mochi-sft2-{replay.value}",
         initialize_from=MOCHI_STEP_400407_NATIVE_CHECKPOINT,
+        muon_lr=MOCHI_SFT2_MUON_LR,
+        adam_lr=MOCHI_SFT2_MUON_LR / MoeHeuristic().muonh_ratio,
         dp_racks=2,
         prepared_data=mochi_sft2_data(replay),
         updates=updates,
         replay_fraction=0.0,
         reseed_special_tokens=False,
+        warmup_fraction=MOCHI_SFT2_WARMUP_FRACTION,
+        warmup_start_lr_ratio=launch_hero_sft.SFT_MIN_LR_RATIO,
+        permanent_checkpoint_updates=(MOCHI_SFT2_MIDPOINT_CHECKPOINT_UPDATE,),
         source_revision=None,
         version=MOCHI_SFT2_VERSION,
     )

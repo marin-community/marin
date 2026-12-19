@@ -482,6 +482,18 @@ def test_mochi_sft2_continued_checkpoint_and_swappable_replay(monkeypatch):
     assert cfg.stop_step == 400407 + MOCHI_SFT2_DEFAULT_UPDATES
     assert cfg.trainer.special_tokens is None
     assert cfg.trainer.trainer.train_batch_size == 32
+    assert cfg.trainer.trainer.checkpointer.keep == [
+        {"every": 500, "until": 400407 + 2455 - 1},
+        {"every": 1, "until": 400407 + 2455},
+        {"every": 500, "until": None},
+    ]
+
+    # Verify resume warmup ramps linearly from 0.1x to 1.0x starting at step 400407, then decays to 0.1x.
+    sched = cfg.optimizer.lr_scheduler(cfg.stop_step)
+    peak = cfg.optimizer.learning_rate
+    np.testing.assert_allclose(float(sched(400407)), peak * 0.1, rtol=1e-5)
+    np.testing.assert_allclose(float(sched(400407 + 105)), peak, rtol=1e-5)
+    np.testing.assert_allclose(float(sched(cfg.stop_step)), peak * 0.1, rtol=1e-5)
 
     # Mismatched or missing recorded placement on a non-source checkpoint must still fail.
     monkeypatch.setattr("experiments.grug.moe_hero_ep.launch_hero_sft.checkpoint_expert_placement", lambda _: None)
