@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Structure continuation grading preserves the historical region reward."""
+"""Structure continuation grading pays only for a closed region with no output after it."""
 
 import pytest
 from verifyit.candidate import grade_candidate
@@ -32,7 +32,7 @@ from verifyit.structure_closure import MAX_JSON_DEPTH
         (ClosureFormat.CODE_FENCE, '```json\n{"a":', '```json\n{"a":1}\n```', "1}\n```", "2}\n```"),
     ],
 )
-def test_structure_closure_roundtrip_preserves_content_and_allows_trailing_output(
+def test_structure_closure_roundtrip_preserves_content_and_rejects_trailing_output(
     structure_format, prefix, expected, correct, changed
 ):
     spec = StructureClosureSpec(prefix, expected, structure_format)
@@ -40,11 +40,13 @@ def test_structure_closure_roundtrip_preserves_content_and_allows_trailing_outpu
     good = grade_candidate(restored, correct, {})
     trailing = grade_candidate(restored, correct + "\nextra text", {})
     assert (good.status, good.reward, good.detail["whole_response_success"]) == (Status.SCORED, 1.0, True)
-    assert (trailing.reward, trailing.detail["trailing_content"], trailing.detail["whole_response_success"]) == (
-        1.0,
-        True,
-        False,
-    )
+    assert (
+        trailing.reward,
+        trailing.detail["success"],
+        trailing.detail["trailing_content"],
+        trailing.detail["whole_response_success"],
+    ) == (0.0, True, True, False)
+    assert grade_candidate(restored, correct + "\n", {}).reward == 1.0
     assert grade_candidate(restored, changed, {}).reward == 0.0
     assert grade_candidate(restored, "", {}).reward == 0.0
 

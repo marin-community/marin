@@ -4,13 +4,23 @@
 """Native Snowball structural tasks with ordinary assistant prefills."""
 
 import json
+import re
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.structure_closure import structure_closure_task
+from taskcompendium.models import VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
+from taskcompendium.pipeline.models import (
+    Controls,
+    ImportFailureKind,
+    ImportRejection,
+    IntendedUse,
+    NormalizedTask,
+    RawRow,
+)
 from verifyit.json_objects import unique_object
+from verifyit.spec import StructureClosureSpec
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
@@ -25,7 +35,9 @@ grade the generated continuation. Historical prompt tokens are provenance, not a
 The native config.json extras.prefix is the supplied assistant prefix, and extras.expected is the required
 completed reference. Check that the reference extends the prefix, preserves required content and closes one
 outer structure. The reference is deliberately part of these reproduction tasks; do not flag its presence
-as accidental answer leakage. The grader scores the first completed outer region, permitting later output.
+as accidental answer leakage. The grader scores the first completed outer region and gives zero when any
+output follows it. Rows whose prefix ends inside a word of the reference are rejected: a tokenizer splits such
+a word into tokens the model never sees in that order, so the continuation is mostly unsolvable.
 
 Keep the native development validation split for evaluation. It was repeatedly used during development;
 it is not an independent final benchmark. Static closure checks and controls do not establish RL efficacy.
@@ -37,8 +49,36 @@ def is_structural_row(row: dict, _context: ConversionContext) -> bool:
     return native["task"]["source"]["dataset"] == "structure-closure"
 
 
+PREFIX_SPLITS_WORD = "prefix_splits_word"
+_WORD_CHARACTER = re.compile(r"\w")
+
+
+def splits_word(prefix: str, expected: str) -> bool:
+    """Whether the prefix stops between two word characters of the reference, as in ``"weather_f|orecast"``.
+
+    A tokenizer-free stand-in for a cut inside a token: subword vocabularies merge runs of word
+    characters, so the prefix ends on a token the full reference would not contain.
+    """
+    following = expected[len(prefix) : len(prefix) + 1]
+    return bool(prefix) and bool(_WORD_CHARACTER.match(prefix[-1])) and bool(_WORD_CHARACTER.match(following))
+
+
 def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
-    return structure_closure_task(row)
+    converted = structure_closure_task(row)
+    if isinstance(converted, ImportRejection):
+        return converted
+    grader = converted.task.grader
+    assert isinstance(grader, VerifyitGrader)
+    spec = verifyit_spec(grader)
+    assert isinstance(spec, StructureClosureSpec)
+    if splits_word(spec.prefix, spec.expected):
+        cut = len(spec.prefix)
+        return ImportRejection(
+            kind=ImportFailureKind.SOURCE_DEFECT,
+            reason=PREFIX_SPLITS_WORD,
+            detail=f"{row.id}: prefix ends inside a word ({spec.expected[max(0, cut - 12) : cut + 12]!r})",
+        )
+    return converted
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -57,7 +97,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             ),
             config=CurationRecipe(
                 name=f"snowball-v01-structure-closure-{split}",
-                version="2",
+                version="3",
                 source=HfSource(
                     REPOSITORY, REVISION, (f"{split}.parquet",), SourceFormat.PARQUET, select=is_structural_row
                 ),
