@@ -18,6 +18,7 @@ RETRY_PLAN_PATH = f"{campaign.ROOT}/workspace-harness-retry-plan.json"
 WORKERS = 16
 SANDBOX_PILOT = "swe-pilot-1214-harness-only"
 PILOTS = ("swe-pilot-1017", "swe-pilot-1214", "swe-pilot-1214-guidance", "swe-pilot-1214-silent-guidance")
+ARCHIVE_SECRET_SHAPE = "credential-shaped text held by the archive"
 
 
 def legacy_retry_paths() -> list[str]:
@@ -72,22 +73,19 @@ def scan(
                 continue
             leaked = sandbox and has_workspace_quote(row)
             issues = block1.admissibility_issues(row)
-            padding = next(
-                (
-                    issue
-                    for issue in (quality.VERBAL_KEYWORD_PADDING, "count padding with a numbered keyword list")
-                    if issue in issues
-                ),
-                None,
-            )
+            reasons = (issue for issue in sorted(issues) if issue.startswith("count padding"))
+            defect = quality.VERBAL_KEYWORD_PADDING if quality.VERBAL_KEYWORD_PADDING in issues else next(reasons, None)
+            secret_shape = exportable and archive_hf.SECRET_VALUE.search(json.dumps(row["messages"]))
+            if secret_shape:
+                defect = ARCHIVE_SECRET_SHAPE
             valid = (
                 not leaked
                 and not issues
                 and row["grade"]["reward"] == 1.0
                 and row["new_token_start"] == len(row["prompt_token_ids"])
-                and (not exportable or not archive_hf.SECRET_VALUE.search(json.dumps(row["messages"])))
+                and not secret_shape
             )
-            result.append((row["rollout_id"], row["task_id"], row["family"], leaked, padding, valid))
+            result.append((row["rollout_id"], row["task_id"], row["family"], leaked, defect, valid))
         return result
 
     seen = {}
@@ -157,28 +155,39 @@ def release_block2(excluded_rollout: str, workers: int) -> None:
     if not backup.exists():
         backup.write_text(bank.read_text())
     original = json.loads(backup.read_text())["rollout_ids"]
-    _, quotes, padding, valid = scan(campaign_paths(), workers, sandbox_only=False, exportable=True)
+    seen, quotes, excluded, valid = scan(campaign_paths(), workers, sandbox_only=False, exportable=True)
+    padding = {rollout: issue for rollout, issue in excluded.items() if issue != ARCHIVE_SECRET_SHAPE}
     if excluded_rollout not in original or padding.get(excluded_rollout) != quality.VERBAL_KEYWORD_PADDING:
         raise ValueError("the reviewed IFEval defect did not reproduce in the bank")
     plan_retries(quotes, valid, workers)
-    invalid = (set(original) - valid.keys()) | (set(original) & padding.keys())
-    if any(rollout not in padding for rollout in invalid):
+    invalid = (set(original) - valid.keys()) | (set(original) & excluded.keys())
+    unknown = invalid - excluded.keys()
+    if unknown:
+        print("BLOCK2_UNEXPECTED_EXCLUSIONS", json.dumps(Counter(seen.get(r, "missing") for r in unknown)), flush=True)
         raise ValueError("the cleared bank contains another quality defect that needs review")
     keep = [rollout for rollout in original if rollout not in invalid]
     reserved = set(json.loads(common.StoragePath(f"{block1.ROOT}/final-bank.json").read_text())["rollout_ids"])
     used = reserved | set(original)
     by_task = Counter(valid[rollout][0] for rollout in keep)
     by_family = Counter(valid[rollout][1] for rollout in keep)
-    for rollout, (task, family, _) in valid.items():
-        if len(keep) == campaign.BLOCK_SIZE:
-            break
-        if family != "ifeval" or rollout in used or by_task[task] >= block1.TASK_CAP or by_family[family] >= 250:
-            continue
-        if rollout in padding:
-            continue
-        keep.append(rollout)
-        by_task[task] += 1
-        by_family[family] += 1
+    needs = Counter(seen[r] if seen[r] in block1.TEXT_FAMILIES else "text" for r in invalid)
+    for target in (*sorted(needs.keys() - {"text"}), "text"):
+        for rollout, (task, family, _) in valid.items():
+            if not needs[target]:
+                break
+            if (
+                (family != target and (target != "text" or family not in block1.TEXT_FAMILIES))
+                or rollout in used
+                or rollout in excluded
+                or by_task[task] >= block1.TASK_CAP
+                or (family == "ifeval" and by_family[family] >= 250)
+            ):
+                continue
+            keep.append(rollout)
+            used.add(rollout)
+            by_task[task] += 1
+            by_family[family] += 1
+            needs[target] -= 1
     if len(keep) != campaign.BLOCK_SIZE or len(set(keep)) != len(keep) or (set(keep) & reserved):
         raise ValueError("could not refill Block 2 to 1,000 distinct rows with screened IFEval reserves")
     report = {
@@ -186,7 +195,8 @@ def release_block2(excluded_rollout: str, workers: int) -> None:
         "by_family": by_family,
         "rollout_ids": keep,
         "status": "released",
-        "padding_removed": Counter(padding[rollout] for rollout in invalid),
+        "padding_removed": Counter(padding[rollout] for rollout in invalid & padding.keys()),
+        "excluded_by_archive_screen": len(invalid - padding.keys()),
         "campaign_padding_matches": Counter(padding.values()),
         "review": "block-02-workspace-v3 (99/100 overall and 39/39 sandbox before the padding sweep)",
         "checkpoint_by_rollout": {rollout: valid[rollout][2] for rollout in keep},
