@@ -135,7 +135,9 @@ PARAGRAPH_COUNTDOWN = re.compile(
     r"\b(?:divided into|delimited by|separated by|counting|numbering of)\b[^.!?\n]{0,60}\b(?:paragraphs?|line breaks)\b"
     r"|\b(?:confirm|check|verify) the (?:paragraph )?count\b"
     r"|\b(?:next|designated|required) paragraph\b|\bparagraphs? preceding this one\b"
-    r"|\brequired word\b[^.!?\n]{0,100}\bparagraph\b",
+    r"|\brequired word\b[^.!?\n]{0,100}\bparagraph\b"
+    r"|\b(?:formatting requirement|exact count|line breaks|final paragraph|output to consist of)\b"
+    r"|\b(?:monitor|track|approach|nearing)\b[^.!?\n]{0,75}\b(?:count|paragraphs?)\b",
     re.I,
 )
 MIXED_SCRIPT_WORD = re.compile(r"[A-Za-z][\u4e00-\u9fff]+[A-Za-z]")
@@ -306,6 +308,10 @@ def word_count_padding(prompt: str, answer: str) -> list[str]:
     parenthesized_count = rf"\b{re.escape(word)}\s*\(\d+\)"
     if len(re.findall(parenthesized_count, answer, re.I)) >= 5:
         issues.append("count padding with a numbered keyword list")
+    repeated_ending = rf"\b{re.escape(word)}\s*(?=[.,:;!?]|$)"
+    marker_stamp = rf"\b{re.escape(word)}\s+(?:marker|instance|occurrence)\s+\d+\b"
+    if len(re.findall(repeated_ending, answer, re.I)) >= 5 or len(re.findall(marker_stamp, answer, re.I)) >= 3:
+        issues.append("count padding with repeated keyword endings or markers")
     verbal_count = rf"\b{re.escape(word)}(?:[ \t]+[a-z'-]+){{0,4}}?[ \t]+(?:{COUNT_WORDS}|\d+[ \t]+times?)\b"
     if re.search(rf"(?i){verbal_count}(?:\s*[,;]\s*{verbal_count}){{4,}}", answer):
         issues.append(VERBAL_KEYWORD_PADDING)
@@ -339,7 +345,7 @@ def paragraph_padding(prompt: str, answer: str) -> bool:
         or max(repeated_short.values(), default=0) >= 3
         or max(duplicates.values(), default=0) >= 5
         or ordinal_placeholders >= 3
-        or countdown >= 5
+        or countdown >= 3
         or len(META_PARAGRAPH.findall(answer)) >= 2
         or FILLER_DISCLAIMER.search(answer) is not None
     )
@@ -348,6 +354,14 @@ def paragraph_padding(prompt: str, answer: str) -> bool:
 def formatting_count_padding(prompt: str, thinking: str, answer: str) -> bool:
     """Find concentrated letter stuffing or word-by-word formatting filler."""
     letter = LETTER_COUNT.search(prompt)
+    if letter:
+        tail = re.split(r"[.!?]\s+|\n+", answer.strip().rstrip(".!?"))[-1]
+        target = re.escape(letter[1])
+        if re.fullmatch(rf"(?:this|the)\s+['\"`]?{target}['\"`]?\s+is\s+the\s+only\s+one", tail, re.I):
+            return True
+        quoted_tail = rf"[\"'“]{re.escape(tail)}[\"'”][^.!?\n]{{0,50}}\b(?:filler|nonsense|padding)\b"
+        if 2 <= len(tail.split()) <= 8 and re.search(quoted_tail, thinking, re.I):
+            return True
     arabic = list(ARABIC_SCRIPT.finditer(answer)) if letter and URDU_TRANSLATION.search(prompt) else []
     if letter and arabic:
         latin_tail = re.findall(r"[a-z]+", answer[arabic[-1].end() :].lower())

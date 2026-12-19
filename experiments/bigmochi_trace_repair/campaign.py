@@ -634,6 +634,7 @@ def collect_block(
     final_review: str = "block-03-final",
     quarantine: frozenset[str] = frozenset(),
     previous_draw: frozenset[str] = frozenset(),
+    review_families: frozenset[str] = frozenset(),
 ) -> bool:
     """Pack a global output block and verify a mixed-family sample."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())
@@ -719,7 +720,8 @@ def collect_block(
     target.write_text(json.dumps(manifest))
     print("CAMPAIGN_BLOCK_FROZEN", json.dumps({"block": number, "count": len(rows), "families": by_family}), flush=True)
     review = final_review if final_campaign else f"block-{number:02d}-final"
-    package_review(rows, review, FINAL_SEED + number - 1, workers, excluded=previous_draw)
+    review_rows = [row for row in rows if row["family"] in review_families] if review_families else rows
+    package_review(review_rows, review, FINAL_SEED + number - 1, workers, excluded=previous_draw)
     return True
 
 

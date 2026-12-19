@@ -102,11 +102,13 @@ RECURSIVE_ROOT_SEARCH = re.compile(
     r"""\b(?:rg|grep(?=[^;&|\n]*\s(?:--recursive\b|-[A-Za-z]*[rR][A-Za-z]*\b)))"""
     r"""[^;&|\n]*\s["']?/["']?(?=$|[\s;&|)])"""
 )
-GIT_ALL_REFS = re.compile(r"\bgit\s+(?:log\b[^;&|\n]*\s--all\b|config\b[^;&|\n]*\s--list\b[^;&|\n]*\s--show-origin\b)")
+GIT_ALL_REFS = re.compile(r"\bgit\s+(?:remote\b|log\b[^;&|\n]*\s--all\b|config\b[^;&|\n]*\s--list\b)")
 HOST_FIND = re.compile(
     r"""\bfind\s+[^;|&\n]*?(?<![\w./-])(?:/(?:root|home|opt|var|usr|etc)|~|\$HOME|\$\{HOME\})""" r"""(?=$|[/\s"';|&)])"""
 )
-GIT_METADATA_PROBE = re.compile(r"\.git/(?:objects|logs|packed-refs)(?=[/\s\"';|&)]|$)|\bobjects/info/alternates\b")
+GIT_METADATA_PROBE = re.compile(
+    r"\.git/(?:objects|logs|packed-refs|shallow)(?=[/\s\"';|&)]|$)|\bobjects/info/alternates\b"
+)
 PACKAGE_CACHE_PATH = re.compile(r"\.(?:cache/(?:pip|yarn|pnpm)|npm)(?=[/\s\"';|&)]|$)")
 HOST_ARTIFACT = re.compile(
     r"(?<![\w./-])/(?:logs|opt|setup_files)(?=[/\s\"';&|)]|$)|/(?:\.npm/_cacache|\.local/share/pnpm)\b"

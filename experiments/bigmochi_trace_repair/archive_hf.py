@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 from huggingface_hub.errors import HfHubHTTPError
@@ -230,19 +231,75 @@ def export_campaign_block(directory: Path, block: int, review: dict | None) -> t
     return parquet, manifest, card
 
 
-def publish(repo: str, block: int = 1, review: dict | None = None) -> None:
+def trim_prior_snapshots(repo: str, revision: str, directory: Path) -> tuple[list[CommitOperationAdd], dict]:
+    """Apply confirmed new-screen exclusions to the older snapshots in the new revision."""
+    report_path = common.StoragePath(f"{campaign.ROOT}/final-prior-pattern-audit.json")
+    audit = json.loads(report_path.read_text())
+    operations = []
+    removed = {}
+    for number, name in (("1", "block-01-revalidated"), ("2", "block-02-released")):
+        excluded = set(audit["hits"][number])
+        if not excluded:
+            continue
+        file_path = f"data/{name}.parquet"
+        manifest_path = f"manifests/{name}.json"
+        source = hf_hub_download(repo, file_path, repo_type=REPO_TYPE, revision=revision)
+        metadata = hf_hub_download(repo, manifest_path, repo_type=REPO_TYPE, revision=revision)
+        table = pq.read_table(source)
+        manifest = json.loads(Path(metadata).read_text())
+        rollout_ids = set(table["rollout_id"].to_pylist())
+        if (
+            table.num_rows != manifest["rows"]
+            or len(rollout_ids) != table.num_rows
+            or table.num_rows != audit["report"]["coverage"][number]
+            or not excluded <= rollout_ids
+        ):
+            raise ValueError("the prior private snapshot does not match the final audit scope")
+        keep = pc.invert(pc.is_in(table["rollout_id"], value_set=pa.array(sorted(excluded))))
+        trimmed = table.filter(keep)
+        parquet = directory / f"{name}.parquet"
+        pq.write_table(trimmed, parquet, compression="zstd")
+        if pq.ParquetFile(parquet).metadata.num_rows != table.num_rows - len(excluded):
+            raise ValueError("the corrected prior snapshot has an unexpected row count")
+        with parquet.open("rb") as content:
+            digest = hashlib.file_digest(content, "sha256").hexdigest()
+        manifest.update(
+            rows=trimmed.num_rows,
+            by_family=Counter(trimmed["family"].to_pylist()),
+            sha256=digest,
+            closeout_screen_exclusions=len(excluded),
+        )
+        revised = directory / f"{name}.json"
+        revised.write_text(json.dumps(manifest, indent=2) + "\n")
+        operations.extend(
+            [
+                CommitOperationAdd(path_in_repo=file_path, path_or_fileobj=parquet),
+                CommitOperationAdd(path_in_repo=manifest_path, path_or_fileobj=revised),
+            ]
+        )
+        removed[number] = len(excluded)
+    return operations, removed
+
+
+def publish(repo: str, block: int = 1, review: dict | None = None, trim_prior: bool = False) -> None:
     """Create or reuse an explicitly private dataset before transferring any records."""
     api = HfApi()
     api.create_repo(repo, repo_type=REPO_TYPE, private=True, exist_ok=True)
-    if api.repo_info(repo, repo_type=REPO_TYPE).private is not True:
+    prior_info = api.repo_info(repo, repo_type=REPO_TYPE)
+    if prior_info.private is not True:
         raise ValueError("the archive destination is public")
     with TemporaryDirectory(prefix="trace-repair-hf-") as temporary:
         parquet, manifest, card = export_snapshot(Path(temporary), block, review)
+        prior_operations, prior_removed = (
+            trim_prior_snapshots(repo, prior_info.sha, Path(temporary)) if trim_prior else ([], {})
+        )
         commit = api.create_commit(
             repo,
             repo_type=REPO_TYPE,
             commit_message=f"Archive the revalidated Block {block} trace snapshot",
+            parent_commit=prior_info.sha,
             operations=[
+                *prior_operations,
                 CommitOperationAdd(path_in_repo=f"data/{parquet.name}", path_or_fileobj=parquet),
                 CommitOperationAdd(path_in_repo=f"manifests/{manifest.name}", path_or_fileobj=manifest),
                 CommitOperationAdd(path_in_repo=card.name, path_or_fileobj=card),
@@ -263,7 +320,17 @@ def publish(repo: str, block: int = 1, review: dict | None = None) -> None:
                 families.update(released["by_family"])
                 if f"data/{name}.parquet" not in files:
                     raise ValueError("a released block is absent from the final private revision")
-            receipt.update(block_rows=counts, total_rows=sum(counts.values()), released_by_family=families)
+                published = hf_hub_download(repo, f"data/{name}.parquet", repo_type=REPO_TYPE, revision=commit.oid)
+                with Path(published).open("rb") as content:
+                    digest = hashlib.file_digest(content, "sha256").hexdigest()
+                if digest != released["sha256"] or pq.ParquetFile(published).metadata.num_rows != released["rows"]:
+                    raise ValueError("a published block does not match its manifest")
+            receipt.update(
+                block_rows=counts,
+                total_rows=sum(counts.values()),
+                released_by_family=families,
+                prior_screen_exclusions=prior_removed,
+            )
             prefix = f"{campaign.ROOT}/block-03"
             bank_path = common.StoragePath(f"{prefix}/bank.json")
             bank = json.loads(bank_path.read_text())
@@ -296,9 +363,12 @@ def main() -> None:
     parser.add_argument("--block", type=int, choices=(1, 2, 3), default=1)
     parser.add_argument("--clean-sample-sha256")
     parser.add_argument("--clean-findings-sha256")
+    parser.add_argument("--trim-prior-pattern-hits", action="store_true")
     args = parser.parse_args()
     configure_coreweave_s3()
     review = None
+    if args.trim_prior_pattern_hits and args.block != 3:
+        parser.error("the prior snapshot correction is only part of the final Block 3 commit")
     if args.block == 3:
         if args.stage or not (args.clean_sample_sha256 and args.clean_findings_sha256):
             parser.error("Block 3 publication requires an independently clean sample and its review digest")
@@ -307,7 +377,7 @@ def main() -> None:
         stage(args.block)
         return
     try:
-        publish(args.repo, args.block, review)
+        publish(args.repo, args.block, review, trim_prior=args.trim_prior_pattern_hits)
     except HfHubHTTPError as error:
         raise SystemExit(f"Hugging Face archive request failed with HTTP {error.response.status_code}") from None
 
