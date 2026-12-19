@@ -398,6 +398,8 @@ def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("evidence", ["aligned", "router_aligned", "no_logprobs", "no_trainable_tokens", "router_missing"])
 async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, monkeypatch, evidence):
+    router_aligned = evidence == "router_aligned"
+    eligible = evidence == "aligned" or router_aligned
     handling = ErrorHandlingConfig(
         enable_error_classification=True,
         mask_exceptions=frozenset({TRIAL_TIMEOUT_ERROR}),
@@ -407,11 +409,11 @@ async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, m
         {
             "sampling_params": {"logprobs": 0},
             "loop_judge": {"enabled": True, "judge_masked_timeouts": True},
-            "engine_init_kwargs": {"enable_return_routed_experts": evidence in {"router_aligned", "router_missing"}},
+            "engine_init_kwargs": {"enable_return_routed_experts": router_aligned or evidence == "router_missing"},
         },
     )
     steps = ()
-    if evidence == "router_aligned":
+    if router_aligned:
         turn = ModelTurn(
             message={"role": "assistant", "content": "Partial response"},
             prompt_token_ids=(1,),
@@ -446,7 +448,7 @@ async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, m
     )
     batch = projection.project([rollout], request)
 
-    assert batch[JUDGE_TIMEOUT_LOSS_MASKS_KEY] == [[1, 1] if evidence in {"aligned", "router_aligned"} else None]
+    assert batch[JUDGE_TIMEOUT_LOSS_MASKS_KEY] == [[1, 1] if eligible else None]
     assert batch["loss_masks"] == [[0, 0]]
     assert batch["exclude_from_baseline"] == [True]
     assert batch["verification_results"][0].score is None
@@ -463,7 +465,6 @@ async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, m
     batch = finalize_trajectory_batch(request, batch, config)
     await callback.apply(request, batch)
 
-    eligible = evidence in {"aligned", "router_aligned"}
     assert batch["rollout_metrics"][METRIC_PREFIX + "timeouts_judged"] == int(eligible)
     assert batch["loss_masks"] == [[1, 1] if eligible else [0, 0]]
     assert batch["exclude_from_baseline"] == [not eligible]
