@@ -166,6 +166,7 @@ def release_block2(excluded_rollout: str, workers: int) -> None:
         print("BLOCK2_UNEXPECTED_EXCLUSIONS", json.dumps(Counter(seen.get(r, "missing") for r in unknown)), flush=True)
         raise ValueError("the cleared bank contains another quality defect that needs review")
     keep = [rollout for rollout in original if rollout not in invalid]
+    retained_count = len(keep)
     reserved = set(json.loads(common.StoragePath(f"{block1.ROOT}/final-bank.json").read_text())["rollout_ids"])
     used = reserved | set(original)
     by_task = Counter(valid[rollout][0] for rollout in keep)
@@ -190,8 +191,16 @@ def release_block2(excluded_rollout: str, workers: int) -> None:
             needs[target] -= 1
         if target != "text":
             needs["text"] += needs[target]
+    for rollout, (task, family, _) in valid.items():
+        if len(keep) == campaign.BLOCK_SIZE:
+            break
+        if family != "calibforge" or rollout in used or rollout in excluded or by_task[task] >= block1.TASK_CAP:
+            continue
+        keep.append(rollout)
+        by_task[task] += 1
+        by_family[family] += 1
     if len(keep) != campaign.BLOCK_SIZE or len(set(keep)) != len(keep) or (set(keep) & reserved):
-        raise ValueError(f"could not refill Block 2 to 1,000 distinct rows with screened text ({len(keep)} available)")
+        raise ValueError(f"could not refill Block 2 to 1,000 distinct screened rows ({len(keep)} available)")
     report = {
         "count": len(keep),
         "by_family": by_family,
@@ -199,6 +208,7 @@ def release_block2(excluded_rollout: str, workers: int) -> None:
         "status": "released",
         "padding_removed": Counter(padding[rollout] for rollout in invalid & padding.keys()),
         "excluded_by_archive_screen": len(invalid - padding.keys()),
+        "replacement_families": Counter(valid[rollout][1] for rollout in keep[retained_count:]),
         "campaign_padding_matches": Counter(padding.values()),
         "review": "block-02-workspace-v3 (99/100 overall and 39/39 sandbox before the padding sweep)",
         "checkpoint_by_rollout": {rollout: valid[rollout][2] for rollout in keep},
