@@ -165,8 +165,12 @@ def lean_workspace_task(
     )
 
 
+def contract_from_task(task: TaskSpec) -> Contract:
+    """Decode the frozen statement ``Contract`` stored in a Lean workspace task's verifier config."""
+    config_res = next(res for res in task.resources.verifier if res.path == "config.json")
+    return Contract.from_config(json.loads(resource_bytes(config_res)))
+
+
 def sorry_workspace_proof(task: TaskSpec) -> WorkspaceFiles:
     """Negative control: the initial ``/work/Main.lean`` with ``sorry``, which kernel replay must score zero."""
-    config_res = next(res for res in task.resources.verifier if res.path == "config.json")
-    contract = Contract.from_config(json.loads(resource_bytes(config_res)))
-    return WorkspaceFiles({MAIN_LEAN_PATH: initial_main_lean(contract)})
+    return WorkspaceFiles({MAIN_LEAN_PATH: initial_main_lean(contract_from_task(task))})

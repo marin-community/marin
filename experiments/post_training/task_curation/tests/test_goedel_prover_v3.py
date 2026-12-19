@@ -143,6 +143,16 @@ def test_agentic_converter_excludes_qc_rejected_rows_and_repairs_headerless_rows
     assert isinstance(excluded, ImportRejection)
     assert excluded.reason == "qc_excluded_reference"
 
+    # Also matches via source metadata when process_rows supplies a hashed row.id.
+    hashed_excluded_row = RawRow(
+        "goedel-prover-v3-agentic-iter1-deadbeef",
+        Source(dataset="PrincetonPLI/Goedel-Prover-V3-train", revision="pin", row="35", importer_revision="1"),
+        _row(_valid_messages()).data,
+    )
+    hashed_excluded = convert_goedel_prover_v3_agentic(hashed_excluded_row, ConversionContext({}, None))
+    assert isinstance(hashed_excluded, ImportRejection)
+    assert hashed_excluded.reason == "qc_excluded_reference"
+
     headerless_messages = [
         {"role": "user", "content": "The protected declaration is goal. Its statement must match."},
         {

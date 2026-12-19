@@ -23,6 +23,7 @@ protected declaration with ``statement_contract``:
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ from experiments.post_training.task_curation.datasets.environments import LEAN_K
 from experiments.post_training.task_curation.datasets.lean.goedel_qc_repair import (
     EXCLUSIONS,
     REPAIRS,
+    legacy_row_id,
     repair_prefix,
 )
 from experiments.post_training.task_curation.datasets.lean.lean_grade import Contract
@@ -194,6 +196,23 @@ def _tool_result(content: Any) -> tuple[int | None, str]:
     return None, content
 
 
+EVIDENCE_KEYS = ("task_id", "key", "task_source", "kind", "run", "group_id")
+
+
+@dataclass(frozen=True)
+class ExtractedProblem:
+    """Frozen Lean contract, target declaration name, and source evidence for one row."""
+
+    contract: Contract
+    target: str
+    evidence: dict[str, Any]
+
+
+def _is_clean_compile(result: tuple[int | None, str]) -> bool:
+    rc, out = result
+    return rc == 0 and "error:" not in out and "declaration uses" not in out
+
+
 def extract_golden_main_lean(messages: list[dict[str, Any]]) -> str | None:
     """Return the last unedited, clean-compiling ``Main.lean`` heredoc write from a proved trajectory."""
     tool_results = {
@@ -217,30 +236,26 @@ def extract_golden_main_lean(messages: list[dict[str, Any]]) -> str | None:
                     last_clean = False
                     matched = True
             if matched:
-                if LEAN_COMPILE_MAIN.search(command):
-                    rc, out = tool_results.get(call.get("id"), (None, ""))
-                    if rc == 0 and "error:" not in out and "declaration uses" not in out:
-                        last_clean = True
+                if LEAN_COMPILE_MAIN.search(command) and _is_clean_compile(tool_results.get(call.get("id"), (None, ""))):
+                    last_clean = True
                 continue
             if MAIN_LEAN_WRITE.search(command):
                 last_heredoc = None
                 last_clean = False
             elif last_heredoc is not None and LEAN_COMPILE_MAIN.search(command):
-                rc, out = tool_results.get(call.get("id"), (None, ""))
-                if rc == 0 and "error:" not in out and "declaration uses" not in out:
+                if _is_clean_compile(tool_results.get(call.get("id"), (None, ""))):
                     last_clean = True
     return last_heredoc if (last_heredoc and last_clean and "sorry" not in last_heredoc) else None
 
 
-def _goedel_contract_and_evidence(
-    row: RawRow, *, apply_qc_repair: bool = False
-) -> tuple[Contract, str, dict[str, Any]] | ImportRejection:
+def _goedel_contract_and_evidence(row: RawRow, *, apply_qc_repair: bool = False) -> ExtractedProblem | ImportRejection:
     """Extract the frozen statement contract, target name, and evidence for one segment-0 row."""
     data = row.data
     if data.get("key") in EVAL_OVERLAP:
         return unsupported("eval_overlap", "The row states a problem of the frozen Lean eval set")
-    if apply_qc_repair and row.id in EXCLUSIONS:
-        return source_defect("qc_excluded_reference", EXCLUSIONS[row.id])
+    registry_id = legacy_row_id(row) if apply_qc_repair else None
+    if registry_id is not None and registry_id in EXCLUSIONS:
+        return source_defect("qc_excluded_reference", EXCLUSIONS[registry_id])
     messages = data.get("messages")
     if not isinstance(messages, list):
         return unsupported("missing_messages", "Trajectory messages are missing")
@@ -252,19 +267,15 @@ def _goedel_contract_and_evidence(
     if extracted is None:
         return unsupported("missing_main_lean", "Initial unmodified Main.lean was not found in pre-edit tool outputs")
     prefix, formal_statement = extracted
-    if apply_qc_repair and row.id in REPAIRS:
-        prefix = repair_prefix(prefix, REPAIRS[row.id])
+    if registry_id is not None and registry_id in REPAIRS:
+        prefix = repair_prefix(prefix, REPAIRS[registry_id])
 
     contract = statement_contract(prefix, formal_statement, target)
     if isinstance(contract, ImportRejection):
         return contract
 
-    evidence = {
-        key: data[key]
-        for key in ("task_id", "key", "task_source", "kind", "run", "group_id")
-        if data.get(key) is not None
-    }
-    return contract, target, evidence
+    evidence = {key: data[key] for key in EVIDENCE_KEYS if data.get(key) is not None}
+    return ExtractedProblem(contract=contract, target=target, evidence=evidence)
 
 
 def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -272,8 +283,7 @@ def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpe
     extracted = _goedel_contract_and_evidence(row, apply_qc_repair=False)
     if isinstance(extracted, ImportRejection):
         return extracted
-    contract, target, evidence = extracted
-    return proof_task(row, context, contract, f"Prove `{target}` in Lean 4.", evidence)
+    return proof_task(row, context, extracted.contract, f"Prove `{extracted.target}` in Lean 4.", extracted.evidence)
 
 
 def convert_goedel_prover_v3_agentic(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -281,8 +291,9 @@ def convert_goedel_prover_v3_agentic(row: RawRow, context: ConversionContext) ->
     extracted = _goedel_contract_and_evidence(row, apply_qc_repair=True)
     if isinstance(extracted, ImportRejection):
         return extracted
-    contract, target, evidence = extracted
-    return lean_workspace_task(row, context, contract, f"Prove `{target}` in Lean 4.", evidence)
+    return lean_workspace_task(
+        row, context, extracted.contract, f"Prove `{extracted.target}` in Lean 4.", extracted.evidence
+    )
 
 
 GOEDEL_AGENTIC_CONTROLS = Controls(

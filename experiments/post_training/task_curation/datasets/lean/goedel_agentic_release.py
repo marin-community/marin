@@ -4,11 +4,12 @@
 """Build, QC in real sandboxes, and publish the agentic Goedel-Prover-V3 RL dataset.
 
 Constructs deduplicated compiler-interactive ``/work/Main.lean`` workspace tasks from
-``PrincetonPLI/Goedel-Prover-V3-train`` (``iter1`` + ``iter2`` at the pinned revision),
-applying the eval-overlap filter and the #13487 QC repair/exclusion registry. Runs
-golden + four negative controls (``sorry``, ``changed_statement``, ``axiom``, ``empty``)
-in real sandboxes on a seeded sample, then publishes a private ``open-athena`` release
-with authenticated read-back verification and an S3 receipt.
+``PrincetonPLI/Goedel-Prover-V3-train`` (``iter1`` + ``iter2`` at the pinned revision)
+using ``convert_goedel_prover_v3_agentic`` (which applies the eval-overlap filter and
+the Goedel QC repair/exclusion registry). Runs golden + four negative controls
+(``sorry``, ``changed_statement``, ``axiom``, ``empty``) in real sandboxes on a seeded
+sample, then publishes a private ``open-athena`` release with authenticated read-back
+verification and an S3 receipt.
 """
 
 import asyncio
@@ -19,6 +20,7 @@ import random
 import statistics
 import tempfile
 import time
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -55,17 +57,18 @@ from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 impo
 )
 from experiments.post_training.task_curation.datasets.lean.goedel_qc_repair import (
     EXCLUSIONS,
-    GOEDEL_QC_CONTRACTS_URI,
     REPAIRS,
+    legacy_row_id,
 )
 from experiments.post_training.task_curation.datasets.lean.lean_grade import LEAN_VERSION, Contract
+from experiments.post_training.task_curation.datasets.lean.proofs import LEAN_GRADER_MEMORY_MB
 from experiments.post_training.task_curation.datasets.lean.workspace import (
     LEAN_DAYTONA_CPUS,
     LEAN_DAYTONA_STORAGE_MB,
     LEAN_KERNEL_IMAGE,
     MAIN_LEAN_PATH,
+    contract_from_task,
     initial_main_lean,
-    lean_workspace_task,
 )
 
 logger = logging.getLogger(__name__)
@@ -73,55 +76,56 @@ logger = logging.getLogger(__name__)
 DEFAULT_RELEASE_REPO = "open-athena/goedel-prover-v3-train-iter12-agentic-20261219-v1"
 DEFAULT_S3_ROOT = "s3://marin-us-east-02a/marin/users/benfeuer/goedel-agentic-rl-20261219-v1"
 IMPORTER_REVISION = "1"
+PARQUET_COLUMNS = [
+    "key",
+    "task_id",
+    "task_source",
+    "kind",
+    "run",
+    "group_id",
+    "copy",
+    "segment",
+    "segments",
+    "messages",
+]
+
+
+@dataclass(frozen=True)
+class ControlResult:
+    """Outcome and wall-clock duration of one QC control grade."""
+
+    passed: bool
+    outcome: str
+    score: float | None
+    expected: float
+    reason: str | None
+    seconds: float
+
+
+@dataclass(frozen=True)
+class TaskQcResult:
+    """All control results for one sampled task."""
+
+    task_id: str
+    target: str
+    controls: dict[str, ControlResult]
 
 
 def _file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def _load_qc_contracts() -> dict[str, dict[str, str]]:
-    """Load the census-validated repaired contracts from #13487 if readable from S3."""
-    try:
-        return json.loads(StoragePath(GOEDEL_QC_CONTRACTS_URI).read_text())
-    except Exception as exc:
-        logger.warning(
-            "Could not load #13487 repaired contracts from %s (%s); using local repair_prefix",
-            GOEDEL_QC_CONTRACTS_URI,
-            exc,
-        )
-        return {}
-
-
-def build_cohort(output_dir: Path) -> dict[str, Any]:
-    """Build deduplicated agentic Goedel-Prover-V3 tasks and extract golden proofs."""
-    output_dir.mkdir(parents=True, exist_ok=True)
-    repaired_contracts = _load_qc_contracts()
-    context = ConversionContext({}, None)
-
-    # First pass: collect golden proofs per key from final segments across both iterations.
-    golden_by_key: dict[str, str] = {}
+def _download_and_extract_goldens() -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
+    """Download pinned ``iter1``/``iter2`` splits and collect clean golden proofs per task key."""
     iteration_rows: dict[str, list[dict[str, Any]]] = {}
+    golden_by_key: dict[str, str] = {}
     for iteration in ITERATIONS:
         local_path = hf_hub_download(REPO, f"{iteration}/train.parquet", repo_type="dataset", revision=REVISION)
-        rows = pq.read_table(
-            local_path,
-            columns=[
-                "key",
-                "task_id",
-                "task_source",
-                "kind",
-                "run",
-                "group_id",
-                "copy",
-                "segment",
-                "segments",
-                "messages",
-            ],
-        ).to_pylist()
+        rows = pq.read_table(local_path, columns=PARQUET_COLUMNS).to_pylist()
         iteration_rows[iteration] = rows
         for row in rows:
             key = row.get("key")
@@ -131,8 +135,14 @@ def build_cohort(output_dir: Path) -> dict[str, Any]:
                 golden = extract_golden_main_lean(row.get("messages") or [])
                 if golden is not None:
                     golden_by_key[key] = golden
+    return iteration_rows, golden_by_key
 
-    # Second pass: convert segment-0 rows, deduplicate by key, apply #13487 exclusions & repairs.
+
+def _convert_cohort_rows(
+    iteration_rows: dict[str, list[dict[str, Any]]], golden_by_key: dict[str, str]
+) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int], list[str], list[str]]:
+    """Convert deduplicated segment-0 rows via ``convert_goedel_prover_v3_agentic``."""
+    context = ConversionContext({}, None)
     seen_keys: set[str] = set()
     records: list[dict[str, Any]] = []
     golden_by_task_id: dict[str, str] = {}
@@ -148,11 +158,6 @@ def build_cohort(output_dir: Path) -> dict[str, Any]:
             if not isinstance(key, str) or key in seen_keys:
                 continue
             task_id = f"goedel-agentic-{iteration}-{idx}"
-            legacy_id = f"goedel-{iteration}-{idx}"
-            if legacy_id in EXCLUSIONS:
-                excluded_ids.append(legacy_id)
-                rejections["qc_excluded_reference"] = rejections.get("qc_excluded_reference", 0) + 1
-                continue
             raw_row = RawRow(
                 id=task_id,
                 source=Source(
@@ -163,29 +168,15 @@ def build_cohort(output_dir: Path) -> dict[str, Any]:
                 ),
                 data=data,
             )
-            if legacy_id in REPAIRS and legacy_id in repaired_contracts:
-                contract = Contract.from_config(repaired_contracts[legacy_id])
-                evidence = {
-                    k: data[k]
-                    for k in ("task_id", "key", "task_source", "kind", "run", "group_id")
-                    if data.get(k) is not None
-                }
-                converted: TaskSpec | ImportRejection = lean_workspace_task(
-                    raw_row, context, contract, f"Prove `{contract.target}` in Lean 4.", evidence
-                )
-                repaired_ids.append(legacy_id)
-            else:
-                # Pass legacy_id for repair/exclusion matching, then restore task_id.
-                converted = convert_goedel_prover_v3_agentic(
-                    RawRow(id=legacy_id, source=raw_row.source, data=data), context
-                )
-                if isinstance(converted, TaskSpec):
-                    converted = converted.model_copy(update={"id": task_id})
-                    if legacy_id in REPAIRS:
-                        repaired_ids.append(legacy_id)
+            registry_id = legacy_row_id(raw_row)
+            converted = convert_goedel_prover_v3_agentic(raw_row, context)
             if isinstance(converted, ImportRejection):
                 rejections[converted.reason] = rejections.get(converted.reason, 0) + 1
+                if registry_id is not None and registry_id in EXCLUSIONS:
+                    excluded_ids.append(registry_id)
                 continue
+            if registry_id is not None and registry_id in REPAIRS:
+                repaired_ids.append(registry_id)
             seen_keys.add(key)
             task_json = converted.model_dump_json()
             records.append(
@@ -199,11 +190,19 @@ def build_cohort(output_dir: Path) -> dict[str, Any]:
             )
             if key in golden_by_key:
                 golden_by_task_id[task_id] = golden_by_key[key]
+    return records, golden_by_task_id, rejections, repaired_ids, excluded_ids
 
+
+def build_cohort(output_dir: Path) -> dict[str, Any]:
+    """Build deduplicated agentic Goedel-Prover-V3 tasks and extract golden proofs."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    iteration_rows, golden_by_key = _download_and_extract_goldens()
+    records, golden_by_task_id, rejections, repaired_ids, excluded_ids = _convert_cohort_rows(
+        iteration_rows, golden_by_key
+    )
     tasks_path = output_dir / "tasks.parquet"
     pq.write_table(pa.Table.from_pylist(records), tasks_path)
-    golden_path = output_dir / "golden_proofs.json"
-    golden_path.write_text(json.dumps(golden_by_task_id, indent=2, sort_keys=True) + "\n")
+    (output_dir / "golden_proofs.json").write_text(json.dumps(golden_by_task_id, indent=2, sort_keys=True) + "\n")
 
     manifest = {
         "upstream_repo": REPO,
@@ -211,7 +210,11 @@ def build_cohort(output_dir: Path) -> dict[str, Any]:
         "iterations": list(ITERATIONS),
         "lean_version": LEAN_VERSION,
         "grader_image": LEAN_KERNEL_IMAGE,
-        "machine_shape": {"cpus": LEAN_DAYTONA_CPUS, "memory_mb": 8192, "storage_mb": LEAN_DAYTONA_STORAGE_MB},
+        "machine_shape": {
+            "cpus": LEAN_DAYTONA_CPUS,
+            "memory_mb": LEAN_GRADER_MEMORY_MB,
+            "storage_mb": LEAN_DAYTONA_STORAGE_MB,
+        },
         "total_tasks": len(records),
         "tasks_with_golden_proof": len(golden_by_task_id),
         "repaired_ids": sorted(repaired_ids),
@@ -239,16 +242,11 @@ def _negative_submissions(contract: Contract) -> dict[str, bytes]:
     }
 
 
-def _contract_from_task(task: TaskSpec) -> Contract:
-    config_res = next(res for res in task.resources.verifier if res.path == "config.json")
-    return Contract.from_config(json.loads(resource_bytes(config_res)))
-
-
 def _runtime_spec() -> MachineRuntimeSpec:
     return MachineRuntimeSpec(
         network=NetworkPolicy.DENY,
         cpus=LEAN_DAYTONA_CPUS,
-        memory_mb=8192,
+        memory_mb=LEAN_GRADER_MEMORY_MB,
         storage_mb=LEAN_DAYTONA_STORAGE_MB,
         gpus=0,
         startup_timeout=300.0,
@@ -269,9 +267,9 @@ def _summarize_timings(values: list[float]) -> dict[str, float | int]:
     p95_idx = min(len(ordered) - 1, int(0.95 * len(ordered)))
     return {
         "count": len(ordered),
-        "median_s": round(statistics.median(ordered), 2),
-        "p95_s": round(ordered[p95_idx], 2),
-        "max_s": round(ordered[-1], 2),
+        "median": round(statistics.median(ordered), 2),
+        "p95": round(ordered[p95_idx], 2),
+        "max": round(ordered[-1], 2),
     }
 
 
@@ -315,15 +313,15 @@ async def _qc_one_task(
     golden_main_lean: str,
     machines,
     sem: asyncio.Semaphore,
-) -> dict[str, Any]:
+) -> TaskQcResult:
     """Run golden + 4 negative controls for one task in real sandboxes."""
-    contract = _contract_from_task(task)
+    contract = contract_from_task(task)
     req = _grader_machine_spec(task)
     controls: dict[str, tuple[bytes, float]] = {
         "golden": ((golden_main_lean.rstrip() + "\n").encode(), 1.0),
         **{name: (payload, 0.0) for name, payload in _negative_submissions(contract).items()},
     }
-    results: dict[str, dict[str, Any]] = {}
+    results: dict[str, ControlResult] = {}
     for name, (payload, expected_score) in controls.items():
         async with sem:
             t0 = time.monotonic()
@@ -336,15 +334,15 @@ async def _qc_one_task(
             grade = await sandbox_grade(task, attempt, machines, req)
             elapsed = round(time.monotonic() - t0, 2)
         passed = grade.status == Outcome.GRADED and grade.reward == expected_score
-        results[name] = {
-            "passed": passed,
-            "outcome": grade.status.value,
-            "score": grade.reward,
-            "expected": expected_score,
-            "reason": grade.error,
-            "seconds": elapsed,
-        }
-    return {"task_id": task.id, "target": contract.target, "controls": results}
+        results[name] = ControlResult(
+            passed=passed,
+            outcome=grade.status.value,
+            score=grade.reward,
+            expected=expected_score,
+            reason=grade.error,
+            seconds=elapsed,
+        )
+    return TaskQcResult(task_id=task.id, target=contract.target, controls=results)
 
 
 async def run_qc(
@@ -382,7 +380,6 @@ async def run_qc(
     tasks = [TaskSpec.model_validate_json(row["task_spec"]) for row in sample]
 
     async with config.context() as machines:
-        # Probe agent sandbox setup + lean -j1 Main.lean on the first few tasks.
         agent_probes = [await _run_agent_sandbox_probe(t, machines) for t in tasks[:probe_count]]
         logger.info(
             "Agent sandbox probes: %d/%d ok: %s",
@@ -394,7 +391,7 @@ async def run_qc(
         sem = asyncio.Semaphore(concurrency)
         completed = 0
 
-        async def _run_and_log(task: TaskSpec) -> dict[str, Any]:
+        async def _run_and_log(task: TaskSpec) -> TaskQcResult:
             nonlocal completed
             res = await _qc_one_task(task, golden_map[task.id], machines, sem)
             completed += 1
@@ -407,15 +404,15 @@ async def run_qc(
     control_names = ("golden", "sorry", "changed_statement", "axiom", "empty")
     summary: dict[str, Any] = {}
     for name in control_names:
-        entries = [r["controls"][name] for r in per_task]
-        passed = sum(1 for e in entries if e["passed"])
-        infra = sum(1 for e in entries if e["outcome"] == Outcome.INFRA_ERROR.value)
+        entries = [r.controls[name] for r in per_task]
+        passed = sum(1 for e in entries if e.passed)
+        infra = sum(1 for e in entries if e.outcome == Outcome.INFRA_ERROR.value)
         summary[name] = {
             "passed": passed,
             "failed": len(entries) - passed,
             "infra_errors": infra,
             "total": len(entries),
-            "timings": _summarize_timings([e["seconds"] for e in entries]),
+            "timings": _summarize_timings([e.seconds for e in entries]),
         }
 
     report = {
@@ -424,7 +421,7 @@ async def run_qc(
         "seed": seed,
         "agent_probes": agent_probes,
         "summary": summary,
-        "tasks": per_task,
+        "tasks": [asdict(r) for r in per_task],
     }
     output_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     logger.info("QC summary: %s", json.dumps(summary))
@@ -437,7 +434,7 @@ def _dataset_card(manifest: dict[str, Any], qc_summary: dict[str, Any] | None) -
         lines = [
             f"- `{name}`: {stats['passed']}/{stats['total']} passed "
             f"(infra_errors={stats['infra_errors']}, "
-            f"median={stats['timings'].get('median_s')}s, p95={stats['timings'].get('p95_s')}s)"
+            f"median={stats['timings'].get('median')}s, p95={stats['timings'].get('p95')}s)"
             for name, stats in qc_summary.items()
         ]
         qc_block = "\n## Real-Sandbox QC\n\n" + "\n".join(lines) + "\n"
@@ -464,7 +461,7 @@ multi-turn `lean -j1 Main.lean` feedback, kernel-replay grading via `lean_worksp
 ## Build Summary
 
 - Total tasks: `{manifest['total_tasks']}` (deduplicated across `iter1` and `iter2`;
-  eval overlap and #13487 unrepairable references excluded)
+  eval overlap and unrepairable references excluded)
 - Lean toolchain / grader image: Lean v{manifest['lean_version']} + Mathlib (`{manifest['grader_image']}`)
 - Machine shape: `{manifest['machine_shape']}` (1 Daytona snapshot shared by agent and grader)
 - `tasks.parquet` SHA-256: `{manifest['tasks_parquet_sha256']}`
@@ -500,7 +497,6 @@ def publish_release(
             commit_message="Publish Goedel-Prover-V3 agentic workspace RL tasks",
         )
         revision = commit.oid
-        # Read-back hash verification
         for name in ("tasks.parquet", "README.md", "build_manifest.json"):
             downloaded = Path(
                 hf_hub_download(repo_id=repo, repo_type="dataset", filename=name, revision=revision, token=token)
@@ -576,7 +572,7 @@ def qc(
 @click.option("--manifest", type=click.Path(path_type=Path), required=True)
 @click.option("--qc-report", type=click.Path(path_type=Path), default=None)
 @click.option("--repo", default=DEFAULT_RELEASE_REPO)
-@click.option("--s3-receipt", default=f"{DEFAULT_S3_ROOT}/receipt.json")
+@click.option("--s3-receipt", default=str(StoragePath(DEFAULT_S3_ROOT) / "receipt.json"))
 def publish(tasks: Path, manifest: Path, qc_report: Path | None, repo: str, s3_receipt: str) -> None:
     receipt = publish_release(tasks, manifest, qc_report, repo, s3_receipt)
     click.echo(json.dumps(receipt, indent=2))
@@ -632,7 +628,7 @@ def publish_from_s3(s3_root: str, repo: str) -> None:
             local / "build_manifest.json",
             local / "qc_report.json",
             repo,
-            f"{s3_root.rstrip('/')}/receipt.json",
+            str(root / "receipt.json"),
         )
     click.echo(json.dumps(receipt, indent=2))
 
