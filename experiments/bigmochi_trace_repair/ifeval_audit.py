@@ -179,11 +179,15 @@ def freeze_block3() -> None:
         sleep(90)
 
 
-def final_review_ids(round_name: str) -> set[str]:
+def final_review_families(round_name: str) -> dict[str, str]:
     sample = common.StoragePath(f"{common.OUTPUT}/spotcheck/{round_name}/sample.tar.gz").read_bytes()
     with tarfile.open(fileobj=io.BytesIO(sample), mode="r:gz") as archive:
         with archive.extractfile("manifest.json") as manifest:
-            return {row["rollout_id"] for row in json.load(manifest)["rows"]}
+            return {row["rollout_id"]: row["family"] for row in json.load(manifest)["rows"]}
+
+
+def final_review_ids(round_name: str) -> set[str]:
+    return set(final_review_families(round_name))
 
 
 def freeze_final_block3(
@@ -316,6 +320,41 @@ def package_reviewed_final(defects: frozenset[str]) -> None:
     campaign.package_review(rows, name, campaign.FINAL_SEED + 6, 16, excluded=frozenset(earlier))
 
 
+def quarantine_final_recheck(defects: frozenset[str]) -> None:
+    """Remove reclassified earlier findings without changing the disjoint review sample."""
+    prefix = f"{campaign.ROOT}/block-03"
+    target = common.StoragePath(f"{prefix}/bank.json")
+    bank = json.loads(target.read_text())
+    if bank["status"] != "independent_review_required" or bank["review_round"] != "block-03-final-review-06":
+        raise ValueError("the final draw has not been prepared")
+    earlier = final_review_families("block-03-final-review-02") | final_review_families("block-03-final-review-03")
+    sample = final_review_ids(bank["review_round"])
+    if not defects or not defects <= earlier.keys() or defects & sample or len(sample) != 100:
+        raise ValueError("a reclassified finding is outside the earlier review or overlaps the final draw")
+    removed = defects.intersection(bank["rollout_ids"])
+    kept = [rollout for rollout in bank["rollout_ids"] if rollout not in removed]
+    if not sample <= set(kept):
+        raise ValueError("the final sample differs from the retained bank")
+    families = Counter(bank["by_family"])
+    families.subtract(earlier[rollout] for rollout in removed)
+    if removed:
+        common.StoragePath(f"{prefix}/bank-before-final-recheck.json").write_text(json.dumps(bank))
+        target.write_text(
+            json.dumps(
+                {
+                    **bank,
+                    "count": len(kept),
+                    "rollout_ids": kept,
+                    "by_family": +families,
+                    "checkpoint_by_rollout": {rollout: bank["checkpoint_by_rollout"][rollout] for rollout in kept},
+                }
+            )
+        )
+    print(
+        "FINAL_RECHECK_QUARANTINE", json.dumps({"removed": sorted(removed), "count": len(kept), "families": +families})
+    )
+
+
 def report_final() -> None:
     """Count distinct original outcomes and separate terminal validation reasons."""
     waves = json.loads(common.StoragePath(f"{campaign.ROOT}/plan.json").read_text())["waves"]
@@ -360,6 +399,7 @@ if __name__ == "__main__":
     operation.add_argument("--final-block3", action="store_true")
     operation.add_argument("--report-final", action="store_true")
     operation.add_argument("--package-reviewed-final", action="store_true")
+    operation.add_argument("--quarantine-final-recheck", action="store_true")
     operation.add_argument("--replace-block2", action="store_true")
     parser.add_argument("--review-round", type=int, default=1)
     parser.add_argument("--quarantine", action="append", default=[])
@@ -374,6 +414,8 @@ if __name__ == "__main__":
         freeze_final_block3(frozenset(args.quarantine), args.review_round, risk_audit=args.risk_audit)
     elif args.package_reviewed_final:
         package_reviewed_final(frozenset(args.quarantine))
+    elif args.quarantine_final_recheck:
+        quarantine_final_recheck(frozenset(args.quarantine))
     elif args.report_final:
         report_final()
     elif args.replace_block2:
