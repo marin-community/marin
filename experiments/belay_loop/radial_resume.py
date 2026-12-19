@@ -44,7 +44,7 @@ def after_step(context, state, checkpointer, batch, loss, run_id):
     identity, proof, passed = context
     step = int(state.step)
     verify = os.environ.get("RA19_VERIFY") == "1" and not passed
-    if step == 4 or step % 500 == 0:
+    if step == 4:
         checkpointer.on_step(tree=state, step=step, force=True)
         checkpointer.wait_until_finished()
         marker = dict(identity=identity, step=step, run=run_id)
@@ -54,6 +54,10 @@ def after_step(context, state, checkpointer, batch, loss, run_id):
         print("RA19_SAVED", step, flush=True)
     elif step != 5 or not verify:
         checkpointer.on_step(tree=state, step=step)
+        if checkpointer._last_save_step == step:
+            checkpointer.wait_until_finished()
+            write_json(location("saved"), dict(identity=identity, step=step, run=run_id))
+            print("RA19_SAVED", step, flush=True)
     if step != 5 or not verify:
         return False
     at4 = read_json(location("saved"))["at4"]

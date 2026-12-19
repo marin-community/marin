@@ -2015,6 +2015,13 @@ def ladder(args) -> None:
         "hardware_h100": float(summary["hardware"] == "H100"),
         "resumed": float(bool(summary.get("resumed"))),
     }
+    if "RADIAL_ADAMW_DECAY" in os.environ:
+        metrics["radial_decay"] = float(os.environ["RADIAL_ADAMW_DECAY"])
+        if os.environ.get("RA19_VERIFY") == "1":
+            proof = read_json(store()+"/keep/radial-passed.json")
+            if not proof or not proof.get("at5"):
+                raise RuntimeError("No successful interrupted vs uninterrupted replay")
+            metrics["continuation_verified"] = 1
     if steps == BASELINE_STEPS and args.rung == "d512":
         metrics["diff_vs_belay_baseline"] = summary["paloma_macro_loss"] - BASELINE_PALOMA_MACRO
     if args.variant in ("muonw", "muonc", *LMCA_VARIANTS, *UH_VARIANTS):
