@@ -244,8 +244,8 @@ PENFEVER_ROLLOUTS = (
         cohort_name="minimax-m27-131k",
         teacher="MiniMax-M2.7",
         task_source="llm-verifier-freelancer",
-        hf_dataset_id="penfever/llm-verifier-freelancer-minimax-m27-131k-traces",
-        revision="841748d",
+        hf_dataset_id="open-athena/llm-verifier-freelancer-minimax-m27-131k-traces",
+        revision="9e34d55f7d7dd7759fabaf02421e8d7f8557da58",
     ),
     PenfeverRollout(
         cohort_name="minimax-m27-131k",
@@ -553,8 +553,8 @@ PENFEVER_ROLLOUTS = (
         cohort_name="qwen35-122b-32k",
         teacher="Qwen3.5-122B-A10B-FP8",
         task_source="llm-verifier-freelancer",
-        hf_dataset_id="penfever/llm-verifier-freelancer-qwen3.5-122b-32k-traces",
-        revision="d78bdd3",
+        hf_dataset_id="open-athena/llm-verifier-freelancer-qwen3.5-122b-32k-traces",
+        revision="d31831e4eb9c6ad8a9a6908c22d4cf0a6c3f5d63",
     ),
     PenfeverRollout(
         cohort_name="qwen35-122b-32k",
@@ -828,7 +828,7 @@ PENFEVER_ROLLOUTS = (
         teacher="Qwen3.5-122B-A10B-FP8",
         task_source="exp_rpt_multifile",
         hf_dataset_id="penfever/exp_rpt_multifile-qwen3.5-122b-131k-opencode-traces",
-        revision="5573626",
+        revision="dbe2143",
     ),
     PenfeverRollout(
         cohort_name="qwen35-122b-131k-opencode",
@@ -911,8 +911,8 @@ PENFEVER_ROLLOUTS = (
         cohort_name="qwen35-122b-131k-opencode",
         teacher="Qwen3.5-122B-A10B-FP8",
         task_source="llm-verifier-freelancer",
-        hf_dataset_id="penfever/llm-verifier-freelancer-qwen3.5-122b-131k-opencode-traces",
-        revision="5c5f51e",
+        hf_dataset_id="open-athena/llm-verifier-freelancer-qwen3.5-122b-131k-opencode-traces",
+        revision="eabab5826f31e576642b09b6ce78239df2cc5a0f",
     ),
     PenfeverRollout(
         cohort_name="qwen35-122b-131k-opencode",

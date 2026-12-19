@@ -33,6 +33,11 @@ review and every mark hangs off two shared upstream steps. :func:`quality` is th
 bucket step over the pinned scores and types, so its path recomputes from that
 step's identity.
 
+Two penfever sources keep every stage at the run the corpus was built from,
+recorded in :data:`_PINNED_SOURCE_LEAVES`: their recreated Hub repositories no
+longer carry the document ids the pinned scores and embeddings were built from,
+so a fresh normalize cannot feed the bucket step until they are rescored.
+
 All paths resolve against ``MARIN_PREFIX``. CoreWeave Datakit has one storage
 root, ``s3://marin-us-east-02a/marin``; use it regardless of worker placement.
 """
@@ -120,33 +125,51 @@ NEMOTRON_TOKENIZER = TokenizerPin(
 # which point #8100 had bumped TOKENIZED_ATTR_DATA_VERSION to 4. Its outputs sit at
 # the current version, under either tokenizer.
 #
-# The penfever-traces license repin moved the normalize hash of every source it
-# repinned, and those were normalized, tokenized under both tokenizers, minhashed
-# and bucketed again after both fleet runs, at version 4. Sources in
-# :data:`_HELD_PENFEVER_SOURCES` kept their pre-repin revision and still read the
-# fleet runs' leaves.
+# The penfever-traces license repin moved the normalize hash of every penfever
+# source, so each one was normalized, tokenized under both tokenizers, minhashed
+# and bucketed again after both fleet runs, at version 4.
 _RETOKENIZED_ARTIFACT_VERSION = 4
-
-# Penfever sources whose hero leaves cannot be re-derived and stay at the versions
-# the fleet runs wrote. The three llm-verifier-freelancer Hub repositories answer
-# a repository-level 404 for both the old and the new revision with the ingest
-# credential; the fourth source's license commit changed its data, so no scores
-# exist for it at the new pin.
-_HELD_PENFEVER_SOURCES = frozenset(
-    {
-        "penfever-traces/minimax-m27-131k/llm-verifier-freelancer",
-        "penfever-traces/qwen35-122b-32k/llm-verifier-freelancer",
-        "penfever-traces/qwen35-122b-131k-opencode/llm-verifier-freelancer",
-        "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile",
-    }
-)
 _ARTIFACT_VERSION_OVERRIDES = {
     "common-crawl-focus-2026-22": _RETOKENIZED_ARTIFACT_VERSION,
-    **{
-        name: _RETOKENIZED_ARTIFACT_VERSION
-        for name in penfever_rollouts_normalize_steps()
-        if name not in _HELD_PENFEVER_SOURCES
-    },
+    **{name: _RETOKENIZED_ARTIFACT_VERSION for name in penfever_rollouts_normalize_steps()},
+}
+
+# Hero leaves that stay at the pre-repin run. These two sources were repinned for
+# their license, but their new data no longer carries the document ids the pinned
+# fusion scores and Harrier embeddings were built from -- one changed its text with
+# the same 7,396 documents, the other grew from 102 to 4,874 documents -- so
+# re-deriving their stages would need a full GPU rescore first.
+_PINNED_SOURCE_LEAVES = {
+    "normalized/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
+        "normalized/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_8f3e0e19"
+    ),
+    "minhash/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
+        "datakit/minhash/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_32f635c8"
+    ),
+    "tokenize.marin/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
+        "datakit/tokenize/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_6e65b2bf"
+    ),
+    "tokenize.nemotron/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
+        "datakit/tokenize/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_496c2711"
+    ),
+    "quality/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
+        "datakit/quality/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_456e5138"
+    ),
+    "normalized/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
+        "normalized/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_707a9700"
+    ),
+    "minhash/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
+        "datakit/minhash/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_c8a33f18"
+    ),
+    "tokenize.marin/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
+        "datakit/tokenize/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_e15d97fa"
+    ),
+    "tokenize.nemotron/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
+        "datakit/tokenize/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_30fd57ef"
+    ),
+    "quality/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
+        "datakit/quality/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_abc94ca9"
+    ),
 }
 
 DOMAIN_CLUSTER_ASSIGNMENT_PATH = "datakit/cluster/domain/v1/harrier-all-sources-10m/train_fe81b456"
@@ -215,6 +238,12 @@ def _read_only(step: StepSpec) -> StepSpec:
     return replace(step, fn=_refuse_to_run)
 
 
+def _pinned_leaf(key: str, step: StepSpec) -> StepSpec:
+    """``step``, or the pre-repin leaf recorded for ``key`` when one is held."""
+    path = _PINNED_SOURCE_LEAVES.get(key)
+    return step if path is None else _frozen_step(f"hero/held/{key}", path)
+
+
 def source_names() -> list[str]:
     """Every registered Datakit source name, sorted."""
     return sorted(all_sources())
@@ -226,7 +255,7 @@ def _normalize_step(source: str) -> StepSpec:
 
 def normalized(source: str) -> StepSpec:
     """Return the normalized dataset for ``source``, as current code resolves it."""
-    return _read_only(_normalize_step(source))
+    return _read_only(_pinned_leaf(f"normalized/{source}", _normalize_step(source)))
 
 
 def tokenize_step_for(source: str, tokenizer: TokenizerPin) -> StepSpec:
@@ -250,13 +279,16 @@ def tokenized(source: str, tokenizer: TokenizerPin = NEMOTRON_TOKENIZER) -> Step
     """Return the tokenized attributes for ``source`` under ``tokenizer``."""
     step = tokenize_step_for(source, tokenizer)
     version = _ARTIFACT_VERSION_OVERRIDES.get(source, tokenizer.artifact_version)
-    return _read_only(replace(step, hash_attrs={**step.hash_attrs, "artifact_version": version}))
+    stage = "tokenize.nemotron" if tokenizer == NEMOTRON_TOKENIZER else "tokenize.marin"
+    return _read_only(
+        _pinned_leaf(f"{stage}/{source}", replace(step, hash_attrs={**step.hash_attrs, "artifact_version": version}))
+    )
 
 
 def minhash(source: str) -> StepSpec:
     """Return the MinHash signatures for ``source``, keyed off its normalized output."""
     steps = zephyr_datakit_steps({source: _normalize_step(source)})
-    return _read_only(steps.minhash[source])
+    return _read_only(_pinned_leaf(f"minhash/{source}", steps.minhash[source]))
 
 
 def fusion_scores(source: str, quality_model: QualityPin = NEMOTRON_88K) -> StepSpec:
@@ -311,7 +343,7 @@ def quality(source: str, quality_model: QualityPin = NEMOTRON_88K) -> StepSpec:
     calibrated ``score`` and ``quality_bucket``. Its identity is the step's own, so
     a refit calibration or a repointed input moves the path.
     """
-    return _read_only(quality_step_for(source, quality_model))
+    return _read_only(_pinned_leaf(f"quality/{source}", quality_step_for(source, quality_model)))
 
 
 def decontaminated(source: str) -> StepSpec:
@@ -381,7 +413,6 @@ def all_paths() -> dict[str, str]:
     path fails there instead of silently repointing whoever reads it.
     """
     sources = select_sources(None)
-    minhash_steps = zephyr_datakit_steps(sources).minhash
     paths = {
         "domain_cluster_assignment": domain_cluster_assignment().output_path,
         "exact_dups": exact_dups().output_path,
@@ -389,8 +420,8 @@ def all_paths() -> dict[str, str]:
         "verified_fuzzy_dups": verified_fuzzy_dups().output_path,
     }
     for source in sorted(sources):
-        paths[f"normalized/{source}"] = _read_only(sources[source]).output_path
-        paths[f"minhash/{source}"] = _read_only(minhash_steps[source]).output_path
+        paths[f"normalized/{source}"] = normalized(source).output_path
+        paths[f"minhash/{source}"] = minhash(source).output_path
         paths[f"decontam/{source}"] = decontaminated(source).output_path
         paths[f"tokenize.marin/{source}"] = tokenized(source, MARIN_TOKENIZER).output_path
         paths[f"tokenize.nemotron/{source}"] = tokenized(source, NEMOTRON_TOKENIZER).output_path
