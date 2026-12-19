@@ -263,7 +263,8 @@ def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(t
     monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
 
     options = PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())
-    artifact = run(sealed.import_sealed_release(_source(sealed.import_sealed_release, 2), options))[0]
+    source = _source(sealed.import_sealed_release, 2)
+    artifact = run(prebuilt.import_canonical_prebuilt(source, options, read_task=sealed.sealed_task))[0]
     admitted = pq.read_table(next((Path(artifact.path) / "final").glob("*.parquet"))).to_pylist()
     tasks = [TaskSpec.model_validate_json(row["task_json"]) for row in admitted]
     assert [task.id for task in tasks] == ["a", "b"]

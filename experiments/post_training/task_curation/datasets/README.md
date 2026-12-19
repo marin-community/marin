@@ -81,6 +81,7 @@ ones stay out of `final/`.
 | [tasktrove/python_tests.py](tasktrove/python_tests.py) | TaskTrove Python unit-test sources as one table, graded by pytest. |
 | [tasktrove/nl2bash.py](tasktrove/nl2bash.py) | TaskTrove shell tasks, graded by an output checker. |
 | [tasktrove/repositories.py](tasktrove/repositories.py) | TaskTrove SWE repositories; no agent image covers their per-task repositories. |
+| [swe_rebench_v2/sealed.py](swe_rebench_v2/sealed.py) | The sealed SWE-rebench V2.1 release. The importer verifies each base-only checkout and lowers the Harbor wrapper to a TaskSpec with its package grader. The final view excludes repositories from the pinned SWE-bench evaluation inventories. |
 | [tasktrove/structured_outputs.py](tasktrove/structured_outputs.py), [tasktrove/instruction_following.py](tasktrove/instruction_following.py) | Structured format and grounding checks; instruction-following constraints. |
 | [tasktrove/math.py](tasktrove/math.py) | TaskTrove math, graded by verifyit's `math` mode in the grader sandbox; source scorer parity is not guaranteed. |
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
@@ -92,6 +93,15 @@ TaskTrove judged, open-QA and MultiChallenge declarations use VerifyIT judges
 and have no controls. Reviewed runs record skipped verification and can admit
 kept rows. See the [verification reference](../../../../docs/references/task-curation.md#graders-and-controls)
 when adding a control to a judge-graded source.
+
+## SWE-rebench evaluation holdouts
+
+Run `uv run python -m experiments.post_training.task_curation.datasets.swe_rebench_v2.eval_overlap`
+to rebuild the repository holdouts from the pinned SWE-bench, Lite, Verified,
+Multilingual, Pro and Science inventories. Each match produces an
+`eval_repo_overlap` rejection in the normalization view and stays out of
+`final/`. The final view contains the runnable TaskSpecs. The artifact also
+retains the published input parquet for provenance.
 
 ## Sources without conversion recipes
 

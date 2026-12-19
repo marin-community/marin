@@ -96,6 +96,18 @@ def repaired_bash_setup(command: str) -> str:
     return shlex.join(["bash", "-c", base_only_setup(script)])
 
 
+def base_only_repository(command: str) -> str:
+    """Verify the released base-only checkout and return its normalized GitHub repository."""
+    script = _unwrap_bash_c(command)
+    matches = [] if script is None else list(BASE_ONLY_CHECKOUT.finditer(script))
+    if len(matches) != 1:
+        raise ValueError("Expected exactly one canonical base-only SWE-rebench checkout")
+    assert script is not None
+    url = matches[0]["url"]
+    _assert_no_target_clone(script, url)
+    return url.removeprefix("https://github.com/").removesuffix(".git").lower()
+
+
 def ensure_base_only_setup(command: str) -> str:
     """Enforce a base-only checkout for a sealed setup command.
 

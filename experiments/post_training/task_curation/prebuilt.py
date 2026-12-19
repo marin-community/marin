@@ -1,24 +1,25 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Import an already-published TaskCompendium cohort as a runnable source.
+"""Import a published TaskCompendium cohort as a runnable source.
 
 A converted dataset is published once and then read back, never regenerated: the
 published revision is the artifact a reader and a run both consume. This stage
 downloads the pinned revision through the cached Hugging Face login, validates every
 row as a task spec under the admission predicates, and records what it admitted.
 
-It converts nothing, so it cannot improve on the published cohort's review; the
-source's oversight level and evidence describe the qualification the publish recorded.
+Sources that publish native wrappers supply a reader to lower them and can screen
+the resulting tasks before admission. The source's oversight level and evidence
+describe the qualification the publisher recorded.
 """
 
 import hashlib
 import itertools
 import json
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -31,7 +32,7 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
-from taskcompendium.pipeline.models import SourceStatus
+from taskcompendium.pipeline.models import ImportRejection, SourceStatus
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
@@ -51,6 +52,7 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    sha256: str | None = None
 
     @property
     def dataset(self) -> SourceReference:
@@ -68,9 +70,15 @@ ROW_BATCH = 256
 
 ReadTask = Callable[[str], TaskSpec]
 """Reads the task spec from a published row's task-spec document."""
+RejectTask = Callable[[TaskSpec], ImportRejection | None]
 
 
-def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.model_validate_json) -> str:
+def canonical_cohort(
+    config: PrebuiltCohort,
+    read_task: ReadTask = TaskSpec.model_validate_json,
+    *,
+    input_root: str | None = None,
+) -> str:
     """Download a cohort published as canonical task specs, validating every row.
 
     Rows carrying data this schema never defined fail validation; only their sibling-publisher
@@ -79,14 +87,21 @@ def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.mode
     document. A cohort whose size differs from the recorded count fails here: admitting it would
     put tasks into training the published cohort never held.
     """
-    local = Path(
-        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
-    )
+    if input_root is None:
+        published = StoragePath(
+            hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
+        )
+    else:
+        if config.sha256 is None:
+            raise ValueError(f"A staged cohort requires a pinned SHA-256: {config.name}")
+        published = StoragePath(input_root) / TASKS_FILENAME
+    if config.sha256 is not None and file_sha256(published) != config.sha256:
+        raise ValueError(f"Published cohort differs from its pinned SHA-256: {config.name}")
     seen = set()
-    for row in _table_rows(local):
-        task = read_task(row[TASK_SPEC_COLUMN])
+    for row in _table_rows(published):
         if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
-            raise ValueError(f"Published task differs from its recorded hash: {task.id}")
+            raise ValueError(f"Published task differs from its recorded hash: {row.get('path')}")
+        task = read_task(row[TASK_SPEC_COLUMN])
         if task.id in seen:
             raise ValueError(f"Duplicate published task: {task.id}")
         seen.add(task.id)
@@ -95,7 +110,7 @@ def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.mode
             raise ValueError(f"{task.id}: {reason}")
     if len(seen) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(seen)} rows, expected {config.expected_rows}")
-    return str(local)
+    return str(published)
 
 
 def import_cohort(config: PrebuiltCohort) -> str:
@@ -105,7 +120,7 @@ def import_cohort(config: PrebuiltCohort) -> str:
     recorded count, fails here: admitting it would put tasks into training that the
     published cohort never qualified.
     """
-    local = Path(
+    local = StoragePath(
         hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
     )
     row_count = 0
@@ -142,13 +157,13 @@ def _qualified_name(function: Callable) -> str:
     return f"{function.__module__}.{function.__qualname__}"
 
 
-def _lowered_rows(local: Path) -> Iterator[tuple[TaskSpec, str | None]]:
+def _lowered_rows(local: StoragePath) -> Iterator[tuple[TaskSpec, str | None]]:
     """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
     for row in _table_rows(local):
         yield LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"]
 
 
-def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
+def _canonical_rows(local: StoragePath, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
     """Each canonical task spec, with the package path it was published from if the cohort records one.
 
     ``canonical_cohort`` already validated the rows under the admission predicates.
@@ -157,9 +172,10 @@ def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[TaskSpec
         yield read_task(row[TASK_SPEC_COLUMN]), row.get("path")
 
 
-def _table_rows(local: Path) -> Iterator[dict]:
-    for batch in pq.ParquetFile(local).iter_batches(batch_size=ROW_BATCH):
-        yield from batch.to_pylist()
+def _table_rows(local: StoragePath) -> Iterator[dict]:
+    with local.open("rb") as stream:
+        for batch in pq.ParquetFile(stream).iter_batches(batch_size=ROW_BATCH):
+            yield from batch.to_pylist()
 
 
 def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
@@ -171,14 +187,17 @@ def import_canonical_prebuilt(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
     read_task: ReadTask = TaskSpec.model_validate_json,
+    *,
+    reject_task: RejectTask | None = None,
 ) -> ArtifactStep[CampaignArtifact]:
-    """Read a cohort published as canonical task specs back and admit its tasks."""
+    """Read a canonical cohort and admit the tasks that pass the source's rejection policy."""
     return _prebuilt_artifact(
         source,
         options,
-        partial(canonical_cohort, read_task=read_task),
+        partial(canonical_cohort, read_task=read_task, input_root=options.inputs.root),
         partial(_canonical_rows, read_task=read_task),
         _qualified_name(read_task),
+        reject_task=reject_task,
     )
 
 
@@ -186,8 +205,10 @@ def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
     import_cohort_rows: Callable[[PrebuiltCohort], str],
-    read_rows: Callable[[Path], Iterator[tuple[TaskSpec, str | None]]],
+    read_rows: Callable[[StoragePath], Iterator[tuple[TaskSpec, str | None]]],
     reader: str,
+    *,
+    reject_task: RejectTask | None = None,
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
     if EXCLUDED_TAG in source.info.tags:
@@ -198,31 +219,48 @@ def _prebuilt_artifact(
         raise ValueError(f"A published cohort is imported for admission, not for a quick pass: {source.name}")
 
     def build_config(context) -> PrebuiltImport:
-        return PrebuiltImport(context.output_path, config, options.mode, reader)
+        policy = reader if reject_task is None else f"{reader} with {_qualified_name(reject_task)}"
+        return PrebuiltImport(context.output_path, config, options.mode, policy)
 
     def run(invocation: PrebuiltImport) -> CampaignArtifact:
-        local = Path(import_cohort_rows(invocation.cohort))
+        local = StoragePath(import_cohort_rows(invocation.cohort))
         destination = StoragePath(invocation.output_path)
         destination.mkdirs(exist_ok=True)
         tasks_path = destination / TASKS_FILENAME
-        tasks_path.upload_from(str(local))
+        copy(str(local), str(tasks_path))
         admitted = 0
+        rejections: Counter[str] = Counter()
         normalized, final = (destination / view / "part-00000.parquet" for view in ("normalize", "final"))
         for path in (normalized, final):
             path.parent.mkdirs(exist_ok=True)
-        with normalized.open("wb") as handle, pq.ParquetWriter(handle, NORMALIZED_SCHEMA) as writer:
+        with (
+            normalized.open("wb") as normalized_handle,
+            final.open("wb") as final_handle,
+            pq.ParquetWriter(normalized_handle, NORMALIZED_SCHEMA) as normalized_writer,
+            pq.ParquetWriter(final_handle, NORMALIZED_SCHEMA) as final_writer,
+        ):
             for batch in itertools.batched(read_rows(local), ROW_BATCH):
-                rows = [normalization_columns(task.id, task.source, task, None, (), path) for task, path in batch]
-                writer.write_table(pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA))
-                admitted += len(rows)
-        copy(str(normalized), str(final))
+                rows = []
+                for task, path in batch:
+                    rejection = reject_task(task) if reject_task is not None else None
+                    if rejection is not None:
+                        rejections[rejection.reason] += 1
+                    rows.append(
+                        normalization_columns(
+                            task.id, task.source, task if rejection is None else None, rejection, (), path
+                        )
+                    )
+                accepted = [row for row in rows if row["task_json"] is not None]
+                normalized_writer.write_table(pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA))
+                final_writer.write_table(pa.Table.from_pylist(accepted, schema=NORMALIZED_SCHEMA))
+                admitted += len(accepted)
         manifest = {
             "mode": invocation.mode.value,
             "intended_use": "train",
-            "input_rows": admitted,
+            "input_rows": admitted + sum(rejections.values()),
             "converted_rows": admitted,
             "admitted_rows": admitted,
-            "rejections": {},
+            "rejections": dict(rejections),
             "status": "completed",
             "repo": config.repo,
             "revision": config.revision,
@@ -234,7 +272,7 @@ def _prebuilt_artifact(
             status="completed",
             result=PipelineResult(
                 status=SourceStatus.COMPLETED,
-                outputs={"tasks": str(destination / TASKS_FILENAME)},
+                outputs={"tasks": str(tasks_path), "normalize": str(normalized.parent), "final": str(final.parent)},
                 evidence={"manifest": str(destination / "manifest.json")},
                 stages=("download", "validate"),
             ),
