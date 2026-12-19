@@ -80,7 +80,10 @@ def machine_requests(
                 resources=task.resources.all + task.resources.worker,
             )
         )
-    if (environment := _verifier_environment(task)) is not None:
+    environment = _verifier_environment(task)
+    if environment is None and spec.verifier_machine is not None:
+        raise ValueError("The task's grader does not use a verifier machine")
+    if environment is not None:
         if spec.verifier_machine is None:
             raise ValueError("A grader with an environment requires a verifier machine")
         requests.append(
@@ -99,7 +102,6 @@ def validate_spec(
     task = spec.task
     grader = task.grader
     judge = grades_with_judge(grader)
-    grader_environment = _verifier_environment(task)
     if judge:
         judge_connection(spec)
         if task.answer_type not in CONVERSATION_ANSWERS | {AnswerType.FILE}:
@@ -108,10 +110,6 @@ def validate_spec(
             )
     if task.answer_type == AnswerType.STATE and not isinstance(grader, NoGrader):
         raise NotImplementedError("The engine does not capture a state answer, so it cannot grade one")
-    if grader_environment is not None and spec.verifier_machine is None:
-        raise ValueError("A grader with an environment requires a verifier machine")
-    if grader_environment is None and spec.verifier_machine is not None:
-        raise ValueError("The task's grader does not use a verifier machine")
     if required_capabilities and spec.task_machine is None:
         raise ValueError("The harness requires a task machine")
     for request in machine_requests(spec, required_capabilities=required_capabilities):

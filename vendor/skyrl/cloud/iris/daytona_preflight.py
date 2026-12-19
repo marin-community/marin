@@ -7,21 +7,21 @@ from typing import Any
 
 import pyarrow.parquet as pq
 from omegaconf import DictConfig, OmegaConf
-from rolloutengine.agents.pi.agent import PI_HARNESS
-from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS
+from rolloutengine.harness.core import Harness
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from rolloutengine.validation import machine_requests
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.deployment import ShellboxConfig
-from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
 from shellbox.machine import Backend, MachineCapability
 
 from cloud.iris.rl_config_translation import CHECKPOINT_EXPORT_ENTRYPOINT, RL_ENTRYPOINTS, RLEntrypoint
+from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from marinskyrl.remote_io import filesystem_and_path
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import shellbox_configs
 from marinskyrl.task_sources import DirectoryDataSource, data_source
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
+from skyrl_train.config.utils import generation_context_limit
 from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, canonical_row_task, source_row_task
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ ROUTING_BATCH_SIZE = 256
 
 
 def _task_specs(sources: Sequence[Mapping[str, Any]], sessions: Mapping[str, Any]) -> Iterator[TaskRolloutSpec]:
-    """Read the same pinned task rows as the worker, without staging or tokenizing prompts."""
+    """Yield lowered rollout specs from pinned Parquet task sources."""
     for fields in sources:
         source = data_source(fields)
         if not isinstance(source, DirectoryDataSource):
@@ -54,8 +54,25 @@ def _task_specs(sources: Sequence[Mapping[str, Any]], sessions: Mapping[str, Any
                     yield source_row_task(row, index, source_name=uri, environment_configs=sessions)
 
 
+async def _no_tokenization(_payload: dict[str, Any]) -> Any:
+    raise RuntimeError("Snapshot preflight cannot tokenize model requests")
+
+
+def _agent_harnesses(config: DictConfig, sessions: Mapping[str, Any]) -> dict[str, Harness]:
+    settings = sessions.get("agent_harnesses")
+    if not settings:
+        return {}
+    generator = config.skyrl.generator
+    return TaskAgentHarnesses(AgentHarnessSettings.model_validate(settings), _no_tokenization).bind(
+        generation_context_limit(generator), int(generator.sampling_params.max_generate_length)
+    )
+
+
 def _uses_daytona_snapshots(
-    sources: Sequence[Mapping[str, Any]], sessions: Mapping[str, Any], deployment: ShellboxConfig
+    sources: Sequence[Mapping[str, Any]],
+    sessions: Mapping[str, Any],
+    deployment: ShellboxConfig,
+    harnesses: Mapping[str, Harness],
 ) -> bool:
     if not sources:
         return False
@@ -63,11 +80,8 @@ def _uses_daytona_snapshots(
     rows = _task_specs(sources, sessions)
     try:
         for spec in rows:
-            capabilities = (
-                HTTP_SERVICE_CAPABILITIES
-                if spec.harness in {PI_HARNESS, WORKER_PI_HARNESS}
-                else MachineCapability.NONE
-            )
+            harness = harnesses.get(spec.harness)
+            capabilities = MachineCapability.NONE if harness is None else harness.required_machine_capabilities
             if any(
                 context.primary_backend(request) == Backend.DAYTONA
                 for request in machine_requests(spec, required_capabilities=capabilities)
@@ -86,10 +100,15 @@ def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
     assert isinstance(sessions, dict)
     training, evaluation = shellbox_configs(sessions)
     generation = config.runtime.entrypoint == RL_ENTRYPOINTS[RLEntrypoint.GENERATE]
-    if not generation and (credential := training.daytona_snapshot_credential()):
-        if _uses_daytona_snapshots(config.inputs.train_data, sessions, training):
-            yield credential
-    if credential := evaluation.daytona_snapshot_credential():
+    training_key = None if generation else training.daytona_snapshot_credential()
+    evaluation_key = evaluation.daytona_snapshot_credential()
+    if training_key is None and evaluation_key is None:
+        return
+    harnesses = _agent_harnesses(config, sessions)
+    if training_key is not None:
+        if _uses_daytona_snapshots(config.inputs.train_data, sessions, training, harnesses):
+            yield training_key
+    if evaluation_key is not None:
         trainer = config.skyrl.trainer
         extra_evals = config.inputs.get("evaluation_data") or {}
         probe = trainer.get("mismatch_probe") or {}
@@ -99,8 +118,8 @@ def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
         )
         sources = list(config.inputs.validation_data) if use_validation else []
         sources.extend(source for group in extra_evals.values() for source in group)
-        if _uses_daytona_snapshots(sources, sessions, evaluation):
-            yield credential
+        if _uses_daytona_snapshots(sources, sessions, evaluation, harnesses):
+            yield evaluation_key
 
 
 async def _purge_accounts(credentials: Sequence[str], secrets: Mapping[str, str]) -> None:
