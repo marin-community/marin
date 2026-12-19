@@ -11,20 +11,32 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      labeled `marin.oa.dev/control-plane=true` and `cks.coreweave.cloud/system-critical=true`,
      tainted `marin.oa.dev/control-plane=true:NoSchedule`, and intentionally omitting
      `iris.kueue=true` so Kueue/Iris GPU and CPU task pods never land on control-plane nodes.
-   - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`) labeled
+   - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`, `postgres`, `marina`) labeled
      `marin.oa.dev/plane=control-plane`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
-     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`, `traefik`, and
-       `openbao`; TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
-     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
-     - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
-     - `grafana`: TCP 8080 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
-       `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, and public HTTPS (443 excluding
-       RFC1918 and link-local ranges).
+     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`,
+       `postgres`, `marina`, `traefik`, `openbao`, and pods with `app: iris-controller` in `iris`.
+       Iris tasks use HTTPS through Traefik. Only pods in `openbao` can use TCP 8201.
+     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `marina` pods labeled
+       `app: marina`. Grafana reaches the hub through Cloudflare and `traefik`.
+     - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, `grafana`, and
+       `marina` pods labeled `app: marina` or `app: marina-hourly`.
+     - `grafana`: TCP 8080 ingress only from `traefik`; default-deny egress. The
+       `CiliumNetworkPolicy` `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
+       is the only egress allow policy.
      - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
        public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
        `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
-       blocking Loom sessions from reaching the K8s API server or `iris` task pods.
+       blocking Loom sessions from reaching the K8s API server, `postgres`, or `iris` task pods.
+     - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
+       TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG admission
+       webhooks; egress allows self, CoreDNS, K8s API (6443), `openbao:8200`, and public HTTPS
+       (443 excluding RFC1918 and link-local) for Barman S3 backups.
+     - `marina`: TCP 8080 ingress from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01 solver;
+       baseline egress allows CoreDNS, `postgres:5432`, `openbao:8200`, and public HTTPS (443
+       excluding RFC1918 and link-local); `iris-hub:10000` and `finelog-hub:10001` egress is
+       restricted to `app: marina` (with `finelog-hub:10001` also permitted for
+       `app: marina-hourly`), never `app: marina-public-applets`.
 2. **OpenBao HA + VSO + S3 Raft Backups (`openbao.py`)**
    - `openbao` Helm release (`0.30.8`, 3-node HA integrated Raft) pinned to control-plane nodes
      with hostname anti-affinity, JSON logging, UI enabled (cluster-internal only, accessed over
@@ -61,18 +73,28 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      short-lived certificates replacing CRL revocation and the public internal root CA synced
      from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
-   - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
-     explicit allowlist) and Service Token policy (`iris-grafana`).
+   - `iris.oa.dev` self-hosted Access application (24h session) with three reusable Access
+     policies, in precedence order: `iris - Allow humans (openathena.ai)` (domain only),
+     `iris - Allow external collaborators` (the `irisAllowedPrincipals` addresses), and
+     `iris - Service Auth (machine callers)` (`iris-grafana`, `iris-marina`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
-   - `grafana.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
-     explicit allowlist).
+   - `grafana.oa.dev` uses domain-only human SSO with an 8h session.
+   - `marina.oa.dev` self-hosted Access application (8h session): protects `marina.oa.dev`,
+     `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`, and `filer.marina.oa.dev` under one
+     shared `aud` claim with human SSO (`openathena.ai` + explicit allowlist) and Service Token
+     policy (`marina-loom`). Public unauthenticated applet hosts
+     (`public.applets.marina.oa.dev`, `atlas.oa.dev`) remain outside Cloudflare Access.
    - `openbao.oa.dev` is DNS-only (`proxied=False`) and is not fronted by Cloudflare Access;
      Traefik restricts it to allowlisted HTTPS machine/CLI paths while UI and admin APIs require
      `kubectl port-forward`.
    - Control-plane DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`,
-     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`), and `grafana.oa.dev`
-     is independently gated by `enableGrafanaCutover: false` until explicit cutover.
+     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`). `grafana.oa.dev`
+     has its own gate, `enableGrafanaCutover`, which is `true` on `cw-us-east-02a`: the proxied
+     CNAME was set in the Cloudflare dashboard and imported into the stack state. Marina's 7
+     proxied hosts (`marina.oa.dev`, `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`,
+     `filer.marina.oa.dev`, `public.applets.marina.oa.dev`, `atlas.oa.dev`) are independently
+     gated by `enableMarinaCutover: false` until explicit cutover.
 
 ## Prerequisites & CoreWeave S3 State Backend
 
@@ -120,7 +142,14 @@ rm -f /tmp/state.json
 
 ## Deploy Procedure
 
-1. Populate any non-`openathena.ai` `irisAllowedEmails` in `Pulumi.cw-us-east-02a.yaml`.
+1. In `Pulumi.cw-us-east-02a.yaml`, list approved directory IDs separately under
+   `irisAllowedPrincipals` for Iris and `marinaAllowedPrincipals` for Marina. Each ID
+   in either list needs an explicit `user` role in
+   [the hub config](../../lib/iris/config/marin.yaml). Preview and apply read the hub's
+   synced principal directory using the stack's Kubernetes context. For a fresh cluster,
+   leave both lists empty until VSO syncs the directory. Set scheduling limits on the hub
+   and grant submission separately on each approved spoke. Iris addresses go only to the
+   `iris - Allow external collaborators` policy. Do not add them to the domain policy.
 2. Preview and apply with `enableDnsCutover: false`:
 
 ```bash
@@ -220,6 +249,86 @@ validation against the `cw-us-east-02a` Traefik LoadBalancer:
    4 protected `cloudflare:DnsRecord` creates (`iris.oa.dev` proxied for Cloudflare Access;
    `openbao.oa.dev`, `finelog.oa.dev`, and `loom.oa.dev` DNS-only).
 4. Apply with `pulumi -C infra/control-plane up --stack cw-us-east-02a`.
+
+Grafana (`enableGrafanaCutover`) and Marina (`enableMarinaCutover`) follow the same independent
+gating model so each service can cut over on its own schedule.
+
+### Marina DNS Cutover (Import & Rollback)
+
+The 7 Marina hostnames (`marina.oa.dev`, `echo.oa.dev`, `evaldash.oa.dev`,
+`applets.marina.oa.dev`, `filer.marina.oa.dev`, `public.applets.marina.oa.dev`, and
+`atlas.oa.dev`) have existing Cloudflare CNAME records pointing at `ghs.googlehosted.com`.
+Import them into Pulumi state before applying `enableMarinaCutover: "true"` so Pulumi updates
+each target in place with zero DNS gap:
+
+1. **Snapshot existing Cloudflare records** (record ID, name, content/target, proxied, TTL) for
+   all 7 hosts before touching Pulumi:
+
+   ```bash
+   ZONE_ID="169959d6aafcbfd77764b8efafa3a509"
+   curl -fsS "https://api.cloudflare.com/client/v4/zones/${ZONE_ID}/dns_records?type=CNAME&per_page=100" \
+     -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+     | jq -r '.result[] | select(.name | IN(
+         "marina.oa.dev","echo.oa.dev","evaldash.oa.dev",
+         "applets.marina.oa.dev","filer.marina.oa.dev",
+         "public.applets.marina.oa.dev","atlas.oa.dev"
+       )) | [.id, .name, .content, .proxied, .ttl] | @tsv'
+   ```
+
+2. **Flip `enableMarinaCutover` and import all 7 CNAMEs** into their `cloudflare:index/dnsRecord:DnsRecord`
+   resources (`dns-cname-marina`, `dns-cname-marina-echo`, `dns-cname-marina-evaldash`,
+   `dns-cname-marina-applets`, `dns-cname-marina-filer`, `dns-cname-marina-public-applets`,
+   `dns-cname-marina-atlas`). Set `marin-control-plane:enableMarinaCutover: "true"` in
+   `Pulumi.cw-us-east-02a.yaml`, confirm the parent and provider URNs with
+   `pulumi -C infra/control-plane stack --stack cw-us-east-02a --show-urns`, and import each
+   record (repeat for all 7 `<resource-name>` / `<record-id>` pairs):
+
+   ```bash
+   PARENT_URN="urn:pulumi:cw-us-east-02a::marin-control-plane::marin:control-plane:CloudflareAccess::cloudflare-access"
+   PROVIDER_URN="urn:pulumi:cw-us-east-02a::marin-control-plane::marin:control-plane:CloudflareAccess\$pulumi:providers:cloudflare::cloudflare"
+
+   # Map each host to its Pulumi resource name and recorded Cloudflare record ID:
+   #   marina.oa.dev                -> dns-cname-marina
+   #   echo.oa.dev                  -> dns-cname-marina-echo
+   #   evaldash.oa.dev              -> dns-cname-marina-evaldash
+   #   applets.marina.oa.dev        -> dns-cname-marina-applets
+   #   filer.marina.oa.dev          -> dns-cname-marina-filer
+   #   public.applets.marina.oa.dev -> dns-cname-marina-public-applets
+   #   atlas.oa.dev                 -> dns-cname-marina-atlas
+   pulumi -C infra/control-plane import --stack cw-us-east-02a \
+     'cloudflare:index/dnsRecord:DnsRecord' '<resource-name>' "${ZONE_ID}/<record-id>" \
+     --parent "parent=${PARENT_URN}" \
+     --provider "cloudflare=${PROVIDER_URN}" \
+     --generate-code=false
+   ```
+
+3. **Preview and apply the in-place cutover**:
+
+   ```bash
+   pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff
+   pulumi -C infra/control-plane up --stack cw-us-east-02a
+   ```
+
+   Confirm `preview --diff` shows **7 in-place updates** (`ghs.googlehosted.com` ->
+   `traefikTarget`, `proxied=true`, `ttl=1`) with no creates or replaces before running `up`.
+
+4. **Rollback**:
+   - **Immediate recovery:** Point all 7 CNAMEs back to `ghs.googlehosted.com` (restoring the
+     pre-cutover targets/proxy settings captured in step 1) in the Cloudflare Dashboard or via
+     `PATCH /client/v4/zones/${ZONE_ID}/dns_records/${RECORD_ID}`.
+   - **If reverting `enableMarinaCutover: "false"` in Pulumi:** Each `dns-cname-marina*` resource
+     has `protect=True`, so flipping the flag alone fails `pulumi up` rather than deleting live
+     DNS records. Do **not** unprotect and run `pulumi up` (which would delete the Cloudflare
+     records). Instead, detach the 7 records from Pulumi state without modifying Cloudflare, then
+     set `enableMarinaCutover: "false"` and confirm `pulumi preview --diff` plans no DNS deletes:
+
+     ```bash
+     for key in marina marina-echo marina-evaldash marina-applets marina-filer marina-public-applets marina-atlas; do
+       URN="urn:pulumi:cw-us-east-02a::marin-control-plane::marin:control-plane:CloudflareAccess\$cloudflare:index/dnsRecord:DnsRecord::dns-cname-${key}"
+       pulumi -C infra/control-plane state unprotect --stack cw-us-east-02a --yes "${URN}"
+       pulumi -C infra/control-plane state delete --stack cw-us-east-02a --yes "${URN}"
+     done
+     ```
 
 ## Day-2 Migration to KMS Auto-Unseal
 

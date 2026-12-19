@@ -10,7 +10,7 @@ import pytest
 from verifyit.grade import InvalidTask, Status, main
 from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_mcq
-from verifyit.spec import McqSpec
+from verifyit.spec import McqExtraction, McqSpec
 
 
 def _answer(workspace: Path, text: str) -> None:
@@ -243,3 +243,96 @@ def test_invalid_or_overflowing_corpus_observations_cannot_publish_favorable_sta
 def test_invalid_corpus_weights_are_validated_before_missing_observations():
     with pytest.raises(InvalidTask, match="normalization"):
         grade_mcq.summarize_log_likelihoods(None, normalization_lengths=[0])
+
+
+FINAL_CHOICE_OPTIONS = ("91", "93", "162", "182", "202")
+FINAL_CHOICE_SPEC = McqSpec(
+    expected="D",
+    options=5,
+    extraction=McqExtraction.FINAL_CHOICE,
+    option_texts=FINAL_CHOICE_OPTIONS,
+)
+
+
+@pytest.mark.parametrize(
+    "response,reward,extracted",
+    [
+        # Accepted boxed, LaTeX, Markdown, parenthesis, labeled-option, and option-text forms.
+        (r"The answer is \boxed{\textbf{(D)}}", 1.0, "D"),
+        (r"The answer is $\boxed{\textbf{(D)}}$.", 1.0, "D"),
+        (r"\boxed{\textbf{(D)}~182}", 1.0, "D"),
+        (r"The answer is \boxed{\textbf{(D)}~182}", 1.0, "D"),
+        (r"\boxed{\text{(D)}}", 1.0, "D"),
+        (r"\boxed{\mathbf{D}}", 1.0, "D"),
+        (r"\boxed{\mathrm{(D)}}", 1.0, "D"),
+        (r"\boxed{D}", 1.0, "D"),
+        (r"\boxed{\boxed{D}}", 1.0, "D"),
+        ("D", 1.0, "D"),
+        ("(D)", 1.0, "D"),
+        ("**D**", 1.0, "D"),
+        ("Answer: D", 1.0, "D"),
+        ("Answer: **D**", 1.0, "D"),
+        (r"Answer: \textbf{(D)}", 1.0, "D"),
+        ("The answer is (D).", 1.0, "D"),
+        ("The correct option is **D**.", 1.0, "D"),
+        ("182", 1.0, "D"),
+        (r"\boxed{182}", 1.0, "D"),
+        ("The answer is 182.", 1.0, "D"),
+        ("(D) 182", 1.0, "D"),
+        # A sentence-ending mark outside the wrapper does not hide it.
+        (r"The answer is $D$.", 1.0, "D"),
+        (r"The answer is \textbf{(D)}.", 1.0, "D"),
+        (r"\boxed{D} A quick check confirms it.", 1.0, "D"),
+        # Prose after the box is not a second answer: a new sentence, an article, an
+        # acronym, a math variable, or a letter `not` excludes.
+        (r"The answer is \boxed{D}. A quick check confirms it.", 1.0, "D"),
+        (r"The answer is \boxed{D}, a prime number.", 1.0, "D"),
+        (r"The answer is \boxed{D} and a prime number.", 1.0, "D"),
+        (r"Answer: \boxed{D}: a total of 182.", 1.0, "D"),
+        (r"From triangle ABC and the formula, the answer is \boxed{D}.", 1.0, "D"),
+        (r"Since $P$ is on $AB$ and $Q$ is on $CD$, the answer is \boxed{D}.", 1.0, "D"),
+        (r"The answer is \boxed{D}, not B.", 1.0, "D"),
+        # Bold may wrap the whole claim rather than only the letter.
+        ("**The answer is D.**", 1.0, "D"),
+        ("**Answer**: D", 1.0, "D"),
+        ("Maybe A.</think>\n" + r"The answer is \boxed{\textbf{(D)}}", 1.0, "D"),
+        ("First I wrote \\boxed{A}.\nActually, the answer is D.", 1.0, "D"),
+        # Wrong option letter or wrong option text.
+        (r"The answer is \boxed{\textbf{(B)}}", 0.0, "B"),
+        (r"\boxed{\textbf{(B)}~93}", 0.0, "B"),
+        ("Answer: B", 0.0, "B"),
+        ("93", 0.0, "B"),
+        # Fail closed: ambiguous, contradictory, out-of-range, or prose discussing options.
+        ("The answer is A or B", 0.0, None),
+        ("Answer: A, B", 0.0, None),
+        (r"\boxed{A, B}", 0.0, None),
+        (r"The answer is \boxed{A} or \boxed{B}", 0.0, None),
+        # A second option letter outside the box contradicts the boxed answer.
+        (r"\boxed{D} or B", 0.0, None),
+        (r"\boxed{D} or option B", 0.0, None),
+        (r"\boxed{D} or \textbf{B}", 0.0, None),
+        ("B or " + r"\boxed{D}", 0.0, None),
+        (r"\boxed{D}, B", 0.0, None),
+        (r"So the answer is \boxed{D} / B.", 0.0, None),
+        ("Answer: B, not " + r"\boxed{D}.", 0.0, None),
+        ("Answer: (B), not " + r"\boxed{D}.", 0.0, None),
+        (r"\boxed{\textbf{(D)}~93}", 0.0, None),
+        ("Answer: F", 0.0, None),
+        ("Option D is tempting, though option B is also close.", 0.0, None),
+        ("Let's check (D) first: 182 is even.", 0.0, None),
+        ("Answer: I think it could be any of them.", 0.0, None),
+        ("no idea", 0.0, None),
+        ("", 0.0, None),
+    ],
+)
+def test_final_choice_extraction_accepts_wrapped_answers_and_fails_closed(response, reward, extracted):
+    result = grade_mcq.grade_mcq_candidate(FINAL_CHOICE_SPEC, response)
+    assert result.status == Status.SCORED
+    assert result.reward == reward
+    assert result.detail["extracted"] == extracted
+
+
+def test_final_choice_grades_answer_file_through_dispatch(tmp_path):
+    _answer(tmp_path, r"The answer is \boxed{\textbf{(D)}~182}")
+    result = dispatch(FINAL_CHOICE_SPEC, tmp_path, tmp_path)
+    assert (result.status, result.reward, result.detail["extracted"]) == (Status.SCORED, 1.0, "D")

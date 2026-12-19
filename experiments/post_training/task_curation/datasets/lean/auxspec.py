@@ -18,6 +18,7 @@ from experiments.post_training.task_curation.datasets.environments import LEAN_K
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEAN_BUILD_PATH,
     LEAN_GRADER_MEMORY_MB,
+    LEAN_GRADER_STORAGE_MB,
     LEAN_PROOF_FAMILY,
     proof_task,
     statement_contract,
@@ -80,7 +81,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 convert=convert_auxspec,
                 version="1",
                 intended_use=IntendedUse.TRAIN,
-                controls=Controls(golden=reference_proof, memory_mb=LEAN_GRADER_MEMORY_MB),
+                controls=Controls(
+                    golden=reference_proof, memory_mb=LEAN_GRADER_MEMORY_MB, storage_mb=LEAN_GRADER_STORAGE_MB
+                ),
                 grader=LEAN_KERNEL_GRADER_PACKAGES,
             ),
         )

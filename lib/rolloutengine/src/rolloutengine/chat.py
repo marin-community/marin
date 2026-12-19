@@ -41,8 +41,9 @@ class ChatModel:
     completion tokens fill the window is a ``"length"`` stop, since the next request could not be served. A 400
     response that reports an exceeded context length raises ``ContextRejected``, so a harness that recovers from
     context rejections can send a shorter request. Another failed request, or a response with no usage, is a
-    model failure of the attempt. The client is async, so the session can cancel a request at its deadline. The
-    caller owns the client and closes it.
+    model failure of the attempt. When vLLM names the stop token ID or stop string that ended a reply, the turn
+    metadata keeps it as ``matched_stop``, which tells an EOS apart from another stop token. The client is async,
+    so the session can cancel a request at its deadline. The caller owns the client and closes it.
     """
 
     client: openai.AsyncOpenAI
@@ -95,6 +96,10 @@ class ChatModel:
             metadata["reasoning"] = served["reasoning"]
         if served.get("refusal"):
             metadata["refusal"] = served["refusal"]
+        # vLLM names the stop token ID or stop string that ended the turn, and None for the tokenizer's own EOS.
+        matched_stop = (choice.model_extra or {}).get("stop_reason")
+        if matched_stop is not None:
+            metadata["matched_stop"] = matched_stop
         stop_reason = choice.finish_reason
         if (
             stop_reason == "tool_calls"

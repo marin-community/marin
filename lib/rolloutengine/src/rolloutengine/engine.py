@@ -25,6 +25,7 @@ from rolloutengine.grading import _grade_rollout, _grading_attempt
 from rolloutengine.harness.core import Harness, HarnessContext
 from rolloutengine.machines import _prepare_machine
 from rolloutengine.models import (
+    ATTEMPT_SECONDS_METRIC,
     CLEANUP_ERRORS_DIAGNOSTIC,
     GRADING_SECONDS_METRIC,
     SETUP_COMPLETED_METRIC,
@@ -162,7 +163,7 @@ class RolloutEngine:
         finally:
             events.cancel()
         rollout = attempt.recorder.rollout(rollout_id, attempt.outputs)
-        metrics = {**rollout.metrics, **delivery}
+        metrics = {**rollout.metrics, **delivery, ATTEMPT_SECONDS_METRIC: duration}
         if spec.task_machine is not None:
             metrics[SETUP_COMPLETED_METRIC] = float(attempt.setup_seconds is not None)
         grade = attempt.grade

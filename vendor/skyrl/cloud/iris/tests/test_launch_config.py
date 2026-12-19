@@ -927,7 +927,6 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
 @pytest.mark.parametrize(
     ("overrides", "error"),
     [
-        ({"algorithm.batch_invariant": True}, "cannot configure a remote inference server"),
         (
             {
                 "policy.megatron_config.moe_router_replay": True,
@@ -1007,10 +1006,6 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
         ),
         ({"algorithm.dynamic_sampling.max_mean_reward": 0.9}, "requires dynamic_sampling.type=filter"),
         ({"algorithm.dynamic_sampling.max_mean_reward": 0.9, "algorithm.dynamic_sampling.type": "filter"}, None),
-        (
-            {"rollout_buffer.groups_per_family": {"math": 8}, "rollout_buffer.batch_policy": "rolling"},
-            "requires batch_policy=full_batch",
-        ),
         ({"rollout_buffer.groups_per_family": {"math": 7}}, "sums to 7, expected train_batch_size=8"),
         (
             {"rollout_buffer.groups_per_family": {"math": 8}, "data.sampling.kind": "domain-weighted"},
@@ -1025,9 +1020,6 @@ def test_launch_validates_correction_and_selection_contract(tmp_path: Path, over
         OmegaConf.update(raw.skyrl, path, value, force_add=True)
     if overrides.get("placement.colocate_all") is False:
         raw.iris.allocation.num_nodes = 2
-    if overrides.get("algorithm.batch_invariant"):
-        raw.skyrl.generator.run_engines_locally = False
-        raw.skyrl.generator.remote_inference_engine_urls = ["http://inference.test:8000"]
     path = tmp_path / "launch.yaml"
     OmegaConf.save(raw, path)
     if error is not None:
@@ -1058,7 +1050,9 @@ def test_source_launch_preserves_nested_open_mappings(tmp_path):
     ],
     ids=["no-spare", "unlisted-family", "pool-with-spare"],
 )
-def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error):
+@pytest.mark.parametrize("batch_policy", ["full_batch", "rolling"])
+@pytest.mark.parametrize("window", [{}, {"max_staleness_steps": 8, "dispatch_batches": 2}])
+def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error, batch_policy, window):
     data_path = tmp_path / "tasks.parquet"
     pq.write_table(pa.table({"family": ["math"] * 9 + remaining_families}), data_path)
     raw = raw_launch_config()
@@ -1070,8 +1064,10 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
     raw["skyrl"]["data"] = {"kind": "parquet"}
     trainer = raw["skyrl"]["trainer"]
     trainer["rollout_buffer"] = {
+        "batch_policy": batch_policy,
         "groups_per_family": {"math": 4, "code": 4},
         "max_staleness_steps": 1,
+        **window,
     }
     trainer["placement"]["colocate_all"] = False
     trainer["algorithm"]["off_policy_correction"] = "none"
@@ -1235,6 +1231,20 @@ def test_loaded_launch_policy_revision_reaches_trainer_config(tmp_path, monkeypa
     )
 
     assert OmegaConf.load(trainer_config).skyrl.trainer.policy.model.revision == revision
+
+
+def test_runai_engine_uses_boto3_for_iris_credential_process_unless_overridden(monkeypatch):
+    key = "RUNAI_STREAMER_NO_BOTO3_SESSION"
+    monkeypatch.delenv(key, raising=False)
+    other = _build_inference_engine_runtime_env()
+    assert other is None or key not in other["env_vars"]
+
+    runtime = _build_inference_engine_runtime_env(runai_streamer_enabled=True)
+    assert runtime is not None and runtime["env_vars"][key] == "0"
+
+    monkeypatch.setenv(key, "1")
+    overridden = _build_inference_engine_runtime_env(runai_streamer_enabled=True)
+    assert overridden is not None and overridden["env_vars"][key] == "1"
 
 
 @pytest.mark.parametrize(("colocate_all", "colocate_policy_ref"), [(True, False), (False, True), (False, False)])

@@ -35,6 +35,7 @@ def _answer(workspace: Path, text: str) -> None:
         ("0.5", "\\boxed{2}", 0.0),
         ("2\\sqrt{3}", "\\boxed{2\\sqrt 3}", 1.0),
         ("2\\sqrt{3}", "\\boxed{3\\sqrt{2}}", 0.0),
+        ("2x+2", "\\boxed{2\\big(x+1\\big)}", 1.0),
         ("x^2+1", "\\boxed{1 + x^2}", 1.0),
         # No boxed expression: the last line is the answer.
         ("42", "First I add the parts.\nThe answer is 42\n", 1.0),
@@ -150,6 +151,11 @@ def test_math_scalar_answers_are_compared_symbolically(tmp_path, expected, text,
         (r"\textbf{(D)}\ 7", "**Final answer:** D because the total is 7.", 1.0),
         (r"\textbf{(D)}\ 7", r"The answer is (D) 7 \text{or 8}.", 0.0),
         ("7", "The answer is (D) 7", 0.0),
+        # Fixed delimiter sizes are presentation only.
+        (r"e^{-2\pi/z}", r"f(z)=\exp\!\Big(-\frac{2\pi}{z}\Big)", 1.0),
+        (r"2\tan x+2\sec x-2\cot x-2\csc x-2x", r"2\big(\tan x+\sec x-\cot x-\csc x-x\big)", 1.0),
+        ("2x+2", r"2\Bigl[x+1\Bigr]", 1.0),
+        ("2x+1", r"2\bigg(x+1\bigg)", 0.0),
     ],
 )
 def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):
@@ -228,6 +234,70 @@ def test_math_typed_answers_use_their_comparison(tmp_path, expected, math_type, 
     _answer(tmp_path, text)
     spec = MathSpec(expected=expected, math_type=math_type)
     assert grade_math.grade(spec, tmp_path, tmp_path).reward == reward
+
+
+@pytest.mark.parametrize(
+    ("reference", "candidate", "reward"),
+    [
+        ("|X-Y|=1", "|X-Y|=2", 0),
+        ("|X-Y|=1", "1=|Y-X|", 1),
+        (r"\lim_{n\to\infty} S_n=\frac{1}{2}", r"\lim_{n\to\infty} S_n=\frac{3}{2}", 0),
+        (r"\lim_{n\to\infty} S_n=\frac{1}{2}", r"\lim_{n\to\infty} S_n=\frac{2}{4}", 1),
+        ("2017=2017", "|X-Y|=2", 0),
+        ("2017=2017", "2017=2016", 0),
+        ("2017=2017", "2017=12+10+1995", 1),
+        ("y=2x+1", "2y-4x=2", 1),
+        (
+            r"\,V=\frac{\sqrt2}{12}+\sqrt3+\frac{13\pi}{3}-3\arccos\!\frac13\;",
+            r"\,V=\frac{\sqrt2}{12}+\sqrt3+3\arccos\!\left(-\frac13\right)+\frac{4\pi}{3}\,",
+            1,
+        ),
+        (r"V=\pi-\arccos(1/3)", r"V=\arccos(-1/3)+\frac{1}{1000}", 0),
+        (r"\log_{13} 52 = \frac{\log 52}{\log 13}", r"\frac{\log 52}{\log 13}=\log_{13} 52", 1),
+        (r"\log_{13} 52 = \frac{\log 52}{\log 13}", r"\frac{\log 52}{\log 13}=\log_{13} 7", 0),
+        (r"x=\frac12", "x=0.5", 1),
+        (r"x=\frac13", "x=0.3333", 0),
+        (r"y=\frac12 x+1", "y=0.5x+1", 1),
+        ("y=2x+1", "0.5y=x+0.5", 1),
+        (r"x\neq\frac12", r"x\neq 0.5", 1),
+        ("b0 = a0 + 1", "b0 = -987654.321", 0),
+        ("f(x)=0orf(x)=1", "f(x)=0orf(x)= -987654.321", 0),
+        (r"\lim_{n\to\infty} S_n=\frac12", r"\lim_{n\to\infty} S_n=\frac13+\frac16", 1),
+        (r"\lim_{n\to\infty} S_n=\frac12", r"\lim_{n\to\infty} S_n-\frac12=0", 1),
+        (r"\lim_{n\to\infty} S_n=\frac12", r"2\lim_{n\to\infty} S_n=1", 1),
+        (r"\lim_{n\to\infty} S_n=\frac12", r"S_n=\frac12", 0),
+        (r"\lim_{n\to\infty} S_n=\frac12", r"\lim_{n\to0} S_n=\frac12", 0),
+        (
+            r"\begin{pmatrix}x\\y\end{pmatrix}=\begin{pmatrix}1\\2\end{pmatrix}",
+            r"\begin{pmatrix}x\\y\end{pmatrix}=\begin{pmatrix}2-1\\2\end{pmatrix}",
+            1,
+        ),
+        (
+            r"\begin{pmatrix}x\\y\end{pmatrix}=\begin{pmatrix}1\\2\end{pmatrix}",
+            r"\begin{pmatrix}x\\y\end{pmatrix}=\begin{pmatrix}2-1\\3\end{pmatrix}",
+            0,
+        ),
+        (
+            r"\begin{pmatrix}x\\y\end{pmatrix}=\begin{pmatrix}1\\2\end{pmatrix}",
+            r"\begin{pmatrix}x&y\end{pmatrix}=\begin{pmatrix}1&2\end{pmatrix}",
+            0,
+        ),
+        (
+            r"\frac{\log 52}{\log 13}+1=\log_{13} 52+1",
+            r"\log_{13} 52+1=\frac{\log 52}{\log 13}+1",
+            1,
+        ),
+        (
+            r"\frac{\log 52}{\log 13}+1=\log_{13} 52+1",
+            r"\frac{\log 52}{\log 13}+1=\log_{13} 7+1",
+            0,
+        ),
+    ],
+)
+def test_math_equations_compare_both_sides(reference, candidate, reward):
+    spec = MathSpec(expected=reference, math_type=MathType.EQUATION)
+
+    assert grade_math.grade_math_text_candidate(spec, rf"\boxed{{{candidate}}}").reward == reward
 
 
 # A HARDMath polynomial_roots answer in the dataset's own form: two \left[…\right] members
@@ -518,8 +588,8 @@ def test_math_grades_from_a_worker_thread(tmp_path):
     assert results[0].status == Status.SCORED and results[0].reward == 1.0
 
 
-def test_math_comparison_past_its_deadline_scores_zero_on_a_worker_thread():
-    """SymPy's solve on this Polaris reference runs for more than 30 minutes against a wrong equation."""
+def test_math_mismatched_trigonometric_equation_scores_zero_on_a_worker_thread():
+    """This Polaris reference previously exhausted the comparison deadline."""
     spec = MathSpec(expected=r"4\cos^22x+2\cos2x-1=0", math_type=MathType.EQUATION)
     results: list = []
     worker = threading.Thread(
@@ -530,8 +600,7 @@ def test_math_comparison_past_its_deadline_scores_zero_on_a_worker_thread():
     worker.join(60)
     assert results, "the grade did not return within its deadline"
     assert (results[0].status, results[0].reward) == (Status.SCORED, 0.0)
-    assert results[0].detail["reason"] == grade_math.MATH_VERIFIER_DEADLINE
-    assert results[0].detail["phase"] == grade_math.MATH_DEADLINE_COMPARISON
+    assert "reason" not in results[0].detail
 
 
 @pytest.mark.parametrize(
@@ -627,7 +696,7 @@ def test_math_deadline_verdicts_carry_their_phase(monkeypatch):
     assert candidate.value.detail["phase"] == grade_math.MATH_DEADLINE_CANDIDATE_PARSE
 
     monkeypatch.setattr(math_verify, "parse", original_parse)
-    monkeypatch.setattr(math_verify, "verify", deadline)
+    monkeypatch.setattr(sympy, "simplify", deadline)
     comparison = grade_math.grade_math_candidate(spec, "y=x+2")
     assert (comparison.status, comparison.reward) == (Status.SCORED, 0.0)
     assert comparison.detail["phase"] == grade_math.MATH_DEADLINE_COMPARISON

@@ -30,24 +30,15 @@ def prepare_model_init_context(
     initialize_from_hf: bool | str,
     use_hf_model_config: bool,
 ) -> ModelInitContext:
-    if initialize_from_hf:
-        if not isinstance(model, HFCompatConfig):
+    if not isinstance(model, HFCompatConfig):
+        if initialize_from_hf:
             raise ValueError("initialize_from_hf requires a HF-compatible model configuration.")
+        return ModelInitContext(model=model, converter=None, use_hf_model_config=use_hf_model_config)
 
-        converter = model.hf_checkpoint_converter()
-        converter.warn_if_tokenizer_mismatch(tokenizer)
-        converter = converter.replaced(tokenizer=tokenizer)
-
-        if isinstance(initialize_from_hf, str):
-            converter = converter.replaced(reference_checkpoint=initialize_from_hf)
-
-        if use_hf_model_config:
-            model = converter.config_from_hf_config(converter.default_hf_config)
-    elif isinstance(model, HFCompatConfig):
-        converter = model.hf_checkpoint_converter()
-        converter = converter.replaced(tokenizer=tokenizer)
-    else:
-        converter = None
+    ref = initialize_from_hf if isinstance(initialize_from_hf, str) else None
+    converter = model.hf_checkpoint_converter_for_source(ref, tokenizer, check_tokenizer=bool(initialize_from_hf))
+    if initialize_from_hf and use_hf_model_config:
+        model = model.with_hf_architecture(converter)
 
     return ModelInitContext(model=model, converter=converter, use_hf_model_config=use_hf_model_config)
 

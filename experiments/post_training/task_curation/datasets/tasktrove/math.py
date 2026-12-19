@@ -134,6 +134,18 @@ sequence distinctions matter. Check answer extraction and unit handling under ve
 """
 
 
+TASKTROVE_GOLD_FIXES: dict[str, str] = {
+    "Nemotron-RL-Math-v2-0332aa73dacb.tar.gz": "March 9, 2009",
+    "Nemotron-RL-Math-v2-b97b5d3650fd.tar.gz": "March 9, 2009",
+    "Nemotron-RL-Math-v2-2278ee244d4b.tar.gz": "4",
+    "Nemotron-RL-Math-v2-193f724c8983.tar.gz": "4",
+}
+"""Hand-verified reference corrections for TaskTrove math archives, keyed by archive path (#12723):
+one million minutes after April 15, 2007 noon is March 9, 2009 (the shipped gold is the bare day
+number, which rejects the full date), and an island map where at most three countries meet at a point
+needs 4 colors (bridged cubic planar maps are not 3-edge-colorable); both coloring archives ship 3."""
+
+
 @dataclass(frozen=True)
 class MathConverter:
     """Convert a math archive, cutting ``sections`` from the prompt and applying ``phrases`` in order."""
@@ -155,6 +167,11 @@ class MathConverter:
         expected = data.get("expected_answer")
         if not isinstance(expected, str) or not expected.strip():
             return unsupported("unsupported_answer_contract", "A nonempty typed math reference is required")
+        corrected = TASKTROVE_GOLD_FIXES.get(str(row.data.get("path", "")))
+        if corrected is not None:
+            data = {**data, "expected_answer": corrected, "shipped_expected_answer": expected}
+            files = {**files, VERIFIER_DATA: json.dumps(data).encode()}
+            expected = corrected
         try:
             math_type = MathType(data.get("answer_type"))
         except ValueError as error:
@@ -222,6 +239,8 @@ class MathSource:
     convert: MathConverter
     rubric: str
     info: SourceInfo = field(kw_only=True)
+    version: str = "2"
+    """Recipe version; bumped when a source's conversion is repaired so its variant re-mints."""
 
 
 SOURCES = (
@@ -230,6 +249,7 @@ SOURCES = (
         "laion__nemotron-gym-math-v5",
         convert_tasktrove_math,
         GYM_RUBRIC,
+        version="3",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="laion__nemotron-gym-math-v5",
@@ -240,7 +260,10 @@ SOURCES = (
             family="math-answer",
             tags=("agentic", "multi-turn"),
             notes=(
-                "Strict trailing boxed compare. No oracle to validate against, so run a no-op gate at " "conversion."
+                "Strict trailing boxed compare. No oracle to validate against, so run a no-op gate at "
+                "conversion. "
+                "Coordinator gate (#12723): keep out of current mixes until a probe batch shows a >=50% finish "
+                "rate; the v3 references fix the two hand-verified gold mismatches."
             ),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
@@ -329,7 +352,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name=source.name,
                 source=tasktrove_source(source.config),
                 convert=TaskTroveConverter(source.config, source.convert),
-                version="2",
+                version=source.version,
                 intended_use=IntendedUse.TRAIN,
                 rubric=source.rubric,
                 controls=MATH_CONTROLS,

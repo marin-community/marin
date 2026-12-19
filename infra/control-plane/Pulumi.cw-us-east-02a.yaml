@@ -20,9 +20,21 @@ config:
   # Safety gate: keep false until OpenBao, Iris Hub, Finelog Hub, and Loom pass
   # validation on cw-us-east-02a, then flip explicitly in a reviewed PR.
   marin-control-plane:enableDnsCutover: "false"
-  # Independent DNS cutover gate for grafana.oa.dev so Grafana stays untouched until explicit cutover.
-  marin-control-plane:enableGrafanaCutover: "false"
+  # Independent DNS cutover gate for grafana.oa.dev. On: the proxied CNAME to traefikTarget is live.
+  marin-control-plane:enableGrafanaCutover: "true"
+  # Independent DNS cutover gate for Marina hosts so Marina stays untouched until explicit cutover.
+  marin-control-plane:enableMarinaCutover: "false"
   marin-control-plane:irisHubImage: ghcr.io/marin-community/iris-controller:logship-friendly-tokens-amd64@sha256:c422d88494f1f287e94c9f1cc1464a547242e44d709de106eeaffe3c6c0589e1
   marin-control-plane:irisAllowedEmailDomain: openathena.ai
-  marin-control-plane:irisAllowedEmails: []
+  marin-control-plane:irisAllowedPrincipals:
+    - human-079
+    - human-080
+    - human-088
+    - human-089
+  marin-control-plane:marinaAllowedPrincipals:
+    - human-079
+    - human-080
+  marin-control-plane:irisAllowedIdps:
+    - 454de564-31e2-4a9a-bee0-3733815f0ad1
+    - aca1a0f9-a4e3-447e-8700-0729c1531e8c
 encryptionsalt: v1:NI0/Q5/kdyY=:v1:DVZKqBIr9sSEMYo0:w3yTCuw0ZE4XDhvV64wN/TfJHRkKLA==

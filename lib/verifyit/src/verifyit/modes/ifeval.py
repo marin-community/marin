@@ -1114,11 +1114,12 @@ def open_instruct_keyword_frequency_relation(text: str, params: dict) -> tuple[b
 
 @constraint("open_instruct:letter_frequency")
 def open_instruct_letter_frequency(text: str, params: dict) -> tuple[bool, str]:
+    """The prompt names a letter, "the letter h", so both cases count, as in ``keywords:letter_frequency``."""
     letter = params.get("letter")
     expected = params.get("N")
     if not isinstance(letter, str) or len(letter) != 1 or type(expected) is not int:
         return False, "bad letter frequency arguments"
-    actual = text.count(letter)
+    actual = text.lower().count(letter.lower())
     return actual == expected, f"letter={letter!r} actual={actual} expected={expected}"
 
 
