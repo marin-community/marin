@@ -47,6 +47,12 @@ from experiments.grug.moe_hero_ep.train import (
     reseed_special_token_columns,
     scale_special_token_updates,
 )
+from experiments.post_training.mochi_sft import (
+    MOCHI_SFT,
+    MOCHI_SFT2_CLEAN_BOOKS_262K_32NODE,
+    MOCHI_SFT2_DEFAULT_UPDATES,
+    MOCHI_SFT2_V10_2_262K_32NODE,
+)
 from experiments.sft.launcher import PreparedData
 
 _FP32 = jmp.get_policy("params=float32,compute=float32,output=float32")
@@ -460,3 +466,25 @@ def test_mochi_prepared_data_collapses_identical_weight_stages(tmp_path):
 def test_mochi_prepared_data_rejects_differing_weight_stages(tmp_path):
     with pytest.raises(ValueError, match="stages differ"):
         _mochi_prepared_data(tmp_path, [(0, {"sft/a": 0.9, "pretrain/b": 0.1}), (250, {"sft/a": 1.0})])
+
+
+def test_mochi_sft2_continued_checkpoint_and_swappable_replay(monkeypatch):
+    placement = MOCHI_SFT.expert_placement
+    assert placement is not None
+    monkeypatch.setattr("experiments.grug.moe_hero_ep.sft_recipe.checkpoint_step", lambda _: 400407)
+    monkeypatch.setattr("experiments.grug.moe_hero_ep.launch_hero_sft.checkpoint_expert_placement", lambda _: placement)
+
+    v10 = MOCHI_SFT2_V10_2_262K_32NODE.recipe.train_artifact(MOCHI_SFT2_V10_2_262K_32NODE.resources)
+    books = MOCHI_SFT2_CLEAN_BOOKS_262K_32NODE.recipe.train_artifact(MOCHI_SFT2_CLEAN_BOOKS_262K_32NODE.resources)
+    assert v10.fingerprint() != books.fingerprint()
+
+    cfg = v10.build_config(StepContext.for_fingerprint(v10.runtime_args.keys(), v10.deps))
+    assert cfg.stop_step == 400407 + MOCHI_SFT2_DEFAULT_UPDATES
+    assert cfg.trainer.special_tokens is None
+    assert cfg.trainer.trainer.train_batch_size == 32
+    assert MOCHI_SFT2_V10_2_262K_32NODE.resources.replicas == 32
+
+    # Mismatched or missing recorded placement on a non-source checkpoint must still fail.
+    monkeypatch.setattr("experiments.grug.moe_hero_ep.launch_hero_sft.checkpoint_expert_placement", lambda _: None)
+    with pytest.raises(ValueError, match="expert placement permutes"):
+        MOCHI_SFT2_V10_2_262K_32NODE.recipe.train_artifact(MOCHI_SFT2_V10_2_262K_32NODE.resources)

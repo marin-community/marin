@@ -359,6 +359,12 @@ def checkpoint_step(checkpoint: str) -> int:
     return step
 
 
+def checkpoint_expert_placement(checkpoint: str) -> ExpertPlacement | None:
+    """The expert placement already recorded in ``checkpoint/metadata.json``, if any."""
+    metadata = json.loads((StoragePath(checkpoint) / "metadata.json").read_text())
+    return ExpertPlacement.recorded_in(metadata)
+
+
 def sft_resources(dp_racks: int) -> ResourceConfig:
     if dp_racks <= 0:
         raise ValueError(f"dp_racks must be positive, got {dp_racks}")
@@ -408,6 +414,7 @@ def build_sft_run(
     prepared_data: PreparedData | None = None,
     updates: int | None = None,
     expert_bank_lr_multiplier: float = 1.0,
+    reseed_special_tokens: bool = True,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
@@ -435,7 +442,11 @@ def build_sft_run(
     if muon_lr <= 0 or adam_lr <= 0:
         raise ValueError("learning rates must be positive")
     if expert_placement is not None and not expert_placement.permutes(initialize_from):
-        raise ValueError(f"the expert placement permutes {expert_placement.source_checkpoint}, not {initialize_from}")
+        recorded = checkpoint_expert_placement(initialize_from)
+        if recorded is None or recorded.fingerprint != expert_placement.fingerprint:
+            raise ValueError(
+                f"the expert placement permutes {expert_placement.source_checkpoint}, not {initialize_from}"
+            )
     if capacity_factor <= 0:
         raise ValueError(f"capacity_factor must be positive, got {capacity_factor}")
     model = sft_model_config(capacity_factor, shadow_experts, overflow_rounds=overflow_rounds)
@@ -498,7 +509,7 @@ def build_sft_run(
             gc_interval=100,
         ),
         router_bias_mode=router_bias_mode,
-        special_tokens=special_token_init(start_step),
+        special_tokens=special_token_init(start_step) if reseed_special_tokens else None,
         expert_placement=expert_placement,
     )
     train_resources = allocation if resources is None else resources

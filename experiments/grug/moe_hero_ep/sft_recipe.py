@@ -77,6 +77,8 @@ class MochiSFT:
     """The schedule length on ``prepared_data``, which defines no epoch."""
     expert_bank_lr_multiplier: float = 1.0
     """Scales ``muon_lr`` for the routed expert banks only."""
+    reseed_special_tokens: bool = True
+    """Reseed chat special-token LM-head columns at ``start_step``; disable when continuing an SFT checkpoint."""
 
     def trained(
         self,
@@ -145,6 +147,7 @@ class MochiSFT:
             prepared_data=self.prepared_data,
             updates=self.updates,
             expert_bank_lr_multiplier=self.expert_bank_lr_multiplier,
+            reseed_special_tokens=self.reseed_special_tokens,
         )
         if prefix is None:
             return step
