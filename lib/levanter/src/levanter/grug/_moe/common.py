@@ -9,7 +9,6 @@ from typing import Literal, NamedTuple, TypeAlias, cast, get_args
 
 import jax
 import jax.numpy as jnp
-from haliax.jax_utils import named_call
 from jax.sharding import PartitionSpec as P
 from jaxtyping import Array, Bool, Float, Int, Key
 
@@ -232,7 +231,7 @@ def _init_weight(key: Key[Array, ""], shape: tuple[int, ...], std: float, spec: 
     return std * jax.random.truncated_normal(key, -3, 3, shape, out_sharding=_current_sharding(spec))
 
 
-@named_call
+@jax.named_call
 def _prepare_moe_dispatch(
     x: Float[Array, "T H"],
     selected_experts: Int[Array, "T K"],
@@ -266,7 +265,7 @@ def _prepare_moe_dispatch(
     return x_sort, w_sort, token_ids_sort, group_sizes
 
 
-@named_call
+@jax.named_call
 def _prepare_moe_dispatch_indices_with_assignment_ids(
     selected_experts: Int[Array, "T K"],
     token_valid: Bool[Array, "T"],

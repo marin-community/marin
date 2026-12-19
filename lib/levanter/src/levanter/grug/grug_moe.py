@@ -22,7 +22,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
-from haliax.jax_utils import is_amd_instinct, named_call, tree_checkpoint_name
+from levanter.kernels.device import is_amd_instinct
+from levanter.layers.stacked import tree_checkpoint_name
 from jax import shard_map
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
@@ -288,7 +289,7 @@ class QBRoutedMoE(eqx.Module):
     # model hyperparameter: selected sigmoid weights are normalized to this sum.
     routing_renorm_sum: float = eqx.field(static=True, default=2.5)
 
-    @named_call
+    @jax.named_scope("QBRoutedMoE")
     def __call__(
         self,
         x: Float[Array, "T D"],
@@ -442,7 +443,7 @@ class MoEExpertMlp(eqx.Module):
             overflow_rounds=overflow_rounds,
         )
 
-    @named_call
+    @jax.named_scope("MoEExpertMlp")
     def __call__(
         self,
         x: Float[Array, "T D"],
@@ -475,7 +476,7 @@ class MoEExpertMlp(eqx.Module):
         )
 
 
-@named_call
+@jax.named_call
 def moe_mlp(
     x: Float[Array, "T D"],
     selected_experts: Int[Array, "T K"],
