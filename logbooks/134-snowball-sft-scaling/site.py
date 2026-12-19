@@ -346,6 +346,9 @@ def score_model(run_directories: list[str]) -> dict[str, Any]:
             continue
         try:
             record = read_record(f"{directory}/{RECORD_FILE}")
+        except FileNotFoundError:
+            failures[directory] = "no record.json: the run stopped before recording a result"
+            continue
         except Exception as error:
             failures[directory] = f"unreadable record: {type(error).__name__}: {error}"
             continue
