@@ -7,6 +7,7 @@ import io
 import json
 import tarfile
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -85,6 +86,7 @@ def fixture_files(name: str) -> dict[str, bytes]:
 MATH_GYM = fixture_files("math_gym")
 MATH_PRISM = fixture_files("math_prism")
 MULTICHALLENGE = fixture_files("multichallenge")
+CALENDAR_VERIFIER = fixture_files("calendar")["tests/verifier.py"]
 
 JUDGE_TOML = """[judge]
 judge = "openai/gpt-4o-mini"
@@ -188,7 +190,7 @@ def mcqa_row(
     )
 
 
-def calendar_row(expected_events: dict, *, witness: bytes | None = None) -> dict:
+def calendar_row(expected_events: dict, *, witness: bytes | None = None, verifier: bytes = CALENDAR_VERIFIER) -> dict:
     instruction = (
         "You are scheduling events on a calendar. Read the conversation below and write your final calendar as "
         "a JSON list to `/app/answer.txt`.\n\n---\n\n[user]\nPlan a 30 minute session and a one hour review."
@@ -197,7 +199,7 @@ def calendar_row(expected_events: dict, *, witness: bytes | None = None) -> dict
         "instruction.md": instruction.encode(),
         "task.toml": TASK_TOML,
         "tests/test.sh": b"#!/bin/bash\npython3 /tests/verifier.py\n",
-        "tests/verifier.py": b"print('scored')\n",
+        "tests/verifier.py": verifier,
         "tests/verifier_data.json": json.dumps({"expected_events": expected_events}).encode(),
     }
     if witness is not None:
@@ -669,12 +671,41 @@ def test_calendar_runs_the_source_verifier_with_its_timeout_and_witness_golden()
     assert isinstance(grader, ScriptGrader)
     assert (grader.argv, grader.cwd, grader.answer_path) == (("bash", "/tests/test.sh"), "/", "/app/answer.txt")
     assert grader.timeout == tomllib.loads(TASK_TOML.decode())["verifier"]["timeout_sec"]
-    assert verifier_files(task)["verifier.py"] == b"print('scored')\n"
     assert "return your final calendar as a JSON list in the assistant response" in prompt_of(task)
     golden = calendar_sources.calendar_golden(task)
     assert golden is not None
     attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, golden.event)))
     assert task.answer_format.extract(attempt, task.answer_type) == JsonSubmission(CALENDAR_EVENTS)
+
+
+def shipped_calendar_check(task: TaskSpec) -> Callable[[dict, list], tuple[bool, list[str]]]:
+    namespace: dict = {"__name__": "calendar_verifier"}
+    exec(verifier_files(task)["verifier.py"].decode(), namespace)
+    return namespace["evaluate_calendar"]
+
+
+@pytest.mark.parametrize(
+    "answered, matches",
+    [
+        ("Animal-control\u2011review sync", True),
+        ("animal\u2011Control-Review sync", True),
+        ("Animal\u2014control\u2013review sync", True),
+        ("Animal control review sync", False),
+        ("Animal-control sync", False),
+    ],
+)
+def test_calendar_verifier_folds_dashes_and_case_in_event_names(answered, matches):
+    task = task_of("tasktrove-if_calendar", ROWS["tasktrove-if_calendar"])
+    spec = {"event_name": "Animal\u2011control-review Sync", "duration": 30, "min_time": "10:00", "max_time": "16:00"}
+    expected = {"0": {"event_id": 0, "constraint": None, **spec}}
+    events = [{"event_id": 0, "event_name": answered, "duration": 30, "start_time": "10:00"}]
+    ok, errors = shipped_calendar_check(task)(expected, events)
+    assert ok == matches, errors
+
+
+def test_calendar_rejects_an_unrecognized_verifier():
+    rejection = rejection_of("tasktrove-if_calendar", calendar_row({"0": {"duration": 30}}, verifier=b"print(1)\n"))
+    assert (rejection.kind, rejection.reason) == (ImportFailureKind.UNSUPPORTED, "unsupported_calendar_verifier")
 
 
 def test_calendar_without_a_witness_has_no_golden():
