@@ -1,5 +1,4 @@
 # Copyright The Levanter Authors
-#
 # SPDX-License-Identifier: Apache-2.0
 
 import jax.random as jrandom
@@ -7,7 +6,7 @@ from chex import assert_trees_all_close
 
 import haliax as hax
 from haliax.nn import Linear
-from haliax.quantization import Int8DotGeneralOp
+from levanter.quantization import Int8DotGeneralOp
 
 
 def test_int8_is_reasonable():

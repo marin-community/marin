@@ -270,7 +270,7 @@ trainer:
     fp8: true
 ```
 
-For details on how it works, see the [Haliax FP8 docs](https://haliax.readthedocs.io/en/latest/fp8/) and
+For details on how it works, see [Quantization](reference/Quantization.md) and
 Transformer Engine's [FP8 docs](https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/examples/fp8_primer.html).
 
 ## Miscellaneous Problems
