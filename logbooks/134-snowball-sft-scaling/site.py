@@ -578,7 +578,8 @@ def _cell_html(cell: dict[str, Any] | None, reason: str, *, show_stop: bool = Tr
     )
     return (
         f'<td data-sort="{cell["score"]:.6f}"{_shade(cell["score"])}>'
-        f'<span class="score">{_percent(cell["score"])}</span>'
+        f'<span class="score" title="{escape(cell["metric"])} over {cell["scored"]} graded attempts">'
+        f'{_percent(cell["score"])}</span>'
         f'<span class="meta">{cell["scored"]}/{cell["attempted"]}{seal}</span>'
         f"{stop}{links}</td>"
     )
@@ -676,7 +677,8 @@ def _mrcr_table(models: list[dict[str, Any]]) -> str:
             )
         overall = (
             f'<td data-sort="{cell["score"] if cell["score"] is not None else -1}"{_shade(cell["score"])}>'
-            f'<span class="score">{_percent(cell["score"])}</span>'
+            f'<span class="score" title="{escape(cell["metric"])} over {cell["scored"]} graded attempts">'
+            f'{_percent(cell["score"])}</span>'
             f'<span class="meta">{cell["scored"]}/{cell["attempted"]}</span></td>'
             if cell
             else '<td class="missing" data-sort="-1">—</td>'
@@ -887,7 +889,8 @@ def render_page(snapshot: dict[str, Any], site_version: str) -> str:
             + "; ".join(
                 f"<strong>{escape(model['label'])}</strong> — {escape(model['pending'])}" for model in pending_models
             )
-            + ". Their rows stay empty until their evaluations land; re-running the generator fills them in.</p>",
+            + " Their rows stay empty until their evaluations land; re-running the"
+            " generator fills them in.</p>",
         )
     return f"""<!doctype html>
 <html lang="en">
@@ -940,12 +943,30 @@ document.querySelectorAll("table.sortable").forEach(function (table) {{
 """
 
 
+def validate_page(page: str) -> None:
+    """Check the rendered matrices so a broken table fails the job, not the reader."""
+    grids = re.findall(r'<table class="grid sortable">.*?</table>', page, re.S)
+    if len(grids) != 6:
+        raise ValueError(f"Expected six result matrices, rendered {len(grids)}")
+    for grid in grids:
+        rows = re.findall(r"<tr>.*?</tr>", grid, re.S)
+        head = len(re.findall(r"<th[\s>]", rows[0]))
+        for row in rows[1:]:
+            cells = len(re.findall(r"<t[hd][\s>]", row))
+            if cells != head:
+                raise ValueError(f"Row has {cells} cells against a {head}-cell header: {row[:160]}")
+    visible = re.sub(r"<script>.*?</script>", "", page, flags=re.S)
+    if re.search(r">(None|nan|NaN)<|\bnan%", visible):
+        raise ValueError("Rendered page leaks a missing value")
+
+
 def build(version: str) -> str:
     """Score every stored result, render the page, and store it beside its inventory document."""
     snapshot = build_snapshot()
     for line in report_lines(snapshot):
         print(line, flush=True)
     page = render_page(snapshot, version)
+    validate_page(page)
     _write_text(f"{BUILD_ROOT}/{version}/index.html", page)
     _write_text(f"{BUILD_ROOT}/{version}/inventory.json", json.dumps(snapshot, indent=2) + "\n")
     print(f"built {BUILD_ROOT}/{version}/index.html ({len(page)} bytes)", flush=True)
