@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
+from marin.execution.lazy import run as run_artifacts
 from marin.rl.skyrl import (
     ArtifactHfModel,
     MegatronGeometry,
@@ -313,6 +314,7 @@ _PRESETS = (
         checkpoints="latest",
         checkpoint_every=2,
         export="latest",
+        output_ttl_days=3,
         updates=2,
         measured=range(1, 3),
         evaluations=(),
@@ -428,11 +430,12 @@ SNOWBALL_DOOM = ModelPresets(
 )
 
 
-def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, str, list[str]]:
-    """Strip --checkpoint-path / --checkpoint-name / --checkpoint-version before delegating to rl.main."""
+def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, str, bool, list[str]]:
+    """Strip --checkpoint-path / --checkpoint-name / --checkpoint-version / --in-iris before delegating."""
     checkpoint_path: str | None = None
     checkpoint_name: str | None = None
     checkpoint_version = "2026.12.19"
+    in_iris = False
     remaining: list[str] = []
     index = 0
     while index < len(argv):
@@ -455,20 +458,46 @@ def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, s
         elif arg.startswith("--checkpoint-version="):
             checkpoint_version = arg.split("=", 1)[1]
             index += 1
+        elif arg == "--in-iris":
+            in_iris = True
+            index += 1
         else:
             remaining.append(arg)
             index += 1
-    return checkpoint_path, checkpoint_name, checkpoint_version, remaining
+    return checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining
+
+
+def _run_in_iris(preset_name: str, init: ArtifactHfModel | None, *, priority: str | None = None) -> int:
+    """Build and execute one preset graph directly inside an already-running Iris root job."""
+    preset = SNOWBALL_DOOM.by_name[preset_name]
+    if priority is not None:
+        preset = replace(preset, recipe=replace(preset.recipe, layout=replace(preset.recipe.layout, priority=priority)))
+    built = rl.build_experiment(preset, table=SNOWBALL_DOOM, init=init, validate_plan=True)
+    run_artifacts(*built.runs)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    checkpoint_path, checkpoint_name, checkpoint_version, remaining = _extract_checkpoint_args(raw)
+    checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining = _extract_checkpoint_args(raw)
     init = (
         adopt_snowball_checkpoint(checkpoint_path, name=checkpoint_name, version=checkpoint_version)
         if checkpoint_path is not None
         else None
     )
+    if in_iris:
+        preset_name = "doom-smoke"
+        priority: str | None = None
+        for idx, token in enumerate(remaining):
+            if token == "--preset" and idx + 1 < len(remaining):
+                preset_name = remaining[idx + 1]
+            elif token.startswith("--preset="):
+                preset_name = token.split("=", 1)[1]
+            elif token == "--priority" and idx + 1 < len(remaining):
+                priority = remaining[idx + 1]
+            elif token.startswith("--priority="):
+                priority = token.split("=", 1)[1]
+        return _run_in_iris(preset_name, init, priority=priority)
     sys.argv = [sys.argv[0], *remaining]
     return rl.main(SNOWBALL_DOOM, init=init)
 
