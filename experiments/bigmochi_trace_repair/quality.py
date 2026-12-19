@@ -95,6 +95,7 @@ COUNT_WORDS = (
 )
 VERBAL_KEYWORD_PADDING = "count padding with verbal keyword repetition"
 STRUCTURAL_KEYWORD_PADDING = "count padding with structurally concentrated keyword repetition"
+ARCHIVE_SECRET_VALUE = re.compile(r"\b(?:AKIA[A-Z0-9]{16}|hf_[a-zA-Z0-9]{32,}|ghp_[a-zA-Z0-9]{30,})\b")
 ZERO_COUNT = re.compile(
     rf"{OPEN_QUOTE}([^\n]{{1,160}}?){CLOSE_QUOTE}\s*[-\u2013\u2014:]\s*0\s+{OPEN_QUOTE}([A-Za-z]){CLOSE_QUOTE}s?\b"
 )

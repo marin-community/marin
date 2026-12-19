@@ -5,22 +5,23 @@
 
 import argparse
 import hashlib
+import io
 import json
-import re
 import shutil
+import tarfile
 from collections import Counter, defaultdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from huggingface_hub import CommitOperationAdd, HfApi
+from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 from huggingface_hub.errors import HfHubHTTPError
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
-from experiments.bigmochi_trace_repair import agentic, block1, campaign, common
+from experiments.bigmochi_trace_repair import agentic, block1, campaign, common, quality
 
-SECRET_VALUE = re.compile(r"\b(?:AKIA[A-Z0-9]{16}|hf_[a-zA-Z0-9]{32,}|ghp_[a-zA-Z0-9]{30,})\b")
+SECRET_VALUE = quality.ARCHIVE_SECRET_VALUE
 REPO_TYPE = "dataset"
 SNAPSHOT = "block-01-revalidated"
 
@@ -49,10 +50,10 @@ def archive_record(row: dict) -> dict:
     }
 
 
-def export_snapshot(directory: Path, block: int = 1) -> tuple[Path, Path, Path]:
+def export_snapshot(directory: Path, block: int = 1, review: dict | None = None) -> tuple[Path, Path, Path]:
     """Convert the audited bank and verify membership and Parquet metadata locally in the job."""
-    if block == 2:
-        return export_released_block2(directory)
+    if block in (2, 3):
+        return export_campaign_block(directory, block, review)
     audit = json.loads(common.StoragePath(f"{block1.ROOT}/final-bank-revalidation.json").read_text())
     membership = set(audit["kept"])
     text = (row for row in block1.accepted_rows(list(campaign.TEXT_LANES)) if row["family"] in block1.TEXT_FAMILIES)
@@ -123,19 +124,52 @@ def export_snapshot(directory: Path, block: int = 1) -> tuple[Path, Path, Path]:
     return parquet, manifest, card
 
 
-def export_released_block2(directory: Path) -> tuple[Path, Path, Path]:
-    """Export the exact approved campaign block without substituting checkpoint versions."""
-    prefix = f"{campaign.ROOT}/block-02"
-    bank = json.loads(common.StoragePath(f"{prefix}/bank.json").read_text())
-    approved = json.loads(common.StoragePath(f"{prefix}/release.json").read_text())
-    membership = set(bank["rollout_ids"])
-    if (
-        common.StoragePath(f"{prefix}/hold.json").exists()
-        or bank != approved
-        or bank["status"] != "released"
-        or len(membership) != campaign.BLOCK_SIZE
+def final_block_review(sample_hash: str, findings_hash: str) -> dict:
+    """Bind the independently approved write to the verified sample and frozen membership."""
+    if any(
+        len(digest) != 64 or not all(c in "0123456789abcdef" for c in digest) for digest in (sample_hash, findings_hash)
     ):
-        raise ValueError("Block 2 does not have an approved 1,000-row release")
+        raise ValueError("the sample and review require SHA-256 digests")
+    prefix = f"{campaign.ROOT}/block-03"
+    bank = json.loads(common.StoragePath(f"{prefix}/bank.json").read_text())
+    rollout_ids = set(bank["rollout_ids"])
+    if not bank.get("final") or not 100 <= len(rollout_ids) <= campaign.BLOCK_SIZE or len(rollout_ids) != bank["count"]:
+        raise ValueError("the final block has invalid frozen membership")
+    sample = common.StoragePath(f"{common.OUTPUT}/spotcheck/block-03-final/sample.tar.gz").read_bytes()
+    if hashlib.sha256(sample).hexdigest() != sample_hash:
+        raise ValueError("the sample differs from the independently checked archive")
+    with tarfile.open(fileobj=io.BytesIO(sample), mode="r:gz") as archive:
+        with archive.extractfile("manifest.json") as manifest:
+            rows = json.load(manifest)["rows"]
+    sampled_ids = {row["rollout_id"] for row in rows}
+    if len(rows) != 100 or len(sampled_ids) != 100 or not sampled_ids <= rollout_ids:
+        raise ValueError("the verified sample is outside the frozen final block")
+    return {
+        "result": "100/100 PASS",
+        "sample_sha256": sample_hash,
+        "findings_sha256": findings_hash,
+        "bank_sha256": hashlib.sha256(json.dumps(bank["rollout_ids"]).encode()).hexdigest(),
+    }
+
+
+def export_campaign_block(directory: Path, block: int, review: dict | None) -> tuple[Path, Path, Path]:
+    """Export the exact approved campaign block without substituting checkpoint versions."""
+    prefix = f"{campaign.ROOT}/block-{block:02d}"
+    bank = json.loads(common.StoragePath(f"{prefix}/bank.json").read_text())
+    membership = set(bank["rollout_ids"])
+    if block == 2:
+        approved = json.loads(common.StoragePath(f"{prefix}/release.json").read_text())
+        if (
+            common.StoragePath(f"{prefix}/hold.json").exists()
+            or bank != approved
+            or bank["status"] != "released"
+            or len(membership) != campaign.BLOCK_SIZE
+        ):
+            raise ValueError("Block 2 does not have an approved 1,000-row release")
+    elif not review or bank.get("status") not in {"independent_review_required", "released"} or not bank.get("final"):
+        raise ValueError("the final block needs a clean independent review before archive release")
+    elif hashlib.sha256(json.dumps(bank["rollout_ids"]).encode()).hexdigest() != review["bank_sha256"]:
+        raise ValueError("the approved final block membership changed")
     paths = defaultdict(set)
     for rollout in membership:
         paths[bank["checkpoint_by_rollout"][rollout]].add(rollout)
@@ -157,45 +191,51 @@ def export_released_block2(directory: Path) -> tuple[Path, Path, Path]:
             records[rollout] = record
     if records.keys() != membership:
         raise ValueError("saved checkpoints do not match the approved block")
-    parquet = directory / "block-02-released.parquet"
+    output_name = f"block-{block:02d}-released"
+    parquet = directory / f"{output_name}.parquet"
     pq.write_table(pa.Table.from_pylist([records[r] for r in bank["rollout_ids"]]), parquet, compression="zstd")
-    if pq.ParquetFile(parquet).metadata.num_rows != campaign.BLOCK_SIZE:
-        raise ValueError("released Block 2 Parquet row count differs from the bank")
+    if pq.ParquetFile(parquet).metadata.num_rows != bank["count"]:
+        raise ValueError("released Parquet row count differs from the bank")
     with parquet.open("rb") as content:
         digest = hashlib.file_digest(content, "sha256").hexdigest()
-    manifest = directory / "block-02-released.json"
+    manifest = directory / f"{output_name}.json"
     manifest.write_text(
         json.dumps(
             {
                 "rows": len(records),
                 "by_family": bank["by_family"],
                 "sha256": digest,
-                "review": bank["review"],
-                "padding_removed": bank["padding_removed"],
+                "review": review or bank["review"],
+                "padding_removed": bank.get("padding_removed", {}),
             },
             indent=2,
         )
         + "\n"
     )
     card = directory / "README.md"
+    coverage = (
+        "This private archive contains the screened Block 1 and Block 2 snapshots and the final Block 3. "
+        if block == 3
+        else "This private archive contains the screened Block 1 snapshot and the released 1,000-row Block 2. "
+    )
     card.write_text(
         "---\npretty_name: Big Mochi trace repair archive\n---\n\n# Big Mochi trace repair archive\n\n"
-        "This private archive contains the screened Block 1 snapshot and the released 1,000-row Block 2. "
-        "The manifests record the row counts, families, and file checksums. Each row keeps the exact archived "
+        + coverage
+        + "The manifests record the row counts, families, and file checksums. Each row keeps the exact archived "
         "prefix and generated response token IDs. Use `new_token_start` as the training-mask boundary. "
         "[Research record](https://github.com/marin-community/marin-logbooks/issues/154)\n"
     )
     return parquet, manifest, card
 
 
-def publish(repo: str, block: int = 1) -> None:
+def publish(repo: str, block: int = 1, review: dict | None = None) -> None:
     """Create or reuse an explicitly private dataset before transferring any records."""
     api = HfApi()
     api.create_repo(repo, repo_type=REPO_TYPE, private=True, exist_ok=True)
     if api.repo_info(repo, repo_type=REPO_TYPE).private is not True:
         raise ValueError("the archive destination is public")
     with TemporaryDirectory(prefix="trace-repair-hf-") as temporary:
-        parquet, manifest, card = export_snapshot(Path(temporary), block)
+        parquet, manifest, card = export_snapshot(Path(temporary), block, review)
         commit = api.create_commit(
             repo,
             repo_type=REPO_TYPE,
@@ -210,9 +250,26 @@ def publish(repo: str, block: int = 1) -> None:
         files = {item.rfilename for item in info.siblings or ()}
         if info.private is not True or not {f"data/{parquet.name}", f"manifests/{manifest.name}"} <= files:
             raise ValueError("the private archive could not be verified after upload")
+        receipt = {"repo": repo, "revision": commit.oid, **json.loads(manifest.read_text())}
+        if block == 3:
+            counts = {}
+            families = Counter()
+            for number, name in enumerate(("block-01-revalidated", "block-02-released", "block-03-released"), 1):
+                path = hf_hub_download(repo, f"manifests/{name}.json", repo_type=REPO_TYPE, revision=commit.oid)
+                released = json.loads(Path(path).read_text())
+                counts[number] = released["rows"]
+                families.update(released["by_family"])
+                if f"data/{name}.parquet" not in files:
+                    raise ValueError("a released block is absent from the final private revision")
+            receipt.update(block_rows=counts, total_rows=sum(counts.values()), released_by_family=families)
+            prefix = f"{campaign.ROOT}/block-03"
+            bank_path = common.StoragePath(f"{prefix}/bank.json")
+            bank = json.loads(bank_path.read_text())
+            common.StoragePath(f"{prefix}/release.json").write_text(json.dumps(receipt))
+            bank_path.write_text(json.dumps({**bank, "status": "released", "review": review}))
         print(
             "TRACE_REPAIR_HF_ARCHIVE",
-            json.dumps({"repo": repo, "revision": commit.oid, **json.loads(manifest.read_text())}),
+            json.dumps(receipt),
             flush=True,
         )
 
@@ -234,14 +291,21 @@ def main() -> None:
     destination = parser.add_mutually_exclusive_group(required=True)
     destination.add_argument("--repo")
     destination.add_argument("--stage", action="store_true")
-    parser.add_argument("--block", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--block", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--clean-sample-sha256")
+    parser.add_argument("--clean-findings-sha256")
     args = parser.parse_args()
     configure_coreweave_s3()
+    review = None
+    if args.block == 3:
+        if args.stage or not (args.clean_sample_sha256 and args.clean_findings_sha256):
+            parser.error("Block 3 publication requires an independently clean sample and its review digest")
+        review = final_block_review(args.clean_sample_sha256, args.clean_findings_sha256)
     if args.stage:
         stage(args.block)
         return
     try:
-        publish(args.repo, args.block)
+        publish(args.repo, args.block, review)
     except HfHubHTTPError as error:
         raise SystemExit(f"Hugging Face archive request failed with HTTP {error.response.status_code}") from None
 

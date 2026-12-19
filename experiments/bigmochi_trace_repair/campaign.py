@@ -624,7 +624,13 @@ def completed_lane_paths(wave: int, lane: str) -> list[str]:
 
 
 def collect_block(
-    number: int, waves: int, workers: int, *, allow_partial: bool, available_checkpoints: bool = False
+    number: int,
+    waves: int,
+    workers: int,
+    *,
+    allow_partial: bool,
+    available_checkpoints: bool = False,
+    final_campaign: bool = False,
 ) -> bool:
     """Pack a global output block and verify a mixed-family sample."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())
@@ -646,6 +652,7 @@ def collect_block(
             manifest = json.loads(common.StoragePath(f"{prefix}/bank.json").read_text())
             used.update(manifest["rollout_ids"])
     rows = []
+    checkpoint_by_rollout = {}
     per_task = Counter()
     by_family = Counter()
     rejected_checkpoints = Counter()
@@ -675,11 +682,14 @@ def collect_block(
                     not block1.admissible(row)
                     or row["grade"]["reward"] != 1.0
                     or row["new_token_start"] != len(row["prompt_token_ids"])
+                    or (final_campaign and quality.ARCHIVE_SECRET_VALUE.search(json.dumps(row["messages"])))
                 ):
                     rejected_checkpoints[family] += 1
                     continue
                 used.add(rollout)
                 rows.append(row)
+                if final_campaign:
+                    checkpoint_by_rollout[rollout] = str(chunk)
                 per_task[task_id] += 1
                 by_family[family] += 1
     print("CAMPAIGN_REVALIDATION", json.dumps(rejected_checkpoints), flush=True)
@@ -689,6 +699,12 @@ def collect_block(
     prefix = f"{ROOT}/block-{number:02d}"
     target = common.StoragePath(f"{prefix}/bank.json")
     manifest = {"count": len(rows), "by_family": by_family, "rollout_ids": [row["rollout_id"] for row in rows]}
+    if final_campaign:
+        manifest.update(
+            final=True,
+            status="independent_review_required",
+            checkpoint_by_rollout=checkpoint_by_rollout,
+        )
     if target.exists() and json.loads(target.read_text()) != manifest:
         raise ValueError("the requested block already has a different frozen membership")
     target.write_text(json.dumps(manifest))

@@ -177,15 +177,71 @@ def freeze_block3() -> None:
         sleep(90)
 
 
+def freeze_final_block3() -> None:
+    """Freeze the exhausted campaign remainder for independent review."""
+    report = json.loads(common.StoragePath(campaign.STRUCTURAL_PADDING_AUDIT).read_text())
+    banks = block_membership()
+    if set(report["excluded"]) & (banks["block1_approved"] | banks["block2_released"]):
+        raise ValueError("the earlier releases still contain a structural padding exclusion")
+    waves = json.loads(common.StoragePath(f"{campaign.ROOT}/plan.json").read_text())["waves"]
+    if not campaign.collect_block(
+        3, len(waves), 16, allow_partial=True, available_checkpoints=True, final_campaign=True
+    ):
+        raise ValueError("the final block contains no eligible repairs")
+
+
+def report_final() -> None:
+    """Count distinct original outcomes and separate terminal validation reasons."""
+    waves = json.loads(common.StoragePath(f"{campaign.ROOT}/plan.json").read_text())["waves"]
+    planned = {rollout for wave in waves for ids in wave.values() for rollout in ids}
+    paths = workspace_audit.campaign_paths()
+    receipts = workspace_audit.wave_receipts(paths, 16)
+    _, _, _, valid = workspace_audit.scan(paths, 16, sandbox_only=False)
+    dispositions = Counter()
+    accepted = Counter()
+    rejected = Counter()
+    validation = Counter()
+    for rollout in planned & receipts.keys():
+        receipt = receipts[rollout]
+        dispositions[receipt["family"]] += 1
+        if rollout in valid:
+            accepted[receipt["family"]] += 1
+            continue
+        stage = receipt["stage"]
+        rejected[stage if stage != "accepted" else "accepted checkpoint failed screening"] += 1
+        if stage == "validate" and (trials := receipt.get("trials")):
+            reasons = trials[-1].get("validation", {}).get("reasons", ())
+            validation.update(set(reasons))
+    print(
+        "FINAL_CAMPAIGN_SUMMARY",
+        json.dumps(
+            {
+                "pool": len(planned),
+                "dispositions": dispositions,
+                "screened": accepted,
+                "rejected": rejected,
+                "validation_reasons": validation,
+            }
+        ),
+        flush=True,
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--freeze-block3", action="store_true")
+    operation.add_argument("--final-block3", action="store_true")
+    operation.add_argument("--report-final", action="store_true")
     operation.add_argument("--replace-block2", action="store_true")
     args = parser.parse_args()
     configure_coreweave_s3()
     if args.freeze_block3:
         freeze_block3()
+    elif args.final_block3:
+        freeze_final_block3()
+    elif args.report_final:
+        report_final()
     elif args.replace_block2:
         replace_block2_padding()
     else:
