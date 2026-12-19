@@ -660,6 +660,8 @@ def collect_ready_blocks(workers: int, start_block: int = 2) -> None:
     number = start_block
     for previous in range(2, number):
         bank = common.StoragePath(f"{ROOT}/block-{previous:02d}/bank.json")
+        if common.StoragePath(f"{ROOT}/block-{previous:02d}/hold.json").exists():
+            raise ValueError(f"block {previous} is on hold for independent review")
         review = common.StoragePath(f"{common.OUTPUT}/spotcheck/block-{previous:02d}-final/sample.tar.gz")
         if not bank.exists() or not review.exists():
             raise ValueError(f"previous block {previous} must be frozen and packaged before resuming collection")

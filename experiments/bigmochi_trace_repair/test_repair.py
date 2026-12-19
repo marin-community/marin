@@ -99,6 +99,24 @@ def test_swe_guidance_retries_only_prior_terminal_guard_rejects(tmp_path):
     assert campaign.swe_guidance_retries([str(original), str(resumed)]) == {"retry", "quote"}
 
 
+@pytest.mark.parametrize(
+    "leak",
+    [
+        "Rule says avoid .git metadata.",
+        "Instructions say keep inspection inside project workspace.",
+        "Skip git clone/fetch/ls-remote/reflog/fsck/count-objects.",
+        "Do not search temporary directories for grading artifacts.",
+        "Use project files without inspecting host files or searching for grading artifacts.",
+    ],
+)
+def test_workspace_quote_screen_covers_generated_guidance_and_retry_wording(leak):
+    assert quality.workspace_guidance_leak("Fix the nullable string test.", leak)
+    assert not quality.workspace_guidance_leak(leak, leak)
+    assert not quality.workspace_guidance_leak(
+        "Fix the nullable string test.", "I ran the local unit test and saw the nullable string fail."
+    )
+
+
 def test_locate_can_see_the_discarded_text_but_rewrite_cannot(monkeypatch):
     prefix = "I have three groups of two items. "
     full_reasoning = prefix + "The discarded draft has twenty rows."

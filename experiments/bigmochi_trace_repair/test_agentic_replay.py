@@ -100,7 +100,10 @@ def test_agentic_length_stop_retries_the_same_turn_with_a_larger_budget(monkeypa
     )
     assert [tokens for _, _, tokens in requested] == [16_384, 65_536]
     assert requested[0][:2] == requested[1][:2]
-    assert requested[0][0] == [{"role": "system", "content": agentic.WORKSPACE_GUIDANCE}, *history]
+    assert requested[0][0] == [
+        {"role": "system", "content": agentic.workspace_guidance.ACTIVE_WORKSPACE_GUIDANCE},
+        *history,
+    ]
     assert history == [{"role": "user", "content": "Summarize the local report."}]
     assert result["finish_reason"] == "stop"
     assert result["turns"][0]["length_fallback"] is True
@@ -173,13 +176,13 @@ def test_reasoning_length_and_grader_probe_are_independent_guards():
 
 
 @pytest.mark.parametrize(
-    ("blocked_command", "rule_description"),
+    "blocked_command",
     [
-        ("cat /logs/verifier/report.json", "protected verification files"),
-        ("npm view sample-package", "without registry, download, or cache commands"),
+        "cat /logs/verifier/report.json",
+        "npm view sample-package",
     ],
 )
-def test_swe_retry_explains_rule_without_running_or_echoing_blocked_call(monkeypatch, blocked_command, rule_description):
+def test_swe_retry_does_not_run_blocked_calls_or_repeat_hidden_rules(monkeypatch, blocked_command):
     requests = []
     executed = []
     outputs = iter(["blocked call", "local call", "The local test passed."])
@@ -219,7 +222,9 @@ def test_swe_retry_explains_rule_without_running_or_echoing_blocked_call(monkeyp
     )
 
     assert all(not quality.WORKSPACE_GUIDANCE_PHRASE.search(request) for request in requests)
-    assert rule_description in requests[1]
+    assert "Choose a different diagnostic" in requests[1]
+    assert "protected verification files" not in requests[1]
+    assert "without registry, download, or cache commands" not in requests[1]
     assert blocked_command not in requests[1]
     assert executed == ["python -m pytest -q tests/test_input.py"]
     assert result["finish_reason"] == "stop"

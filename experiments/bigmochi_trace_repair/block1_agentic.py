@@ -40,7 +40,7 @@ FIRST_DECISION_RETRY = (
     "This is the opening decision before any shell command. Build a tentative plan from the task's own statements "
     "and the short opening thought. State which observation you will obtain first and why it would matter."
 )
-SWE_GUIDANCE_VERSION = 2
+SWE_GUIDANCE_VERSION = 3
 BIG_MOCHI_TURNS = 128
 CALIBFORGE_TIMEOUT = 45 * 60
 BIG_MOCHI_TIMEOUT = 180 * 60

@@ -33,7 +33,7 @@ SEED = 2026121601
 SAMPLE_SEED = 20261216300
 TASK_CAP = 3
 CHECKPOINT = 10
-QUALITY_VERSION = 13
+QUALITY_VERSION = 14
 # The stated equations admit triangles (3, 1, 2.5) and (4, 3.5, 4.25) with different largest angles.
 INVALID_TASKS = {"polaris-53k-8146274ac7b587c75265b8eb5d44c536572265d9aba5ec9abcc4eff2ae6231b6"}
 JSON_COLUMNS = {
@@ -93,7 +93,7 @@ def admissibility_issues(row: dict) -> set[str]:
         issues.add(agentic.TOOL_PROBING_ISSUE)
     history = row["messages"][:turn]
     prompt = "\n".join(entry.get("content") or "" for entry in history if entry["role"] in {"user", "system"})
-    if family in {"swe_rebench", "taskforge"} and any(
+    if family in MACHINE_FAMILIES | {"swe_rebench"} and any(
         quality.workspace_guidance_leak(prompt, message.get("content") or "")
         for message in row["messages"][turn + 1 :]
         if message["role"] == "assistant"

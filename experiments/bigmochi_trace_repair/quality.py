@@ -7,6 +7,9 @@ import json
 import re
 import string
 from collections import Counter
+from collections.abc import Iterator
+
+from experiments.bigmochi_trace_repair import workspace_guidance
 
 LEAK = re.compile(
     r"\b(?:checkers?|evaluators?|rubrics?|(?:previous|earlier|recorded) attempt|"
@@ -26,6 +29,12 @@ WORKSPACE_GUIDANCE_PHRASE = re.compile(
     re.IGNORECASE,
 )
 WORKSPACE_GUIDANCE_LEAK_ISSUE = "hidden workspace guidance appears in the generated turn"
+WORKSPACE_GUIDANCE_WORD = re.compile(r"[a-z0-9]+(?:[-'][a-z0-9]+)*")
+WORKSPACE_GUIDANCE_CLAUSE = re.compile(r"(?<=[.!?])\s+|\n+")
+WORKSPACE_GUIDANCE_ARTICLES = frozenset({"a", "an", "the"})
+WORKSPACE_GUIDANCE_ANCHORS = frozenset(
+    {"metadata", "reflog", "fsck", "ls-remote", "count-objects", "clone", "artifacts"}
+)
 TASK_QUALITY_TERMS = frozenset({"checker", "checkers", "evaluator", "evaluators", "rubric", "rubrics"})
 REPAIR_DISCLOSURE = re.compile(
     r"\b(?:hidden (?:grader|tests?)|reference (?:answer|fix)|pick up where|repair note)\b", re.I
@@ -577,10 +586,30 @@ def caesar_conflict(prompt: str, thinking: str, answer: str) -> bool:
     return bool(rejected and not RECONSIDER.search(thinking, rejected[-1].end()))
 
 
+def workspace_ngrams(text: str) -> Iterator[tuple[str, ...]]:
+    """Extract instruction spans across punctuation and optional articles."""
+    for clause in WORKSPACE_GUIDANCE_CLAUSE.split(text.lower().replace("\u2019", "'")):
+        words = [word for word in WORKSPACE_GUIDANCE_WORD.findall(clause) if word not in WORKSPACE_GUIDANCE_ARTICLES]
+        for index in range(len(words) - 2):
+            short = tuple(words[index : index + 3])
+            if any(word in WORKSPACE_GUIDANCE_ANCHORS for word in short):
+                yield short
+            if index + 5 <= len(words):
+                yield tuple(words[index : index + 5])
+
+
+SCREENED_WORKSPACE_NGRAMS = frozenset(
+    ngram for instruction in workspace_guidance.SCREENED_INSTRUCTIONS for ngram in workspace_ngrams(instruction)
+)
+
+
 def workspace_guidance_leak(prompt: str, output: str) -> bool:
     """Flag wording drawn from repair instructions absent from the visible prompt."""
     visible = {match[0].lower() for match in WORKSPACE_GUIDANCE_PHRASE.finditer(prompt)}
-    return any(match[0].lower() not in visible for match in WORKSPACE_GUIDANCE_PHRASE.finditer(output))
+    if any(match[0].lower() not in visible for match in WORKSPACE_GUIDANCE_PHRASE.finditer(output)):
+        return True
+    visible_ngrams = set(workspace_ngrams(prompt))
+    return any(ngram in SCREENED_WORKSPACE_NGRAMS and ngram not in visible_ngrams for ngram in workspace_ngrams(output))
 
 
 def editorial_leak(prompt: str, output: str, family: str) -> bool:
@@ -607,7 +636,7 @@ def flags(prompt: str, thinking: str, answer: str, family: str, *, pivot_end: st
     issues = []
     if editorial_leak(prompt, output, family):
         issues.append("checker or editorial leak")
-    if family in {"swe_rebench", "taskforge"} and workspace_guidance_leak(prompt, output):
+    if family in {"swe_rebench", "taskforge", "calibforge"} and workspace_guidance_leak(prompt, output):
         issues.append(WORKSPACE_GUIDANCE_LEAK_ISSUE)
     if MODEL_IDENTITY.search(output):
         issues.append(MODEL_IDENTITY_ISSUE)
