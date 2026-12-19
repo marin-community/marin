@@ -1159,15 +1159,6 @@ def load_checkpoint_or_initialize(
         state = equinox.filter(state, lambda x: not isinstance(x, jax.ShapeDtypeStruct))
         return equinox.combine(state, init_state)
 
-    if axis_mapping is None:
-        merge = equinox.filter_jit(init_and_merge, donate="all" if donate_args else "none")
-    else:
-        from haliax import named_jit  # noqa: PLC0415 - optional compiler for named layouts
-
-        merge = named_jit(
-            init_and_merge, axis_resources=axis_mapping, out_axis_resources=axis_mapping, donate_args=donate_args
-        )
-
     def load_or_init(*args, **kwargs):
         # we need to call init_fn to get the shape, dtype, and structure of the state
         # we'll use this to deserialize the checkpoint
@@ -1202,9 +1193,19 @@ def load_checkpoint_or_initialize(
                     raise
                 logger.info(f"Checkpoint not found in {checkpoint_search_paths}. Initializing from scratch.")
 
-        state = merge(loaded_state, *args, **kwargs)
+        # Named initializers may inherit an axis mapping from the caller at invocation time.
+        if axis_mapping is not None or any(
+            is_arrayish(leaf) and not (equinox.is_array(leaf) or isinstance(leaf, jax.ShapeDtypeStruct))
+            for leaf in jax.tree.leaves(state_shape, is_leaf=is_arrayish)
+        ):
+            from haliax import named_jit  # noqa: PLC0415 - optional compiler for named layouts
 
-        return state
+            merge = named_jit(
+                init_and_merge, axis_resources=axis_mapping, out_axis_resources=axis_mapping, donate_args=donate_args
+            )
+        else:
+            merge = equinox.filter_jit(init_and_merge, donate="all" if donate_args else "none")
+        return merge(loaded_state, *args, **kwargs)
 
     return load_or_init
 
