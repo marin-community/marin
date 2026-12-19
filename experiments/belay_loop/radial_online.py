@@ -55,7 +55,7 @@ class OnlineRun:
             except (TypeError, ValueError):
                 continue
         self.step=step
-        if len(self.buffer)>=26 or any(k.startswith("eval/") for k in data):
+        if len(self.buffer)>=26 or (step<6 and "train/loss" in data) or any(k.startswith("eval/") for k in data):
             self.flush()
 
     def flush(self):

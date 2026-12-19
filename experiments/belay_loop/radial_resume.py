@@ -62,6 +62,9 @@ def after_step(context, state, checkpointer, batch, loss, run_id):
         return False
     at4 = read_json(location("saved"))["at4"]
     receipt = dict(at4=at4, at5=fingerprint(state), batch=fingerprint(batch), loss=loss)
+    if proof and any(proof[k]!=receipt[k] for k in ("at4","batch","loss")):
+        raise RuntimeError("Restoration, next batch or loss mismatch")
+    write_json(location("step5-"+run_id),receipt)
     receipt["control"]=compare_control(state,loss)
     if proof is None:
         write_json(location("reference"),receipt)
@@ -102,7 +105,7 @@ def repeat_controls(train_step,leaves,batch):
     # Run identical inputs through the SAME executable. Copies are donated,
     # never the original state. Leave the actual training trajectory untouched.
     bound=None
-    for i in range(4):
+    for i in range(16):
         out,metrics,_=train_step(jax.tree.map(lambda x:x.copy(), leaves),batch)
         value=float(jax.device_get(metrics["train/loss"]))
         other=snapshot(out)
@@ -115,6 +118,8 @@ def repeat_controls(train_step,leaves,batch):
                 raise RuntimeError("Control forward pass was not deterministic")
             bound=np.maximum(bound,[distance(x,y) for x,y in zip(ref,other,strict=True)])
         del other,out,metrics
+        if (i+1)%4==0:
+            print("RA19_CONTROL_SAMPLES",i+1,bound.max(axis=0),flush=True)
     with fsspec.open(store()+"/keep/radial-control.bin","wb") as f:
         for x in ref:
             f.write(x.tobytes())
@@ -143,6 +148,8 @@ def compare_control(state,loss):
     result=dict(max_rel=float(diff[:,0].max()),max_abs=float(diff[:,1].max()),
                 control_max=bound.max(axis=0).tolist(),mismatches=int(len(bad)),
                 varying=int(np.sum(diff[:,0]>0)),leaves=len(diff))
+    write_json(location("comparison-"+str(os.getpid())+"-"+fingerprint(data)[:16]),
+               dict(result=result,per_tensor=diff.tolist(),bad=bad.tolist()))
     print("RA19_COMPARE",result,flush=True)
     if len(bad):
         print("RA19_BAD",[(int(j),data[j].shape,bound[j].tolist(),diff[j].tolist()) for j in bad[:10]],flush=True)
