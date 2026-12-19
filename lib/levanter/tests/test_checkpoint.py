@@ -34,6 +34,7 @@ from jax import numpy as jnp
 from rigging import telemetry
 from rigging.filesystem.storage_path import StoragePath
 from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
+from levanter.testing.devices import use_test_devices
 from levanter.testing.helpers import MLP, arrays_only, assert_trees_not_close, use_test_mesh
 
 from levanter.callbacks import StepInfo
@@ -1136,6 +1137,30 @@ def test_permanent_request_saves_permanent_checkpoint_and_prunes_temporaries(tmp
     metadata = json.loads((permanent_path / "step-2" / "metadata.json").read_text())
     assert metadata["is_temporary"] is False
     assert _get_checkpoint_steps(temporary_path) == []
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize("restore", [False, True])
+def test_checkpoint_initialization_uses_callers_axis_mapping(tmp_path, restore):
+    hidden = Axis("hidden", 8)
+
+    def init_fn():
+        return {"weight": hax.zeros(hidden), "moment": hax.zeros(hidden)}
+
+    initialize = load_checkpoint_or_initialize(
+        init_fn, [tmp_path], is_checkpointed={"weight": True, "moment": False}, do_load=restore, discover_latest=False
+    )
+    with use_test_devices(2) as devices:
+        mesh = jax.sharding.Mesh(np.array(devices), ("data",))
+        with hax.partitioning.set_mesh(mesh):
+            if restore:
+                save_checkpoint({"weight": hax.ones(hidden)}, step=0, checkpoint_path=tmp_path)
+            with hax.axis_mapping({"hidden": "data"}):
+                state = initialize()
+            np.testing.assert_array_equal(state["weight"].array, np.full(8, float(restore)))
+            np.testing.assert_array_equal(state["moment"].array, np.zeros(8))
+            for leaf in state.values():
+                assert leaf.array.sharding.spec == jax.sharding.PartitionSpec("data")
 
 
 def test_load_from_checkpoint_or_initialize():
