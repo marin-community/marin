@@ -805,10 +805,11 @@ def decontam_phase3(output_root: str) -> None:
     collected_dir = prefix_join(scan_dir, "collected")
     drop_list_path = prefix_join(scan_dir, "drop_list.parquet")
 
-    logger.info("Scanning %d Phase 3 chunks against evaluation reference...", len(chunks))
-    scan_chunks(chunks, DEFAULT_CONTAM_INDEX, tok_s3, chunks_dir, workers=16, worker_ram="8g")
-    collect_scan(chunks, chunks_dir, collected_dir)
-    write_drop_list(collected_dir, DEFAULT_CONTAM_REFERENCE, stores, None, drop_list_path)
+    if not StoragePath(drop_list_path).exists():
+        logger.info("Scanning %d Phase 3 chunks against evaluation reference...", len(chunks))
+        scan_chunks(chunks, DEFAULT_CONTAM_INDEX, tok_s3, chunks_dir, workers=16, worker_ram="8g")
+        collect_scan(chunks, chunks_dir, collected_dir)
+        write_drop_list(collected_dir, DEFAULT_CONTAM_REFERENCE, stores, None, drop_list_path)
 
     drops = read_drop_rows(drop_list_path).get("phase3-pooled-nmax", {})
     total_dropped = sum(len(v) for v in drops.values())
@@ -821,17 +822,18 @@ def decontam_phase3(output_root: str) -> None:
         src_shard = prefix_join(raw_train, shard_name)
         dst_shard = prefix_join(clean_train, shard_name)
         dropped = drops.get(shard_name, frozenset())
+        if not (StoragePath(dst_shard) / "shard_ledger.json").exists():
 
-        def _iter_kept(path: str = src_shard, skip: frozenset[int] = dropped):
-            store = TreeStore.open(chat_ex, path, mode="r", cache_metadata=True)
-            kept = [r for r in range(len(store)) if r not in skip]
-            for i in range(0, len(kept), 64):
-                yield from store.get_batch_sync(kept[i : i + 64])
+            def _iter_kept(path: str = src_shard, skip: frozenset[int] = dropped):
+                store = TreeStore.open(chat_ex, path, mode="r", cache_metadata=True)
+                kept = [r for r in range(len(store)) if r not in skip]
+                for i in range(0, len(kept), 64):
+                    yield from store.get_batch_sync(kept[i : i + 64])
 
-        write_levanter_cache(_iter_kept(), dst_shard, metadata={}, batch_size=256)
+            write_levanter_cache(_iter_kept(), dst_shard, metadata={}, batch_size=256)
         shard_dests.append(dst_shard)
 
-    consolidate_shard_cache_ledgers(shard_dests, clean_train)
+    consolidate_shard_cache_ledgers(shard_dests, clean_train, chat_ex)
     clean_ledger = CacheLedger.load(clean_train)
     if "assistant_masks" not in clean_ledger.field_counts:
         raise ValueError(f"Decontaminated Phase 3 cache at {clean_train} is missing assistant_masks")

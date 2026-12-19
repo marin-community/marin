@@ -373,7 +373,7 @@ def main(
 
     _verify_no_snowball_caches(manifest, catalog)
     StoragePath(out_dir).mkdirs()
-    StoragePath(catalog_path).write_text(json.dumps(catalog.to_dict(), sort_keys=True))
+    StoragePath(catalog_path).write_text(catalog.to_json())
     manifest_path = prefix_join(out_dir, "data.json")
     StoragePath(manifest_path).write_text(json.dumps(manifest, sort_keys=True))
 
