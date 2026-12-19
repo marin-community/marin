@@ -9,7 +9,13 @@ from typing import Any
 import numpy as np
 from omegaconf import DictConfig
 from transformers import PreTrainedTokenizerBase
-from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, VERIFIER_RUNTIME_ERROR
+from rigging.task_errors import (
+    AGENT_TIMEOUT_ERROR,
+    ErrorCategory,
+    ErrorIdentity,
+    TRIAL_TIMEOUT_ERROR,
+    VERIFIER_RUNTIME_ERROR,
+)
 from skyrl_gym.verification import (
     RewardResult,
     TrainingDisposition,
@@ -24,6 +30,7 @@ from skyrl_train.rollouts.training_record import (
     TrainingRollout,
 )
 
+from skyrl_train.config.route_capture import route_capture_requested
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.dataset.tasks import TASKCOMPENDIUM_ENVIRONMENT
@@ -120,6 +127,26 @@ def _trainable_evidence(
     )
 
 
+def _is_judgeable_timeout(failure: ErrorIdentity | None, stop_reason: str) -> bool:
+    return failure is not None and (
+        failure.exception_type == TRIAL_TIMEOUT_ERROR
+        or (failure.exception_type == AGENT_TIMEOUT_ERROR and stop_reason == TOTAL_TURN_TIMEOUT_STOP_REASON)
+    )
+
+
+def _has_routes_for_trainable_tokens(rollout: TrainingRollout) -> bool:
+    covered = np.zeros(len(rollout.response_token_ids), dtype=bool)
+    for step in rollout.steps:
+        routes = step.turn.metadata.get(ROUTED_EXPERTS_KEY)
+        if routes is None or len(routes) != len(step.turn.response_token_ids):
+            continue
+        end = step.response_end + 1
+        start = end - len(routes)
+        if 0 <= start <= end <= len(covered):
+            covered[start:end] = True
+    return all(not trainable or routed for trainable, routed in zip(rollout.loss_mask, covered, strict=True))
+
+
 def judgeable_timeout_loss_mask(
     rollout: TrainingRollout,
     error_handling: ErrorHandlingConfig,
@@ -136,10 +163,7 @@ def judgeable_timeout_loss_mask(
     as before. A response the run's overlong filter would zero out is not
     trainable either, so it stays out of the judge's reach.
     """
-    failure = rollout.failure
-    if failure is None or failure.exception_type != AGENT_TIMEOUT_ERROR:
-        return None
-    if rollout.stop_reason != TOTAL_TURN_TIMEOUT_STOP_REASON:
+    if not _is_judgeable_timeout(rollout.failure, rollout.stop_reason):
         return None
     if logprobs_required and rollout.logprobs is None:
         return None
@@ -357,6 +381,10 @@ class WholeTaskProjection:
             if masked_timeout_judging_enabled(self.runner_config)
             else None
         )
+        if judge_masks is not None and route_capture_requested(self.runner_config):
+            for index, rollout in enumerate(rollouts):
+                if judge_masks[index] is not None and not _has_routes_for_trainable_tokens(rollout):
+                    judge_masks[index] = None
         classes = [row.metadata.metric_class for row in request.rows]
         metrics = [
             {key: value for key, value in rollout.metrics.items() if key in TASK_TIMING_KEYS}
@@ -725,16 +753,11 @@ def _merge_timeout_audit(
 ) -> None:
     """Count classified (failed) timeouts and how many of them are masked."""
     stop_reasons = batch["stop_reasons"]
-    # Only timeouts that failed grading are ever classified; passing timeouts
-    # keep their reward and never enter the masking audit. A final row is a
-    # failed timeout exactly when it carries the synthetic AgentTimeoutError
-    # identity that ``with_timeout_failure`` attached to the record.
+    # Passing turn timeouts carry no failure identity. Attempt deadline
+    # expirations carry TrialTimeoutError from the engine interruption.
     identities = batch.get(ERROR_IDENTITIES_KEY) or [None] * len(excluded)
     failed_timeouts = [
-        last
-        and identity is not None
-        and identity.exception_type == AGENT_TIMEOUT_ERROR
-        and stop == TOTAL_TURN_TIMEOUT_STOP_REASON
+        last and _is_judgeable_timeout(identity, stop)
         for last, identity, stop in zip(final_steps, identities, stop_reasons, strict=True)
     ]
     masked_timeouts = [masked and timeout for masked, timeout in zip(excluded, failed_timeouts, strict=True)]
