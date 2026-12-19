@@ -94,7 +94,7 @@ _CPU_OPTIMIZER_OFFLOAD = RecipePatch(
 
 _SMOKE_PLAN = SkyRLRolePlan(
     colocate_all=False,
-    policy_num_nodes=2,
+    policy_num_nodes=4,
     policy_num_gpus_per_node=8,
     num_inference_engines=1,
     inference_engine_tensor_parallel_size=1,
@@ -109,7 +109,6 @@ _SMOKE_PLAN = SkyRLRolePlan(
 
 _FULL_PLAN = replace(
     _SMOKE_PLAN,
-    policy_num_nodes=4,
     train_batch_size=64,
     policy_mini_batch_size=64,
 )
@@ -123,7 +122,7 @@ _MEGATRON_GEOMETRY = MegatronGeometry(
 )
 
 _SMOKE_LAYOUT = Layout(
-    name="doom-h100x24",
+    name="doom-h100x40-batch",
     workload=Training(_SMOKE_PLAN),
     megatron=_MEGATRON_GEOMETRY,
     cluster=RENO_CLUSTER,
@@ -321,9 +320,9 @@ _PRESETS = (
         recipe=Recipe(
             layout=_SMOKE_LAYOUT,
             fixed_reply_tokens=None,
-            config=_ftpo_config(16384, 1e-6, batch_size=32, cpu_offload=True),
+            config=_ftpo_config(16384, 1e-6, batch_size=32, cpu_offload=False),
         ),
-        budget="24 H100s (BATCH, cw-rno2a); 2 updates @ 16K + export",
+        budget="40 H100s (BATCH, cw-rno2a); 2 updates @ 16K + export",
     ),
     Preset(
         name="doom-math-16k",
@@ -393,7 +392,7 @@ _PRESETS = (
         recipe=Recipe(
             layout=_FULL_LAYOUT,
             fixed_reply_tokens=None,
-            config=_ftpo_config(32768, 2e-7, batch_size=64, cpu_offload=True),
+            config=_ftpo_config(32768, 2e-7, batch_size=64, cpu_offload=False),
         ),
         budget="40 H100s (cw-rno2a); 4 updates @ 32K, LR 2e-7",
     ),
