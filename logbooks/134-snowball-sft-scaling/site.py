@@ -343,6 +343,14 @@ def cell_from_scores(scores: dict[str, BenchmarkScores], benchmark: str, record:
     }
 
 
+JOB_USER = re.compile(r"(?<=Job )/[^/\s]+/")
+
+
+def redact(text: str) -> str:
+    """Drop the submitter's name from a stored job path; the page carries no usernames."""
+    return JOB_USER.sub("/…/", text)
+
+
 def error_kind(text: str) -> str:
     """The shortest label that names a failure's cause: its error class, else its status word."""
     match = re.search(r"\b([A-Za-z_]*(?:Error|Exception))\b", text)
@@ -357,7 +365,7 @@ def failure_note(benchmark: str, record_id: str, kind: str, detail: str, created
         "benchmark": benchmark,
         "run": record_id,
         "kind": kind,
-        "detail": detail,
+        "detail": redact(detail),
         "created_at": created_at,
         "superseded": False,
     }
@@ -421,16 +429,42 @@ def score_model(run_directories: list[str]) -> dict[str, Any]:
     return {"policy": cells, "policy_failures": failures}
 
 
+def _modified(uri: str) -> str:
+    """An object's last-modified time as an ISO string, or ``""`` when the store reports none."""
+    fs, path = url_to_fs(uri)
+    try:
+        stamp = fs.info(path).get("LastModified")
+    except FileNotFoundError:
+        return ""
+    if stamp is None:
+        return ""
+    return stamp.isoformat() if hasattr(stamp, "isoformat") else str(stamp)
+
+
 def lane_cell(
-    score: float | None, scored: int | None, assigned: int | None, sealed: bool, source: str, detail: str = ""
+    score: float | None,
+    scored: int | None,
+    assigned: int | None,
+    sealed: bool,
+    source: str,
+    trace: str,
+    detail: str = "",
 ):
+    """One frozen verdict, shaped so the matrices can render it like a policy cell."""
     return {
         "score": score,
+        "metric": "frozen seal",
         "scored": scored,
+        "attempted": assigned,
         "assigned": assigned,
+        "population": assigned,
+        "length_stop": None,
+        "timeout_stop": None,
         "sealed": sealed,
         "source": source,
+        "results": trace,
         "detail": detail,
+        "sealed_at": _modified(source),
     }
 
 
@@ -449,7 +483,12 @@ def read_phase3_lane(model: Model) -> dict[str, dict[str, Any]]:
     if (payload := _read_json(health_path)) is not None:
         scored, assigned = int(payload["scored"]), int(payload["assigned"])
         cells["healthbench"] = lane_cell(
-            payload["stratified_score"], scored, assigned, scored >= SEAL_VALID_FRACTION * assigned, health_path
+            payload["stratified_score"],
+            scored,
+            assigned,
+            scored >= SEAL_VALID_FRACTION * assigned,
+            health_path,
+            f"{PHASE3_RECORDS}/healthbench/{model.lane_cohort}/",
         )
     for name, bench in PHASE3_AGENTIC_BENCHES.items():
         path = f"{PHASE3_AGENTIC}/{bench}/{model.agentic_model}/summary.json"
@@ -462,6 +501,7 @@ def read_phase3_lane(model: Model) -> dict[str, dict[str, Any]]:
             int(payload["assigned"]),
             bool(payload.get("sealed")),
             path,
+            f"{PHASE3_AGENTIC}/{bench}/{model.agentic_model}/",
             f"{payload.get('infra', 0)} infra, {payload.get('pending', 0)} pending",
         )
     return cells
@@ -482,12 +522,15 @@ def read_phase1_lane(dose: int) -> dict[str, dict[str, Any]]:
             row["score"] for row in payload["trials"] if row["benchmark"] == benchmark and row["score"] is not None
         ]
         assigned = int(coverage["assigned"])
+        sources = [row["source"] for row in payload["trials"] if row["benchmark"] == benchmark]
+        trace = sources[0].rsplit("/", 2)[0] + "/" if sources else uri.rsplit("/", 1)[0] + "/"
         cells[benchmark] = lane_cell(
             sum(scores) / len(scores) if scores else None,
             len(scores),
             assigned,
             bool(scores) and len(scores) >= SEAL_VALID_FRACTION * assigned,
             uri,
+            trace,
         )
     return cells
 
@@ -608,7 +651,13 @@ def _percent(value: float | None, digits: int = 1) -> str:
 
 
 def _cell_html(
-    cell: dict[str, Any] | None, reason: str, low: float = 0.0, high: float = 1.0, *, show_stop: bool = True
+    cell: dict[str, Any] | None,
+    reason: str,
+    low: float = 0.0,
+    high: float = 1.0,
+    *,
+    badge: str = "partial",
+    show_stop: bool = True,
 ) -> str:
     """Render one policy cell: score, valid/total coverage, length-stop rate and its trace links.
 
@@ -626,7 +675,7 @@ def _cell_html(
             f'<span class="stop" title="Share of attempts that hit the max-token limit before finishing">'
             f'cut off {_percent(cell["length_stop"], 0)}</span>'
         )
-    seal = "" if cell["sealed"] else '<span class="partial">partial</span>'
+    seal = "" if cell["sealed"] else f'<span class="partial">{badge}</span>'
     links = (
         '<span class="links">'
         f'<a href="{escape(cell["results"])}" title="{escape(cell["results"])}">traces</a>'
@@ -792,9 +841,13 @@ def _mrcr_table(models: list[dict[str, Any]]) -> str:
 
 
 def _lane_table(
-    models: list[dict[str, Any]], columns: tuple[str, ...], titles: dict[str, str], title: str, note: str
+    models: list[dict[str, Any]],
+    columns: tuple[str, ...],
+    titles: dict[str, str],
+    title: str,
+    note: str,
 ) -> str:
-    """Render one frozen-lane table (Phase 1 or Phase 3), each column against its own spread."""
+    """Render one frozen cohort as its own policy section, in the same cell format as the score matrix."""
     head = "".join(f'<th scope="col" class="bench">{escape(titles[name])}</th>' for name in columns)
     ranges = {}
     for name in columns:
@@ -804,32 +857,27 @@ def _lane_table(
             if (cell := model["lane"].get(name)) is not None and (value := cell["score"]) is not None
         ]
         ranges[name] = (min(values), max(values)) if values else (0.0, 1.0)
+    stamps = sorted(
+        cell["sealed_at"]
+        for model in models
+        for name in columns
+        if (cell := model["lane"].get(name)) is not None and cell["sealed_at"]
+    )
+    heading = f"{title} — sealed {stamps[-1][:10]}" if stamps else title
     rows = []
     for model in models:
         if not model["lane"]:
             continue
-        tds = []
+        cells = []
         for name in columns:
             cell = model["lane"].get(name)
-            if cell is None:
-                tds.append('<td class="missing" data-sort="-1">—</td>')
-                continue
-            badge = "" if cell["sealed"] else '<span class="partial">unsealed</span>'
-            detail = f'<span class="meta">{cell["scored"]}/{cell["assigned"]}{escape(cell["detail"])}</span>'
-            link = (
-                f'<span class="links"><a href="{escape(cell["source"])}" title="{escape(cell["source"])}">'
-                f'seal</a><a href="{_filer(cell["source"])}" title="{escape(cell["source"])}">filer</a></span>'
-            )
-            tds.append(
-                f'<td data-sort="{cell["score"] if cell["score"] is not None else -1}"'
-                f"{_heat(cell['score'], *ranges[name])}>"
-                f'<span class="score">{_percent(cell["score"])}</span>{detail}{badge}{link}</td>'
-            )
-        rows.append(f"<tr>{_model_cell(model)}{''.join(tds)}</tr>")
+            low, high = ranges[name]
+            cells.append(_cell_html(cell, "", low, high, badge="unsealed"))
+        rows.append(f"<tr>{_model_cell(model)}{''.join(cells)}</tr>")
     if not rows:
-        rows = [f'<tr><td class="missing" colspan="{len(columns) + 1}">No frozen lane results stored yet.</td></tr>']
+        rows = [f'<tr><td class="missing" colspan="{len(columns) + 1}">No frozen verdicts stored yet.</td></tr>']
     return (
-        f'<section><h2>{escape(title)}</h2><p class="note">{note}</p>'
+        f'<section><h2>{escape(heading)}</h2>{LEGEND}<p class="note">{note}</p>'
         f'<div class="scroll"><table class="grid sortable"><thead><tr><th scope="col" class="model">Model</th>'
         f'{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>'
     )
@@ -988,19 +1036,21 @@ def render_page(snapshot: dict[str, Any], site_version: str) -> str:
             phase1_models,
             PHASE1_LANE,
             PHASE1_LANE_TITLES,
-            "Phase 1 frozen seals (older protocol)",
-            "The within-recipe scaling series, sealed under the pre-December cohort (100 SWE-100 tasks, 123 BFCL, "
-            "60 AIME, and a two-task Terminal-Bench diagnostic), mean over scored trials. Kept for the scaling curve; "
-            "not comparable to the December policy columns.",
+            "Earlier policy — Phase 1 within-recipe cohort (pre-December)",
+            "The frozen seals the lane published before the December policy: 100 SWE-100 tasks, 123 BFCL, 60 AIME and "
+            "Terminal-Bench, mean over scored trials. The base row's Terminal-Bench cell is the full 89-task cohort "
+            "(250/267); the trained rows ran a two-task diagnostic under the same seal, which the denominator shows. "
+            "These columns are not comparable to the December policy above.",
         ),
         _lane_table(
             phase3_models,
             PHASE3_LANE,
             PHASE3_LANE_TITLES,
-            "Phase 3 frozen lanes (long-CoT and agentic protocols)",
-            "The long-CoT and agentic cohorts the lane sealed under #10197: 1,596 IMO-AnswerBench attempts, 480 "
-            "IMO-ProofBench, 1,000 HealthBench items, 445 TB2.1, 472 SWE-bench Science, 642 SWE-bench Pro V2 and 60 "
-            "PaperBench grades per model. Unsealed cells are shown with their coverage and never hidden.",
+            "Earlier policy — Phase 3 long-CoT and agentic cohorts (pre-December)",
+            "The #10197 verdicts the lane sealed for the long-CoT and agentic cohorts: 1,596 IMO-AnswerBench attempts, "
+            "480 IMO-ProofBench, 1,000 HealthBench items, 445 TB2.1, 472 SWE-bench Science, 642 SWE-bench Pro V2 and "
+            "60 PaperBench grades per model. Scores are those sealed verdicts, not a rescore; cut-off counts were not "
+            "recorded in these cohorts. Unsealed cells keep their coverage and are marked.",
         ),
     ]
     if pending_models:
