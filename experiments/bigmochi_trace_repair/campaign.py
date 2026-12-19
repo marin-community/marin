@@ -68,6 +68,7 @@ def package_review(
     *,
     excluded: frozenset[str] = frozenset(),
     include_swe: bool = False,
+    required: frozenset[str] = frozenset(),
 ) -> None:
     """Sample across the accepted families and independently verify each archived cut."""
     by_family = defaultdict(list)
@@ -77,8 +78,18 @@ def package_review(
     rng = random.Random(seed)
     for group in by_family.values():
         rng.shuffle(group)
-    priority = by_family["swe_rebench"][:20] if include_swe else []
-    other = {family: group for family, group in by_family.items() if not include_swe or family != "swe_rebench"}
+    if required:
+        priority = [row for group in by_family.values() for row in group if row["rollout_id"] in required]
+        if len(priority) != len(required) or len(priority) > 100:
+            raise ValueError("the review cannot include the required set exactly once")
+        other = {
+            family: [row for row in group if row["rollout_id"] not in required] for family, group in by_family.items()
+        }
+        if sum(map(len, other.values())) + len(priority) < 100:
+            raise ValueError("there are fewer than 100 distinct review candidates")
+    else:
+        priority = by_family["swe_rebench"][:20] if include_swe else []
+        other = {family: group for family, group in by_family.items() if not include_swe or family != "swe_rebench"}
     eligible = sum(map(len, other.values()))
     picked = priority + sample.proportional_sample(other, eligible, min(100 - len(priority), eligible))
     rng.shuffle(picked)
