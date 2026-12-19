@@ -149,6 +149,8 @@ def harrier_mix_2026_08_18_data_config(
     validation: Sequence[ArtifactStep[TokenizedCache]],
     prior_context_phases: Sequence[HarrierContextPhase] = (),
     mixture_switch_fraction: float = _MIXTURE_SWITCH_FRACTION,
+    store: str | None = None,
+    store_fraction: float = 1.0,
 ) -> LmDataConfig:
     """Start on Harrier, switch to the selected September mixture at 108000/390251 of training.
 
@@ -161,15 +163,16 @@ def harrier_mix_2026_08_18_data_config(
     ``prior_context_phases`` lists earlier context lengths of a resumed run, oldest first. Each phase trained at
     ``batch_size * max_seq_len`` tokens per step. Each Harrier bucket then skips the unread rest of its current
     shuffle window instead of repeating data.
+
+    ``store`` reads the cells from another location that holds ``store_fraction`` of each cell. The simulated-epoching
+    slice of each cell keeps its token count, so it must fit in that fraction.
     """
     available_tokens = dict(_SPEC.available_tokens)
+    store = store or ctx.artifact_path(HARRIER_MIX_2026_08_18_STORE)
     components = {
         cell: DatasetComponent(
             source=None,
-            cache_dir=prefix_join(
-                ctx.artifact_path(HARRIER_MIX_2026_08_18_STORE),
-                f"cluster={int(cell[1:3])}/quality={int(cell[4])}",
-            ),
+            cache_dir=prefix_join(store, f"cluster={int(cell[1:3])}/quality={int(cell[4])}"),
             format=TextLmDatasetFormat(),
             tags=[cell],
             flat_cache=True,
@@ -184,7 +187,7 @@ def harrier_mix_2026_08_18_data_config(
         total_steps=total_steps,
         batch_size=batch_size,
         max_seq_len=max_seq_len,
-        target_budget=TOTAL_TOKENS,
+        target_budget=round(TOTAL_TOKENS * store_fraction),
         enable_simulated_epoching=enable_simulated_epoching,
     )
 

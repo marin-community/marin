@@ -57,8 +57,6 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
 from experiments.grug.moe_hero_ep.heuristic import build_hero_configs
 from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import LCE_262K, lce_continuation, lce_model
 from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
-    MAX_RETRIES_FAILURE,
-    MAX_TASK_FAILURES,
     PROCESS_STALL_TIMEOUT,
     RESUME_SAVE_INTERVAL,
     STARTUP_TIMEOUT,
@@ -208,18 +206,19 @@ def build_h100_ladder_sft_run(
         save_checkpoints=True,
         expert_axis_size=expert_axis_size,
         context_axis_size=context_axis_size,
-        replica_axis_size=rung.task_count,
+        replica_axis_size=layout.replica_axis_size,
         max_grad_norm=recipe.max_grad_norm,
         router_bias_mode=recipe.router_bias_mode,
         special_tokens=special_token_init(plan.start_step),
         sharding_dump_path=None,
     )
     train_resources = ResourceConfig.with_gpu(
-        "H100", count=rung.gpus_per_task, cpu=32, ram="600g", disk="900g", replicas=rung.task_count
+        rung.variant, count=rung.gpus_per_task, cpu=32, ram="600g", disk="900g", replicas=rung.task_count
     )
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
     length_statistics = harrier_length_statistics()
+    sample = rung.harrier_sample
     logger.info(
         "Ladder SFT %s: %d updates of %d x %d tokens from step %d, Muon lr %.3g, Adam lr %.3g, decay over the last %d",
         run_id,
@@ -245,7 +244,15 @@ def build_h100_ladder_sft_run(
                 save_code=False,
                 entity="marin-community",
                 project=SFT_WANDB_PROJECT,
-                tags=["grug", "moe", "sft", "scaling-ladder", "h100", f"shape-{size}", "full-ab-2026.09.29"],
+                tags=[
+                    "grug",
+                    "moe",
+                    "sft",
+                    "scaling-ladder",
+                    rung.variant.lower(),
+                    f"shape-{size}",
+                    "full-ab-2026.09.29",
+                ],
                 group="h100-ladder-sft",
                 name=run_id,
                 replicate_path=ctx.output_path,
@@ -281,7 +288,8 @@ def build_h100_ladder_sft_run(
             start_step=0,
             max_seq_len=model.max_seq_len,
             validation=[],
-            stats_path=ctx.artifact_path(length_statistics),
+            stats_path=ctx.artifact_path(length_statistics) if sample is None else sample.length_stats,
+            store=None if sample is None else sample.store,
         )
         replay_stage = replay.train_weights[0][1] if isinstance(replay.train_weights, list) else replay.train_weights
         assert replay_stage is not None
@@ -321,8 +329,8 @@ def build_h100_ladder_sft_run(
             eval=None,
             stop_after_steps=num_train_steps,
             processes_per_task=rung.gpus_per_task,
-            max_retries_failure=MAX_RETRIES_FAILURE,
-            max_task_failures=MAX_TASK_FAILURES,
+            max_retries_failure=rung.max_failures,
+            max_task_failures=rung.max_failures,
         )
 
     return ArtifactStep(
