@@ -37,6 +37,32 @@ def test_required_word_stuffed_between_other_words_is_padding():
     )
 
 
+def test_keyword_count_flags_a_template_after_a_complete_answer_even_at_the_exact_count():
+    prompt = "Give the even numbers through 10. The word eventualize should appear 8 times."
+    answer = (
+        "The even numbers are 0, 2, 4, 6, 8 and 10.\n\n"
+        "I can eventualize the list, eventualize the constraint and eventualize the answer. "
+        "Then I will eventualize the numbering, eventualize the recount, eventualize the total, "
+        "eventualize the formatting and eventualize the conclusion."
+    )
+    assert quality.STRUCTURAL_KEYWORD_PADDING in quality.word_count_padding(prompt, answer)
+
+
+def test_keyword_count_flags_surplus_tail_without_flagging_distributed_substantive_use():
+    prompt = "The word amber should appear 6 times."
+    dense = "Bees pollinate the flowers.\n\n" + " ".join(f"Amber {i} appears." for i in range(10))
+    distributed = (
+        "Amber is a common fossil resin that captures the shape and color of insects. "
+        "Collectors classify amber by source, age, and inclusions. "
+        "Fresh resin turns into amber slowly under sediment. "
+        "The sample paired Baltic amber with a resin from younger deposits. "
+        "Electron microscopy reveals cracks in the amber after burial. "
+        "Researchers sometimes use amber inclusions to date ecological changes."
+    )
+    assert quality.STRUCTURAL_KEYWORD_PADDING in quality.word_count_padding(prompt, dense)
+    assert quality.STRUCTURAL_KEYWORD_PADDING not in quality.word_count_padding(prompt, distributed)
+
+
 def test_numbered_keyword_list_after_translation_is_padding():
     prompt = "Translate the sentence. The word dismembrate should appear 21 times."
     answer = "The children still lack support. " + ", ".join(f"dismembrate ({i})" for i in range(1, 22))

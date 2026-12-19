@@ -94,6 +94,7 @@ COUNT_WORDS = (
     "(?:[- ][a-z]+)?) times?"
 )
 VERBAL_KEYWORD_PADDING = "count padding with verbal keyword repetition"
+STRUCTURAL_KEYWORD_PADDING = "count padding with structurally concentrated keyword repetition"
 ZERO_COUNT = re.compile(
     rf"{OPEN_QUOTE}([^\n]{{1,160}}?){CLOSE_QUOTE}\s*[-\u2013\u2014:]\s*0\s+{OPEN_QUOTE}([A-Za-z]){CLOSE_QUOTE}s?\b"
 )
@@ -231,6 +232,33 @@ BF_PROGRAM = re.compile(r"(?m)^\s*`{0,3}([<>+,.\[\]-]{12,})`{0,3}\s*$")
 BF_STEP = re.compile(r"(?m)^[ \t]*(\d+)\.\s*`([<>+,.\[\]-]+)`\s*:")
 
 
+def structural_keyword_padding(word: str, required: int, answer: str) -> bool:
+    """Find dense repetition that supplies a count without developing the answer."""
+    tokens = list(re.finditer(r"\b\w+\b", answer.lower()))
+    positions = [index for index, token in enumerate(tokens) if token[0] == word]
+    margin = max(3, min(8, required // 5))
+    if len(positions) < max(6, required - 1):
+        return False
+    repeated_context = Counter(tokens[index + 1][0] for index in positions if index + 1 < len(tokens))
+    if len(positions) >= required + margin and max(repeated_context.values(), default=0) >= 2 * len(positions) / 3:
+        return True
+
+    boundaries = list(re.finditer(r"(?<=[.!?])\s+|\n\s*\n", answer))
+    for boundary in boundaries:
+        if boundary.start() < 15:
+            continue
+        tail = [index for index in positions if tokens[index].start() >= boundary.end()]
+        if len(tail) < max(6, (3 * len(positions) + 3) // 4):
+            break
+        if len(tokens) - tail[0] > 8 * len(tail):
+            continue
+        contexts = Counter(tokens[index + 1][0] for index in tail if index + 1 < len(tokens))
+        template = max(contexts.values(), default=0) * 3 >= 2 * len(tail)
+        if len(positions) >= required + margin or (len(tail) >= required and template):
+            return True
+    return False
+
+
 def word_count_padding(prompt: str, answer: str) -> list[str]:
     """Detect template or counter scaffolding around an explicitly required word."""
     match = WORD_COUNT.search(prompt)
@@ -244,6 +272,8 @@ def word_count_padding(prompt: str, answer: str) -> list[str]:
             if len(tokens) > size and word in tokens[:size]:
                 prefixes[tuple(tokens[:size])] += 1
     issues = ["count padding with a repeated sentence template"] if max(prefixes.values(), default=0) >= 6 else []
+    if structural_keyword_padding(word, int(match[2]), answer):
+        issues.append(STRUCTURAL_KEYWORD_PADDING)
     numbers = re.findall(rf"(?im)^\s*{re.escape(word)}\s+(\d+)\s*:", answer)
     if len(set(numbers)) >= 6:
         issues.append("count padding with numbered prefixes")

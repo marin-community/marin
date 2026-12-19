@@ -22,14 +22,6 @@ PILOTS = ("swe-pilot-1017", "swe-pilot-1214", "swe-pilot-1214-guidance", "swe-pi
 ARCHIVE_SECRET_SHAPE = "credential-shaped text held by the archive"
 
 
-def legacy_retry_paths() -> list[str]:
-    return [
-        f"{campaign.ROOT}/workspace-v2-retry-{family}-{part}"
-        for family in campaign.HARNESS_RETRY_FAMILIES
-        for part in range(campaign.HARNESS_RETRY_PARTS)
-    ]
-
-
 def campaign_paths() -> list[str]:
     """Return all wave and remediation checkpoint locations in deterministic order."""
     waves = json.loads(common.StoragePath(f"{campaign.ROOT}/plan.json").read_text())["waves"]
@@ -39,7 +31,7 @@ def campaign_paths() -> list[str]:
         for lane in sorted(lanes)
         for path in campaign.lane_checkpoint_paths(number, lane)
     ]
-    return paths + legacy_retry_paths() + campaign.harness_retry_paths()
+    return paths + campaign.legacy_retry_paths() + campaign.harness_retry_paths()
 
 
 def has_workspace_quote(row: dict) -> bool:
@@ -119,7 +111,7 @@ def retry_candidates(paths: list[str], quotes: dict, valid: dict, workers: int) 
     """Find quarantined candidates and terminal quote or probe failures without a clean repair."""
     regular = [path for path in paths if path.rsplit("/", 1)[-1] == "sandbox"]
     variants = [path for path in paths if path.rsplit("/", 1)[-1] in {"sandbox-swe", "sandbox-other"}]
-    latest = wave_receipts(regular + variants + legacy_retry_paths(), workers)
+    latest = wave_receipts(regular + variants + campaign.legacy_retry_paths(), workers)
     guard_issues = {quality.WORKSPACE_GUIDANCE_LEAK_ISSUE, agentic.TOOL_PROBING_ISSUE}
     candidates = dict(quotes)
     for rollout, receipt in latest.items():
@@ -167,7 +159,7 @@ def plan_remaining(workers: int) -> None:
     shards = retry_shards(plan)
     added = Counter()
     for rollout, family in sorted(candidates.items()):
-        if rollout in original or rollout in attempted:
+        if family != "taskforge" or rollout in original or rollout in attempted:
             continue
         part = min(range(campaign.HARNESS_RETRY_PARTS), key=lambda index: len(shards[f"{family}-{index}"]))
         shards[f"{family}-{part}"].append(rollout)

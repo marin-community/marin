@@ -1,0 +1,192 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Recheck accepted IFEval checkpoints for structural keyword padding."""
+
+import argparse
+import json
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from time import sleep
+
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+
+from experiments.bigmochi_trace_repair import block1, campaign, common, quality, workspace_audit
+
+REVIEWED_DEFECT = "72fd8e1175c441fd8c4dc15d53f49510"
+
+
+def accepted_ifeval() -> dict[str, bool]:
+    """Read every saved text checkpoint and identify IFEval rollouts with structural padding."""
+    paths = [f"{block1.ROOT}/{lane}" for lane in campaign.TEXT_LANES]
+    paths.extend(path for path in workspace_audit.campaign_paths() if path.rsplit("/", 1)[-1].startswith("text-"))
+    chunks = [str(chunk) for path in paths for chunk in common.StoragePath(f"{path}/accepted/*.jsonl.gz").glob()]
+
+    def inspect(chunk: str) -> list[tuple[str, bool]]:
+        matches = []
+        for row in common.jsonl_gz(chunk):
+            if row["family"] != "ifeval":
+                continue
+            turn = row["cut"]["turn"]
+            messages = row["messages"]
+            prompt = "\n".join(m.get("content") or "" for m in messages[:turn] if m["role"] in {"user", "system"})
+            _, _, answer = (messages[turn].get("content") or "").partition(common.END_THINK)
+            padded = quality.STRUCTURAL_KEYWORD_PADDING in quality.word_count_padding(prompt, answer)
+            matches.append((row["rollout_id"], padded))
+        return matches
+
+    checked = {}
+    with ThreadPoolExecutor(max_workers=16) as executor:
+        for matches in executor.map(inspect, chunks):
+            for rollout, padded in matches:
+                checked[rollout] = checked.get(rollout, False) or padded
+    return checked
+
+
+def block_membership() -> dict[str, set[str]]:
+    """Read the historical and currently approved memberships without changing them."""
+    paths = {
+        "block1_frozen": (f"{block1.ROOT}/final-bank.json", "rollout_ids"),
+        "block1_approved": (f"{block1.ROOT}/final-bank-revalidation.json", "kept"),
+        "block2_released": (f"{campaign.ROOT}/block-02/bank.json", "rollout_ids"),
+        "block3_frozen": (f"{campaign.ROOT}/block-03/bank.json", "rollout_ids"),
+    }
+    memberships = {}
+    for label, (name, key) in paths.items():
+        path = common.StoragePath(name)
+        if path.exists():
+            memberships[label] = set(json.loads(path.read_text())[key])
+    return memberships
+
+
+def audit() -> None:
+    """Record rollout-level exclusions and per-bank coverage for the release pass."""
+    checked = accepted_ifeval()
+    if not checked.get(REVIEWED_DEFECT):
+        raise ValueError("the independently confirmed IFEval padding row did not reproduce")
+    flagged = {rollout for rollout, padded in checked.items() if padded}
+    memberships = block_membership()
+    summary = Counter({label: len(rollouts & checked.keys()) for label, rollouts in memberships.items()})
+    hits = {label: sorted(rollouts & flagged) for label, rollouts in memberships.items()}
+    report = {"checked": len(checked), "bank_ifeval_checked": summary, "bank_hits": hits, "excluded": sorted(flagged)}
+    common.StoragePath(campaign.STRUCTURAL_PADDING_AUDIT).write_text(json.dumps(report))
+    print(
+        "IFEVAL_STRUCTURAL_AUDIT",
+        json.dumps(
+            {
+                "checked": len(checked),
+                "excluded": len(flagged),
+                "bank_ifeval_checked": summary,
+                "bank_hits": {label: len(rows) for label, rows in hits.items()},
+            }
+        ),
+        flush=True,
+    )
+
+
+def replace_block2_padding() -> None:
+    """Replace screened-out Block 2 rows while preserving every retained checkpoint version."""
+    audit_record = json.loads(common.StoragePath(campaign.STRUCTURAL_PADDING_AUDIT).read_text())
+    flagged = set(audit_record["excluded"])
+    memberships = block_membership()
+    if memberships["block1_approved"] & flagged:
+        raise ValueError("Block 1 has an unreconciled structural padding hit")
+    prefix = f"{campaign.ROOT}/block-02"
+    bank = common.StoragePath(f"{prefix}/bank.json")
+    approval = common.StoragePath(f"{prefix}/release.json")
+    hold = common.StoragePath(f"{prefix}/hold.json")
+    backup = common.StoragePath(f"{prefix}/bank-before-structural-ifeval.json")
+    current = json.loads(bank.read_text())
+    if not flagged.intersection(current["rollout_ids"]) and current == json.loads(approval.read_text()):
+        return
+    if not backup.exists():
+        backup.write_text(json.dumps(current))
+    original = json.loads(backup.read_text())
+    if original["status"] != "released" or original["count"] != campaign.BLOCK_SIZE:
+        raise ValueError("the source Block 2 bank is not an approved 1,000-row release")
+    removed = flagged & set(original["rollout_ids"])
+    if not removed:
+        return
+    hold.write_text(json.dumps({"reason": "structural IFEval exclusions"}))
+    _, _, _, valid = workspace_audit.scan(workspace_audit.campaign_paths(), 16, sandbox_only=False, exportable=True)
+    kept = [rollout for rollout in original["rollout_ids"] if rollout not in removed]
+    if set(kept) - valid.keys():
+        raise ValueError("another retained Block 2 row failed revalidation")
+    by_task = Counter(valid[rollout][0] for rollout in kept)
+    by_family = Counter(valid[rollout][1] for rollout in kept)
+    used = flagged | set().union(*memberships.values()) | set(original["rollout_ids"])
+    checkpoints = {rollout: original["checkpoint_by_rollout"][rollout] for rollout in kept}
+    replacements = Counter()
+    for target in ({"ifeval"}, block1.TEXT_FAMILIES, {"calibforge"}):
+        for rollout, (task, family, path) in valid.items():
+            if len(kept) == campaign.BLOCK_SIZE:
+                break
+            if (
+                family not in target
+                or rollout in used
+                or by_task[task] >= block1.TASK_CAP
+                or (family == "ifeval" and by_family[family] >= 250)
+            ):
+                continue
+            kept.append(rollout)
+            used.add(rollout)
+            by_task[task] += 1
+            by_family[family] += 1
+            replacements[family] += 1
+            checkpoints[rollout] = path
+    if len(set(kept)) != campaign.BLOCK_SIZE:
+        raise ValueError("could not refill the padding exclusions with screened reserves")
+    padding_removed = {**original["padding_removed"], quality.STRUCTURAL_KEYWORD_PADDING: len(removed)}
+    updated = {
+        **original,
+        "rollout_ids": kept,
+        "by_family": by_family,
+        "checkpoint_by_rollout": checkpoints,
+        "padding_removed": padding_removed,
+        "review": original["review"] + "; structural IFEval re-sweep applied after the harness review",
+    }
+    serialized = json.dumps(updated)
+    bank.write_text(serialized)
+    approval.write_text(serialized)
+    hold.rm()
+    print(
+        "IFEVAL_BLOCK2_REPLACED",
+        json.dumps({"removed": len(removed), "replacements": replacements, "count": len(kept)}),
+        flush=True,
+    )
+
+
+def freeze_block3() -> None:
+    """Freeze only a full guarded Block 3, using saved checkpoints from live lanes."""
+    record = json.loads(common.StoragePath(campaign.STRUCTURAL_PADDING_AUDIT).read_text())
+    flagged = set(record["excluded"])
+    banks = block_membership()
+    active_hits = flagged & (banks["block1_approved"] | banks["block2_released"])
+    if active_hits:
+        raise ValueError("replace released padding exclusions before freezing Block 3")
+    waves = json.loads(common.StoragePath(f"{campaign.ROOT}/plan.json").read_text())["waves"]
+    while True:
+        if campaign.collect_block(3, len(waves), 16, allow_partial=False, available_checkpoints=True):
+            return
+        complete = all(
+            campaign.completed_lane_paths(number, lane) for number, lanes in enumerate(waves, 1) for lane in lanes
+        )
+        if complete:
+            print("BLOCK3_SHORTFALL all original wave checkpoints are complete", flush=True)
+            return
+        sleep(90)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--freeze-block3", action="store_true")
+    operation.add_argument("--replace-block2", action="store_true")
+    args = parser.parse_args()
+    configure_coreweave_s3()
+    if args.freeze_block3:
+        freeze_block3()
+    elif args.replace_block2:
+        replace_block2_padding()
+    else:
+        audit()

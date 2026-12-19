@@ -49,12 +49,22 @@ SWE_PILOT_LANE = "swe-base-only-pilot"
 HARNESS_RETRY_PREFIX = "workspace-v3-retry"
 HARNESS_RETRY_PARTS = 2
 HARNESS_RETRY_FAMILIES = ("swe_rebench", "taskforge")
+STRUCTURAL_PADDING_AUDIT = f"{ROOT}/ifeval-structural-padding-audit.json"
 
 
 def harness_retry_paths() -> list[str]:
     """Return the checkpoint paths for the authorized harness-only retry lanes."""
     return [
         f"{ROOT}/{HARNESS_RETRY_PREFIX}-{family}-{part}"
+        for family in HARNESS_RETRY_FAMILIES
+        for part in range(HARNESS_RETRY_PARTS)
+    ]
+
+
+def legacy_retry_paths() -> list[str]:
+    """Return prior task repair checkpoints that remain eligible for revalidation."""
+    return [
+        f"{ROOT}/workspace-v2-retry-{family}-{part}"
         for family in HARNESS_RETRY_FAMILIES
         for part in range(HARNESS_RETRY_PARTS)
     ]
@@ -621,6 +631,13 @@ def collect_block(
     if not 1 <= waves <= len(plan["waves"]) or number < 2:
         raise ValueError("invalid output block or number of completed waves")
     used = set()
+    for path, key in (("final-bank.json", "rollout_ids"), ("final-bank-revalidation.json", "kept")):
+        bank = common.StoragePath(f"{block1.ROOT}/{path}")
+        if bank.exists():
+            used.update(json.loads(bank.read_text())[key])
+    padding_audit = common.StoragePath(STRUCTURAL_PADDING_AUDIT)
+    if padding_audit.exists():
+        used.update(json.loads(padding_audit.read_text())["excluded"])
     for block in range(2, number + 1):
         prefix = f"{ROOT}/block-{block:02d}"
         if common.StoragePath(f"{prefix}/hold.json").exists():
@@ -637,13 +654,11 @@ def collect_block(
     paths = []
     for wave, lanes in enumerate(selected_waves, start=1):
         for lane in sorted(lanes):
-            variants = completed_lane_paths(wave, lane)
+            variants = lane_checkpoint_paths(wave, lane) if available_checkpoints else completed_lane_paths(wave, lane)
             if not variants:
-                if not available_checkpoints:
-                    raise ValueError(f"wave {wave} lane {lane} has not finished")
-                variants = lane_checkpoint_paths(wave, lane)
+                raise ValueError(f"wave {wave} lane {lane} has not finished")
             paths.extend(variants)
-    paths.extend(harness_retry_paths())
+    paths.extend(legacy_retry_paths() + harness_retry_paths())
     for path in paths:
         for chunk in sorted(common.StoragePath(f"{path}/accepted/*.jsonl.gz").glob(), key=str):
             for row in common.jsonl_gz(str(chunk)):
