@@ -2,9 +2,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Copyright The Levanter Authors
-# SPDX-License-Identifier: Apache-2.0
-
 """Dot-general operations accepted by named linear layers and einsum."""
 
 from typing import Protocol

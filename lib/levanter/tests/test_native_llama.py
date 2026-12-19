@@ -19,7 +19,8 @@ from levanter.checkpoint import CheckpointerConfig, discover_latest_checkpoint
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.examples import GrugLmExample
 from levanter.data.text.named_examples import named_lm_example_from_grug
-from levanter.eval import TaggedEvaluator
+from levanter.eval import TaggedEvaluator, lm_eval_loss
+from levanter.testing.devices import use_test_devices
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
@@ -86,6 +87,46 @@ def test_native_keyed_rematerialized_gqa_raw_and_public_match_named_values_and_g
                 np.testing.assert_allclose(
                     value, reference_gradients[name].reshape(value.shape), atol=1e-5, rtol=1e-4, err_msg=name
                 )
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize("mapping", [{"batch": ("replica_dcn", "replica", "data")}, {"batch": ()}])
+def test_native_tagged_eval_applies_fractional_weights_once(mapping):
+    config = NativeLlamaLmConfig(
+        hidden_dim=16,
+        intermediate_dim=24,
+        num_layers=1,
+        num_heads=4,
+        num_kv_heads=2,
+        max_seq_len=4,
+        gradient_checkpointing=False,
+        attn_backend=AttentionBackend.VANILLA,
+    )
+    batch_axis = hax.Axis("batch", 4)
+    with use_test_devices(4) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(1, 1, 2, 2),
+            ("replica_dcn", "replica", "data", "model"),
+            axis_types=(AxisType.Explicit,) * 4,
+        )
+        with jax.set_mesh(mesh), hax.axis_mapping(mapping), current_tracker(NoopTracker()):
+            model = config.build(hax.Axis("vocab", 16), key=jax.random.PRNGKey(42))
+            examples = [
+                GrugLmExample.causal((jnp.arange(4) + i) % 5, loss_weight=jnp.array([0.25, 0.75, 1.0, 0.0]))
+                for i in range(batch_axis.size)
+            ]
+            batch = jax.tree.map(lambda *rows: jnp.stack(rows), *examples)
+            expected = eqx.filter_jit(lambda m, b: m.raw_loss(b))(model, batch)
+            evaluator = TaggedEvaluator(
+                batch_axis,
+                [(ListAsyncDataset(examples), ["held"])],
+                lambda m, b: lm_eval_loss(m, b, EvalBatch=batch_axis, mp=None),
+                tokenizer=llama3_style_chat_tokenizer(),
+                device_mesh=mesh,
+                axis_mapping=mapping,
+            )
+            result = evaluator.evaluate(model)
+            np.testing.assert_allclose(result.micro_avg_loss, expected, rtol=1e-5)
 
 
 def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_state(tmp_path):
