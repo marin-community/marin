@@ -335,37 +335,60 @@ def cell_from_scores(scores: dict[str, BenchmarkScores], benchmark: str, record:
     }
 
 
+def error_kind(text: str) -> str:
+    """The shortest label that names a failure's cause: its error class, else its status word."""
+    match = re.search(r"\b([A-Za-z_]*(?:Error|Exception))\b", text)
+    if match is not None:
+        return match.group(1)
+    return text.split(":", 1)[0].strip() or "failed"
+
+
+def failure_note(benchmark: str, record_id: str, kind: str, detail: str, created_at: str = "") -> dict[str, Any]:
+    """One stored failure, kept in full only for a tooltip."""
+    return {
+        "benchmark": benchmark,
+        "run": record_id,
+        "kind": kind,
+        "detail": detail,
+        "created_at": created_at,
+        "superseded": False,
+    }
+
+
 def score_model(run_directories: list[str]) -> dict[str, Any]:
     """Score every stored run of one model and keep the best-covered record per benchmark."""
-    failures: dict[str, str] = {}
+    failures: list[dict[str, Any]] = []
     succeeded: list[tuple[str, EvalRunRecord]] = []
     for directory in sorted(run_directories):
         name, benchmark = split_run_id(directory.rsplit("/", 1)[-1])
         if benchmark not in BENCHMARKS:
-            failures[directory] = f"unparsed run id for model {name!r}"
+            failures.append(failure_note("", directory, "unparsed run", f"run id names model {name!r}"))
             continue
         try:
             record = read_record(f"{directory}/{RECORD_FILE}")
         except FileNotFoundError:
-            failures[directory] = "no record.json: the run stopped before recording a result"
+            failures.append(
+                failure_note(benchmark, directory, "no record", "the run stopped before writing record.json")
+            )
             continue
         except Exception as error:
-            failures[directory] = f"unreadable record: {type(error).__name__}: {error}"
+            failures.append(failure_note(benchmark, directory, type(error).__name__, str(error)))
             continue
         if record.status is RunStatus.SUCCEEDED:
             succeeded.append((benchmark, record))
         else:
-            failures[f"{benchmark}/{record.run_id}"] = f"{record.status.value}: {record.error or 'no error text'}"
+            detail = f"{record.status.value}: {record.error or 'no error text'}"
+            failures.append(failure_note(benchmark, record.run_id, error_kind(detail), detail, record.created_at))
 
     def reduce(item: tuple[str, EvalRunRecord]) -> tuple[str, dict[str, Any]] | None:
         benchmark, record = item
         try:
             scores = benchmark_scores(ReadView(record.results_path))
         except Exception as error:
-            failures[f"{benchmark}/{record.run_id}"] = f"archive unreadable: {type(error).__name__}: {error}"
+            failures.append(failure_note(benchmark, record.run_id, type(error).__name__, str(error), record.created_at))
             return None
         if benchmark not in scores:
-            failures[f"{benchmark}/{record.run_id}"] = "archive declares no such benchmark"
+            failures.append(failure_note(benchmark, record.run_id, "no benchmark", "archive declares no such benchmark"))
             return None
         return benchmark, cell_from_scores(scores, benchmark, record)
 
@@ -383,7 +406,10 @@ def score_model(run_directories: list[str]) -> dict[str, Any]:
                 cells[benchmark] = cell
     for benchmark, record in succeeded:
         if benchmark not in cells:
-            failures.setdefault(f"{benchmark}/{record.run_id}", "run produced no reducible cell")
+            failures.append(failure_note(benchmark, record.run_id, "no result", "the run produced no reducible cell"))
+    for failure in failures:
+        cell = cells.get(failure["benchmark"])
+        failure["superseded"] = cell is not None and cell["finished_at"] > failure["created_at"]
     return {"policy": cells, "policy_failures": failures}
 
 
@@ -473,6 +499,16 @@ def build_snapshot() -> dict[str, Any]:
             by_model.setdefault(model.key, []).append(directory)
     models = []
     for model in MODELS:
+        scored = score_model(by_model.get(model.key, []))
+        summary: dict[str, str] = {}
+        for failure in scored["policy_failures"]:
+            if failure["benchmark"] in scored["policy"] or failure["benchmark"] in summary:
+                continue
+            summary[failure["benchmark"]] = (
+                f"{failure['kind']} failed; no usable result"
+                if not failure["superseded"]
+                else f"{failure['kind']} failed, superseded"
+            )
         entry: dict[str, Any] = {
             "key": model.key,
             "label": model.label,
@@ -482,7 +518,8 @@ def build_snapshot() -> dict[str, Any]:
             "note": model.note,
             "pending": model.pending,
             "discovered_runs": len(by_model.get(model.key, [])),
-            **score_model(by_model.get(model.key, [])),
+            **scored,
+            "failure_summary": summary,
             "lane": read_phase1_lane(model.phase1_dose) if model.phase1_dose is not None else read_phase3_lane(model),
         }
         models.append(entry)
@@ -526,8 +563,11 @@ def report_lines(snapshot: dict[str, Any]) -> list[str]:
                 lines.append(
                     f"    group_metrics={len(cell['groups'])}" + (" mrcr_cells=" + ",".join(mrcr) if mrcr else "")
                 )
-        for name, reason in list(model["policy_failures"].items())[:6]:
-            lines.append(f"  ! {name:<40} {reason[:160]}")
+        for failure in model["policy_failures"][:8]:
+            lines.append(
+                f"  ! {failure['benchmark']:<24} {failure['kind']:<22} "
+                f"superseded={int(failure['superseded'])} {failure['detail'][:120]}"
+            )
         for name, cell in model["lane"].items():
             score = "None" if cell["score"] is None else f"{100 * cell['score']:.2f}"
             lines.append(
@@ -556,25 +596,24 @@ def _percent(value: float | None, digits: int = 1) -> str:
 
 
 def _cell_html(cell: dict[str, Any] | None, reason: str, *, show_stop: bool = True) -> str:
-    """Render one policy cell: score, valid/total coverage, length-stop rate and its trace links."""
+    """Render one policy cell: score, valid/total coverage, length-stop rate and its trace links.
+
+    A cell with no usable number stays a bare dash; the reason lives in the tooltip only.
+    """
     if cell is None:
-        label = "pending" if not reason else "no result"
-        detail = f'<span class="why">{escape(reason)}</span>' if reason else ""
-        return f'<td class="missing" data-sort="-1">{label}{detail}</td>'
+        title = escape(reason) if reason else "not run yet"
+        return f'<td class="missing" data-sort="-1" title="{title}">—</td>'
     if cell["score"] is None:
-        return (
-            f'<td class="missing" data-sort="-1">no metric'
-            f'<span class="why">{cell["scored"]}/{cell["attempted"]} graded</span></td>'
-        )
+        title = f"{cell['metric']} unavailable; {cell['scored']}/{cell['attempted']} attempts graded"
+        return f'<td class="missing" data-sort="-1" title="{escape(title)}">—</td>'
     stop = ""
     if show_stop and cell["length_stop"] is not None and cell["length_stop"] >= 0.005:
         stop = f'<span class="stop">stop {_percent(cell["length_stop"], 0)}</span>'
     seal = "" if cell["sealed"] else '<span class="partial">partial</span>'
     links = (
         '<span class="links">'
-        f'<a href="{escape(cell["results"])}" title="Stored rollouts and attempts">'
-        f'{_s3_label(cell["results"])}</a>'
-        f'<a href="{_filer(cell["results"])}" title="Open in Filer">filer</a></span>'
+        f'<a href="{escape(cell["results"])}" title="{escape(cell["results"])}">traces</a>'
+        f'<a href="{_filer(cell["results"])}" title="{escape(cell["results"])}">filer</a></span>'
     )
     return (
         f'<td data-sort="{cell["score"]:.6f}"{_shade(cell["score"])}>'
@@ -583,12 +622,6 @@ def _cell_html(cell: dict[str, Any] | None, reason: str, *, show_stop: bool = Tr
         f'<span class="meta">{cell["scored"]}/{cell["attempted"]}{seal}</span>'
         f"{stop}{links}</td>"
     )
-
-
-def _s3_label(uri: str) -> str:
-    """A short visible label for an ``s3://`` location: its last two path segments."""
-    parts = [part for part in uri.removeprefix("s3://").split("/") if part]
-    return "…/" + "/".join(parts[-2:])
 
 
 def _model_cell(model: dict[str, Any]) -> str:
@@ -622,7 +655,7 @@ def _score_table(models: list[dict[str, Any]], column: str, title: str, note: st
         cells = []
         for benchmark in BENCHMARKS:
             cell = model["policy"].get(benchmark)
-            reason = model["pending"] or model["policy_failures"].get(benchmark, "")
+            reason = model["pending"] or model["failure_summary"].get(benchmark, "")
             if column == "score":
                 cells.append(_cell_html(cell, reason))
             elif column == "stop":
@@ -630,6 +663,10 @@ def _score_table(models: list[dict[str, Any]], column: str, title: str, note: st
             else:
                 cells.append(_coverage_html(cell))
         rows.append(f"<tr>{_model_cell(model)}{''.join(cells)}</tr>")
+    if not rows:
+        rows = [
+            f'<tr><td class="missing" colspan="{len(BENCHMARKS) + 1}">No model has a stored result here yet.</td></tr>'
+        ]
     return (
         f'<section><h2>{escape(title)}</h2><p class="note">{note}</p>'
         f'<div class="scroll"><table class="grid sortable"><thead><tr><th scope="col" class="model">Model</th>'
@@ -684,6 +721,11 @@ def _mrcr_table(models: list[dict[str, Any]]) -> str:
             else '<td class="missing" data-sort="-1">—</td>'
         )
         rows.append(f"<tr>{_model_cell(model)}{overall}{''.join(tds)}</tr>")
+    if not rows:
+        rows = [
+            f'<tr><td class="missing" colspan="{len(MRCR_BINS) * len(MRCR_NEEDLES) + 2}">'
+            "No MRCR run has landed yet.</td></tr>"
+        ]
     return (
         "<section><h2>MRCR by context bucket</h2>"
         '<p class="note">Accuracy per prompt-length bin and needle count, from the same runs as the table above. '
@@ -713,8 +755,8 @@ def _lane_table(
             badge = "" if cell["sealed"] else '<span class="partial">unsealed</span>'
             detail = f'<span class="meta">{cell["scored"]}/{cell["assigned"]}{escape(cell["detail"])}</span>'
             link = (
-                f'<span class="links"><a href="{escape(cell["source"])}">{_s3_label(cell["source"])}</a>'
-                f'<a href="{_filer(cell["source"])}">filer</a></span>'
+                f'<span class="links"><a href="{escape(cell["source"])}" title="{escape(cell["source"])}">'
+                f'seal</a><a href="{_filer(cell["source"])}" title="{escape(cell["source"])}">filer</a></span>'
             )
             tds.append(
                 f'<td data-sort="{cell["score"] if cell["score"] is not None else -1}"{_shade(cell["score"])}>'
@@ -728,6 +770,12 @@ def _lane_table(
         f'<div class="scroll"><table class="grid sortable"><thead><tr><th scope="col" class="model">Model</th>'
         f'{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>'
     )
+
+
+def _tail(uri: str, keep: int = 3) -> str:
+    """The last few path segments of a long location, for visible prose."""
+    parts = [part for part in uri.split("/") if part]
+    return "…/" + "/".join(parts[-keep:])
 
 
 def _sources(models: list[dict[str, Any]]) -> str:
@@ -748,11 +796,15 @@ def _sources(models: list[dict[str, Any]]) -> str:
         for name, cell in model["lane"].items():
             entries.append(
                 f"<tr><td>{escape(PHASE3_LANE_TITLES.get(name, PHASE1_LANE_TITLES.get(name, name)))} (frozen)</td>"
-                f'<td><a href="{_filer(cell["source"])}">{escape(cell["source"])}</a></td><td></td><td></td></tr>'
+                f'<td><a href="{_filer(cell["source"])}" title="{escape(cell["source"])}">verdict</a></td>'
+                f"<td></td><td></td></tr>"
             )
         failures = "".join(
-            f"<li><code>{escape(name)}</code> — {escape(reason)}</li>"
-            for name, reason in model["policy_failures"].items()
+            f'<li title="{escape(failure["detail"])}">'
+            f'{escape(BENCHMARK_TITLES.get(failure["benchmark"], failure["benchmark"]))} — '
+            f'{escape(failure["kind"])}'
+            f'{" (superseded)" if failure["superseded"] else ""}</li>'
+            for failure in model["policy_failures"]
         )
         blocks.append(
             f"<details><summary>{escape(model['label'])}"
@@ -760,7 +812,8 @@ def _sources(models: list[dict[str, Any]]) -> str:
             f'{len(model["lane"])} frozen verdicts</span>'
             f"</summary>"
             + (
-                f'<p class="note">{escape(model["note"])} Stored under <code>{escape(model["location"])}</code>.</p>'
+                f'<p class="note">{escape(model["note"])} Stored under '
+                f'<code class="path" title="{escape(model["location"])}">{escape(_tail(model["location"]))}</code>.</p>'
                 if model["location"]
                 else ""
             )
@@ -809,7 +862,7 @@ table.grid td { vertical-align: top; }
 .stop { display: block; font-size: 10.5px; color: #b45309; }
 .partial { font-size: 10px; color: #b45309; margin-left: 4px; }
 td.missing { color: #94a3b8; }
-td.missing .why { display: block; font-size: 10px; max-width: 22ch; white-space: normal; }
+code, ul.failures, td.when, table.plain a { overflow-wrap: anywhere; }
 span.links { display: block; font-size: 10px; margin-top: 2px; }
 span.links a { margin-right: 5px; }
 .pendingbox {
@@ -821,7 +874,8 @@ details summary { cursor: pointer; font-weight: 600; }
 details summary .sub { font-weight: 400; color: var(--muted); margin-left: 8px; font-size: 12px; }
 table.plain { border-collapse: collapse; font-size: 11.5px; margin-top: 8px; width: 100%; }
 table.plain th, table.plain td {
-  border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; word-break: break-all;
+  border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left;
+  overflow-wrap: anywhere;
 }
 ul.failures { color: #b91c1c; font-size: 12px; }
 footer {
@@ -834,7 +888,7 @@ footer {
 def render_page(snapshot: dict[str, Any], site_version: str) -> str:
     """Render the single-file results page."""
     models = snapshot["models"]
-    policy_models = models
+    policy_models = [model for model in models if model["policy"]]
     pending_models = [model for model in models if not model["policy"] and model["pending"]]
     phase1_models = [model for model in models if model["phase"] in ("Base", "Phase 1")]
     phase3_models = [model for model in models if model["phase"] == "Phase 3"]
@@ -952,6 +1006,8 @@ def validate_page(page: str) -> None:
         rows = re.findall(r"<tr>.*?</tr>", grid, re.S)
         head = len(re.findall(r"<th[\s>]", rows[0]))
         for row in rows[1:]:
+            if "colspan=" in row:
+                continue
             cells = len(re.findall(r"<t[hd][\s>]", row))
             if cells != head:
                 raise ValueError(f"Row has {cells} cells against a {head}-cell header: {row[:160]}")
