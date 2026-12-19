@@ -1163,6 +1163,18 @@ def test_checkpoint_initialization_uses_callers_axis_mapping(tmp_path, restore):
                 assert leaf.array.sharding.spec == jax.sharding.PartitionSpec("data")
 
 
+def test_load_filtered_named_arrays_from_subpath(tmp_path):
+    hidden = Axis("hidden", 4)
+    model = {"weight": hax.arange(hidden), "bias": hax.ones(hidden)}
+    with use_test_mesh():
+        save_checkpoint({"model": model}, step=0, checkpoint_path=tmp_path)
+        template = eqx.filter(model, {"weight": True, "bias": False})
+        restored = load_checkpoint(template, tmp_path, subpath="model")
+    np.testing.assert_array_equal(restored["weight"].array, np.arange(4))
+    assert restored["weight"].axes == (hidden,)
+    assert restored["bias"].array is None
+
+
 def test_load_from_checkpoint_or_initialize():
     In = Axis("in", 2)
     Out = Axis("out", 1)
