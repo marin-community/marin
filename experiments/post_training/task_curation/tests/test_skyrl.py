@@ -357,6 +357,20 @@ def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():
     assert grader_config(task)["test_cases"] == [{"input": "1 2\n", "output": "3\n", "testtype": "stdin"}]
 
 
+def test_rlvr_ifeval_json_task_appends_no_conflicting_plain_text_instruction():
+    """A JSON-wrapping constraint is stated in the prompt; a plain-text instruction would contradict it."""
+    prompt = "Describe rain. Entire output should be wrapped in JSON format."
+    row = {
+        **ROWS["rlvr_ifeval"],
+        "messages": [{"role": "user", "content": prompt}],
+        "ground_truth": json.dumps({"func_name": "validate_json_format"}),
+    }
+    task = converted_task(RECIPES["rlvr_ifeval"], row)
+    assert submission_instruction(task.answer_format) == ""
+    checks = {check.check: check.status for check in verify_task(task)}
+    assert checks[ANSWER_CONTRACT_CHECK_NAME] is CheckStatus.PASS
+
+
 def test_rlvr_ifeval_task_gives_verifyit_normalized_constraints():
     task = converted_task(RECIPES["rlvr_ifeval"], ROWS["rlvr_ifeval"])
     assert isinstance(task.grader, ScriptGrader)
