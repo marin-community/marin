@@ -320,7 +320,8 @@ _BASE_MODEL = HFModel(
     model=SnowballConfig(moe_implementation="sonic", moe_capacity_factor=None),
     tokenizer_path=SFT_TOKENIZER,
     eos_token_ids=LLAMA3_CHAT_EOS_TOKEN_IDS,
-    task_timeout_seconds=36_000,
+    # A leg ends inside the 12-hour lifetime of the storage keys the training job gets at launch.
+    task_timeout_seconds=9 * 3600,
 )
 
 
