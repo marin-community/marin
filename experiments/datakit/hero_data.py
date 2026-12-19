@@ -127,7 +127,8 @@ NEMOTRON_TOKENIZER = TokenizerPin(
 #
 # The penfever-traces license repin moved the normalize hash of every penfever
 # source, so each one was normalized, tokenized under both tokenizers, minhashed
-# and bucketed again after both fleet runs, at version 4.
+# and bucketed again after both fleet runs, at version 4. Two of them keep the
+# pre-repin leaves instead; see below.
 _RETOKENIZED_ARTIFACT_VERSION = 4
 _ARTIFACT_VERSION_OVERRIDES = {
     "common-crawl-focus-2026-22": _RETOKENIZED_ARTIFACT_VERSION,
@@ -140,36 +141,20 @@ _ARTIFACT_VERSION_OVERRIDES = {
 # the same 7,396 documents, the other grew from 102 to 4,874 documents -- so
 # re-deriving their stages would need a full GPU rescore first.
 _PINNED_SOURCE_LEAVES = {
-    "normalized/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
-        "normalized/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_8f3e0e19"
-    ),
-    "minhash/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
-        "datakit/minhash/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_32f635c8"
-    ),
-    "tokenize.marin/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
-        "datakit/tokenize/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_6e65b2bf"
-    ),
-    "tokenize.nemotron/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
-        "datakit/tokenize/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_496c2711"
-    ),
-    "quality/penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
-        "datakit/quality/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_456e5138"
-    ),
-    "normalized/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
-        "normalized/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_707a9700"
-    ),
-    "minhash/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
-        "datakit/minhash/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_c8a33f18"
-    ),
-    "tokenize.marin/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
-        "datakit/tokenize/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_e15d97fa"
-    ),
-    "tokenize.nemotron/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
-        "datakit/tokenize/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_30fd57ef"
-    ),
-    "quality/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": (
-        "datakit/quality/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_abc94ca9"
-    ),
+    "penfever-traces/minimax-m27-131k/llm-verifier-freelancer": {
+        "normalized": "normalized/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_8f3e0e19",
+        "minhash": "datakit/minhash/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_32f635c8",
+        "tokenize.marin": "datakit/tokenize/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_6e65b2bf",
+        "tokenize.nemotron": "datakit/tokenize/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_496c2711",
+        "quality": "datakit/quality/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_456e5138",
+    },
+    "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": {
+        "normalized": "normalized/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_707a9700",
+        "minhash": "datakit/minhash/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_c8a33f18",
+        "tokenize.marin": "datakit/tokenize/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_e15d97fa",
+        "tokenize.nemotron": "datakit/tokenize/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_30fd57ef",
+        "quality": "datakit/quality/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_abc94ca9",
+    },
 }
 
 DOMAIN_CLUSTER_ASSIGNMENT_PATH = "datakit/cluster/domain/v1/harrier-all-sources-10m/train_fe81b456"
@@ -238,10 +223,15 @@ def _read_only(step: StepSpec) -> StepSpec:
     return replace(step, fn=_refuse_to_run)
 
 
-def _pinned_leaf(key: str, step: StepSpec) -> StepSpec:
-    """``step``, or the pre-repin leaf recorded for ``key`` when one is held."""
-    path = _PINNED_SOURCE_LEAVES.get(key)
-    return step if path is None else _frozen_step(f"hero/held/{key}", path)
+def _pinned_leaf(source: str, stage: str, step: StepSpec) -> StepSpec:
+    """``step``, or this source's recorded pre-repin leaf for ``stage``."""
+    path = _PINNED_SOURCE_LEAVES.get(source, {}).get(stage)
+    return step if path is None else _frozen_step(f"hero/{stage}/{source}", path)
+
+
+def pinned_leaf_sources() -> list[str]:
+    """Sources whose hero leaves are held at the run the corpus was built from."""
+    return sorted(_PINNED_SOURCE_LEAVES)
 
 
 def source_names() -> list[str]:
@@ -255,7 +245,7 @@ def _normalize_step(source: str) -> StepSpec:
 
 def normalized(source: str) -> StepSpec:
     """Return the normalized dataset for ``source``, as current code resolves it."""
-    return _read_only(_pinned_leaf(f"normalized/{source}", _normalize_step(source)))
+    return _read_only(_pinned_leaf(source, "normalized", _normalize_step(source)))
 
 
 def tokenize_step_for(source: str, tokenizer: TokenizerPin) -> StepSpec:
@@ -279,16 +269,15 @@ def tokenized(source: str, tokenizer: TokenizerPin = NEMOTRON_TOKENIZER) -> Step
     """Return the tokenized attributes for ``source`` under ``tokenizer``."""
     step = tokenize_step_for(source, tokenizer)
     version = _ARTIFACT_VERSION_OVERRIDES.get(source, tokenizer.artifact_version)
-    stage = "tokenize.nemotron" if tokenizer == NEMOTRON_TOKENIZER else "tokenize.marin"
-    return _read_only(
-        _pinned_leaf(f"{stage}/{source}", replace(step, hash_attrs={**step.hash_attrs, "artifact_version": version}))
-    )
+    step = replace(step, hash_attrs={**step.hash_attrs, "artifact_version": version})
+    stage = {MARIN_TOKENIZER: "tokenize.marin", NEMOTRON_TOKENIZER: "tokenize.nemotron"}.get(tokenizer)
+    return _read_only(step if stage is None else _pinned_leaf(source, stage, step))
 
 
 def minhash(source: str) -> StepSpec:
     """Return the MinHash signatures for ``source``, keyed off its normalized output."""
     steps = zephyr_datakit_steps({source: _normalize_step(source)})
-    return _read_only(_pinned_leaf(f"minhash/{source}", steps.minhash[source]))
+    return _read_only(_pinned_leaf(source, "minhash", steps.minhash[source]))
 
 
 def fusion_scores(source: str, quality_model: QualityPin = NEMOTRON_88K) -> StepSpec:
@@ -341,9 +330,12 @@ def quality(source: str, quality_model: QualityPin = NEMOTRON_88K) -> StepSpec:
     The bucket step over :func:`fusion_scores` and :func:`content_type`: one row per
     normalized document, in the normalized order, with ``raw_score``, the per-type
     calibrated ``score`` and ``quality_bucket``. Its identity is the step's own, so
-    a refit calibration or a repointed input moves the path.
+    a refit calibration or a repointed input moves the path, except for the sources
+    in :data:`_PINNED_SOURCE_LEAVES`, whose leaves stay at the run the corpus was
+    built from.
     """
-    return _read_only(_pinned_leaf(f"quality/{source}", quality_step_for(source, quality_model)))
+    step = quality_step_for(source, quality_model)
+    return _read_only(step if quality_model != NEMOTRON_88K else _pinned_leaf(source, "quality", step))
 
 
 def decontaminated(source: str) -> StepSpec:
