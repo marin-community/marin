@@ -574,20 +574,26 @@ def run_pool_lane(
     )
 
 
+def lane_checkpoint_paths(wave: int, lane: str) -> list[str]:
+    """Return the accepted checkpoint locations for a wave lane in collection order."""
+    path = f"{ROOT}/wave-{wave:02d}/{lane}"
+    return [f"{path}-other", f"{path}-swe", path] if lane == "sandbox" else [path]
+
+
 def completed_lane_paths(wave: int, lane: str) -> list[str]:
     """Resolve the completed checkpoint directories for a frozen lane."""
-    path = f"{ROOT}/wave-{wave:02d}/{lane}"
+    *variants, path = lane_checkpoint_paths(wave, lane)
     if common.StoragePath(f"{path}/summary.json").exists():
         return [path]
-    if lane == "sandbox":
-        variants = [f"{path}-other", f"{path}-swe"]
-        if all(common.StoragePath(f"{variant}/summary.json").exists() for variant in variants):
-            return [*variants, path]
+    if variants and all(common.StoragePath(f"{variant}/summary.json").exists() for variant in variants):
+        return [*variants, path]
     return []
 
 
-def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool) -> bool:
-    """Pack a global output block from completed lanes and verify a mixed-family sample."""
+def collect_block(
+    number: int, waves: int, workers: int, *, allow_partial: bool, available_checkpoints: bool = False
+) -> bool:
+    """Pack a global output block and verify a mixed-family sample."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())
     if not 1 <= waves <= len(plan["waves"]) or number < 2:
         raise ValueError("invalid output block or number of completed waves")
@@ -603,7 +609,9 @@ def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool)
         for lane in sorted(lanes):
             variants = completed_lane_paths(wave, lane)
             if not variants:
-                raise ValueError(f"wave {wave} lane {lane} has not finished")
+                if not available_checkpoints:
+                    raise ValueError(f"wave {wave} lane {lane} has not finished")
+                variants = lane_checkpoint_paths(wave, lane)
             chunks = [
                 chunk
                 for variant in variants
@@ -645,11 +653,16 @@ def collect_block(number: int, waves: int, workers: int, *, allow_partial: bool)
     return True
 
 
-def collect_ready_blocks(workers: int) -> None:
+def collect_ready_blocks(workers: int, start_block: int = 2) -> None:
     """Stage review blocks as the ordered candidate waves finish."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())["waves"]
     finished = 0
-    number = 2
+    number = start_block
+    for previous in range(2, number):
+        bank = common.StoragePath(f"{ROOT}/block-{previous:02d}/bank.json")
+        review = common.StoragePath(f"{common.OUTPUT}/spotcheck/block-{previous:02d}-final/sample.tar.gz")
+        if not bank.exists() or not review.exists():
+            raise ValueError(f"previous block {previous} must be frozen and packaged before resuming collection")
     while finished < len(plan):
         previous = finished
         while finished < len(plan) and all(completed_lane_paths(finished + 1, lane) for lane in plan[finished]):
@@ -710,8 +723,10 @@ def main() -> None:
     collect.add_argument("--waves", type=int, required=True)
     collect.add_argument("--workers", type=int, default=16)
     collect.add_argument("--allow-partial", action="store_true")
+    collect.add_argument("--available-checkpoints", action="store_true")
     collect_ready = phases.add_parser("collect-ready")
     collect_ready.add_argument("--workers", type=int, default=16)
+    collect_ready.add_argument("--start-block", type=int, default=2)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     configure_coreweave_s3()
@@ -773,9 +788,17 @@ def main() -> None:
                     sandbox_cohort=args.sandbox_cohort,
                 )
         case "collect":
-            collect_block(args.block, args.waves, args.workers, allow_partial=args.allow_partial)
+            collect_block(
+                args.block,
+                args.waves,
+                args.workers,
+                allow_partial=args.allow_partial,
+                available_checkpoints=args.available_checkpoints,
+            )
         case "collect-ready":
-            collect_ready_blocks(args.workers)
+            if args.start_block < 2:
+                parser.error("campaign blocks start at 2")
+            collect_ready_blocks(args.workers, args.start_block)
 
 
 if __name__ == "__main__":
