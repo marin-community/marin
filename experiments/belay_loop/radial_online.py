@@ -1,0 +1,75 @@
+"""Levanter W&B transport. A new online run on the authenticated controller for each process."""
+import json
+import os
+import time
+from pathlib import Path
+import fsspec
+
+ROOT = "s3://marin-us-east-04a/kaiyuew/research-loop/ra19-events"
+
+class Updates:
+    def __init__(self, parent, kind):
+        self.parent, self.kind = parent, kind
+
+    def update(self, data, **kwargs):
+        self.parent.emit({self.kind: data})
+
+class OnlineRun:
+    offline = False
+
+    def __init__(self, uid, config):
+        self.id, self.i, self.step, self.buffer = uid, 0, 0, {}
+        self.config, self.summary = Updates(self,"config"), Updates(self,"summary")
+        self.fs, self.key = fsspec.core.url_to_fs(f"{ROOT}/{uid}/")
+        self.key = self.key.rstrip("/") + "/"
+        self.local = Path(os.environ["LOOP_RUN_DIR"],uid+".jsonl")
+        self.emit({"init":dict(config,source=os.environ["LOOP_SOURCE_COMMIT"],arm=os.environ["LOOP_RUN_ID"],
+                                attempt=os.getenv("IRIS_ATTEMPT_UID"),issue="marin-community/marin#11785")})
+        self.url = self.ack("ready")["url"]
+        print("W&B online:", self.url, flush=True)
+
+    def ack(self, label):
+        while True:
+            try:
+                msg=json.loads(self.fs.cat(self.key+label))
+                if msg["id"] != self.id or msg.get("error"):
+                    raise RuntimeError("online W&B relay failed")
+                return msg
+            except FileNotFoundError:
+                time.sleep(3)
+
+    def emit(self, obj):
+        row=json.dumps(obj,default=str)
+        with self.local.open("a") as f:
+            f.write(row+"\n")
+        self.fs.pipe(self.key+f"{self.i:07d}",row.encode())
+        self.i+=1
+        if self.i%10==0:
+            self.ack(f"confirmed-{self.i}")
+
+    def log(self, data, step=None, commit=None):
+        step=self.step if step is None else int(step)
+        for k,v in data.items():
+            try:
+                self.buffer.setdefault(step,{})[k]=float(v)
+            except (TypeError, ValueError):
+                continue
+        self.step=step
+        if len(self.buffer)>=26 or any(k.startswith("eval/") for k in data):
+            self.flush()
+
+    def flush(self):
+        if self.buffer:
+            self.emit({"rows":self.buffer})
+            self.buffer={}
+
+    def finish(self):
+        self.flush()
+        self.emit({"end":True})
+        self.ack("done")
+
+def install(config):
+    from levanter.tracker.wandb import WandbConfig, WandbTracker
+    def start(self,run_id):
+        return WandbTracker(OnlineRun(run_id, config))
+    WandbConfig.init=start
