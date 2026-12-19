@@ -34,6 +34,9 @@ LONG_COT = (
     "imo-answerbench",
     "physics-verified",
     "math500",
+    "olympiadbench",
+    "frontierscience-research",
+    "supergpqa-2500",
 )
 
 
@@ -104,18 +107,31 @@ def measure(record: EvalRunRecord) -> dict[str, object]:
     return result
 
 
-def result_cell(record: dict) -> str:
+def result_cell(record: dict, packed: dict | None = None) -> str:
     if not record:
         return "—"
-    details = [
-        f"{score['metric']} {score['value']:.4f}"
-        for score in record["primary_metrics"].values()
-        if score["value"] is not None
-    ]
+    details = []
+    baseline = packed["primary_metrics"] if packed else {}
+    for task, score in record["primary_metrics"].items():
+        if score["value"] is None:
+            continue
+        metric = f"{score['metric']} {score['value']:.4f}"
+        reference = baseline.get(task, {})
+        if reference.get("metric") == score["metric"] and reference["value"] is not None:
+            metric += f" (Δ {score['value'] - reference['value']:+.4f})"
+        details.append(metric)
     denominator = record["reported_stop_reasons"]
     if denominator:
         stops = record["length_stops"]
         details.append(f"{stops}/{denominator} length stops ({stops / denominator:.1%})")
+    trace = record.get("trace_loops")
+    if trace and trace["inspected_traces"]:
+        loops, inspected = trace["loop_traces"], trace["inspected_traces"]
+        details.append(f"{loops}/{inspected} loop flags ({loops / inspected:.1%})")
+        if trace["inspected_length_traces"]:
+            details.append(
+                f"{trace['loop_length_traces']}/{trace['inspected_length_traces']} length-stopped traces looped"
+            )
     return ", ".join(details) or "—"
 
 
@@ -135,12 +151,20 @@ def comparison_markdown(data: dict, models: list[str]) -> str:
     ]
     if "eot" in models:
         lines[4:4] = ["The 10/05 EOT arm preserves Packed's original replay and all realized allocations.", ""]
+
+    def record_cells(by_model: list[dict]) -> list[str]:
+        packed = by_model[models.index("packed")]
+        return [
+            result_cell(record, packed if model != "packed" else None)
+            for model, record in zip(models, by_model, strict=True)
+        ]
+
     for policy in GROUPS:
         for name in ("mrcr", "mrcr-32k", "mrcr-65k"):
             by_model = [data.get(policy, {}).get(model, {}).get(name, {}) for model in models]
             if not any(by_model):
                 continue
-            cells = [result_cell(record) for record in by_model]
+            cells = record_cells(by_model)
             lines.append(f"| {policy} / {name} / overall | {' | '.join(cells)} |")
             for bucket in MRCR_BUCKETS:
                 cells = []
@@ -156,9 +180,25 @@ def comparison_markdown(data: dict, models: list[str]) -> str:
             by_model = [data.get(policy, {}).get(model, {}).get(name, {}) for model in models]
             if not any(by_model):
                 continue
-            cells = [result_cell(record) for record in by_model]
+            cells = record_cells(by_model)
             lines.append(f"| {policy} / {name} | {' | '.join(cells)} |")
-    lines.extend(("", "Dashes mark unavailable results. The JSON receipt includes all available scores and coverage."))
+    lines.extend(("", "## Other policy evaluations", "", header, divider))
+    for policy, groups in GROUPS.items():
+        expected = {name for group in groups for name in group.split(",")}
+        for name in sorted(expected - set(LONG_COT)):
+            if name.startswith("mrcr"):
+                continue
+            by_model = [data.get(policy, {}).get(model, {}).get(name, {}) for model in models]
+            lines.append(f"| {policy} / {name} | {' | '.join(record_cells(by_model))} |")
+    lines.extend(("", "Dashes mark unavailable results. Δ is the difference from Packed under the same policy."))
+    if any(
+        "trace_loops" in record for policy in data.values() for records in policy.values() for record in records.values()
+    ):
+        lines.append(
+            "A loop flag means at least 90% of five-word shingles occur at least three times in a "
+            "256-, 1,024-, 4,096-, or 8,192-word tail of the reasoning or answer. The denominator includes "
+            "terminal trials with usable archived text. The JSON receipt includes trace coverage."
+        )
     return "\n".join(lines) + "\n"
 
 
