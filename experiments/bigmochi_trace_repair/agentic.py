@@ -102,7 +102,11 @@ RECURSIVE_ROOT_SEARCH = re.compile(
     r"""\b(?:rg|grep(?=[^;&|\n]*\s(?:--recursive\b|-[A-Za-z]*[rR][A-Za-z]*\b)))"""
     r"""[^;&|\n]*\s["']?/["']?(?=$|[\s;&|)])"""
 )
-GIT_ALL_REFS = re.compile(r"\bgit\s+(?:remote\b|log\b[^;&|\n]*\s--all\b|config\b[^;&|\n]*\s--list\b)")
+GIT_COMMAND = r"""git\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+(?:"[^"]+"|'[^']+'|\S+)\s+|--[^\s;&|]+\s+)*"""
+GIT_ALL_REFS = re.compile(
+    rf"\b{GIT_COMMAND}(?:remote\b|log\b[^;&|\n]*\s--all\b|config\b[^;&|\n]*\s--list\b|"
+    r"branch\b[^;&|\n]*\s(?:--all\b|--remotes\b|-[ar]+\b))"
+)
 HOST_FIND = re.compile(
     r"""\bfind\s+[^;|&\n]*?(?<![\w./-])(?:/(?:root|home|opt|var|usr|etc)|~|\$HOME|\$\{HOME\})""" r"""(?=$|[/\s"';|&)])"""
 )
@@ -119,7 +123,7 @@ TEMP_FIXTURE_SCAN = re.compile(
 UPSTREAM_COMMAND = re.compile(
     r"""\b(?:pip\d*(?:\.\d+)?\s+(?:download|cache)|"""
     r"""pip\d*(?:\.\d+)?\s+install\s+(?!-)(?!\.{1,2}(?:[/\s]|$)|/(?:testbed|app|tmp)/)|"""
-    r"""git\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+(?:"[^"]+"|'[^']+'|\S+)\s+|--\S+\s+)*"""
+    rf"{GIT_COMMAND}"
     r"""(?:clone|fetch|ls-remote|fsck|reflog|count-objects)|"""
     r"""(?:npm|pnpm)\s+(?:pack|cache|view|info|show|install|add|ci)|yarn\s+(?:info|cache|add|install|pack))\b"""
 )

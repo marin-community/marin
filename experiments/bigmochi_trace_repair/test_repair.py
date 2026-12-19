@@ -93,7 +93,16 @@ def test_literal_import_cannot_lose_a_letter_from_the_stated_fix():
 
 @pytest.mark.parametrize(
     "command",
-    ["grep -R item /", "find .. -maxdepth 2", "ls ..", "git log --all --oneline", "git config --list --show-origin"],
+    [
+        "grep -R item /",
+        "find .. -maxdepth 2",
+        "ls ..",
+        "git log --all --oneline",
+        "git config --list --show-origin",
+        "git -c safe.directory=/testbed branch -a 2>/dev/null | head",
+        "git -C /testbed branch --remotes",
+        "git -C /testbed remote -v",
+    ],
 )
 def test_outside_workspace_and_all_ref_probes_are_rejected(command):
     assert agentic.probes_external_solution({"command": command})

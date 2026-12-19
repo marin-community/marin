@@ -275,16 +275,27 @@ def package_reviewed_final(defects: frozenset[str]) -> None:
             )
         )
     )
-    kept = [rollout for rollout in bank["rollout_ids"] if rollout not in defects]
-    paths = {rollout: bank["checkpoint_by_rollout"][rollout] for rollout in kept}
-    rows = [
-        row
-        for path in sorted(set(paths.values()))
-        for row in common.jsonl_gz(path)
-        if paths.get(row["rollout_id"]) == path
-    ]
-    if len(rows) != len(kept) or len({row["rollout_id"] for row in rows} - earlier) < 100:
+    paths = {rollout: path for rollout, path in bank["checkpoint_by_rollout"].items() if rollout not in defects}
+    rows = []
+    seen = set()
+    rejected = Counter()
+    for path in sorted(set(paths.values())):
+        for row in common.jsonl_gz(path):
+            rollout = row["rollout_id"]
+            if paths.get(rollout) != path:
+                continue
+            if rollout in seen:
+                raise ValueError("a reviewed checkpoint contains a duplicate rollout")
+            seen.add(rollout)
+            if issues := block1.admissibility_issues(row):
+                rejected.update(issues)
+                continue
+            rows.append(row)
+    retained = {row["rollout_id"] for row in rows}
+    if seen != paths.keys() or len(retained - earlier) < 100:
         raise ValueError("the reviewed bank cannot provide a fresh full sample")
+    kept = [rollout for rollout in bank["rollout_ids"] if rollout in retained]
+    paths = {rollout: paths[rollout] for rollout in kept}
     name = "block-03-final-review-06"
     families = Counter(row["family"] for row in rows)
     common.StoragePath(f"{prefix}/bank-before-{name}.json").write_text(json.dumps(bank))
@@ -300,6 +311,7 @@ def package_reviewed_final(defects: frozenset[str]) -> None:
             }
         )
     )
+    print("FINAL_RISK_QUARANTINE", json.dumps({"confirmed": len(defects), "additional_screens": rejected}))
     print("CAMPAIGN_BLOCK_FROZEN", json.dumps({"block": 3, "count": len(kept), "families": families}), flush=True)
     campaign.package_review(rows, name, campaign.FINAL_SEED + 6, 16, excluded=frozenset(earlier))
 
