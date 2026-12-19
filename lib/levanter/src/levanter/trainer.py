@@ -42,7 +42,7 @@ from draccus import field
 from haliax import Axis
 from haliax.partitioning import ResourceMapping, named_jit
 from jax.experimental import multihost_utils
-from jax.sharding import AxisType, Mesh, PartitionSpec
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 from jax.tree_util import register_dataclass
 from jaxtyping import PRNGKeyArray, PyTree
 from optax import GradientTransformation
@@ -80,7 +80,7 @@ from levanter.cutlass_kernel_cache import cutlass_kernel_cache
 from levanter.cutlass_kernel_cache import install as install_cutlass_kernel_cache
 from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
-from levanter.data.loader import _round_to_nearest_multiple
+from levanter.data.array_loader import ArrayDataLoader, _round_to_nearest_multiple
 from levanter.distributed import DistributedConfig
 from levanter.grad_accum import microbatched_arrays
 from levanter.named_grad_accum import microbatched
@@ -156,8 +156,16 @@ class NamedTrainingLayout:
     def place_state(self, state):
         return hax.shard(state, self.parameter_mapping)
 
-    def loader_mapping(self, _batch_name: str) -> ResourceMapping:
-        return self.compute_mapping
+    def data_loader(self, dataset, batch_size, batch_name, allow_nondivisible):
+        return DataLoader(
+            dataset,
+            batch_size,
+            batch_axis_name=batch_name,
+            mesh=self.mesh,
+            axis_resources=self.compute_mapping,
+            max_buffered_batches=128,
+            allow_nondivisible_batch_size=allow_nondivisible,
+        )
 
     def microbatch_size(self, config: "TrainerConfig") -> int | None:
         return config.microbatch_size
@@ -212,13 +220,19 @@ class ExplicitTrainingLayout:
     def place_state(self, state):
         return state
 
-    def loader_mapping(self, batch_name: str) -> ResourceMapping:
+    def data_loader(self, dataset, batch_size, _batch_name, allow_nondivisible):
         if any(axis is not None for axis in self.batch_spec[1:]):
             raise ValueError(
                 "Explicit data loaders only shard the leading example dimension; "
                 "provide feature-sharded batches directly to train_step"
             )
-        return {batch_name: self.batch_axes or ()}
+        return ArrayDataLoader(
+            dataset,
+            batch_size,
+            batch_sharding=NamedSharding(self.mesh, PartitionSpec(self.batch_axes)),
+            max_buffered_batches=128,
+            allow_nondivisible_batch_size=allow_nondivisible,
+        )
 
     def microbatch_size(self, config: "TrainerConfig") -> int | None:
         if config.per_device_parallelism < 0:
@@ -885,7 +899,7 @@ class Trainer:
                 every=self.config.steps_per_eval,
             )
 
-    def data_loader(self, dataset: AsyncDataset[X], batch: Optional[hax.Axis | int] = None) -> DataLoader[X]:
+    def data_loader(self, dataset: AsyncDataset[X], batch: Optional[hax.Axis | int] = None) -> ArrayDataLoader[X]:
         """Creates a data loader for the given dataset and batch axis.
 
         Explicit raw-array loading shards only the leading example dimension.
@@ -909,16 +923,7 @@ class Trainer:
             batch_name = self.config.batch_axis_name
             batch_size = self.config.train_batch_size
 
-        return DataLoader(
-            dataset,
-            batch_size=batch_size,
-            max_buffered_batches=128,
-            mesh=self.device_mesh,
-            axis_resources=self.layout.loader_mapping(batch_name),
-            fetch_batch_size=32,
-            batch_axis_name=batch_name,
-            allow_nondivisible_batch_size=self.config.allow_nondivisible_batch_size,
-        )
+        return self.layout.data_loader(dataset, batch_size, batch_name, self.config.allow_nondivisible_batch_size)
 
     @cached_property
     def _jit_train_step_fn(self):

@@ -8,12 +8,13 @@ from tempfile import TemporaryDirectory
 
 import equinox as eqx
 import jax
-import jax.numpy as jnp
 import numpy as np
 import optax
-from jax.sharding import AxisType
+from jax.sharding import AxisType, NamedSharding, PartitionSpec
 
 from levanter.checkpoint import load_checkpoint_or_initialize, save_checkpoint
+from levanter.data.array_loader import ArrayDataLoader
+from levanter.data.dataset import ListAsyncDataset
 from levanter.grad_accum import microbatched_arrays
 from levanter.trainer_state import TrainerState
 from levanter.utils.types import LossAux
@@ -30,8 +31,13 @@ def main():
     )
     with jax.set_mesh(mesh), jax.default_matmul_precision("highest"):
         model = config.build(key=jax.random.key(42), sharding=layout)
-        tokens = jax.sharding.reshard(jnp.array([[3, 87, 3, 121], [2, 7, 90, 7]]), layout.tokens)
-        batch = jax.vmap(GrugLmExample.causal)(tokens)
+        sequences = np.array([[3, 87, 3, 121], [2, 7, 90, 7]], dtype=np.int32)
+        dataset = ListAsyncDataset(list(sequences)).map(GrugLmExample.causal)
+        loader = ArrayDataLoader(dataset, 2, batch_sharding=NamedSharding(mesh, PartitionSpec(layout.batch)))
+        (batch,) = loader
+        tokens = batch.tokens
+        np.testing.assert_array_equal(tokens, sequences)
+        assert tokens.sharding.is_equivalent_to(NamedSharding(mesh, layout.tokens), tokens.ndim)
 
         @eqx.filter_jit
         @eqx.filter_value_and_grad
