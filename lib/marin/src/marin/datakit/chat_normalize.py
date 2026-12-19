@@ -23,6 +23,7 @@ from zephyr.readers import load_file
 
 from marin.datakit.normalize import (
     DEFAULT_MAX_WORKERS,
+    DEFAULT_PARTITION_BYTES,
     DedupMode,
     ExactDupSideOutput,
     MainOutput,
@@ -31,9 +32,10 @@ from marin.datakit.normalize import (
     _make_split_writer,
 )
 from marin.datakit.source_key import DatakitArtifactPath
+from marin.execution.artifact import read_record
 from marin.execution.step_spec import StepSpec
 
-CHAT_NORMALIZE_VERSION = "2026.09.18.1"
+CHAT_NORMALIZE_VERSION = "2026.12.17.1"
 MAX_REJECTED_RECORD_FRACTION = 0.05
 LONG_FINAL_RESPONSE_ESTIMATED_TOKEN_THRESHOLD = 2_000
 
@@ -394,7 +396,7 @@ def normalize_chat_to_parquet(
     output_path: str,
     messages_field: str = "messages",
     id_field: str = "id",
-    target_partition_bytes: int = 256 * 1024 * 1024,
+    target_partition_bytes: int = DEFAULT_PARTITION_BYTES,
     worker_resources: ResourceConfig | None = None,
     max_workers: int = DEFAULT_MAX_WORKERS,
     file_extensions: tuple[str, ...] | None = None,
@@ -433,11 +435,30 @@ def normalize_chat_to_parquet(
 
 
 def normalize_chat_source(
-    *, source: ConvertedChatData, output_path: str, output_schema: pa.Schema = CHAT_SCHEMA
+    *,
+    source: ConvertedChatData,
+    output_path: str,
+    messages_field: str = "messages",
+    id_field: str = "id",
+    target_partition_bytes: int = DEFAULT_PARTITION_BYTES,
+    worker_resources: ResourceConfig | None = None,
+    max_workers: int = DEFAULT_MAX_WORKERS,
+    file_extensions: tuple[str, ...] | None = None,
+    dedup_mode: DedupMode = DedupMode.EXACT,
+    output_schema: pa.Schema = CHAT_SCHEMA,
 ) -> ChatSourceData:
     """Normalize converted chats, retaining each stage's counters in the result."""
     normalized = normalize_chat_to_parquet(
-        input_path=source.output_dir, output_path=output_path, output_schema=output_schema
+        input_path=source.output_dir,
+        output_path=output_path,
+        messages_field=messages_field,
+        id_field=id_field,
+        target_partition_bytes=target_partition_bytes,
+        worker_resources=worker_resources,
+        max_workers=max_workers,
+        file_extensions=file_extensions,
+        dedup_mode=dedup_mode,
+        output_schema=output_schema,
     )
     return ChatSourceData(
         main_output_dir=normalized.main_output_dir,
@@ -446,13 +467,21 @@ def normalize_chat_source(
     )
 
 
+def conversion_counters(output_path: str) -> dict[str, int | float]:
+    """The counters a converter recorded as ``ConvertedChatData``, or none when it reported none."""
+    record = read_record(output_path)
+    if record is None or record.result is None:
+        return {}
+    return ConvertedChatData.model_validate(record.result).counters
+
+
 def normalize_chat_step(
     *,
     name: str,
     download: StepSpec,
     messages_field: str = "messages",
     id_field: str = "id",
-    target_partition_bytes: int = 256 * 1024 * 1024,
+    target_partition_bytes: int = DEFAULT_PARTITION_BYTES,
     worker_resources: ResourceConfig | None = None,
     max_workers: int = DEFAULT_MAX_WORKERS,
     file_extensions: tuple[str, ...] | None = None,
@@ -471,8 +500,10 @@ def normalize_chat_step(
     }
     return StepSpec(
         name=name,
-        fn=lambda output_path: normalize_chat_to_parquet(
-            input_path=download.output_path,
+        fn=lambda output_path: normalize_chat_source(
+            source=ConvertedChatData(
+                output_dir=download.output_path, counters=conversion_counters(download.output_path)
+            ),
             output_path=output_path,
             messages_field=messages_field,
             id_field=id_field,
