@@ -39,6 +39,7 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
     TB2_BASE,
     TEST_SOURCE_PATH,
     TEST_WRAPPER_PATH,
+    UNVERIFIED_REWARD_MESSAGE,
     VERIFIER_FAILURES,
     VERIFIER_LOG_DIR,
     VERIFIER_STDOUT_TAIL_BYTES,
@@ -267,6 +268,32 @@ def test_the_wrapper_reads_ctrf_without_python3_and_handles_missing_ctrf(tmp_pat
     status, logs, _ = run_wrapper(staged, f"#!/bin/bash\necho 0 > {no_ctrf}/logs/reward.txt\n", no_ctrf)
     assert status == 0
     assert json.loads((logs / "reward.json").read_text()) == {"reward": 0, "total": 0, "report": 0}
+
+
+@pytest.mark.parametrize(
+    ("reward", "ctrf", "receipt"),
+    [
+        ("1.0", '{"results":{"summary":{"tests":0}}}', None),
+        ("0.5", '{"results":{"summary":{"tests":0}}}', None),
+        ("0", '{"results":{"summary":{"tests":0}}}', {"reward": 0, "total": 0, "report": 1}),
+        ("0.0", '{"results":{"summary":{"tests":0}}}', {"reward": 0.0, "total": 0, "report": 1}),
+        ("1", None, {"reward": 1, "total": 0, "report": 0}),
+    ],
+)
+def test_the_wrapper_withholds_a_positive_reward_backed_by_zero_executed_tests(tmp_path, reward, ctrf, receipt):
+    staged = staged_fixture()
+    write_ctrf = f"printf '%s' '{ctrf}' > {tmp_path}/logs/ctrf.json\n" if ctrf is not None else ""
+    stub = f"#!/bin/bash\necho {reward} > {tmp_path}/logs/reward.txt\n{write_ctrf}exit 0\n"
+    status, logs, stdout = run_wrapper(staged, stub, tmp_path)
+    assert status == 0
+    if receipt is None:
+        assert not (logs / "reward.json").exists()
+        assert not (logs / "reward.txt").exists()
+        assert (logs / "reward.unverified.txt").read_text().strip() == reward
+        assert UNVERIFIED_REWARD_MESSAGE in stdout
+    else:
+        assert json.loads((logs / "reward.json").read_text()) == receipt
+        assert (logs / "reward.txt").read_text().strip() == reward
 
 
 def test_the_wrapper_emits_the_verifier_tail_inside_the_capture(tmp_path):
