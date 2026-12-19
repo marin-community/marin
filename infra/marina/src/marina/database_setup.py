@@ -48,6 +48,16 @@ def public_applet_reader_grant_statements() -> tuple[str, ...]:
     )
 
 
+def _create_nologin_role_sql(role: str) -> str:
+    return f"""DO $$
+        BEGIN
+            CREATE ROLE {role} NOLOGIN;
+        EXCEPTION WHEN duplicate_object THEN
+            ALTER ROLE {role} NOLOGIN;
+        END
+        $$"""
+
+
 def applet_provisioning_statements(service_role: str = DEFAULT_SERVICE_ROLE) -> tuple[str, ...]:
     """SQL an administrator runs once to let Marina provision constrained applet roles."""
     service = _quoted_role(service_role)
@@ -56,27 +66,9 @@ def applet_provisioning_statements(service_role: str = DEFAULT_SERVICE_ROLE) -> 
         "CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public",
         f"CREATE SCHEMA IF NOT EXISTS {MARINA_SCHEMA} AUTHORIZATION {service}",
         f"GRANT ALL ON SCHEMA {MARINA_SCHEMA} TO {service}",
-        f"""DO $$
-        BEGIN
-            CREATE ROLE {APPLET_READER_ROLE} NOLOGIN;
-        EXCEPTION WHEN duplicate_object THEN
-            ALTER ROLE {APPLET_READER_ROLE} NOLOGIN;
-        END
-        $$""",
-        f"""DO $$
-        BEGIN
-            CREATE ROLE {PUBLIC_APPLET_READER_GROUP} NOLOGIN;
-        EXCEPTION WHEN duplicate_object THEN
-            ALTER ROLE {PUBLIC_APPLET_READER_GROUP} NOLOGIN;
-        END
-        $$""",
-        f"""DO $$
-        BEGIN
-            CREATE ROLE {APPLET_GROUP_ROLE} NOLOGIN;
-        EXCEPTION WHEN duplicate_object THEN
-            ALTER ROLE {APPLET_GROUP_ROLE} NOLOGIN;
-        END
-        $$""",
+        _create_nologin_role_sql(APPLET_READER_ROLE),
+        _create_nologin_role_sql(PUBLIC_APPLET_READER_GROUP),
+        _create_nologin_role_sql(APPLET_GROUP_ROLE),
         f"GRANT {APPLET_GROUP_ROLE} TO {service}",
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
         f"GRANT USAGE ON SCHEMA public TO {APPLET_READER_ROLE}",
