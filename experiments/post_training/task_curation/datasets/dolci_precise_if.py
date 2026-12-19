@@ -6,8 +6,11 @@
 The SFT export supplies no native scorer or executable constraint metadata. The
 prompt-only MEDIUM contract was introduced in 645f5781a5. Its MiniMax model was
 unavailable during qualification, so this version substitutes GLM while
-preserving the rubric, candidate processing, sampling and request limits.
-Scores need an agreement check before comparison with the original judge.
+preserving the rubric and candidate processing. GLM cannot disable reasoning, so
+the contract declares the bounded ``high`` effort GLM met the score format under
+and a larger completion budget with a truncated-reply retry; verifyit adds one
+format-recovery request before the grade fails closed. Scores need an agreement
+check before comparison with the original judge.
 """
 
 import json
@@ -28,7 +31,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET_NAME = "Dolci-Think-SFT-Clean-v2"
 REPO = f"allenai/{DATASET_NAME}"
 REVISION = "b83abf4073b66569ba788ba25f4a092f9ad2a116"
-VERSION = "dolci-precise-if-together-glm-2026.12.12.1"
+VERSION = "dolci-precise-if-together-glm-2026.12.19.1"
 NATIVE_SUBSET = "Dolci Think Precise IF"
 ORIGINAL_JUDGE_MODEL = "MiniMaxAI/MiniMax-M3-MXFP8"
 JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
@@ -44,7 +47,9 @@ _SOURCE_INFO = SourceInfo(
     family="instruction-following",
     notes=(
         f"Prompt-only MEDIUM judge: Together {JUDGE_MODEL} substitutes for {ORIGINAL_JUDGE_MODEL}. "
-        "SFT replies remain private provenance. Original-judge comparisons require an agreement check."
+        f"GLM cannot disable reasoning, so the judge declares reasoning_effort=high, an 8,192-token budget "
+        "with a 16,384-token truncation retry and two parse attempts. SFT replies remain private provenance. "
+        "Original-judge comparisons require an agreement check."
     ),
 )
 
@@ -64,12 +69,14 @@ def reply_judge_spec() -> JudgeSpec:
         model=JUDGE_MODEL,
         exact_gate=False,
         sampling=JudgeSamplingParams(temperature=0.7),
-        max_completion_tokens=2048,
+        max_completion_tokens=8192,
+        incomplete_retry_tokens=16384,
+        reasoning_effort="high",
         chat_template_kwargs={"thinking_mode": "adaptive"},
         request_timeout=300,
         transport_attempts=6,
         transport_budget=1800,
-        parse_attempts=1,
+        parse_attempts=2,
         label_scan="whole",
         strip_reasoning_blocks=True,
         candidate_steps=(StripReasoningBlocks(),),
