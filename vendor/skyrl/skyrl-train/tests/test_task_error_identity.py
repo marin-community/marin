@@ -3,17 +3,28 @@
 
 """Engine timeout producers and training exports persist task retry identity."""
 
+import json
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+import numpy as np
 import pytest
 from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
-from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, RetryDisposition
+from rigging.task_errors import (
+    AGENT_TIMEOUT_ERROR,
+    ErrorCategory,
+    ErrorIdentity,
+    RetryDisposition,
+    TRIAL_TIMEOUT_ERROR,
+)
 from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.metric_names import MASKED_TIMEOUT_FRACTION_METRIC
+from skyrl_train.rollouts import loop_judge
+from skyrl_train.rollouts.finalization import finalize_trajectory_batch
+from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig, METRIC_PREFIX
 from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
@@ -32,13 +43,17 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
     JUDGE_TIMEOUT_LOSS_MASKS_KEY,
+    ROUTED_EXPERTS_KEY,
     BatchFields,
+    BatchMetadata,
     TaskRequestBatch,
     TrajectoryBatch,
     TrajectoryID,
 )
 from skyrl_train.task_inputs import TrajectoryMetadata
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+
+from verifyit.modes.grade_judge import JudgeReply
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -379,6 +394,81 @@ def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
     )
     assert masks(tool_error, error_handling=masked_tool_error) == [None]
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evidence", ["aligned", "router_aligned", "no_logprobs", "no_trainable_tokens", "router_missing"])
+async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, monkeypatch, evidence):
+    handling = ErrorHandlingConfig(
+        enable_error_classification=True,
+        mask_exceptions=frozenset({TRIAL_TIMEOUT_ERROR}),
+    )
+    config = OmegaConf.merge(
+        _projection_config(),
+        {
+            "sampling_params": {"logprobs": 0},
+            "loop_judge": {"enabled": True, "judge_masked_timeouts": True},
+            "engine_init_kwargs": {"enable_return_routed_experts": evidence in {"router_aligned", "router_missing"}},
+        },
+    )
+    steps = ()
+    if evidence == "router_aligned":
+        turn = ModelTurn(
+            message={"role": "assistant", "content": "Partial response"},
+            prompt_token_ids=(1,),
+            response_token_ids=(2, 3),
+            logprobs=(-0.1, -0.2),
+            stop_reason="stop",
+            metadata={ROUTED_EXPERTS_KEY: np.ones((2, 1, 1), dtype=np.int32)},
+        )
+        steps = (TrainingStep(turn, TrainingTransition(done=False), response_end=1, message_index=0),)
+    rollout = TrainingRollout(
+        task_id="fixture",
+        messages=({"role": "assistant", "content": "Partial response"},),
+        prompt_token_ids=(1,),
+        response_token_ids=(2, 3),
+        stop_reason="error",
+        steps=steps,
+        grade=GradeResult(Outcome.UNAVAILABLE, None),
+        logprobs=None if evidence == "no_logprobs" else (-0.1, -0.2),
+        loss_mask=(0, 0) if evidence == "no_trainable_tokens" else (1, 1),
+        failure=ErrorIdentity(
+            exception_type=TRIAL_TIMEOUT_ERROR,
+            category=ErrorCategory.INFRASTRUCTURE,
+            operation=RolloutOperation.ATTEMPT.value,
+            diagnostics={TIMED_OUT_DIAGNOSTIC: True},
+        ),
+    )
+    projection = WholeTaskProjection(config, EvidenceTokenizer(), error_handling=handling)
+    request = TaskRequestBatch(
+        rows=(task_input(lowered_task(text_task())),),
+        trajectory_ids=(TrajectoryID("fixture", 0),),
+        batch_metadata=BatchMetadata(global_step=1, training_phase="train"),
+    )
+    batch = projection.project([rollout], request)
+
+    assert batch[JUDGE_TIMEOUT_LOSS_MASKS_KEY] == [[1, 1] if evidence in {"aligned", "router_aligned"} else None]
+    assert batch["loss_masks"] == [[0, 0]]
+    assert batch["exclude_from_baseline"] == [True]
+    assert batch["verification_results"][0].score is None
+
+    flagged = {
+        name: {"flag": name == "looping", "confidence": 0.9, "evidence_span": "Partial response"}
+        for name in ("looping", "rambling", "off_policy")
+    }
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(flagged), {}))
+    callback = LoopJudgeCallback(
+        LoopJudgeConfig(enabled=True, trace_root=str(tmp_path), judge_masked_timeouts=True, penalty=0.7),
+        EvidenceTokenizer(),
+    )
+    batch = finalize_trajectory_batch(request, batch, config)
+    await callback.apply(request, batch)
+
+    eligible = evidence in {"aligned", "router_aligned"}
+    assert batch["rollout_metrics"][METRIC_PREFIX + "timeouts_judged"] == int(eligible)
+    assert batch["loss_masks"] == [[1, 1] if eligible else [0, 0]]
+    assert batch["exclude_from_baseline"] == [not eligible]
+    assert NormalizedReward.from_output(batch["rewards"][0]).total == pytest.approx(-0.7 if eligible else 0)
+    assert batch["verification_results"][0].score is None
 
 @pytest.mark.parametrize(
     "stop_reason, reward",
