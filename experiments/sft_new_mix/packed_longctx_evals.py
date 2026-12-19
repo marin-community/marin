@@ -25,6 +25,10 @@ EVAL_COMMIT = "8bae30cc6832e284847a1b0853c68493250f1cbb"
 CLUSTER = "cw-rno2a"
 EVAL_SECRET = "secret/tasks/users/me/evals"
 ISSUE = "https://github.com/marin-community/marin-logbooks/issues/134"
+MODEL_NAMES = {
+    "longctx": "snowball-67b-a2b-packed-longctx-swap-262k",
+    "eot": "snowball-67b-a2b-packed-1005-eot-262k",
+}
 GROUPS = {
     "marin-2026-12-10": (
         "gpqa-diamond,arc-agi-2,pdbthink,ifbench,livecodebench,mrcr,longbench-v2",
@@ -45,8 +49,9 @@ GROUPS = {
 @click.command()
 @click.option("--packed-model-yaml", required=True, help="Original Packed serving model configuration.")
 @click.option("--export", required=True, help="Canonical HF export directory for this variant.")
+@click.option("--arm", type=click.Choice(list(MODEL_NAMES)), default="longctx")
 @click.option("--run", is_flag=True, help="Submit the resolved evaluation batches on this Iris peer.")
-def main(packed_model_yaml: str, export: str, run: bool) -> None:
+def main(packed_model_yaml: str, export: str, arm: str, run: bool) -> None:
     """Reuse the pinned policy planner and submit via Iris's in-cluster client."""
     source = Provenance.capture()
     if not source.base_commit or not EVAL_COMMIT.startswith(source.base_commit):
@@ -54,7 +59,7 @@ def main(packed_model_yaml: str, export: str, run: bool) -> None:
     if not (StoragePath(export) / "export_complete.json").exists():
         raise ValueError(f"Export is incomplete: {export}")
     control_model = draccus.loads(ModelConfig, packed_model_yaml)
-    model = prepare_model(replace(control_model, name="snowball-67b-a2b-packed-longctx-swap-262k", location=export))
+    model = prepare_model(replace(control_model, name=MODEL_NAMES[arm], location=export))
     checkout = CheckoutState(commit=EVAL_COMMIT, dirty_tree=source.tree_hash if source.dirty else None)
     batches = []
     for version, groups in GROUPS.items():

@@ -18,15 +18,23 @@ from rigging.provenance import Provenance
 from experiments.post_training.snowball_sft import PACKED_SNOWBALL_262K_16NODE
 from experiments.sft_new_mix.packed_longctx_manifest import json_text, write_diff
 
-ARTIFACT_NAME = "checkpoints/snowball/packed-longctx-swap-262k-16node"
+ARTIFACT_NAMES = {
+    "longctx": "checkpoints/snowball/packed-longctx-swap-262k-16node",
+    "eot": "checkpoints/snowball/packed-1005-eot-262k-16node",
+}
+MANIFEST_NAMES = {
+    "longctx": "documents/snowball/packed-longctx-swap",
+    "eot": "documents/snowball/packed-1005-eot",
+}
 VERSION = "2026.12.19.1"
 CONTROL_COMMIT = "698d61ca13b890625de1c0c5acc7aa7025f432d7"
 
 
 @click.command()
 @click.option("--manifest", required=True, help="Released replacement manifest directory.")
+@click.option("--arm", type=click.Choice(list(ARTIFACT_NAMES)), default="longctx")
 @click.option("--run", is_flag=True, help="Submit the original Packed recipe with the replacement data.")
-def main(manifest: str, run: bool) -> None:
+def main(manifest: str, arm: str, run: bool) -> None:
     """Write the full resolved config diff and check it before submitting training."""
     provenance = Provenance.capture()
     if not provenance.base_commit or not CONTROL_COMMIT.startswith(provenance.base_commit):
@@ -38,7 +46,7 @@ def main(manifest: str, run: bool) -> None:
     if prepared_data is None:
         raise ValueError("The Packed preset must point to the original prepared manifest")
     replacement = ArtifactStep.adopt(
-        "documents/snowball/packed-longctx-swap",
+        MANIFEST_NAMES[arm],
         VERSION,
         manifest,
         kind=Artifact,
@@ -48,7 +56,7 @@ def main(manifest: str, run: bool) -> None:
         control_preset,
         recipe=replace(
             control_preset.recipe,
-            name=ARTIFACT_NAME,
+            name=ARTIFACT_NAMES[arm],
             version=VERSION,
             prepared_data=replace(prepared_data, step=replacement),
         ),
