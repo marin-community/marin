@@ -31,7 +31,7 @@ from zephyr import counters
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
 
-from experiments.datakit.decontam.config import CPU_SCORE_WORKERS, require_decon_models
+from experiments.datakit.decontam.config import GPU_SCORE_WORKERS, require_decon_models
 from experiments.datakit.global_exact_dedup import GlobalExactDedupData
 from experiments.datakit.reference_pipeline import (
     DEFAULT_SCALE,
@@ -171,7 +171,7 @@ def replay_steps(output_prefix: str) -> tuple[StepSpec, list[StepSpec]]:
             max_workers=WORKERS,
         ),
         dedup_max_parallelism=256,
-        decon_score=CPU_SCORE_WORKERS,
+        decon_score=GPU_SCORE_WORKERS,
     )
     zephyr = zephyr_datakit_steps(sources, scale=scale, output_prefix=output_prefix)
     decon = decontamination_steps(sources, scale=scale, output_prefix=output_prefix)
