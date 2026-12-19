@@ -188,8 +188,10 @@ def release_block2(excluded_rollout: str, workers: int) -> None:
             by_task[task] += 1
             by_family[family] += 1
             needs[target] -= 1
+        if target != "text":
+            needs["text"] += needs[target]
     if len(keep) != campaign.BLOCK_SIZE or len(set(keep)) != len(keep) or (set(keep) & reserved):
-        raise ValueError("could not refill Block 2 to 1,000 distinct rows with screened IFEval reserves")
+        raise ValueError(f"could not refill Block 2 to 1,000 distinct rows with screened text ({len(keep)} available)")
     report = {
         "count": len(keep),
         "by_family": by_family,
