@@ -47,8 +47,8 @@ _SOURCE_INFO = SourceInfo(
     family="instruction-following",
     notes=(
         f"Prompt-only MEDIUM judge: Together {JUDGE_MODEL} substitutes for {ORIGINAL_JUDGE_MODEL}. "
-        f"GLM cannot disable reasoning, so the judge declares reasoning_effort=high, an 8,192-token budget "
-        "with a 16,384-token truncation retry and two parse attempts. SFT replies remain private provenance. "
+        "GLM cannot disable reasoning, so the judge declares a bounded reasoning effort, a completion budget "
+        "with a truncation retry and repeated parse attempts. SFT replies remain private provenance. "
         "Original-judge comparisons require an agreement check."
     ),
 )

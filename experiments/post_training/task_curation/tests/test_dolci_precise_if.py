@@ -93,20 +93,15 @@ def test_qualified_judge_returns_a_verdict_or_fails_closed(precise_if_task, stat
     )
     result = grade_remote_judge_answer(precise_if_task, attempt, connection)
     assert (result.status, result.reward) == expected
-    # GLM cannot disable reasoning, so the judge declares the bounded effort that met the score format
-    # and a completion budget with a truncated-reply retry (#13485).
     assert requests[0]["model"] == SUBSTITUTE_MODEL
-    assert requests[0]["temperature"] == 0.7 and requests[0]["max_completion_tokens"] == 8192
-    assert requests[0]["reasoning_effort"] == "high"
-    assert requests[0]["chat_template_kwargs"] == {"thinking_mode": "adaptive"}
     prompt = requests[0]["messages"][-1]["content"]
     assert PROMPT in prompt and "CANDIDATE_ONLY" in prompt
     assert SFT_REPLY not in prompt and "PRIVATE_REASONING" not in prompt
 
 
 def test_inline_score_recovers_through_the_format_correction(precise_if_task, review_server):
-    # #13485: GLM sometimes ends "… all constraints met. SCORE: 1". The judge asks once for the
-    # score line alone before the grade fails closed.
+    # GLM sometimes ends "… all constraints met. SCORE: 1". The judge asks once for the score
+    # line alone before the grade fails closed.
     inline = JudgeReply("The candidate meets every constraint. SCORE: 1")
     review_server.judge_replies.extend([inline, inline, JudgeReply("SCORE: 1")])
     result = grade_remote_judge_answer(

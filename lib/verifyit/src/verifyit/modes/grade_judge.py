@@ -750,10 +750,10 @@ def judge_grading_time(spec: JudgeSpec) -> float:
     elif spec.rubric == RUBRIC_ANSWERS:
         calls = budgets
     elif spec.rubric == RUBRIC_REFERENCE:
-        # The score rubrics add the format-recovery request after their parse attempts.
-        calls = spec.parse_attempts * budgets + 1
+        # Each parse attempt and the format-recovery request may retry every declared budget.
+        calls = (spec.parse_attempts + 1) * budgets
     else:
-        calls = len(spec.criteria) * (spec.parse_attempts * budgets + 1)
+        calls = len(spec.criteria) * (spec.parse_attempts + 1) * budgets
     return calls * judge_call_window(spec)
 
 
@@ -952,7 +952,7 @@ def _ask(
     score = _score(reply, allowed_scores)
     if score is None:
         raise GradingInfraError(
-            f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts",
+            f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts and a format correction",
             **_attempt_detail(attempts, strict_format_retry=True),
         )
     return _ScoreResult(score, reply, tuple(attempts), strict_format_retry=True)

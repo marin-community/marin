@@ -277,7 +277,7 @@ def test_second_attempt_is_accepted(tmp_path, fake_judge):
 
 
 def test_inline_score_recovers_through_the_format_correction(tmp_path, fake_judge):
-    # #13485: a checklist judge that ends "… SCORE: 1" in prose is asked once for the line alone.
+    # A checklist judge that ends "… SCORE: 1" in prose is asked once for the line alone.
     fake_judge.replies = ["The math is correct. SCORE: 1", "SCORE: 1"]
     spec = JudgeSpec(rubric="checklist", criteria=("Is the math correct?",), exact_gate=False, parse_attempts=1)
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "2 + 2 = 4"))
@@ -1673,12 +1673,12 @@ SLOW_JUDGE = {
     [
         pytest.param(
             JudgeSpec(references=(REFERENCE,), exact_gate=False, **SLOW_JUDGE),
-            ["", "no score", "", "no score", "SCORE: 1"],
+            ["", "no score", "", "no score", "", "SCORE: 1"],
             id="reference",
         ),
         pytest.param(
             JudgeSpec(rubric="checklist", criteria=CRITERIA[:2], **SLOW_JUDGE),
-            ["", "no score", "", "no score", "SCORE: 1"] * 2,
+            ["", "no score", "", "no score", "", "SCORE: 1"] * 2,
             id="checklist",
         ),
         pytest.param(
