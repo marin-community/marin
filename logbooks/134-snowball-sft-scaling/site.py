@@ -582,20 +582,26 @@ def _filer(uri: str) -> str:
     return f"https://filer.marina.oa.dev/#{quote(uri, safe='')}"
 
 
-def _shade(value: float | None, low: float = 0.0, high: float = 1.0) -> str:
-    """A background color for a cell value on a single-hue ramp; pending cells stay unshaded."""
+def _heat(value: float | None, low: float, high: float) -> str:
+    """Color a score by where it sits in its own column: lowest red, amber, highest green.
+
+    ``low``/``high`` are that column's extremes across the rendered rows, so every benchmark is
+    read against its own spread rather than against a shared 0-100 scale. Unscored cells stay plain.
+    """
     if value is None:
         return ""
-    fraction = 0.0 if high <= low else max(0.0, min(1.0, (value - low) / (high - low)))
-    alpha = 0.06 + 0.34 * fraction
-    return f' style="background: rgba(37, 99, 235, {alpha:.3f})"'
+    span = high - low
+    fraction = 0.5 if span <= 0 else max(0.0, min(1.0, (value - low) / span))
+    return f' style="background: hsla({130 * fraction:.0f}, 70%, 45%, 0.18)"'
 
 
 def _percent(value: float | None, digits: int = 1) -> str:
     return "—" if value is None else f"{100 * value:.{digits}f}%"
 
 
-def _cell_html(cell: dict[str, Any] | None, reason: str, *, show_stop: bool = True) -> str:
+def _cell_html(
+    cell: dict[str, Any] | None, reason: str, low: float = 0.0, high: float = 1.0, *, show_stop: bool = True
+) -> str:
     """Render one policy cell: score, valid/total coverage, length-stop rate and its trace links.
 
     A cell with no usable number stays a bare dash; the reason lives in the tooltip only.
@@ -608,7 +614,10 @@ def _cell_html(cell: dict[str, Any] | None, reason: str, *, show_stop: bool = Tr
         return f'<td class="missing" data-sort="-1" title="{escape(title)}">—</td>'
     stop = ""
     if show_stop and cell["length_stop"] is not None and cell["length_stop"] >= 0.005:
-        stop = f'<span class="stop">stop {_percent(cell["length_stop"], 0)}</span>'
+        stop = (
+            f'<span class="stop" title="Share of attempts that hit the max-token limit before finishing">'
+            f'cut off {_percent(cell["length_stop"], 0)}</span>'
+        )
     seal = "" if cell["sealed"] else '<span class="partial">partial</span>'
     links = (
         '<span class="links">'
@@ -616,7 +625,7 @@ def _cell_html(cell: dict[str, Any] | None, reason: str, *, show_stop: bool = Tr
         f'<a href="{_filer(cell["results"])}" title="{escape(cell["results"])}">filer</a></span>'
     )
     return (
-        f'<td data-sort="{cell["score"]:.6f}"{_shade(cell["score"])}>'
+        f'<td data-sort="{cell["score"]:.6f}"{_heat(cell["score"], low, high)}>'
         f'<span class="score" title="{escape(cell["metric"])} over {cell["scored"]} graded attempts">'
         f'{_percent(cell["score"])}</span>'
         f'<span class="meta">{cell["scored"]}/{cell["attempted"]}{seal}</span>'
@@ -645,11 +654,33 @@ def _model_cell(model: dict[str, Any]) -> str:
     )
 
 
-def _score_table(models: list[dict[str, Any]], column: str, title: str, note: str) -> str:
+LEGEND = (
+    '<p class="legend"><strong>score</strong> = mean over graded attempts · '
+    "<strong>n/m</strong> = graded/attempted · "
+    "<strong>cut off</strong> = share of attempts that hit the max-token limit · "
+    "colour runs red (lowest in that column) to green (highest) · <strong>—</strong> = no stored result</p>"
+)
+
+
+def _column_ranges(models: list[dict[str, Any]], benchmarks: tuple[str, ...]) -> dict[str, tuple[float, float]]:
+    """Per-benchmark score extremes across the rendered rows."""
+    ranges = {}
+    for benchmark in benchmarks:
+        values = [
+            model["policy"][benchmark]["score"]
+            for model in models
+            if (cell := model["policy"].get(benchmark)) is not None and cell["score"] is not None
+        ]
+        ranges[benchmark] = (min(values), max(values)) if values else (0.0, 1.0)
+    return ranges
+
+
+def _score_table(models: list[dict[str, Any]], column: str, title: str, note: str, legend: str = "") -> str:
     """Render one sortable model-by-benchmark matrix."""
     head = "".join(
         f'<th scope="col" class="bench" data-type="num">{escape(BENCHMARK_TITLES[name])}</th>' for name in BENCHMARKS
     )
+    ranges = _column_ranges(models, BENCHMARKS)
     rows = []
     for model in models:
         cells = []
@@ -657,7 +688,8 @@ def _score_table(models: list[dict[str, Any]], column: str, title: str, note: st
             cell = model["policy"].get(benchmark)
             reason = model["pending"] or model["failure_summary"].get(benchmark, "")
             if column == "score":
-                cells.append(_cell_html(cell, reason))
+                low, high = ranges[benchmark]
+                cells.append(_cell_html(cell, reason, low, high))
             elif column == "stop":
                 cells.append(_stop_html(cell))
             else:
@@ -668,7 +700,7 @@ def _score_table(models: list[dict[str, Any]], column: str, title: str, note: st
             f'<tr><td class="missing" colspan="{len(BENCHMARKS) + 1}">No model has a stored result here yet.</td></tr>'
         ]
     return (
-        f'<section><h2>{escape(title)}</h2><p class="note">{note}</p>'
+        f'<section><h2>{escape(title)}</h2>{legend}<p class="note">{note}</p>'
         f'<div class="scroll"><table class="grid sortable"><thead><tr><th scope="col" class="model">Model</th>'
         f'{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>'
     )
@@ -678,10 +710,7 @@ def _stop_html(cell: dict[str, Any] | None) -> str:
     """Render the length-stop share of one policy cell's graded attempts."""
     if cell is None or cell["length_stop"] is None:
         return '<td class="missing" data-sort="-1">—</td>'
-    return (
-        f'<td data-sort="{cell["length_stop"]:.6f}"{_shade(cell["length_stop"], 0.0, 0.5)}>'
-        f'{_percent(cell["length_stop"], 1)}</td>'
-    )
+    return f'<td data-sort="{cell["length_stop"]:.6f}">{_percent(cell["length_stop"], 1)}</td>'
 
 
 def _coverage_html(cell: dict[str, Any] | None) -> str:
@@ -695,11 +724,26 @@ def _coverage_html(cell: dict[str, Any] | None) -> str:
 
 
 def _mrcr_table(models: list[dict[str, Any]]) -> str:
-    """Render MRCR accuracy per prompt-length bin and needle count."""
+    """Render MRCR accuracy per prompt-length bin and needle count, each column against its own spread."""
     columns = [(b, n) for b in MRCR_BINS for n in MRCR_NEEDLES]
     head = "".join(
         f'<th scope="col" class="bench">{b // 1024}k · {n} needle{"s" if n > 1 else ""}</th>' for b, n in columns
     )
+    ranges = {}
+    for b, n in columns:
+        values = [
+            value
+            for model in models
+            if (cell := model["policy"].get("mrcr")) is not None
+            and (value := cell["groups"].get(f"cell={b}_{n}needle/accuracy")) is not None
+        ]
+        ranges[(b, n)] = (min(values), max(values)) if values else (0.0, 1.0)
+    overall_values = [
+        cell["score"]
+        for model in models
+        if (cell := model["policy"].get("mrcr")) is not None and cell["score"] is not None
+    ]
+    overall_range = (min(overall_values), max(overall_values)) if overall_values else (0.0, 1.0)
     rows = []
     for model in models:
         cell = model["policy"].get("mrcr")
@@ -707,13 +751,15 @@ def _mrcr_table(models: list[dict[str, Any]]) -> str:
         tds = []
         for b, n in columns:
             value = values.get(f"cell={b}_{n}needle/accuracy")
+            low, high = ranges[(b, n)]
             tds.append(
-                f'<td data-sort="{value if value is not None else -1}"{_shade(value)}>{_percent(value)}</td>'
+                f'<td data-sort="{value if value is not None else -1}"{_heat(value, low, high)}>{_percent(value)}</td>'
                 if value is not None
                 else '<td class="missing" data-sort="-1">—</td>'
             )
         overall = (
-            f'<td data-sort="{cell["score"] if cell["score"] is not None else -1}"{_shade(cell["score"])}>'
+            f'<td data-sort="{cell["score"] if cell["score"] is not None else -1}"'
+            f"{_heat(cell['score'], *overall_range)}>"
             f'<span class="score" title="{escape(cell["metric"])} over {cell["scored"]} graded attempts">'
             f'{_percent(cell["score"])}</span>'
             f'<span class="meta">{cell["scored"]}/{cell["attempted"]}</span></td>'
@@ -740,8 +786,16 @@ def _mrcr_table(models: list[dict[str, Any]]) -> str:
 def _lane_table(
     models: list[dict[str, Any]], columns: tuple[str, ...], titles: dict[str, str], title: str, note: str
 ) -> str:
-    """Render one frozen-lane table (Phase 1 or Phase 3) from published seals and summaries."""
+    """Render one frozen-lane table (Phase 1 or Phase 3), each column against its own spread."""
     head = "".join(f'<th scope="col" class="bench">{escape(titles[name])}</th>' for name in columns)
+    ranges = {}
+    for name in columns:
+        values = [
+            value
+            for model in models
+            if (cell := model["lane"].get(name)) is not None and (value := cell["score"]) is not None
+        ]
+        ranges[name] = (min(values), max(values)) if values else (0.0, 1.0)
     rows = []
     for model in models:
         if not model["lane"]:
@@ -759,7 +813,8 @@ def _lane_table(
                 f'seal</a><a href="{_filer(cell["source"])}" title="{escape(cell["source"])}">filer</a></span>'
             )
             tds.append(
-                f'<td data-sort="{cell["score"] if cell["score"] is not None else -1}"{_shade(cell["score"])}>'
+                f'<td data-sort="{cell["score"] if cell["score"] is not None else -1}"'
+                f"{_heat(cell['score'], *ranges[name])}>"
                 f'<span class="score">{_percent(cell["score"])}</span>{detail}{badge}{link}</td>'
             )
         rows.append(f"<tr>{_model_cell(model)}{''.join(tds)}</tr>")
@@ -840,6 +895,10 @@ h1 { font-size: 24px; margin: 0 0 6px; letter-spacing: -0.01em; }
 h2 { font-size: 17px; margin: 36px 0 4px; }
 p.lede { margin: 0 0 4px; color: var(--muted); max-width: 90ch; }
 p.note { color: var(--muted); max-width: 110ch; margin: 4px 0 12px; }
+p.legend {
+  margin: 6px 0 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: #f8fafc; font-size: 12px; max-width: 120ch;
+}
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 code { font: 12px/1.4 ui-monospace, SFMono-Regular, monospace; }
@@ -899,7 +958,7 @@ def render_page(snapshot: dict[str, Any], site_version: str) -> str:
         "valid attempts (#10197). <em>pending</em> means no stored December-policy run exists yet."
     )
     body = [
-        _score_table(policy_models, "score", "December policy scores", policy_note),
+        _score_table(policy_models, "score", "December policy scores", policy_note, LEGEND),
         _score_table(
             policy_models,
             "coverage",
