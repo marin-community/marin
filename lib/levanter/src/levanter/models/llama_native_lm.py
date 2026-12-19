@@ -537,6 +537,7 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
         *,
+        logit_positions: NamedArray | None = None,
         key=None,
     ) -> tuple[NamedArray, ListCache[KvPageCache]]:
         """Run packed causal prefill or decode using the existing paged engine.
@@ -544,7 +545,8 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         The packed stream and page table are replicated over data axes; weights
         retain FSDP storage and attention/cache heads retain tensor parallelism.
         Positions are absolute within each sequence. Only the valid prefix in
-        ``batch_info`` updates cache; trailing padded logits are not sampled.
+        ``batch_info`` updates cache. ``logit_positions`` selects rows of the
+        packed stream to project after all layers have updated their caches.
         """
         # Paged decode shares the public key callback, but this route has no stochastic operation.
         del key
@@ -566,21 +568,29 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
             k = k.reshape(count, config.num_kv_heads, config.actual_head_dim)
             v = v.reshape(count, config.num_kv_heads, config.actual_head_dim)
             cache = kv_cache[index]
+            # Paged kernels accumulate scores in FP32 and dispatch on matching query and cache dtypes.
+            dtype = cache.kv_pages.dtype
             output, pages = ragged_paged_attention_append(
-                q,
+                q.astype(dtype),
                 cache.kv_pages.array,
                 batch_info,
-                k=k,
-                v=v,
+                k=k.astype(dtype),
+                v=v.astype(dtype),
                 sm_scale=1 / math.sqrt(config.actual_head_dim),
             )
             output = output.reshape(1, count, config.num_heads, config.actual_head_dim)
             attn = layer.self_attn.project_output(output, dtype=hidden.dtype, sharding=layout)
             hidden = layer.finish_attention(hidden, attn, sharding=layout)
             caches.append(dataclasses.replace(cache, kv_pages=hax.named(pages, cache.kv_pages.axes)))
-        logits = self.native.unembed(self.native.norm(hidden), sharding=layout)
-        logits = logits.reshape(count, self.Vocab.size)
-        return hax.named(logits, (input_ids.axes[0], self.Vocab)), ListCache(tuple(caches))
+        hidden = self.native.norm(hidden)
+        axes = input_ids.axes
+        if logit_positions is not None:
+            axes = logit_positions.axes
+            indices = reshard(logit_positions.array.reshape(-1), P(None))
+            hidden = jnp.take(hidden, indices, axis=1)
+        logits = self.native.unembed(hidden, sharding=layout)
+        logits = logits.reshape(*(axis.size for axis in axes), self.Vocab.size)
+        return hax.named(logits, (*axes, self.Vocab)), ListCache(tuple(caches))
 
     def compute_next_token_loss(
         self,

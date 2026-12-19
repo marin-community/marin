@@ -20,6 +20,7 @@ from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.examples import GrugLmExample, named_lm_example_from_grug
 from levanter.eval import TaggedEvaluator
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
+from levanter.testing.devices import use_test_devices
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from levanter.inference.jit_scheduler import SequenceTable
 from levanter.inference.page_table import PageTable
@@ -264,6 +265,45 @@ def test_native_hf_restore_preserves_padded_vocabulary_and_parameter_sharding(tm
             assert actual.sharding == expected.sharding
             assert actual.dtype == expected.dtype
             np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.multidevice
+def test_native_paged_selects_logits_and_updates_all_pages_with_bf16_tp():
+    config = NativeLlamaLmConfig(
+        hidden_dim=32,
+        intermediate_dim=48,
+        num_layers=1,
+        num_heads=4,
+        num_kv_heads=2,
+        max_seq_len=4,
+        attn_backend=AttentionBackend.VANILLA,
+        upcast_attn=True,
+    )
+    with use_test_devices(2) as devices:
+        mesh = Mesh(np.asarray(devices), ("model",), axis_types=(AxisType.Explicit,))
+        with jax.set_mesh(mesh), hax.axis_mapping({}):
+            model = config.build(hax.Axis("vocab", 48), key=jax.random.PRNGKey(42))
+            model = jax.tree.map(lambda x: x.astype(jnp.bfloat16) if eqx.is_inexact_array(x) else x, model)
+            tokens = hax.named(jnp.array([5, 17, 29, 11], dtype=jnp.int32), hax.Axis("position", 4))
+            positions = hax.arange(tokens.axes[0], dtype=jnp.int32)
+            table = PageTable.init(max_pages=4, max_seqs=1, page_size=2, max_pages_per_seq=2)
+            sequences = SequenceTable.init(table.max_seqs, table.pages_per_seq, table.page_size)
+            sequences, slot = sequences.reserve_slot()
+            slots = hax.full(tokens.axes, slot, dtype=jnp.int32)
+            _, _, info = sequences.allocate_for_seq(table, slots, positions)
+            cache = model.initial_cache(table.spec(), dtype=jnp.bfloat16)
+            rows = hax.named(jnp.array([3, 1], dtype=jnp.int32), hax.Axis("sample", 2))
+
+            @eqx.filter_jit
+            def decode(model, cache, rows):
+                return model.decode(tokens, cache, info, positions, logit_positions=rows)
+
+            full, full_cache = decode(model, cache, None)
+            selected, selected_cache = decode(model, cache, rows)
+            assert selected.axes == (*rows.axes, model.Vocab)
+            np.testing.assert_array_equal(selected.array, np.asarray(full.array)[[3, 1]])
+            for actual, expected in zip(selected_cache, full_cache, strict=True):
+                np.testing.assert_array_equal(actual.kv_pages.array, expected.kv_pages.array)
 
 
 def test_native_keyed_paged_prefill_and_next_decode_match_dense_and_preserve_cache():
