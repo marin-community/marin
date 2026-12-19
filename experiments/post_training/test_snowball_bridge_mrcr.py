@@ -13,9 +13,11 @@ from experiments.post_training.snowball_bridge_mrcr import (
     ARMS,
     BATCH_SIZE,
     REPLAY_FRACTION,
+    RUNS,
     STORES_MANIFEST,
     UPDATES,
     BridgeArm,
+    BridgeRun,
     arm_plan,
     bridge_data_config,
     encode_data_config,
@@ -81,3 +83,11 @@ def test_data_config_reads_each_pillar_its_draws_and_round_trips_through_draccus
     # PreparedData.load decodes the written JSON with draccus.
     decoded = draccus.decode(LmDataConfig, json.loads(json.dumps(encode_data_config(data))))
     assert decoded == data
+
+
+@pytest.mark.parametrize("run", RUNS, ids=lambda run: run.preset.name)
+def test_training_job_schedules_on_the_coordinators_cluster(run: BridgeRun):
+    # The coordinator runs on the training cluster, whose controller has no federation peer by its own name.
+    (resources,) = run.model().step.runtime_args.values()
+    assert resources.target_cluster is None
+    assert resources.replicas == 8

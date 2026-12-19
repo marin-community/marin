@@ -63,6 +63,7 @@ REPLAY_TOLERANCE = 0.001
 VERSION = "2026.12.19"
 _DATA_FILE = "data.json"
 # Every output of this ablation, its rolling resume checkpoints and its compile cache live in 02a scratch.
+CLUSTER = "cw-us-east-02a"
 RUN_PREFIX = "s3://marin-us-east-02a/tmp/ttl=30d/task-1013"
 SMOKE_PREFIX = "s3://marin-us-east-02a/tmp/ttl=7d/task-1013-smoke"
 SCRATCH_PREFIX = "s3://marin-us-east-02a"
@@ -331,7 +332,8 @@ class BridgeRun:
     output_prefix: str
 
     def model(self) -> ArtifactHfModel:
-        return self.preset.model(coordinator_prefix=self.output_prefix)
+        """The export, launched from a coordinator already on the training cluster."""
+        return self.preset.model(coordinator_cluster=CLUSTER, coordinator_prefix=self.output_prefix)
 
 
 def arm_run(arm: BridgeArm, updates: int = UPDATES) -> BridgeRun:
@@ -364,9 +366,7 @@ def arm_run(arm: BridgeArm, updates: int = UPDATES) -> BridgeRun:
         xla_flags=_PACKED_PROD_XLA_FLAGS,
         wandb_project="snowball-sft-bridge-mrcr",
     )
-    resources = replace(
-        PACKED_SNOWBALL_RESOURCES, replicas=NODES, regions=("US-EAST-02A",), target_cluster="cw-us-east-02a"
-    )
+    resources = replace(PACKED_SNOWBALL_RESOURCES, replicas=NODES, regions=("US-EAST-02A",), target_cluster=CLUSTER)
     return BridgeRun(SFTPreset(f"bridge-mrcr-{arm.name}{suffix}", spec, resources), output_prefix)
 
 
