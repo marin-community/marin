@@ -6,10 +6,8 @@
 The SFT export supplies no native scorer or executable constraint metadata. The
 prompt-only MEDIUM contract was introduced in 645f5781a5. Its MiniMax model was
 unavailable during qualification, so this version substitutes GLM while
-preserving the rubric and candidate processing. GLM cannot disable reasoning, so
-the contract declares the bounded ``high`` effort GLM met the score format under
-and a larger completion budget with a truncated-reply retry; verifyit adds one
-format-recovery request before the grade fails closed. Scores need an agreement
+preserving the rubric, candidate processing and sampling. The completion budget
+is larger because GLM cannot disable its reasoning. Scores need an agreement
 check before comparison with the original judge.
 """
 
@@ -47,9 +45,8 @@ _SOURCE_INFO = SourceInfo(
     family="instruction-following",
     notes=(
         f"Prompt-only MEDIUM judge: Together {JUDGE_MODEL} substitutes for {ORIGINAL_JUDGE_MODEL}. "
-        "GLM cannot disable reasoning, so the judge declares a bounded reasoning effort, a completion budget "
-        "with a truncation retry and repeated parse attempts. SFT replies remain private provenance. "
-        "Original-judge comparisons require an agreement check."
+        "The completion budget is larger because GLM cannot disable reasoning. "
+        "SFT replies remain private provenance. Original-judge comparisons require an agreement check."
     ),
 )
 
@@ -71,12 +68,11 @@ def reply_judge_spec() -> JudgeSpec:
         sampling=JudgeSamplingParams(temperature=0.7),
         max_completion_tokens=8192,
         incomplete_retry_tokens=16384,
-        reasoning_effort="high",
         chat_template_kwargs={"thinking_mode": "adaptive"},
         request_timeout=300,
         transport_attempts=6,
         transport_budget=1800,
-        parse_attempts=2,
+        parse_attempts=1,
         label_scan="whole",
         strip_reasoning_blocks=True,
         candidate_steps=(StripReasoningBlocks(),),

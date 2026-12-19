@@ -183,7 +183,6 @@ class _ScoreResult:
     score: float
     reply: str
     attempts: tuple[_CompletionAttempt, ...]
-    strict_format_retry: bool = False
 
 
 @dataclass(frozen=True)
@@ -750,10 +749,9 @@ def judge_grading_time(spec: JudgeSpec) -> float:
     elif spec.rubric == RUBRIC_ANSWERS:
         calls = budgets
     elif spec.rubric == RUBRIC_REFERENCE:
-        # Each parse attempt and the format-recovery request may retry every declared budget.
-        calls = (spec.parse_attempts + 1) * budgets
+        calls = spec.parse_attempts * budgets
     else:
-        calls = len(spec.criteria) * (spec.parse_attempts + 1) * budgets
+        calls = len(spec.criteria) * spec.parse_attempts * budgets
     return calls * judge_call_window(spec)
 
 
@@ -895,12 +893,7 @@ def _judge_reference(
         candidate=candidate.strip(),
     )
     result = _ask(spec, client, model, prompt, allowed_scores=(0.0, 0.5, 1.0))
-    return scored(
-        result.score,
-        model=model,
-        reasoning=_reasoning(result.reply),
-        **_attempt_detail(result.attempts, strict_format_retry=result.strict_format_retry),
-    )
+    return scored(result.score, model=model, reasoning=_reasoning(result.reply), **_attempt_detail(result.attempts))
 
 
 def _judge_checklist(
@@ -923,7 +916,7 @@ def _judge_checklist(
                 "criterion": criterion,
                 "passed": result.score >= 1.0,
                 "reasoning": _reasoning(result.reply),
-                **_attempt_detail(result.attempts, strict_format_retry=result.strict_format_retry),
+                **_attempt_detail(result.attempts),
             }
         )
     passed = sum(1 for result in results if result["passed"])
@@ -933,74 +926,40 @@ def _judge_checklist(
 def _ask(
     spec: JudgeSpec, client: _JudgeClient, model: str, prompt: str, *, allowed_scores: tuple[float, ...]
 ) -> _ScoreResult:
-    """Parse a final SCORE, escalating truncated replies and recovering one prose-formatted reply.
-
-    Each parse attempt may retry truncation at every larger declared budget. A reply that is
-    complete but carries its score inline in prose gets one bounded follow-up asking for the final
-    line alone; a judge that still returns no valid line raises, so the grade fails closed.
-    """
+    """Parse a final SCORE, retrying truncated replies with the larger budget."""
     attempts: list[_CompletionAttempt] = []
     budgets = _completion_budgets(spec)
-    for _ in range(spec.parse_attempts):
-        reply = _score_reply(spec, client, model, prompt, budgets, attempts)
-        score = _score(reply, allowed_scores)
-        if score is not None:
-            return _ScoreResult(score, reply, tuple(attempts))
-        logger.warning("judge %s returned no SCORE line", model)
-    correction = f"{prompt}\n\n{_score_format_correction(allowed_scores)}"
-    reply = _score_reply(spec, client, model, correction, budgets, attempts)
-    score = _score(reply, allowed_scores)
-    if score is None:
-        raise GradingInfraError(
-            f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts and a format correction",
-            **_attempt_detail(attempts, strict_format_retry=True),
-        )
-    return _ScoreResult(score, reply, tuple(attempts), strict_format_retry=True)
-
-
-def _score_reply(
-    spec: JudgeSpec,
-    client: _JudgeClient,
-    model: str,
-    prompt: str,
-    budgets: tuple[int, ...],
-    attempts: list[_CompletionAttempt],
-) -> str:
-    """The judge's completed text for one prompt, retrying truncation at each larger budget."""
-    for index, budget in enumerate(budgets):
-        response = _complete(spec, client, model, prompt, budget)
-        choice = _completion_choice(response)
-        attempts.append(
-            _CompletionAttempt(
-                finish_reason=choice.finish_reason,
-                completion_tokens=response.usage.completion_tokens if response.usage else None,
-                response=response.model_dump(mode="json"),
+    for attempt in range(1, spec.parse_attempts + 1):
+        for index, budget in enumerate(budgets):
+            response = _complete(spec, client, model, prompt, budget)
+            choice = _completion_choice(response)
+            attempts.append(
+                _CompletionAttempt(
+                    finish_reason=choice.finish_reason,
+                    completion_tokens=response.usage.completion_tokens if response.usage else None,
+                    response=response.model_dump(mode="json"),
+                )
             )
-        )
-        if choice.finish_reason == "length":
-            if index + 1 < len(budgets):
-                continue
-            raise GradingInfraError("judge completion is incomplete", **_attempt_detail(attempts))
-        try:
-            return _completed_text(choice)
-        except RuntimeError as error:
-            raise GradingInfraError(str(error), **_attempt_detail(attempts)) from error
-    raise AssertionError("judge specs always declare a completion budget")
-
-
-def _score_format_correction(allowed_scores: tuple[float, ...]) -> str:
-    """The follow-up that asks a judge which answered in prose for the required line alone."""
-    scores = "|".join(f"{score:g}" for score in allowed_scores)
-    return (
-        "Your previous reply did not end with the final line required above. "
-        f"Reply with exactly one line and no other text: SCORE: <{scores}>"
+            if choice.finish_reason == "length":
+                if index + 1 < len(budgets):
+                    continue
+                raise GradingInfraError("judge completion is incomplete", **_attempt_detail(attempts))
+            try:
+                reply = _completed_text(choice)
+            except RuntimeError as error:
+                raise GradingInfraError(str(error), **_attempt_detail(attempts)) from error
+            score = _score(reply, allowed_scores)
+            if score is not None:
+                return _ScoreResult(score, reply, tuple(attempts))
+            logger.warning("judge %s returned no SCORE line on attempt %d", model, attempt)
+            break
+    raise GradingInfraError(
+        f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts", **_attempt_detail(attempts)
     )
 
 
-def _attempt_detail(
-    attempts: tuple[_CompletionAttempt, ...] | list[_CompletionAttempt], *, strict_format_retry: bool = False
-) -> dict[str, object]:
-    detail: dict[str, object] = {
+def _attempt_detail(attempts: tuple[_CompletionAttempt, ...] | list[_CompletionAttempt]) -> dict[str, object]:
+    return {
         "attempt_count": len(attempts),
         "attempts": [
             {"finish_reason": attempt.finish_reason, "completion_tokens": attempt.completion_tokens}
@@ -1008,9 +967,6 @@ def _attempt_detail(
         ],
         "judge_responses": [attempt.response for attempt in attempts],
     }
-    if strict_format_retry:
-        detail["strict_format_retry"] = True
-    return detail
 
 
 def _completion_budgets(spec: JudgeSpec) -> tuple[int, ...]:

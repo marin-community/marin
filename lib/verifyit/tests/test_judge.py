@@ -240,17 +240,14 @@ def test_spec_model_overrides_the_environment(tmp_path, fake_judge):
 
 
 @pytest.mark.parametrize("rubric", ["reference", "checklist"])
-def test_unparseable_reply_is_retried_once_then_asks_for_the_score_alone_and_fails_closed(tmp_path, fake_judge, rubric):
+def test_unparseable_reply_is_retried_once_then_masks_candidate(tmp_path, fake_judge, rubric):
     fake_judge.replies = ["I cannot grade this."]
     spec = JudgeSpec(rubric=rubric, references=(REFERENCE,), criteria=("Be correct",), exact_gate=False)
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(spec))
     reward = run(spec_path, _workspace(tmp_path, "something else"))
     assert reward.status == Status.INFRA_ERROR
-    assert len(fake_judge.prompts) == 3
-    scores = "0|0.5|1" if rubric == "reference" else "0|1"
-    assert fake_judge.prompts[2].startswith(fake_judge.prompts[1])
-    assert fake_judge.prompts[2].endswith(f"Reply with exactly one line and no other text: SCORE: <{scores}>")
+    assert len(fake_judge.prompts) == 2
 
 
 @pytest.mark.parametrize("rubric", ["reference", "checklist"])
@@ -274,33 +271,6 @@ def test_second_attempt_is_accepted(tmp_path, fake_judge):
         {"finish_reason": "stop", "completion_tokens": None},
         {"finish_reason": "stop", "completion_tokens": None},
     ]
-
-
-def test_inline_score_recovers_through_the_format_correction(tmp_path, fake_judge):
-    # A checklist judge that ends "… SCORE: 1" in prose is asked once for the line alone.
-    fake_judge.replies = ["The math is correct. SCORE: 1", "SCORE: 1"]
-    spec = JudgeSpec(rubric="checklist", criteria=("Is the math correct?",), exact_gate=False, parse_attempts=1)
-    reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "2 + 2 = 4"))
-    assert (reward.status, reward.reward) == (Status.SCORED, 1.0)
-    assert [criterion["strict_format_retry"] for criterion in reward.detail["criteria"]] == [True]
-    assert reward.detail["criteria"][0]["attempts"] == [
-        {"finish_reason": "stop", "completion_tokens": None},
-        {"finish_reason": "stop", "completion_tokens": None},
-    ]
-
-
-def test_format_correction_without_a_score_line_fails_closed(tmp_path, fake_judge):
-    fake_judge.replies = ["The math is correct", "The math is correct", "The math is correct"]
-    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False, parse_attempts=2)
-    spec_path = tmp_path / "verifier.toml"
-    spec_path.write_text(render_spec(spec))
-
-    reward = run(spec_path, _workspace(tmp_path, "a paraphrase"))
-
-    assert (reward.reward, reward.status) == (0.0, Status.INFRA_ERROR)
-    assert reward.detail["attempt_count"] == 3
-    assert [attempt["finish_reason"] for attempt in reward.detail["attempts"]] == ["stop"] * 3
-    assert reward.detail["strict_format_retry"] is True
 
 
 def test_reference_retries_truncation_with_budget_and_records_attempts(tmp_path, fake_judge):
@@ -1673,12 +1643,12 @@ SLOW_JUDGE = {
     [
         pytest.param(
             JudgeSpec(references=(REFERENCE,), exact_gate=False, **SLOW_JUDGE),
-            ["", "no score", "", "no score", "", "SCORE: 1"],
+            ["", "no score", "", "SCORE: 1"],
             id="reference",
         ),
         pytest.param(
             JudgeSpec(rubric="checklist", criteria=CRITERIA[:2], **SLOW_JUDGE),
-            ["", "no score", "", "no score", "", "SCORE: 1"] * 2,
+            ["", "no score", "", "SCORE: 1"] * 2,
             id="checklist",
         ),
         pytest.param(

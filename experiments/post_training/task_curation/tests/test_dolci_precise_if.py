@@ -1,16 +1,17 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Preserve Dolci's private SFT provenance and its qualified reply-judge protocol."""
+"""Preserve Dolci's private SFT provenance and released reply-judge protocol."""
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import ConversationTrace, GradingAttempt, Source, TaskSpec, TextMessage
+from taskcompendium.models import ConversationTrace, GradingAttempt, Source, TaskSpec, TextMessage, VerifyitGrader
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import resource_bytes
@@ -64,7 +65,13 @@ def test_converter_keeps_sft_reply_out_of_solver_and_judge_context(precise_if_ta
         (401, "unauthorized", (Outcome.INFRA_ERROR, None)),
     ],
 )
-def test_qualified_judge_returns_a_verdict_or_fails_closed(precise_if_task, status, reply, expected):
+def test_port_preserves_released_judge_wire_contract_and_fail_closed_results(precise_if_task, status, reply, expected):
+    # The released MEDIUM contract predates candidate_steps and sampling. Its
+    # source is 645f5781a5 and retained release 3705ff47972eef44df33e4c160e7329b72af6021.
+    table = json.loads((Path(__file__).parent / "fixtures/dolci_precise_if_judge.json").read_text())
+    table["model"] = SUBSTITUTE_MODEL
+    mode = table.pop("mode")
+    released = precise_if_task.model_copy(update={"grader": VerifyitGrader(mode=mode, parameters=table)})
     requests = []
 
     def respond(request):
@@ -83,40 +90,26 @@ def test_qualified_judge_returns_a_verdict_or_fails_closed(precise_if_task, stat
         )
 
     connection = JudgeConnection("https://judge.test/v1", "fixture", transport=httpx.MockTransport(respond))
-    attempt = GradingAttempt(
-        ConversationTrace(
-            events=(
-                *precise_if_task.context.events,
-                TextMessage(role="assistant", content="<think>PRIVATE_REASONING</think>CANDIDATE_ONLY"),
+    for task in (released, precise_if_task):
+        attempt = GradingAttempt(
+            ConversationTrace(
+                events=(
+                    *task.context.events,
+                    TextMessage(role="assistant", content="<think>PRIVATE_REASONING</think>CANDIDATE_ONLY"),
+                )
             )
         )
-    )
-    result = grade_remote_judge_answer(precise_if_task, attempt, connection)
-    assert (result.status, result.reward) == expected
-    assert requests[0]["model"] == SUBSTITUTE_MODEL
-    prompt = requests[0]["messages"][-1]["content"]
+        result = grade_remote_judge_answer(task, attempt, connection)
+        assert (result.status, result.reward) == expected
+    assert len(requests) == 2
+    assert [request["max_completion_tokens"] for request in requests] == [2048, 8192]
+    assert requests[0] | {"max_completion_tokens": 8192} == requests[1]
+    assert requests[1]["model"] == SUBSTITUTE_MODEL
+    assert requests[1]["temperature"] == 0.7
+    assert requests[1]["chat_template_kwargs"] == {"thinking_mode": "adaptive"}
+    prompt = requests[1]["messages"][-1]["content"]
     assert PROMPT in prompt and "CANDIDATE_ONLY" in prompt
     assert SFT_REPLY not in prompt and "PRIVATE_REASONING" not in prompt
-
-
-def test_inline_score_recovers_through_the_format_correction(precise_if_task, review_server):
-    # GLM sometimes ends "… all constraints met. SCORE: 1". The judge asks once for the score
-    # line alone before the grade fails closed.
-    inline = JudgeReply("The candidate meets every constraint. SCORE: 1")
-    review_server.judge_replies.extend([inline, inline, JudgeReply("SCORE: 1")])
-    result = grade_remote_judge_answer(
-        precise_if_task,
-        GradingAttempt(
-            ConversationTrace(events=(*precise_if_task.context.events, TextMessage(role="assistant", content=SFT_REPLY)))
-        ),
-        JudgeConnection(f"http://127.0.0.1:{review_server.server_port}/v1", "fixture"),
-    )
-    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
-    assert len(review_server.requests) == 3
-    correction = review_server.requests[-1]["messages"][-1]["content"]
-    assert correction.startswith(review_server.requests[0]["messages"][-1]["content"])
-    assert correction.endswith("Reply with exactly one line and no other text: SCORE: <0|1>")
-    assert result.detail["criteria"][0]["strict_format_retry"] is True
 
 
 def test_matching_sft_reply_still_requires_a_judge_verdict(precise_if_task, review_server):
