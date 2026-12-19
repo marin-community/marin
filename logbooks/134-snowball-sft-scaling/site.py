@@ -481,10 +481,19 @@ def score_model(run_directories: list[str], policy: Policy) -> dict[str, Any]:
         except Exception as error:
             failures.append(failure_note(benchmark, record.run_id, type(error).__name__, str(error), record.created_at))
             return None
+        declared = benchmark
         if benchmark not in scores:
-            failures.append(failure_note(benchmark, record.run_id, "no benchmark", "archive declares no such benchmark"))
-            return None
-        return benchmark, cell_from_scores(scores, benchmark, record)
+            # A policy eval can declare a benchmark under its own name, e.g. both MRCR context
+            # variants record the benchmark ``mrcr``. One declared benchmark means this run is that one.
+            if len(scores) != 1:
+                failures.append(
+                    failure_note(benchmark, record.run_id, "no benchmark", "archive declares no such benchmark")
+                )
+                return None
+            declared = next(iter(scores))
+        cell = cell_from_scores(scores, declared, record)
+        cell["benchmark"] = benchmark
+        return benchmark, cell
 
     cells: dict[str, dict[str, Any]] = {}
     with ThreadPoolExecutor(max_workers=8) as pool:
