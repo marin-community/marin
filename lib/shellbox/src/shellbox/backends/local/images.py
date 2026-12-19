@@ -30,16 +30,20 @@ class PreparedLocalImage:
     entrypoint: tuple[str, ...]
     arguments: tuple[str, ...]
     account: tuple[int, int] | None = None
-    """The image's own ``uid``/``gid``, or ``None`` when the image runs as root."""
+    """The image's explicit UID/GID mapping, or ``None`` for the default root mapping."""
 
     def check_command_user(self, user: str | None) -> None:
         """Accept an implicit user for every image and root aliases for root-default images."""
-        if user is not None and (self.account is not None or user not in ROOT_IMAGE_USERS):
+        if not supports_image_command_user(user, root_default=self.account is None):
             raise UnsupportedMachineSpec("A prepared local image runs commands as its own USER")
 
 
 def image_defaults_to_root(user: str | None) -> bool:
     return user is None or user.strip() in ("", *ROOT_IMAGE_USERS)
+
+
+def supports_image_command_user(user: str | None, *, root_default: bool) -> bool:
+    return user is None or (root_default and user in ROOT_IMAGE_USERS)
 
 
 def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -> PreparedLocalImage:
@@ -95,8 +99,8 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
 def resolve_image_account(user: str | None, root: Path) -> tuple[tuple[int, int] | None, str | None]:
     """The image's ``uid``/``gid`` and home directory, resolved against its own ``/etc/passwd``.
 
-    Root selectors use the default mapping. Named users and groups require an image record.
-    Numeric selectors can supply IDs directly.
+    Root-default selectors return ``(None, None)``. Named users and groups
+    require an image record. Numeric selectors can supply IDs directly.
     """
     if user is None or image_defaults_to_root(user):
         return None, None
@@ -165,12 +169,7 @@ def _write_image_file(root: Path, path: PurePosixPath, data: bytes) -> None:
 def prepare_image_guest_files(
     image: PreparedLocalImage, workdir: PurePosixPath, *, aliases: str | None, resolver: bytes | None
 ) -> None:
-    """Prepare runtime files in a private OCI root before starting its keeper.
-
-    Rootless umoci creates files as the worker, whose UID and GID bubblewrap
-    maps to the guest account. Prepare files before starting a guest, while the
-    worker has exclusive access to the unpacked tree.
-    """
+    """Prepare runtime files while the worker has exclusive access to the unpacked root."""
     root = image.root
     if aliases is not None:
         _write_image_file(root, PurePosixPath("/etc/hosts"), aliases.encode())

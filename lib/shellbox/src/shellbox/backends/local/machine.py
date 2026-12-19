@@ -38,11 +38,11 @@ from shellbox.backends.local.cgroup import (
     delegated_cgroup_parent,
 )
 from shellbox.backends.local.images import (
-    ROOT_IMAGE_USERS,
     PreparedLocalImage,
     image_defaults_to_root,
     prepare_image_guest_files,
     prepare_local_image,
+    supports_image_command_user,
 )
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
@@ -309,8 +309,7 @@ def _image_sandbox_argv(
     # As 0:0 with those capabilities, a user namespace adds no isolation (0:0 maps to 0:0 and
     # capabilities are dropped) and forbids mounting a fresh /proc where the runtime overmounts
     # /proc paths (GPU pods bind /proc/driver/nvidia). Non-root callers, root callers with a
-    # nonzero primary GID (so USER 0:0 still maps to guest GID 0), and root callers lacking a
-    # required capability keep --unshare-user --uid 0 --gid 0.
+    # nonzero primary GID, and root callers lacking a required capability use a namespace.
     use_user_namespace = account is not None or (uid, euid, gid, egid) != (0, 0, 0, 0)
     if not use_user_namespace:
         required = CAP_SYS_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP
@@ -1236,10 +1235,11 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             if isinstance(source, HostImage | PackageSpec):
                 _command_account(user)
                 capabilities = capabilities | MachineCapability.CUSTOM_USER
-            elif user in ROOT_IMAGE_USERS:
-                if not isinstance(source, PreparedImage) or image_defaults_to_root(
+            else:
+                root_default = not isinstance(source, PreparedImage) or image_defaults_to_root(
                     (prepared_image_config(source).get("config") or {}).get("User")
-                ):
+                )
+                if supports_image_command_user(user, root_default=root_default):
                     capabilities |= MachineCapability.CUSTOM_USER
         return matches_execution_requirements(
             spec,

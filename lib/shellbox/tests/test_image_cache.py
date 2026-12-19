@@ -100,11 +100,11 @@ def test_a_named_image_user_resolves_against_the_image_own_passwd(tmp_path):
     (root / "config/passwd").write_text(
         "root:x:0:0:root:/root:/bin/sh\njovyan:x:1000:100:Jovyan:/home/jovyan:/bin/bash\n"
     )
-    (root / "config/group").write_text("root:x:0:\nusers:x:100:\n")
+    (root / "config/group").write_text("root:x:0:\nproject:x:200:\n")
     assert resolve_image_account("root", root) == (None, None)
     assert resolve_image_account(None, root) == (None, None)
     assert resolve_image_account("jovyan", root) == ((1000, 100), "/home/jovyan")
-    assert resolve_image_account("jovyan:users", root) == ((1000, 100), "/home/jovyan")
+    assert resolve_image_account("jovyan:project", root) == ((1000, 200), "/home/jovyan")
     assert resolve_image_account("1000", root) == ((1000, 100), "/home/jovyan")
 
 
