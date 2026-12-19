@@ -46,6 +46,7 @@ PHASE1_BASE_SEAL = f"{STUDY_ROOT}/evals/seals-v1/n0.json"
 PHASE3_RECORDS = f"{STUDY_ROOT}/phase3-v1/evals-eos-v1"
 PHASE3_AGENTIC = f"{STUDY_ROOT}/phase3-v1/evals-agentic-v2"
 SEAL_VALID_FRACTION = 0.9
+REFERENCE_FILE = Path(__file__).with_name("site-reference.json")
 EASTERN = timezone(timedelta(hours=-5), "EST")
 SITE_USER = "benjaminfeuer"
 SITE_SLUG = "snowball-sft-scaling-134"
@@ -324,6 +325,20 @@ MODELS: tuple[Model, ...] = (
 )
 
 
+def load_reference() -> dict[str, dict[str, Any]]:
+    """The lane's pinned 48-benchmark table for the two baseline models, keyed by model.
+
+    It names the exact run directory for every cell, which is authoritative for the two baselines,
+    and carries the October cells that were run under marin#10283 in the older run-directory scheme.
+    """
+    if not REFERENCE_FILE.exists():
+        return {}
+    return json.loads(REFERENCE_FILE.read_text())["models"]
+
+
+REFERENCE = load_reference()
+
+
 def _read_json(uri: str) -> dict[str, Any] | None:
     """Read a small JSON object, returning ``None`` when the object does not exist."""
     fs, path = url_to_fs(uri)
@@ -449,12 +464,26 @@ def failure_note(benchmark: str, record_id: str, kind: str, detail: str, created
     }
 
 
-def score_model(run_directories: list[str], policy: Policy) -> dict[str, Any]:
-    """Score every stored run of one model under one policy, keeping the best-covered record per benchmark."""
+def score_model(
+    run_directories: list[str], policy: Policy, reference: dict[str, dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Score every stored run of one model under one policy, keeping the best-covered record per benchmark.
+
+    When the lane's table pins a run for a benchmark, only that run is scored, so the page reports the
+    cell the lane published rather than whichever retry happens to cover the most attempts.
+    """
+    reference = reference or {}
+    pins = {
+        benchmark: entry["run"].rstrip("/").rsplit("/", 1)[-1]
+        for benchmark, entry in reference.items()
+        if entry.get("run") and "external" not in entry
+    }
     failures: list[dict[str, Any]] = []
     succeeded: list[tuple[str, EvalRunRecord]] = []
     for directory in sorted(run_directories):
         name, benchmark = split_run_id(directory.rsplit("/", 1)[-1], policy)
+        if benchmark in pins and directory.rsplit("/", 1)[-1] != pins[benchmark]:
+            continue
         if benchmark not in policy.benchmarks:
             failures.append(failure_note("", directory, "unparsed run", f"run id names model {name!r}"))
             continue
@@ -510,10 +539,38 @@ def score_model(run_directories: list[str], policy: Policy) -> dict[str, Any]:
     for benchmark, record in succeeded:
         if benchmark not in cells:
             failures.append(failure_note(benchmark, record.run_id, "no result", "the run produced no reducible cell"))
+    for benchmark, entry in reference.items():
+        if "external" in entry or benchmark not in cells:
+            cells[benchmark] = external_cell(benchmark, entry)
     for failure in failures:
         cell = cells.get(failure["benchmark"])
-        failure["superseded"] = cell is not None and cell["finished_at"] > failure["created_at"]
+        failure["superseded"] = (
+            cell is not None and bool(cell["finished_at"]) and cell["finished_at"] > failure["created_at"]
+        )
     return {"policy": cells, "policy_failures": failures}
+
+
+def external_cell(benchmark: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """A cell taken from the lane's published table instead of a rescore."""
+    return {
+        "benchmark": benchmark,
+        "score": entry["value"],
+        "metric": entry.get("metric", "accuracy"),
+        "scored": None,
+        "attempted": None,
+        "population": None,
+        "length_stop": None,
+        "timeout_stop": None,
+        "errors": {},
+        "groups": {},
+        "run_id": "",
+        "record": entry.get("run") or "",
+        "results": entry.get("run") or "",
+        "finished_at": "",
+        "sealed": True,
+        "external": entry.get("external") or "",
+        "note": entry.get("note") or "",
+    }
 
 
 def _modified(uri: str) -> str:
@@ -645,10 +702,13 @@ def build_snapshot() -> dict[str, Any]:
             elif benchmark in policy.benchmarks:
                 by_model[policy.key].setdefault(model.key, []).append(directory)
     models = []
+    reference_diffs: list[dict[str, Any]] = []
     for model in MODELS:
         policies: dict[str, dict[str, Any]] = {}
         for policy in POLICIES:
-            scored = score_model(by_model[policy.key].get(model.key, []), policy)
+            scored = score_model(
+                by_model[policy.key].get(model.key, []), policy, REFERENCE.get(model.key, {}).get(policy.key, {})
+            )
             summary: dict[str, str] = {}
             for failure in scored["policy_failures"]:
                 if failure["benchmark"] in scored["policy"] or failure["benchmark"] in summary:
@@ -658,6 +718,23 @@ def build_snapshot() -> dict[str, Any]:
                     if not failure["superseded"]
                     else f"{failure['kind']} failed, superseded"
                 )
+            pinned = REFERENCE.get(model.key, {}).get(policy.key, {})
+            diffs = [
+                {
+                    "model": model.key,
+                    "policy": policy.key,
+                    "benchmark": benchmark,
+                    "ours": cell["score"],
+                    "theirs": entry["value"],
+                    "delta": cell["score"] - entry["value"],
+                }
+                for benchmark, entry in pinned.items()
+                if (cell := scored["policy"].get(benchmark)) is not None
+                and cell["score"] is not None
+                and "external" not in entry
+                and abs(cell["score"] - entry["value"]) > 0.005
+            ]
+            reference_diffs.extend(diffs)
             policies[policy.key] = {
                 "cells": scored["policy"],
                 "failures": scored["policy_failures"],
@@ -683,6 +760,7 @@ def build_snapshot() -> dict[str, Any]:
         "records_root": RECORDS_ROOT,
         "discovered_runs": discovered,
         "unclaimed_model_names": sorted(unclaimed),
+        "reference_diffs": reference_diffs,
         "models": models,
     }
 
@@ -731,6 +809,12 @@ def report_lines(snapshot: dict[str, Any]) -> list[str]:
                 f"  lane {name:<21} score={score:>6} valid={cell['scored']}/{cell['assigned']} "
                 f"sealed={int(cell['sealed'])} src={cell['source']}"
             )
+    for diff in snapshot["reference_diffs"]:
+        lines.append(
+            f"DIFF {diff['model']:<14} {diff['policy'].split('-')[-1]:<6} {diff['benchmark']:<22} "
+            f"ours={100 * diff['ours']:.2f} theirs={100 * diff['theirs']:.2f} "
+            f"delta={100 * diff['delta']:+.2f} pt"
+        )
     return lines
 
 
@@ -777,6 +861,26 @@ def _cell_html(
     if cell["score"] is None:
         title = f"{cell['metric']} unavailable; {cell['scored']}/{cell['attempted']} attempts graded"
         return f'<td class="missing{edge}" data-sort="-1" title="{escape(title)}">—</td>'
+    if cell["scored"] is None:
+        if cell.get("external"):
+            meta = (
+                f'<span class="meta">from <a href="{escape(cell["external"])}" '
+                f'title="{escape(cell["note"])}">#10283</a></span>'
+            )
+        else:
+            meta = f'<span class="meta" title="{escape(cell["note"])}">lane table</span>'
+        links = (
+            '<span class="links">'
+            f'<a href="{escape(cell["results"])}" title="{escape(cell["results"])}">traces</a>'
+            f'<a href="{_filer(cell["results"])}" title="{escape(cell["results"])}">filer</a></span>'
+            if cell["results"]
+            else f'<span class="links"><a href="{escape(cell["external"])}">issue</a></span>'
+        )
+        return (
+            f'<td class="cell{edge}" data-sort="{cell["score"]:.6f}"{_heat(cell["score"], low, high)}>'
+            f'<span class="score" title="{escape(cell["metric"])} from the lane table">'
+            f'{_percent(cell["score"])}</span>{meta}{links}</td>'
+        )
     stop = ""
     if show_stop and cell["length_stop"] is not None and cell["length_stop"] >= 0.005:
         stop = (
@@ -899,7 +1003,7 @@ def _stop_html(cell: dict[str, Any] | None, divider: bool = False) -> str:
 def _coverage_html(cell: dict[str, Any] | None, divider: bool = False) -> str:
     """Render one policy cell's graded/attempted coverage."""
     edge = " div" if divider else ""
-    if cell is None:
+    if cell is None or cell["scored"] is None:
         return f'<td class="missing{edge}" data-sort="-1">—</td>'
     return (
         f'<td class="cell{edge}" data-sort="{cell["scored"]}">{cell["scored"]}/{cell["attempted"]}'
@@ -1030,7 +1134,8 @@ def _sources(models: list[dict[str, Any]]) -> str:
                 entries.append(
                     f"<tr><td>{escape(policy.heading.split(' (')[0])}</td>"
                     f"<td>{escape(TITLES[benchmark])}</td>"
-                    f'<td><a href="{_filer(cell["record"])}" title="{escape(cell["record"])}">record</a></td>'
+                    f'<td><a href="{_filer(cell["record"] or cell["results"])}" '
+                    f'title="{escape(cell["record"] or cell["results"])}">record</a></td>'
                     f'<td><a href="{_filer(cell["results"])}" title="{escape(cell["results"])}">rollouts</a></td>'
                     f'<td class="when">{escape(cell["finished_at"])}</td></tr>'
                 )

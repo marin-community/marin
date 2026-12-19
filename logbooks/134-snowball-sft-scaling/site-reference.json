@@ -1,0 +1,614 @@
+{
+  "models": {
+    "base-1005": {
+      "marin-2026-11-20-trial": {
+        "aime24": {
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-aime24-737ccd7a2780632ce1af0aeb459ba8e2-f052653e2648-a1",
+          "value": 0.91
+        },
+        "bfclparity-pi": {
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-bfclparity-pi-c881c1844de87629b0ba1872142ca110-f052653e2648-a1",
+          "value": 0.5122
+        },
+        "boolq": {
+          "metric": "acc,none",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-boolq-fd76f606c6b1c43f450ad425b2ce10ae-f052653e2648-a1",
+          "value": 0.8612
+        },
+        "cruxeval": {
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-cruxeval-805d1f6da1746e0c27adbdbd8d4ffc11-f052653e2648-a1",
+          "value": 0.5913
+        },
+        "ds-1000-local": {
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-ds-1000-local-7138d5335dac0f1afecde8618e08ad7e-f052653e2648-a1",
+          "value": 0.355
+        },
+        "financebench": {
+          "metric": "accuracy",
+          "note": "both `judge: DeepSeek-V4.1-Flash-1017, not gpt-oss-120b` (`@8bae30cc`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-financebench-8cca849b08df83cdeb4924e13b529e6c-2e48ad5d20b4-a1",
+          "value": 0.6
+        },
+        "gpqa-diamond": {
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-gpqa-diamond-6be34ca1777373453e7c3869ddf69e13-f052653e2648-a1",
+          "value": 0.7037
+        },
+        "gsm8k-0shot": {
+          "metric": "exact_match,flexible-extract",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-gsm8k-0shot-3a1deec8afbf60468e619cf795c52a43-f052653e2648-a1",
+          "value": 0.7703
+        },
+        "humanevalplus": {
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-humanevalplus-1485dc4264fbbef1daa5fa19fa7006ae-f052653e2648-a1",
+          "value": 0.7073
+        },
+        "ifbench": {
+          "metric": "strict_prompt_accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-ifbench-e400168dd2d8d5e0d057304810d99455-f052653e2648-a1",
+          "value": 0.3633
+        },
+        "math500": {
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-math500-8203998588dc85ade2b80f0ba0fad5a7-f052653e2648-a1",
+          "value": 0.97
+        },
+        "mbppplus": {
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-mbppplus-9cdf7a309a25b2a88b7b4d1b3e255c6c-f052653e2648-a1",
+          "value": 0.664
+        },
+        "mmlu-pro": {
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-mmlu-pro-c415a6f63699dfa16a6cafbc4f449715-f052653e2648-a1",
+          "value": 0.7803
+        },
+        "mrcr": {
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-mrcr-45392927c7c64a9f8cbc5cea2fd6c6eb-f052653e2648-a1",
+          "value": 0.182
+        },
+        "mrcr-32k": {
+          "metric": "accuracy",
+          "note": "v0.1 `11-20-trial` `@8bae30cc` (`663604b5`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-mrcr-32k-9348635d7ed511da754830252cbf3435-f052653e2648-a1",
+          "value": 0.2287
+        },
+        "mrcr-65k": {
+          "metric": "accuracy",
+          "note": "v0.1 `11-20-trial` `@8bae30cc` (`663604b5`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-mrcr-65k-6f1d97a04ff3a39c4cd782f0372ed25e-f052653e2648-a1",
+          "value": 0.2039
+        },
+        "nupa": {
+          "metric": "exact_match",
+          "note": "10/05: 4,896/5,000 length stops @ cap=256; v0.1 `#10283` T=0.6",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-nupa-0c5e0f9c6e1b8811c8ff0381018049d3-f052653e2648-a1",
+          "value": 0.0174
+        },
+        "olympiadbench": {
+          "metric": "accuracy",
+          "note": "both `judge: DeepSeek-V4.1-Flash-1017, not gpt-oss-120b` (32k, `@8bae30cc`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-olympiadbench-2f99c97c874ea9b1e5b830a0266e0371-8bae30cc6832-a1",
+          "value": 0.4433
+        },
+        "ot-tblite-recovery": {
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-ot-tblite-recovery-a01680ef346e78dbf3c716162c308c3b-f052653e2648-a1",
+          "value": 0.1971
+        },
+        "piqa": {
+          "metric": "acc_norm,none",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-piqa-74ffd79c7d8d88a9a32f2fd16fd00c7f-f052653e2648-a1",
+          "value": 0.8292
+        },
+        "swebench-verified": {
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-swebench-verified-1bf287b302d88e0fb6998dfc7acbb18f-f052653e2648-a1",
+          "value": 0.254
+        },
+        "tb2-recovery": {
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-tb2-recovery-26c45f8386b94b432ceb9805819b5daa-f052653e2648-a1",
+          "value": 0.1498
+        },
+        "triviaqa": {
+          "metric": "exact_match,strict_answer",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-triviaqa-8dcb83bb6d09691eb35460b6e7f5f064-f052653e2648-a1",
+          "value": 0.5995
+        },
+        "truthfulqa": {
+          "metric": "acc,none",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-truthfulqa-accd7608f578496d80243f6ba896e08e-f052653e2648-a1",
+          "value": 0.4774
+        },
+        "winogrande": {
+          "metric": "acc,none",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-grug-67b-a2b-datakit-sft-262k-2026-10-05-winogrande-c6fe705192121a328f32839d7205d1c0-f052653e2648-a1",
+          "value": 0.7979
+        }
+      },
+      "marin-2026-12-10": {
+        "arc-agi-2": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-arc-agi-2-46e091ed4e50822c719d46a6bf0916f9-f052653e2648-a1",
+          "value": 0.0139
+        },
+        "ds-1000": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-ds-1000-39985dedfe176e41dfd5482a335ee29a-f052653e2648-a1",
+          "value": 0.38
+        },
+        "facts-grounding-v2": {
+          "metric": "factuality",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-facts-grounding-v2-d3f069f3e8bf64ad290dd8da446d7141-cd64efb0d3f4-a1",
+          "value": 0.16
+        },
+        "frontierscience-olympiad": {
+          "metric": "accuracy",
+          "note": "both 32k judge (`@8bae30cc`, `0` err)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-frontierscience-olympiad-d7cb8acbc989aac472ca3727c3f4b1c2-8bae30cc6832-a1",
+          "value": 0.44
+        },
+        "frontierscience-research": {
+          "metric": "pass_rate",
+          "note": "rubric_points: 10/05 `2.322`, v0.1 `2.357`",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-frontierscience-research-55591b45fb6cf4feebc7999f97006674-cd64efb0d3f4-a1",
+          "value": 0.0
+        },
+        "genomeqa": {
+          "metric": "genomeqa_macro",
+          "note": "10/05 CPU-regraded `@8bae30cc` `extract_final_option` (`40.85%` `@f052653`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-genomeqa-d2edfe4dc71d47e6f7684ff06c0ad772-f052653e2648-a1",
+          "value": 0.4285
+        },
+        "gpqa-diamond": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-gpqa-diamond-f2cf13b09b61dd831992cca727cd89cc-f052653e2648-a1",
+          "value": 0.7525
+        },
+        "ifbench": {
+          "metric": "strict_prompt_accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-ifbench-7a73d7cf83486ff241a573db471e8b14-f052653e2648-a1",
+          "value": 0.3567
+        },
+        "imo-answerbench": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-imo-answerbench-6b0cab188832adb93483a098bbfbb729-cd64efb0d3f4-a1",
+          "value": 0.6729
+        },
+        "imo-proofbench": {
+          "metric": "score",
+          "note": "both `2026.12.14.1` (`#13474`, `@8bae30cc`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-imo-proofbench-86daf8550b24c14998a52e6f91366a8c-8bae30cc6832-a1",
+          "value": 0.2756
+        },
+        "livecodebench": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-livecodebench-bd10782cbabec30bfdbd15778dcba517-f052653e2648-a1",
+          "value": 0.7991
+        },
+        "longbench-v2": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-longbench-v2-08d2232a502f8f51cbcd54781608c8a6-f052653e2648-a1",
+          "value": 0.3638
+        },
+        "mrcr": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-mrcr-45392927c7c64a9f8cbc5cea2fd6c6eb-f052653e2648-a1",
+          "value": 0.1823
+        },
+        "multichallenge": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-multichallenge-e295ee10f222ba93e5177ff354b070df-cd64efb0d3f4-a1",
+          "value": 0.2293
+        },
+        "ot-tblite": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-ot-tblite-ad5c07ce88bf554723c33c137998f7a0-f052653e2648-a1",
+          "value": 0.2405
+        },
+        "pdbthink": {
+          "metric": "macro_accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-pdbthink-87bdb82ec1917b53f9256170ad8937a0-f052653e2648-a1",
+          "value": 0.2544
+        },
+        "physics-verified": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-physics-verified-db264a7233294b44a710f213da560138-cd64efb0d3f4-a1",
+          "value": 0.5764
+        },
+        "simpleqa-verified": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-simpleqa-verified-7d2614bdbd7a289a8cb878d64e098043-cd64efb0d3f4-a1",
+          "value": 0.079
+        },
+        "supergpqa-2500": {
+          "metric": "accuracy",
+          "note": "10/05: 1,061/2,500 (42.4%) length stops @ 131,072 max_tokens",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-supergpqa-2500-bf0e721b31ddea6d3ca322716f15a664-f052653e2648-a1",
+          "value": 0.3352
+        },
+        "swebench-multilingual": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-swebench-multilingual-6828e9bd2efce50de882648cf85b78d4-acfa0af41f94-a1",
+          "value": 0.15
+        },
+        "swebench-pro-hard": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-swebench-pro-hard-03224f024b1096b591f948f1da2db2c6-f052653e2648-a1",
+          "value": 0.0
+        },
+        "swebench-science": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-swebench-science-a5ff2cc390f1a8831f5ca27c4b405ccd-acfa0af41f94-a1",
+          "value": 0.0
+        },
+        "tb2": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-tb2-f3eb36d3731ce1beb1f405eb66e5521a-f052653e2648-a1",
+          "value": 0.1086
+        }
+      }
+    },
+    "snowball-v01": {
+      "marin-2026-11-20-trial": {
+        "aime24": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-014248-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-p095-seeded-77311b7204b14a2a90c21061cf39dc92-aime24-eb37f4ee9d715e9795bed5c73e43048e",
+          "value": 0.737
+        },
+        "bfclparity-pi": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-025427-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-5fb6be275baf4970bf75bda7869cd5dc-bfclparity-pi-fc166c9ad2925bdc9b919a249ffd0ed5",
+          "value": 0.285
+        },
+        "boolq": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "acc,none",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171500-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-ebf1dd2167af41d3b437da622aa484fd-boolq-b6065c4ce058574ea713972e613a682e",
+          "value": 0.831
+        },
+        "cruxeval": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171500-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-ebf1dd2167af41d3b437da622aa484fd-cruxeval-858b9156c2bf52c48fbfa76a4331eeb2",
+          "value": 0.79
+        },
+        "ds-1000-local": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-025427-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-5fb6be275baf4970bf75bda7869cd5dc-ds-1000-local-7bfd898a210b59e4a74ded5b32e1de68",
+          "value": 0.26
+        },
+        "financebench": {
+          "metric": "accuracy",
+          "note": "both `judge: DeepSeek-V4.1-Flash-1017, not gpt-oss-120b` (`@8bae30cc`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-marin-snowball-67b-a2b-v0.1-financebench-b4bac5732644c12d6c1204d50d59187e-8bae30cc6832-a1",
+          "value": 0.66
+        },
+        "gpqa-diamond": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-014248-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-p095-seeded-77311b7204b14a2a90c21061cf39dc92-gpqa-diamond-12f6a25b058d5bd4a549ad5dcbed0e66",
+          "value": 0.633
+        },
+        "gsm8k-0shot": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "exact_match,flexible-extract",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-022453-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-79e5002a10454e1c97929021217155b5-gsm8k-0shot-d0a3daf6930c58208b74036722e3208a",
+          "value": 0.925
+        },
+        "humanevalplus": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-022453-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-79e5002a10454e1c97929021217155b5-humanevalplus-1cb5befb6e135d119f87bbb1b02140ec",
+          "value": 0.909
+        },
+        "ifbench": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "strict_prompt_accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171500-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-ebf1dd2167af41d3b437da622aa484fd-ifbench-81297a7fa9385e47ad0935608971b8a5",
+          "value": 0.29
+        },
+        "math500": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-022453-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-79e5002a10454e1c97929021217155b5-math500-0f1b1c0d13b659acb67d05ec7d57e4df",
+          "value": 0.95
+        },
+        "mbppplus": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-022453-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-79e5002a10454e1c97929021217155b5-mbppplus-a2a7628196f95add937544a338eac311",
+          "value": 0.796
+        },
+        "mmlu-pro": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171500-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-ebf1dd2167af41d3b437da622aa484fd-mmlu-pro-be9a1b2e199f5d1c963fad8d7ef348bf",
+          "value": 0.734
+        },
+        "mrcr": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "accuracy",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171500-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-ebf1dd2167af41d3b437da622aa484fd-mrcr-12392fbed80e54ae955847f391030142",
+          "value": 0.29
+        },
+        "mrcr-32k": {
+          "metric": "accuracy",
+          "note": "v0.1 `11-20-trial` `@8bae30cc` (`663604b5`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-marin-snowball-67b-a2b-v0.1-mrcr-32k-03be3856d53f38e66f0483e4d0b17dae-8bae30cc6832-a1",
+          "value": 0.2374
+        },
+        "mrcr-65k": {
+          "metric": "accuracy",
+          "note": "v0.1 `11-20-trial` `@8bae30cc` (`663604b5`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-marin-snowball-67b-a2b-v0.1-mrcr-65k-432bd1970d3924a2c159008fd65989e6-8bae30cc6832-a1",
+          "value": 0.2256
+        },
+        "nupa": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "exact_match",
+          "note": "10/05: 4,896/5,000 length stops @ cap=256; v0.1 `#10283` T=0.6",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171500-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-ebf1dd2167af41d3b437da622aa484fd-nupa-aa94f55f2e0356bea309e12338b972fb",
+          "value": 0.691
+        },
+        "olympiadbench": {
+          "metric": "accuracy",
+          "note": "both `judge: DeepSeek-V4.1-Flash-1017, not gpt-oss-120b` (32k, `@8bae30cc`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-11-20-trial-marin-snowball-67b-a2b-v0.1-olympiadbench-8e8c0095929ae5e8481fb7227a1889a4-8bae30cc6832-a1",
+          "value": 0.55
+        },
+        "ot-tblite-recovery": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171314-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-81135f9f49ba43ceabf93ee3cc4b6226-ot-tblite-recovery-f79d57dcb8a757c1b82d4b379ad90e05",
+          "value": 0.215
+        },
+        "piqa": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "acc_norm,none",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-022453-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-79e5002a10454e1c97929021217155b5-piqa-2bc642edbe8d5a7e981ec3ce28db0691",
+          "value": 0.819
+        },
+        "swebench-verified": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-181750-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-1ee9d7570d454d7ab290b62390de711c-swebench-verified-ded5ddde97965de9a816484018a70196",
+          "value": 0.333
+        },
+        "tb2-recovery": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "reward",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171120-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-aaf6d7fd23fb4ecc9f4aca7433792954-tb2-recovery-442f770351435df6bdb570998902a3e6",
+          "value": 0.114
+        },
+        "triviaqa": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "exact_match,strict_answer",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171500-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-ebf1dd2167af41d3b437da622aa484fd-triviaqa-dfc0b41b8a185b11b9639095d739773e",
+          "value": 0.699
+        },
+        "truthfulqa": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "acc,none",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261104-171500-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-ebf1dd2167af41d3b437da622aa484fd-truthfulqa-a062a771e9cc589eb914b47e7d10d59a",
+          "value": 0.488
+        },
+        "winogrande": {
+          "external": "https://github.com/marin-community/marin/issues/10283",
+          "metric": "acc,none",
+          "note": "v0.1 `#10283` T=0.6/p=0.95",
+          "run": "s3://marin-us-east-02a/marin/evals/20261105-022453-open-athena-Marin-Snowball-67B-A2B-v0-1-sampling-t06-p095-79e5002a10454e1c97929021217155b5-winogrande-a2e533fc35bb5ea5ba1e78e24977b7b8",
+          "value": 0.766
+        }
+      },
+      "marin-2026-12-10": {
+        "arc-agi-2": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-arc-agi-2-85e5de91358d0fef791b6563e177de6e-71f8cf60b8ff-a1",
+          "value": 0.0
+        },
+        "ds-1000": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-ds-1000-0649cdbc88b3d0ab07ca04be959a859a-a79ca6e07dbc-a1",
+          "value": 0.47
+        },
+        "facts-grounding-v2": {
+          "metric": "factuality",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-facts-grounding-v2-66a45ebbd73f055153b6f39b88eb8a5f-71f8cf60b8ff-a1",
+          "value": 0.1787
+        },
+        "frontierscience-olympiad": {
+          "metric": "accuracy",
+          "note": "both 32k judge (`@8bae30cc`, `0` err)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-frontierscience-olympiad-6ecdb57ef1fd02e524132e6fb911a1af-8bae30cc6832-a1",
+          "value": 0.36
+        },
+        "frontierscience-research": {
+          "metric": "pass_rate",
+          "note": "rubric_points: 10/05 `2.322`, v0.1 `2.357`",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-frontierscience-research-8ca4be3242bd86c87f1a753a7df8ab18-71f8cf60b8ff-a1",
+          "value": 0.0
+        },
+        "genomeqa": {
+          "metric": "genomeqa_macro",
+          "note": "10/05 CPU-regraded `@8bae30cc` `extract_final_option` (`40.85%` `@f052653`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-genomeqa-f181d5288b383ceee0a66040f1201b06-71f8cf60b8ff-a1",
+          "value": 0.423
+        },
+        "gpqa-diamond": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-gpqa-diamond-d29299f11a9f8175ac53e545c031dfed-71f8cf60b8ff-a1",
+          "value": 0.6229
+        },
+        "ifbench": {
+          "metric": "strict_prompt_accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-ifbench-f0655ffb85056970ba4ede7f69eb62b2-71f8cf60b8ff-a1",
+          "value": 0.68
+        },
+        "imo-answerbench": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-imo-answerbench-4223a82709ec778c952a6a55e20ce06d-a79ca6e07dbc-a1",
+          "value": 0.5075
+        },
+        "imo-proofbench": {
+          "metric": "score",
+          "note": "both `2026.12.14.1` (`#13474`, `@8bae30cc`)",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-imo-proofbench-20131e63a84cfce3369724b384a54231-8bae30cc6832-a1",
+          "value": 0.1167
+        },
+        "livecodebench": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-livecodebench-6b8f4b07410ced34dc4b3ecfa0bcc856-71f8cf60b8ff-a1",
+          "value": 0.6834
+        },
+        "longbench-v2": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-longbench-v2-da070e5d99056d18afbcb766289a7f0f-71f8cf60b8ff-a1",
+          "value": 0.3698
+        },
+        "mrcr": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-mrcr-48e739ed498cdec7f0047dfb9935eae4-71f8cf60b8ff-a1",
+          "value": 0.2132
+        },
+        "multichallenge": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-multichallenge-3f8c99ecd08e33b9fe24a5245a6955a9-a79ca6e07dbc-a1",
+          "value": 0.4737
+        },
+        "ot-tblite": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-ot-tblite-646e74d094e6643cff8c3d507a0c6c64-a79ca6e07dbc-a1",
+          "value": 0.2541
+        },
+        "pdbthink": {
+          "metric": "macro_accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-pdbthink-b09db805b45fedfbad8bed580adffaf3-71f8cf60b8ff-a1",
+          "value": 0.2646
+        },
+        "physics-verified": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-physics-verified-6a3540ecd2c9705e1011e29e18ce5e10-a79ca6e07dbc-a1",
+          "value": 0.485
+        },
+        "simpleqa-verified": {
+          "metric": "accuracy",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-simpleqa-verified-504c95ad0c1e95da786eb79b69abc75d-a79ca6e07dbc-a1",
+          "value": 0.077
+        },
+        "supergpqa-2500": {
+          "metric": "accuracy",
+          "note": "10/05: 1,061/2,500 (42.4%) length stops @ 131,072 max_tokens",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-supergpqa-2500-63a5a783f182528b12627dc08f72ab19-71f8cf60b8ff-a1",
+          "value": 0.4736
+        },
+        "swebench-multilingual": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-swebench-multilingual-16e5f65a4a9460ce64ec2bbb12ed7683-71f8cf60b8ff-a1",
+          "value": 0.18
+        },
+        "swebench-pro-hard": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-swebench-pro-hard-6e7e3a71802c46f3287adc9784fae0e0-71f8cf60b8ff-a1",
+          "value": 0.0392
+        },
+        "swebench-science": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-swebench-science-a549b719bc00065bbc06ae40a2b054bd-71f8cf60b8ff-a1",
+          "value": 0.0254
+        },
+        "tb2": {
+          "metric": "reward",
+          "note": "",
+          "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-marin-snowball-67b-a2b-v0.1-tb2-57e26d15ed27eeaa82e55b88964e853e-a79ca6e07dbc-a1",
+          "value": 0.1011
+        }
+      }
+    }
+  },
+  "source": "marin-logbooks#134 comment 7839515666"
+}
