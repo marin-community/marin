@@ -1,0 +1,477 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Dr. Doom online FTPO launch presets for Snowball-architecture checkpoints.
+
+Parameterizes initial weights by ``--checkpoint-path`` so the same launch runs on
+Packed Snowball (12-17), Arm A (long-context replay swap), or Arm B (10/05 EOT).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+from marin.execution.lazy import ArtifactStep
+from marin.rl.skyrl import (
+    ArtifactHfModel,
+    MegatronGeometry,
+    SkyRLGenerationPlan,
+    SkyRLRetentionPolicy,
+    SkyRLRolePlan,
+)
+from marin.training.training import LevanterCheckpoint
+from skyrlrecipe import ContextBudget, RecipePatch, sections
+from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.sampling import EvalSamplingParams
+
+from experiments.post_training import rl
+from experiments.post_training.rl_presets import (
+    RL_TRAINING_BASE,
+    STOP_TOKEN_IDS,
+    Evaluation,
+    Generation,
+    Layout,
+    ModelPresets,
+    Preset,
+    Recipe,
+    Training,
+)
+from experiments.post_training.snowball_rl import MODEL_ID, MODEL_REVISION, SEED
+from experiments.post_training.task_curation.selection import VALIDATION_FILENAME
+from experiments.post_training.task_sets import task_set_ref
+
+DEFAULT_CHECKPOINT_PATH = (
+    "s3://marin-rno2a/marin/checkpoints/snowball/packed-snowball-262k-16node/2026.12.17.2/hf/step-654"
+)
+RENO_CLUSTER = "cw-rno2a"
+MAX_PROMPT_TOKENS = 2048
+MINIMUM_LOOP_OCCURRENCES = 8
+
+_SMOKE_TASKS = task_set_ref("snowball-2k")
+_FULL_TASKS = task_set_ref("snowball-100k")
+_HELD_OUT = task_set_ref("eval-lite", "eval_lite")
+
+
+def adopt_snowball_checkpoint(
+    checkpoint_path: str,
+    *,
+    name: str | None = None,
+    version: str = "2026.12.19",
+) -> ArtifactHfModel:
+    """Wrap any Snowball-architecture HF export URI as an immutable RL model source."""
+    uri = checkpoint_path.rstrip("/")
+    digest = hashlib.sha256(uri.encode()).hexdigest()[:10]
+    artifact_name = name or f"models/snowball-doom-init-{digest}"
+    return ArtifactHfModel(
+        ArtifactStep.adopt(artifact_name, version, uri, kind=LevanterCheckpoint),
+        MODEL_ID,
+        MODEL_REVISION,
+        relative_path="",
+    )
+
+
+_DEFAULT_MODEL = adopt_snowball_checkpoint(
+    DEFAULT_CHECKPOINT_PATH,
+    name="models/packed-snowball-262k-16node-step654",
+    version="2026.12.17.2",
+)
+
+_CPU_OPTIMIZER_OFFLOAD = RecipePatch(
+    trainer=sections.Trainer(
+        policy=sections.Policy(
+            megatron_config=sections.PolicyMegatronConfig(
+                optimizer_config_kwargs=sections.OptimizerConfigKwargs(
+                    optimizer_cpu_offload=True, optimizer_offload_fraction=1.0
+                )
+            )
+        )
+    )
+)
+
+_SMOKE_PLAN = SkyRLRolePlan(
+    colocate_all=False,
+    policy_num_nodes=2,
+    policy_num_gpus_per_node=8,
+    num_inference_engines=1,
+    inference_engine_tensor_parallel_size=1,
+    inference_engine_pipeline_parallel_size=1,
+    inference_engine_data_parallel_size=8,
+    inference_engine_expert_parallel_size=8,
+    train_batch_size=32,
+    policy_mini_batch_size=32,
+    micro_train_batch_size_per_gpu=1,
+    n_samples_per_prompt=1,
+)
+
+_FULL_PLAN = replace(
+    _SMOKE_PLAN,
+    policy_num_nodes=4,
+    train_batch_size=64,
+    policy_mini_batch_size=64,
+)
+
+_MEGATRON_GEOMETRY = MegatronGeometry(
+    tensor_model_parallel_size=1,
+    pipeline_model_parallel_size=2,
+    context_parallel_size=1,
+    expert_model_parallel_size=8,
+    expert_tensor_parallel_size=1,
+)
+
+_SMOKE_LAYOUT = Layout(
+    name="doom-h100x24",
+    workload=Training(_SMOKE_PLAN),
+    megatron=_MEGATRON_GEOMETRY,
+    cluster=RENO_CLUSTER,
+    host_memory="1800GB",
+    gpu_variant="H100",
+    host_cpu=32,
+    host_disk="2TB",
+    priority="batch",
+    coordinator_timeout_hours=24,
+    job_timeout_seconds=6 * 3600,
+)
+
+_FULL_LAYOUT = replace(
+    _SMOKE_LAYOUT,
+    name="doom-h100x40",
+    workload=Training(_FULL_PLAN),
+    priority="interactive",
+    coordinator_timeout_hours=72,
+    job_timeout_seconds=12 * 3600,
+)
+
+_EVAL_LAYOUT = replace(
+    _SMOKE_LAYOUT,
+    name="doom-eval-h100x8",
+    workload=Generation(
+        SkyRLGenerationPlan(
+            gpus_per_node=8,
+            num_inference_engines=1,
+            inference_engine_tensor_parallel_size=1,
+            inference_engine_pipeline_parallel_size=1,
+            inference_engine_data_parallel_size=8,
+            inference_engine_expert_parallel_size=8,
+            n_samples_per_prompt=1,
+        )
+    ),
+)
+
+
+def _greedy_eval(name: str, budget: int, *, every: int | None = None, at_start: bool = False) -> Evaluation:
+    return Evaluation(
+        name=name,
+        file=Path(VALIDATION_FILENAME).stem,
+        source="held_out",
+        every=every,
+        at_start=at_start,
+        profile=EvaluationProfile(
+            n_samples_per_prompt=1,
+            sampling_params=EvalSamplingParams(
+                temperature=0.0,
+                top_p=1.0,
+                top_k=-1,
+                logprobs=None,
+                ignore_eos=False,
+                max_generate_length=budget,
+                stop_token_ids=STOP_TOKEN_IDS,
+                skip_special_tokens=False,
+            ),
+        ),
+    )
+
+
+def _ftpo_config(budget: int, lr: float, *, batch_size: int, cpu_offload: bool) -> RecipePatch:
+    """Build Snowball #9691 FTPO configuration on current main."""
+    patch = RL_TRAINING_BASE.merge(
+        RecipePatch(
+            config_groups=sections.ConfigGroups(algorithm_recipe="ftpo"),
+            context_budget=ContextBudget(
+                request_window_tokens=budget + MAX_PROMPT_TOKENS,
+                max_new_tokens_per_turn=budget,
+                max_turns=1,
+            ),
+            trainer=sections.Trainer(
+                flash_attn=False,
+                use_sample_packing=False,
+                epochs=50,
+                eval_batch_size=128,
+                eval_before_train=False,
+                project_name="snowball-doom-ftpo",
+                update_epochs_per_batch=1,
+                rollout_buffer=sections.RolloutBuffer(
+                    max_staleness_steps=0,
+                    batch_policy="full_batch",
+                    max_in_flight=batch_size,
+                ),
+                algorithm=sections.Algorithm(
+                    policy_loss_type="ftpo",
+                    advantage_estimator="uniform",
+                    group_advantage_min_size=None,
+                    rloo_n_filter_zero_reward_groups=False,
+                    advantage_batch_normalize=False,
+                    loss_reduction="token_mean",
+                    think_token_weight=1.0,
+                    use_kl_loss=False,
+                    use_kl_in_reward=False,
+                    use_entropy_loss=False,
+                    off_policy_correction="none",
+                    dynamic_sampling=sections.DynamicSampling(type=None),
+                    ftpo=sections.Ftpo(),
+                ),
+                policy=sections.Policy(
+                    optimizer_config=sections.PolicyOptimizerConfig(
+                        optimizer="AdamW",
+                        lr=lr,
+                        adam_betas=(0.9, 0.999),
+                        weight_decay=0.0,
+                        max_grad_norm=0.5,
+                        scheduler="constant_with_warmup",
+                        num_warmup_steps=0,
+                    ),
+                ),
+            ),
+            generator=sections.Generator(
+                max_num_seqs=64,
+                enable_prefix_caching=True,
+                enable_chunked_prefill=True,
+                enforce_eager=False,
+                apply_overlong_filtering=False,
+                sampling_params=sections.SamplingParams(
+                    temperature=0.0,
+                    top_p=1.0,
+                    top_k=-1,
+                    logprobs=32,
+                    stop_token_ids=STOP_TOKEN_IDS,
+                    skip_special_tokens=False,
+                ),
+                engine_init_kwargs={"logprobs_mode": "raw_logprobs"},
+                trajectory_reward_shaping=sections.TrajectoryRewardShaping(
+                    enabled=False,
+                    loop=sections.Loop(
+                        max_period_tokens=budget // MINIMUM_LOOP_OCCURRENCES,
+                        tail_tokens=budget,
+                        minimum_occurrences=MINIMUM_LOOP_OCCURRENCES,
+                    ),
+                ),
+            ),
+            trajectory_runner=sections.TrajectoryRunner(max_concurrent_tasks=batch_size),
+            extra_env={"NCCL_BUFFSIZE": "1048576", "NCCL_MAX_CTAS": "4"},
+        )
+    )
+    return patch.merge(_CPU_OPTIMIZER_OFFLOAD) if cpu_offload else patch
+
+
+def _eval_config(budget: int) -> RecipePatch:
+    return RL_TRAINING_BASE.merge(
+        RecipePatch(
+            context_budget=ContextBudget(
+                request_window_tokens=budget + MAX_PROMPT_TOKENS,
+                max_new_tokens_per_turn=budget,
+                max_turns=1,
+            ),
+            trainer=sections.Trainer(
+                flash_attn=False,
+                use_sample_packing=False,
+                logger=("console", "records"),
+                project_name="snowball-doom-ftpo",
+            ),
+            generator=sections.Generator(
+                max_num_seqs=64,
+                enable_prefix_caching=True,
+                enable_chunked_prefill=True,
+                enforce_eager=False,
+                sampling_params=sections.SamplingParams(
+                    temperature=0.0,
+                    top_p=1.0,
+                    top_k=-1,
+                    logprobs=0,
+                    stop_token_ids=STOP_TOKEN_IDS,
+                    skip_special_tokens=False,
+                ),
+            ),
+            trajectory_runner=sections.TrajectoryRunner(max_concurrent_tasks=64),
+        )
+    )
+
+
+_PRESETS = (
+    Preset(
+        name="doom-smoke",
+        tasks=_SMOKE_TASKS,
+        held_out_tasks=_HELD_OUT,
+        model=_DEFAULT_MODEL,
+        seed=SEED,
+        sample_namespace="datasets/snowball-doom-ftpo",
+        wandb_entity="marin-community",
+        retention=SkyRLRetentionPolicy(resume_checkpoint_count=2),
+        tasks_input="optional",
+        accepts_init=True,
+        checkpoints="latest",
+        checkpoint_every=2,
+        export="latest",
+        updates=2,
+        measured=range(1, 3),
+        evaluations=(),
+        recipe=Recipe(
+            layout=_SMOKE_LAYOUT,
+            fixed_reply_tokens=None,
+            config=_ftpo_config(16384, 1e-6, batch_size=32, cpu_offload=True),
+        ),
+        budget="24 H100s (BATCH, cw-rno2a); 2 updates @ 16K + export",
+    ),
+    Preset(
+        name="doom-math-16k",
+        tasks=_FULL_TASKS,
+        held_out_tasks=_HELD_OUT,
+        model=_DEFAULT_MODEL,
+        seed=SEED,
+        sample_namespace="datasets/snowball-doom-ftpo",
+        wandb_entity="marin-community",
+        retention=SkyRLRetentionPolicy(resume_checkpoint_count=4),
+        tasks_input="optional",
+        accepts_init=True,
+        checkpoints="latest",
+        checkpoint_every=3,
+        export="latest",
+        updates=12,
+        measured=range(1, 13),
+        evaluations=(_greedy_eval("pilot_16k", 16384, every=3, at_start=True),),
+        recipe=Recipe(
+            layout=_FULL_LAYOUT,
+            fixed_reply_tokens=None,
+            config=_ftpo_config(16384, 1e-6, batch_size=64, cpu_offload=False),
+        ),
+        budget="40 H100s (cw-rno2a); 12 updates @ 16K, LR 1e-6",
+    ),
+    Preset(
+        name="doom-mixed-16k",
+        tasks=_FULL_TASKS,
+        held_out_tasks=_HELD_OUT,
+        model=_DEFAULT_MODEL,
+        seed=SEED,
+        sample_namespace="datasets/snowball-doom-ftpo",
+        wandb_entity="marin-community",
+        retention=SkyRLRetentionPolicy(resume_checkpoint_count=4),
+        tasks_input="optional",
+        accepts_init=True,
+        checkpoints="latest",
+        checkpoint_every=3,
+        export="latest",
+        updates=12,
+        measured=range(1, 13),
+        evaluations=(_greedy_eval("pilot_16k", 16384, every=3, at_start=True),),
+        recipe=Recipe(
+            layout=_FULL_LAYOUT,
+            fixed_reply_tokens=None,
+            config=_ftpo_config(16384, 1e-6, batch_size=64, cpu_offload=False),
+        ),
+        budget="40 H100s (cw-rno2a); 12 mixed updates @ 16K, LR 1e-6",
+    ),
+    Preset(
+        name="doom-long-32k",
+        tasks=_FULL_TASKS,
+        held_out_tasks=_HELD_OUT,
+        model=_DEFAULT_MODEL,
+        seed=SEED,
+        sample_namespace="datasets/snowball-doom-ftpo",
+        wandb_entity="marin-community",
+        retention=SkyRLRetentionPolicy(resume_checkpoint_count=4),
+        tasks_input="optional",
+        accepts_init=True,
+        checkpoints="latest",
+        checkpoint_every=1,
+        export="latest",
+        updates=4,
+        measured=range(1, 5),
+        evaluations=(_greedy_eval("pilot_32k", 32768, every=1, at_start=True),),
+        recipe=Recipe(
+            layout=_FULL_LAYOUT,
+            fixed_reply_tokens=None,
+            config=_ftpo_config(32768, 2e-7, batch_size=64, cpu_offload=True),
+        ),
+        budget="40 H100s (cw-rno2a); 4 updates @ 32K, LR 2e-7",
+    ),
+    Preset(
+        name="doom-eval-32k",
+        tasks=_SMOKE_TASKS,
+        held_out_tasks=_HELD_OUT,
+        model=_DEFAULT_MODEL,
+        seed=SEED,
+        sample_namespace="datasets/snowball-doom-ftpo",
+        wandb_entity="marin-community",
+        retention=SkyRLRetentionPolicy(resume_checkpoint_count=1),
+        tasks_input="optional",
+        accepts_init=True,
+        checkpoints="none",
+        export="none",
+        updates=0,
+        measured=range(1),
+        evaluations=(_greedy_eval("eval_32k", 32768),),
+        recipe=Recipe(
+            layout=_EVAL_LAYOUT,
+            fixed_reply_tokens=None,
+            config=_eval_config(32768),
+            training_plan=_SMOKE_PLAN,
+        ),
+        budget="8 H100s (BATCH, cw-rno2a); greedy 32K loop audit",
+    ),
+)
+
+SNOWBALL_DOOM = ModelPresets(
+    model="snowball",
+    presets=_PRESETS,
+    namespace="snowdoom",
+)
+
+
+def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, str, list[str]]:
+    """Strip --checkpoint-path / --checkpoint-name / --checkpoint-version before delegating to rl.main."""
+    checkpoint_path: str | None = None
+    checkpoint_name: str | None = None
+    checkpoint_version = "2026.12.19"
+    remaining: list[str] = []
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--checkpoint-path" and index + 1 < len(argv):
+            checkpoint_path = argv[index + 1]
+            index += 2
+        elif arg.startswith("--checkpoint-path="):
+            checkpoint_path = arg.split("=", 1)[1]
+            index += 1
+        elif arg == "--checkpoint-name" and index + 1 < len(argv):
+            checkpoint_name = argv[index + 1]
+            index += 2
+        elif arg.startswith("--checkpoint-name="):
+            checkpoint_name = arg.split("=", 1)[1]
+            index += 1
+        elif arg == "--checkpoint-version" and index + 1 < len(argv):
+            checkpoint_version = argv[index + 1]
+            index += 2
+        elif arg.startswith("--checkpoint-version="):
+            checkpoint_version = arg.split("=", 1)[1]
+            index += 1
+        else:
+            remaining.append(arg)
+            index += 1
+    return checkpoint_path, checkpoint_name, checkpoint_version, remaining
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    checkpoint_path, checkpoint_name, checkpoint_version, remaining = _extract_checkpoint_args(raw)
+    init = (
+        adopt_snowball_checkpoint(checkpoint_path, name=checkpoint_name, version=checkpoint_version)
+        if checkpoint_path is not None
+        else None
+    )
+    sys.argv = [sys.argv[0], *remaining]
+    return rl.main(SNOWBALL_DOOM, init=init)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
