@@ -395,6 +395,8 @@ VERIFIER_LOG_DIR = "/logs/verifier"
 VERIFIER_RECEIPT_PATH = f"{VERIFIER_LOG_DIR}/reward.json"
 VERIFIER_REWARD_PATH = f"{VERIFIER_LOG_DIR}/reward.txt"
 VERIFIER_CTRF_PATH = f"{VERIFIER_LOG_DIR}/ctrf.json"
+VERIFIER_UNVERIFIED_REWARD_PATH = f"{VERIFIER_LOG_DIR}/reward.unverified.txt"
+UNVERIFIED_REWARD_MESSAGE = "calibforge: positive reward withheld because the CTRF report executed no tests"
 VERIFIER_STDOUT_LOG = f"{VERIFIER_LOG_DIR}/test-stdout.txt"
 VERIFIER_STDOUT_TAIL_BYTES = 12288
 _UNSUPPORTED_BAKE = "requires_offline_bake_support:"
@@ -1071,6 +1073,16 @@ def agent_machine_test_wrapper(
         "    ''|*[!0-9]*) total=0; report=0 ;;\n"
         "    *) report=1 ;;\n"
         "  esac\n"
+        # A CTRF report that executed no tests cannot back a positive reward: withhold the
+        # reward so the grade becomes a missing-reward infrastructure error.
+        '  if [ "$report" -eq 1 ] && [ "$total" -eq 0 ] && ! printf \'%s\\n\' "$reward"'
+        " | grep -Eq '^(-.*|0*(\\.0*)?([eE][+-]?[0-9]+)?)$'; then\n"
+        "    receipt=0\n"
+        f"    mv {VERIFIER_REWARD_PATH} {VERIFIER_UNVERIFIED_REWARD_PATH}\n"
+        f"    echo '{UNVERIFIED_REWARD_MESSAGE}' >> {VERIFIER_STDOUT_LOG}\n"
+        "  fi\n"
+        "fi\n"
+        'if [ "$receipt" -eq 1 ]; then\n'
         '  printf \'{"reward": %s, "total": %s, "report": %s}\\n\' "$reward" "$total" "$report"'
         f" > {VERIFIER_RECEIPT_PATH}\n"
         f"{pytest_verdict}"
