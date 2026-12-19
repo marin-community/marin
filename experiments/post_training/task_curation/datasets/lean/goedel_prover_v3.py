@@ -1,13 +1,24 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""PrincetonPLI/Goedel-Prover-V3-train Lean 4 theorem-proving tasks.
+"""PrincetonPLI/Goedel-Prover-V3-train Lean 4 theorem-proving tasks (single-reply and agentic).
 
 Each upstream row is a proved Lean 4 agent trajectory where the statement lived in
-``/work/Main.lean`` inside the training sandbox. This converter extracts the unmodified
-``Main.lean`` from the first pre-edit inspection tool output on segment 0, freezes the
-protected declaration with ``statement_contract``, and grades proofs via Lean 4.34.0
-kernel replay (``proof_task``).
+``/work/Main.lean`` inside the training sandbox. Both variants extract the unmodified
+``Main.lean`` from the first pre-edit inspection tool output on segment 0 and freeze the
+protected declaration with ``statement_contract``:
+
+- **Single-reply (non-agentic)** (``goedel-prover-v3-{iter1,iter2}``, ``convert_goedel_prover_v3``):
+  emits a one-shot ``proof_task`` with no shell or Lean compiler, graded by ``lean_grade.py``
+  replaying the reply's last fenced Lean block. Its ``CurationRecipe.name`` and ``SourceInfo.id``
+  stay unchanged so released task IDs and artifact hashes remain stable; it is explicitly tagged
+  ``single-reply`` and ``non-agentic``.
+- **Agentic (compiler-interactive)** (``goedel-prover-v3-agentic-{iter1,iter2}``,
+  ``convert_goedel_prover_v3_agentic``): emits a shell ``workspace_task`` with the pinned
+  Lean v4.34.1 + Mathlib + ``lean-verify`` image, ``/work/Main.lean`` seeded with the frozen
+  statement and ``sorry``, one ``bash`` tool, and multi-turn compiler feedback, graded by
+  ``lean_workspace_grade.py`` on the final ``/work/Main.lean``. Applies the #13487 QC repair and
+  exclusion registry in ``goedel_qc_repair.py``.
 """
 
 import json
@@ -16,17 +27,29 @@ from pathlib import Path
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.answers import unsupported
+from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.lean.goedel_qc_repair import (
+    EXCLUSIONS,
+    REPAIRS,
+    repair_prefix,
+)
+from experiments.post_training.task_curation.datasets.lean.lean_grade import Contract
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEADING_OPTIONS,
+    LEAN_GRADER_MEMORY_MB,
     LEAN_PROOF_CONTROLS,
     proof_task,
     statement_contract,
+)
+from experiments.post_training.task_curation.datasets.lean.workspace import (
+    LEAN_DAYTONA_STORAGE_MB,
+    lean_workspace_task,
+    sorry_workspace_proof,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -142,11 +165,82 @@ def protected_target(data: dict[str, Any]) -> str | None:
     return target_match.group(1) if target_match else None
 
 
-def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
-    """Convert one segment-0 Goedel-Prover-V3 trajectory row into a Lean proof TaskSpec."""
+HEREDOC_WRITE_PATTERNS = (
+    re.compile(
+        r"cat\s+<<\s*['\"]?([A-Za-z0-9_]+)['\"]?\s*>\s*(?:/work/)?Main\.lean\s*\n(.*?)\n\1(?:\s|$)",
+        re.DOTALL,
+    ),
+    re.compile(
+        r"cat\s*>\s*(?:/work/)?Main\.lean\s*<<\s*['\"]?([A-Za-z0-9_]+)['\"]?\s*\n(.*?)\n\1(?:\s|$)",
+        re.DOTALL,
+    ),
+)
+
+
+LEAN_COMPILE_MAIN = re.compile(r"\blean\b[^\n]*Main\.lean")
+
+
+def _tool_result(content: Any) -> tuple[int | None, str]:
+    if not isinstance(content, str):
+        return None, ""
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError:
+        return None, content
+    if isinstance(parsed, dict):
+        rc = parsed.get("returncode")
+        out = parsed.get("output") if isinstance(parsed.get("output"), str) else ""
+        return (rc if isinstance(rc, int) else None), out
+    return None, content
+
+
+def extract_golden_main_lean(messages: list[dict[str, Any]]) -> str | None:
+    """Return the last unedited, clean-compiling ``Main.lean`` heredoc write from a proved trajectory."""
+    tool_results = {
+        msg.get("tool_call_id"): _tool_result(msg.get("content"))
+        for msg in messages
+        if msg.get("role") == "tool" and msg.get("tool_call_id")
+    }
+    last_heredoc: str | None = None
+    last_clean = False
+    for msg in messages:
+        if msg.get("role") != "assistant":
+            continue
+        for call in msg.get("tool_calls") or ():
+            command = _bash_command(call)
+            if not command:
+                continue
+            matched = False
+            for pattern in HEREDOC_WRITE_PATTERNS:
+                for match in pattern.finditer(command):
+                    last_heredoc = match.group(2)
+                    last_clean = False
+                    matched = True
+            if matched:
+                if LEAN_COMPILE_MAIN.search(command):
+                    rc, out = tool_results.get(call.get("id"), (None, ""))
+                    if rc == 0 and "error:" not in out and "declaration uses" not in out:
+                        last_clean = True
+                continue
+            if MAIN_LEAN_WRITE.search(command):
+                last_heredoc = None
+                last_clean = False
+            elif last_heredoc is not None and LEAN_COMPILE_MAIN.search(command):
+                rc, out = tool_results.get(call.get("id"), (None, ""))
+                if rc == 0 and "error:" not in out and "declaration uses" not in out:
+                    last_clean = True
+    return last_heredoc if (last_heredoc and last_clean and "sorry" not in last_heredoc) else None
+
+
+def _goedel_contract_and_evidence(
+    row: RawRow, *, apply_qc_repair: bool = False
+) -> tuple[Contract, str, dict[str, Any]] | ImportRejection:
+    """Extract the frozen statement contract, target name, and evidence for one segment-0 row."""
     data = row.data
     if data.get("key") in EVAL_OVERLAP:
         return unsupported("eval_overlap", "The row states a problem of the frozen Lean eval set")
+    if apply_qc_repair and row.id in EXCLUSIONS:
+        return source_defect("qc_excluded_reference", EXCLUSIONS[row.id])
     messages = data.get("messages")
     if not isinstance(messages, list):
         return unsupported("missing_messages", "Trajectory messages are missing")
@@ -158,6 +252,8 @@ def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpe
     if extracted is None:
         return unsupported("missing_main_lean", "Initial unmodified Main.lean was not found in pre-edit tool outputs")
     prefix, formal_statement = extracted
+    if apply_qc_repair and row.id in REPAIRS:
+        prefix = repair_prefix(prefix, REPAIRS[row.id])
 
     contract = statement_contract(prefix, formal_statement, target)
     if isinstance(contract, ImportRejection):
@@ -168,26 +264,62 @@ def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpe
         for key in ("task_id", "key", "task_source", "kind", "run", "group_id")
         if data.get(key) is not None
     }
+    return contract, target, evidence
+
+
+def convert_goedel_prover_v3(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+    """Convert one segment-0 Goedel-Prover-V3 row into a single-reply (non-agentic) Lean proof TaskSpec."""
+    extracted = _goedel_contract_and_evidence(row, apply_qc_repair=False)
+    if isinstance(extracted, ImportRejection):
+        return extracted
+    contract, target, evidence = extracted
     return proof_task(row, context, contract, f"Prove `{target}` in Lean 4.", evidence)
 
 
+def convert_goedel_prover_v3_agentic(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+    """Convert one segment-0 Goedel-Prover-V3 row into a compiler-interactive ``/work/Main.lean`` workspace task."""
+    extracted = _goedel_contract_and_evidence(row, apply_qc_repair=True)
+    if isinstance(extracted, ImportRejection):
+        return extracted
+    contract, target, evidence = extracted
+    return lean_workspace_task(row, context, contract, f"Prove `{target}` in Lean 4.", evidence)
+
+
+GOEDEL_AGENTIC_CONTROLS = Controls(
+    negative=sorry_workspace_proof,
+    memory_mb=LEAN_GRADER_MEMORY_MB,
+    storage_mb=LEAN_DAYTONA_STORAGE_MB,
+)
+
+
 def sources() -> list[RlDataSource[CurationRecipe]]:
-    return [
+    single_reply = [
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.PRINCETON_PLI,
                 upstream_dataset="Goedel-Prover-V3-train",
-                upstream_name=f"{REPO} · {iteration}",
+                upstream_name=f"{REPO} · {iteration} (single-reply)",
                 subset=iteration,
-                build_path="Lean kernel replay",
+                build_path="Lean kernel replay (single-reply)",
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 family="math-proof",
-                tags=("lean", "theorem-proving", "rlvr", "single-turn", "license:cc-by-sa-4.0"),
+                tags=(
+                    "lean",
+                    "theorem-proving",
+                    "rlvr",
+                    "single-turn",
+                    "single-reply",
+                    "non-agentic",
+                    "license:cc-by-sa-4.0",
+                ),
                 notes=(
-                    "Lean 4.34.0 + Mathlib v4.34.0 theorem-proving tasks extracted from "
-                    "PrincetonPLI/Goedel-Prover-V3-train trajectories; validation split held out."
+                    "Single-reply, non-agentic Lean 4.34.1 + Mathlib theorem-proving tasks (one-shot "
+                    "proof_task with no shell/compiler) extracted from PrincetonPLI/Goedel-Prover-V3-train "
+                    "trajectories; validation split held out. Recipe name and SourceInfo.id stay unchanged "
+                    "to preserve released task and artifact identity; see the @agentic variant for "
+                    "compiler-interactive /work/Main.lean workspace tasks."
                 ),
             ),
             config=CurationRecipe(
@@ -208,3 +340,49 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         )
         for iteration in ITERATIONS
     ]
+    agentic = [
+        RlDataSource(
+            pipeline=process_rows,
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                origin=SourceOrigin.PRINCETON_PLI,
+                upstream_dataset="Goedel-Prover-V3-train",
+                upstream_name=f"{REPO} · {iteration} (agentic)",
+                subset=iteration,
+                variant="agentic",
+                build_path="Lean kernel replay (agentic workspace)",
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                family="math-proof",
+                daytona_snapshot_count=1,
+                daytona_count_basis=(
+                    "Measured on Daytona RL (4 vCPU / 8 GiB / 10 GiB): agent and grader share one "
+                    "digest-pinned Lean v4.34.1 + Mathlib + lean-verify image"
+                ),
+                daytona_execution_failures=0,
+                tags=("lean", "theorem-proving", "rlvr", "agentic", "compiler", "license:cc-by-sa-4.0"),
+                notes=(
+                    "Compiler-interactive agentic Lean 4.34.1 + Mathlib workspace tasks (/work/Main.lean, "
+                    "bash tool, multi-turn lean -j1 Main.lean feedback) matching the Goedel-Prover-V3 SFT "
+                    "trace setup, with #13487 QC repairs and exclusions applied; graded by kernel replay "
+                    "on final /work/Main.lean in a separate clean grader machine (4 vCPU / 8 GiB / 10 GiB)."
+                ),
+            ),
+            config=CurationRecipe(
+                name=f"goedel-prover-v3-agentic-{iteration}",
+                source=HfSource(
+                    REPO,
+                    REVISION,
+                    (f"{iteration}/train.parquet",),
+                    SourceFormat.PARQUET,
+                    select=_is_initial_segment,
+                ),
+                convert=convert_goedel_prover_v3_agentic,
+                version="1",
+                intended_use=IntendedUse.TRAIN,
+                controls=GOEDEL_AGENTIC_CONTROLS,
+                grader=None,
+            ),
+        )
+        for iteration in ITERATIONS
+    ]
+    return [*single_reply, *agentic]

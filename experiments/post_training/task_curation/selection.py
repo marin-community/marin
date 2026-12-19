@@ -100,7 +100,9 @@ FAMILY_CATEGORIES = MappingProxyType(
         "calendar": "format",
         "competitive_coding": "coding",
         "curriculum_easy": "coding",
+        # Single-reply Lean proof family (e.g. goedel-prover-v3-single-reply, Goedel-LM/RL_dataset_V2).
         "goedel": "scientific_reasoning",
+        "goedel_agentic": "scientific_reasoning",
         "if_calendar": "format",
         "ifeval": "format",
         "math_tir": "scientific_reasoning",
