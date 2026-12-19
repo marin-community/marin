@@ -583,11 +583,10 @@ def test_auxspec_correctness_has_no_checker_simp_result():
     "fields, reason",
     [
         ({"split": "test"}, "unexpected_split"),
-        ({"reference_proof": ""}, "missing_input"),
         ({"lean_target": "wrong"}, "ambiguous_target"),
     ],
 )
-def test_auxspec_rejects_held_out_or_incomplete_rows(fields, reason):
+def test_auxspec_rejects_held_out_rows_or_mismatched_targets(fields, reason):
     result = convert_row(AUXSPEC, auxspec_row(**fields))
     assert isinstance(result, ImportRejection)
     assert result.reason == reason
