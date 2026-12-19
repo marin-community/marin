@@ -14,7 +14,8 @@ from haliax.partitioning import ResourceAxis
 from levanter.quantization import Fp8DotGeneralOp
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 
-from levanter.grad_accum import microbatched, microbatched_arrays
+from levanter.grad_accum import microbatched_arrays
+from levanter.named_grad_accum import microbatched
 from levanter.metrics import Metric, ReductionType
 from levanter.utils.types import LossAux
 from levanter.testing.devices import use_test_devices

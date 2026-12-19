@@ -7,6 +7,7 @@ from typing import Self, TypeVar
 
 import equinox as eqx
 import jax
+import jax.numpy as jnp
 
 T = TypeVar("T")
 
@@ -14,6 +15,11 @@ T = TypeVar("T")
 def is_arrayish(value) -> bool:
     """Treat arrays, abstract arrays and named arrays as whole parameter leaves."""
     return hasattr(value, "dtype") and hasattr(value, "shape")
+
+
+def is_inexact_arrayish(value) -> bool:
+    """Check for trainable dtypes on concrete and abstract array leaves."""
+    return is_arrayish(value) and jnp.issubdtype(value.dtype, jnp.inexact)
 
 
 class CustomGradientAccumulation(eqx.Module):
