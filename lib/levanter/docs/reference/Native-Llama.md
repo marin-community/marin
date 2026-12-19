@@ -20,3 +20,17 @@ the training entrypoint. Native checkpoints include model architecture and
 vocabulary metadata; restore validates those fields before constructing the
 explicitly sharded template. Metadata-free weight loading relies on the
 caller's complete vocabulary and architecture configuration.
+
+## Training with the array APIs
+
+The [base installation](../Installation.md#installing-as-a-library) supports
+`NativeLlamaConfig.build` and `NativeLlamaModel.next_token_loss` directly.
+Use `ArrayDataLoader` with a JAX `NamedSharding` for the leading batch axis.
+The [two-device example](https://github.com/marin-community/marin/blob/main/lib/levanter/scripts/check_native_llama.py)
+compares microbatch gradients with a full batch, applies an Adam update through
+`TrainerState`, saves a checkpoint and verifies that the restored state preserves
+parameter values and shardings.
+
+Install the `named` extra for the general training and evaluation entry points,
+the named model interface, and block RMS clipping. Native Llama does not support
+`xla_flash`, even with the `named` extra installed.
