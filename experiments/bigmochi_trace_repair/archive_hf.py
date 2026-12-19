@@ -135,7 +135,8 @@ def final_block_review(sample_hash: str, findings_hash: str) -> dict:
     rollout_ids = set(bank["rollout_ids"])
     if not bank.get("final") or not 100 <= len(rollout_ids) <= campaign.BLOCK_SIZE or len(rollout_ids) != bank["count"]:
         raise ValueError("the final block has invalid frozen membership")
-    sample = common.StoragePath(f"{common.OUTPUT}/spotcheck/block-03-final/sample.tar.gz").read_bytes()
+    review_name = bank.get("review_round", "block-03-final")
+    sample = common.StoragePath(f"{common.OUTPUT}/spotcheck/{review_name}/sample.tar.gz").read_bytes()
     if hashlib.sha256(sample).hexdigest() != sample_hash:
         raise ValueError("the sample differs from the independently checked archive")
     with tarfile.open(fileobj=io.BytesIO(sample), mode="r:gz") as archive:
@@ -146,6 +147,7 @@ def final_block_review(sample_hash: str, findings_hash: str) -> dict:
         raise ValueError("the verified sample is outside the frozen final block")
     return {
         "result": "100/100 PASS",
+        "round": review_name,
         "sample_sha256": sample_hash,
         "findings_sha256": findings_hash,
         "bank_sha256": hashlib.sha256(json.dumps(bank["rollout_ids"]).encode()).hexdigest(),

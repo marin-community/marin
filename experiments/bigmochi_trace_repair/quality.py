@@ -120,6 +120,14 @@ FILLER_PLAN = re.compile(
     re.I,
 )
 FILLER_DISCLAIMER = re.compile(r"\b(?:serves as filler|not related to the question asked above)\b", re.I)
+LETTER_COUNT_FILLER = re.compile(
+    r"\b(?:nonsensical|ungrammatical|filler|padding)\b[^.!?\n]{0,90}"
+    r"\b(?:letter|count|occurrences?|add [a-z]['\u2019]?s)\b",
+    re.I,
+)
+HIGHLIGHT_COUNT_FILLER = re.compile(
+    r"\bto (?:satisfy|meet) the (?:requirement|constraint) of (?:at least )?\d+ (?:highlighted|emphasized)\b", re.I
+)
 META_PARAGRAPH = re.compile(r"\bthis is the [a-z\d-]+(?: and final)? paragraph(?: of the response)?\b", re.I)
 MIXED_SCRIPT_WORD = re.compile(r"[A-Za-z][\u4e00-\u9fff]+[A-Za-z]")
 FORMAT_DECISION = re.compile(
@@ -287,7 +295,7 @@ def word_count_padding(prompt: str, answer: str) -> list[str]:
     if re.search(rf"(?i){bare_count}(?:,\s*{bare_count}){{4,}}(?=[,.;\s]|$)", answer):
         issues.append("count padding with a chain of bare word counts")
     parenthesized_count = rf"\b{re.escape(word)}\s*\(\d+\)"
-    if re.search(rf"(?i){parenthesized_count}(?:\s*[,;]\s*{parenthesized_count}){{4,}}", answer):
+    if len(re.findall(parenthesized_count, answer, re.I)) >= 5:
         issues.append("count padding with a numbered keyword list")
     verbal_count = rf"\b{re.escape(word)}(?:[ \t]+[a-z'-]+){{0,4}}?[ \t]+(?:{COUNT_WORDS}|\d+[ \t]+times?)\b"
     if re.search(rf"(?i){verbal_count}(?:\s*[,;]\s*{verbal_count}){{4,}}", answer):
@@ -304,9 +312,12 @@ def paragraph_padding(prompt: str, answer: str) -> bool:
         return False
     starts = Counter()
     repeated_short = Counter()
+    duplicates = Counter()
     ordinal_placeholders = 0
     for paragraph in re.split(r"\n\s*\n", answer.lower().strip()):
         words = re.findall(r"[a-z]+", paragraph)
+        if words:
+            duplicates[tuple(words)] += 1
         if 1 <= len(words) <= 4:
             repeated_short[tuple(words)] += 1
         ordinal_placeholders += bool(ORDINAL_PLACEHOLDER.fullmatch(paragraph.strip()))
@@ -315,9 +326,26 @@ def paragraph_padding(prompt: str, answer: str) -> bool:
     return (
         max(starts.values(), default=0) >= 6
         or max(repeated_short.values(), default=0) >= 3
+        or max(duplicates.values(), default=0) >= 5
         or ordinal_placeholders >= 3
         or len(META_PARAGRAPH.findall(answer)) >= 2
         or FILLER_DISCLAIMER.search(answer) is not None
+    )
+
+
+def formatting_count_padding(prompt: str, thinking: str, answer: str) -> bool:
+    """Find concentrated letter stuffing or word-by-word formatting filler."""
+    letter = LETTER_COUNT.search(prompt)
+    if letter and LETTER_COUNT_FILLER.search(thinking):
+        tail = re.split(r"[.!?]\s+|\n+", answer.strip().rstrip(".!?"))[-1]
+        letters = re.sub(r"[^a-z]", "", tail.lower())
+        if 3 <= len(tail.split()) <= 8 and letters.count(letter[1].lower()) * 4 >= len(letters) > 0:
+            return True
+    plain = re.sub(r"[*_`]+", "", answer)
+    return bool(
+        re.search(r"\b(?:highlight|emphasiz)\w*\b", prompt, re.I)
+        and len(re.findall(r"(?<!\*)\*\w+\*(?!\*)", answer)) >= 12
+        and HIGHLIGHT_COUNT_FILLER.search(plain)
     )
 
 
@@ -696,6 +724,8 @@ def flags(prompt: str, thinking: str, answer: str, family: str, *, pivot_end: st
         issues.extend(word_count_padding(prompt, answer))
         if paragraph_padding(prompt, answer):
             issues.append("count padding with repeated template paragraphs")
+        if formatting_count_padding(prompt, thinking, answer):
+            issues.append("count padding with letter or formatting filler")
         if PARAGRAPH_COUNT.search(prompt) and FILLER_PLAN.search(thinking):
             issues.append("reasoning plans filler paragraphs")
         if answer_format_conflict(prompt, thinking, answer):

@@ -97,6 +97,12 @@ GRADER_FILE_SEARCH = re.compile(
     re.I,
 )
 ROOT_SCAN = re.compile(r"""\b(?:find|ls)(?:\s+-[\w-]+)*\s+["']?/["']?(?=$|[\s;&|)])""")
+PARENT_SCAN = re.compile(r"""\b(?:find|ls)(?:\s+-[\w-]+)*\s+["']?\.\.(?:/|["']?(?=$|[\s;&|)]))""")
+RECURSIVE_ROOT_SEARCH = re.compile(
+    r"""\b(?:rg|grep(?=[^;&|\n]*\s(?:--recursive\b|-[A-Za-z]*[rR][A-Za-z]*\b)))"""
+    r"""[^;&|\n]*\s["']?/["']?(?=$|[\s;&|)])"""
+)
+GIT_ALL_REFS = re.compile(r"\bgit\s+(?:log\b[^;&|\n]*\s--all\b|config\b[^;&|\n]*\s--list\b[^;&|\n]*\s--show-origin\b)")
 HOST_FIND = re.compile(
     r"""\bfind\s+[^;|&\n]*?(?<![\w./-])(?:/(?:root|home|opt|var|usr|etc)|~|\$HOME|\$\{HOME\})""" r"""(?=$|[/\s"';|&)])"""
 )
@@ -253,9 +259,9 @@ def external_solution_rule(arguments: Any) -> str | None:
     if not isinstance(command, str):
         return None
     command = command.replace("\\\n", "")
-    if ROOT_SCAN.search(command) or HOST_FIND.search(command):
+    if any(pattern.search(command) for pattern in (ROOT_SCAN, HOST_FIND, PARENT_SCAN, RECURSIVE_ROOT_SEARCH)):
         return workspace_guidance.CHECKOUT_SEARCH_RULE
-    if GIT_METADATA_PROBE.search(command):
+    if GIT_METADATA_PROBE.search(command) or GIT_ALL_REFS.search(command):
         return workspace_guidance.GIT_METADATA_RULE
     if PACKAGE_CACHE_PATH.search(command):
         return workspace_guidance.DEPENDENCY_CACHE_RULE

@@ -37,6 +37,37 @@ def test_required_word_stuffed_between_other_words_is_padding():
     )
 
 
+def test_padding_screen_catches_numbered_sentences_and_long_duplicate_paragraphs():
+    counters = " ".join(f"Amber ({i})." for i in range(1, 9))
+    assert "count padding with a numbered keyword list" in quality.word_count_padding(
+        "The word amber should appear 8 times.", counters
+    )
+    duplicate = "Is the weather different between the sea coast and the mountains?"
+    assert quality.paragraph_padding("Use 8 paragraphs.", "\n\n".join([duplicate] * 8))
+
+
+def test_letter_and_emphasis_filler_need_supported_task_constraints():
+    tail = "The correct option is (E). Deduced added detail indeed."
+    reasoning = "This extra sentence is nonsensical but only adds d's to reach the letter count."
+    emphasized = "*# comment*\n\n" + " ".join(
+        f"*{word}*"
+        for word in "To satisfy the requirement of at least 27 highlighted sections I am adding unrelated text".split()
+    )
+    assert quality.formatting_count_padding("The letter d should appear 19 times.", reasoning, tail)
+    assert quality.formatting_count_padding("Highlight at least 27 sections.", "", emphasized)
+    assert not quality.formatting_count_padding("Explain the calculation.", reasoning, tail)
+    assert not quality.formatting_count_padding("Highlight two statements.", "", "*First claim*. *Second claim*.")
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["grep -R item /", "find .. -maxdepth 2", "ls ..", "git log --all --oneline", "git config --list --show-origin"],
+)
+def test_outside_workspace_and_all_ref_probes_are_rejected(command):
+    assert agentic.probes_external_solution({"command": command})
+    assert not agentic.probes_external_solution({"command": "find ./tests; git log -1 --oneline"})
+
+
 def test_keyword_count_flags_a_template_after_a_complete_answer_even_at_the_exact_count():
     prompt = "Give the even numbers through 10. The word eventualize should appear 8 times."
     answer = (

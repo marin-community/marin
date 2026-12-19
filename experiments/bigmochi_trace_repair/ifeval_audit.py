@@ -4,7 +4,9 @@
 """Recheck accepted IFEval checkpoints for structural keyword padding."""
 
 import argparse
+import io
 import json
+import tarfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from time import sleep
@@ -177,15 +179,71 @@ def freeze_block3() -> None:
         sleep(90)
 
 
-def freeze_final_block3() -> None:
+def freeze_final_block3(defects: frozenset[str] = frozenset(), round_number: int = 1) -> None:
     """Freeze the exhausted campaign remainder for independent review."""
     report = json.loads(common.StoragePath(campaign.STRUCTURAL_PADDING_AUDIT).read_text())
     banks = block_membership()
     if set(report["excluded"]) & (banks["block1_approved"] | banks["block2_released"]):
         raise ValueError("the earlier releases still contain a structural padding exclusion")
     waves = json.loads(common.StoragePath(f"{campaign.ROOT}/plan.json").read_text())["waves"]
+    previous_draw = set()
+    quarantine = set(defects)
+    review_name = "block-03-final"
+    if defects:
+        bank = json.loads(common.StoragePath(f"{campaign.ROOT}/block-03/bank.json").read_text())
+        if not defects <= set(bank["rollout_ids"]):
+            raise ValueError("independently confirmed defects must be members of the frozen block")
+        for number in range(2, round_number):
+            previous_bank = common.StoragePath(
+                f"{campaign.ROOT}/block-03/bank-before-block-03-final-review-{number:02d}.json"
+            )
+            quarantine.update(set(json.loads(previous_bank.read_text())["rollout_ids"]) - set(bank["rollout_ids"]))
+        review_name = f"block-03-final-review-{round_number:02d}"
+        for number in range(1, round_number):
+            previous_name = "block-03-final" if number == 1 else f"block-03-final-review-{number:02d}"
+            sample = common.StoragePath(f"{common.OUTPUT}/spotcheck/{previous_name}/sample.tar.gz").read_bytes()
+            with tarfile.open(fileobj=io.BytesIO(sample), mode="r:gz") as archive:
+                with archive.extractfile("manifest.json") as manifest:
+                    previous_draw.update(row["rollout_id"] for row in json.load(manifest)["rows"])
+        if not defects <= previous_draw:
+            raise ValueError("independently confirmed defects must appear in the earlier review samples")
+        counts = Counter()
+        scanned = set()
+        detected = set()
+        for path in sorted(set(bank["checkpoint_by_rollout"].values())):
+            for row in common.jsonl_gz(path):
+                rollout = row["rollout_id"]
+                if bank["checkpoint_by_rollout"].get(rollout) != path:
+                    continue
+                scanned.add(rollout)
+                if issues := block1.admissibility_issues(row):
+                    counts.update(issues)
+                    detected.add(rollout)
+        if scanned != set(bank["rollout_ids"]):
+            raise ValueError("the final bank changed during the defect sweep")
+        quarantine.update(detected)
+        print(
+            "FINAL_DEFECT_SWEEP",
+            json.dumps(
+                {
+                    "scanned": len(scanned),
+                    "quarantined": len(quarantine),
+                    "reviewed_detected": len(defects & detected),
+                    "reasons": counts,
+                }
+            ),
+            flush=True,
+        )
     if not campaign.collect_block(
-        3, len(waves), 16, allow_partial=True, available_checkpoints=True, final_campaign=True
+        3,
+        len(waves),
+        16,
+        allow_partial=True,
+        available_checkpoints=True,
+        final_campaign=True,
+        final_review=review_name,
+        quarantine=frozenset(quarantine),
+        previous_draw=frozenset(previous_draw),
     ):
         raise ValueError("the final block contains no eligible repairs")
 
@@ -234,12 +292,16 @@ if __name__ == "__main__":
     operation.add_argument("--final-block3", action="store_true")
     operation.add_argument("--report-final", action="store_true")
     operation.add_argument("--replace-block2", action="store_true")
+    parser.add_argument("--review-round", type=int, default=1)
+    parser.add_argument("--quarantine", action="append", default=[])
     args = parser.parse_args()
     configure_coreweave_s3()
     if args.freeze_block3:
         freeze_block3()
     elif args.final_block3:
-        freeze_final_block3()
+        if bool(args.quarantine) != (args.review_round > 1):
+            parser.error("A fresh final review round requires the prior review's defective rollout IDs")
+        freeze_final_block3(frozenset(args.quarantine), args.review_round)
     elif args.report_final:
         report_final()
     elif args.replace_block2:

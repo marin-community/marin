@@ -631,12 +631,15 @@ def collect_block(
     allow_partial: bool,
     available_checkpoints: bool = False,
     final_campaign: bool = False,
+    final_review: str = "block-03-final",
+    quarantine: frozenset[str] = frozenset(),
+    previous_draw: frozenset[str] = frozenset(),
 ) -> bool:
     """Pack a global output block and verify a mixed-family sample."""
     plan = json.loads(common.StoragePath(f"{ROOT}/plan.json").read_text())
     if not 1 <= waves <= len(plan["waves"]) or number < 2:
         raise ValueError("invalid output block or number of completed waves")
-    used = set()
+    used = set(quarantine)
     for path, key in (("final-bank.json", "rollout_ids"), ("final-bank-revalidation.json", "kept")):
         bank = common.StoragePath(f"{block1.ROOT}/{path}")
         if bank.exists():
@@ -704,12 +707,19 @@ def collect_block(
             final=True,
             status="independent_review_required",
             checkpoint_by_rollout=checkpoint_by_rollout,
+            review_round=final_review,
         )
     if target.exists() and json.loads(target.read_text()) != manifest:
-        raise ValueError("the requested block already has a different frozen membership")
+        current = json.loads(target.read_text())
+        if not final_campaign or not quarantine or current["status"] != "independent_review_required":
+            raise ValueError("the requested block already has a different frozen membership")
+        prior_name = current.get("review_round", "block-03-final")
+        common.StoragePath(f"{prefix}/bank-before-{final_review}.json").write_text(json.dumps(current))
+        print("FINAL_BLOCK_REPLACED", json.dumps({"previous_round": prior_name, "old_count": current["count"]}))
     target.write_text(json.dumps(manifest))
     print("CAMPAIGN_BLOCK_FROZEN", json.dumps({"block": number, "count": len(rows), "families": by_family}), flush=True)
-    package_review(rows, f"block-{number:02d}-final", FINAL_SEED + number - 1, workers)
+    review = final_review if final_campaign else f"block-{number:02d}-final"
+    package_review(rows, review, FINAL_SEED + number - 1, workers, excluded=previous_draw)
     return True
 
 
