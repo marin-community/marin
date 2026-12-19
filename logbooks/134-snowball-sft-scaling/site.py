@@ -37,8 +37,8 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 logger = logging.getLogger(__name__)
 
 POLICY = "marin-2026-12-10"
+OCTOBER_POLICY = "marin-2026-11-20-trial"
 RECORDS_ROOT = "s3://marin-us-east-02a/marin/evals"
-RUN_PREFIX = f"policy-{POLICY}"
 STUDY_ROOT = "s3://marin-rno2a/marin/experiments/sftscale134"
 BUILD_ROOT = f"{STUDY_ROOT}/site-v1"
 PHASE1_RECORDS = f"{STUDY_ROOT}/evals-eos-v1"
@@ -105,6 +105,84 @@ BENCHMARK_TITLES = {
     "swebench-pro-hard": "SWE-bench Pro HARD",
     "swebench-science": "SWE-bench Science",
 }
+# The 25 evaluations of the October policy the lane approximates with marin-2026-11-20-trial.
+OCTOBER_BENCHMARKS = (
+    "gpqa-diamond",
+    "mmlu-pro",
+    "triviaqa",
+    "truthfulqa",
+    "boolq",
+    "piqa",
+    "winogrande",
+    "aime24",
+    "math500",
+    "olympiadbench",
+    "gsm8k-0shot",
+    "nupa",
+    "humanevalplus",
+    "mbppplus",
+    "cruxeval",
+    "mrcr",
+    "mrcr-32k",
+    "mrcr-65k",
+    "ifbench",
+    "financebench",
+    "tb2-recovery",
+    "ot-tblite-recovery",
+    "swebench-verified",
+    "ds-1000-local",
+    "bfclparity-pi",
+)
+OCTOBER_TITLES = {
+    "gpqa-diamond": "GPQA Diamond",
+    "mmlu-pro": "MMLU-Pro",
+    "triviaqa": "TriviaQA",
+    "truthfulqa": "TruthfulQA",
+    "boolq": "BoolQ",
+    "piqa": "PIQA",
+    "winogrande": "WinoGrande",
+    "aime24": "AIME24",
+    "math500": "MATH-500",
+    "olympiadbench": "OlympiadBench",
+    "gsm8k-0shot": "GSM8K (0-shot)",
+    "nupa": "NUPA",
+    "humanevalplus": "HumanEval+",
+    "mbppplus": "MBPP+",
+    "cruxeval": "CruxEval",
+    "mrcr": "MRCR",
+    "mrcr-32k": "MRCR 32k",
+    "mrcr-65k": "MRCR 65k",
+    "ifbench": "IFBench",
+    "financebench": "FinanceBench",
+    "tb2-recovery": "Terminal-Bench 2.1",
+    "ot-tblite-recovery": "OT-TBLite",
+    "swebench-verified": "SWE-bench Verified",
+    "ds-1000-local": "DS-1000",
+    "bfclparity-pi": "BFCL (Pi)",
+}
+TITLES = {**BENCHMARK_TITLES, **OCTOBER_TITLES}
+
+
+@dataclass(frozen=True)
+class Policy:
+    """One eval policy, its run-id prefix and its benchmark ids."""
+
+    key: str
+    heading: str
+    benchmarks: tuple[str, ...]
+
+    @property
+    def run_prefix(self) -> str:
+        return f"policy-{self.key}"
+
+
+POLICIES = (
+    Policy(POLICY, "December policy (marin-2026-12-10)", BENCHMARKS),
+    Policy(OCTOBER_POLICY, "October policy (marin-2026-11-20-trial)", OCTOBER_BENCHMARKS),
+)
+COLUMNS = [(policy, benchmark) for policy in POLICIES for benchmark in policy.benchmarks]
+TOTAL_POLICY_EVALS = len(COLUMNS)
+
 MRCR_BINS = (8192, 16384, 32768, 65536)
 MRCR_NEEDLES = (2, 4, 8)
 RUN_ID_SUFFIX = re.compile(r"-[0-9a-f]{16,}-[0-9a-f]{8,}-a\d+$")
@@ -132,6 +210,7 @@ PHASE3_AGENTIC_BENCHES = {
     "paperbench": "paperbench",
 }
 PHASE3_SIZES = {"max": 91630, "6": 6177}
+HEADLINE_ORDER = ("base-1005", "snowball-v01", "p1-n31623", "p3-pooled-nmax", "packed", "pls-replay", "pls-eot")
 
 
 @dataclass(frozen=True)
@@ -284,10 +363,10 @@ def list_child_directories(stem: str) -> list[str]:
     return names
 
 
-def split_run_id(run_id: str) -> tuple[str, str]:
+def split_run_id(run_id: str, policy: Policy) -> tuple[str, str]:
     """Split ``{policy}-{model}-{benchmark}-{hash}-a{n}`` into its model and benchmark names."""
-    stem = RUN_ID_SUFFIX.sub("", run_id).removeprefix(f"{RUN_PREFIX}-")
-    for benchmark in sorted(BENCHMARKS, key=len, reverse=True):
+    stem = RUN_ID_SUFFIX.sub("", run_id).removeprefix(f"{policy.run_prefix}-")
+    for benchmark in sorted(policy.benchmarks, key=len, reverse=True):
         if stem.endswith(f"-{benchmark}"):
             return stem.removesuffix(f"-{benchmark}"), benchmark
     return stem, ""
@@ -309,14 +388,13 @@ def _stem(serving_name: str) -> str:
     return serving_name if serving_name.endswith("*") else f"{serving_name}-"
 
 
-def discover_policy_runs() -> dict[str, list[str]]:
-    """Return ``{run directory: [record.json uris]}`` for every December-policy run of a study model."""
-    stems = [f"{RECORDS_ROOT}/{RUN_PREFIX}-{_stem(model.serving_name)}" for model in MODELS if model.serving_name]
-    runs: dict[str, list[str]] = {}
+def discover_policy_runs(policy: Policy) -> list[str]:
+    """Every run directory of one policy for a model in the study."""
+    stems = [f"{RECORDS_ROOT}/{policy.run_prefix}-{_stem(model.serving_name)}" for model in MODELS if model.serving_name]
+    runs: list[str] = []
     with ThreadPoolExecutor(max_workers=len(stems)) as pool:
         for directories in pool.map(list_child_directories, stems):
-            for directory in directories:
-                runs.setdefault(directory, []).append(f"{directory}/record.json")
+            runs.extend(directories)
     return runs
 
 
@@ -371,13 +449,13 @@ def failure_note(benchmark: str, record_id: str, kind: str, detail: str, created
     }
 
 
-def score_model(run_directories: list[str]) -> dict[str, Any]:
-    """Score every stored run of one model and keep the best-covered record per benchmark."""
+def score_model(run_directories: list[str], policy: Policy) -> dict[str, Any]:
+    """Score every stored run of one model under one policy, keeping the best-covered record per benchmark."""
     failures: list[dict[str, Any]] = []
     succeeded: list[tuple[str, EvalRunRecord]] = []
     for directory in sorted(run_directories):
-        name, benchmark = split_run_id(directory.rsplit("/", 1)[-1])
-        if benchmark not in BENCHMARKS:
+        name, benchmark = split_run_id(directory.rsplit("/", 1)[-1], policy)
+        if benchmark not in policy.benchmarks:
             failures.append(failure_note("", directory, "unparsed run", f"run id names model {name!r}"))
             continue
         try:
@@ -545,28 +623,38 @@ def read_phase1_lane(dose: int) -> dict[str, dict[str, Any]]:
 def build_snapshot() -> dict[str, Any]:
     """Discover and score every stored result for the study, producing the page's input document."""
     configure_coreweave_s3()
-    runs = discover_policy_runs()
-    by_model: dict[str, list[str]] = {}
+    by_model: dict[str, dict[str, list[str]]] = {policy.key: {} for policy in POLICIES}
     unclaimed: dict[str, list[str]] = {}
-    for directory in runs:
-        name, benchmark = split_run_id(directory.rsplit("/", 1)[-1])
-        model = model_for_name(name)
-        if model is None:
-            unclaimed.setdefault(name, []).append(directory)
-        elif benchmark in BENCHMARKS:
-            by_model.setdefault(model.key, []).append(directory)
+    discovered = 0
+    for policy in POLICIES:
+        for directory in discover_policy_runs(policy):
+            discovered += 1
+            name, benchmark = split_run_id(directory.rsplit("/", 1)[-1], policy)
+            model = model_for_name(name)
+            if model is None:
+                unclaimed.setdefault(name, []).append(directory)
+            elif benchmark in policy.benchmarks:
+                by_model[policy.key].setdefault(model.key, []).append(directory)
     models = []
     for model in MODELS:
-        scored = score_model(by_model.get(model.key, []))
-        summary: dict[str, str] = {}
-        for failure in scored["policy_failures"]:
-            if failure["benchmark"] in scored["policy"] or failure["benchmark"] in summary:
-                continue
-            summary[failure["benchmark"]] = (
-                f"{failure['kind']} failed; no usable result"
-                if not failure["superseded"]
-                else f"{failure['kind']} failed, superseded"
-            )
+        policies: dict[str, dict[str, Any]] = {}
+        for policy in POLICIES:
+            scored = score_model(by_model[policy.key].get(model.key, []), policy)
+            summary: dict[str, str] = {}
+            for failure in scored["policy_failures"]:
+                if failure["benchmark"] in scored["policy"] or failure["benchmark"] in summary:
+                    continue
+                summary[failure["benchmark"]] = (
+                    f"{failure['kind']} failed; no usable result"
+                    if not failure["superseded"]
+                    else f"{failure['kind']} failed, superseded"
+                )
+            policies[policy.key] = {
+                "cells": scored["policy"],
+                "failures": scored["policy_failures"],
+                "failure_summary": summary,
+                "runs": len(by_model[policy.key].get(model.key, [])),
+            }
         entry: dict[str, Any] = {
             "key": model.key,
             "label": model.label,
@@ -575,17 +663,16 @@ def build_snapshot() -> dict[str, Any]:
             "location": model.location,
             "note": model.note,
             "pending": model.pending,
-            "discovered_runs": len(by_model.get(model.key, [])),
-            **scored,
-            "failure_summary": summary,
+            "policies": policies,
+            "policy_evals": sum(len(policies[policy.key]["cells"]) for policy in POLICIES),
             "lane": read_phase1_lane(model.phase1_dose) if model.phase1_dose is not None else read_phase3_lane(model),
         }
         models.append(entry)
     return {
         "generated_at": datetime.now(UTC).astimezone(EASTERN).strftime("%Y-%m-%d %H:%M:%S %Z"),
-        "policy": POLICY,
+        "policies": [policy.key for policy in POLICIES],
         "records_root": RECORDS_ROOT,
-        "discovered_runs": len(runs),
+        "discovered_runs": discovered,
         "unclaimed_model_names": sorted(unclaimed),
         "models": models,
     }
@@ -594,38 +681,41 @@ def build_snapshot() -> dict[str, Any]:
 def report_lines(snapshot: dict[str, Any]) -> list[str]:
     """Render a compact, log-readable inventory so a result can be checked without storage access."""
     lines = [
-        f"generated={snapshot['generated_at']} policy={snapshot['policy']} "
+        f"generated={snapshot['generated_at']} policies={snapshot['policies']} "
         f"run_directories={snapshot['discovered_runs']}",
         f"unclaimed_model_names={snapshot['unclaimed_model_names']}",
     ]
     seen: set[str] = set()
     for model in snapshot["models"]:
+        counts = " ".join(f"{key.split('-')[-1]}={len(model['policies'][key]['cells'])}" for key in snapshot["policies"])
         lines.append(
-            f"{model['key']:<20} runs={model['discovered_runs']:<3} policy_cells={len(model['policy']):<2} "
-            f"lane_cells={len(model['lane']):<2} failures={len(model['policy_failures'])}"
+            f"{model['key']:<20} policy_evals={model['policy_evals']:>2}/{TOTAL_POLICY_EVALS} {counts} "
+            f"lane_cells={len(model['lane'])}"
         )
-        for benchmark in BENCHMARKS:
-            cell = model["policy"].get(benchmark)
-            if cell is None:
-                continue
-            score = "None" if cell["score"] is None else f"{100 * cell['score']:.2f}"
-            stop = "None" if cell["length_stop"] is None else f"{cell['length_stop']:.4f}"
-            lines.append(
-                f"  {benchmark:<26} score={score:>6}% valid={cell['scored']}/{cell['attempted']} "
-                f"pop={cell['population']} len_stop={stop} sealed={int(cell['sealed'])} "
-                f"metric={cell['metric']} run={cell['run_id']}"
-            )
-            if benchmark not in seen:
-                seen.add(benchmark)
-                mrcr = sorted(name for name in cell["groups"] if name.startswith("cell="))
+        for policy_key in snapshot["policies"]:
+            block = model["policies"][policy_key]
+            for benchmark in next(p.benchmarks for p in POLICIES if p.key == policy_key):
+                cell = block["cells"].get(benchmark)
+                if cell is None:
+                    continue
+                score = "None" if cell["score"] is None else f"{100 * cell['score']:.2f}"
+                stop = "None" if cell["length_stop"] is None else f"{cell['length_stop']:.4f}"
                 lines.append(
-                    f"    group_metrics={len(cell['groups'])}" + (" mrcr_cells=" + ",".join(mrcr) if mrcr else "")
+                    f"  {benchmark:<26} score={score:>6}% valid={cell['scored']}/{cell['attempted']} "
+                    f"pop={cell['population']} len_stop={stop} sealed={int(cell['sealed'])} "
+                    f"metric={cell['metric']} run={cell['run_id']}"
                 )
-        for failure in model["policy_failures"][:8]:
-            lines.append(
-                f"  ! {failure['benchmark']:<24} {failure['kind']:<22} "
-                f"superseded={int(failure['superseded'])} {failure['detail'][:120]}"
-            )
+                if benchmark not in seen:
+                    seen.add(benchmark)
+                    mrcr = sorted(name for name in cell["groups"] if name.startswith("cell="))
+                    lines.append(
+                        f"    group_metrics={len(cell['groups'])}" + (" mrcr_cells=" + ",".join(mrcr) if mrcr else "")
+                    )
+            for failure in block["failures"][:8]:
+                lines.append(
+                    f"  ! {policy_key.split('-')[-1]}/{failure['benchmark']:<22} {failure['kind']:<22} "
+                    f"superseded={int(failure['superseded'])} {failure['detail'][:110]}"
+                )
         for name, cell in model["lane"].items():
             score = "None" if cell["score"] is None else f"{100 * cell['score']:.2f}"
             lines.append(
@@ -665,17 +755,19 @@ def _cell_html(
     *,
     badge: str = "partial",
     show_stop: bool = True,
+    divider: bool = False,
 ) -> str:
     """Render one policy cell: score, valid/total coverage, length-stop rate and its trace links.
 
     A cell with no usable number stays a bare dash; the reason lives in the tooltip only.
     """
+    edge = " div" if divider else ""
     if cell is None:
         title = escape(reason) if reason else "not run yet"
-        return f'<td class="missing" data-sort="-1" title="{title}">—</td>'
+        return f'<td class="missing{edge}" data-sort="-1" title="{title}">—</td>'
     if cell["score"] is None:
         title = f"{cell['metric']} unavailable; {cell['scored']}/{cell['attempted']} attempts graded"
-        return f'<td class="missing" data-sort="-1" title="{escape(title)}">—</td>'
+        return f'<td class="missing{edge}" data-sort="-1" title="{escape(title)}">—</td>'
     stop = ""
     if show_stop and cell["length_stop"] is not None and cell["length_stop"] >= 0.005:
         stop = (
@@ -689,7 +781,7 @@ def _cell_html(
         f'<a href="{_filer(cell["results"])}" title="{escape(cell["results"])}">filer</a></span>'
     )
     return (
-        f'<td data-sort="{cell["score"]:.6f}"{_heat(cell["score"], low, high)}>'
+        f'<td class="cell{edge}" data-sort="{cell["score"]:.6f}"{_heat(cell["score"], low, high)}>'
         f'<span class="score" title="{escape(cell["metric"])} over {cell["scored"]} graded attempts">'
         f'{_percent(cell["score"])}</span>'
         f'<span class="meta">{cell["scored"]}/{cell["attempted"]}{seal}</span>'
@@ -704,8 +796,9 @@ def _model_cell(model: dict[str, Any]) -> str:
         target = model["location"] if "://" in model["location"] else f"https://huggingface.co/{model['location']}"
         kind = "export" if "://" in model["location"] else "model card"
         links.append(f'<a href="{escape(target)}">{kind}</a>')
-    if model["policy"]:
-        newest = max(model["policy"].values(), key=lambda cell: cell["finished_at"])
+    cells = [cell for policy in POLICIES for cell in model["policies"][policy.key]["cells"].values()]
+    if cells:
+        newest = max(cells, key=lambda cell: cell["finished_at"])
         links.append(f'<a href="{_filer(newest["results"])}" title="Latest run results">latest results</a>')
     lane_sources = [cell["source"] for cell in model["lane"].values()]
     if lane_sources:
@@ -726,63 +819,81 @@ LEGEND = (
 )
 
 
-def _column_ranges(models: list[dict[str, Any]], benchmarks: tuple[str, ...]) -> dict[str, tuple[float, float]]:
-    """Per-benchmark score extremes across the rendered rows."""
+def _column_ranges(
+    models: list[dict[str, Any]], columns: list[tuple[Policy, str]]
+) -> dict[tuple[str, str], tuple[float, float]]:
+    """Per-column score extremes across the rendered rows, keyed by policy and benchmark."""
     ranges = {}
-    for benchmark in benchmarks:
+    for policy, benchmark in columns:
         values = [
-            model["policy"][benchmark]["score"]
+            model["policies"][policy.key]["cells"][benchmark]["score"]
             for model in models
-            if (cell := model["policy"].get(benchmark)) is not None and cell["score"] is not None
+            if (cell := model["policies"][policy.key]["cells"].get(benchmark)) is not None and cell["score"] is not None
         ]
-        ranges[benchmark] = (min(values), max(values)) if values else (0.0, 1.0)
+        ranges[(policy.key, benchmark)] = (min(values), max(values)) if values else (0.0, 1.0)
     return ranges
 
 
-def _score_table(models: list[dict[str, Any]], column: str, title: str, note: str, legend: str = "") -> str:
-    """Render one sortable model-by-benchmark matrix."""
-    head = "".join(
-        f'<th scope="col" class="bench" data-type="num">{escape(BENCHMARK_TITLES[name])}</th>' for name in BENCHMARKS
+def _table_head() -> tuple[str, str]:
+    """The two-row header: one group per policy, then one cell per benchmark, with a divider."""
+    groups = "".join(
+        f'<th scope="col" class="group{" div" if index else ""}" colspan="{len(policy.benchmarks)}">'
+        f"{escape(policy.heading)}</th>"
+        for index, policy in enumerate(POLICIES)
     )
-    ranges = _column_ranges(models, BENCHMARKS)
+    benches = "".join(
+        f'<th scope="col" class="bench{" div" if benchmark == policy.benchmarks[0] else ""}">'
+        f"{escape(TITLES[benchmark])}</th>"
+        for policy, benchmark in COLUMNS
+    )
+    return groups, benches
+
+
+def _score_table(models: list[dict[str, Any]], column: str, title: str, note: str, legend: str = "") -> str:
+    """Render one sortable matrix over every benchmark of both policies."""
+    groups, benches = _table_head()
+    ranges = _column_ranges(models, COLUMNS)
     rows = []
     for model in models:
         cells = []
-        for benchmark in BENCHMARKS:
-            cell = model["policy"].get(benchmark)
-            reason = model["pending"] or model["failure_summary"].get(benchmark, "")
+        for policy, benchmark in COLUMNS:
+            block = model["policies"][policy.key]
+            cell = block["cells"].get(benchmark)
+            reason = model["pending"] or block["failure_summary"].get(benchmark, "")
+            first = benchmark == policy.benchmarks[0]
             if column == "score":
-                low, high = ranges[benchmark]
-                cells.append(_cell_html(cell, reason, low, high))
+                low, high = ranges[(policy.key, benchmark)]
+                cells.append(_cell_html(cell, reason, low, high, divider=first))
             elif column == "stop":
-                cells.append(_stop_html(cell))
+                cells.append(_stop_html(cell, divider=first))
             else:
-                cells.append(_coverage_html(cell))
+                cells.append(_coverage_html(cell, divider=first))
         rows.append(f"<tr>{_model_cell(model)}{''.join(cells)}</tr>")
     if not rows:
-        rows = [
-            f'<tr><td class="missing" colspan="{len(BENCHMARKS) + 1}">No model has a stored result here yet.</td></tr>'
-        ]
+        rows = [f'<tr><td class="missing" colspan="{len(COLUMNS) + 1}">No model has a stored result here yet.</td></tr>']
     return (
         f'<section><h2>{escape(title)}</h2>{legend}<p class="note">{note}</p>'
-        f'<div class="scroll"><table class="grid sortable"><thead><tr><th scope="col" class="model">Model</th>'
-        f'{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>'
+        f'<div class="scroll"><table class="grid sortable"><thead><tr><th class="model"></th>{groups}</tr>'
+        f'<tr><th scope="col" class="model">Model</th>{benches}</tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div></section>'
     )
 
 
-def _stop_html(cell: dict[str, Any] | None) -> str:
+def _stop_html(cell: dict[str, Any] | None, divider: bool = False) -> str:
     """Render the length-stop share of one policy cell's graded attempts."""
+    edge = " div" if divider else ""
     if cell is None or cell["length_stop"] is None:
-        return '<td class="missing" data-sort="-1">—</td>'
-    return f'<td data-sort="{cell["length_stop"]:.6f}">{_percent(cell["length_stop"], 1)}</td>'
+        return f'<td class="missing{edge}" data-sort="-1">—</td>'
+    return f'<td class="cell{edge}" data-sort="{cell["length_stop"]:.6f}">{_percent(cell["length_stop"], 1)}</td>'
 
 
-def _coverage_html(cell: dict[str, Any] | None) -> str:
+def _coverage_html(cell: dict[str, Any] | None, divider: bool = False) -> str:
     """Render one policy cell's graded/attempted coverage."""
+    edge = " div" if divider else ""
     if cell is None:
-        return '<td class="missing" data-sort="-1">—</td>'
+        return f'<td class="missing{edge}" data-sort="-1">—</td>'
     return (
-        f'<td data-sort="{cell["scored"]}">{cell["scored"]}/{cell["attempted"]}'
+        f'<td class="cell{edge}" data-sort="{cell["scored"]}">{cell["scored"]}/{cell["attempted"]}'
         f'<span class="meta">of {cell["population"] if cell["population"] is not None else "?"} assigned</span></td>'
     )
 
@@ -798,19 +909,19 @@ def _mrcr_table(models: list[dict[str, Any]]) -> str:
         values = [
             value
             for model in models
-            if (cell := model["policy"].get("mrcr")) is not None
+            if (cell := model["policies"][POLICY]["cells"].get("mrcr")) is not None
             and (value := cell["groups"].get(f"cell={b}_{n}needle/accuracy")) is not None
         ]
         ranges[(b, n)] = (min(values), max(values)) if values else (0.0, 1.0)
     overall_values = [
         cell["score"]
         for model in models
-        if (cell := model["policy"].get("mrcr")) is not None and cell["score"] is not None
+        if (cell := model["policies"][POLICY]["cells"].get("mrcr")) is not None and cell["score"] is not None
     ]
     overall_range = (min(overall_values), max(overall_values)) if overall_values else (0.0, 1.0)
     rows = []
     for model in models:
-        cell = model["policy"].get("mrcr")
+        cell = model["policies"][POLICY]["cells"].get("mrcr")
         values = cell["groups"] if cell else {}
         tds = []
         for b, n in columns:
@@ -884,7 +995,7 @@ def _lane_table(
     if not rows:
         rows = [f'<tr><td class="missing" colspan="{len(columns) + 1}">No frozen verdicts stored yet.</td></tr>']
     return (
-        f'<section><h2>{escape(heading)}</h2>{LEGEND}<p class="note">{note}</p>'
+        f'<section><h2>{escape(heading)}</h2><p class="note">{note}</p>'
         f'<div class="scroll"><table class="grid sortable"><thead><tr><th scope="col" class="model">Model</th>'
         f'{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>'
     )
@@ -897,47 +1008,53 @@ def _tail(uri: str, keep: int = 3) -> str:
 
 
 def _sources(models: list[dict[str, Any]]) -> str:
-    """Render the per-model evidence: record, archive and sealed-verdict paths with Filer links."""
+    """Render the per-model evidence: every policy cell's record and archive, plus the frozen verdicts."""
     blocks = []
     for model in models:
         entries = []
-        for benchmark in BENCHMARKS:
-            cell = model["policy"].get(benchmark)
-            if cell is None:
-                continue
-            entries.append(
-                f"<tr><td>{escape(BENCHMARK_TITLES[benchmark])}</td>"
-                f'<td><a href="{_filer(cell["record"])}">{escape(cell["record"])}</a></td>'
-                f'<td><a href="{_filer(cell["results"])}">{escape(cell["results"])}</a></td>'
-                f'<td>{escape(cell["finished_at"])}</td></tr>'
-            )
+        for policy in POLICIES:
+            block = model["policies"][policy.key]
+            for benchmark in policy.benchmarks:
+                cell = block["cells"].get(benchmark)
+                if cell is None:
+                    continue
+                entries.append(
+                    f"<tr><td>{escape(policy.heading.split(' (')[0])}</td>"
+                    f"<td>{escape(TITLES[benchmark])}</td>"
+                    f'<td><a href="{_filer(cell["record"])}" title="{escape(cell["record"])}">record</a></td>'
+                    f'<td><a href="{_filer(cell["results"])}" title="{escape(cell["results"])}">rollouts</a></td>'
+                    f'<td class="when">{escape(cell["finished_at"])}</td></tr>'
+                )
         for name, cell in model["lane"].items():
             entries.append(
-                f"<tr><td>{escape(PHASE3_LANE_TITLES.get(name, PHASE1_LANE_TITLES.get(name, name)))} (frozen)</td>"
+                "<tr><td>lane cohort</td>"
+                f"<td>{escape(PHASE3_LANE_TITLES.get(name, PHASE1_LANE_TITLES.get(name, name)))}</td>"
                 f'<td><a href="{_filer(cell["source"])}" title="{escape(cell["source"])}">verdict</a></td>'
                 f"<td></td><td></td></tr>"
             )
         failures = "".join(
             f'<li title="{escape(failure["detail"])}">'
-            f'{escape(BENCHMARK_TITLES.get(failure["benchmark"], failure["benchmark"]))} — '
+            f'{escape(TITLES.get(failure["benchmark"], failure["benchmark"]))} — '
             f'{escape(failure["kind"])}'
             f'{" (superseded)" if failure["superseded"] else ""}</li>'
-            for failure in model["policy_failures"]
+            for policy in POLICIES
+            for failure in model["policies"][policy.key]["failures"]
         )
+        policy_runs = sum(model["policies"][policy.key]["runs"] for policy in POLICIES)
         blocks.append(
             f"<details><summary>{escape(model['label'])}"
-            f'<span class="sub">{len(model["policy"])} December-policy runs, '
-            f'{len(model["lane"])} frozen verdicts</span>'
+            f'<span class="sub">{model["policy_evals"]}/{TOTAL_POLICY_EVALS} policy evals from '
+            f"{policy_runs} runs, {len(model['lane'])} frozen verdicts</span>"
             f"</summary>"
             + (
                 f'<p class="note">{escape(model["note"])} Stored under '
-                f'<code class="path" title="{escape(model["location"])}">{escape(_tail(model["location"]))}</code>.</p>'
+                f"<code>{escape(_tail(model['location']))}</code>.</p>"
                 if model["location"]
                 else ""
             )
             + (
-                f'<table class="plain"><thead><tr><th>Benchmark</th><th>record.json</th><th>archived rollouts</th>'
-                f'<th>record created (UTC)</th></tr></thead><tbody>{"".join(entries)}</tbody></table>'
+                '<table class="plain"><thead><tr><th>Policy</th><th>Benchmark</th><th>record</th>'
+                f'<th>archived rollouts</th><th>created (UTC)</th></tr></thead><tbody>{"".join(entries)}</tbody></table>'
                 if entries
                 else '<p class="note">No stored runs yet.</p>'
             )
@@ -973,6 +1090,9 @@ table.grid th, table.grid td {
 table.grid thead th {
   position: sticky; top: 0; z-index: 2; background: #f8fafc; font-weight: 600; cursor: pointer;
 }
+table.grid thead tr:nth-child(2) th { top: 33px; }
+table.grid thead th.group { text-align: center; letter-spacing: 0.01em; background: #eef2f7; }
+table.grid th.div, table.grid td.div { border-left: 2px solid #94a3b8; }
 table.grid thead th:hover { background: #eef2ff; }
 table.grid th.model { position: sticky; left: 0; z-index: 3; text-align: left; min-width: 230px; background: #fff; }
 table.grid thead th.model { z-index: 4; }
@@ -1009,56 +1129,65 @@ footer {
 
 def render_page(snapshot: dict[str, Any], site_version: str) -> str:
     """Render the single-file results page."""
-    models = snapshot["models"]
-    policy_models = [model for model in models if model["policy"]]
-    pending_models = [model for model in models if not model["policy"] and model["pending"]]
-    phase1_models = [model for model in models if model["phase"] in ("Base", "Phase 1")]
-    phase3_models = [model for model in models if model["phase"] == "Phase 3"]
-    policy_note = (
-        f"Policy <code>{POLICY}</code>: 17 chat and 6 agentic benchmarks at full item sets and trial counts. "
-        "Each cell shows the benchmark's primary metric over graded attempts, then graded/attempted, then the "
-        "length-stop share of those attempts when it is non-zero. A cell is marked <em>partial</em> below 90% "
-        "valid attempts (#10197). <em>pending</em> means no stored December-policy run exists yet."
+    by_key = {model["key"]: model for model in snapshot["models"]}
+    ordered = [by_key[key] for key in HEADLINE_ORDER if key in by_key]
+    ordered += [model for model in snapshot["models"] if model["key"] not in HEADLINE_ORDER]
+    policy_models = [model for model in ordered if model["policy_evals"]]
+    pending_models = [model for model in ordered if not model["policy_evals"] and model["pending"]]
+    phase1_models = [model for model in ordered if model["phase"] in ("Base", "Phase 1")]
+    phase3_models = [model for model in ordered if model["phase"] == "Phase 3"]
+    matrix_note = (
+        f"The 48 evals: the 23 benchmarks of <code>{POLICY}</code> then the 25 of "
+        f"<code>{OCTOBER_POLICY}</code> (which approximates the October 2026 policy, #10197). "
+        "Each cell is the benchmark's primary metric over graded attempts, then graded/attempted, then the "
+        "share of attempts cut off at the token limit when it is non-zero. A cell is marked <em>partial</em> "
+        "below 90% valid attempts (#10197); an em dash means no stored record for that model and benchmark."
+    )
+    appendix = (
+        '<details class="appendix"><summary>Lane cohorts (partial fragments, not policy evals)</summary>'
+        '<p class="note">These are the lane\'s own partial cohorts, sealed while the study ran: they are '
+        "fragments of a handful of benchmarks, not policy evaluations, and are not comparable to either "
+        "policy matrix above. They are kept for the scaling story only.</p>"
+        + _lane_table(
+            phase1_models,
+            PHASE1_LANE,
+            PHASE1_LANE_TITLES,
+            "Phase 1 within-recipe cohort (frozen seals)",
+            "100 SWE-100 tasks, 123 BFCL, 60 AIME and Terminal-Bench, mean over scored trials. The base row's "
+            "Terminal-Bench cell is the full 89-task cohort (250/267); the trained rows ran a two-task diagnostic, "
+            "which the denominator shows.",
+        )
+        + _lane_table(
+            phase3_models,
+            PHASE3_LANE,
+            PHASE3_LANE_TITLES,
+            "Phase 3 long-CoT and agentic cohorts (frozen seals)",
+            "1,596 IMO-AnswerBench attempts, 480 IMO-ProofBench, 1,000 HealthBench items, 445 TB2.1, "
+            "472 SWE-bench Science, 642 SWE-bench Pro V2 and 60 PaperBench grades per model. Scores are the "
+            "sealed verdicts, not a rescore; the cohorts never recorded cut-off counts. Unsealed cells keep "
+            "their coverage and are marked.",
+        )
+        + "</details>"
     )
     body = [
-        _score_table(policy_models, "score", "December policy scores", policy_note, LEGEND),
+        _score_table(policy_models, "score", "Policy scores", matrix_note, LEGEND),
         _score_table(
             policy_models,
             "coverage",
             "Coverage (graded / attempted)",
-            "Denominators for the table above. "
-            "A benchmark can score lightly covered without being wrong: infrastructure errors are excluded "
-            "from both the numerator and the denominator.",
+            "Denominators for the matrix above. A benchmark can score lightly covered without being wrong: "
+            "infrastructure errors are excluded from both the numerator and the denominator.",
         ),
         _score_table(
             policy_models,
             "stop",
-            "Length stops",
-            "Share of graded attempts that hit the reply token cap "
-            "(131,072 for chat benchmarks, 32,768 per turn for agent turns). High length stops on a weak score "
-            "usually mean the model could not finish, not that it answered wrongly.",
+            "Cut off by the token limit",
+            "Share of graded attempts that hit the reply token cap (131,072 for chat benchmarks, 32,768 per "
+            "turn for agent turns). A high share on a weak score usually means the model could not finish, "
+            "not that it answered wrongly.",
         ),
         _mrcr_table(policy_models),
-        _lane_table(
-            phase1_models,
-            PHASE1_LANE,
-            PHASE1_LANE_TITLES,
-            "Earlier policy — Phase 1 within-recipe cohort (pre-December)",
-            "The frozen seals the lane published before the December policy: 100 SWE-100 tasks, 123 BFCL, 60 AIME and "
-            "Terminal-Bench, mean over scored trials. The base row's Terminal-Bench cell is the full 89-task cohort "
-            "(250/267); the trained rows ran a two-task diagnostic under the same seal, which the denominator shows. "
-            "These columns are not comparable to the December policy above.",
-        ),
-        _lane_table(
-            phase3_models,
-            PHASE3_LANE,
-            PHASE3_LANE_TITLES,
-            "Earlier policy — Phase 3 long-CoT and agentic cohorts (pre-December)",
-            "The #10197 verdicts the lane sealed for the long-CoT and agentic cohorts: 1,596 IMO-AnswerBench attempts, "
-            "480 IMO-ProofBench, 1,000 HealthBench items, 445 TB2.1, 472 SWE-bench Science, 642 SWE-bench Pro V2 and "
-            "60 PaperBench grades per model. Scores are those sealed verdicts, not a rescore; cut-off counts were not "
-            "recorded in these cohorts. Unsealed cells keep their coverage and are marked.",
-        ),
+        appendix,
     ]
     if pending_models:
         body.insert(
@@ -1082,12 +1211,13 @@ def render_page(snapshot: dict[str, Any], site_version: str) -> str:
 <h1>{escape(SITE_TITLE)}</h1>
 <p class="lede">Marin-logbooks <a href="https://github.com/marin-community/marin-logbooks/issues/134">#134</a>:
 within-recipe agentic SFT data scaling on Snowball, the packed Snowball capstone, and the long-context arms.
-Generated from the eval records and frozen seals in storage; nothing here is transcribed from a chat report.</p>
+Generated from the eval records in storage; nothing here is transcribed from a chat report.</p>
 <p class="lede">Last updated <strong>{escape(snapshot["generated_at"])}</strong> ·
 site version <code>{escape(site_version)}</code> ·
-{len(policy_models)} model rows, {len(pending_models)} awaiting first results.</p>
+{len(policy_models)} model rows, {TOTAL_POLICY_EVALS} eval columns per row ({len(BENCHMARKS)} December,
+{len(OCTOBER_BENCHMARKS)} October), {len(pending_models)} models awaiting first results.</p>
 {"".join(body)}
-{_sources(models)}
+{_sources(ordered)}
 <footer>
 Re-generate with <code>rerun.sh</code> from
 <code>~/Documents/experiments/active/sftscale134-site</code>; its STATUS.md has the exact command.
@@ -1096,10 +1226,11 @@ Scores are recomputed from archived graded attempts; <code>record.canonical_metr
 </footer>
 <script>
 document.querySelectorAll("table.sortable").forEach(function (table) {{
-  var headers = Array.from(table.tHead.rows[0].cells);
+  var headerRow = table.tHead.rows[table.tHead.rows.length - 1];
   var body = table.tBodies[0];
-  headers.forEach(function (th, index) {{
+  Array.from(headerRow.cells).forEach(function (th) {{
     if (th.classList.contains("model")) return;
+    var index = th.cellIndex;
     var ascending = true;
     th.addEventListener("click", function () {{
       var rows = Array.from(body.rows);
@@ -1127,14 +1258,19 @@ def validate_page(page: str) -> None:
     if len(grids) != 6:
         raise ValueError(f"Expected six result matrices, rendered {len(grids)}")
     for grid in grids:
-        rows = re.findall(r"<tr>.*?</tr>", grid, re.S)
-        head = len(re.findall(r"<th[\s>]", rows[0]))
-        for row in rows[1:]:
+        body = re.search(r"<tbody>(.*?)</tbody>", grid, re.S)
+        if body is None:
+            raise ValueError("A matrix has no body")
+        rows = re.findall(r"<tr>.*?</tr>", body.group(1), re.S)
+        if not rows:
+            raise ValueError("A matrix body is empty")
+        head = len(re.findall(r"<t[hd][\s>]", rows[0]))
+        for row in rows:
             if "colspan=" in row:
                 continue
             cells = len(re.findall(r"<t[hd][\s>]", row))
             if cells != head:
-                raise ValueError(f"Row has {cells} cells against a {head}-cell header: {row[:160]}")
+                raise ValueError(f"Row has {cells} cells against a {head}-cell row: {row[:160]}")
     visible = re.sub(r"<script>.*?</script>", "", page, flags=re.S)
     if re.search(r">(None|nan|NaN)<|\bnan%", visible):
         raise ValueError("Rendered page leaks a missing value")
