@@ -263,6 +263,7 @@ def _postgres_network_policies() -> list[dict[str, Any]]:
                         "from": [
                             _namespace_peer(MARINA_NAMESPACE),
                             _namespace_peer(GRAFANA_NAMESPACE),
+                            _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(POSTGRES_NAMESPACE),
                         ],
                         "ports": [{"protocol": "TCP", "port": POSTGRES_PORT}],
@@ -476,10 +477,10 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
       is the only egress allow policy.
     - `loom`: ingress on `loom_port` only from `traefik`; egress allows DNS (53 to
       `kube-system`), public internet (`0.0.0.0/0` excluding RFC1918 and link-local),
-      `openbao:8200`, and `iris-hub:10000` — blocking K8s API server, `postgres`, and
+      `openbao:8200`, `iris-hub:10000`, and `postgres:5432` — blocking K8s API server and
       `iris` pods.
     - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
-      TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG operator
+      TCP 5432 from `marina`, `grafana`, `loom`, and `postgres`, and TCP 9443 to CNPG operator
       admission webhooks; egress allows self, DNS, TCP 6443 (unscoped by CIDR so pods can reach
       the cluster's Kubernetes API endpoints), `openbao:8200`, and public HTTPS (443 excluding
       RFC1918 and link-local) for Barman S3 backups.
@@ -633,6 +634,10 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                     {
                         "to": [_namespace_peer(IRIS_HUB_NAMESPACE)],
                         "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
+                    },
+                    {
+                        "to": [_namespace_peer(POSTGRES_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": POSTGRES_PORT}],
                     },
                 ],
             },
