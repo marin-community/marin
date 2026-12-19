@@ -5,12 +5,12 @@
 
 The archive's verifier (``tests/verifier.py``, run by ``tests/test.sh``) accepts any schedule that
 meets the final event constraints. It needs only the Python standard library (the source ran it in
-``python:3.11-slim``), so it runs as archived with the grader packages (``GRADER_PACKAGES``). The
-archive asks for the calendar in ``/app/answer.txt``; the task asks for it in the reply, which the
-runtime writes to that file for the verifier. The task declares a JSON value answer, so the runtime asks
-for the list alone: the verifier scores 0 for a list that has prose around it
-and no Markdown fence. A source witness (``solution/answer.json``) is the
-golden control; an archive whose witness is not a nonempty JSON list of events is a source defect.
+``python:3.11-slim``), so it runs with the grader packages (``GRADER_PACKAGES``), changed only in
+its event-name comparison (below). The archive asks for the calendar in ``/app/answer.txt``; the task
+asks for it in the reply, which the runtime writes to that file for the verifier. The task declares a
+JSON value answer, so the runtime asks for the list alone: the verifier scores 0 for a list that has
+prose around it and no Markdown fence. A source witness (``solution/answer.json``) is the golden control;
+an archive whose witness is not a nonempty JSON list of events is a source defect.
 
 The archived verifier compares event names after NFC and whitespace folding only. The source's synthetic
 conversations spell one name with a non-breaking hyphen (U+2011) in one turn and an ASCII hyphen or another case
