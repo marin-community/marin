@@ -14,6 +14,7 @@ from iris.cluster.types import JobName
 from iris.rpc import controller_pb2
 from omegaconf import OmegaConf
 
+import cloud.iris.iris_backend as launcher
 from cloud.iris import launch
 from cloud.iris.export_hf_checkpoint import ExportJobSpec, checkpoint_export_launch_config
 from cloud.iris.launch_config import load_launch_config
@@ -51,6 +52,8 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     requests = []
     monkeypatch.setenv("HF_TEST_KEY", "test-extra-credential")
     monkeypatch.setenv("UNRELATED_SECRET", "must-not-forward")
+    for provider in launcher.OPTIONAL_PROVIDER_CREDENTIALS:
+        monkeypatch.delenv(provider, raising=False)
 
     class ControllerStub:
         def __init__(self, *, address, **kwargs):

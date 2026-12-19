@@ -113,7 +113,14 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     monkeypatch.setenv("TRAIN_TEST_KEY", "train-test")
     monkeypatch.setenv("EVAL_TEST_KEY", "eval-test")
     monkeypatch.setenv("JUDGE_TEST_KEY", "judge-test")
-    submitted = {}
+    submitted = _record_submission(tmp_path, monkeypatch)
+    assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
+    assert set(submitted["egress_allow"]) == {*DAYTONA_EGRESS, "api.together.ai"}
+
+
+def _record_submission(tmp_path, monkeypatch) -> dict:
+    """Capture the submitted job arguments through a fake client and project root."""
+    submitted: dict = {}
 
     def submit(**kwargs):
         submitted.update(kwargs)
@@ -125,8 +132,7 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
 
     monkeypatch.setattr(launcher, "submission_client", submission_client)
     monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
-    assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
-    assert set(submitted["egress_allow"]) == {*DAYTONA_EGRESS, "api.together.ai"}
+    return submitted
 
 
 def _mount_secrets(tmp_path, monkeypatch, values, *, openbao=()):
@@ -202,18 +208,7 @@ def test_child_launch_submits_no_secret_values(tmp_path, monkeypatch):
         openbao=("DAYTONA_RL_API_KEY", "JUDGE_TEST_KEY", "MARIN_TEMP_PREFIX"),
     )
     _child_job(monkeypatch)
-    submitted = {}
-
-    def submit(**kwargs):
-        submitted.update(kwargs)
-        return SimpleNamespace(job_id="/user/smoke")
-
-    @contextmanager
-    def submission_client(*_args):
-        yield SimpleNamespace(submit=submit), None
-
-    monkeypatch.setattr(launcher, "submission_client", submission_client)
-    monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
+    submitted = _record_submission(tmp_path, monkeypatch)
     backend = launcher.IrisBackend(forward_env=("MARIN_TEMP_PREFIX",))
     assert backend.launch(config_path).job_state == "submitted"
 

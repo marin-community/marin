@@ -764,10 +764,9 @@ def task_environment(
 ) -> TaskEnvironment:
     """Build the child job environment, delivering OpenBao credentials through inherited refs.
 
-    Iris injects IRIS_TASK_ID / IRIS_NUM_TASKS / IRIS_ADVERTISE_HOST per task
-    automatically. Credentials this process fetched from OpenBao stay out of the
-    submitted map: the non-isolated child inherits the parent's ``secret_refs`` and
-    re-fetches those keys at startup.
+    Credentials this process fetched from OpenBao stay out of the submitted map: the
+    non-isolated child inherits the parent's ``secret_refs`` and re-fetches those keys
+    at startup.
     """
     env_vars: dict[str, str] = {}
     # Forward runtime.task_env; launcher-owned rendezvous and secret values below
