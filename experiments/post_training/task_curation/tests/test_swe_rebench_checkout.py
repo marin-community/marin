@@ -11,14 +11,19 @@ import shlex
 import subprocess
 import tomllib
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from marin.execution.lazy import run
 from pydantic import ValidationError
+from taskcompendium.models import AgentMachine, ScriptGrader, TaskSpec
+from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
+from experiments.post_training.task_curation.campaign import CampaignRuntime
+from experiments.post_training.task_curation.config import InputOverrides, PipelineOptions
 from experiments.post_training.task_curation.datasets.swe_rebench_v2 import (
     checkout,
     grader_warmup,
@@ -29,8 +34,16 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2 import (
 PROJECT_URL = "https://github.com/vaskoz/dailycodingproblem-go"
 # The fixture's native test command, which leaves a marker when the grader warm-up runs it.
 WARMUP_MARKER_COMMAND = '[ -z "${WARMUP_MARKER:-}" ] || touch "$WARMUP_MARKER"'
-# setpriv needs root; the stub drops its options and runs the command as the current user.
-SETPRIV_STUB = 'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\nexport -f setpriv\n'
+# Simulate the grader user and deadline in the fixture shell. The workspace copy still runs the
+# real test command, while user-level cleanup stays inside the fixture directory.
+GRADER_COMMAND_STUBS = (
+    'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\n'
+    'timeout() { shift 3; "$@"; }\n'
+    "chown() { :; }\n"
+    "pkill() { :; }\n"
+    "find() { :; }\n"
+    "export -f setpriv timeout\n"
+)
 IMAGE = "cr.hf.co/open-athena/swe-rebench-go@sha256:" + "1" * 64
 
 
@@ -255,15 +268,15 @@ def test_repaired_setup_blocks_reference_fix_and_preserves_base_ancestry(tmp_pat
     assert _git("diff", "--name-only", cwd=repaired_checkout) == "README.md"
 
 
-def test_sealed_task_lowers_legacy_wrapper_to_non_leaking_checkout(tmp_path, upstream_fixture: UpstreamFixture):
-    legacy_wrapper = _archived_task(upstream_fixture.base)
-    lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
+def test_lowered_base_only_wrapper_preserves_checkout_and_warms_grader(tmp_path, upstream_fixture: UpstreamFixture):
+    row = repair_release.repaired_row(_release_row(_archived_task(upstream_fixture.base)))
+    lowered = sealed.base_only_sealed_task(row["task_spec"])
     (checkout_cmd,) = (cmd for cmd in lowered.environment_requirements.setup_commands if "git fetch" in cmd)
 
     repaired_checkout = tmp_path / "lowered-checkout"
     marker = tmp_path / "warmup-ran"
     subprocess.run(
-        ["bash", "-c", SETPRIV_STUB + checkout_cmd.replace("/testbed", '"$CHECKOUT"')],
+        ["bash", "-c", GRADER_COMMAND_STUBS + checkout_cmd.replace("/testbed", '"$CHECKOUT"')],
         env={**upstream_fixture.env_base, "CHECKOUT": str(repaired_checkout), "WARMUP_MARKER": str(marker)},
         check=True,
     )
@@ -282,6 +295,47 @@ def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
     repaired_row = repair_release.repaired_row(_release_row(legacy_wrapper))
     lowered_again = sealed.sealed_task(repaired_row["task_spec"])
     assert lowered_again.environment_requirements.setup_commands == lowered.environment_requirements.setup_commands
+
+
+def test_december_release_exports_only_base_only_tasks_outside_eval_repositories(tmp_path, monkeypatch):
+    base = "a" * 40
+    kept = repair_release.repaired_row(_release_row(_archived_task(base)))
+    eval_wrapper = _archived_task(base, setup_command=_legacy_setup_command(base, "https://github.com/Django/django"))
+    held_out = repair_release.repaired_row(_release_row({**eval_wrapper, "id": "eval-overlap"}))
+    published = tmp_path / "tasks.parquet"
+    pq.write_table(pa.Table.from_pylist([kept, held_out]), published)
+    (declared,) = sealed.sources()
+    config = replace(declared.config, expected_rows=2, sha256=hashlib.sha256(published.read_bytes()).hexdigest())
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+
+    source = replace(declared, config=config)
+    options = PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime(), InputOverrides(root=str(tmp_path)))
+    artifact = run(sealed.import_sealed_release(source, options))[0]
+    manifest = json.loads(Path(artifact.result.evidence["manifest"]).read_text())
+    assert (manifest["input_rows"], manifest["converted_rows"], manifest["admitted_rows"]) == (2, 1, 1)
+    assert manifest["rejections"] == {"eval_repo_overlap": 1}
+    normalized = pq.read_table(artifact.result.outputs["normalize"]).to_pylist()
+    assert normalized[1]["task_json"] is None
+    assert normalized[1]["normalization_reason"] == "eval_repo_overlap"
+    assert "swe-bench-verified" in normalized[1]["normalization_detail"]
+    (admitted,) = pq.read_table(artifact.result.outputs["final"]).to_pylist()
+    task = TaskSpec.model_validate_json(admitted["task_json"])
+    assert task.id == json.loads(kept["task_spec"])["id"]
+    assert isinstance(task.grader, ScriptGrader)
+    assert (task.grader.placement, task.grader.argv) == (AgentMachine(), ("bash", "/tests/test.sh"))
+    assert checkout.base_only_repository(task.environment_requirements.setup_commands[-1]) == PROJECT_URL.removeprefix(
+        "https://github.com/"
+    )
+
+
+def test_december_release_rejects_a_wrapper_with_a_different_archived_checkout():
+    wrapper = _archived_task("a" * 40)
+    wrapper["environment_requirements"]["setup_commands"] = [
+        checkout.repaired_bash_setup(_legacy_setup_command("a" * 40))
+    ]
+    with pytest.raises(ValueError, match="Archived setup differs"):
+        sealed.base_only_sealed_task(json.dumps(wrapper))
 
 
 @pytest.mark.parametrize(
@@ -338,7 +392,7 @@ def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(t
     )
     source_input = base64.b64decode(_source_input(test_command, "export TEST_ENV='a b'\n"))
     monkeypatch.setattr(grader_warmup, "TESTBED", str(workspace))
-    script = SETPRIV_STUB + grader_warmup.warmup_script(grader_warmup.native_grader_test(source_input))
+    script = GRADER_COMMAND_STUBS + grader_warmup.warmup_script(grader_warmup.native_grader_test(source_input))
 
     cargo_home = tmp_path / "cargo"
     cargo_home.mkdir()

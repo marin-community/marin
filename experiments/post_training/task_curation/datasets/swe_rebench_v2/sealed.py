@@ -3,17 +3,16 @@
 
 """Sealed SWE-rebench-V2.1 repaired cohort declaration.
 
-Each published row wraps a Harbor package that only a Harbor trial grades: the package rides as
-verifier resources and the task has no grader. The import rewrites legacy full-clone solver
-checkouts to base-only checkouts before lowering the package into a task Marin runs and grades:
-the package's setup files go to the agent's machine and ``tests/test.sh`` grades on that machine.
+Each published row wraps a Harbor package. Verify its base-only checkout before lowering the
+package to a TaskSpec that grades with ``tests/test.sh`` on the agent's machine.
 """
 
 # Build provenance: the atlas-env-audit branch at 71f91c2cd0 builds and seals this cohort through
 # datasets/repair_releases.py and ingest_stages/configs/swe-rebench-sealed-receipt-binding.json. The
 # 2026-12-07 release rewrites each package's setup to an explicit `bash -c` command on that branch,
 # which is unmerged, so no in-repo producer revision can be pinned here. The 2026-12-11 release is
-# the 2026-12-07 release with each task's base image on cr.hf.co at the same digest.
+# the 2026-12-07 release with each task's base image on cr.hf.co at the same digest. The
+# 2026-12-14 release rebuilds the December 11 wrappers with repair_release.py.
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,14 +20,20 @@ from tempfile import TemporaryDirectory
 import tomlkit
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
+from taskcompendium.convert.answers import unsupported
 from taskcompendium.importers.harbor.config import parse_task_config
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import NoGrader, TaskSpec
+from taskcompendium.pipeline.models import ImportRejection
 from taskcompendium.runtime.resources import write_resources
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
-from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import ensure_base_only_setup
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import (
+    base_only_repository,
+    ensure_base_only_setup,
+)
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.eval_overlap import benchmarks_by_repository
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warmup import (
     SOURCE_INPUT,
     native_grader_test,
@@ -37,18 +42,36 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warm
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261211-v1"
-RELEASE_REVISION = "2e60e03b38381e916f7a57c05b25e4ce5d98de9c"
+RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261214-v1"
+RELEASE_REVISION = "df763db003929e47baa9a67befa79690b77634e4"
+RELEASE_SHA256 = "0225c0a24dda592bb9b7197a4323e65c3f8b0305d13aa4488ed79c1ccf8e7105"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
-RECIPE_VERSION = "2026.12.11.3"
+RECIPE_VERSION = "2026.12.19.1"
 COUNT = 7207
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
 
 
 def sealed_task(document: str) -> TaskSpec:
-    """A sealed row's Harbor package, lowered to a task with the package's own grader and machine size."""
+    """Lower an archived Harbor package for consumers that still read older releases."""
+    return _lower_sealed_task(TaskSpec.model_validate_json(document))
+
+
+def base_only_sealed_task(document: str) -> TaskSpec:
+    """Lower a released wrapper only if both copies of its setup use the same base-only checkout."""
     wrapper = TaskSpec.model_validate_json(document)
+    environment = wrapper.environment_requirements
+    if environment is None or len(environment.setup_commands) != 1:
+        raise ValueError(f"Expected one released SWE-rebench setup command: {wrapper.id}")
+    (command,) = environment.setup_commands
+    try:
+        base_only_repository(command)
+    except ValueError as error:
+        raise ValueError(f"{wrapper.id}: {error}") from error
+    return _lower_sealed_task(wrapper, verified_setup=command)
+
+
+def _lower_sealed_task(wrapper: TaskSpec, *, verified_setup: str | None = None) -> TaskSpec:
     if not isinstance(wrapper.grader, NoGrader):
         raise ValueError(f"A sealed row already has a grader: {wrapper.id}")
     resources = wrapper.resources
@@ -60,7 +83,9 @@ def sealed_task(document: str) -> TaskSpec:
         setup = parse_task_config(package).environment.setup
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
-        repaired_command = ensure_base_only_setup(setup.command)
+        if verified_setup is not None and setup.command != verified_setup:
+            raise ValueError(f"Archived setup differs from the solver command: {wrapper.id}")
+        repaired_command = verified_setup if verified_setup is not None else ensure_base_only_setup(setup.command)
         # Only packages graded by the shared-source bootstrap carry the input the warm-up reads.
         source_input = package / SOURCE_INPUT
         if source_input.exists():
@@ -83,11 +108,21 @@ def sealed_task(document: str) -> TaskSpec:
     return task.model_copy(update={"tags": wrapper.tags, "labels": wrapper.labels})
 
 
+def reject_eval_overlap(task: TaskSpec) -> ImportRejection | None:
+    """Hold out tasks from repositories used by the pinned SWE evaluation suites."""
+    assert task.environment_requirements is not None
+    repo = base_only_repository(task.environment_requirements.setup_commands[-1])
+    benchmarks = benchmarks_by_repository().get(repo)
+    if benchmarks is None:
+        return None
+    return unsupported("eval_repo_overlap", f"{repo} appears in {', '.join(benchmarks)}")
+
+
 def import_sealed_release(
     source: RlDataSource[PrebuiltCohort], options: PipelineOptions
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the sealed release back and admit its tasks."""
-    return import_canonical_prebuilt(source, options, read_task=sealed_task)
+    return import_canonical_prebuilt(source, options, read_task=base_only_sealed_task, reject_task=reject_eval_overlap)
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
@@ -100,6 +135,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 repo=RELEASE_REPO,
                 revision=RELEASE_REVISION,
                 expected_rows=COUNT,
+                sha256=RELEASE_SHA256,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -114,8 +150,8 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
                     "Sealed repaired SWE-rebench-V2.1 cohort from the wave campaign, pinned to the "
-                    "2026-12-11 private release, which holds 7,207 of the 7,484 sealed rows with Bash setup "
-                    "and task images on cr.hf.co."
+                    "2026-12-14 private release. Its 7,207 wrappers contain base-only solver checkouts. "
+                    "The importer excludes repositories used by the pinned SWE-bench evaluations."
                 ),
             ),
         )
