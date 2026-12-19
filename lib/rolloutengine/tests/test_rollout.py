@@ -1723,6 +1723,8 @@ async def test_command_timeouts_return_observations_and_allow_the_model_to_finis
     record = await engine(model, {"local": Factory()}, harnesses=shell_harnesses(command_timeout=0.05)).run_task(
         rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime(), tool_turn_timeout=5)
     )
+    (shell_tool,) = model.requests[0].options["tools"]
+    assert "stopped after 0.05 seconds" in shell_tool["function"]["description"]
     observations = model.requests[1].messages[-3:]
     assert [item["tool_call_id"] for item in observations] == ["first", "second", "repair"]
     assert [json.loads(item["content"])["reason"] for item in observations] == ["timed_out", "timed_out", "exited"]
