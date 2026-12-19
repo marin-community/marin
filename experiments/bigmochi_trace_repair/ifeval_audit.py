@@ -259,15 +259,16 @@ def freeze_final_block3(
         raise ValueError("the final block contains no eligible repairs")
 
 
-def package_reviewed_final(defects: frozenset[str]) -> None:
+def package_reviewed_final(defects: frozenset[str], round_number: int) -> None:
     """Remove independently confirmed risk-audit defects, then package a fresh standard draw."""
     prefix = f"{campaign.ROOT}/block-03"
     target = common.StoragePath(f"{prefix}/bank.json")
     bank = json.loads(target.read_text())
-    if bank.get("review_round") != "block-03-final-review-05" or not bank.get("final"):
+    previous = f"block-03-final-review-{round_number - 1:02d}"
+    if round_number < 6 or bank.get("review_round") != previous or bank.get("status") != "independent_review_required":
         raise ValueError("final risk-audit membership is missing")
-    if not defects <= final_review_ids(bank["review_round"]):
-        raise ValueError("a reported defect was not part of the risk audit")
+    if not defects <= final_review_ids(previous):
+        raise ValueError("a reported defect was not part of the previous review")
     earlier = set().union(
         *(
             final_review_ids(name)
@@ -279,6 +280,8 @@ def package_reviewed_final(defects: frozenset[str]) -> None:
             )
         )
     )
+    if round_number > 6:
+        earlier.update(final_review_ids(previous))
     paths = {rollout: path for rollout, path in bank["checkpoint_by_rollout"].items() if rollout not in defects}
     rows = []
     seen = set()
@@ -300,7 +303,7 @@ def package_reviewed_final(defects: frozenset[str]) -> None:
         raise ValueError("the reviewed bank cannot provide a fresh full sample")
     kept = [rollout for rollout in bank["rollout_ids"] if rollout in retained]
     paths = {rollout: paths[rollout] for rollout in kept}
-    name = "block-03-final-review-06"
+    name = f"block-03-final-review-{round_number:02d}"
     families = Counter(row["family"] for row in rows)
     common.StoragePath(f"{prefix}/bank-before-{name}.json").write_text(json.dumps(bank))
     target.write_text(
@@ -317,7 +320,7 @@ def package_reviewed_final(defects: frozenset[str]) -> None:
     )
     print("FINAL_RISK_QUARANTINE", json.dumps({"confirmed": len(defects), "additional_screens": rejected}))
     print("CAMPAIGN_BLOCK_FROZEN", json.dumps({"block": 3, "count": len(kept), "families": families}), flush=True)
-    campaign.package_review(rows, name, campaign.FINAL_SEED + 6, 16, excluded=frozenset(earlier))
+    campaign.package_review(rows, name, campaign.FINAL_SEED + round_number, 16, excluded=frozenset(earlier))
 
 
 def quarantine_final_recheck(defects: frozenset[str]) -> None:
@@ -413,7 +416,7 @@ if __name__ == "__main__":
             parser.error("A fresh final review round requires the prior review's defective rollout IDs")
         freeze_final_block3(frozenset(args.quarantine), args.review_round, risk_audit=args.risk_audit)
     elif args.package_reviewed_final:
-        package_reviewed_final(frozenset(args.quarantine))
+        package_reviewed_final(frozenset(args.quarantine), max(6, args.review_round))
     elif args.quarantine_final_recheck:
         quarantine_final_recheck(frozenset(args.quarantine))
     elif args.report_final:

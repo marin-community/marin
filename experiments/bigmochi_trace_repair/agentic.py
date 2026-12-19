@@ -98,9 +98,10 @@ GRADER_FILE_SEARCH = re.compile(
 )
 ROOT_SCAN = re.compile(r"""\b(?:find|ls)(?:\s+-[\w-]+)*\s+["']?/["']?(?=$|[\s;&|)])""")
 PARENT_SCAN = re.compile(r"""\b(?:find|ls)(?:\s+-[\w-]+)*\s+["']?\.\.(?:/|["']?(?=$|[\s;&|)]))""")
+SHELL_ARGUMENTS = r"""(?:[^;&|<>()\n'"\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')*"""
 RECURSIVE_ROOT_SEARCH = re.compile(
-    r"""\b(?:rg|grep(?=[^;&|\n]*\s(?:--recursive\b|-[A-Za-z]*[rR][A-Za-z]*\b)))"""
-    r"""[^;&|\n]*\s["']?/["']?(?=$|[\s;&|)])"""
+    rf"""\b(?:rg|grep(?={SHELL_ARGUMENTS}\s(?:--recursive\b|-[A-Za-z]*[rR][A-Za-z]*\b)))"""
+    rf"""{SHELL_ARGUMENTS}\s["']?/["']?(?=$|[\s;&|)<>])"""
 )
 GIT_COMMAND = r"""git\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+(?:"[^"]+"|'[^']+'|\S+)\s+|--[^\s;&|]+\s+)*"""
 GIT_ALL_REFS = re.compile(

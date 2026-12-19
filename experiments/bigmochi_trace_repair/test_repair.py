@@ -95,6 +95,7 @@ def test_literal_import_cannot_lose_a_letter_from_the_stated_fix():
     "command",
     [
         "grep -R item /",
+        r'grep -R "left\|right" -n / 2>/dev/null | head -50',
         "find .. -maxdepth 2",
         "ls ..",
         "git log --all --oneline",
