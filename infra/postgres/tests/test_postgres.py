@@ -225,8 +225,10 @@ def test_postgres_namespaced_dual_ca_issuers_and_passwordless_roles() -> pulumi.
         for login_role_name in ("marina", "marina_public_ro", "grafana", "codehealth", "marina_human_ro"):
             assert roles_by_name[login_role_name]["login"] is True
 
+        assert roles_by_name["marina"]["inRoles"] == ["marina_applets"]
+        assert "marina_applets" not in roles_by_name
         assert roles_by_name["marina_public_ro"]["inRoles"] == [MARINA_PUBLIC_READER_GROUP]
-        for other_role_name in ("marina", "grafana", "codehealth", "marina_human_ro"):
+        for other_role_name in ("grafana", "codehealth", "marina_human_ro"):
             assert "inRoles" not in roles_by_name[other_role_name]
 
     return pulumi.Output.all(

@@ -266,7 +266,7 @@ items:
           initContainers:
             - name: cw-marina-creds-init
               # Pin to a verified digest before production cutover.
-              image: ghcr.io/marin-community/marina:latest
+              image: ghcr.io/marin-community/marina:27aef8f@sha256:1ebf5cf26afa3913de1bcd00ac142b6cf0bd6d3593d2f9b669c8581678833a75
               imagePullPolicy: IfNotPresent
               securityContext:
                 allowPrivilegeEscalation: false
@@ -290,7 +290,7 @@ items:
           containers:
             - name: cw-marina-creds-refresher
               # Pin to a verified digest before production cutover.
-              image: ghcr.io/marin-community/marina:latest
+              image: ghcr.io/marin-community/marina:27aef8f@sha256:1ebf5cf26afa3913de1bcd00ac142b6cf0bd6d3593d2f9b669c8581678833a75
               imagePullPolicy: IfNotPresent
               securityContext:
                 allowPrivilegeEscalation: false
@@ -321,7 +321,7 @@ items:
                   readOnly: true
             - name: marina
               # Pin to a verified digest before production cutover.
-              image: ghcr.io/marin-community/marina:latest
+              image: ghcr.io/marin-community/marina:27aef8f@sha256:1ebf5cf26afa3913de1bcd00ac142b6cf0bd6d3593d2f9b669c8581678833a75
               imagePullPolicy: IfNotPresent
               securityContext:
                 allowPrivilegeEscalation: false
@@ -515,7 +515,7 @@ items:
           terminationGracePeriodSeconds: 30
           initContainers:
             - name: cw-marina-creds-init
-              image: ghcr.io/marin-community/marina:latest
+              image: ghcr.io/marin-community/marina:27aef8f@sha256:1ebf5cf26afa3913de1bcd00ac142b6cf0bd6d3593d2f9b669c8581678833a75
               imagePullPolicy: IfNotPresent
               securityContext:
                 allowPrivilegeEscalation: false
@@ -538,7 +538,7 @@ items:
                   readOnly: true
           containers:
             - name: cw-marina-creds-refresher
-              image: ghcr.io/marin-community/marina:latest
+              image: ghcr.io/marin-community/marina:27aef8f@sha256:1ebf5cf26afa3913de1bcd00ac142b6cf0bd6d3593d2f9b669c8581678833a75
               imagePullPolicy: IfNotPresent
               securityContext:
                 allowPrivilegeEscalation: false
@@ -568,7 +568,7 @@ items:
                   mountPath: /var/run/secrets/kubernetes.io/serviceaccount
                   readOnly: true
             - name: marina-public-applets
-              image: ghcr.io/marin-community/marina:latest
+              image: ghcr.io/marin-community/marina:27aef8f@sha256:1ebf5cf26afa3913de1bcd00ac142b6cf0bd6d3593d2f9b669c8581678833a75
               imagePullPolicy: IfNotPresent
               securityContext:
                 allowPrivilegeEscalation: false
@@ -708,7 +708,7 @@ items:
                   type: RuntimeDefault
               containers:
                 - name: marina-hourly
-                  image: ghcr.io/marin-community/marina:latest
+                  image: ghcr.io/marin-community/marina:27aef8f@sha256:1ebf5cf26afa3913de1bcd00ac142b6cf0bd6d3593d2f9b669c8581678833a75
                   imagePullPolicy: IfNotPresent
                   securityContext:
                     allowPrivilegeEscalation: false
@@ -809,7 +809,7 @@ items:
                   type: RuntimeDefault
               initContainers:
                 - name: cw-marina-creds-init
-                  image: ghcr.io/marin-community/marina:latest
+                  image: ghcr.io/marin-community/marina:27aef8f@sha256:1ebf5cf26afa3913de1bcd00ac142b6cf0bd6d3593d2f9b669c8581678833a75
                   imagePullPolicy: IfNotPresent
                   securityContext:
                     allowPrivilegeEscalation: false
@@ -832,7 +832,7 @@ items:
                       readOnly: true
               containers:
                 - name: marina-evaldash
-                  image: ghcr.io/marin-community/marina:latest
+                  image: ghcr.io/marin-community/marina:27aef8f@sha256:1ebf5cf26afa3913de1bcd00ac142b6cf0bd6d3593d2f9b669c8581678833a75
                   imagePullPolicy: IfNotPresent
                   securityContext:
                     allowPrivilegeEscalation: false

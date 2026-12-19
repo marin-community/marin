@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 APPLET_READER_ROLE = "marina_reader"
+APPLET_GROUP_ROLE = "marina_applets"
 PUBLIC_APPLET_READER_GROUP = "marina_public_reader"
 PUBLIC_APPLET_READ_TABLES = ("applets", "applet_versions", "blobs", "applet_files", "applet_hosts")
 APPLET_ROLE_PREFIX = "applet_"
@@ -69,6 +70,14 @@ def applet_provisioning_statements(service_role: str = DEFAULT_SERVICE_ROLE) -> 
             ALTER ROLE {PUBLIC_APPLET_READER_GROUP} NOLOGIN;
         END
         $$""",
+        f"""DO $$
+        BEGIN
+            CREATE ROLE {APPLET_GROUP_ROLE} NOLOGIN;
+        EXCEPTION WHEN duplicate_object THEN
+            ALTER ROLE {APPLET_GROUP_ROLE} NOLOGIN;
+        END
+        $$""",
+        f"GRANT {APPLET_GROUP_ROLE} TO {service}",
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
         f"GRANT USAGE ON SCHEMA public TO {APPLET_READER_ROLE}",
         f"GRANT USAGE ON SCHEMA public TO {PUBLIC_APPLET_READER_GROUP}",
@@ -85,7 +94,7 @@ def applet_provisioning_statements(service_role: str = DEFAULT_SERVICE_ROLE) -> 
                 EXECUTE format('CREATE ROLE %I NOLOGIN', applet_role);
             END IF;
             EXECUTE format('GRANT {APPLET_READER_ROLE} TO %I', applet_role);
-            EXECUTE format('GRANT %I TO %I', applet_role, {service_role!r});
+            EXECUTE format('GRANT %I TO {APPLET_GROUP_ROLE}', applet_role);
             EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION %I', applet_role, applet_role);
             EXECUTE format('ALTER SCHEMA %I OWNER TO %I', applet_role, applet_role);
             EXECUTE format('GRANT USAGE ON SCHEMA %I TO {APPLET_READER_ROLE}', applet_role);
@@ -128,7 +137,8 @@ def ensure_applet_provisioning(engine: Engine) -> None:
             text(
                 f"SELECT to_regprocedure('{PROVISION_APPLET_FUNCTION}(uuid)') IS NOT NULL "
                 f"AND to_regprocedure('{SET_APPLET_READER_ACCESS_FUNCTION}(uuid,boolean)') IS NOT NULL "
-                f"AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{PUBLIC_APPLET_READER_GROUP}')"
+                f"AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{PUBLIC_APPLET_READER_GROUP}') "
+                f"AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{APPLET_GROUP_ROLE}')"
             )
         ).scalar_one()
         if installed:
@@ -136,7 +146,7 @@ def ensure_applet_provisioning(engine: Engine) -> None:
         if not can_create_role:
             raise RuntimeError(
                 f"an administrator must install {PROVISION_APPLET_FUNCTION}, "
-                f"{SET_APPLET_READER_ACCESS_FUNCTION}, and "
+                f"{SET_APPLET_READER_ACCESS_FUNCTION}, {APPLET_GROUP_ROLE}, and "
                 f"{PUBLIC_APPLET_READER_GROUP} before marina migrate"
             )
         for statement in applet_provisioning_statements(service_role):
