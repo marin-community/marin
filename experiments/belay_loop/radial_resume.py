@@ -62,13 +62,89 @@ def after_step(context, state, checkpointer, batch, loss, run_id):
         return False
     at4 = read_json(location("saved"))["at4"]
     receipt = dict(at4=at4, at5=fingerprint(state), batch=fingerprint(batch), loss=loss)
+    receipt["control"]=compare_control(state,loss)
     if proof is None:
         write_json(location("reference"),receipt)
         print("RA19_REFERENCE",receipt,flush=True)
         return True
-    if proof != receipt:
+    receipt["bitwise_next"]=proof["at5"]==receipt["at5"]
+    if any(proof[k]!=receipt[k] for k in ("at4","batch","loss")):
         raise RuntimeError(f"Resume divergence {proof} vs {receipt}")
     write_json(location("passed"),dict(receipt, run=run_id))
     (run_dir()/"continuation.json").write_text(json.dumps(receipt))
     print("RA19_VERIFIED",receipt,flush=True)
     return False
+
+# The checkpoint itself, data and loss must match exactly. Bound roundoff on
+# the NEXT execution by controls run without restoring or changing the inputs.
+def snapshot(leaves):
+    return [np.array(x,copy=True) for x in jax.device_get(leaves)]
+
+
+def distance(a,b):
+    if a.dtype!=b.dtype or a.shape!=b.shape:
+        raise RuntimeError("Mismatch in replay leaf type")
+    if a.dtype.kind in "iub":
+        if not np.array_equal(a,b):
+            raise RuntimeError("Integer state mismatch")
+        return [0.,0.]
+    if np.array_equal(a,b) and np.isfinite(a).all():
+        return [0.,0.]
+    a=a.astype(np.float64)
+    delta=a-b.astype(np.float64)
+    if not np.isfinite(delta).all():
+        raise RuntimeError("Nonfinite replay difference")
+    return [float(np.sqrt(np.sum(delta**2)/max(np.sum(a*a),1.e-60))),float(np.max(np.abs(delta)))]
+
+
+def repeat_controls(train_step,leaves,batch):
+    import fsspec
+    # Run identical inputs through the SAME executable. Copies are donated,
+    # never the original state. Leave the actual training trajectory untouched.
+    bound=None
+    for i in range(4):
+        out,metrics,_=train_step(jax.tree.map(lambda x:x.copy(), leaves),batch)
+        value=float(jax.device_get(metrics["train/loss"]))
+        other=snapshot(out)
+        if i==0:
+            ref=other
+            loss=value
+            bound=np.zeros((len(ref),2))
+        else:
+            if value!=loss:
+                raise RuntimeError("Control forward pass was not deterministic")
+            bound=np.maximum(bound,[distance(x,y) for x,y in zip(ref,other,strict=True)])
+        del other,out,metrics
+    with fsspec.open(store()+"/keep/radial-control.bin","wb") as f:
+        for x in ref:
+            f.write(x.tobytes())
+    info=dict(bound=bound.tolist(),loss=loss,control=fingerprint(ref))
+    write_json(location("control"),info)
+    print("RA19_CONTROL",bound.max(axis=0),flush=True)
+
+
+def compare_control(state,loss):
+    import fsspec
+    info=read_json(location("control"))
+    if loss!=info["loss"]:
+        raise RuntimeError("Replayed loss differs from control")
+    bound=np.array(info["bound"])
+    data=snapshot(jax.tree.leaves(state))
+    ref=[]
+    with fsspec.open(store()+"/keep/radial-control.bin","rb") as f:
+        for x in data:
+            ref.append(np.frombuffer(f.read(x.nbytes),dtype=x.dtype).reshape(x.shape))
+    if fingerprint(ref)!=info["control"]:
+        raise RuntimeError("Damaged reference")
+    diff=np.asarray([distance(a,b) for a,b in zip(ref,data,strict=True)])
+    # Each tensor must be within 3x worst same-process variability in
+    # BOTH relative L2 and L-infinity. Also cap relative L2 independently.
+    bad=np.flatnonzero(np.any(diff>3*bound,axis=1) | (diff[:,0]>0.01))
+    result=dict(max_rel=float(diff[:,0].max()),max_abs=float(diff[:,1].max()),
+                control_max=bound.max(axis=0).tolist(),mismatches=int(len(bad)),
+                varying=int(np.sum(diff[:,0]>0)),leaves=len(diff))
+    print("RA19_COMPARE",result,flush=True)
+    if len(bad):
+        print("RA19_BAD",[(int(j),data[j].shape,bound[j].tolist(),diff[j].tolist()) for j in bad[:10]],flush=True)
+        raise RuntimeError("Next state outside same-process GPU control envelope")
+    return result

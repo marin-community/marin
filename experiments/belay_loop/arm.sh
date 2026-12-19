@@ -23,6 +23,10 @@ export PATH="$VENV/bin:$PATH"
 # referenced writes came back zeroed on GB200). Ported into this branch's levanter for bs2.
 if [ "$MODE" = "gpu" ] && nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | grep -q GB200; then
   export LEVANTER_TS_COPY_SOURCE=1
+  if [ -n "${RADIAL_ADAMW_DECAY:-}" ]; then
+    export PYTHONHASHSEED=0 JAX_COMPILATION_CACHE_DIR="/tmp/ra-cache-$LOOP_RUN_ID"
+    export JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0
+  fi
   echo "[belay_loop/arm.sh] GB200 host: LEVANTER_TS_COPY_SOURCE=1"
 fi
 SECRETS=/run/rigging/secrets

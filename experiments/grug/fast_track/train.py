@@ -1508,6 +1508,9 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                             (jax.local_devices()[0].memory_stats() or {}).get("bytes_limit"),
                         )
                         train_step = compiled_step
+                    if (radial_check and current_step == 4 and os.getenv("RA19_VERIFY") == "1"
+                            and not audit[1] and not audit[2]):
+                        radial_resume.repeat_controls(train_step, state_leaves, batch)
                     dispatch_start = time.perf_counter()
                     state_leaves, metrics, inline_watch_stats = train_step(state_leaves, batch)
                     state = jax.tree.unflatten(state_treedef, state_leaves)

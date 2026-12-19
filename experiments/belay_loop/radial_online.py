@@ -63,6 +63,11 @@ class OnlineRun:
             self.emit({"rows":self.buffer})
             self.buffer={}
 
+    def log_artifact(self,path,**kwargs):
+        if Path(path).suffix not in (".yaml",".yml"):
+            raise ValueError("Only trainer YAML supported")
+        self.emit({"yaml":Path(path).read_text()})
+
     def finish(self):
         self.flush()
         self.emit({"end":True})
