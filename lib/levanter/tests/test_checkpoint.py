@@ -56,7 +56,7 @@ from levanter.checkpoint import (
 )
 from levanter.trainer import TrainerConfig
 from levanter.trainer_state import TrainerState
-from levanter.utils import jax_utils
+from levanter.utils import tree_utils
 
 
 def _dummy_step_info(step):
@@ -259,7 +259,7 @@ def _save_non_ocdbt(state, checkpoint_path):
     """Save a state to disk without OCDBT (one tensorstore tree per array leaf)."""
     manager = array_ser.GlobalAsyncCheckpointManager()
 
-    leaf_key_paths = jax_utils.leaf_key_paths(state, is_leaf=lambda x: x is None)
+    leaf_key_paths = tree_utils.leaf_key_paths(state, is_leaf=lambda x: x is None)
     paths = [f"{checkpoint_path}/{key_path.replace('.', '/')}" for key_path in jax.tree.leaves(leaf_key_paths)]
 
     arrays = [
@@ -1136,6 +1136,18 @@ def test_permanent_request_saves_permanent_checkpoint_and_prunes_temporaries(tmp
     metadata = json.loads((permanent_path / "step-2" / "metadata.json").read_text())
     assert metadata["is_temporary"] is False
     assert _get_checkpoint_steps(temporary_path) == []
+
+
+def test_load_filtered_named_arrays_from_subpath(tmp_path):
+    hidden = Axis("hidden", 4)
+    model = {"weight": hax.arange(hidden), "bias": hax.ones(hidden)}
+    with use_test_mesh():
+        save_checkpoint({"model": model}, step=0, checkpoint_path=tmp_path)
+        template = eqx.filter(model, {"weight": True, "bias": False})
+        restored = load_checkpoint(template, tmp_path, subpath="model")
+    np.testing.assert_array_equal(restored["weight"].array, np.arange(4))
+    assert restored["weight"].axes == (hidden,)
+    assert restored["bias"].array is None
 
 
 def test_load_from_checkpoint_or_initialize():
