@@ -16,6 +16,7 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import (
+    BOXED_ANSWER_FORMAT,
     PROOF_DEMAND,
     math_answer_task,
     numeric_answer_task,
@@ -313,7 +314,13 @@ def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec
     solution = row.data.get("solution")
     if isinstance(solution, str) and r"\boxed" not in solution:
         return unsupported("missing_final_answer", "A boxed final answer is required in solution")
-    return math_answer_task(row, prompt=row.data.get("problem"), answer=solution, evidence=_fields(row, SOLUTION_FIELDS))
+    return math_answer_task(
+        row,
+        prompt=row.data.get("problem"),
+        answer=solution,
+        evidence=_fields(row, SOLUTION_FIELDS),
+        answer_format=BOXED_ANSWER_FORMAT,
+    )
 
 
 def convert_math500(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -546,6 +553,8 @@ SOURCES = (
         convert_hendrycks_math,
         IntendedUse.TRAIN,
         HENDRYCKS_MATH_RUBRIC,
+        # The tasks ask for a boxed answer and keep the whole reply for the comparator to extract.
+        version="3",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="hendrycks_math",

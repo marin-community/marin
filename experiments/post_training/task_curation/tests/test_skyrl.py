@@ -14,19 +14,25 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import EVIDENCE_PATH, source_evidence
 from taskcompendium.grader import grader_config
 from taskcompendium.models import (
+    Boxed,
     ConversationTrace,
     GradingAttempt,
     NoGrader,
+    PlainText,
     ScriptGrader,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
     grader_environment,
 )
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
+from taskcompendium.pipeline.answer_contract import ANSWER_CONTRACT_CHECK_NAME
+from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection
 from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
+from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
+from taskcompendium.submission import submission_instruction
 
 from experiments.post_training.task_curation.datasets.skyrl import code, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
@@ -250,6 +256,21 @@ def test_in_process_grader_scores_the_known_answer(name):
     assert grade_reply(task, wrong).reward == 0.0
 
 
+def test_hendrycks_math_keeps_the_whole_reply_for_the_comparator():
+    """The comparator reads the last boxed expression itself, so the reply must reach it whole."""
+    task = converted_task(RECIPES["hendrycks_math"], ROWS["hendrycks_math"])
+    assert task.answer_format == PlainText(instruction=submission_instruction(Boxed()))
+    assert grade_reply(task, "The answer is \\boxed{5}").reward == 1.0
+    # A box spanning two lines grades its whole content, not the last line alone.
+    assert grade_reply(task, "So \\boxed{6\n+5}").reward == 0.0
+
+
+def test_hendrycks_math_grades_a_multiline_list_inside_the_box():
+    row = {**ROWS["hendrycks_math"], "problem": "List $1$ and $2$.", "solution": "They are $\\boxed{[1,2]}$."}
+    task = converted_task(RECIPES["hendrycks_math"], row)
+    assert grade_reply(task, "\\boxed{[1,\n2]}").reward == 1.0
+
+
 def test_deepscaler_relabels_a_hand_verified_wrong_label():
     row = {**ROWS["deepscaler"], "problem": "What multiple of 15 is closest to 3500?", "answer": "3510"}
     task = converted_task(RECIPES["deepscaler"], row)
@@ -316,6 +337,15 @@ def test_code_task_golden_control_replays_the_known_solution(name):
         "gretel_text_to_sql": "<solution>SELECT v FROM t</solution>",
     }
     assert golden.event == TextMessage(role="assistant", content=expected[name])
+
+
+def test_gretel_text_to_sql_declares_the_stated_solution_tag_contract():
+    """The converter's own instruction asks for `<solution>` tags, so it owns the contract."""
+    task = converted_task(RECIPES["gretel_text_to_sql"], ROWS["gretel_text_to_sql"])
+    assert task.answer_format == StatedFormat()
+    assert "<solution>" in task.context.events[-1].content
+    checks = {check.check: check.status for check in verify_task(task)}
+    assert checks[ANSWER_CONTRACT_CHECK_NAME] is CheckStatus.PASS
 
 
 def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():

@@ -37,10 +37,24 @@ from shellbox.backends.local.cgroup import (
     check_cgroup_parent,
     delegated_cgroup_parent,
 )
-from shellbox.backends.local.images import ROOT_IMAGE_USERS, PreparedLocalImage, prepare_local_image
+from shellbox.backends.local.images import (
+    APT_SANDBOX_CONFIG,
+    APT_SANDBOX_PATH,
+    ROOT_IMAGE_USERS,
+    PreparedLocalImage,
+    image_defaults_to_root,
+    prepare_image_guest_files,
+    prepare_local_image,
+)
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
-from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
+from shellbox.image import (
+    PreparedImage,
+    RegistryImage,
+    UnsupportedImagePlatform,
+    prepared_image_config,
+    process_image_cache,
+)
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     LINUX_PROCESS_CAPABILITIES,
@@ -129,11 +143,14 @@ RUNTIME_CONFIGURATION = (
     "/etc/ssl/certs",
 )
 MOUNTINFO = Path("/proc/self/mountinfo")
-# A prepared image's commands run as uid 0 without capabilities, so they cannot change user.
+PROC_SELF_STATUS = Path("/proc/self/status")
+CAP_SETPCAP = 1 << 8
+CAP_NET_ADMIN = 1 << 12
+CAP_SYS_CHROOT = 1 << 18
+CAP_SYS_ADMIN = 1 << 21
 # APT drops privileges to ``_apt`` for downloads unless this setting keeps it as root. APT reads
 # apt.conf.d in name order and the last value wins, so this file sorts after the image's own files.
-APT_SANDBOX_SCRIPT = "if [ -d /etc/apt/apt.conf.d ]; then cat > /etc/apt/apt.conf.d/99shellbox-sandbox-user; fi"
-APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
+APT_SANDBOX_SCRIPT = f"if [ -d {APT_SANDBOX_PATH.parent} ]; then cat > {APT_SANDBOX_PATH}; fi"
 # A prepared image gets the host resolver, as in a container runtime. The image's
 # own file can be a symlink or name a resolver that the host cannot reach.
 HOST_RESOLVER = Path("/etc/resolv.conf")
@@ -268,6 +285,76 @@ def _submounts(mountinfo: str, directories: Iterable[str]) -> tuple[str, ...]:
 def read_only_system_mounts() -> tuple[str, ...]:
     """The paths the host mounts inside overlaid directories; copy-on-write machines keep them read-only."""
     return _submounts(MOUNTINFO.read_text(), _overlaid_directories())
+
+
+def _effective_capabilities(status: str) -> int:
+    """Bitmask of effective Linux capabilities from ``/proc/self/status`` text."""
+    for line in status.splitlines():
+        if line.startswith("CapEff:"):
+            return int(line.split(":", 1)[1].strip(), 16)
+    raise RuntimeError(f"CapEff not found in {PROC_SELF_STATUS}")
+
+
+def _image_sandbox_argv(
+    bwrap: Path,
+    *,
+    root: Path,
+    network: NetworkPolicy,
+    uid: int,
+    euid: int,
+    gid: int,
+    egid: int,
+    account: tuple[int, int] | None = None,
+    effective_capabilities: int | None = None,
+) -> list[str]:
+    """The bwrap invocation that runs an OCI image guest's keeper program over ``root``.
+
+    Images with a custom account use a user namespace. Root-default images also use one unless
+    the caller is ``0:0`` and holds the capabilities bwrap needs without one.
+    """
+    # As 0:0 with those capabilities, a user namespace adds no isolation (0:0 maps to 0:0 and
+    # capabilities are dropped) and forbids mounting a fresh /proc where the runtime overmounts
+    # /proc paths (GPU pods bind /proc/driver/nvidia). Non-root callers, root callers with a
+    # nonzero primary GID (so USER 0:0 still maps to guest GID 0), and root callers lacking a
+    # required capability keep --unshare-user --uid 0 --gid 0.
+    use_user_namespace = account is not None or (uid, euid, gid, egid) != (0, 0, 0, 0)
+    if not use_user_namespace:
+        required = CAP_SYS_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP
+        if network is NetworkPolicy.DENY:
+            required |= CAP_NET_ADMIN
+        capabilities = (
+            _effective_capabilities(PROC_SELF_STATUS.read_text())
+            if effective_capabilities is None
+            else effective_capabilities
+        )
+        use_user_namespace = (capabilities & required) != required
+    argv = [str(bwrap)]
+    if use_user_namespace:
+        guest_uid, guest_gid = account or (0, 0)
+        argv += ["--unshare-user", "--uid", str(guest_uid), "--gid", str(guest_gid)]
+    argv += [
+        "--unshare-ipc",
+        "--unshare-pid",
+        "--unshare-uts",
+        "--unshare-cgroup-try",
+        "--as-pid-1",
+        "--new-session",
+        "--die-with-parent",
+        "--cap-drop",
+        "ALL",
+        "--bind",
+        str(root),
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        SHARED_MEMORY,
+    ]
+    if network is NetworkPolicy.DENY:
+        argv.append("--unshare-net")
+    return argv
 
 
 def _sandbox_argv(
@@ -551,42 +638,21 @@ class LocalMachine(ProcessMachine):
                 mounts=self.mounts,
                 network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
             )
+            # A new user namespace is needed for each independent mount namespace,
+            # including members that inherit a peer's network namespace.
+            if os.geteuid() != 0:
+                arguments[1:1] = ["--uid", str(os.geteuid()), "--gid", str(os.getegid()), "--unshare-user"]
         else:
-            guest_uid, guest_gid = self.image.account or (0, 0)
-            arguments = [
-                str(self._bwrap),
-                "--unshare-user",
-                "--uid",
-                str(guest_uid),
-                "--gid",
-                str(guest_gid),
-                "--unshare-ipc",
-                "--unshare-pid",
-                "--unshare-uts",
-                "--unshare-cgroup-try",
-                "--as-pid-1",
-                "--new-session",
-                "--die-with-parent",
-                "--cap-drop",
-                "ALL",
-                "--bind",
-                str(self.root),
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--tmpfs",
-                "/dev/shm",
-            ]
-            if peer is None and self.spec.network is NetworkPolicy.DENY:
-                arguments.append("--unshare-net")
-        # A new user namespace is needed for each independent mount namespace,
-        # including members that inherit a peer's network namespace.
-        if os.geteuid() != 0 and "--unshare-user" not in arguments:
-            arguments.insert(1, "--unshare-user")
-        if self.image is None and os.geteuid() != 0:
-            arguments[1:1] = ["--uid", str(os.geteuid()), "--gid", str(os.getegid())]
+            arguments = _image_sandbox_argv(
+                self._bwrap,
+                root=self.root,
+                network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
+                uid=os.getuid(),
+                euid=os.geteuid(),
+                gid=os.getgid(),
+                egid=os.getegid(),
+                account=self.image.account,
+            )
         block_read, block_write = os.pipe()
         allocation = asyncio.create_task(self._allocate_keeper(arguments, peer, block_read, block_write))
         try:
@@ -660,11 +726,7 @@ class LocalMachine(ProcessMachine):
                 self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
             expected = self.root.stat()
             # The guest's map holds the image's own uid, which is 0 only for a root image.
-            expected_uid = (
-                (self.image.account[0] if self.image is not None and self.image.account else 0)
-                if self.image is not None
-                else os.geteuid()
-            )
+            expected_uid = os.geteuid() if self.image is None else (self.image.account or (0, 0))[0]
             async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
                 while True:
                     # The inherited file description shares bwrap's write
@@ -829,7 +891,6 @@ class LocalMachine(ProcessMachine):
             Command(
                 ("/bin/sh", "-c", script, "sh", str(path)),
                 cwd="/",
-                user="0",
                 stdin=stdin,
                 timeout=timeout,
                 output_limit_bytes=output_limit_bytes,
@@ -844,14 +905,7 @@ class LocalMachine(ProcessMachine):
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
         if self.image is not None:
-            if (
-                command.user is not None
-                and command.user not in (None, *ROOT_IMAGE_USERS)
-                and self.image.account is not None
-            ):
-                raise UnsupportedMachineSpec(
-                    "A prepared local image runs commands as its own USER; a command cannot name another"
-                )
+            self.image.check_command_user(command.user)
             # The guest's user namespace maps the image's own uid, so no per-command switch is possible.
             account = None
         else:
@@ -1189,7 +1243,10 @@ def matches_local_environment(spec: MachineSpec) -> bool:
                 _command_account(user)
                 capabilities = capabilities | MachineCapability.CUSTOM_USER
             elif user in ROOT_IMAGE_USERS:
-                capabilities = capabilities | MachineCapability.CUSTOM_USER
+                if not isinstance(source, PreparedImage) or image_defaults_to_root(
+                    (prepared_image_config(source).get("config") or {}).get("User")
+                ):
+                    capabilities |= MachineCapability.CUSTOM_USER
         return matches_execution_requirements(
             spec,
             capabilities=capabilities,
@@ -1210,11 +1267,8 @@ def _check_task(spec: TaskSpec) -> None:
         raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
 
 
-async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> None:
+async def _prepare_root_image_guest(machine: LocalMachine, aliases: str | None) -> None:
     """Write the task aliases, the host resolver and the APT sandbox user into the guest, then create its workdir."""
-    if machine.image is not None and machine.image.account is not None:
-        _prepare_image_guest_on_host(machine, aliases)
-        return
     root = PurePosixPath("/")
     steps: list[tuple[str, str, PurePosixPath, bytes]] = []
     if aliases is not None:
@@ -1228,51 +1282,6 @@ async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> No
         result = await machine._control(script, path, stdin=stdin)
         if result.exit_code != 0:
             raise RuntimeError(f"Cannot prepare {purpose}: {result.stderr.decode(errors='replace')}")
-
-
-def _prepare_image_guest_on_host(machine: LocalMachine, aliases: str | None) -> None:
-    """Prepare a guest that runs as the image's own uid, which a single-uid namespace cannot do from inside.
-
-    The image's user cannot chown its own files or write ``/etc`` inside the sandbox, so the trusted host
-    writes them into the unpacked root filesystem and hands the writable directories to that uid.
-    """
-    assert machine.image is not None and machine.image.account is not None
-    root = machine.image.root
-    # The namespace maps the host euid to the image's uid, so host ownership decides what the guest
-    # can write: the host euid and egid, not the image's numbers.
-    uid, gid = os.geteuid(), os.getegid()
-    # The bundle lives under a private host directory; the guest uid must be able to traverse it.
-    for parent in (root, *root.parents):
-        try:
-            os.chmod(parent, 0o755)
-        except (FileNotFoundError, PermissionError):
-            pass
-        if parent.parent == parent:
-            break
-    os.chown(root, uid, gid)
-    if aliases is not None:
-        (root / "etc").mkdir(parents=True, exist_ok=True)
-        (root / "etc/hosts").write_text(aliases)
-        os.chown(root / "etc/hosts", uid, gid)
-    if HOST_RESOLVER.exists():
-        target = root / HOST_RESOLVER.relative_to("/")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(HOST_RESOLVER.read_bytes())
-        os.chown(target, uid, gid)
-    apt = root / "etc/apt/apt.conf.d/99shellbox-sandbox"
-    apt.parent.mkdir(parents=True, exist_ok=True)
-    apt.write_bytes(APT_SANDBOX_CONFIG)
-    os.chown(apt, uid, gid)
-    home = machine.image.environment.get("HOME")
-    for directory in {home, machine.spec.workdir, "/tmp", "/var/tmp"}:
-        if not directory:
-            continue
-        path = root / directory.lstrip("/")
-        path.mkdir(parents=True, exist_ok=True)
-        for base, dirs, files in os.walk(path):
-            os.chown(base, uid, gid)
-            for name in (*dirs, *files):
-                os.chown(os.path.join(base, name), uid, gid)
 
 
 class LocalMachineFactory(MachineFactory):
@@ -1302,7 +1311,7 @@ class LocalMachineFactory(MachineFactory):
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
-    must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
+    must be digest pinned. Prepared images run commands as their OCI user. ``ttl`` bounds the lifetime of
     a task. With delegated cgroups, command interruption preserves the task;
     without delegation it closes every container in the task.
     """
@@ -1575,6 +1584,14 @@ class LocalMachineFactory(MachineFactory):
         try:
             image = await asyncio.shield(preparation)
             effective = replace(spec, workdir=spec.workdir or image.workdir)
+            image.check_command_user(effective.required_command_user)
+            if image.account is not None:
+                prepare_image_guest_files(
+                    image,
+                    _absolute_path(effective.workdir),
+                    aliases=aliases,
+                    resolver=HOST_RESOLVER.read_bytes() if HOST_RESOLVER.exists() else None,
+                )
             machine = LocalMachine(
                 effective,
                 bwrap=bwrap,
@@ -1587,7 +1604,8 @@ class LocalMachineFactory(MachineFactory):
                 cgroup_pool=self._cgroup_pool,
             )
             await _start_and_enter(machine, peer)
-            await _prepare_image_guest(machine, aliases)
+            if image.account is None:
+                await _prepare_root_image_guest(machine, aliases)
             return machine
         except BaseException as error:
             # A cancelled to_thread still writes its bundle. Reclaim it only

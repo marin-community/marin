@@ -37,6 +37,8 @@ auth:
   # elevated container profiles, so their user_budgets cap holds. Admins pick
   # their own job user and skip it.
   user_roles:
+    "principal:human-089": user
+    "principal:human-088": user
     "principal:human-080": user
     "principal:human-079": user
   openbao_api_addr: https://openbao.oa.dev
@@ -53,6 +55,7 @@ auth:
     domain_role: admin
     service_tokens:
       "852955793d8c6ddb3704dde1aff513eb.access": { user_id: iris-grafana, role: dashboard }
+      "14bd2b27be97d25a7ce3aca0968b2126.access": { user_id: iris-marina, role: dashboard }
   storage_credentials_broker:
     openbao_addr: http://openbao-active.openbao.svc.cluster.local:8200
     k8s_auth_mount: kubernetes
@@ -148,6 +151,7 @@ user_budgets:
   - user_ids:
       - principal:human-079
       - principal:human-080
+      - principal:human-088
       - ruili
       - quevedo
       - pc0618
@@ -165,3 +169,7 @@ user_budgets:
       - morrisy
     budget_limit: 0
     max_band: PRIORITY_BAND_SCAVENGER
+  # Collaborator Batch ceiling.
+  - user_ids: [principal:human-089]
+    budget_limit: 0
+    max_band: PRIORITY_BAND_BATCH

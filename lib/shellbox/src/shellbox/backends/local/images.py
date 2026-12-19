@@ -5,6 +5,7 @@
 
 import json
 import subprocess
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
@@ -13,6 +14,9 @@ from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, valida
 from shellbox.machine import MachineStartupRefused, UnsupportedMachineSpec
 
 ROOT_IMAGE_USERS = ("0", "0:0", "root", "root:root")
+APT_SANDBOX_PATH = PurePosixPath("/etc/apt/apt.conf.d/99shellbox-sandbox-user")
+APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
+MAX_IMAGE_SYMLINKS = 40
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,16 @@ class PreparedLocalImage:
     arguments: tuple[str, ...]
     account: tuple[int, int] | None = None
     """The image's own ``uid``/``gid``, or ``None`` when the image runs as root."""
+
+    def check_command_user(self, user: str | None) -> None:
+        """Reject an explicit command user outside the image's mapping."""
+        if user is not None and (self.account is not None or user not in ROOT_IMAGE_USERS):
+            raise UnsupportedMachineSpec("A prepared local image runs commands as its own USER")
+
+
+def image_defaults_to_root(user: str | None) -> bool:
+    """Check the OCI user selectors that use the default root mapping."""
+    return user is None or user.strip() in ("", *ROOT_IMAGE_USERS)
 
 
 def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -> PreparedLocalImage:
@@ -84,7 +98,7 @@ def resolve_image_account(user: str | None, root: Path) -> tuple[tuple[int, int]
     Returns ``(None, None)`` for an image that runs as root or names no user. A user or group the image
     does not define raises ``UnsupportedMachineSpec``, because the guest cannot become it.
     """
-    if user is None or user.strip() in ("", *ROOT_IMAGE_USERS):
+    if user is None or image_defaults_to_root(user):
         return None, None
     name, _, group = user.strip().partition(":")
     accounts = _image_passwd(root)
@@ -112,11 +126,69 @@ class _Account(NamedTuple):
     name: str
 
 
+def _image_path(root: Path, path: PurePosixPath) -> Path:
+    """Resolve a path in a private root before any guest process can run."""
+    pending = deque(path.parts[1:] if path.anchor else path.parts)
+    current = root
+    links = 0
+    while pending:
+        component = pending.popleft()
+        if component == "..":
+            if current != root:
+                current = current.parent
+            continue
+        candidate = current / component
+        if not candidate.is_symlink():
+            current = candidate
+            continue
+        links += 1
+        if links > MAX_IMAGE_SYMLINKS:
+            raise UnsupportedMachineSpec(f"Too many symlinks in local image path {path}")
+        target = PurePosixPath(candidate.readlink())
+        parts = target.parts
+        if target.anchor:
+            current = root
+            parts = parts[1:]
+        pending.extendleft(reversed(parts))
+    return current
+
+
+def _write_image_file(root: Path, path: PurePosixPath, data: bytes) -> None:
+    parent = _image_path(root, path.parent)
+    parent.mkdir(parents=True, exist_ok=True)
+    target = parent / path.name
+    target.unlink(missing_ok=True)
+    with target.open("xb") as output:
+        output.write(data)
+
+
+def prepare_image_guest_files(
+    image: PreparedLocalImage, workdir: PurePosixPath, *, aliases: str | None, resolver: bytes | None
+) -> None:
+    """Prepare runtime files in the private root of an image with a mapped account.
+
+    Rootless umoci creates files as the worker, whose UID and GID bubblewrap
+    maps to the guest account. Prepare files before starting a guest, while the
+    worker has exclusive access to the unpacked tree.
+    """
+    root = image.root
+    if aliases is not None:
+        _write_image_file(root, PurePosixPath("/etc/hosts"), aliases.encode())
+    if resolver is not None:
+        _write_image_file(root, PurePosixPath("/etc/resolv.conf"), resolver)
+    if _image_path(root, APT_SANDBOX_PATH.parent).is_dir():
+        _write_image_file(root, APT_SANDBOX_PATH, APT_SANDBOX_CONFIG)
+    for directory in (workdir, PurePosixPath("/tmp"), PurePosixPath("/var/tmp")):
+        _image_path(root, directory).mkdir(parents=True, exist_ok=True)
+    if home := image.environment.get("HOME"):
+        _image_path(root, PurePosixPath(home)).mkdir(parents=True, exist_ok=True)
+
+
 def _image_passwd(root: Path) -> dict[int, _Account]:
     """The image's accounts by uid. A malformed record is a broken image, not a missing user."""
     accounts: dict[int, _Account] = {}
-    path = root / "etc/passwd"
-    if not path.exists():
+    path = _image_path(root, PurePosixPath("/etc/passwd"))
+    if not path.is_file():
         return accounts
     for line in path.read_text(errors="replace").splitlines():
         fields = line.split(":")
@@ -129,8 +201,8 @@ def _image_passwd(root: Path) -> dict[int, _Account]:
 def _image_group(root: Path, name: str) -> int:
     if name.isdigit():
         return int(name)
-    path = root / "etc/group"
-    if path.exists():
+    path = _image_path(root, PurePosixPath("/etc/group"))
+    if path.is_file():
         for line in path.read_text(errors="replace").splitlines():
             fields = line.split(":")
             if len(fields) >= 3 and fields[0] == name:

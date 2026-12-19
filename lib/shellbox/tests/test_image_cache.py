@@ -10,10 +10,15 @@ import shutil
 import subprocess
 import tarfile
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
-from shellbox.backends.local.images import prepare_local_image, resolve_image_account
+from shellbox.backends.local.images import (
+    PreparedLocalImage,
+    prepare_image_guest_files,
+    prepare_local_image,
+    resolve_image_account,
+)
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
 from shellbox.image import DockerfileSource, ImageCache, PreparedImage, RegistryImage, prepared_image_workdir
 from shellbox.machine import UnsupportedMachineSpec
@@ -90,14 +95,38 @@ def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_pat
 
 def test_a_named_image_user_resolves_against_the_image_own_passwd(tmp_path):
     root = tmp_path / "rootfs"
-    (root / "etc").mkdir(parents=True)
-    (root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\njovyan:x:1000:100:Jovyan:/home/jovyan:/bin/bash\n")
-    (root / "etc/group").write_text("root:x:0:\nusers:x:100:\n")
+    (root / "config").mkdir(parents=True)
+    (root / "etc").symlink_to("/config", target_is_directory=True)
+    (root / "config/passwd").write_text(
+        "root:x:0:0:root:/root:/bin/sh\njovyan:x:1000:100:Jovyan:/home/jovyan:/bin/bash\n"
+    )
+    (root / "config/group").write_text("root:x:0:\nusers:x:100:\n")
     assert resolve_image_account("root", root) == (None, None)
     assert resolve_image_account(None, root) == (None, None)
     assert resolve_image_account("jovyan", root) == ((1000, 100), "/home/jovyan")
     assert resolve_image_account("jovyan:users", root) == ((1000, 100), "/home/jovyan")
     assert resolve_image_account("1000", root) == ((1000, 100), "/home/jovyan")
+
+
+def test_prepare_image_guest_files_preserves_bundle_mode_and_replaces_config_links(tmp_path):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir(mode=0o700)
+    root = bundle / "rootfs"
+    (root / "config").mkdir(parents=True)
+    (root / "etc").symlink_to("/config", target_is_directory=True)
+    (root / "config/defaults").write_bytes(b"image configuration")
+    (root / "config/hosts").symlink_to("defaults")
+    (root / "config/resolv.conf").symlink_to("/config/defaults")
+    (root / "home").symlink_to("/users", target_is_directory=True)
+    image = PreparedLocalImage(root, {"HOME": "/home/worker"}, "/app", (), (), (1000, 100))
+
+    prepare_image_guest_files(image, PurePosixPath("/app"), aliases="127.0.0.1 localhost\n", resolver=b"resolver\n")
+
+    assert bundle.stat().st_mode & 0o777 == 0o700
+    assert (root / "config/hosts").read_bytes() == b"127.0.0.1 localhost\n"
+    assert (root / "config/resolv.conf").read_bytes() == b"resolver\n"
+    assert (root / "config/defaults").read_bytes() == b"image configuration"
+    assert (root / "users/worker").is_dir()
 
 
 def test_an_image_user_the_image_does_not_define_is_unsupported(tmp_path):
