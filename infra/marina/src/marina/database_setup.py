@@ -70,6 +70,18 @@ def applet_provisioning_statements(service_role: str = DEFAULT_SERVICE_ROLE) -> 
         _create_nologin_role_sql(PUBLIC_APPLET_READER_GROUP),
         _create_nologin_role_sql(APPLET_GROUP_ROLE),
         f"GRANT {APPLET_GROUP_ROLE} TO {service}",
+        f"""DO $$
+        DECLARE
+            existing_role RECORD;
+        BEGIN
+            FOR existing_role IN
+                SELECT rolname FROM pg_roles
+                WHERE rolname ~ '^{APPLET_ROLE_PREFIX}[0-9a-f]{{32}}$' AND NOT rolcanlogin
+            LOOP
+                EXECUTE format('GRANT %I TO {APPLET_GROUP_ROLE}', existing_role.rolname);
+            END LOOP;
+        END
+        $$""",
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
         f"GRANT USAGE ON SCHEMA public TO {APPLET_READER_ROLE}",
         f"GRANT USAGE ON SCHEMA public TO {PUBLIC_APPLET_READER_GROUP}",
