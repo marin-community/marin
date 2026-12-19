@@ -1111,23 +1111,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("inventory", "build", "publish", "probe"))
     parser.add_argument("--version", help="calendar version YYYY.MM.DD[.N] for the stored and published site")
-    parser.add_argument("--prefix", help="probe mode: list immediate children under this S3 key prefix")
+    parser.add_argument("--prefix", nargs="+", help="probe mode: list immediate children under these S3 key prefixes")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     version = args.version or datetime.now(UTC).astimezone(EASTERN).strftime("%Y.%m.%d")
     if args.mode == "probe":
         configure_coreweave_s3()
-        fs, path = url_to_fs(args.prefix)
-        print(f"fs={type(fs).__name__} path={path!r}", flush=True)
-        print(f"children={list_child_directories(args.prefix)[:4]}", flush=True)
-        stems = [f"{RECORDS_ROOT}/{RUN_PREFIX}-{_stem(model.serving_name)}" for model in MODELS if model.serving_name]
-        print(f"stems={len(stems)} first={stems[0]}", flush=True)
-        for stem in stems[:2]:
-            print(f"serial {len(list_child_directories(stem))} {stem}", flush=True)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            print(f"threaded={[len(x) for x in pool.map(list_child_directories, stems)]}", flush=True)
-        runs = discover_policy_runs()
-        print(f"discovered={len(runs)}", flush=True)
+            for stem, children in zip(args.prefix, pool.map(list_child_directories, args.prefix), strict=True):
+                print(f"{stem} -> {len(children)}", flush=True)
+                for child in children[:6]:
+                    print(f"    {child.rsplit('/', 1)[-1]}", flush=True)
         return
     if args.mode == "inventory":
         snapshot = build_snapshot()
