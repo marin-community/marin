@@ -19,7 +19,7 @@ import levanter.tracker
 from levanter.callbacks import StepInfo
 from levanter.schedule import BatchSchedule
 from levanter.tracker import log_optimizer_hyperparams
-from levanter.utils.jax_utils import jnp_to_python
+from levanter.tracker.helpers import jnp_to_python
 
 logger = pylogging.getLogger(__name__)
 

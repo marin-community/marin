@@ -15,12 +15,10 @@ import numpy as np
 import optax
 from jax import numpy as jnp
 
-import haliax
-
 import levanter.tracker
-from levanter.optim.clip_update_norm import ClipUpdateNormConfig
+from levanter.gradients import is_arrayish
+from levanter.optim.clip_update_norm import ClipUpdateNormConfig, log_norm_passthrough
 from levanter.optim.skipstep import SkipStepConfig
-from levanter.optim.util import log_norm_passthrough, scan_aware_clip_by_block_rms
 from levanter.utils.tree_utils import leaf_key_paths
 
 
@@ -215,7 +213,7 @@ class OptimizerConfig(draccus.PluginRegistry, abc.ABC, discover_packages_path="l
             )
 
             def is_leaf(x):
-                return eqx.is_array(x) or isinstance(x, eqx.Module) or haliax.is_named_array(x)
+                return is_arrayish(x) or isinstance(x, eqx.Module)
 
             # mask based on regex or module path
             def _apply_on(decayed_paths, x, from_root_key_path, from_class_keypath):
@@ -234,7 +232,7 @@ class OptimizerConfig(draccus.PluginRegistry, abc.ABC, discover_packages_path="l
                         is_leaf=lambda y: x is not y and is_leaf(y),
                     )
                     return this_mask
-                elif not haliax.util.is_jax_or_hax_array_like(x):
+                elif not is_arrayish(x):
                     return x
 
                 should_decay = None
@@ -525,6 +523,9 @@ class AdamConfig(OptimizerConfig):
                 components.append(optax.add_decayed_weights(weight_decay, self.build_weight_decay_mask()))
 
             if self.update_rms_clipping is not None:
+                # The optional block transform traverses Haliax stacks.
+                from levanter.optim.util import scan_aware_clip_by_block_rms  # noqa: PLC0415
+
                 components.append(log_norm_passthrough("optim/pre_clip_update_norm"))
                 components.append(scan_aware_clip_by_block_rms(self.update_rms_clipping))
                 components.append(log_norm_passthrough("optim/post_clip_update_norm"))

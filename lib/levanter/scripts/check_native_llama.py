@@ -9,17 +9,17 @@ from tempfile import TemporaryDirectory
 import equinox as eqx
 import jax
 import numpy as np
-import optax
 from jax.sharding import AxisType, NamedSharding, PartitionSpec
 
 from levanter.checkpoint import load_checkpoint_or_initialize, save_checkpoint
 from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import ListAsyncDataset
+from levanter.data.text.examples import GrugLmExample
 from levanter.grad_accum import microbatched_arrays
+from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaSharding
+from levanter.optim.config import AdamConfig
 from levanter.trainer_state import TrainerState
 from levanter.utils.types import LossAux
-from levanter.data.text.examples import GrugLmExample
-from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaSharding
 
 
 def main():
@@ -60,7 +60,8 @@ def main():
         for actual, full in zip(jax.tree.leaves(accumulated), jax.tree.leaves(grads), strict=True):
             np.testing.assert_allclose(actual, full, rtol=1e-5, atol=1e-5, equal_nan=False)
 
-        initial = TrainerState.init(optax.adam(1e-3), model, key=jax.random.PRNGKey(0))
+        optimizer = AdamConfig(learning_rate=1e-3, warmup=0, weight_decay=0.1).build(num_train_steps=10)
+        initial = TrainerState.init(optimizer, model, key=jax.random.PRNGKey(0))
         updated, _ = eqx.filter_jit(TrainerState.take_step)(initial, accumulated, key=jax.random.PRNGKey(1))
         with TemporaryDirectory() as directory:
             save_checkpoint(updated.saveable_state, step=1, checkpoint_path=directory, is_temporary=False)
