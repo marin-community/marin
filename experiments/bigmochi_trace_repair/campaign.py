@@ -598,9 +598,13 @@ def collect_block(
     if not 1 <= waves <= len(plan["waves"]) or number < 2:
         raise ValueError("invalid output block or number of completed waves")
     used = set()
-    for previous in range(2, number):
-        manifest = json.loads(common.StoragePath(f"{ROOT}/block-{previous:02d}/bank.json").read_text())
-        used.update(manifest["rollout_ids"])
+    for block in range(2, number + 1):
+        prefix = f"{ROOT}/block-{block:02d}"
+        if common.StoragePath(f"{prefix}/hold.json").exists():
+            raise ValueError(f"block {block} is on hold for independent review")
+        if block < number:
+            manifest = json.loads(common.StoragePath(f"{prefix}/bank.json").read_text())
+            used.update(manifest["rollout_ids"])
     rows = []
     per_task = Counter()
     by_family = Counter()
