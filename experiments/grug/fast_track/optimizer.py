@@ -636,6 +636,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     (f29cd7197): every Muon matrix (``muonh``, ``kda_beta``, the sphere step of ``muonh_radial`` / ``kda_beta_radial``,
     tl-d-annealed when on) and the log-radius rate with it (KMA: rho_lr = rho_lr_mult x the matrix LR). The AdamH
     head and the Adam groups stay at the recipe's LR, like ``muonw_lr_mult``. At 1.0 nothing is multiplied."""
+    radial_rho_weight_decay: float = 0.0
+    """Decoupled weight decay on s=log(r/r0), only in nonsi mode."""
     radial_rho_lr_mult: float = 1.0
     """belay-wn node bnt: the log-radius rate as a multiple of its default (``RHO_LR_MULT`` x the matrix LR), as KMA
     ns's ``--rho-lr-mult``. Only with ``radial_muonh``. At 1.0 the radius rate is exactly the default."""
@@ -1071,6 +1073,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
             # node bnt: the radius-rate multiplier; at 1.0 the call is exactly as before.
             rho_kw = {} if self.radial_rho_lr_mult == 1.0 else {"rho_lr_mult": RHO_LR_MULT * self.radial_rho_lr_mult}
+            if self.radial_rho_weight_decay:
+                rho_kw["rho_weight_decay"] = self.radial_rho_weight_decay
             if pin:
                 rho_kw["pin"] = pin
                 if self.radial_pin_rho:
@@ -1420,6 +1424,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("radial_muonh_cap is used only with radial_muonh=softcap")
         if self.muonw and self.radial_muonh is not None:
             raise ValueError("muonw and radial_muonh are separate optimizers; set one")
+        if self.radial_rho_weight_decay and (
+            self.radial_muonh != "nonsi" or self.radial_pin or self.radial_radius_frozen
+            or not 0 < self.radial_rho_weight_decay < float("inf")
+        ):
+            raise ValueError("radial_rho_weight_decay requires unpinned nonsi radii and finite positive decay")
         if (self.radial_lr_mult != 1.0 or self.radial_rho_lr_mult != 1.0) and self.radial_muonh is None:
             raise ValueError("radial_lr_mult / radial_rho_lr_mult are radial MuonH's step sizes; they need radial_muonh")
         if not (self.radial_lr_mult > 0 and self.radial_rho_lr_mult > 0):

@@ -168,6 +168,7 @@ def radial_muonh(
     rho_beta1: float = RHO_BETA1,
     rho_beta2: float = RHO_BETA2,
     rho_eps: float = RHO_EPS,
+    rho_weight_decay: float = 0.0,
     pin: str = "",
     pin_rho: float = 0.0,
 ) -> optax.GradientTransformation:
@@ -176,6 +177,8 @@ def radial_muonh(
     ``base`` must return the full sphere-step parameter delta (new sphere point minus the parameter)."""
     from experiments.grug.fast_track.optimizer import _match_named_sharding_to_params
 
+    if rho_weight_decay and (cap or pin or not 0 < rho_weight_decay < float("inf")):
+        raise ValueError("Log-radius AdamW requires finite positive decay, no barrier and no pin")
     if cap < 0:
         raise ValueError(f"cap must be >= 0, got {cap}")
     if pin_rho and (not pin or pin_rho <= 1.0):
@@ -211,6 +214,9 @@ def radial_muonh(
 
         def step(s, m, v, barrier=True):
             a = -rho_lr * (m / c1) / (jnp.sqrt(v / c2) + rho_eps)
+            if rho_weight_decay:
+                # AdamW decays the log-radius toward zero, leaving both moments untouched.
+                return a - rho_lr * rho_weight_decay * s
             if not cap or not barrier:
                 return a
             outward = a * s > 0

@@ -145,6 +145,8 @@ for _name, _setting in HLWC_VARIANTS.items():
 LMCA_VARIANTS = (*LMCA_VARIANTS, *HLWC_VARIANTS)
 HLW_RUNG_VARIANTS = {**HLW_VARIANTS, **HLWC_VARIANTS}
 # AIR joint search: softcap carries the same accepted head law and radius start.
+VARIANTS["nonsi-tld-hlw-speedrun"] = (VARIANTS["nonsi-tld"][0], (f"logit_mult={_hlw_law.training_c('speedrun')!r}",))
+NONSI_TLD_VARIANTS += ("nonsi-tld-hlw-speedrun",)
 SOFTCAP_HLW_VARIANTS = {}
 for _setting in ("d512", "speedrun", "d768", "d1024", "d1280"):  # d768-d1280: node scr (softcap at every rung)
     _variant = f"softcap-tld-hlw-{_setting}"
@@ -1943,6 +1945,12 @@ def ladder(args) -> None:
     label += suffix
     extra, suffix = okls_extras(extra)
     label += suffix
+    if "RADIAL_ADAMW_DECAY" in os.environ:
+        wd = float(os.environ["RADIAL_ADAMW_DECAY"])
+        if not args.variant.startswith("nonsi-tld-hlw-") or not 0 < wd < float("inf") or os.environ.get("RADIAL_PIN"):
+            raise ValueError("Use a finite positive log-radius decay on unpinned nonsi only")
+        extra = (*extra, f"radial_rho_weight_decay={wd!r}")
+        label += f"-raw{wd:g}"
     tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:

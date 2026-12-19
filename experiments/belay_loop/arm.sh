@@ -39,7 +39,7 @@ done
 echo "[belay_loop/arm.sh] variables set (names only):$present"
 # q0160: `tpu` runs on a TPU host. The pool's own sync installs levanter[tpu]; the campaign's CoreWeave keys come as
 # Iris secrets (the pool's s3_endpoint), and the data caches and the store are on CoreWeave object storage.
-if { [ "$MODE" = "gpu" ] || [ "$MODE" = "tpu" ]; } && [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
+if { [ "$MODE" = "gpu" ] || [ "$MODE" = "tpu" ]; } && [ -z "${AWS_ACCESS_KEY_ID:-}" ] && [ ! -r "${AWS_SHARED_CREDENTIALS_FILE:-}" ]; then
   echo "[belay_loop/arm.sh] no S3 keys for tensorstore (env or $SECRETS); refusing to train" >&2
   exit 2
 fi
