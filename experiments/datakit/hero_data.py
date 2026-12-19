@@ -120,16 +120,18 @@ NEMOTRON_TOKENIZER = TokenizerPin(
 # which point #8100 had bumped TOKENIZED_ATTR_DATA_VERSION to 4. Its outputs sit at
 # the current version, under either tokenizer.
 #
-# The penfever-traces license repin (#13700) moved every penfever source's
-# normalize hash, so each one was normalized, tokenized under both tokenizers,
-# minhashed and bucketed again after both fleet runs, again at version 4.
+# The penfever-traces license repin moved the normalize hash of every source it
+# repinned, and those were normalized, tokenized under both tokenizers, minhashed
+# and bucketed again after both fleet runs, at version 4. Sources in
+# :data:`_HELD_PENFEVER_SOURCES` kept their pre-repin revision and still read the
+# fleet runs' leaves.
 _RETOKENIZED_ARTIFACT_VERSION = 4
 
-# Penfever sources whose hero leaves still come from the pre-repin fleet runs. The
-# three llm-verifier-freelancer repos are not readable with the ingest credential,
-# and one source's data changed with its license commit, so none of the four was
-# re-derived: their download pins stay at the pre-repin revisions and their leaves
-# stay at the fleet runs' artifact versions.
+# Penfever sources whose hero leaves cannot be re-derived and stay at the versions
+# the fleet runs wrote. The three llm-verifier-freelancer Hub repositories answer
+# a repository-level 404 for both the old and the new revision with the ingest
+# credential; the fourth source's license commit changed its data, so no scores
+# exist for it at the new pin.
 _HELD_PENFEVER_SOURCES = frozenset(
     {
         "penfever-traces/minimax-m27-131k/llm-verifier-freelancer",
