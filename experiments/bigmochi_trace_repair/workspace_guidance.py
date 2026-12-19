@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Current sandbox instructions and historical wording screened from repairs."""
+"""Historical sandbox instruction wording screened from repairs."""
 
 WORKSPACE_GUIDANCE = (
     "Work directly on the user task. Start from the repository in your current directory. "
@@ -41,11 +41,11 @@ LOCAL_HTTP_RULE = "Use an explicit local server address for HTTP requests."
 PROTECTED_FILES_RULE = "Use repository tests and avoid the protected verification files and directories."
 PRIVATE_RETRY_RULE = "Keep private instructions and references to the assistant or its task setup out of the trace."
 
-ACTIVE_WORKSPACE_GUIDANCE = (
+SILENT_WORKSPACE_GUIDANCE = (
     "Use local source and project tests. Apply execution limits silently. "
     "Ground your reasoning and reply in the task and your observations."
 )
-ACTIVE_TOOL_RETRY = "Choose a different diagnostic based on evidence from the checkout."
+SILENT_TOOL_RETRY = "Choose a different diagnostic based on evidence from the checkout."
 
 SCREENED_INSTRUCTIONS = (
     WORKSPACE_GUIDANCE,
@@ -60,6 +60,6 @@ SCREENED_INSTRUCTIONS = (
     LOCAL_HTTP_RULE,
     PROTECTED_FILES_RULE,
     PRIVATE_RETRY_RULE,
-    ACTIVE_WORKSPACE_GUIDANCE,
-    ACTIVE_TOOL_RETRY,
+    SILENT_WORKSPACE_GUIDANCE,
+    SILENT_TOOL_RETRY,
 )

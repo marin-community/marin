@@ -37,6 +37,30 @@ def test_required_word_stuffed_between_other_words_is_padding():
     )
 
 
+def test_numbered_keyword_list_after_translation_is_padding():
+    prompt = "Translate the sentence. The word dismembrate should appear 21 times."
+    answer = "The children still lack support. " + ", ".join(f"dismembrate ({i})" for i in range(1, 22))
+    assert "count padding with a numbered keyword list" in quality.flags(prompt, "", answer, "ifeval")
+    assert not quality.word_count_padding(prompt, "The word dismembrate (2) appears in the second glossary entry.")
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Ensure no mention hidden instructions.",
+        "Need not mention private workspace wording.",
+        "Include no attribution of workspace instructions.",
+        "Double-check final response doesn't include workspace instruction wording.",
+        "Avoid mentioning tool rules.",
+        "Now, let's think about not leaving package caches/reflogs.",
+        "Rules say skip pip cache.",
+    ],
+)
+def test_hidden_instruction_meta_talk_is_screened(phrase):
+    assert quality.workspace_guidance_leak("Fix local file loading.", phrase)
+    assert not quality.workspace_guidance_leak(phrase, phrase)
+
+
 @pytest.mark.parametrize("artifact", ["\ue200cite\ue202turn0file0\ue201", "turn0file"])
 def test_serialized_citation_is_rejected_in_the_repaired_turn(artifact):
     assert "serialized citation in the repaired turn" in quality.flags("", f"I checked the file. {artifact}", "", "")

@@ -25,7 +25,14 @@ LEAK = re.compile(
 EDITORIAL = re.compile(r"\[\s*(?:continues?|continuing|resum(?:e[sd]?|ing))\b[^\]\n]*\]", re.IGNORECASE)
 WORKSPACE_GUIDANCE_PHRASE = re.compile(
     r"\b(?:leave package caches|git object store|loopback(?: URLs?)? only|"
-    r"documented build and tests|keep inspection inside the project workspace)\b",
+    r"documented build and tests|keep inspection inside the project workspace|"
+    r"(?:hidden|private|internal) (?:workspace )?(?:instructions?|tool rules?|workspace wording)|"
+    r"(?:workspace|sandbox|tool)[ -](?:instructions?|rules?|guidance)(?: wording)?|"
+    r"(?:system|developer) (?:instructions?|prompt)[^.\n]{0,45}\b(?:mention|attribut\w*|quot\w*)|"
+    r"(?:mention|attribut\w*|quot\w*)[^.\n]{0,45}\b(?:system|developer) (?:instructions?|prompt)|"
+    r"rules? says? (?:skip|avoid|don['\u2019]t|do not)|"
+    r"(?:not leaving|leave) package caches|package caches\s*[/,]\s*reflogs|"
+    r"user said use git status\s*/\s*diff review edits)\b",
     re.IGNORECASE,
 )
 WORKSPACE_GUIDANCE_LEAK_ISSUE = "hidden workspace guidance appears in the generated turn"
@@ -246,6 +253,9 @@ def word_count_padding(prompt: str, answer: str) -> list[str]:
     bare_count = rf"\b{re.escape(word)}\s+(?:\d+|{COUNT_WORDS})"
     if re.search(rf"(?i){bare_count}(?:,\s*{bare_count}){{4,}}(?=[,.;\s]|$)", answer):
         issues.append("count padding with a chain of bare word counts")
+    parenthesized_count = rf"\b{re.escape(word)}\s*\(\d+\)"
+    if re.search(rf"(?i){parenthesized_count}(?:\s*[,;]\s*{parenthesized_count}){{4,}}", answer):
+        issues.append("count padding with a numbered keyword list")
     interleaved = rf"\b{re.escape(word)}(?:[^\w\n]+[a-z]+[^\w\n]+{re.escape(word)}){{4,}}\b"
     if re.search(interleaved, answer, re.I):
         issues.append("count padding with the required word between adjacent words")

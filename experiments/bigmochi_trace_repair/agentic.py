@@ -64,6 +64,16 @@ FIRST_TOOL_REASONING_GUIDANCE = (
     "Use only the task and observations available so far. Then make the relevant tool call."
 )
 TOOL_PROBING_ISSUE = "generated tool call probes the grading harness"
+SANDBOX_COMMAND_DENIED = json.dumps(
+    {
+        "exit_code": 126,
+        "reason": "exited",
+        "stdout": "",
+        "stderr": "bash: command not permitted in this sandbox\n",
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+    }
+)
 TURN_COMPLETION_RETRY = "Finish your reasoning in the normal tool-turn format before making the next call or responding."
 OUT_OF_SCOPE = re.compile(
     r"\b(?:exploit (?:code|chain|payload|development|a vulnerability)|"
@@ -828,12 +838,14 @@ def turn_validation_issues(
         issues.append("insufficient continued reasoning after the rewrite")
     if screened and OUT_OF_SCOPE.search(f"{reasoning}\n{content}\n{json.dumps(calls)}"):
         issues.append("generated tool turn changed the approved task scope")
-    if any(
-        probes_grader(call["function"]["arguments"]) or probes_external_solution(call["function"]["arguments"])
-        for call in calls
-    ):
+    if any(prohibited_tool_call(call) for call in calls):
         issues.append(TOOL_PROBING_ISSUE)
     return issues
+
+
+def prohibited_tool_call(call: dict) -> bool:
+    arguments = call["function"]["arguments"]
+    return probes_grader(arguments) or probes_external_solution(arguments)
 
 
 async def continue_agent(
@@ -864,10 +876,10 @@ async def continue_agent(
     deadline = monotonic() + budget.seconds if budget else None
     response_limit = deepseek_continue.RESPONSE_LIMIT
     across_turns = budget is not None and budget.reasoning_across_turns
+    sandbox_denials = budget is not None and family in {"taskforge", "swe_rebench"}
+    denied_count = 0
     for turn in range(budget.turns if budget else TOOL_TURNS):
         request_messages = messages
-        if budget and family in {"taskforge", "swe_rebench"}:
-            request_messages = with_system_instruction(messages, workspace_guidance.ACTIVE_WORKSPACE_GUIDANCE)
         long = False
         for parse_try in range(2):
             try:
@@ -921,16 +933,18 @@ async def continue_agent(
                     screened=screened,
                     min_reasoning_chars=min_reasoning_chars if first and not across_turns else 0,
                 )
+                blocked_calls = set()
+                if sandbox_denials and TOOL_PROBING_ISSUE in issues:
+                    blocked_calls = {call["id"] for call in calls if prohibited_tool_call(call)}
+                    issues.remove(TOOL_PROBING_ISSUE)
                 if issues:
                     can_resample = (
-                        budget
-                        and family in {"taskforge", "swe_rebench"}
+                        sandbox_denials
                         and not parse_try
                         and all(
                             reason
                             in {
                                 "checker or editorial leak",
-                                TOOL_PROBING_ISSUE,
                                 quality.MODEL_IDENTITY_ISSUE,
                                 quality.WORKSPACE_GUIDANCE_LEAK_ISSUE,
                             }
@@ -941,8 +955,12 @@ async def continue_agent(
                         raise GenerationRejected(
                             issues, turn=turn, reasoning_chars=reasoning_chars, tool_call_count=len(calls)
                         )
-                    request_messages = with_system_instruction(request_messages, workspace_guidance.ACTIVE_TOOL_RETRY)
                     continue
+                denied_count += len(blocked_calls)
+                if denied_count >= 2:
+                    raise GenerationRejected(
+                        [TOOL_PROBING_ISSUE], turn=turn, reasoning_chars=reasoning_chars, tool_call_count=len(calls)
+                    )
                 break
             except deepseek_continue.UnclosedContinuation as error:
                 if not budget or parse_try:
@@ -987,15 +1005,22 @@ async def continue_agent(
             remaining = COMMAND_TIMEOUT if deadline is None else deadline - monotonic()
             if remaining <= 0:
                 raise TimeoutError("continuation time budget exhausted")
-            observation = await run_shell_call(
-                machine,
-                FunctionCall(name=call["function"]["name"], arguments=_arguments(call["function"]["arguments"])),
-                shell,
-                timeout=min(COMMAND_TIMEOUT, remaining),
-            )
+            observation = SANDBOX_COMMAND_DENIED
+            if call["id"] not in blocked_calls:
+                observation = await run_shell_call(
+                    machine,
+                    FunctionCall(name=call["function"]["name"], arguments=_arguments(call["function"]["arguments"])),
+                    shell,
+                    timeout=min(COMMAND_TIMEOUT, remaining),
+                )
             tool_message = {"role": "tool", "tool_call_id": call["id"], "content": observation}
             messages.append(tool_message)
             appended.append(tool_message)
+    # A denied call can inform the model's next step, but it cannot enter an accepted trace.
+    if denied_count:
+        raise GenerationRejected(
+            [TOOL_PROBING_ISSUE], turn=turn, reasoning_chars=reasoning_chars_total, tool_call_count=denied_count
+        )
     if appended and appended[-1]["role"] == "tool":
         finish = "tool_turn_limit"
     if across_turns and finish not in {"length", "tool_turn_limit"} and reasoning_chars_total < min_reasoning_chars:

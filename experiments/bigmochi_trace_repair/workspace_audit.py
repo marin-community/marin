@@ -13,11 +13,12 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.bigmochi_trace_repair import block1, block1_agentic, campaign, common, quality
 
-AUDIT_PATH = f"{campaign.ROOT}/workspace-guidance-quarantine-v2.json"
-RETRY_PREFIX = "workspace-v2-retry"
+AUDIT_PATH = f"{campaign.ROOT}/workspace-guidance-quarantine-v3.json"
+RETRY_PREFIXES = ("workspace-v2-retry", "workspace-v3-retry")
 RETRY_PARTS = 2
 WORKERS = 16
-PILOTS = ("swe-pilot-1017", "swe-pilot-1214", "swe-pilot-1214-guidance")
+SANDBOX_PILOT = "swe-pilot-1214-harness-only"
+PILOTS = ("swe-pilot-1017", "swe-pilot-1214", "swe-pilot-1214-guidance", "swe-pilot-1214-silent-guidance")
 
 
 def campaign_paths() -> list[str]:
@@ -30,7 +31,8 @@ def campaign_paths() -> list[str]:
         for path in campaign.lane_checkpoint_paths(number, lane)
     ]
     paths.extend(
-        f"{campaign.ROOT}/{RETRY_PREFIX}-{family}-{part}"
+        f"{campaign.ROOT}/{prefix}-{family}-{part}"
+        for prefix in RETRY_PREFIXES
         for family in sorted(campaign.SANDBOX_FAMILIES)
         for part in range(RETRY_PARTS)
     )
@@ -51,42 +53,47 @@ def has_workspace_quote(row: dict) -> bool:
     )
 
 
-def scan(paths: list[str], workers: int, *, sandbox_only: bool) -> tuple[dict, dict, dict]:
-    """Index safe saved versions and record every sandbox rollout that quoted guidance."""
+def scan(paths: list[str], workers: int, *, sandbox_only: bool) -> tuple[dict, dict, set, dict]:
+    """Index admissible versions and record guidance leaks and numbered keyword lists."""
     chunks = [
         str(chunk)
         for path in paths
         for chunk in sorted(common.StoragePath(f"{path}/accepted/*.jsonl.gz").glob(), key=str)
     ]
 
-    def inspect(path: str) -> list[tuple[str, str, str, bool, bool]]:
+    def inspect(path: str) -> list[tuple[str, str, str, bool, bool, bool]]:
         result = []
         for row in common.jsonl_gz(path):
             sandbox = row["family"] in campaign.SANDBOX_FAMILIES
             if sandbox_only and not sandbox:
                 continue
             leaked = sandbox and has_workspace_quote(row)
+            issues = block1.admissibility_issues(row)
+            numbered_list = "count padding with a numbered keyword list" in issues
             valid = (
                 not leaked
-                and block1.admissible(row)
+                and not issues
                 and row["grade"]["reward"] == 1.0
                 and row["new_token_start"] == len(row["prompt_token_ids"])
             )
-            result.append((row["rollout_id"], row["task_id"], row["family"], leaked, valid))
+            result.append((row["rollout_id"], row["task_id"], row["family"], leaked, numbered_list, valid))
         return result
 
     seen = {}
     quotes = {}
+    padding = set()
     valid = {}
     with ThreadPoolExecutor(max_workers=workers) as executor:
         for path, batch in zip(chunks, executor.map(inspect, chunks), strict=True):
-            for rollout, task, family, leaked, accepted in batch:
+            for rollout, task, family, leaked, numbered_list, accepted in batch:
                 seen[rollout] = family
                 if leaked:
                     quotes[rollout] = family
+                if numbered_list:
+                    padding.add(rollout)
                 if accepted:
                     valid.setdefault(rollout, (task, family, path))
-    return seen, quotes, valid
+    return seen, quotes, padding, valid
 
 
 def regenerate(family: str, part: int, workers: int) -> None:
@@ -100,7 +107,7 @@ def regenerate(family: str, part: int, workers: int) -> None:
     references = {r["task_id"]: r for r in json.loads((block1.INPUTS / "reference_grades.json").read_text())}
     endpoint = "pool-interactive-1214" if family == "swe_rebench" else "pool-interactive-64"
     block1.repair_lane(
-        f"{RETRY_PREFIX}-{family}-{part}",
+        f"{RETRY_PREFIXES[-1]}-{family}-{part}",
         rows,
         {family: len(rows)},
         workers,
@@ -114,9 +121,9 @@ def regenerate(family: str, part: int, workers: int) -> None:
 
 def quarantine(workers: int) -> None:
     """Audit all saved sandbox waves, the model pilots and the frozen campaign banks."""
-    seen, quotes, valid = scan(campaign_paths(), workers, sandbox_only=False)
-    pilot_seen, pilot_quotes, pilot_valid = scan(
-        [f"{campaign.ROOT}/{lane}" for lane in PILOTS], workers, sandbox_only=True
+    seen, quotes, padding, valid = scan(campaign_paths(), workers, sandbox_only=False)
+    pilot_seen, pilot_quotes, _, pilot_valid = scan(
+        [f"{campaign.ROOT}/{lane}" for lane in (*PILOTS, SANDBOX_PILOT)], workers, sandbox_only=True
     )
     sandbox = {rollout: fam for rollout, fam in seen.items() if fam in campaign.SANDBOX_FAMILIES}
     retry = {rollout: family for rollout, family in quotes.items() if rollout not in valid}
@@ -124,6 +131,7 @@ def quarantine(workers: int) -> None:
         "seen_sandbox": Counter(sandbox.values()),
         "quote_rollouts": Counter(quotes.values()),
         "quarantined": Counter(retry.values()),
+        "numbered_keyword_lists": len(padding - valid.keys()),
         "clean_sandbox": Counter(family for _, family, _ in valid.values() if family in campaign.SANDBOX_FAMILIES),
         "pilot_seen": Counter(pilot_seen.values()),
         "pilot_quotes": Counter(pilot_quotes.values()),
@@ -163,10 +171,10 @@ def quarantine(workers: int) -> None:
             by_task[task] += 1
             families[family] += 1
         previously_selected.update(retained)
-        unsafe = [r for r in original["rollout_ids"] if r not in valid]
+        unsafe = {r for r in preferred["rollout_ids"] if r not in valid}
         hold = {
             "status": "independent_review_required",
-            "reason": "workspace guidance quotation",
+            "reason": "workspace guidance or numbered keyword padding",
             "replaced_frozen_members": len(set(original["rollout_ids"]) - set(retained)),
         }
         common.StoragePath(f"{prefix}/hold.json").write_text(json.dumps(hold))
@@ -176,6 +184,7 @@ def quarantine(workers: int) -> None:
                 "block": number,
                 "quarantined": Counter(seen.get(r, "unknown") for r in unsafe),
                 "quote_rejects": Counter(quotes[r] for r in unsafe if r in quotes),
+                "numbered_keyword_lists": len(unsafe & padding),
                 "count": len(retained),
                 "by_family": families,
             }
@@ -190,7 +199,7 @@ def package_revalidated_block(number: int, workers: int) -> None:
     expected = set(bank["rollout_ids"])
     if bank.get("status") != "independent_review_required" or len(expected) != campaign.BLOCK_SIZE:
         raise ValueError("the held block must contain 1,000 revalidated rollouts")
-    _, _, valid = scan(campaign_paths(), workers, sandbox_only=False)
+    _, _, _, valid = scan(campaign_paths(), workers, sandbox_only=False)
     if not expected <= valid.keys():
         raise ValueError("the held block changed since its audit")
     paths = defaultdict(set)
@@ -200,8 +209,20 @@ def package_revalidated_block(number: int, workers: int) -> None:
     if len(rows) != len(expected):
         raise ValueError("the held block contains duplicate or missing review rows")
     campaign.package_review(
-        rows, f"block-{number:02d}-workspace-v2", campaign.FINAL_SEED + 100 + number, workers, include_swe=True
+        rows, f"block-{number:02d}-workspace-v3", campaign.FINAL_SEED + 200 + number, workers, include_swe=True
     )
+
+
+def package_harness_pilot(workers: int) -> None:
+    """Send every admissible result from the matched harness-only pilot to review packaging."""
+    _, _, _, valid = scan([f"{campaign.ROOT}/{SANDBOX_PILOT}"], workers, sandbox_only=True)
+    accepted = [
+        row
+        for path in sorted({item[2] for item in valid.values()})
+        for row in common.jsonl_gz(path)
+        if row["rollout_id"] in valid and valid[row["rollout_id"]][2] == path
+    ]
+    campaign.package_review(accepted, SANDBOX_PILOT, campaign.FINAL_SEED + 210, workers, include_swe=True)
 
 
 def main() -> None:
@@ -216,14 +237,18 @@ def main() -> None:
     review = phases.add_parser("review")
     review.add_argument("--block", type=int, required=True, choices=(2, 3))
     review.add_argument("--workers", type=int, default=WORKERS)
+    pilot = phases.add_parser("review-pilot")
+    pilot.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
     configure_coreweave_s3()
     if args.phase == "audit":
         quarantine(args.workers)
     elif args.phase == "regenerate":
         regenerate(args.family, args.part, args.workers)
-    else:
+    elif args.phase == "review":
         package_revalidated_block(args.block, args.workers)
+    else:
+        package_harness_pilot(args.workers)
 
 
 if __name__ == "__main__":

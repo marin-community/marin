@@ -100,10 +100,7 @@ def test_agentic_length_stop_retries_the_same_turn_with_a_larger_budget(monkeypa
     )
     assert [tokens for _, _, tokens in requested] == [16_384, 65_536]
     assert requested[0][:2] == requested[1][:2]
-    assert requested[0][0] == [
-        {"role": "system", "content": agentic.workspace_guidance.ACTIVE_WORKSPACE_GUIDANCE},
-        *history,
-    ]
+    assert requested[0][0] == history
     assert history == [{"role": "user", "content": "Summarize the local report."}]
     assert result["finish_reason"] == "stop"
     assert result["turns"][0]["length_fallback"] is True
@@ -182,13 +179,14 @@ def test_reasoning_length_and_grader_probe_are_independent_guards():
         "npm view sample-package",
     ],
 )
-def test_swe_retry_does_not_run_blocked_calls_or_repeat_hidden_rules(monkeypatch, blocked_command):
+@pytest.mark.parametrize("repeat", [False, True])
+def test_swe_sandbox_returns_a_tool_error_and_never_runs_blocked_calls(monkeypatch, blocked_command, repeat):
     requests = []
     executed = []
-    outputs = iter(["blocked call", "local call", "The local test passed."])
+    outputs = iter(["blocked call", "blocked call" if repeat else "local call", "The local test passed."])
 
     def complete(_endpoint, messages, *_args, **_kwargs):
-        requests.append(messages[0]["content"])
+        requests.append(list(messages))
         return deepseek_continue.Continuation("I can check the behavior.", next(outputs), "stop", (), 0, 12, 0, 0.1)
 
     def parse_answer(text, _model):
@@ -205,29 +203,31 @@ def test_swe_retry_does_not_run_blocked_calls_or_repeat_hidden_rules(monkeypatch
     monkeypatch.setattr(deepseek_continue, "parse_tool_answer", parse_answer)
     monkeypatch.setattr(agentic, "tool_schema", lambda _: [])
     monkeypatch.setattr(agentic, "run_shell_call", handle_local_call)
-    result = asyncio.run(
-        agentic.continue_agent(
-            common.Endpoint("http://model.invalid", "repair"),
-            SimpleNamespace(final_tools=()),
-            None,
-            [{"role": "user", "content": "Fix the input handling."}],
-            1,
-            "I should inspect the input tests.",
-            SimpleNamespace(definition=SimpleNamespace(name="shell"), command_parameter="command"),
-            "swe_rebench",
-            screened=True,
-            min_reasoning_chars=0,
-            budget=agentic.ContinuationBudget(2, 10),
+    with pytest.raises(agentic.GenerationRejected, match=agentic.TOOL_PROBING_ISSUE):
+        asyncio.run(
+            agentic.continue_agent(
+                common.Endpoint("http://model.invalid", "repair"),
+                SimpleNamespace(final_tools=()),
+                None,
+                [{"role": "user", "content": "Fix the input handling."}],
+                1,
+                "I should inspect the input tests.",
+                SimpleNamespace(definition=SimpleNamespace(name="shell"), command_parameter="command"),
+                "swe_rebench",
+                screened=True,
+                min_reasoning_chars=0,
+                budget=agentic.ContinuationBudget(3, 10),
+            )
         )
-    )
 
-    assert all(not quality.WORKSPACE_GUIDANCE_PHRASE.search(request) for request in requests)
-    assert "Choose a different diagnostic" in requests[1]
-    assert "protected verification files" not in requests[1]
-    assert "without registry, download, or cache commands" not in requests[1]
-    assert blocked_command not in requests[1]
-    assert executed == ["python -m pytest -q tests/test_input.py"]
-    assert result["finish_reason"] == "stop"
+    assert requests[0] == [{"role": "user", "content": "Fix the input handling."}]
+    assert [message["role"] for message in requests[1]] == ["user", "assistant", "tool"]
+    assert requests[1][-1]["tool_call_id"] == requests[1][-2]["tool_calls"][0]["id"]
+    error = json.loads(requests[1][-1]["content"])
+    assert error["exit_code"] == 126
+    assert error["stderr"] == "bash: command not permitted in this sandbox\n"
+    assert len(requests) == (2 if repeat else 3)
+    assert executed == ([] if repeat else ["python -m pytest -q tests/test_input.py"])
 
 
 def test_authored_task_validation_terms_and_repo_tests():
