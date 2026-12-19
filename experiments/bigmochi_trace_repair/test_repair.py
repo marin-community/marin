@@ -75,6 +75,22 @@ def test_letter_and_emphasis_filler_need_supported_task_constraints():
     assert not quality.formatting_count_padding("Highlight two statements.", "", "*First claim*. *Second claim*.")
 
 
+def test_letter_count_cannot_add_a_latin_tail_to_a_translation():
+    prompt = "The letter h should appear 18 times. Translate this from Hindi to the Urdu language."
+    answer = "یہ اصل عبارت کا ترجمہ ہے\u06d4"
+    padded = answer + " Harry has helped his horse here, and he has shown high thresholds."
+    assert quality.formatting_count_padding(prompt, "", padded)
+    assert not quality.formatting_count_padding(prompt, "", answer)
+
+
+def test_literal_import_cannot_lose_a_letter_from_the_stated_fix():
+    prompt = "The letter g should appear 1 times. Fix the import error."
+    reasoning = "The working import is from google_auth_oauthlib.flow import InstalledAppFlow."
+    invalid = "m = importlib.import_module('goo' + 'le_auth_oauthlib.flow')"
+    assert quality.letter_count_changes_import(prompt, reasoning, invalid)
+    assert not quality.letter_count_changes_import(prompt, reasoning, invalid.replace("'le_", "'gle_"))
+
+
 @pytest.mark.parametrize(
     "command",
     ["grep -R item /", "find .. -maxdepth 2", "ls ..", "git log --all --oneline", "git config --list --show-origin"],

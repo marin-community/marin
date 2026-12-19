@@ -128,6 +128,8 @@ LETTER_COUNT_FILLER = re.compile(
 HIGHLIGHT_COUNT_FILLER = re.compile(
     r"\bto (?:satisfy|meet) the (?:requirement|constraint) of (?:at least )?\d+ (?:highlighted|emphasized)\b", re.I
 )
+STATED_IMPORT = re.compile(r"\bfrom\s+([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)+)\s+import\b")
+CONCATENATED_IMPORT = re.compile(r"\bimport_module\(\s*((?:['\"][\w.]+['\"]\s*\+\s*)+['\"][\w.]+['\"])\s*\)")
 META_PARAGRAPH = re.compile(r"\bthis is the [a-z\d-]+(?: and final)? paragraph(?: of the response)?\b", re.I)
 PARAGRAPH_COUNTDOWN = re.compile(
     r"\b(?:divided into|delimited by|separated by|counting|numbering of)\b[^.!?\n]{0,60}\b(?:paragraphs?|line breaks)\b"
@@ -346,6 +348,11 @@ def paragraph_padding(prompt: str, answer: str) -> bool:
 def formatting_count_padding(prompt: str, thinking: str, answer: str) -> bool:
     """Find concentrated letter stuffing or word-by-word formatting filler."""
     letter = LETTER_COUNT.search(prompt)
+    arabic = list(ARABIC_SCRIPT.finditer(answer)) if letter and URDU_TRANSLATION.search(prompt) else []
+    if letter and arabic:
+        latin_tail = re.findall(r"[a-z]+", answer[arabic[-1].end() :].lower())
+        if len(latin_tail) >= 8 and sum(word.count(letter[1].lower()) for word in latin_tail) >= len(latin_tail) / 2:
+            return True
     if letter and LETTER_COUNT_FILLER.search(thinking):
         tail = re.split(r"[.!?]\s+|\n+", answer.strip().rstrip(".!?"))[-1]
         letters = re.sub(r"[^a-z]", "", tail.lower())
@@ -357,6 +364,25 @@ def formatting_count_padding(prompt: str, thinking: str, answer: str) -> bool:
         and len(re.findall(r"(?<!\*)\*\w+\*(?!\*)", answer)) >= 12
         and HIGHLIGHT_COUNT_FILLER.search(plain)
     )
+
+
+def letter_count_changes_import(prompt: str, thinking: str, answer: str) -> bool:
+    """Catch an emitted literal import that drops the constrained letter from the stated fix."""
+    letter = LETTER_COUNT.search(prompt)
+    if not letter:
+        return False
+    stated = set(STATED_IMPORT.findall(thinking))
+    for expression in CONCATENATED_IMPORT.findall(answer):
+        emitted = "".join(re.findall(r"['\"]([\w.]+)['\"]", expression))
+        if emitted in stated:
+            continue
+        for expected in stated:
+            if len(expected) == len(emitted) + 1 and any(
+                character.lower() == letter[1].lower() and expected[:index] + expected[index + 1 :] == emitted
+                for index, character in enumerate(expected)
+            ):
+                return True
+    return False
 
 
 def pivot_repeats_prefix(retained: str, pivot: str) -> bool:
@@ -736,6 +762,8 @@ def flags(prompt: str, thinking: str, answer: str, family: str, *, pivot_end: st
             issues.append("count padding with repeated template paragraphs")
         if formatting_count_padding(prompt, thinking, answer):
             issues.append("count padding with letter or formatting filler")
+        if letter_count_changes_import(prompt, thinking, answer):
+            issues.append("letter-count workaround changes the stated module name")
         if PARAGRAPH_COUNT.search(prompt) and FILLER_PLAN.search(thinking):
             issues.append("reasoning plans filler paragraphs")
         if answer_format_conflict(prompt, thinking, answer):
