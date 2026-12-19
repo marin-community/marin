@@ -37,6 +37,7 @@ from levanter.layers.rotary import (
     YarnRotaryEmbeddingsConfig,
 )
 from levanter.models.llama import LlamaConfig
+from levanter.sharding import partition_spec_of
 from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaModel, NativeLlamaSharding
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, ModelPlacement
 from levanter.tokenizers import MarinTokenizer
@@ -525,9 +526,15 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         losses = self.native.next_token_loss(
             tokens, jnp.ones_like(batch.loss_weight), mask=batch.attn_mask, reduction="none"
         )
-        # The fused kernel keeps unit replica axes that tagged evaluation omits.
-        losses = reshard(losses, P(self._batch_partition, None))
-        return losses, batch.loss_weight.at[:, -1].set(0), jnp.roll(tokens, -1, axis=-1)
+        # TaggedEvaluator combines these with tag and byte counts in the input layout.
+        spec = partition_spec_of(batch.tokens)
+        if spec is None:
+            spec = P(self._batch_partition, None)
+        return (
+            reshard(losses, spec),
+            reshard(batch.loss_weight.at[:, -1].set(0), spec),
+            reshard(jnp.roll(tokens, -1, axis=-1), spec),
+        )
 
     def compute_next_token_loss(
         self,
