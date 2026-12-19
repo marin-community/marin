@@ -198,7 +198,7 @@ def leaf_key_paths(
         _, tree_def = eqx.tree_flatten_one_level(pytree)
         out = jax.tree_util.tree_unflatten(tree_def, rec_values)
     else:
-        leaves, treedef = jax.tree_util.tree_flatten(pytree)
+        leaves, treedef = jax.tree_util.tree_flatten(pytree, is_leaf=is_leaf)
         if len(leaves) == 0:
             out = None
         elif len(leaves) == 1:
