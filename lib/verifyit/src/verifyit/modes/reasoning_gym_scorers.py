@@ -157,29 +157,9 @@ def _score_game_of_life(answer: str, entry: dict) -> float:
         grid = json.loads(answer)
     except ValueError:
         return 0.0
-    # Reasoning Gym also accepts a flat reference grid.
-    if expected and not isinstance(expected[0], list):
-        expected = [expected]
-        grid = [grid]
-    # The pinned scorer ignores extra rows and cells, and bools compare equal to ints in Python.
-    if not isinstance(grid, list) or len(grid) != len(expected):
-        return 0.0
-    if any(
-        not isinstance(row, list)
-        or len(row) != len(expected_row)
-        or any(isinstance(cell, bool) or not isinstance(cell, int) or cell not in (0, 1) for cell in row)
-        for row, expected_row in zip(grid, expected, strict=True)
-    ):
-        return 0.0
-    cells = sum(map(len, expected))
-    if not cells:
-        return 0.0
-    matches = sum(
-        cell == reference
-        for row, expected_row in zip(grid, expected, strict=True)
-        for cell, reference in zip(row, expected_row, strict=True)
-    )
-    return matches / cells
+    # Most cells of a reference grid are dead, so a per-cell fraction gives an all-dead grid about 0.97.
+    # Only the exact next grid scores. Comparing JSON text keeps true and 1.0 different from 1.
+    return 1.0 if expected and json.dumps(grid) == json.dumps(expected) else 0.0
 
 
 REPAIRED_SCORERS = types.MappingProxyType(
