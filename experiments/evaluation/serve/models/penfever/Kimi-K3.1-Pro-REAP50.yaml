@@ -3,17 +3,16 @@
 # 448 routed experts after 50% pruning from 896, 1M native context, native compressed-tensors MXFP4
 # weights, kimi-k3.1-pro license). Full Kimi K3.1 Pro is 1,454 GiB; REAP-50 halves the expert
 # footprint (~750 GiB), fitting across two 8x H100 nodes at TP8 x PP2 (16 GPUs, 1,280 GiB HBM)
-# with Hopper W4A16 GEMMs on upstream vLLM nightly (cu132). Weights currently point to the in-region
-# CoreWeave S3 copy pending public HF publication under penfever/; pin location/revision to the HF
-# repo once published. Served text-only with kimi_k3 reasoning and tool-call parsers.
-# Reasoning effort (source: moonshotai/Kimi-K3.1-Pro@c51ef0766d2cef8b78c972f97710245f9866c939
-# README.md L149, L661): configured via the top-level reasoning_effort request field, accepting
-# low, high, and max (default max). Configured to maximum (max) via generation.extra_gen_kwargs and
+# with Hopper W4A16 GEMMs on upstream vLLM nightly (cu132). Served text-only with kimi_k3
+# reasoning and tool-call parsers.
+# Reasoning effort (source: penfever/Kimi-K3.1-Pro-REAP50@5bab385893e7480668371cf8ac2e6b4b92fe4b9e
+# / moonshotai/Kimi-K3.1-Pro@c51ef0766d2cef8b78c972f97710245f9866c939 README.md L149, L661):
+# configured via the top-level reasoning_effort request field, accepting low, high, and max
+# (default max). Configured to maximum (max) via generation.extra_gen_kwargs and
 # agent.agent_kwargs.extra_body.
 name: kimi-k3.1-pro-reap50-h100
-location: s3://marin-us-east-08a/marin/users/benfeuer/models/kimi-reap/moonshotai-Kimi-K3.1-Pro-REAP50/v1
-tokenizer: moonshotai/Kimi-K3.1-Pro
-tokenizer_revision: c51ef0766d2cef8b78c972f97710245f9866c939
+location: penfever/Kimi-K3.1-Pro-REAP50
+revision: 5bab385893e7480668371cf8ac2e6b4b92fe4b9e
 apply_chat_template: true
 generation:
   extra_gen_kwargs:
