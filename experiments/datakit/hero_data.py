@@ -47,6 +47,7 @@ from functools import cache
 from typing import NoReturn
 
 from levanter.tokenizers import TokenizerBackend
+from marin.datakit.download.penfever_rollouts import penfever_rollouts_normalize_steps
 from marin.datakit.sources import all_sources
 from marin.execution.step_spec import StepSpec
 from marin.processing.tokenize.attributes import tokenize_attributes_step
@@ -116,9 +117,35 @@ NEMOTRON_TOKENIZER = TokenizerPin(
 )
 
 # The Focus Crawl was normalized (#8111) and tokenized after both fleet runs, by
-# which point #8100 had bumped TOKENIZED_ATTR_DATA_VERSION to 4. It is the only
-# source whose outputs sit at the current version, under either tokenizer.
-_ARTIFACT_VERSION_OVERRIDES = {"common-crawl-focus-2026-22": 4}
+# which point #8100 had bumped TOKENIZED_ATTR_DATA_VERSION to 4. Its outputs sit at
+# the current version, under either tokenizer.
+#
+# The penfever-traces license repin (#13700) moved every penfever source's
+# normalize hash, so each one was normalized, tokenized under both tokenizers,
+# minhashed and bucketed again after both fleet runs, again at version 4.
+_RETOKENIZED_ARTIFACT_VERSION = 4
+
+# Penfever sources whose hero leaves still come from the pre-repin fleet runs. The
+# three llm-verifier-freelancer repos are not readable with the ingest credential,
+# and one source's data changed with its license commit, so none of the four was
+# re-derived: their download pins stay at the pre-repin revisions and their leaves
+# stay at the fleet runs' artifact versions.
+_HELD_PENFEVER_SOURCES = frozenset(
+    {
+        "penfever-traces/minimax-m27-131k/llm-verifier-freelancer",
+        "penfever-traces/qwen35-122b-32k/llm-verifier-freelancer",
+        "penfever-traces/qwen35-122b-131k-opencode/llm-verifier-freelancer",
+        "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile",
+    }
+)
+_ARTIFACT_VERSION_OVERRIDES = {
+    "common-crawl-focus-2026-22": _RETOKENIZED_ARTIFACT_VERSION,
+    **{
+        name: _RETOKENIZED_ARTIFACT_VERSION
+        for name in penfever_rollouts_normalize_steps()
+        if name not in _HELD_PENFEVER_SOURCES
+    },
+}
 
 DOMAIN_CLUSTER_ASSIGNMENT_PATH = "datakit/cluster/domain/v1/harrier-all-sources-10m/train_fe81b456"
 
