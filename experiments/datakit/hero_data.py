@@ -244,7 +244,11 @@ def _normalize_step(source: str) -> StepSpec:
 
 
 def normalized(source: str) -> StepSpec:
-    """Return the normalized dataset for ``source``, as current code resolves it."""
+    """Return the normalized dataset for ``source``, as current code resolves it.
+
+    Sources in :data:`_PINNED_SOURCE_LEAVES` resolve to the run the corpus was built
+    from instead of a fresh normalize.
+    """
     return _read_only(_pinned_leaf(source, "normalized", _normalize_step(source)))
 
 
@@ -258,7 +262,7 @@ def tokenize_step_for(source: str, tokenizer: TokenizerPin) -> StepSpec:
     """
     return tokenize_attributes_step(
         name=f"datakit/tokenize/{source}",
-        train_normalize=_normalize_step(source),
+        train_normalize=_pinned_leaf(source, "normalized", _normalize_step(source)),
         tokenizer=tokenizer.name,
         tokenizer_backend=TokenizerBackend.HF,
         tokenizer_revision=tokenizer.revision,
