@@ -16,6 +16,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.provenance import Provenance
 
 from experiments.post_training.snowball_sft import PACKED_SNOWBALL_262K_16NODE
+from experiments.sft.launcher import sft_run_id
 from experiments.sft_new_mix.packed_longctx_manifest import json_text, write_diff
 
 ARTIFACT_NAMES = {
@@ -69,16 +70,34 @@ def main(manifest: str, arm: str, run: bool) -> None:
     training = control["train_config"]
     if training.get("token_weighted_accumulation"):
         raise ValueError("Use the original Packed training runtime with equal-weight microbatch accumulation")
+    variant_training = variant["train_config"]
+    trainer = training["trainer"]
+    variant_trainer = variant_training["trainer"]
+    for preset, settings in ((control_preset, trainer), (variant_preset, variant_trainer)):
+        run_name = preset.recipe.name.rsplit("/", maxsplit=1)[-1]
+        if settings["id"] != sft_run_id(preset.recipe) or settings["tracker"]["tags"] != ["sft", "levanter", run_name]:
+            raise ValueError("Packed run metadata does not match its artifact identity")
     reverted = {
         **variant,
         "output_path": control["output_path"],
-        "train_config": {**variant["train_config"], "data": training["data"]},
+        "train_config": {
+            **variant_training,
+            "data": training["data"],
+            "trainer": {
+                **variant_trainer,
+                "id": trainer["id"],
+                "tracker": {**variant_trainer["tracker"], "tags": trainer["tracker"]["tags"]},
+            },
+        },
     }
+    recorded_control = json_text(control)
+    recorded_variant = json_text(variant)
+    StoragePath(prefix_join(manifest, "packed-control.launch.json")).write_text(recorded_control)
+    StoragePath(prefix_join(manifest, "packed-longctx.launch.json")).write_text(recorded_variant)
     if reverted != control:
+        write_diff(prefix_join(manifest, "unexpected-launch.diff"), recorded_control, json_text(reverted))
         raise ValueError("Training settings changed outside the dataset and output identity")
-    StoragePath(prefix_join(manifest, "packed-control.launch.json")).write_text(json_text(control))
-    StoragePath(prefix_join(manifest, "packed-longctx.launch.json")).write_text(json_text(variant))
-    write_diff(prefix_join(manifest, "launch.diff"), json_text(control), json_text(variant))
+    write_diff(prefix_join(manifest, "launch.diff"), recorded_control, recorded_variant)
     StepRunner().run([lower(variant_step)], dry_run=not run)
 
 
