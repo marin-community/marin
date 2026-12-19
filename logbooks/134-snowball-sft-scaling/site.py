@@ -540,7 +540,15 @@ def score_model(
         if benchmark not in cells:
             failures.append(failure_note(benchmark, record.run_id, "no result", "the run produced no reducible cell"))
     for benchmark, entry in reference.items():
-        if "external" in entry or benchmark not in cells:
+        if entry.get("use_value"):
+            cell = cells.get(benchmark)
+            if cell is None:
+                cells[benchmark] = external_cell(benchmark, entry)
+            else:
+                cell["score"] = entry["value"]
+                cell["note"] = entry.get("note", "")
+                cell["lane_value"] = True
+        elif "external" in entry or benchmark not in cells:
             cells[benchmark] = external_cell(benchmark, entry)
     for failure in failures:
         cell = cells.get(failure["benchmark"])
@@ -895,7 +903,8 @@ def _cell_html(
     )
     return (
         f'<td class="cell{edge}" data-sort="{cell["score"]:.6f}"{_heat(cell["score"], low, high)}>'
-        f'<span class="score" title="{escape(cell["metric"])} over {cell["scored"]} graded attempts">'
+        f'<span class="score" title="{escape(cell["metric"])} over {cell["scored"]} graded attempts'
+        f'{"; " + escape(cell["note"]) if cell.get("note") else ""}">'
         f'{_percent(cell["score"])}</span>'
         f'<span class="meta">{cell["scored"]}/{cell["attempted"]}{seal}</span>'
         f"{stop}{links}</td>"
@@ -1048,7 +1057,8 @@ def _mrcr_table(models: list[dict[str, Any]]) -> str:
         overall = (
             f'<td data-sort="{cell["score"] if cell["score"] is not None else -1}"'
             f"{_heat(cell['score'], *overall_range)}>"
-            f'<span class="score" title="{escape(cell["metric"])} over {cell["scored"]} graded attempts">'
+            f'<span class="score" title="{escape(cell["metric"])} over {cell["scored"]} graded attempts'
+            f'{"; " + escape(cell["note"]) if cell.get("note") else ""}">'
             f'{_percent(cell["score"])}</span>'
             f'<span class="meta">{cell["scored"]}/{cell["attempted"]}</span></td>'
             if cell

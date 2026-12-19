@@ -186,8 +186,9 @@
         },
         "genomeqa": {
           "metric": "genomeqa_macro",
-          "note": "10/05 CPU-regraded `@8bae30cc` `extract_final_option` (`40.85%` `@f052653`)",
+          "note": "CPU-regraded @8bae30cc with extract_final_option (the record itself scores 40.85%)",
           "run": "s3://marin-us-east-02a/marin/evals/policy-marin-2026-12-10-grug-67b-a2b-datakit-sft-262k-2026-10-05-genomeqa-d2edfe4dc71d47e6f7684ff06c0ad772-f052653e2648-a1",
+          "use_value": true,
           "value": 0.4285
         },
         "gpqa-diamond": {
