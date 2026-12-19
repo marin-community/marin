@@ -38,8 +38,6 @@ from shellbox.backends.local.cgroup import (
     delegated_cgroup_parent,
 )
 from shellbox.backends.local.images import (
-    APT_SANDBOX_CONFIG,
-    APT_SANDBOX_PATH,
     ROOT_IMAGE_USERS,
     PreparedLocalImage,
     image_defaults_to_root,
@@ -148,13 +146,9 @@ CAP_SETPCAP = 1 << 8
 CAP_NET_ADMIN = 1 << 12
 CAP_SYS_CHROOT = 1 << 18
 CAP_SYS_ADMIN = 1 << 21
-# APT drops privileges to ``_apt`` for downloads unless this setting keeps it as root. APT reads
-# apt.conf.d in name order and the last value wins, so this file sorts after the image's own files.
-APT_SANDBOX_SCRIPT = f"if [ -d {APT_SANDBOX_PATH.parent} ]; then cat > {APT_SANDBOX_PATH}; fi"
 # A prepared image gets the host resolver, as in a container runtime. The image's
 # own file can be a symlink or name a resolver that the host cannot reach.
 HOST_RESOLVER = Path("/etc/resolv.conf")
-RESOLVER_SCRIPT = "mkdir -p /etc && rm -f /etc/resolv.conf && cat > /etc/resolv.conf"
 # Transfers that reach an overlaid directory pass through the sandbox as a tar stream, so they see the machine's
 # layer. A file that is a symlink is archived as the file it leads to inside the sandbox, not as the link.
 EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -xof - -C "$1"'
@@ -1267,23 +1261,6 @@ def _check_task(spec: TaskSpec) -> None:
         raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
 
 
-async def _prepare_root_image_guest(machine: LocalMachine, aliases: str | None) -> None:
-    """Write the task aliases, the host resolver and the APT sandbox user into the guest, then create its workdir."""
-    root = PurePosixPath("/")
-    steps: list[tuple[str, str, PurePosixPath, bytes]] = []
-    if aliases is not None:
-        steps.append(("task aliases", "mkdir -p /etc && cat > /etc/hosts", root, aliases.encode()))
-    # On a host without a resolver the image keeps its own, as host-program machines do.
-    if HOST_RESOLVER.exists():
-        steps.append(("the task resolver", RESOLVER_SCRIPT, root, HOST_RESOLVER.read_bytes()))
-    steps.append(("the APT sandbox user", APT_SANDBOX_SCRIPT, root, APT_SANDBOX_CONFIG))
-    steps.append(("the image workdir", 'mkdir -p -- "$1"', _absolute_path(machine.spec.workdir), b""))
-    for purpose, script, path, stdin in steps:
-        result = await machine._control(script, path, stdin=stdin)
-        if result.exit_code != 0:
-            raise RuntimeError(f"Cannot prepare {purpose}: {result.stderr.decode(errors='replace')}")
-
-
 class LocalMachineFactory(MachineFactory):
     """Run trusted commands on this host in bubblewrap sandboxes, any number of machines at a time.
 
@@ -1585,13 +1562,12 @@ class LocalMachineFactory(MachineFactory):
             image = await asyncio.shield(preparation)
             effective = replace(spec, workdir=spec.workdir or image.workdir)
             image.check_command_user(effective.required_command_user)
-            if image.account is not None:
-                prepare_image_guest_files(
-                    image,
-                    _absolute_path(effective.workdir),
-                    aliases=aliases,
-                    resolver=HOST_RESOLVER.read_bytes() if HOST_RESOLVER.exists() else None,
-                )
+            prepare_image_guest_files(
+                image,
+                _absolute_path(effective.workdir),
+                aliases=aliases,
+                resolver=HOST_RESOLVER.read_bytes() if HOST_RESOLVER.exists() else None,
+            )
             machine = LocalMachine(
                 effective,
                 bwrap=bwrap,
@@ -1604,8 +1580,6 @@ class LocalMachineFactory(MachineFactory):
                 cgroup_pool=self._cgroup_pool,
             )
             await _start_and_enter(machine, peer)
-            if image.account is None:
-                await _prepare_root_image_guest(machine, aliases)
             return machine
         except BaseException as error:
             # A cancelled to_thread still writes its bundle. Reclaim it only

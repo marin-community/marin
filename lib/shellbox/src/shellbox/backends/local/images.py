@@ -14,6 +14,7 @@ from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, valida
 from shellbox.machine import MachineStartupRefused, UnsupportedMachineSpec
 
 ROOT_IMAGE_USERS = ("0", "0:0", "root", "root:root")
+# The root-only mapping has no separate _apt account for privileged downloads.
 APT_SANDBOX_PATH = PurePosixPath("/etc/apt/apt.conf.d/99shellbox-sandbox-user")
 APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
 MAX_IMAGE_SYMLINKS = 40
@@ -32,13 +33,12 @@ class PreparedLocalImage:
     """The image's own ``uid``/``gid``, or ``None`` when the image runs as root."""
 
     def check_command_user(self, user: str | None) -> None:
-        """Reject an explicit command user outside the image's mapping."""
+        """Accept an implicit user for every image and root aliases for root-default images."""
         if user is not None and (self.account is not None or user not in ROOT_IMAGE_USERS):
             raise UnsupportedMachineSpec("A prepared local image runs commands as its own USER")
 
 
 def image_defaults_to_root(user: str | None) -> bool:
-    """Check the OCI user selectors that use the default root mapping."""
     return user is None or user.strip() in ("", *ROOT_IMAGE_USERS)
 
 
@@ -95,8 +95,8 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
 def resolve_image_account(user: str | None, root: Path) -> tuple[tuple[int, int] | None, str | None]:
     """The image's ``uid``/``gid`` and home directory, resolved against its own ``/etc/passwd``.
 
-    Returns ``(None, None)`` for an image that runs as root or names no user. A user or group the image
-    does not define raises ``UnsupportedMachineSpec``, because the guest cannot become it.
+    Root selectors use the default mapping. Named users and groups require an image record.
+    Numeric selectors can supply IDs directly.
     """
     if user is None or image_defaults_to_root(user):
         return None, None
@@ -165,7 +165,7 @@ def _write_image_file(root: Path, path: PurePosixPath, data: bytes) -> None:
 def prepare_image_guest_files(
     image: PreparedLocalImage, workdir: PurePosixPath, *, aliases: str | None, resolver: bytes | None
 ) -> None:
-    """Prepare runtime files in the private root of an image with a mapped account.
+    """Prepare runtime files in a private OCI root before starting its keeper.
 
     Rootless umoci creates files as the worker, whose UID and GID bubblewrap
     maps to the guest account. Prepare files before starting a guest, while the
@@ -185,7 +185,6 @@ def prepare_image_guest_files(
 
 
 def _image_passwd(root: Path) -> dict[int, _Account]:
-    """The image's accounts by uid. A malformed record is a broken image, not a missing user."""
     accounts: dict[int, _Account] = {}
     path = _image_path(root, PurePosixPath("/etc/passwd"))
     if not path.is_file():
@@ -206,8 +205,5 @@ def _image_group(root: Path, name: str) -> int:
         for line in path.read_text(errors="replace").splitlines():
             fields = line.split(":")
             if len(fields) >= 3 and fields[0] == name:
-                try:
-                    return int(fields[2])
-                except ValueError:
-                    break
+                return int(fields[2])
     raise UnsupportedMachineSpec(f"Prepared local image names GROUP {name!r}, which its /etc/group does not define")
