@@ -28,7 +28,7 @@ process exit after a verdict has been written.
 | `math` | expression equality through math-verify |
 | `numeric` | numeric equality with explicit tolerances |
 | `exact` | normalized string equality |
-| `structure_closure` | continuation of a pinned prefix matching the first completed outer reference region |
+| `structure_closure` | continuation of a pinned prefix that matches the reference's outer region and adds nothing after it |
 | `json-schema` | JSON, YAML, or TOML checked against JSON Schema |
 | `xml-elements` | required XML elements and attributes |
 | `csv-columns` | required CSV header columns |
@@ -43,7 +43,8 @@ process exit after a verdict has been written.
 | `cascade` | NeMo Cascade-2 terminal answers through its source scorer in `modes/cascade_scorers/` |
 | `litmus` | Nemotron litmus-bench answers through its source scorer in `modes/litmus_score.py` |
 
-`structure_closure` preserves trailing-output diagnostics separately from its first-region reward.
+`structure_closure` scores zero when output follows the first completed region; `trailing_content` and
+`success` in the details still report the region on its own.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
 
 `verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
