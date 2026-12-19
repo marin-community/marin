@@ -24,7 +24,9 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEADING_OPTIONS,
+    LEAN_BUILD_PATH,
     LEAN_PROOF_CONTROLS,
+    LEAN_PROOF_FAMILY,
     proof_task,
     statement_contract,
 )
@@ -181,9 +183,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_dataset="Goedel-Prover-V3-train",
                 upstream_name=f"{REPO} · {iteration}",
                 subset=iteration,
-                build_path="Lean kernel replay",
+                build_path=LEAN_BUILD_PATH,
                 task_format=TaskFormat.TASKCOMPENDIUM,
-                family="math-proof",
+                family=LEAN_PROOF_FAMILY,
                 tags=("lean", "theorem-proving", "rlvr", "single-turn", "license:cc-by-sa-4.0"),
                 notes=(
                     "Lean 4.34.0 + Mathlib v4.34.0 theorem-proving tasks extracted from "

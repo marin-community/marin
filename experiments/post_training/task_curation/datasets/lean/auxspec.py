@@ -26,6 +26,7 @@ from experiments.post_training.task_curation.datasets.lean.proofs import (
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
+AUXSPEC_DATASET = "AuXSpec-Proofs"
 AUXSPEC_REVISION = "6a8d894d2a36fa9a18c78fc6bf2e67e22d9aaee5"
 
 
@@ -66,8 +67,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.ETH_ALGOPT,
-                upstream_dataset="AuXSpec-Proofs",
-                upstream_name="AuXSpec-Proofs",
+                upstream_dataset=AUXSPEC_DATASET,
+                upstream_name=AUXSPEC_DATASET,
                 build_path=LEAN_BUILD_PATH,
                 family=LEAN_PROOF_FAMILY,
                 tags=("lean", "code-verification", "theorem-proving", "single-turn", "license:apache-2.0"),
@@ -76,7 +77,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             config=CurationRecipe(
                 name="lean-auxspec-proofs",
                 source=HfSource(
-                    "eth-algopt/AuXSpec-Proofs", AUXSPEC_REVISION, ("data/train.parquet",), SourceFormat.PARQUET
+                    f"{SourceOrigin.ETH_ALGOPT}/{AUXSPEC_DATASET}",
+                    AUXSPEC_REVISION,
+                    ("data/train.parquet",),
+                    SourceFormat.PARQUET,
                 ),
                 convert=convert_auxspec,
                 version="1",
