@@ -49,7 +49,6 @@ from skyrl_train.env_vars import (
 )
 from skyrl_train.utils import (
     get_all_env_variables,
-    get_ray_pg_ready_with_timeout,
     ray_noset_visible_devices,
 )
 from skyrl_train.utils.constants import DEFAULT_RAY_PLACEMENT_GROUP_TIMEOUT_SECONDS
@@ -59,6 +58,7 @@ from skyrl_train.inference_engines.placement import (
     colocated_inference_bundle_nodes,
     inference_bundle_nodes,
     verified_inference_replica_placements,
+    wait_for_inference_nodes,
 )
 
 MODEL_METADATA_PATH_KEY = "_marinskyrl_metadata_path"
@@ -653,12 +653,6 @@ def create_ray_wrapped_inference_engines(
     ):
         raise ValueError("Colocated expert-block receivers require one TP=PP=1 DP=EP=4 engine with level-2 sleep")
     cross_node_ep = verify_workers and pipeline_parallel_size == 1 and expert_parallel_size == data_parallel_size > 1
-    node_hosts: dict[str, str] = {}
-    node_gpu_capacities: dict[str, int] = {}
-    if verify_workers:
-        live_nodes = [node for node in ray.nodes() if node["Alive"]]
-        node_hosts = {node["NodeID"]: node["NodeManagerHostname"] for node in live_nodes}
-        node_gpu_capacities = {node["NodeID"]: int(node["Resources"].get("GPU", 0)) for node in live_nodes}
     if tensor_parallel_size == 1 and pipeline_parallel_size == 1:
         distributed_executor_backend = "uni"
     elif use_mp_backend:
@@ -728,7 +722,6 @@ def create_ray_wrapped_inference_engines(
             ]
             shared_pg = placement_group(bundles, strategy="PACK")
             owned_placement_groups.append(shared_pg)
-            get_ray_pg_ready_with_timeout(shared_pg, timeout=placement_group_timeout_seconds)
         elif needs_per_engine_pg:
             # Each engine owns a group. TP/PP and ordinary DP groups remain node-local.
             # PACK prefers fewer nodes but permits spanning them for verified TP=PP=1 EP replicas.
@@ -743,8 +736,6 @@ def create_ray_wrapped_inference_engines(
                 )
                 per_engine_pgs.append(pg)
                 owned_placement_groups.append(pg)
-            for pg in per_engine_pgs:
-                get_ray_pg_ready_with_timeout(pg, timeout=placement_group_timeout_seconds)
             # Keep `shared_pg` defined for downstream indexing; per-engine path
             # re-selects the engine's own PG in the loop.
             shared_pg = per_engine_pgs[0]
@@ -756,7 +747,6 @@ def create_ray_wrapped_inference_engines(
             bundles = [{"GPU": 1, "CPU": 1} for _ in range(num_inference_engines * per_engine_gpu_count)]
             shared_pg = placement_group(bundles, strategy="PACK")
             owned_placement_groups.append(shared_pg)
-            get_ray_pg_ready_with_timeout(shared_pg, timeout=placement_group_timeout_seconds)
 
     if use_hybrid_engine:
         placement_mode = EnginePlacementMode.HYBRID
@@ -768,8 +758,11 @@ def create_ray_wrapped_inference_engines(
         placement_mode = EnginePlacementMode.SHARED
 
     bundle_nodes: list[list[str]] = []
-    if verify_workers:
-        try:
+    try:
+        node_hosts, node_gpu_capacities = wait_for_inference_nodes(
+            owned_placement_groups, timeout=placement_group_timeout_seconds, verify_workers=verify_workers
+        )
+        if verify_workers:
             if use_hybrid_engine:
                 bundle_nodes = colocated_inference_bundle_nodes(
                     shared_pg,
@@ -786,9 +779,9 @@ def create_ray_wrapped_inference_engines(
                     pipeline_parallel_size=pipeline_parallel_size,
                     expert_parallel_size=expert_parallel_size,
                 )
-        except Exception:
-            _release_node_local_gang([], per_engine_pgs)
-            raise
+    except Exception:
+        _release_node_local_gang([], owned_placement_groups)
+        raise
 
     allocated_rendezvous_ports: dict[str, set[int]] = {}
     for i in range(num_inference_engines):
