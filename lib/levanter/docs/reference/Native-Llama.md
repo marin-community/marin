@@ -32,4 +32,5 @@ compares microbatch gradients with a full batch, applies an Adam update through
 parameter values and shardings.
 
 Install the `named` extra for the general training and evaluation entry points,
-the named model interface, block RMS clipping, and the `xla_flash` attention backend.
+the named model interface, and block RMS clipping. Native Llama does not support
+`xla_flash`, even with the `named` extra installed.
