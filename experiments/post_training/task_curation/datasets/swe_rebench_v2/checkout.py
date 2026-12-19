@@ -7,8 +7,9 @@ import re
 import shlex
 
 TESTBED = "/testbed"
+GITHUB_REPO_PREFIX = "https://github.com/"
 _CLEANUP = f"cd / && rm -rf {TESTBED} && mkdir -p {TESTBED}"
-_REPO_URL_PATTERN = r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+_REPO_URL_PATTERN = rf"{re.escape(GITHUB_REPO_PREFIX)}[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 _SHA_PATTERN = r"[a-f0-9]{40}"
 
 # Match the archived setup verbatim so a changed checkout recipe requires review.
@@ -96,6 +97,14 @@ def repaired_bash_setup(command: str) -> str:
     return shlex.join(["bash", "-c", base_only_setup(script)])
 
 
+def github_repository(url: str) -> str:
+    """Normalize a GitHub repository URL to its case-insensitive owner and name."""
+    url = url.rstrip("/")
+    if re.fullmatch(_REPO_URL_PATTERN, url) is None:
+        raise ValueError(f"Expected a GitHub repository URL: {url}")
+    return url.removeprefix(GITHUB_REPO_PREFIX).removesuffix(".git").lower()
+
+
 def base_only_repository(command: str) -> str:
     """Verify the released base-only checkout and return its normalized GitHub repository."""
     script = _unwrap_bash_c(command)
@@ -105,7 +114,7 @@ def base_only_repository(command: str) -> str:
     assert script is not None
     url = matches[0]["url"]
     _assert_no_target_clone(script, url)
-    return url.removeprefix("https://github.com/").removesuffix(".git").lower()
+    return github_repository(url)
 
 
 def ensure_base_only_setup(command: str) -> str:

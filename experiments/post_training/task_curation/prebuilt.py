@@ -4,9 +4,9 @@
 """Import a published TaskCompendium cohort as a runnable source.
 
 A converted dataset is published once and then read back, never regenerated: the
-published revision is the artifact a reader and a run both consume. This stage
-downloads the pinned revision through the cached Hugging Face login, validates every
-row as a task spec under the admission predicates, and records what it admitted.
+published revision is the artifact a reader and a run both consume. Read it from
+Hugging Face or from a checksum-pinned staged copy, validate every row and record
+the admission result.
 
 Sources that publish native wrappers supply a reader to lower them and can screen
 the resulting tasks before admission. The source's oversight level and evidence
@@ -79,7 +79,7 @@ def canonical_cohort(
     *,
     input_root: str | None = None,
 ) -> str:
-    """Download a cohort published as canonical task specs, validating every row.
+    """Locate a cohort published as canonical task specs and validate every row.
 
     Rows carrying data this schema never defined fail validation; only their sibling-publisher
     explicit nulls are dropped by the schema upgrade. A source whose published rows need more
@@ -157,23 +157,23 @@ def _qualified_name(function: Callable) -> str:
     return f"{function.__module__}.{function.__qualname__}"
 
 
-def _lowered_rows(local: StoragePath) -> Iterator[tuple[TaskSpec, str | None]]:
+def _lowered_rows(published: StoragePath) -> Iterator[tuple[TaskSpec, str | None]]:
     """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
-    for row in _table_rows(local):
+    for row in _table_rows(published):
         yield LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"]
 
 
-def _canonical_rows(local: StoragePath, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
+def _canonical_rows(published: StoragePath, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
     """Each canonical task spec, with the package path it was published from if the cohort records one.
 
     ``canonical_cohort`` already validated the rows under the admission predicates.
     """
-    for row in _table_rows(local):
+    for row in _table_rows(published):
         yield read_task(row[TASK_SPEC_COLUMN]), row.get("path")
 
 
-def _table_rows(local: StoragePath) -> Iterator[dict]:
-    with local.open("rb") as stream:
+def _table_rows(published: StoragePath) -> Iterator[dict]:
+    with published.open("rb") as stream:
         for batch in pq.ParquetFile(stream).iter_batches(batch_size=ROW_BATCH):
             yield from batch.to_pylist()
 
@@ -223,11 +223,11 @@ def _prebuilt_artifact(
         return PrebuiltImport(context.output_path, config, options.mode, policy)
 
     def run(invocation: PrebuiltImport) -> CampaignArtifact:
-        local = StoragePath(import_cohort_rows(invocation.cohort))
+        published = StoragePath(import_cohort_rows(invocation.cohort))
         destination = StoragePath(invocation.output_path)
         destination.mkdirs(exist_ok=True)
         tasks_path = destination / TASKS_FILENAME
-        copy(str(local), str(tasks_path))
+        copy(str(published), str(tasks_path))
         admitted = 0
         rejections: Counter[str] = Counter()
         normalized, final = (destination / view / "part-00000.parquet" for view in ("normalize", "final"))
@@ -239,7 +239,7 @@ def _prebuilt_artifact(
             pq.ParquetWriter(normalized_handle, NORMALIZED_SCHEMA) as normalized_writer,
             pq.ParquetWriter(final_handle, NORMALIZED_SCHEMA) as final_writer,
         ):
-            for batch in itertools.batched(read_rows(local), ROW_BATCH):
+            for batch in itertools.batched(read_rows(published), ROW_BATCH):
                 rows = []
                 for task, path in batch:
                     rejection = reject_task(task) if reject_task is not None else None

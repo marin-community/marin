@@ -53,7 +53,7 @@ COUNT = 7207
 
 
 def sealed_task(document: str) -> TaskSpec:
-    """Lower a sealed row's Harbor package, repairing legacy checkout commands when needed."""
+    """Lower an archived Harbor package for consumers that still read older releases."""
     return _lower_sealed_task(TaskSpec.model_validate_json(document))
 
 
