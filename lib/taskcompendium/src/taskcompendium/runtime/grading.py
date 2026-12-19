@@ -29,7 +29,17 @@ from uuid import uuid4
 from pydantic import BaseModel
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
-from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result, finish_setup
+from shellbox.machine import (
+    Command,
+    CommandSemantics,
+    ExitReason,
+    Machine,
+    MachineCapability,
+    MachineSpec,
+    PackageSpec,
+    Result,
+    finish_setup,
+)
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
@@ -68,6 +78,7 @@ from taskcompendium.models import (
     verifyit_spec,
 )
 from taskcompendium.runtime.environment import resolve_env_vars, resolve_host_environment, setup_commands
+from taskcompendium.runtime.local import RUNTIME_PACKAGES, context_paths
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
 from taskcompendium.submission import conversation_messages, native_action_text, require_submission_compatibility
@@ -90,6 +101,8 @@ JUDGE_RELAY_ROUTES = MappingProxyType({path: target for path, (target, _) in _JU
 _JUDGE_RELAY_APIS = MappingProxyType({path: api for path, (_, api) in _JUDGE_RELAY_ENDPOINTS.items()})
 STATE_PATH = "/app/state.json"
 STAGING_ARCHIVE = "/tmp/taskcompendium-grading.tar"
+RUNTIME_PACKAGES_DIR = "/opt/taskcompendium-runtime"
+"""Pure-Python verifyit runtime staged into package-based machines (such as ShellSim)."""
 DIAGNOSTIC_OUTPUT_BYTES = 16_384
 ROOT = "0"
 MISSING_CAPTURE_EXIT_CODE = 44
@@ -509,8 +522,29 @@ def required_verifier_capabilities(task: TaskSpec) -> MachineCapability:
     return capabilities
 
 
+def _stages_verifyit_runtime(environment: EnvironmentRequirements, request: MachineSpec | None = None) -> bool:
+    """Whether verifyit must be staged into the machine instead of coming from an image or lock."""
+    if request is not None and isinstance(request.source, PackageSpec):
+        return True
+    return environment.package_spec is not None or environment.command_semantics is CommandSemantics.SHELL_SIMULATOR
+
+
+def _runtime_package_files() -> list[StagedFile]:
+    """Pure-Python verifyit and its TOML dependencies for package-based grading machines."""
+    return [
+        StagedFile(f"{RUNTIME_PACKAGES_DIR}/{package.name}/{path.relative_to(package).as_posix()}", path.read_bytes())
+        for package in RUNTIME_PACKAGES
+        for path in context_paths(package)
+    ]
+
+
 def _grading_files(
-    task: TaskSpec, attempt: GradingAttempt, grading: _SandboxGrading, submissions: list[StagedFile]
+    task: TaskSpec,
+    attempt: GradingAttempt,
+    grading: _SandboxGrading,
+    submissions: list[StagedFile],
+    *,
+    stage_verifyit: bool = False,
 ) -> list[StagedFile]:
     """Verifier resources, metadata and the extracted conversation answer among ``submissions``.
 
@@ -523,6 +557,8 @@ def _grading_files(
         files.append(StagedFile(STATE_PATH, json.dumps(attempt.state.value, allow_nan=False).encode()))
     if grading.spec is not None:
         files.append(StagedFile(SPEC_PATH, render_spec(grading.spec).encode()))
+        if stage_verifyit:
+            files.extend(_runtime_package_files())
     if isinstance(grading.grader, ScriptGrader):
         messages = conversation_messages(attempt.conversation.events)
         files.append(StagedFile(grading.grader.conversation_path, json.dumps(messages, allow_nan=False).encode()))
@@ -565,7 +601,14 @@ class Verifier:
             relay = _relay_script_judge(machine, connection, judge.request_timeout)
             # The relay adds the connection's request-body fields, whatever client the script uses.
             connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY, extra_body={})
-        env = _grading_env(self._grading, self._attempt, connection)
+        stage_verifyit = _stages_verifyit_runtime(self._environment, self.request)
+        env = _grading_env(
+            self._grading,
+            self._attempt,
+            connection,
+            stage_verifyit=stage_verifyit,
+            base_pythonpath=self.request.env.get("PYTHONPATH"),
+        )
         try:
             async with relay:
                 setup_seconds = time.monotonic() - self._setup_started
@@ -647,10 +690,17 @@ def _answer_files(task: TaskSpec, attempt: GradingAttempt, grading: _SandboxGrad
 
 
 def _grading_env(
-    grading: _SandboxGrading, attempt: GradingAttempt, judge_connection: JudgeConnection | None
+    grading: _SandboxGrading,
+    attempt: GradingAttempt,
+    judge_connection: JudgeConnection | None,
+    *,
+    stage_verifyit: bool = False,
+    base_pythonpath: str | None = None,
 ) -> dict[str, str]:
-    """Variables the grading command receives beyond its environment's: the stop reason and a script judge."""
+    """Variables the grading command receives beyond its environment's: stop reason, runtime path and script judge."""
     env = {}
+    if stage_verifyit and grading.spec is not None:
+        env["PYTHONPATH"] = f"{RUNTIME_PACKAGES_DIR}:{base_pythonpath}" if base_pythonpath else RUNTIME_PACKAGES_DIR
     if attempt.stop_reason is not None:
         env["TASKCOMPENDIUM_STOP_REASON"] = attempt.stop_reason
     if isinstance(grading.grader, ScriptGrader) and grading.grader.judge is not None:
@@ -703,11 +753,20 @@ async def _grade_agent_machine_staged(
     task_machine: Machine,
     judge_connection: JudgeConnection | None,
 ) -> GradeResult:
-    env = _grading_env(grading, attempt, judge_connection)
+    stage_verifyit = _stages_verifyit_runtime(task.environment_requirements)
+    env = _grading_env(
+        grading,
+        attempt,
+        judge_connection,
+        stage_verifyit=stage_verifyit,
+        base_pythonpath=task.environment_requirements.environment_variables.get("PYTHONPATH"),
+    )
     try:
         with TemporaryDirectory(prefix="taskcompendium-grading-") as directory:
             archive_path = Path(directory) / "grading.tar"
-            write_archive(archive_path, [*_grading_files(task, attempt, grading, []), *answers], [])
+            write_archive(
+                archive_path, [*_grading_files(task, attempt, grading, [], stage_verifyit=stage_verifyit), *answers], []
+            )
             await _run_checked(
                 task_machine,
                 Command(
@@ -825,7 +884,13 @@ async def _grade_staged(
     """Collect the submission and build the archives for sandbox grading."""
     placement = grading.placement
     assert isinstance(placement, GraderMachine)
-    files = _grading_files(task, attempt, grading, submissions)
+    files = _grading_files(
+        task,
+        attempt,
+        grading,
+        submissions,
+        stage_verifyit=_stages_verifyit_runtime(placement.environment, request),
+    )
 
     try:
         for command in placement.collect:
