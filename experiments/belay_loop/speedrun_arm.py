@@ -970,6 +970,9 @@ def run_one(args) -> None:
     attempt = "gang" if gang else time.strftime("%m%d%H%M%S")
     run_id = os.environ.get("LOOP_RUN_ID", "local")
     wandb_id = re.sub(r"[^A-Za-z0-9_-]+", "-", f"bs-{run_id}-{sub}-{attempt}")[:64]
+    if "RADIAL_ADAMW_DECAY" in os.environ:
+        import uuid
+        wandb_id = "ra"+run_id+uuid.uuid4().hex[:12]
     wandb_name = f"{os.environ.get('WANDB_NAME') or 'belay-wn-bs-' + run_id}-{sub}"
     out = f"{store()}/{sub}/run"
     os.environ.setdefault("MARIN_PREFIX", DATA_PREFIX)
@@ -1002,6 +1005,21 @@ def run_one(args) -> None:
         # Node l16's smoke: the full run's schedule, stopped after ``stop_after`` steps, no eval, no checkpoints.
         trainer_cfg = dataclasses.replace(config.trainer, save_checkpoints=False)
         config = dataclasses.replace(config, stop_after_steps=stop_after, eval=None, trainer=trainer_cfg)
+    if "RADIAL_ADAMW_DECAY" in os.environ:
+        from datetime import timedelta
+        from experiments.belay_loop.radial_online import install
+        t = config.trainer.trainer
+        assert not gang and config.trainer.save_checkpoints and t.seed == args.seed
+        assert config.optimizer.radial_rho_weight_decay == float(os.environ["RADIAL_ADAMW_DECAY"])
+        assert config.optimizer.radial_muonh == "nonsi" and not config.optimizer.radial_pin
+        assert not t.allow_partial_checkpoint and t.load_checkpoint is not False
+        assert not t.checkpointer.append_run_id_to_base_path
+        tc = dataclasses.replace(t, progress_watchdog=type(t.progress_watchdog)(),
+            checkpointer=dataclasses.replace(t.checkpointer,save_interval=timedelta(minutes=5),
+                                             keep_last_temporary_checkpoints=2))
+        config = dataclasses.replace(config,trainer=dataclasses.replace(config.trainer,trainer=tc))
+        install(dict(seed=args.seed,steps=args.num_steps,tag=sub,recipe="s7n",variant=args.variant,
+                     radial_decay=config.optimizer.radial_rho_weight_decay,device="GB200x4"))
     facts = check_recipe_assumptions(config)
     kind, gpu_names = detect_hardware()
     log(f"GPUs: {gpu_names} -> {kind}; task {task_index()} of {tasks}")
@@ -1316,6 +1334,11 @@ def train_child(
             child.wait()
             code = 0
             break
+    if code == 73 and os.environ.get("RA19_VERIFY") == "1":
+        if read_json(store()+"/keep/radial-reference.json") is None:
+            raise RuntimeError("missing uninterrupted reference")
+        log("Restarting the training process to verify exact continuation from step 4")
+        code = subprocess.run(command).returncode
     log(f"{tag} exited {code} after {time.time() - begin:.0f}s" + (f" (host memory peak seen {memory_peak} GiB, {cgroup_memory()})" if watch_memory else ""))
     if not primary():
         # Node l16: a gang's other trays write nothing; each exits with its training process's code.

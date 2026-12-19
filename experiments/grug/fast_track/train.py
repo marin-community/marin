@@ -1152,6 +1152,11 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         if released_initial_state and any(isinstance(leaf, jax.ShapeDtypeStruct) for leaf in jax.tree.leaves(state)):
             state = _init_state(model_key)
 
+        radial_check = os.getenv("RADIAL_ADAMW_DECAY")
+        if radial_check:
+            from experiments.belay_loop import radial_resume
+            audit = radial_resume.check_start(state, run_id, trainer.seed, trainer.num_train_steps)
+            levanter.tracker.log_summary({"restored_step":int(state.step)})
         levanter.tracker.log_summary({"parameter_count": parameter_count(state.params)})
 
         train_dataset = build_train_dataset(
@@ -1444,7 +1449,12 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     callbacks.ProgressEvent.CHECKPOINT_STARTED,
                     callbacks.ProgressEvent.CHECKPOINT_FINISHED,
                 ):
-                    checkpointer.on_step(tree=step_state, step=step + 1)
+                    if radial_check:
+                        if radial_resume.after_step(audit, step_state, checkpointer, rec.batch, loss, run_id):
+                            levanter.tracker.current_tracker().finish()
+                            os._exit(73)  # intentional process boundary after recording the reference
+                    else:
+                        checkpointer.on_step(tree=step_state, step=step + 1)
             if step % GC_EVERY_STEPS == 0:
                 gc.collect()
                 gc.freeze()
