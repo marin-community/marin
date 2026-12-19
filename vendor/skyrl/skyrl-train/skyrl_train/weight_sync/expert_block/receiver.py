@@ -14,7 +14,7 @@ from dataclasses import asdict
 import torch
 
 from skyrl_train.weight_sync.expert_block.groups import Rendezvous, destroy_groups
-from skyrl_train.weight_sync.expert_block.schedule import Schedule, from_wire
+from skyrl_train.weight_sync.expert_block.schedule import DenseDistribution, Schedule, from_wire
 from skyrl_train.weight_sync.expert_block.source_views import LAYER_PREFIX, ROUTED_EXPERTS, dtype_name
 from skyrl_train.weight_sync.expert_block.stream import Stream, bind, storage_identity
 from skyrl_train.weight_sync.expert_block.verify_weights import replay
@@ -110,6 +110,7 @@ class ExpertBlockReceiver:
             "gpu_uuid": self.gpu_uuid,
             "ep_rank": self.ep_rank,
             "expert_parallel_size": self.ep_size,
+            "dense_distribution": DenseDistribution.LOCAL_BROADCAST.value,
             "pp_rank": self.pp_rank,
             "pp_size": self.pp_size,
             "layers": layers,
