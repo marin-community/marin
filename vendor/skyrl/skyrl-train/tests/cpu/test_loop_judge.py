@@ -7,7 +7,7 @@ import threading
 
 import pytest
 from omegaconf import DictConfig, OmegaConf
-from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from rigging.task_errors import AGENT_TIMEOUT_ERROR, TRIAL_TIMEOUT_ERROR
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.config.driver_validation import validate_loop_judge_config
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
@@ -430,19 +430,21 @@ def test_judge_opt_in_requires_the_effective_timeout_treatment_to_be_mask():
             }
         )
 
-    # Passthrough precedence wins over mask_exceptions, so a launch that lists
-    # AgentTimeoutError in both never produces a masked timeout to judge.
+    # Passthrough takes precedence when a timeout appears in both lists.
     both = {
         "enable_error_classification": True,
-        "mask_exceptions": [AGENT_TIMEOUT_ERROR],
-        "passthrough_exceptions": [AGENT_TIMEOUT_ERROR],
+        "mask_exceptions": [AGENT_TIMEOUT_ERROR, TRIAL_TIMEOUT_ERROR],
+        "passthrough_exceptions": [AGENT_TIMEOUT_ERROR, TRIAL_TIMEOUT_ERROR],
     }
     with pytest.raises(ValueError, match="effective training treatment to be mask"):
         validate_loop_judge_config(config(both))
 
-    # Dropping the passthrough override restores the mask treatment.
-    masked = {"enable_error_classification": True, "mask_exceptions": [AGENT_TIMEOUT_ERROR]}
-    validate_loop_judge_config(config(masked))
+    for timeout_type in (AGENT_TIMEOUT_ERROR, TRIAL_TIMEOUT_ERROR):
+        masked = {
+            **both,
+            "passthrough_exceptions": [name for name in both["passthrough_exceptions"] if name != timeout_type],
+        }
+        validate_loop_judge_config(config(masked))
 
     # With classification disabled the projection masks every failure, so the
     # overrides need not name the timeout at all.
