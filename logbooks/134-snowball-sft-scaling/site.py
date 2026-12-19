@@ -478,7 +478,14 @@ def read_phase3_lane(model: Model) -> dict[str, dict[str, Any]]:
         for suite in ("imo_answer", "imo_proof"):
             entry = payload["benchmarks"][suite]
             scored, assigned = int(entry["scored"]), int(entry["assigned"])
-            cells[suite] = lane_cell(entry["mean"], scored, assigned, scored >= SEAL_VALID_FRACTION * assigned, imo_path)
+            cells[suite] = lane_cell(
+                entry["mean"],
+                scored,
+                assigned,
+                scored >= SEAL_VALID_FRACTION * assigned,
+                imo_path,
+                f"{PHASE3_RECORDS}/imo/{model.lane_cohort}/",
+            )
     health_path = f"{PHASE3_RECORDS}/healthbench/{model.lane_cohort}/seal.json"
     if (payload := _read_json(health_path)) is not None:
         scored, assigned = int(payload["scored"]), int(payload["assigned"])
