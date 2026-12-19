@@ -170,6 +170,14 @@ MODELS: tuple[Model, ...] = (
         note="The October 10/05 SFT that every #134 arm starts from.",
         phase1_dose=0,
     ),
+    Model(
+        key="snowball-v01",
+        label="Snowball v0.1 (released)",
+        phase="Reference",
+        serving_name="marin-snowball-67b-a2b-v0.1",
+        location="open-athena/Marin-Snowball-67B-A2B-v0.1",
+        note="The released Marin Snowball v0.1 (67B A2B), scored under the same December policy.",
+    ),
     *(
         Model(
             key=f"p1-n{dose}",
