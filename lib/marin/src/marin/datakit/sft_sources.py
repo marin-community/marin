@@ -17,9 +17,6 @@ from marin.datakit.download.davinci_dev import davinci_dev_env_native_chat_norma
 from marin.datakit.download.glm53_compaction import glm53_compaction_chat_normalize_steps
 from marin.datakit.download.glm53_format_following import glm53_format_following_chat_normalize_steps
 from marin.datakit.download.glm_kernelgym_rollouts import glm_kernelgym_rollouts_chat_normalize_steps
-from marin.datakit.download.goedel_prover_v3 import ITERATIONS as GOEDEL_ITERATIONS
-from marin.datakit.download.goedel_prover_v3 import SOURCE_PREFIX as GOEDEL_SOURCE_PREFIX
-from marin.datakit.download.goedel_prover_v3 import goedel_prover_v3_chat_normalize_steps
 from marin.datakit.download.gpt_oss_rollouts import gpt_oss_rollouts_chat_normalize_steps
 from marin.datakit.download.massive import massive_chat_normalize_steps
 from marin.datakit.download.nemotron_sft_v3 import nemotron_sft_v3_chat_normalize_steps
@@ -75,13 +72,11 @@ _EXCLUDED_CHAT_SOURCES = frozenset(
 )
 _ChatSourceRow = tuple[str, Callable[[], tuple[StepSpec, ...]]]
 
-# Sum of the rows' loss_tokens, less the dropped summary replies and the audited
-# answer-seeking turns.
-GOEDEL_ROUGH_TOKEN_COUNTS_B: Mapping[str, float] = MappingProxyType({"iter1": 0.205, "iter2": 0.304})
-
 
 # These rough mixture weights precede chat conversion and filtering. Safety-v1,
 # Math-v3, and Multilingual-v1 Japanese use file-size estimates until materialization.
+# The math-proofs v3 partitions are the training-token totals measured with the SFT tokenizer
+# over the prepared rows.
 NEMOTRON_SFT_V3_TOKEN_COUNTS_B: Mapping[str, float] = MappingProxyType(
     {
         "nemotron_sft_v3/agentic_v1/interactive_agent": 0.083861191,
@@ -109,6 +104,10 @@ NEMOTRON_SFT_V3_TOKEN_COUNTS_B: Mapping[str, float] = MappingProxyType(
         "nemotron_sft_v3/instruction_following_chat_v3/instruction_following": 0.730309827,
         "nemotron_sft_v3/math_proofs_v1/lean": 9.926555549,
         "nemotron_sft_v3/math_proofs_v2/train": 5.197706993,
+        "nemotron_sft_v3/math_proofs_v3/meta_verification": 1.889247159,
+        "nemotron_sft_v3/math_proofs_v3/proof": 12.573187531,
+        "nemotron_sft_v3/math_proofs_v3/refinement": 14.900844497,
+        "nemotron_sft_v3/math_proofs_v3/verification": 10.63396053,
         "nemotron_sft_v3/math_v2/high": 17.52267726,
         "nemotron_sft_v3/math_v2/low": 2.786466814,
         "nemotron_sft_v3/math_v2/medium": 8.76628449,
@@ -169,7 +168,6 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
     penfever_steps = cache(penfever_rollouts_chat_normalize_steps)
     nemotron_steps = cache(nemotron_sft_chat_normalize_steps)
     nemotron_v3_steps = cache(nemotron_sft_v3_chat_normalize_steps)
-    goedel_steps = cache(goedel_prover_v3_chat_normalize_steps)
     rows: list[_ChatSourceRow] = [
         ("agenttrove", agenttrove_chat_normalize_steps),
         ("agenttrove-glm53-compactions", glm53_compaction_chat_normalize_steps),
@@ -190,13 +188,6 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
         ("synthetic-1", synthetic1_chat_normalize_steps),
         ("synthetic-misconceptions-conversations", synthetic_misconceptions_chat_normalize_steps),
     ]
-    rows.extend(
-        (
-            f"{GOEDEL_SOURCE_PREFIX}/{iteration}",
-            lambda iteration=iteration: goedel_steps()[f"{GOEDEL_SOURCE_PREFIX}/{iteration}"],
-        )
-        for iteration in GOEDEL_ITERATIONS
-    )
     rows.extend(
         (name, lambda source_name=name: penfever_steps()[source_name])
         for name in all_sources()
@@ -227,9 +218,6 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
     token_counts["agenttrove-glm53-compactions"] = 0.25
     token_counts["wildchat-glm53-format-completions"] = 0.01
     token_counts["synthetic-misconceptions-conversations"] = 0.002
-    token_counts.update(
-        {f"{GOEDEL_SOURCE_PREFIX}/{iteration}": size for iteration, size in GOEDEL_ROUGH_TOKEN_COUNTS_B.items()}
-    )
     # 09-21-tokenizer count of the relay rows plus a four-bytes-per-token estimate for the Kimi traces.
     token_counts[CALIBFORGE_RELAY_SOURCE] = 0.32
     return {
