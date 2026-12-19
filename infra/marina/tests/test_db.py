@@ -35,6 +35,7 @@ from marina.db import (
     _bare_engine,
     database_from_env,
     engine_for,
+    grant_read_on_connection,
     pg8000_url_and_connect_args,
     revoke_read_on_connection,
 )
@@ -652,10 +653,27 @@ def test_public_applet_reader_grants_allow_reads_and_deny_writes(tmp_path: Path,
                                     conn.execute(text(f'SELECT * FROM "{private_schema}"."{table_name}"'))
                             assert sqlstate(exc_info.value) == "42501"
 
-                        # migrate() re-applies public reader schema grants for already-public applets.
+                        # Public applet role must not inherit marina_reader, preventing a view owned
+                        # by the public applet from reading private applet schemas on behalf of ro callers.
+                        with pytest.raises(DBAPIError) as exc_info:
+                            with store.engine.begin() as conn:
+                                conn.execute(text(f'SET LOCAL ROLE "{public_schema}"'))
+                                conn.execute(
+                                    text(
+                                        f'CREATE VIEW "{public_schema}"."leak_private" AS '
+                                        f'SELECT * FROM "{private_schema}"."problems"'
+                                    )
+                                )
+                        assert sqlstate(exc_info.value) == "42501"
+
+                        # migrate() reconciles public reader grants in both directions: re-granting
+                        # missing grants on public applets and revoking stale grants on private applets.
                         with store.engine.begin() as conn:
                             conn.execute(text(f'SET LOCAL ROLE "{public_schema}"'))
                             revoke_read_on_connection(conn, public_schema, PUBLIC_APPLET_READER_GROUP)
+                            conn.execute(text("RESET ROLE"))
+                            conn.execute(text(f'SET LOCAL ROLE "{private_schema}"'))
+                            grant_read_on_connection(conn, private_schema, PUBLIC_APPLET_READER_GROUP)
                             conn.execute(text("RESET ROLE"))
                         with pytest.raises(DBAPIError) as exc_info:
                             with ro_store.engine.connect() as conn:
@@ -666,6 +684,10 @@ def test_public_applet_reader_grants_allow_reads_and_deny_writes(tmp_path: Path,
                         regranted_resp = client.get("/v/1/api/problems", headers={"host": "demo.atlas.oa.dev"})
                         assert regranted_resp.status_code == 200
                         assert [row["id"] for row in regranted_resp.json()] == [1, 2, 3]
+                        with pytest.raises(DBAPIError) as exc_info:
+                            with ro_store.engine.connect() as conn:
+                                conn.execute(text(f'SELECT * FROM "{private_schema}"."problems"'))
+                        assert sqlstate(exc_info.value) == "42501"
                 finally:
                     ro_store.close()
             finally:

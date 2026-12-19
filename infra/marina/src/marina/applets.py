@@ -37,6 +37,7 @@ from marina.database_setup import (
     MARINA_SCHEMA,
     PROVISION_APPLET_FUNCTION,
     PUBLIC_APPLET_READER_GROUP,
+    SET_APPLET_READER_ACCESS_FUNCTION,
     public_applet_reader_grant_statements,
 )
 from marina.db import (
@@ -479,6 +480,13 @@ class AppletStore:
         else:
             revoke_read_on_connection(connection, schema, PUBLIC_APPLET_READER_GROUP)
         connection.execute(text("RESET ROLE"))
+        # Public applet roles must not inherit marina_reader, otherwise a view owned
+        # by the public applet role would execute with marina_reader privileges and
+        # expose private applet schemas to unauthenticated marina_public_ro callers.
+        connection.execute(
+            text(f"SELECT {SET_APPLET_READER_ACCESS_FUNCTION}(:applet_id, :enabled)"),
+            {"applet_id": applet_id, "enabled": mode is not AppletMode.PUBLIC},
+        )
 
     def migrate(self) -> None:
         statements = (
@@ -542,12 +550,21 @@ class AppletStore:
             migrate_host_bindings(connection)
             for statement in public_applet_reader_grant_statements():
                 connection.execute(text(statement))
-            public_applets = connection.execute(
-                text("SELECT id, name FROM applets WHERE mode = :mode AND archived_at IS NULL"),
-                {"mode": AppletMode.PUBLIC.value},
+            all_applets = connection.execute(
+                text(
+                    "SELECT a.id, a.name, a.mode, a.archived_at "
+                    "FROM applets a "
+                    "WHERE EXISTS (SELECT 1 FROM pg_roles "
+                    f"WHERE rolname = '{APPLET_ROLE_PREFIX}' || replace(a.id::TEXT, '-', ''))"
+                )
             ).all()
-            for applet_id, name in public_applets:
-                self._sync_public_reader_grants(connection, applet_id, name, AppletMode.PUBLIC)
+            for applet_id, name, raw_mode, archived_at in all_applets:
+                effective_mode = (
+                    AppletMode.PUBLIC
+                    if raw_mode == AppletMode.PUBLIC.value and archived_at is None
+                    else AppletMode.PRIVATE
+                )
+                self._sync_public_reader_grants(connection, applet_id, name, effective_mode)
 
     def host_applet(self, hostname: str) -> uuid.UUID | None:
         """Resolve a hostname; disabled hosts raise to keep their origins isolated."""
