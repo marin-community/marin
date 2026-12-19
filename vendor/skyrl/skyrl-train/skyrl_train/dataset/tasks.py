@@ -253,7 +253,7 @@ def _source_task_prompt(row: dict, index: int, *, source_name: str, environment_
     return {**session_parameters(lowered.task).extras, **task_prompt(lowered)}
 
 
-def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mapping[str, dict]) -> dict:
+def canonical_row_task(row: Mapping[str, Any], *, environment_configs: Mapping[str, dict]) -> TaskRolloutSpec:
     """Bind runtime settings when a canonical TaskSpec enters the trainer."""
     task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
     config = environment_configs["task_spec"]
@@ -284,13 +284,17 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         )
         task = task.model_copy(update={"environment_requirements": setup})
         actor = actor.model_copy(update={"network": NetworkPolicy.ALLOW})
-    lowered = rollout_spec(
+    return rollout_spec(
         task,
         session,
         task_machine=actor,
         verifier_machine=_verifier_machine_settings(config, task),
     )
-    return {**_stored_prompt(lowered), FAMILY_COLUMN: family}
+
+
+def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mapping[str, dict]) -> dict:
+    lowered = canonical_row_task(row, environment_configs=environment_configs)
+    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
 
 
 def _task_machine_settings(

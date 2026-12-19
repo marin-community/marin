@@ -224,6 +224,15 @@ class ShellboxConfig(BaseModel):
             )
         )
 
+    def daytona_snapshot_credential(self) -> str | None:
+        """Return the secret used for snapshot provisioning, when configured."""
+        if Backend.DAYTONA not in self.order:
+            return None
+        options = _DaytonaOptions.model_validate(self.options.get(Backend.DAYTONA, {}))
+        if options.image_build == "snapshot":
+            return options.credential_name()
+        return None
+
     def extras(self) -> tuple[str, ...]:
         """Return the Shellbox package extras needed by this deployment."""
         return tuple(dict.fromkeys(extra for backend, _ in self._configured_backends() for extra in backend.extras))

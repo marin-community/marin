@@ -1,13 +1,33 @@
 """Iris task settings for sandbox backends and remote graders."""
 
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import yaml
 from omegaconf import OmegaConf
+from rolloutengine.models import TASK_ROLLOUT_COLUMN
+from shellbox.backends.daytona import snapshot
 from shellbox.deployment import DAYTONA_EGRESS
+from shellbox.machine import CommandSemantics, NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
+from skyrl_gym.rollout_specs import rollout_spec
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    GraderMachine,
+    NoGrader,
+    PlainText,
+    ScriptGrader,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
 
+import cloud.iris.daytona_preflight as preflight
 import cloud.iris.iris_backend as launcher
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 
@@ -125,3 +145,140 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
     assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
     assert set(submitted["egress_allow"]) == {*DAYTONA_EGRESS, "api.together.ai"}
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "shellsim", "declarative", "daytona_actor", "daytona_verifier", "canonical_verifier",
+        "evaluation_override", "purge_failure",
+    ],
+)
+def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, route):
+    linux = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image="fixture@sha256:" + "0" * 64,
+    )
+    shellsim = EnvironmentRequirements(
+        command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell", "filesystem")
+    )
+    verifier = route in {"daytona_verifier", "canonical_verifier", "evaluation_override", "purge_failure"}
+    task = TaskSpec(
+        id="fixture",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Question"),)),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        environment_requirements=linux if route in {"daytona_actor", "declarative"} else shellsim,
+        grader=(
+            ScriptGrader(placement=GraderMachine(environment=linux), argv=("true",))
+            if verifier
+            else NoGrader(reason="Fixture has no verifier")
+        ),
+    )
+    runtime = MachineRuntimeSpec(
+        network=NetworkPolicy.DENY,
+        cpus=None,
+        memory_mb=None,
+        storage_mb=None,
+        gpus=0,
+        startup_timeout=5,
+        cleanup_timeout=5,
+    )
+    spec = rollout_spec(
+        task,
+        {
+            "task_session": "shellbox",
+            "max_turns": 2,
+            "max_total_tokens": None,
+            "model_turn_timeout": 5,
+            "tool_turn_timeout": 5,
+            "total_turn_timeout": None,
+            "attempt_timeout": None,
+            "verifier_timeout": 5,
+            "cleanup_timeout": 5,
+        },
+        task_machine=runtime,
+        verifier_machine=runtime if verifier else None,
+    )
+    path = tmp_path / "rows.parquet"
+    row = (
+        {"task_spec": task.model_dump_json()}
+        if route == "canonical_verifier"
+        else {TASK_ROLLOUT_COLUMN: spec.model_dump_json()}
+    )
+    pq.write_table(pa.Table.from_pylist([row]), path)
+
+    raw = raw_launch_config()
+    raw["run"]["submission"] = "detach"
+    raw["inputs"]["data_kind"] = "parquet"
+    source = {
+        "kind": "directory",
+        "uri": str(tmp_path),
+        "identity": "local-fixture",
+        "local_path": str(tmp_path),
+        "relative_path": path.name,
+    }
+    raw["inputs"]["train_data"] = [source]
+    raw["skyrl"]["data"] = {"kind": "parquet"}
+    raw["skyrl"]["environment"] = {
+        "task_sessions": {
+            "factory_order": ["shellsim", "daytona"],
+            "daytona": {
+                "api_key_env": "TRAIN_TEST_KEY",
+                "image_build": "declarative" if route == "declarative" else "snapshot",
+            },
+        }
+    }
+    expected_key = "train-test"
+    if route == "evaluation_override":
+        raw["inputs"]["train_data"] = []
+        raw["inputs"]["validation_data"] = [source]
+        raw["skyrl"]["trainer"]["eval_interval"] = 1
+        raw["skyrl"]["environment"]["task_sessions"]["evaluation_backend_options"] = {
+            "daytona": {"api_key_env": "EVAL_TEST_KEY"}
+        }
+        expected_key = "eval-test"
+        monkeypatch.setenv("EVAL_TEST_KEY", expected_key)
+    config_path = tmp_path / "launch.yaml"
+    config_path.write_text(yaml.safe_dump(raw))
+    monkeypatch.setenv("TRAIN_TEST_KEY", "train-test")
+
+    events = []
+    fake_daytona = object()
+
+    @asynccontextmanager
+    async def connect():
+        events.append("connect")
+        yield fake_daytona
+
+    def client_factory(connection):
+        assert connection.api_key == expected_key
+        return connect
+
+    async def purge(client):
+        assert client is fake_daytona
+        events.append("purge")
+        if route == "purge_failure":
+            raise RuntimeError("snapshot inventory unavailable")
+        return snapshot.SnapshotPurgeReport(deleted=("old",), skipped=(), unclassified=(), remaining=(), referenced=())
+
+    def submit(**_kwargs):
+        events.append("submit")
+        return SimpleNamespace(job_id="/user/smoke")
+
+    @contextmanager
+    def submission_client(*_args):
+        yield SimpleNamespace(submit=submit), None
+
+    monkeypatch.setattr(preflight.DaytonaConnection, "client_factory", client_factory)
+    monkeypatch.setattr(snapshot, "purge_stale_snapshots", purge)
+    monkeypatch.setattr(launcher, "submission_client", submission_client)
+    monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
+
+    if route == "purge_failure":
+        with pytest.raises(RuntimeError, match="snapshot inventory unavailable"):
+            launcher.IrisBackend().launch(config_path)
+        assert events == ["connect", "purge"]
+    else:
+        assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
+        assert events == (["submit"] if route in {"shellsim", "declarative"} else ["connect", "purge", "submit"])
