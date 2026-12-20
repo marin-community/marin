@@ -340,6 +340,8 @@ def _format_hash_repr(data_format: LmDatasetFormatBase) -> str:
 
     A format option added with that metadata then leaves existing tokenize step hashes unchanged.
     """
+    if not dataclasses.is_dataclass(data_format) or isinstance(data_format, type):
+        return repr(data_format)
     omitted = fingerprint_omitted_fields(data_format)
     shown = ", ".join(
         f"{field.name}={getattr(data_format, field.name)!r}"

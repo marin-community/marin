@@ -14,7 +14,12 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from levanter.data.text.formats import LongStringSplit, PrebuiltLmDatasetFormat, TextLmDatasetFormat
+from levanter.data.text.formats import (
+    LmDatasetFormatBase,
+    LongStringSplit,
+    PrebuiltLmDatasetFormat,
+    TextLmDatasetFormat,
+)
 from levanter.store.cache import CacheLedger, TreeCache
 from marin.datakit.normalize import NormalizedData, generate_id
 from marin.execution.step_spec import StepSpec
@@ -304,6 +309,27 @@ def test_word_boundary_split_gets_its_own_tokenize_step_hash():
     default = step_hash(None)
     assert step_hash(TextLmDatasetFormat(long_string_split=LongStringSplit.WHITESPACE)) == default
     assert step_hash(TextLmDatasetFormat(long_string_split=LongStringSplit.WORD_BOUNDARY)) != default
+
+
+class ReprOnlyFormat(LmDatasetFormatBase):
+    def __init__(self, name: str):
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"ReprOnlyFormat({self.name!r})"
+
+
+def test_format_that_is_not_a_dataclass_hashes_by_its_repr():
+    source = StepSpec(name="datakit/normalize/fixture", fn=lambda output_path: None)
+
+    def step_hash(data_format: LmDatasetFormatBase) -> str:
+        step = tokenize_attributes_step(
+            name="fixture/tokenize", train_normalize=source, tokenizer="gpt2", data_format=data_format
+        )
+        return step.hash_id
+
+    assert step_hash(ReprOnlyFormat("a")) == step_hash(ReprOnlyFormat("a"))
+    assert step_hash(ReprOnlyFormat("a")) != step_hash(ReprOnlyFormat("b"))
 
 
 def test_build_levanter_store_step_requires_at_least_one_source():
