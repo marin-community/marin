@@ -3,15 +3,13 @@
 
 """Deterministic, eval-disjoint vocabularies for the LCE synthetic generators.
 
-Every identifier the generators emit is derived from a hash of
-``(VOCAB_VERSION, namespace, index)``, so a rerun reproduces the same names and a
-version bump rotates them. Names are syllable assemblies with consonant clusters
-that english text rarely produces, which keeps them clear of both eval entity
-lists and ordinary prose.
+Every identifier is derived from a hash of ``(VOCAB_VERSION, namespace, split,
+index)``, so a rerun reproduces the same names and a version bump rotates them.
+Names are syllable assemblies with consonant clusters that english text rarely
+produces, which keeps them clear of eval entity lists and ordinary prose.
 
-Splits use disjoint index ranges *and* disjoint salts: a ``dev`` subject can
-never collide with a ``train`` subject, so a template-memorized model cannot be
-scored by a leaked vocabulary.
+Splits hash in a split salt, so the ``dev`` and ``train`` name spaces are
+distinct and a template-memorized model is not scored by a leaked vocabulary.
 """
 
 from __future__ import annotations
@@ -59,18 +57,7 @@ CODAS = ("b", "d", "g", "k", "l", "m", "n", "r", "s", "t", "x", "sk", "rn", "lt"
 
 SERVICE_NAMES = ("svc", "pipe", "cluster", "queue")
 UNIT_STRINGS = ("ms", "req/s", "rows", "MiB", "events/min", "s")
-METRIC_NAMES = (
-    "p50_latency_ms",
-    "p99_latency_ms",
-    "error_rate_bps",
-    "queue_depth",
-    "replica_count",
-    "commit_lag_s",
-    "checkpoint_bytes",
-    "gc_pause_ms",
-    "retry_budget",
-    "ingest_rows",
-)
+
 # A metric's unit is part of its identity; sampling them independently produced
 # "p99_latency_ms: 988 events/min", which is not text a reader could trust.
 METRIC_UNITS = {
@@ -85,6 +72,9 @@ METRIC_UNITS = {
     "retry_budget": "retries",
     "ingest_rows": "rows",
 }
+METRIC_NAMES = tuple(METRIC_UNITS)
+# Ticket indices stay inside a range that keeps six hex digits.
+TICKET_INDEX_BOUND = 10_000_000
 STATES = ("open", "mitigated", "closed", "superseded")
 SEVERITIES = ("S1", "S2", "S3", "S4")
 PARAM_NAMES = (
@@ -131,7 +121,7 @@ def subject_id(namespace: str, split: str, index: int) -> str:
 
 
 def ticket_id(split: str, index: int) -> str:
-    """A ticket identifier whose digits never depend on the split name."""
+    """A split-private ticket identifier, e.g. ``TKT-4F91C2``."""
     digest = _digest(VOCAB_VERSION, "ticket", SPLIT_SALT[split], str(index))
     return f"TKT-{digest % 0xFFFFFF:06X}"
 
@@ -143,13 +133,17 @@ def version_string(index: int) -> str:
 
 
 def hash_prefix(split: str, index: int) -> str:
-    """The MRCR-style anti-hallucination prefix (lowercase hex, 8 chars)."""
+    """The anti-hallucination prefix (lowercase hex, 8 chars)."""
     digest = _digest(VOCAB_VERSION, "hash", SPLIT_SALT[split], str(index))
     return f"{digest:016x}"[:8]
 
 
+def hash_for_seed(split: str, seed: int) -> str:
+    """The prefix the shard builder assigns to a sample seed."""
+    return hash_prefix(split, seed % 10**12)
+
+
 def unit_for(metric: str) -> str:
-    """The unit that belongs to ``metric``."""
     return METRIC_UNITS[metric]
 
 
@@ -161,9 +155,6 @@ def choose(options: Sequence[str], digest: int, offset: int = 0) -> str:
 def digest_of(*parts: object) -> int:
     """A stable integer digest over printable parts, for deterministic choices."""
     return _digest(VOCAB_VERSION, *(str(part) for part in parts))
-
-
-_GRAM_CACHE: dict[str, frozenset[tuple[str, ...]]] = {}
 
 
 def word_ngrams(text: str, n: int) -> frozenset[tuple[str, ...]]:

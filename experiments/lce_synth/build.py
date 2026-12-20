@@ -25,7 +25,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from experiments.lce_synth import vocab
 from experiments.lce_synth.decon import DeconChecker
 from experiments.lce_synth.families import build_sample
-from experiments.lce_synth.families.base import FamilyContext
+from experiments.lce_synth.families.base import POSITION_BANDS, FamilyContext
 from experiments.lce_synth.plan import SamplePlan, messages_from
 from experiments.lce_synth.text import HFTokenCounter, flatten_turns
 from experiments.lce_synth.verify import rank_correlation, verify_sample
@@ -75,7 +75,7 @@ def generator_git_sha() -> str:
         return subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=True
         ).stdout.strip()
-    except (subprocess.SubprocessError, OSError):
+    except FileNotFoundError:
         return "unknown"
 
 
@@ -114,7 +114,7 @@ def build_shard(
         for attempt in range(MAX_ATTEMPTS):
             seed = sample_seed(task, index, attempt)
             rng = random.Random(seed)
-            hash_value = vocab.hash_prefix(task.split, seed % 10**12)
+            hash_value = vocab.hash_for_seed(task.split, seed)
             plan = build_sample(
                 family=task.family,
                 ctx=ctx,
@@ -142,14 +142,14 @@ def build_shard(
                     "This is a template or vocabulary leak, not a sampling artifact."
                 )
             seen.add(signature)
-            result.rows.append(_row(plan, text, token_ids.size, verification.answer_tokens, hits, git_sha, generated_at))
+            result.rows.append(_row(plan, token_ids.size, verification.answer_tokens, hits, git_sha, generated_at))
             if "answer_ordinal" in plan.derivation and task.family == "instance_recall":
                 answer_ordinals.append(int(plan.derivation["answer_ordinal"]))
             for needle in plan.needles:
                 needle_lengths.append((needle.ordinal, len(needle.span)))
             if plan.needles and task.family == "instance_recall" and "answer_ordinal" in plan.derivation:
                 answer_needle = plan.needles[int(plan.derivation["answer_ordinal"]) - 1]
-                band = min(7, answer_needle.turn_index * 8 // max(1, len(plan.turns)))
+                band = min(POSITION_BANDS - 1, answer_needle.turn_index * POSITION_BANDS // max(1, len(plan.turns)))
                 band_of_answer.append(band)
             break
         else:
@@ -172,7 +172,6 @@ def build_shard(
 
 def _row(
     plan: SamplePlan,
-    text: str,
     actual_tokens: int,
     answer_tokens: int,
     decon_hits: dict[str, int],

@@ -26,20 +26,24 @@ from rigging.log_setup import configure_logging
 
 from experiments.lce_synth import build, decon, eval_corpora, haystack, vocab
 from experiments.lce_synth.families import FAMILIES
-from experiments.lce_synth.text import HFTokenCounter
-from experiments.lce_synth.worker import GenerateConfig, ShardTaskTuple, run_shard, worker_init
+from experiments.lce_synth.families.base import NaturalExcerpt
+from experiments.lce_synth.text import MARIN_TOKENIZER, HFTokenCounter
+from experiments.lce_synth.worker import GenerateConfig, ShardReport, run_shard, worker_init
 
 logger = logging.getLogger(__name__)
 
-TOKENIZER = "marin-community/marin-tokenizer"
+TOKENIZER = MARIN_TOKENIZER
+SUMMARY_JSON = "summary.json"
+SUMMARY_MARKDOWN = "SUMMARY.md"
+PREVIEWS_MARKDOWN = "PREVIEWS.md"
 
 
 def run_decon(args: argparse.Namespace) -> None:
-    """Freeze one 13-gram manifest per eval (and a vocabulary denylist) under ``prefix``."""
+    """Freeze one 13-gram manifest per eval under ``prefix``/decon."""
     if args.prefix.startswith("s3://"):
         configure_coreweave_s3()
     counter = HFTokenCounter(TOKENIZER)
-    manifests_prefix = f"{args.prefix}/decon"
+    manifests_prefix = prefix_join(args.prefix, "decon")
     metas = []
     for name, corpus in eval_corpora.EVAL_CORPORA.items():
         if args.evals and name not in args.evals:
@@ -48,7 +52,7 @@ def run_decon(args: argparse.Namespace) -> None:
         meta = decon.build_manifest(
             name=corpus.name,
             revision=corpus.revision,
-            texts=eval_corpora.LOADERS[name](),
+            texts=corpus.loader(),
             output_prefix=manifests_prefix,
             counter=counter,
             note=corpus.note,
@@ -78,9 +82,9 @@ def run_generate(args: argparse.Namespace) -> None:
         buckets = tuple((tokens, max(1, round(count * args.scale))) for tokens, count in buckets)
 
     natural_source = ""
-    natural_excerpts: list[tuple[str, str, int]] = []
+    natural_excerpts: list[NaturalExcerpt] = []
     checker: decon.DeconChecker | None = None
-    decon_prefix = args.decon_prefix or f"{prefix}/decon"
+    decon_prefix = args.decon_prefix or prefix_join(prefix, "decon")
     if not args.no_decon:
         checker = decon.DeconChecker.load(decon_prefix, list(eval_corpora.EVAL_CORPORA))
         if not checker.names:
@@ -96,7 +100,7 @@ def run_generate(args: argparse.Namespace) -> None:
         logger.info("haystack: %s", report)
         if pool is not None:
             natural_source = pool.source
-            natural_excerpts = [(excerpt.doc_id, excerpt.text, excerpt.tokens) for excerpt in pool.excerpts]
+            natural_excerpts = list(pool.excerpts)
 
     config = GenerateConfig(
         prefix=prefix,
@@ -107,19 +111,20 @@ def run_generate(args: argparse.Namespace) -> None:
         decon_prefix=None if checker is None else decon_prefix,
         eval_names=list(eval_corpora.EVAL_CORPORA),
     )
-    tasks: list[ShardTaskTuple] = [
-        (family, tokens, count, args.split, args.seed) for family in families for tokens, count in buckets
+    tasks = [
+        build.ShardTask(family=family, target_tokens=tokens, count=count, split=args.split, seed=args.seed)
+        for family in families
+        for tokens, count in buckets
     ]
     logger.info(
         "%s shards, %s natural excerpts from %s", len(tasks), len(natural_excerpts), natural_source or "generated"
     )
 
-    results: list[dict] = []
+    results: list[ShardReport] = []
     with ProcessPoolExecutor(max_workers=args.workers, initializer=worker_init, initargs=(config,)) as pool:
-        for result in pool.map(run_shard, tasks, [prefix] * len(tasks)):
-            results.append(result)
+        results.extend(pool.map(run_shard, tasks, [prefix] * len(tasks)))
 
-    stats = [result["stats"] for result in results]
+    stats = [result.stats for result in results]
     summary = build.summary_json(
         stats,
         extra={
@@ -132,13 +137,13 @@ def run_generate(args: argparse.Namespace) -> None:
             "buckets": [{"target_tokens": tokens, "count": count} for tokens, count in buckets],
         },
     )
-    build.write_text(prefix, "summary.json", summary)
-    build.write_text(prefix, "SUMMARY.md", render_summary_markdown(stats))
-    previews = "\n\n".join(result["preview"] for result in results)
-    build.write_text(prefix, "PREVIEWS.md", previews)
+    build.write_text(prefix, SUMMARY_JSON, summary)
+    build.write_text(prefix, SUMMARY_MARKDOWN, render_summary_markdown(stats))
+    previews = "\n\n".join(result.preview for result in results)
+    build.write_text(prefix, PREVIEWS_MARKDOWN, previews)
     print(summary)
     print(previews)
-    logger.info("wrote summary.json, SUMMARY.md and PREVIEWS.md under %s", prefix)
+    logger.info("wrote %s, %s and %s under %s", SUMMARY_JSON, SUMMARY_MARKDOWN, PREVIEWS_MARKDOWN, prefix)
 
 
 def _distribute(total: int, tokens: list[int]) -> list[int]:
@@ -175,7 +180,7 @@ def run_report(args: argparse.Namespace) -> None:
     """Print the stored summary and previews, so a run can be read from a job log."""
     if args.prefix.startswith("s3://"):
         configure_coreweave_s3()
-    summary = json.loads(StoragePath(prefix_join(args.prefix, "summary.json")).read_text())
+    summary = json.loads(StoragePath(prefix_join(args.prefix, SUMMARY_JSON)).read_text())
     shards = summary["shards"]
     total_tokens = sum(shard["tokens"]["total"] for shard in shards)
     samples = sum(shard["samples"] for shard in shards)
@@ -204,7 +209,7 @@ def run_report(args: argparse.Namespace) -> None:
             )
         )
     print("")
-    preview_lines = StoragePath(prefix_join(args.prefix, "PREVIEWS.md")).read_text().splitlines()
+    preview_lines = StoragePath(prefix_join(args.prefix, PREVIEWS_MARKDOWN)).read_text().splitlines()
     print("\n".join(preview_lines[: args.preview_lines]))
 
 

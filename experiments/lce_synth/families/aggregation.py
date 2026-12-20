@@ -23,8 +23,8 @@ from experiments.lce_synth.families.base import FamilyContext, compile_turns, pl
 from experiments.lce_synth.plan import Needle, SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
-SUBFAMILIES = ("count_above", "sum_total", "max_record")
 SUBFAMILY_WEIGHTS = {"count_above": 0.45, "sum_total": 0.25, "max_record": 0.30}
+SUBFAMILIES = tuple(SUBFAMILY_WEIGHTS)
 
 MAX_PLANTED = 48
 

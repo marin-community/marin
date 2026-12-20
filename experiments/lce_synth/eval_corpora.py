@@ -3,8 +3,8 @@
 
 """Eval corpora read once, in region, to freeze decontamination manifests.
 
-These loaders are the *only* place that touches eval data, they run only in the
-manifest job, and the generator package never imports them.
+These loaders are the only place that touches eval data. They run only in the
+manifest job; the generator families never import them.
 
 Text is fetched from the Hugging Face CDN at a pinned revision rather than through
 the ``datasets`` API, because the API is rate-limited for anonymous callers and
@@ -17,10 +17,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import tempfile
 import urllib.request
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,38 +53,17 @@ RULER_TEMPLATE_FILES = (
 )
 DOWNLOAD_ATTEMPTS = 4
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class EvalCorpus:
-    """One eval's text, and the honest caveat about what it covers."""
+    """One eval's text, its loader, and the honest caveat about what it covers."""
 
     name: str
     revision: str
     note: str
-
-
-EVAL_CORPORA = {
-    "mrcr": EvalCorpus(
-        name="mrcr",
-        revision=MRCR_REVISION,
-        note="full prompt + answer strings, all 2/4/8-needle files",
-    ),
-    "longbench-v2": EvalCorpus(
-        name="longbench-v2",
-        revision=LONGBENCH_V2_REVISION,
-        note="context, question, choices and answer",
-    ),
-    "aa-lcr": EvalCorpus(
-        name="aa-lcr",
-        revision=AA_LCR_REVISION,
-        note="questions, answers, and the extracted report documents",
-    ),
-    "ruler": EvalCorpus(
-        name="ruler",
-        revision=RULER_REVISION,
-        note="template string literals from the RULER generator source; no rendered task set is published",
-    ),
-}
+    loader: Callable[[], Iterator[str]]
 
 
 def _fetch(url: str, destination: Path) -> Path:
@@ -143,7 +123,7 @@ def aa_lcr_texts() -> Iterator[str]:
             try:
                 yield payload.decode("utf-8")
             except UnicodeDecodeError:
-                continue
+                logger.warning("skipping undecodable AA-LCR document %s", name)
 
 
 def ruler_template_texts() -> Iterator[str]:
@@ -175,9 +155,29 @@ def _quoted_literals(source: str) -> Iterator[str]:
             start = closing + 1
 
 
-LOADERS = {
-    "mrcr": mrcr_texts,
-    "longbench-v2": longbench_v2_texts,
-    "aa-lcr": aa_lcr_texts,
-    "ruler": ruler_template_texts,
+EVAL_CORPORA = {
+    "mrcr": EvalCorpus(
+        name="mrcr",
+        revision=MRCR_REVISION,
+        note="full prompt + answer strings, all 2/4/8-needle files",
+        loader=mrcr_texts,
+    ),
+    "longbench-v2": EvalCorpus(
+        name="longbench-v2",
+        revision=LONGBENCH_V2_REVISION,
+        note="context, question, choices and answer",
+        loader=longbench_v2_texts,
+    ),
+    "aa-lcr": EvalCorpus(
+        name="aa-lcr",
+        revision=AA_LCR_REVISION,
+        note="questions, answers, and the extracted report documents",
+        loader=aa_lcr_texts,
+    ),
+    "ruler": EvalCorpus(
+        name="ruler",
+        revision=RULER_REVISION,
+        note="template string literals from the RULER generator source; no rendered task set is published",
+        loader=ruler_template_texts,
+    ),
 }

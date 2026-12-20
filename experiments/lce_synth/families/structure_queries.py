@@ -22,13 +22,13 @@ from experiments.lce_synth.families.base import FamilyContext, compile_turns, pl
 from experiments.lce_synth.plan import Needle, SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
-SUBFAMILIES = ("reachability", "closure_size", "set_intersection", "set_difference")
 SUBFAMILY_WEIGHTS = {
     "reachability": 0.34,
     "closure_size": 0.28,
     "set_intersection": 0.20,
     "set_difference": 0.18,
 }
+SUBFAMILIES = tuple(SUBFAMILY_WEIGHTS)
 EDGES_PER_BLOCK = 6
 
 

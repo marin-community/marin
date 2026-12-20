@@ -50,7 +50,7 @@ class SamplePlan:
     hash_prefix: str | None = None
 
     def manifest(self) -> dict[str, Any]:
-        """JSON-serializable view with the messages but not the full derivation."""
+        """The JSON-serializable record of how the sample was built, minus the messages."""
         return {
             "family": self.family,
             "subfamily": self.subfamily,

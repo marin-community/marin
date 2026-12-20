@@ -45,7 +45,7 @@ class NaturalPool:
         self.source = source
 
     def pick(self, rng: random.Random, count: int) -> list[NaturalExcerpt]:
-        """``count`` excerpts, distinct while the pool allows, never repeating a doc."""
+        """``count`` excerpts, avoiding duplicates while the pool allows it."""
         if count <= len(self.excerpts):
             return rng.sample(self.excerpts, count)
         by_doc: dict[str, list[NaturalExcerpt]] = {}
@@ -213,7 +213,7 @@ def compile_turns(
     """
     reserve = sum(ctx.factory.counter.count(turn.text) for turn in tail) + ctx.factory.counter.count(TURN_SEPARATOR)
     budget = max(1024, target_tokens - reserve)
-    assembler = StreamAssembler(ctx.factory, budget, slots)
+    assembler = StreamAssembler(budget, slots)
     units = assembler.fill(fill)
     turns: list[Turn] = []
     for unit in units:

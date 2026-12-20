@@ -20,12 +20,12 @@ import random
 from typing import Any
 
 from experiments.lce_synth import vocab
-from experiments.lce_synth.families.base import FamilyContext
+from experiments.lce_synth.families.base import POSITION_BANDS, FamilyContext
 from experiments.lce_synth.plan import Needle, SamplePlan
 from experiments.lce_synth.text import TURN_SEPARATOR, Turn
 
-SUBFAMILIES = ("field_lookup", "max_entry", "count_above")
 SUBFAMILY_WEIGHTS = {"field_lookup": 0.44, "max_entry": 0.28, "count_above": 0.28}
+SUBFAMILIES = tuple(SUBFAMILY_WEIGHTS)
 APPENDIX_FIELDS = ("mass_t", "hold_days", "inspection_score", "vendor_code", "pallet_count")
 APPENDIX_UNITS = {
     "mass_t": "t",
@@ -35,7 +35,6 @@ APPENDIX_UNITS = {
     "pallet_count": "pallets",
 }
 SYNTHETIC_PARAGRAPH_TARGET_TOKENS = 90
-POSITION_BANDS = 8
 
 
 def _synthetic_paragraph(rng: random.Random, subject: str) -> str:

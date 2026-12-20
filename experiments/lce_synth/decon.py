@@ -13,9 +13,10 @@ Two halves:
   single surviving hit for a fully template-generated sample means a template
   leak or a vocabulary collision, and it fails the build.
 
-Sampling loses no true positives: both sides are filtered by the same
-hash-modulus rule, so any 13-gram present in both is caught with probability 1 on
-the sampled side, and a real leak produces many hits rather than one.
+Sampling is applied identically on both sides, so a 13-gram present in both sets
+is present in both sampled sets or neither, and a real leak produces many hits
+rather than one. Two honest limits: a gram the modulus discards is invisible, and
+manifests larger than the size cap are subsampled once more by rank.
 """
 
 from __future__ import annotations
@@ -156,7 +157,11 @@ class DeconChecker:
 
     @classmethod
     def load(cls, manifests_prefix: str, names: Iterable[str]) -> DeconChecker:
-        """Load every manifest named ``name@revision`` found under the prefix."""
+        """Load every manifest named ``name@revision`` under the prefix.
+
+        If an eval has more than one revision on disk, the last one in path order
+        wins; the other revisions are not merged.
+        """
         loaded: dict[str, tuple[np.ndarray, int]] = {}
         for name in names:
             for directory in sorted(

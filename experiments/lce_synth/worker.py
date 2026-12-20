@@ -12,19 +12,16 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
 from experiments.lce_synth import build, decon, vocab
 from experiments.lce_synth.families.base import FamilyContext, NaturalExcerpt, NaturalPool
-from experiments.lce_synth.text import HFTokenCounter, UnitFactory
+from experiments.lce_synth.text import MARIN_TOKENIZER, HFTokenCounter, UnitFactory
 
 logger = logging.getLogger(__name__)
-
-TOKENIZER = "marin-community/marin-tokenizer"
-
-ShardTaskTuple = tuple[str, int, int, str, int]
 
 
 @dataclass
@@ -35,7 +32,7 @@ class GenerateConfig:
     split: str
     seed: int
     natural_source: str
-    natural_excerpts: list[tuple[str, str, int]]
+    natural_excerpts: list[NaturalExcerpt]
     decon_prefix: str | None
     eval_names: list[str]
 
@@ -60,45 +57,59 @@ class DeconCheckerProxy:
         return self._load().check_ids(token_ids)
 
 
-_WORKER: dict[str, object] = {}
+@dataclass
+class WorkerState:
+    """Per-process collaborators, created once by the pool initializer."""
+
+    counter: HFTokenCounter
+    ctx: FamilyContext
+    checker: DeconCheckerProxy | None
+
+
+@dataclass
+class ShardReport:
+    """One shard's result, sent back to the parent process."""
+
+    path: str
+    stats: dict[str, Any] = field(default_factory=dict)
+    preview: str = ""
+
+
+_STATE: WorkerState | None = None
 
 
 def worker_init(config: GenerateConfig) -> None:
     """Open the tokenizer, the haystack pool and the decon checker once per process."""
-    counter = HFTokenCounter(TOKENIZER)
+    global _STATE
+    counter = HFTokenCounter(MARIN_TOKENIZER)
     natural = None
     if config.natural_excerpts:
-        natural = NaturalPool(
-            [NaturalExcerpt(doc_id=doc, text=text, tokens=tokens) for doc, text, tokens in config.natural_excerpts],
-            config.natural_source,
-        )
-    checker = DeconCheckerProxy(config) if config.decon_prefix else None
-    _WORKER.update(
-        {
-            "counter": counter,
-            "ctx": FamilyContext(
-                factory=UnitFactory(counter),
-                counter=counter,
-                split=config.split,
-                subject_pool=tuple(vocab.build_subject_pool("svc", config.split, 4000)),
-                natural=natural,
-            ),
-            "checker": checker,
-        }
+        natural = NaturalPool(config.natural_excerpts, config.natural_source)
+    _STATE = WorkerState(
+        counter=counter,
+        ctx=FamilyContext(
+            factory=UnitFactory(counter),
+            counter=counter,
+            split=config.split,
+            subject_pool=tuple(vocab.build_subject_pool("svc", config.split, 4000)),
+            natural=natural,
+        ),
+        checker=DeconCheckerProxy(config) if config.decon_prefix else None,
     )
 
 
-def run_shard(task_tuple: ShardTaskTuple, output_prefix: str) -> dict:
+def run_shard(task: build.ShardTask, output_prefix: str) -> ShardReport:
     """Build, verify and write one shard; return its summary and preview."""
-    task = build.ShardTask(*task_tuple)
+    if _STATE is None:
+        raise RuntimeError("run_shard called before worker_init")
     result = build.build_shard(
         task,
-        ctx=_WORKER["ctx"],  # type: ignore[arg-type]
-        counter=_WORKER["counter"],  # type: ignore[arg-type]
-        checker=_WORKER["checker"],  # type: ignore[arg-type]
+        ctx=_STATE.ctx,
+        counter=_STATE.counter,
+        checker=_STATE.checker,
         git_sha=build.generator_git_sha(),
         generated_at=dt.datetime.now(dt.UTC).isoformat(),
     )
     path = build.write_shard(result, output_prefix)
     logger.info("wrote %s (%s samples, %s tokens)", path, len(result.rows), result.stats["tokens"]["total"])
-    return {"path": path, "stats": result.stats, "preview": build.preview_markdown(result)}
+    return ShardReport(path=path, stats=result.stats, preview=build.preview_markdown(result))

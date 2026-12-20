@@ -15,14 +15,14 @@ one is present.
 
 from __future__ import annotations
 
-import random
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from transformers import AutoTokenizer
 
 TURN_SEPARATOR = "\n\n"
+MARIN_TOKENIZER = "marin-community/marin-tokenizer"
 CHARS_PER_TOKEN_ESTIMATE = 3.6
 
 
@@ -65,7 +65,7 @@ class HFTokenCounter:
         return [len(ids) for ids in encoded["input_ids"]]
 
     def encode_many(self, texts: Sequence[str]) -> list[list[int]]:
-        """Batch-encode, which the fast tokenizer parallelizes across CPU cores."""
+        """Encode a batch of texts to token ids without special tokens."""
         encoded = self._tokenizer(list(texts), add_special_tokens=False)
         return encoded["input_ids"]
 
@@ -108,7 +108,7 @@ class UnitFactory:
 
 
 def target_bounds(target_tokens: int) -> tuple[int, int]:
-    """The render band the assembler aims for: fill to 99%, trim above 103%."""
+    """The assembler's fill floor and trim ceiling: 95% and 103% of the target."""
     return int(target_tokens * 0.95), int(target_tokens * 1.03)
 
 
@@ -120,10 +120,9 @@ class StreamAssembler:
     stay inside the band. Needle slots are never dropped.
     """
 
-    def __init__(self, factory: UnitFactory, target_tokens: int, slots: list[Unit | None]):
+    def __init__(self, target_tokens: int, slots: list[Unit | None]):
         if target_tokens <= 0:
             raise ValueError("target_tokens must be positive")
-        self._factory = factory
         self.target_tokens = target_tokens
         self._low, self._high = target_bounds(target_tokens)
         # Fill just under the target, then trim: stopping at the low bound would
@@ -164,16 +163,6 @@ class StreamAssembler:
         return units
 
 
-def iter_turns(units: Sequence[Unit]) -> Iterator[Turn]:
-    for unit in units:
-        yield from unit.turns
-
-
-def mean_unit_tokens(factory: UnitFactory, sample_unit: Unit) -> int:
-    """A conservative unit-size estimate used to pre-plan slot counts."""
-    return max(sample_unit.tokens, 1)
-
-
 def planned_slot_count(target_tokens: int, unit_tokens: int, *, max_slots: int = 200_000) -> int:
     """How many units fit in ``target_tokens`` at ``unit_tokens`` each."""
     return max(1, min(max_slots, target_tokens // max(unit_tokens, 1)))
@@ -202,19 +191,3 @@ def excerpt_chunks(text: str, *, target_tokens: int, counter: TokenCounter) -> l
     if current:
         chunks.append("\n\n".join(current))
     return chunks
-
-
-def pick_without_replacement(rng: random.Random, items: Sequence[object], count: int) -> list[object]:
-    """``count`` distinct items, drawn in random order; short pools are allowed to cycle once."""
-    pool = list(items)
-    if count <= len(pool):
-        return rng.sample(pool, count)
-    picked = list(pool)
-    rng.shuffle(picked)
-    return picked
-
-
-def shuffled(sequence: Sequence[object], rng: random.Random) -> list[object]:
-    copy = list(sequence)
-    rng.shuffle(copy)
-    return copy

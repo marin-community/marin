@@ -38,17 +38,6 @@ BANNED_FORMAT_WORDS = (
     "editorial",
 )
 
-ARTIFACT_KINDS = (
-    "incident_postmortem",
-    "migration_note",
-    "rollback_plan",
-    "run_log",
-    "changelog_entry",
-    "manifest",
-    "annotation_guideline_diff",
-    "lab_notebook_entry",
-)
-
 # Split-private artifact registries. A dev or internal-test model has never seen
 # these kinds in training, which is how template memorization is detected.
 SPLIT_ARTIFACT_KINDS = {
@@ -117,7 +106,8 @@ class ArtifactFields:
         return f"{self.metric}: {self.value} {self.unit} (record {self.ticket})"
 
 
-def _kind_label(kind: str) -> str:
+def kind_label(kind: str) -> str:
+    """The human-readable name of an artifact kind."""
     return kind.replace("_", " ")
 
 
@@ -145,7 +135,7 @@ def _padding_rows(kind: str, noise: int, pad_lines: int, unit: str) -> list[str]
 def render_artifact(fields: ArtifactFields, *, pad_lines: int, noise: int) -> str:
     """Render one artifact body. ``pad_lines`` sets the payload length."""
     pad_lines = max(pad_lines, MIN_ARTIFACT_LINES)
-    head = f"{_kind_label(fields.kind)} for {fields.subject} (record {fields.ticket}, version {fields.version})"
+    head = f"{kind_label(fields.kind)} for {fields.subject} (record {fields.ticket}, version {fields.version})"
     rows = _padding_rows(fields.kind, noise, pad_lines, fields.unit)
     note = f"\nnote from reviewer: {fields.embedded_note}" if fields.embedded_note else ""
 
@@ -223,7 +213,7 @@ def render_request(fields: ArtifactFields) -> str:
     Instances of a ``(kind, subject)`` pair share this string exactly, which is
     what makes ordinal selection a real task rather than a naming task.
     """
-    return f"please produce the {_kind_label(fields.kind)} for {fields.subject}"
+    return f"please produce the {kind_label(fields.kind)} for {fields.subject}"
 
 
 def style_gate_violations(texts: list[str]) -> list[str]:

@@ -23,13 +23,13 @@ from experiments.lce_synth.families.base import FamilyContext, compile_turns, pl
 from experiments.lce_synth.plan import Needle, SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
-SUBFAMILIES = ("final_value", "value_at_revision", "derived_at_revision", "threshold_state")
 SUBFAMILY_WEIGHTS = {
     "final_value": 0.30,
     "value_at_revision": 0.30,
     "derived_at_revision": 0.25,
     "threshold_state": 0.15,
 }
+SUBFAMILIES = tuple(SUBFAMILY_WEIGHTS)
 PARAMS = vocab.PARAM_NAMES
 
 
