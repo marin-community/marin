@@ -25,6 +25,7 @@ from levanter.kernels.pallas.splash_attention import (
     splash_partition_spec_shard_factor,
 )
 from levanter.sharding import partition_spec_of
+from levanter.utils.profiling import named_call
 
 GrugAttentionImplementation = Literal[
     "reference",
@@ -365,7 +366,7 @@ def _rotary_cache(
     return cos, sin
 
 
-@jax.named_call
+@named_call
 def apply_rotary_embedding(
     q: Float[Array, "B S H D"],
     k: Float[Array, "B S H D"],
