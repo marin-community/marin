@@ -147,14 +147,7 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
     assert set(submitted["egress_allow"]) == {*DAYTONA_EGRESS, "api.together.ai"}
 
-@pytest.mark.parametrize(
-    "route",
-    [
-        "shellsim", "declarative", "daytona_actor", "daytona_verifier", "canonical_verifier",
-        "evaluation_override", "evaluation_profile", "json_shellsim", "jsonl_daytona", "purge_failure",
-    ],
-)
-def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, route):
+def _write_preflight_task(tmp_path, route):
     linux = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image="fixture@sha256:" + "0" * 64,
@@ -215,7 +208,18 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, rout
         path.write_text(json.dumps(row) + "\n")
     else:
         pq.write_table(pa.Table.from_pylist([row]), path)
+    return path, spec
 
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "shellsim", "declarative", "daytona_actor", "daytona_verifier", "canonical_verifier",
+        "evaluation_override", "evaluation_profile", "json_shellsim", "jsonl_daytona", "purge_failure",
+    ],
+)
+def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, route):
+    path, spec = _write_preflight_task(tmp_path, route)
     raw = raw_launch_config()
     raw["run"]["submission"] = "detach"
     raw["inputs"]["data_kind"] = "parquet"
@@ -251,7 +255,7 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, rout
             raw["run"]["export_hf"] = False
             primary_path = tmp_path / "shellsim.parquet"
             primary = spec.model_copy(update={
-                "task": task.model_copy(update={"grader": NoGrader(reason="ShellSim fixture")}),
+                "task": spec.task.model_copy(update={"grader": NoGrader(reason="ShellSim fixture")}),
                 "verifier_machine": None,
             })
             pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [primary.model_dump_json()]}), primary_path)

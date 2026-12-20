@@ -4,11 +4,12 @@ import asyncio
 import logging
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing
-from typing import Any
+from typing import Any, Never
 from urllib.parse import urlsplit
 
 import pyarrow.parquet as pq
 from omegaconf import DictConfig, OmegaConf
+from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.harness.core import Harness
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from rolloutengine.validation import machine_requests
@@ -18,7 +19,6 @@ from shellbox.machine import Backend, MachineCapability
 
 from cloud.iris.rl_config_translation import CHECKPOINT_EXPORT_ENTRYPOINT, RL_ENTRYPOINTS, RLEntrypoint
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
-from marinskyrl.remote_io import filesystem_and_path
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import shellbox_configs
 from marinskyrl.task_sources import DirectoryDataSource, data_source
@@ -26,18 +26,13 @@ from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_train.config.utils import generation_context_limit
 from skyrl_train.dataset.dataset import read_prompt_files
 from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, canonical_row_task, source_row_task
-from skyrl_train.evaluation_profiles import resolve_evaluation_profiles
+from skyrl_train.evaluation_profiles import needs_validation_data, resolve_evaluation_profiles
 
 logger = logging.getLogger(__name__)
 ROUTING_BATCH_SIZE = 256
 
 
-TaskSource = str | Mapping[str, Any]
-
-
-def _source_uri(entry: TaskSource) -> str:
-    if isinstance(entry, str):
-        return entry
+def _source_uri(entry: Mapping[str, Any]) -> str:
     source = data_source(entry)
     if not isinstance(source, DirectoryDataSource):
         raise ValueError(f"Daytona snapshot preflight requires task rows, got {source.kind}")
@@ -49,8 +44,7 @@ def _task_rows(uri: str) -> Iterator[Mapping[str, Any]]:
     if not urlsplit(uri).path.lower().endswith(".parquet"):
         yield from read_prompt_files([uri])
         return
-    fs, path = filesystem_and_path(uri)
-    with fs.open(path, "rb") as stream, pq.ParquetFile(stream) as parquet:
+    with StoragePath(uri).open("rb") as stream, pq.ParquetFile(stream) as parquet:
         columns = parquet.schema_arrow.names
         if TASK_ROLLOUT_COLUMN in columns:
             selected = [TASK_ROLLOUT_COLUMN]
@@ -62,10 +56,9 @@ def _task_rows(uri: str) -> Iterator[Mapping[str, Any]]:
             yield from batch.to_pylist()
 
 
-def _task_specs(sources: Sequence[TaskSource], sessions: Mapping[str, Any]) -> Iterator[TaskRolloutSpec]:
+def _task_specs(sources: Sequence[str], sessions: Mapping[str, Any]) -> Iterator[TaskRolloutSpec]:
     """Yield lowered rollout specs from the inputs inspected for routing."""
-    for entry in sources:
-        uri = _source_uri(entry)
+    for uri in sources:
         with closing(_task_rows(uri)) as rows:
             for index, row in enumerate(rows):
                 if TASK_ROLLOUT_COLUMN in row:
@@ -76,7 +69,7 @@ def _task_specs(sources: Sequence[TaskSource], sessions: Mapping[str, Any]) -> I
                     yield source_row_task(row, index, source_name=uri, environment_configs=sessions)
 
 
-async def _no_tokenization(_payload: dict[str, Any]) -> Any:
+async def _no_tokenization(_payload: dict[str, Any]) -> Never:
     raise RuntimeError("Snapshot preflight cannot tokenize model requests")
 
 
@@ -91,7 +84,7 @@ def _agent_harnesses(config: DictConfig, sessions: Mapping[str, Any]) -> dict[st
 
 
 def _uses_daytona_snapshots(
-    sources: Sequence[TaskSource],
+    sources: Sequence[str],
     sessions: Mapping[str, Any],
     deployment: ShellboxConfig,
     harnesses: Mapping[str, Harness],
@@ -128,24 +121,25 @@ def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
         return
     harnesses = _agent_harnesses(config, sessions)
     if training_key is not None:
-        if _uses_daytona_snapshots(config.inputs.train_data, sessions, training, harnesses):
+        sources = [_source_uri(entry) for entry in config.inputs.train_data]
+        if _uses_daytona_snapshots(sources, sessions, training, harnesses):
             yield training_key
     if evaluation_key is not None:
-        trainer = config.skyrl.trainer
         extra_evals = config.inputs.get("evaluation_data") or {}
-        probe = trainer.get("mismatch_probe") or {}
         profiles = resolve_evaluation_profiles(config.skyrl)
-        use_validation = generation or trainer.get("eval_interval", 0) > 0 or profiles or (
-            probe.get("enabled") and probe.get("reuse_probe") is None
-        )
-        sources: list[TaskSource] = list(config.inputs.validation_data) if use_validation else []
+        sources = []
+        if generation or needs_validation_data(config.skyrl, profile_count=len(profiles)):
+            sources.extend(_source_uri(entry) for entry in config.inputs.validation_data)
         for name, profile in profiles.items():
-            sources.extend(extra_evals[name] if name in extra_evals else (profile.data_files or ()))
+            if name in extra_evals:
+                sources.extend(_source_uri(entry) for entry in extra_evals[name])
+            else:
+                sources.extend(profile.data_files or ())
         if _uses_daytona_snapshots(sources, sessions, evaluation, harnesses):
             yield evaluation_key
 
 
-async def _purge_accounts(credentials: Sequence[str], secrets: Mapping[str, str]) -> None:
+async def _purge_snapshot_accounts(credentials: Sequence[str], secrets: Mapping[str, str]) -> None:
     from shellbox.backends.daytona.snapshot import purge_stale_snapshots  # noqa: PLC0415 - optional SDK
 
     for name in credentials:
@@ -166,4 +160,4 @@ def purge_launch_snapshots(config: DictConfig, secrets: Mapping[str, str]) -> No
     names = dict.fromkeys(_snapshot_credentials(config))
     by_key = {secrets[name]: name for name in names}
     if by_key:
-        asyncio.run(_purge_accounts(tuple(by_key.values()), secrets))
+        asyncio.run(_purge_snapshot_accounts(tuple(by_key.values()), secrets))

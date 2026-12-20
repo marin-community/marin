@@ -27,7 +27,7 @@ import multiprocessing as mp
 
 from skyrl_train.config.placement_geometry import num_rollout_gpus
 from skyrl_train.config.driver_validation import validate_driver_config
-from skyrl_train.evaluation_profiles import EvaluationProfile, resolve_evaluation_profiles
+from skyrl_train.evaluation_profiles import EvaluationProfile, needs_validation_data, resolve_evaluation_profiles
 from skyrl_train.inference_engines.chat_template import get_custom_chat_template
 from skyrl_train.config.rollout_validation import (
     EntrypointOperation,
@@ -397,10 +397,7 @@ class BasePPOExp:
     def get_eval_dataset(self, data_files: list[str] | None = None):
         """Load selected evaluation prompts or new mismatch-probe prompts."""
         data_files = self.cfg.data.val_data if data_files is None else data_files
-        probe = self.cfg.trainer.mismatch_probe
-        needs_probe_prompts = probe.enabled and probe.reuse_probe is None
-        needs_additional_evaluation = bool(self.evaluation_profiles)
-        if (self.cfg.trainer.eval_interval > 0 or needs_probe_prompts or needs_additional_evaluation) and data_files:
+        if data_files and needs_validation_data(self.cfg, profile_count=len(self.evaluation_profiles)):
             return self._build_eval_dataset(data_files)
         return None
 
