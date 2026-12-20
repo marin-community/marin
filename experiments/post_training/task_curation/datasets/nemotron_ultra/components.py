@@ -474,16 +474,15 @@ COMPONENTS: dict[str, Component] = {
 
 BASE_RECIPE_VERSION = "4"
 REPAIRED_RECIPE_VERSION = "5"
-ABSTENTION_FILTER_RECIPE_VERSION = "11"
 TOOLCALL_SCHEMA_RECIPE_VERSION = "7"
 EXECUTABLE_GRADER_RECIPE_VERSION = "7"
 REASONING_GYM_RECIPE_VERSION = "11"
 REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
-MCQA_RECIPE_VERSION = "7"
+ANSWER_FORMAT_RECIPE_VERSION = "13"
+"""The recipe variant carried by every source whose converter declares its answer format."""
 RECIPE_VERSIONS = {
-    "ultra_sft_step3200_abstention": ABSTENTION_FILTER_RECIPE_VERSION,
-    "ultra_sft_step3200_nvarc_transductive": REPAIRED_RECIPE_VERSION,
+    "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
     "ultra_v3_agentic_rl_step73_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
@@ -492,8 +491,12 @@ RECIPE_VERSIONS = {
     "ultra_sft_step3200_comp_coding": PARENT_COMPARISON_RECIPE_VERSION,
     "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
-    "ultra_sft_step3200_stem_mcqa": MCQA_RECIPE_VERSION,
-    "ultra_sft_step3200_stem_mcqa_cot_rima_new": MCQA_RECIPE_VERSION,
+    "ultra_sft_step3200_abstention": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_nvarc_inductive": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa_cot_rima_new": ANSWER_FORMAT_RECIPE_VERSION,
 }
 """Recipe revisions for components with calibrated or deterministic graders; a repaired component
 re-mints under its bumped version."""
