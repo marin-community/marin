@@ -6,127 +6,35 @@
 import json
 import os
 import re
-from dataclasses import dataclass, replace
-from enum import StrEnum
+from dataclasses import replace
 from pathlib import Path
-from types import MappingProxyType
 
 import click
 import draccus
-from levanter.models.snowball import SnowballConfig
 from marin.execution.artifact import is_mutable_version
 from marin.execution.lazy import OUT, ArtifactStep, apply, artifact_identity, lower, resolve
 from marin.execution.step_runner import StepRunner
-from marin.training.drafting.dspark_data import (
-    DraftDataConfig,
-    GrugShape,
-    inspect_mix,
-    inspect_teacher,
-    prepare_data,
-)
-from marin.training.drafting.dspark_distillation import (
-    DEFAULT_DRAFT_SEED,
-    DraftRecipe,
-    DSparkExport,
-    require_supported_vllm_release,
-    train_and_export,
-)
+from marin.training.drafting.dspark_data import inspect_mix, inspect_teacher, prepare_data
+from marin.training.drafting.dspark_distillation import DSparkExport, require_supported_vllm_release, train_and_export
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.cross_region import is_cross_region_url
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.grug.moe_hero_ep.heuristic import HERO_MODEL
 from experiments.models import ModelConfig, download_model
 from experiments.post_training.drafting import mochi
+from experiments.post_training.drafting.dspark_recipe import (
+    MOCHI_STEP_400407,
+    CompletedSFT,
+    OfflineDSpark,
+    TeacherFamily,
+)
 from experiments.post_training.drafting.mochi_mix import scaled_mix, smoke_mix
-from experiments.post_training.mochi_assets import (
-    MOCHI_STEP_400407_EXPORT,
-    MOCHI_TOKENIZER_REVISION,
-    MOCHI_TOKENIZER_URI,
-)
 
-
-class TeacherFamily(StrEnum):
-    SNOWBALL = "snowball"
-    MOCHI = "mochi"
-
-
-_SNOWBALL = SnowballConfig()
-_TARGETS = MappingProxyType(
-    {
-        TeacherFamily.SNOWBALL: (
-            GrugShape.from_hf_config(_SNOWBALL.to_hf_config(_SNOWBALL.vocab_size).to_dict()),
-            (2, 12, 22),
-        ),
-        TeacherFamily.MOCHI: (
-            GrugShape.from_hf_config(HERO_MODEL.to_hf_config(HERO_MODEL.vocab_size).to_dict()),
-            (2, 24, 45),
-        ),
-    }
-)
 _RECIPE_VERSION = "2026.11.24"
 _MOCHI_CHECKPOINT_VERSION = "2026.11.25"
 _MOCHI_AGENTIC_PRESET = "mochi-agentic"
 _MOCHI_SCALE_PRESET = "mochi-agentic-50m"
-
-
-@dataclass(frozen=True)
-class CompletedSFT:
-    """A Hub commit or a completed Marin producer and its HF subdirectory."""
-
-    family: TeacherFamily
-    source: str
-    relative_path: str = ""
-    tokenizer_source: str | None = None
-    artifact_version: str | None = None
-
-
-MOCHI_STEP_400407 = CompletedSFT(
-    family=TeacherFamily.MOCHI,
-    source=MOCHI_STEP_400407_EXPORT,
-    tokenizer_source=f"hf://{MOCHI_TOKENIZER_URI}@{MOCHI_TOKENIZER_REVISION}",
-    artifact_version="2026.11.13",
-)
-
-
-@dataclass(frozen=True)
-class OfflineDSpark:
-    teacher: CompletedSFT
-    data: str
-    max_steps: int
-    teacher_replicas: int
-    trainer_ranks: int
-    max_sequence_length: int = 32768
-    max_anchors: int = 12288
-    seed: int = DEFAULT_DRAFT_SEED
-    mochi_sample: mochi.Sample = mochi.Sample.ALL
-    mochi_draft_size: mochi.DraftSize = mochi.DraftSize.ONE_LAYER
-
-    def training_recipe(self) -> DraftRecipe:
-        shape, taps = _TARGETS[self.teacher.family]
-        layers, intermediate_size = (
-            self.mochi_draft_size.architecture if self.teacher.family is TeacherFamily.MOCHI else (3, None)
-        )
-        return DraftRecipe(
-            data=DraftDataConfig(
-                shape=shape,
-                mask_token_id=128004,
-                max_sequence_length=self.max_sequence_length,
-            ),
-            draft_layers=layers,
-            draft_intermediate_size=intermediate_size,
-            feature_taps=taps,
-            max_anchors=self.max_anchors,
-            max_steps=self.max_steps,
-            trainer_ranks=self.trainer_ranks,
-            teacher_replicas=self.teacher_replicas,
-            cross_entropy_weight=0.1,
-            total_variation_weight=0.9,
-            optimizer="muon",
-            lr_schedule="linear",
-            seed=self.seed,
-        )
 
 
 def _adopt_input(source: str, *, version: str | None = None) -> ArtifactStep:
