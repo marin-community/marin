@@ -15,7 +15,8 @@ import hashlib
 import json
 import random
 import subprocess
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import numpy as np
@@ -53,7 +54,6 @@ class ShardTask:
     family: str
     target_tokens: int
     count: int
-    split: str = "train"
     seed: int = DEFAULT_SEED
 
     @property
@@ -61,13 +61,78 @@ class ShardTask:
         return f"{self.family}-{self.target_tokens // 1024}k"
 
 
+@dataclass(frozen=True)
+class SampleRow:
+    """One generated sample, in the parquet schema."""
+
+    sample_id: str
+    family: str
+    subfamily: str
+    split: str
+    target_tokens: int
+    actual_tokens: int
+    answer_tokens: int
+    n_turns: int
+    messages: str
+    answer: str
+    question: str
+    manifest: str
+    haystack_provider: str
+    generator_git_sha: str
+
+
+@dataclass(frozen=True)
+class TokenPercentiles:
+    """Length distribution of a shard's rendered conversations."""
+
+    total: int
+    minimum: int
+    p50: int
+    p90: int
+    maximum: int
+
+
+@dataclass(frozen=True)
+class AnswerPercentiles:
+    """Length distribution of a shard's answers."""
+
+    p50: int
+    p90: int
+    maximum: int
+
+
+@dataclass(frozen=True)
+class ShardStats:
+    """What one shard reports to the run summary."""
+
+    shard: str
+    family: str
+    target_tokens: int
+    split: str
+    samples: int
+    tokens: TokenPercentiles
+    answer_tokens: AnswerPercentiles
+    subfamilies: dict[str, int]
+    out_of_band_rejects: int
+    duplicate_rejects: int
+    answer_ordinal_histogram: dict[str, int]
+    answer_position_band_histogram: dict[str, int]
+    needle_length_ordinal_rank_correlation: float
+    haystack_provider: str
+    decon_manifests: list[str]
+    decon_hits: int
+    decon_hits_by_eval: dict[str, int]
+    vocab_version: str
+
+
 @dataclass
 class ShardResult:
     """Rows plus the evidence the run summary needs."""
 
     task: ShardTask
-    rows: list[dict[str, Any]] = field(default_factory=list)
-    stats: dict[str, Any] = field(default_factory=dict)
+    split: str
+    rows: list[SampleRow] = field(default_factory=list)
+    stats: ShardStats | None = None
 
 
 def generator_git_sha() -> str:
@@ -84,8 +149,8 @@ def generator_git_sha() -> str:
         return "unknown"
 
 
-def sample_seed(task: ShardTask, index: int, attempt: int) -> int:
-    payload = f"{task.seed}|{task.family}|{task.target_tokens}|{task.split}|{index}|{attempt}"
+def sample_seed(task: ShardTask, *, split: str, index: int, attempt: int) -> int:
+    payload = f"{task.seed}|{task.family}|{task.target_tokens}|{split}|{index}|{attempt}"
     return int.from_bytes(hashlib.sha256(payload.encode()).digest()[:8], "big") % (2**63)
 
 
@@ -107,7 +172,7 @@ def build_shard(
     low = int(task.target_tokens * (1 - LENGTH_TOLERANCE))
     high = int(task.target_tokens * (1 + LENGTH_TOLERANCE))
     seen: set[tuple[str, str]] = set()
-    result = ShardResult(task=task)
+    result = ShardResult(task=task, split=ctx.split)
     out_of_band = 0
     duplicate_rejects = 0
     answer_ordinals: list[int] = []
@@ -117,16 +182,14 @@ def build_shard(
 
     for index in range(task.count):
         for attempt in range(MAX_ATTEMPTS):
-            seed = sample_seed(task, index, attempt)
+            seed = sample_seed(task, split=ctx.split, index=index, attempt=attempt)
             rng = random.Random(seed)
-            hash_value = vocab.hash_for_seed(task.split, seed)
             plan = build_sample(
                 family=task.family,
                 ctx=ctx,
                 rng=rng,
                 target_tokens=task.target_tokens,
                 seed=seed,
-                hash_value=hash_value,
             )
             text = flatten_turns(plan.turns)
             token_ids = np.asarray(counter.encode(text), dtype=np.int32)
@@ -182,7 +245,7 @@ def _row(
     decon_hits: dict[str, int],
     git_sha: str,
     generated_at: str,
-) -> dict[str, Any]:
+) -> SampleRow:
     manifest = plan.manifest()
     identifier = sample_id(manifest)
     manifest.update(
@@ -197,27 +260,27 @@ def _row(
             "generated_at": generated_at,
         }
     )
-    return {
-        "id": identifier,
-        "family": plan.family,
-        "subfamily": plan.subfamily,
-        "split": plan.split,
-        "target_tokens": plan.target_tokens,
-        "actual_tokens": actual_tokens,
-        "answer_tokens": answer_tokens,
-        "n_turns": len(plan.turns),
-        "messages": json.dumps(messages_from(plan.turns)),
-        "answer": plan.answer,
-        "question": plan.question,
-        "manifest": json.dumps(manifest),
-        "haystack_provider": plan.haystack.get("provider", "generated"),
-        "generator_git_sha": git_sha,
-    }
+    return SampleRow(
+        sample_id=identifier,
+        family=plan.family,
+        subfamily=plan.subfamily,
+        split=plan.split,
+        target_tokens=plan.target_tokens,
+        actual_tokens=actual_tokens,
+        answer_tokens=answer_tokens,
+        n_turns=len(plan.turns),
+        messages=json.dumps(messages_from(plan.turns)),
+        answer=plan.answer,
+        question=plan.question,
+        manifest=json.dumps(manifest),
+        haystack_provider=str(plan.haystack.get("provider", "generated")),
+        generator_git_sha=git_sha,
+    )
 
 
 def _stats(
     task: ShardTask,
-    rows: list[dict[str, Any]],
+    rows: list[SampleRow],
     *,
     out_of_band: int,
     duplicate_rejects: int,
@@ -227,12 +290,12 @@ def _stats(
     ctx: FamilyContext,
     checker: DeconChecker | None,
     decon_hits_total: dict[str, int],
-) -> dict[str, Any]:
-    tokens = np.asarray([row["actual_tokens"] for row in rows], dtype=np.int64)
-    answers = np.asarray([row["answer_tokens"] for row in rows], dtype=np.int64)
+) -> ShardStats:
+    tokens = np.asarray([row.actual_tokens for row in rows], dtype=np.int64)
+    answers = np.asarray([row.answer_tokens for row in rows], dtype=np.int64)
     subfamilies: dict[str, int] = {}
     for row in rows:
-        subfamilies[row["subfamily"]] = subfamilies.get(row["subfamily"], 0) + 1
+        subfamilies[row.subfamily] = subfamilies.get(row.subfamily, 0) + 1
     ordinal_histogram: dict[int, int] = {}
     for ordinal in answer_ordinals:
         ordinal_histogram[ordinal] = ordinal_histogram.get(ordinal, 0) + 1
@@ -246,44 +309,44 @@ def _stats(
         )
     else:
         correlation = 0.0
-    return {
-        "shard": task.name,
-        "family": task.family,
-        "target_tokens": task.target_tokens,
-        "split": task.split,
-        "samples": len(rows),
-        "tokens": {
-            "total": int(tokens.sum()),
-            "min": int(tokens.min()) if rows else 0,
-            "p50": int(np.percentile(tokens, 50)) if rows else 0,
-            "p90": int(np.percentile(tokens, 90)) if rows else 0,
-            "max": int(tokens.max()) if rows else 0,
-        },
-        "answer_tokens": {
-            "p50": int(np.percentile(answers, 50)) if rows else 0,
-            "p90": int(np.percentile(answers, 90)) if rows else 0,
-            "max": int(answers.max()) if rows else 0,
-        },
-        "subfamilies": subfamilies,
-        "out_of_band_rejects": out_of_band,
-        "duplicate_rejects": duplicate_rejects,
-        "answer_ordinal_histogram": {str(key): value for key, value in sorted(ordinal_histogram.items())},
-        "answer_position_band_histogram": {str(key): value for key, value in sorted(band_histogram.items())},
-        "needle_length_ordinal_rank_correlation": correlation,
-        "haystack_provider": ctx.natural.source if ctx.natural is not None else "generated",
-        "decon_manifests": checker.names if checker is not None else [],
-        "decon_hits": int(sum(decon_hits_total.values())),
-        "decon_hits_by_eval": decon_hits_total,
-        "vocab_version": vocab.VOCAB_VERSION,
-    }
+    return ShardStats(
+        shard=task.name,
+        family=task.family,
+        target_tokens=task.target_tokens,
+        split=ctx.split,
+        samples=len(rows),
+        tokens=TokenPercentiles(
+            total=int(tokens.sum()),
+            minimum=int(tokens.min()) if rows else 0,
+            p50=int(np.percentile(tokens, 50)) if rows else 0,
+            p90=int(np.percentile(tokens, 90)) if rows else 0,
+            maximum=int(tokens.max()) if rows else 0,
+        ),
+        answer_tokens=AnswerPercentiles(
+            p50=int(np.percentile(answers, 50)) if rows else 0,
+            p90=int(np.percentile(answers, 90)) if rows else 0,
+            maximum=int(answers.max()) if rows else 0,
+        ),
+        subfamilies=subfamilies,
+        out_of_band_rejects=out_of_band,
+        duplicate_rejects=duplicate_rejects,
+        answer_ordinal_histogram={str(key): value for key, value in sorted(ordinal_histogram.items())},
+        answer_position_band_histogram={str(key): value for key, value in sorted(band_histogram.items())},
+        needle_length_ordinal_rank_correlation=correlation,
+        haystack_provider=ctx.natural.source if ctx.natural is not None else "generated",
+        decon_manifests=checker.names if checker is not None else [],
+        decon_hits=int(sum(decon_hits_total.values())),
+        decon_hits_by_eval=decon_hits_total,
+        vocab_version=vocab.VOCAB_VERSION,
+    )
 
 
 def write_shard(result: ShardResult, output_prefix: str) -> str:
     """Write the shard's parquet under ``<prefix>/data/<family>/<bucket>/``."""
     task = result.task
     directory = prefix_join(output_prefix, f"data/{task.family}/{task.target_tokens // 1024}k")
-    target = prefix_join(directory, f"{task.split}-{task.name}.parquet")
-    table = pa.Table.from_pylist(result.rows)
+    target = prefix_join(directory, f"{result.split}-{task.name}.parquet")
+    table = pa.Table.from_pylist([asdict(row) for row in result.rows])
     with StoragePath(target).open("wb") as handle:
         pq.write_table(table, handle, compression="zstd")
     return target
@@ -296,18 +359,18 @@ def preview_markdown(result: ShardResult, limit: int = PREVIEW_COUNT) -> str:
     step = max(1, len(result.rows) // limit)
     lines = [f"### {result.task.name}", ""]
     for row in result.rows[::step][:limit]:
-        manifest = json.loads(row["manifest"])
-        messages = json.loads(row["messages"])
+        manifest = json.loads(row.manifest)
+        messages = json.loads(row.messages)
         first = messages[0]["content"][:240].replace("\n", " ")
-        answer = row["answer"].replace("\n", " ")
+        answer = row.answer.replace("\n", " ")
         if len(answer) > 320:
             answer = answer[:320] + " …"
         lines.extend(
             [
-                f"- `{row['id']}` **{row['family']}/{row['subfamily']}** · {row['actual_tokens']} tokens · "
-                f"{row['n_turns']} turns · answer {row['answer_tokens']} tokens",
+                f"- `{row.sample_id}` **{row.family}/{row.subfamily}** · {row.actual_tokens} tokens · "
+                f"{row.n_turns} turns · answer {row.answer_tokens} tokens",
                 f"  - opens: {first}",
-                f"  - asks: {row['question'][:300]}",
+                f"  - asks: {row.question[:300]}",
                 f"  - answer: {answer}",
                 f"  - needles: {len(manifest['needles'])}, knobs {manifest['knobs']}",
                 "",
@@ -316,8 +379,8 @@ def preview_markdown(result: ShardResult, limit: int = PREVIEW_COUNT) -> str:
     return "\n".join(lines)
 
 
-def summary_json(stats: list[dict[str, Any]], *, extra: dict[str, Any] | None = None) -> str:
-    return json.dumps({"shards": stats, **(extra or {})}, indent=2, sort_keys=True)
+def summary_json(stats: Sequence[ShardStats], *, extra: dict[str, Any] | None = None) -> str:
+    return json.dumps({"shards": [asdict(entry) for entry in stats], **(extra or {})}, indent=2, sort_keys=True)
 
 
 def write_text(output_prefix: str, relative: str, text: str) -> str:

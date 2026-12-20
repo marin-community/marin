@@ -16,17 +16,26 @@ rendered text.
 from __future__ import annotations
 
 import random
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from experiments.lce_synth import vocab
-from experiments.lce_synth.families.base import FamilyContext, assemble, needle_refs
+from experiments.lce_synth.families.base import FamilyContext, PlantedRecord, assemble, needle_refs
 from experiments.lce_synth.plan import SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 SUBFAMILY_WEIGHTS = {"count_above": 0.45, "sum_total": 0.25, "max_record": 0.30}
-SUBFAMILIES = tuple(SUBFAMILY_WEIGHTS)
 
 MAX_PLANTED = 48
+
+
+@dataclass(frozen=True)
+class MetricRecord:
+    """One planted metric record, as the answer derivation sees it."""
+
+    ticket: str
+    value: int
+    signal_line: str
 
 
 def _render_metric_record(*, ticket: str, subject: str, metric: str, value: int, unit: str, pad: int, noise: int) -> str:
@@ -51,20 +60,16 @@ def build(
     seed: int,
     hash_value: str,
 ) -> SamplePlan:
-    if subfamily not in SUBFAMILIES:
-        raise ValueError(f"unknown aggregation subfamily {subfamily}")
     subject = rng.choice(ctx.subject_pool)
     metric, decoy_metric = rng.sample(vocab.METRIC_NAMES, 2)
     unit = vocab.unit_for(metric)
     n_planted = rng.randrange(8, MAX_PLANTED)
-    values = [rng.randrange(10, 990) for _ in range(n_planted)]
-    planted: list[dict[str, Any]] = []
-    blocks: list[str] = []
-    tickets: list[str] = []
-    for value in values:
+    planted: list[MetricRecord] = []
+    records: list[PlantedRecord] = []
+    for ordinal in range(1, n_planted + 1):
         ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng))
-        tickets.append(ticket)
-        block = _render_metric_record(
+        value = rng.randrange(10, 990)
+        body = _render_metric_record(
             ticket=ticket,
             subject=subject,
             metric=metric,
@@ -73,17 +78,22 @@ def build(
             pad=rng.randrange(2, 8),
             noise=rng.randrange(10**9),
         )
-        blocks.append(block)
-        planted.append({"ticket": ticket, "value": value, "signal_line": f"{metric}: {value} {unit} (record {ticket})"})
+        planted.append(
+            MetricRecord(ticket=ticket, value=value, signal_line=f"{metric}: {value} {unit} (record {ticket})")
+        )
+        records.append(
+            PlantedRecord(ordinal=ordinal, ticket=ticket, version="", body=body, signal_line=planted[-1].signal_line)
+        )
 
     derivation: dict[str, Any] = {
         "subject": subject,
         "metric": metric,
         "unit": unit,
-        "records": planted,
+        "records": [asdict(record) for record in planted],
         "subfamily": subfamily,
     }
 
+    values = [record.value for record in planted]
     if subfamily == "count_above":
         threshold = sorted(values)[rng.randrange(1, max(2, n_planted - 1))]
         derivation["threshold"] = threshold
@@ -107,14 +117,14 @@ def build(
 
     answer = derive(derivation)
 
-    records: list[Unit] = [
+    payload_units: list[Unit] = [
         ctx.factory.make(
             [
-                Turn("user", f"file the metric record whose ticket is {ticket}"),
-                Turn("assistant", block),
+                Turn("user", f"file the metric record whose ticket is {record.ticket}"),
+                Turn("assistant", record.body),
             ]
         )
-        for ticket, block in zip(tickets, blocks, strict=True)
+        for record in records
     ]
 
     def fill() -> Unit:
@@ -140,8 +150,8 @@ def build(
             [Turn("user", f"file the metric record whose ticket is {ticket}"), Turn("assistant", body)]
         )
 
-    turns = assemble(ctx, rng, target_tokens=target_tokens, placed_units=records, filler=fill, question=question)
-    needles = needle_refs(turns, blocks, kind="metric_record", subject=subject, tickets=tickets)
+    turns = assemble(ctx, rng, target_tokens=target_tokens, placed_units=payload_units, filler=fill, question=question)
+    needles = needle_refs(turns, records, kind="metric_record", subject=subject)
     return SamplePlan(
         family="aggregation",
         subfamily=subfamily,
@@ -160,10 +170,10 @@ def build(
 
 def derive(spec: dict[str, Any]) -> str:
     """Recompute the answer from the planted record list."""
-    records = spec["records"]
+    records = [MetricRecord(**entry) for entry in spec["records"]]
     if spec["subfamily"] == "count_above":
-        return str(sum(1 for record in records if record["value"] > spec["threshold"]))
+        return str(sum(1 for record in records if record.value > spec["threshold"]))
     if spec["subfamily"] == "sum_total":
-        return f"{sum(record['value'] for record in records)} {spec['unit']}"
-    best = max(records, key=lambda record: (record["value"], record["ticket"]))
-    return f"{best['ticket']}\n{best['signal_line']}"
+        return f"{sum(record.value for record in records)} {spec['unit']}"
+    best = max(records, key=lambda record: (record.value, record.ticket))
+    return f"{best.ticket}\n{best.signal_line}"

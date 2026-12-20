@@ -17,6 +17,7 @@ answer targets.
 from __future__ import annotations
 
 import random
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from experiments.lce_synth import vocab
@@ -25,8 +26,6 @@ from experiments.lce_synth.plan import Needle, SamplePlan
 from experiments.lce_synth.text import TURN_SEPARATOR, Turn
 
 SUBFAMILY_WEIGHTS = {"field_lookup": 0.44, "max_entry": 0.28, "count_above": 0.28}
-SUBFAMILIES = tuple(SUBFAMILY_WEIGHTS)
-APPENDIX_FIELDS = ("mass_t", "hold_days", "inspection_score", "vendor_code", "pallet_count")
 APPENDIX_UNITS = {
     "mass_t": "t",
     "hold_days": "days",
@@ -34,7 +33,23 @@ APPENDIX_UNITS = {
     "vendor_code": "",
     "pallet_count": "pallets",
 }
+APPENDIX_FIELDS = tuple(APPENDIX_UNITS)
 SYNTHETIC_PARAGRAPH_TARGET_TOKENS = 90
+
+
+@dataclass(frozen=True)
+class AppendixEntry:
+    """One measured row of the planted appendix."""
+
+    entry_id: str
+    field: str
+    value: int
+    unit: str
+
+    @property
+    def rendered_value(self) -> str:
+        """The value as the appendix and the answer both write it."""
+        return f"{self.value} {self.unit}".strip()
 
 
 def _synthetic_paragraph(rng: random.Random, subject: str) -> str:
@@ -50,12 +65,10 @@ def _synthetic_paragraph(rng: random.Random, subject: str) -> str:
     )
 
 
-def _appendix_block(entries: list[dict[str, Any]], ticket: str) -> str:
+def _appendix_block(entries: list[AppendixEntry], ticket: str) -> str:
     lines = [f"appendix: measured summary ({ticket})"]
     for entry in entries:
-        unit = entry["unit"]
-        value = f"{entry['value']} {unit}".strip()
-        lines.append(f"  entry {entry['id']}: {entry['field']} {value}")
+        lines.append(f"  entry {entry.entry_id}: {entry.field} {entry.rendered_value}")
     return "\n".join(lines)
 
 
@@ -99,8 +112,6 @@ def build(
     seed: int,
     hash_value: str,
 ) -> SamplePlan:
-    if subfamily not in SUBFAMILIES:
-        raise ValueError(f"unknown doc-qa subfamily {subfamily}")
     doc_subject = rng.choice(ctx.subject_pool)
     # Leave room for the appendix and the question.
     body_budget = int(target_tokens * 0.94)
@@ -108,18 +119,27 @@ def build(
 
     row_count = rng.randrange(6, 22)
     ids = [f"lot-{rng.randrange(0x10000):04x}" for _ in range(row_count)]
+    queried_field = ""
     if subfamily == "field_lookup":
-        entries = []
+        entries: list[AppendixEntry] = []
         for entry_id in ids:
             field = rng.choice(APPENDIX_FIELDS)
             entries.append(
-                {"id": entry_id, "field": field, "value": rng.randrange(10, 980), "unit": APPENDIX_UNITS[field]}
+                AppendixEntry(
+                    entry_id=entry_id,
+                    field=field,
+                    value=rng.randrange(10, 980),
+                    unit=APPENDIX_UNITS[field],
+                )
             )
         target_entry = rng.choice(entries)
     else:
-        field = rng.choice([name for name in APPENDIX_FIELDS if APPENDIX_UNITS[name]])
-        unit = APPENDIX_UNITS[field]
-        entries = [{"id": entry_id, "field": field, "value": rng.randrange(10, 980), "unit": unit} for entry_id in ids]
+        queried_field = rng.choice([name for name in APPENDIX_FIELDS if APPENDIX_UNITS[name]])
+        unit = APPENDIX_UNITS[queried_field]
+        entries = [
+            AppendixEntry(entry_id=entry_id, field=queried_field, value=rng.randrange(10, 980), unit=unit)
+            for entry_id in ids
+        ]
         target_entry = None
 
     ticket = vocab.ticket_id(ctx.split, rng.randrange(10_000_000))
@@ -131,31 +151,33 @@ def build(
     document = f"document {doc_subject}{TURN_SEPARATOR}" + TURN_SEPARATOR.join(chunks)
     derivation: dict[str, Any] = {
         "doc_subject": doc_subject,
-        "appendix": entries,
+        "appendix": [asdict(entry) for entry in entries],
         "subfamily": subfamily,
         "appendix_ticket": ticket,
     }
 
     if subfamily == "field_lookup":
         assert target_entry is not None
-        derivation["target_entry"] = target_entry["id"]
-        derivation["target_field"] = target_entry["field"]
+        derivation["target_entry"] = target_entry.entry_id
+        derivation["target_field"] = target_entry.field
         question = (
-            f"In the appendix at the end of this document, what {target_entry['field']} does entry "
-            f"{target_entry['id']} report? Answer with the value only, then stop."
+            f"In the appendix at the end of this document, what {target_entry.field} does entry "
+            f"{target_entry.entry_id} report? Answer with the value only, then stop."
         )
         answer_kind = "short_span"
     elif subfamily == "max_entry":
         question = (
-            f"In the appendix, which entry reports the highest {field}? Name the entry and give the value, then stop."
+            f"In the appendix, which entry reports the highest {queried_field}? Name the entry and give the value, "
+            f"then stop."
         )
         answer_kind = "record_ref"
     else:
-        threshold = sorted(entry["value"] for entry in entries)[rng.randrange(1, max(2, row_count - 1))]
+        threshold = sorted(entry.value for entry in entries)[rng.randrange(1, max(2, row_count - 1))]
+        unit = APPENDIX_UNITS[queried_field]
         derivation["threshold"] = threshold
         question = (
-            f"In the appendix, how many entries report {field} above {threshold} {unit}? Answer with the "
-            f"integer only, then stop."
+            f"In the appendix, how many entries report {queried_field} above {threshold} {unit}? "
+            f"Answer with the integer only, then stop."
         )
         answer_kind = "int"
 
@@ -165,7 +187,6 @@ def build(
         Turn("assistant", "I have read the document and the appendix.", tag="ack"),
         Turn("user", question, tag="question"),
     ]
-    needle_span = appendix
     needles = (
         Needle(
             ordinal=1,
@@ -173,7 +194,7 @@ def build(
             subject=doc_subject,
             ticket=ticket,
             version="",
-            span=needle_span,
+            span=appendix,
             turn_index=0,
         ),
     )
@@ -196,13 +217,11 @@ def build(
 
 def derive(spec: dict[str, Any]) -> str:
     """Recompute the answer from the planted appendix rows."""
-    entries = spec["appendix"]
+    entries = [AppendixEntry(**entry) for entry in spec["appendix"]]
     if spec["subfamily"] == "field_lookup":
-        entry = next(row for row in entries if row["id"] == spec["target_entry"])
-        value = f"{entry['value']} {entry['unit']}".strip()
-        return value
+        entry = next(row for row in entries if row.entry_id == spec["target_entry"])
+        return entry.rendered_value
     if spec["subfamily"] == "max_entry":
-        best = max(entries, key=lambda row: (row["value"], row["id"]))
-        value = f"{best['value']} {best['unit']}".strip()
-        return f"{best['id']}: {value}"
-    return str(sum(1 for row in entries if row["value"] > spec["threshold"]))
+        best = max(entries, key=lambda row: (row.value, row.entry_id))
+        return f"{best.entry_id}: {best.rendered_value}"
+    return str(sum(1 for row in entries if row.value > spec["threshold"]))

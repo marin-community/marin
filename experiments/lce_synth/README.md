@@ -38,6 +38,9 @@ python -m experiments.lce_synth decon --prefix s3://marin-us-east-02a/marin/expe
 # 2. build the shards (~1000 samples per family across 32k/64k/128k/256k/1M)
 python -m experiments.lce_synth generate --prefix s3://marin-us-east-02a/marin/experiments/lcsynth/<version> \
     --samples-per-family 1000 --workers 24
+
+# 3. reprint a stored run from the job log
+python -m experiments.lce_synth report --prefix s3://marin-us-east-02a/marin/experiments/lcsynth/<version>
 ```
 
 Useful flags: `--families`, `--buckets`, `--scale`, `--split`, `--no-natural` (generated haystack),
@@ -52,5 +55,6 @@ JSON manifest per row), `summary.json`, `SUMMARY.md`, `PREVIEWS.md`.
 uv run pytest experiments/lce_synth
 ```
 
-They cover every family and sub-family, determinism, tamper rejection, band placement, split
-disjointness, the style gate, namespace protection and the decontamination hashing.
+They cover every family and sub-family, determinism, tamper rejection, band placement independent of
+instance ordinal, split disjointness, the style gate, namespace protection and the decontamination
+hashing.

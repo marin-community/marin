@@ -207,11 +207,7 @@ def render_artifact(fields: ArtifactFields, *, pad_lines: int, noise: int) -> st
 
 
 def render_request(fields: ArtifactFields) -> str:
-    """The user turn that asks for one artifact.
-
-    Instances of a ``(kind, subject)`` pair share this string exactly, which is
-    what makes ordinal selection a real task rather than a naming task.
-    """
+    """The user turn that asks for one artifact."""
     return f"please produce the {kind_label(fields.kind)} for {fields.subject}"
 
 

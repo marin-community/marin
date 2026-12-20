@@ -20,6 +20,7 @@ import argparse
 import datetime as dt
 import json
 import logging
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -34,7 +35,6 @@ from experiments.lce_synth.worker import GenerateConfig, ShardReport, run_shard,
 
 logger = logging.getLogger(__name__)
 
-TOKENIZER = MARIN_TOKENIZER
 SUMMARY_JSON = "summary.json"
 SUMMARY_MARKDOWN = "SUMMARY.md"
 PREVIEWS_MARKDOWN = "PREVIEWS.md"
@@ -44,7 +44,7 @@ def run_decon(args: argparse.Namespace) -> None:
     """Freeze one 13-gram manifest per eval under ``prefix``/decon."""
     if args.prefix.startswith("s3://"):
         configure_coreweave_s3()
-    counter = HFTokenCounter(TOKENIZER)
+    counter = HFTokenCounter(MARIN_TOKENIZER)
     manifests_prefix = prefix_join(args.prefix, "decon")
     metas = []
     for name, corpus in eval_corpora.EVAL_CORPORA.items():
@@ -66,12 +66,8 @@ def run_decon(args: argparse.Namespace) -> None:
     print(f"manifests written under {manifests_prefix}")
 
 
-def run_generate(args: argparse.Namespace) -> None:
-    """Generate every requested shard and print the summary."""
-    prefix = args.prefix
-    if prefix.startswith("s3://"):
-        configure_coreweave_s3()
-    families = args.families or sorted(FAMILIES)
+def _buckets(args: argparse.Namespace) -> tuple[tuple[int, int], ...]:
+    """The ``(target tokens, sample count)`` cells the run builds."""
     if args.buckets:
         default_counts = dict(build.BUCKET_PLAN)
         buckets = tuple((int(tokens), default_counts.get(int(tokens), 100)) for tokens in args.buckets)
@@ -79,41 +75,61 @@ def run_generate(args: argparse.Namespace) -> None:
         buckets = build.BUCKET_PLAN
     if args.samples_per_family is not None:
         per_bucket = _distribute(args.samples_per_family, [tokens for tokens, _ in buckets])
-        buckets = tuple((tokens, per_bucket[index]) for index, (tokens, _) in enumerate(buckets))
-    elif args.scale != 1.0:
-        buckets = tuple((tokens, max(1, round(count * args.scale))) for tokens, count in buckets)
+        return tuple((tokens, per_bucket[index]) for index, (tokens, _) in enumerate(buckets))
+    if args.scale != 1.0:
+        return tuple((tokens, max(1, round(count * args.scale))) for tokens, count in buckets)
+    return tuple(buckets)
 
-    natural_source = ""
-    natural: NaturalPool | None = None
-    checker: decon.DeconChecker | None = None
+
+def _load_checker(args: argparse.Namespace, decon_prefix: str) -> decon.DeconChecker | None:
+    if args.no_decon:
+        return None
+    checker = decon.DeconChecker.load(decon_prefix, list(eval_corpora.EVAL_CORPORA))
+    if not checker.names:
+        raise RuntimeError(f"no decon manifests under {decon_prefix}; run the decon subcommand first")
+    return checker
+
+
+def _load_natural(args: argparse.Namespace, checker: decon.DeconChecker | None) -> tuple[NaturalPool | None, str]:
+    if args.no_natural:
+        return None, ""
+    counter = HFTokenCounter(MARIN_TOKENIZER)
+    pool, report = haystack.load_natural_pool(
+        counter,
+        prefix=args.marin_prefix,
+        budget_tokens=args.haystack_budget_tokens,
+        checker=checker,
+    )
+    logger.info("haystack: %s", report)
+    return pool, "" if pool is None else pool.source
+
+
+def _run_shards(
+    tasks: Sequence[build.ShardTask], prefix: str, workers: int, config: GenerateConfig
+) -> list[ShardReport]:
+    with ProcessPoolExecutor(max_workers=workers, initializer=worker_init, initargs=(config,)) as pool:
+        return list(pool.map(run_shard, tasks, [prefix] * len(tasks)))
+
+
+def run_generate(args: argparse.Namespace) -> None:
+    """Generate every requested shard and print the summary."""
+    prefix = args.prefix
+    if prefix.startswith("s3://"):
+        configure_coreweave_s3()
+    families = args.families or sorted(FAMILIES)
+    buckets = _buckets(args)
     decon_prefix = args.decon_prefix or prefix_join(prefix, "decon")
-    if not args.no_decon:
-        checker = decon.DeconChecker.load(decon_prefix, list(eval_corpora.EVAL_CORPORA))
-        if not checker.names:
-            raise RuntimeError(f"no decon manifests under {prefix}/decon; run the decon subcommand first")
-    if not args.no_natural:
-        counter = HFTokenCounter(TOKENIZER)
-        pool, report = haystack.load_natural_pool(
-            counter,
-            prefix=args.marin_prefix,
-            budget_tokens=args.haystack_budget_tokens,
-            checker=checker,
-        )
-        logger.info("haystack: %s", report)
-        if pool is not None:
-            natural = pool
-            natural_source = pool.source
+    checker = _load_checker(args, decon_prefix)
+    natural, natural_source = _load_natural(args, checker)
 
     config = GenerateConfig(
-        prefix=prefix,
         split=args.split,
-        seed=args.seed,
         natural=natural,
         decon_prefix=None if checker is None else decon_prefix,
         eval_names=list(eval_corpora.EVAL_CORPORA),
     )
     tasks = [
-        build.ShardTask(family=family, target_tokens=tokens, count=count, split=args.split, seed=args.seed)
+        build.ShardTask(family=family, target_tokens=tokens, count=count, seed=args.seed)
         for family in families
         for tokens, count in buckets
     ]
@@ -123,10 +139,7 @@ def run_generate(args: argparse.Namespace) -> None:
         len(natural.excerpts) if natural is not None else 0,
         natural_source or "generated",
     )
-
-    results: list[ShardReport] = []
-    with ProcessPoolExecutor(max_workers=args.workers, initializer=worker_init, initargs=(config,)) as pool:
-        results.extend(pool.map(run_shard, tasks, [prefix] * len(tasks)))
+    results = _run_shards(tasks, prefix, args.workers, config)
 
     stats = [result.stats for result in results]
     summary = build.summary_json(
@@ -134,7 +147,7 @@ def run_generate(args: argparse.Namespace) -> None:
         extra={
             "version": prefix.rsplit("/", 1)[-1],
             "generated_at": dt.datetime.now(dt.UTC).isoformat(),
-            "tokenizer": TOKENIZER,
+            "tokenizer": MARIN_TOKENIZER,
             "vocab_version": vocab.VOCAB_VERSION,
             "haystack_source": natural_source or "generated",
             "families": families,
@@ -159,23 +172,15 @@ def _distribute(total: int, tokens: list[int]) -> list[int]:
     return counts
 
 
-def render_summary_markdown(stats: list[dict]) -> str:
+def render_summary_markdown(stats: Sequence[build.ShardStats]) -> str:
     lines = [
         "| shard | samples | total tokens | p50 tokens | p90 tokens | answers p90 | max answer | decon hits |",
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for entry in stats:
         lines.append(
-            "| {shard} | {samples} | {total} | {p50} | {p90} | {ap90} | {amax} | {hits} |".format(
-                shard=entry["shard"],
-                samples=entry["samples"],
-                total=entry["tokens"]["total"],
-                p50=entry["tokens"]["p50"],
-                p90=entry["tokens"]["p90"],
-                ap90=entry["answer_tokens"]["p90"],
-                amax=entry["answer_tokens"]["max"],
-                hits=entry.get("decon_hits", 0),
-            )
+            f"| {entry.shard} | {entry.samples} | {entry.tokens.total} | {entry.tokens.p50} | {entry.tokens.p90} "
+            f"| {entry.answer_tokens.p90} | {entry.answer_tokens.maximum} | {entry.decon_hits} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -195,22 +200,13 @@ def run_report(args: argparse.Namespace) -> None:
     print("| shard | n | total tokens | p50 | p90 | max | ans p50 | ans p90 | ans max | oob | dups | decon |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for shard in shards:
+        tokens = shard["tokens"]
+        answers = shard["answer_tokens"]
         print(
-            "| {shard} | {n} | {total:,} | {p50:,} | {p90:,} | {max:,} | "
-            "{a50} | {a90} | {amax} | {oob} | {dups} | {hits} |".format(
-                shard=shard["shard"],
-                n=shard["samples"],
-                total=shard["tokens"]["total"],
-                p50=shard["tokens"]["p50"],
-                p90=shard["tokens"]["p90"],
-                max=shard["tokens"]["max"],
-                a50=shard["answer_tokens"]["p50"],
-                a90=shard["answer_tokens"]["p90"],
-                amax=shard["answer_tokens"]["max"],
-                oob=shard["out_of_band_rejects"],
-                dups=shard["duplicate_rejects"],
-                hits=shard["decon_hits"],
-            )
+            f"| {shard['shard']} | {shard['samples']} | {tokens['total']:,} | {tokens['p50']:,} "
+            f"| {tokens['p90']:,} | {tokens['maximum']:,} | {answers['p50']} | {answers['p90']} "
+            f"| {answers['maximum']} | {shard['out_of_band_rejects']} | {shard['duplicate_rejects']} "
+            f"| {shard['decon_hits']} |"
         )
     print("")
     preview_lines = StoragePath(prefix_join(args.prefix, PREVIEWS_MARKDOWN)).read_text().splitlines()

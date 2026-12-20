@@ -36,6 +36,21 @@ class NaturalExcerpt:
     tokens: int
 
 
+@dataclass(frozen=True)
+class PlantedRecord:
+    """One payload block the questions can address, with the text it rendered.
+
+    A family keeps one list of these instead of parallel ticket, version and body
+    lists, and both the needles and the derivation record are built from it.
+    """
+
+    ordinal: int
+    ticket: str
+    version: str
+    body: str
+    signal_line: str
+
+
 class NaturalPool:
     """A fixed pool of natural-document excerpts shared across samples in a shard."""
 
@@ -142,8 +157,9 @@ def filler_payload(
 def band_positions(rng: random.Random, n_slots: int, count: int) -> list[int]:
     """``count`` slot indices spread over the position bands, without clustering.
 
-    Bands are drawn as a random multiset so that ordinal and band stay
-    independent: the k-th instance is equally likely anywhere in the context.
+    Bands are drawn as a random multiset, so the caller's unit order carries no
+    information about position: the k-th instance is equally likely anywhere in
+    the context.
     """
     if count > n_slots:
         raise ValueError("more needles than slots")
@@ -183,12 +199,11 @@ def place_with_filler(
 
 
 def place_sized(rng: random.Random, n_slots: int, units: Sequence[Unit]) -> list[Unit | None]:
-    """Slot list of a known size with ``units`` scattered across the bands."""
+    """Slot list of a known size; ``units`` take the sampled slots in the given order."""
     if len(units) > n_slots:
         raise ValueError(f"{len(units)} payload units do not fit in {n_slots} slots")
     slots: list[Unit | None] = [None] * n_slots
-    positions = band_positions(rng, n_slots, len(units))
-    for slot, unit in zip(sorted(positions), units, strict=True):
+    for slot, unit in zip(band_positions(rng, n_slots, len(units)), units, strict=True):
         slots[slot] = unit
     return slots
 
@@ -240,28 +255,26 @@ def assemble(
 
 def needle_refs(
     turns: Sequence[Turn],
-    blocks: Sequence[str],
+    records: Sequence[PlantedRecord],
     *,
     kind: str,
     subject: str,
-    tickets: Sequence[str] = (),
-    versions: Sequence[str] = (),
 ) -> tuple[Needle, ...]:
-    """Attach each rendered record block to the assistant turn that carries it."""
+    """Attach each planted record to the assistant turn that carries its body."""
     index_of = {turn.text: index for index, turn in enumerate(turns)}
     refs: list[Needle] = []
-    for ordinal, block in enumerate(blocks, start=1):
-        if block not in index_of:
-            raise RuntimeError(f"record block {ordinal} missing from the rendered conversation")
+    for record in records:
+        if record.body not in index_of:
+            raise RuntimeError(f"record block {record.ordinal} missing from the rendered conversation")
         refs.append(
             Needle(
-                ordinal=ordinal,
+                ordinal=record.ordinal,
                 kind=kind,
                 subject=subject,
-                ticket=tickets[ordinal - 1] if tickets else "",
-                version=versions[ordinal - 1] if versions else "",
-                span=block,
-                turn_index=index_of[block],
+                ticket=record.ticket,
+                version=record.version,
+                span=record.body,
+                turn_index=index_of[record.body],
             )
         )
     return tuple(refs)

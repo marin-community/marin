@@ -15,10 +15,12 @@ deliberately not MRCR-shaped: answers are short labels, ids and counts.
 from __future__ import annotations
 
 import random
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from experiments.lce_synth import vocab
-from experiments.lce_synth.families.base import FamilyContext, assemble, needle_refs
+from experiments.lce_synth.families.base import FamilyContext, PlantedRecord, assemble, needle_refs
 from experiments.lce_synth.plan import SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
@@ -28,14 +30,31 @@ SUBFAMILY_WEIGHTS = {
     "set_intersection": 0.20,
     "set_difference": 0.18,
 }
-SUBFAMILIES = tuple(SUBFAMILY_WEIGHTS)
 EDGES_PER_BLOCK = 6
 
 
-def _render_edges(*, ticket: str, cluster: str, revision: int, edges: list[tuple[str, str]], pad: int) -> str:
+@dataclass(frozen=True)
+class Dependency:
+    """One planted edge of the dependency graph."""
+
+    source: str
+    target: str
+
+
+@dataclass(frozen=True)
+class GraphQuery:
+    """The question, its answer kind, any rendered payloads, and the spec-level facts."""
+
+    question: str
+    answer_kind: str
+    payloads: tuple[tuple[str, str], ...]
+    spec: dict[str, Any]
+
+
+def _render_edges(*, ticket: str, cluster: str, revision: int, edges: Sequence[Dependency], pad: int) -> str:
     lines = [f"dependency manifest {ticket} for {cluster}; revision {revision}", "  edges:"]
-    for source, target in edges:
-        lines.append(f"    {source} depends on {target}")
+    for edge in edges:
+        lines.append(f"    {edge.source} depends on {edge.target}")
     for i in range(pad):
         lines.append(f"    note {i + 1}: verified by import scan, no unresolved symbols")
     return "\n".join(lines)
@@ -51,10 +70,10 @@ def _render_migration_log(*, ticket: str, phase: str, members: list[str]) -> str
     return f"migration note log {ticket} — {phase}: {joined}"
 
 
-def _bfs(edges: list[tuple[str, str]], source: str, depth: int) -> dict[str, int]:
+def _bfs(edges: Sequence[Dependency], source: str, depth: int) -> dict[str, int]:
     adjacency: dict[str, list[str]] = {}
-    for start, end in edges:
-        adjacency.setdefault(start, []).append(end)
+    for edge in edges:
+        adjacency.setdefault(edge.source, []).append(edge.target)
     distances = {source: 0}
     frontier = [source]
     for hop in range(1, depth + 1):
@@ -70,6 +89,129 @@ def _bfs(edges: list[tuple[str, str]], source: str, depth: int) -> dict[str, int
     return distances
 
 
+def _plant_graph(rng: random.Random, ctx: FamilyContext) -> tuple[list[str], list[Dependency]]:
+    """A random acyclic graph over a sampled subset of the subject pool."""
+    nodes = rng.sample(ctx.subject_pool, rng.randrange(12, 34))
+    position = {node: index for index, node in enumerate(nodes)}
+    edges: list[Dependency] = []
+    seen: set[tuple[str, str]] = set()
+    for _ in range(rng.randrange(len(nodes), len(nodes) * 2 + 8)):
+        source, target = rng.choice(nodes), rng.choice(nodes)
+        if source == target or (source, target) in seen:
+            continue
+        # Acyclic by construction: only forward edges in the sampled node order.
+        if position[source] >= position[target]:
+            source, target = target, source
+        seen.add((source, target))
+        edges.append(Dependency(source=source, target=target))
+    if not edges:
+        edges = [Dependency(source=nodes[0], target=nodes[1])]
+    return nodes, edges
+
+
+def _graph_query(
+    rng: random.Random, split: str, subfamily: str, nodes: Sequence[str], edges: Sequence[Dependency]
+) -> GraphQuery:
+    payloads: list[tuple[str, str]] = []
+    spec: dict[str, Any] = {}
+    if subfamily in ("reachability", "closure_size"):
+        depth = rng.randrange(1, 5)
+        source = rng.choice(nodes)
+        reachable = {node: hop for node, hop in _bfs(edges, source, depth).items() if node != source}
+        spec["source"] = source
+        spec["depth"] = depth
+        if subfamily == "closure_size":
+            return GraphQuery(
+                question=(
+                    f"How many components are reachable from {source} within {depth} hops through the recorded "
+                    f"dependency edges, not counting {source} itself? Answer with the integer only, then stop."
+                ),
+                answer_kind="int",
+                payloads=(),
+                spec=spec,
+            )
+        if reachable and rng.random() < 0.6:
+            target = rng.choice(sorted(reachable, key=lambda node: (reachable[node], node)))
+            spec["target"] = target
+            question = (
+                f"Using only the dependency edges recorded in this conversation, can {source} reach {target}? "
+                f"Answer yes or no, and if yes give the number of hops on the shortest path. Then stop."
+            )
+        else:
+            unreachable = [node for node in nodes if node != source and node not in reachable]
+            if not unreachable:
+                unreachable = [node for node in nodes if node != source]
+            target = rng.choice(unreachable)
+            spec["target"] = target
+            question = (
+                f"Using only the dependency edges recorded in this conversation, can {source} reach {target} "
+                f"within {depth} hops? Answer yes or no, then stop."
+            )
+        return GraphQuery(question=question, answer_kind="boolean_hops", payloads=(), spec=spec)
+
+    if subfamily == "set_intersection":
+        shared = rng.sample(nodes, rng.randrange(2, min(6, len(nodes))))
+        first_only = [node for node in rng.sample(nodes, min(len(nodes), len(shared) + 4)) if node not in shared]
+        second_only = [node for node in rng.sample(nodes, min(len(nodes), len(shared) + 4)) if node not in shared]
+        wave_one = shared + first_only
+        wave_two = shared + second_only
+        rng.shuffle(wave_one)
+        rng.shuffle(wave_two)
+        spec["waves"] = [sorted(wave_one), sorted(wave_two)]
+        for wave, members in ((1, wave_one), (2, wave_two)):
+            ticket = vocab.ticket_id(split, vocab.next_ticket_index(rng))
+            payloads.append((ticket, _render_wave(ticket=ticket, wave=wave, members=members)))
+        return GraphQuery(
+            question=(
+                "Which components appear in both rollout waves? List them as comma-separated identifiers, "
+                "or answer none. Then stop."
+            ),
+            answer_kind="id_list",
+            payloads=tuple(payloads),
+            spec=spec,
+        )
+
+    before = rng.sample(nodes, rng.randrange(3, min(9, len(nodes))))
+    dropped = rng.sample(before, rng.randrange(1, len(before)))
+    after = [node for node in before if node not in dropped]
+    spec["before"] = sorted(before)
+    spec["after"] = sorted(after)
+    for phase, members in (("before the cutover", before), ("after the cutover", after)):
+        ticket = vocab.ticket_id(split, vocab.next_ticket_index(rng))
+        payloads.append((ticket, _render_migration_log(ticket=ticket, phase=phase, members=members)))
+    return GraphQuery(
+        question=(
+            "Which components were listed in the migration note log before the cutover but not after it? "
+            "List them as comma-separated identifiers, or answer none. Then stop."
+        ),
+        answer_kind="id_list",
+        payloads=tuple(payloads),
+        spec=spec,
+    )
+
+
+def _planted_blocks(
+    rng: random.Random, ctx: FamilyContext, payloads: Sequence[tuple[str, str]], edges: Sequence[Dependency]
+) -> list[tuple[str, str]]:
+    """The sub-family's own ``(ticket, body)`` payloads, then the manifests carrying the edges."""
+    blocks = list(payloads)
+    ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng))
+    for start in range(0, len(edges), EDGES_PER_BLOCK):
+        blocks.append(
+            (
+                ticket,
+                _render_edges(
+                    ticket=ticket,
+                    cluster=rng.choice(ctx.subject_pool),
+                    revision=start // EDGES_PER_BLOCK + 1,
+                    edges=edges[start : start + EDGES_PER_BLOCK],
+                    pad=rng.randrange(2, 8),
+                ),
+            )
+        )
+    return blocks
+
+
 def build(
     ctx: FamilyContext,
     rng: random.Random,
@@ -80,119 +222,21 @@ def build(
     seed: int,
     hash_value: str,
 ) -> SamplePlan:
-    if subfamily not in SUBFAMILIES:
-        raise ValueError(f"unknown structure subfamily {subfamily}")
-    nodes = rng.sample(ctx.subject_pool, rng.randrange(12, 34))
-    edges: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for _ in range(rng.randrange(len(nodes), len(nodes) * 2 + 8)):
-        source, target = rng.choice(nodes), rng.choice(nodes)
-        if source == target or (source, target) in seen:
-            continue
-        # Acyclic by construction: only forward edges in the sampled node order.
-        if nodes.index(source) >= nodes.index(target):
-            source, target = target, source
-        seen.add((source, target))
-        edges.append((source, target))
-    if not edges:
-        edges = [(nodes[0], nodes[1])]
-
-    derivation: dict[str, Any] = {"nodes": nodes, "edges": [list(edge) for edge in edges], "subfamily": subfamily}
-    payloads: list[str] = []
-
-    if subfamily in ("reachability", "closure_size"):
-        depth = rng.randrange(1, 5)
-        source = rng.choice(nodes)
-        distances = _bfs(edges, source, depth)
-        reachable = {node: hop for node, hop in distances.items() if node != source}
-        derivation["source"] = source
-        derivation["depth"] = depth
-        if subfamily == "reachability":
-            if reachable and rng.random() < 0.6:
-                target = rng.choice(sorted(reachable, key=lambda node: (reachable[node], node)))
-                derivation["target"] = target
-                question = (
-                    f"Using only the dependency edges recorded in this conversation, can {source} reach {target}? "
-                    f"Answer yes or no, and if yes give the number of hops on the shortest path. Then stop."
-                )
-            else:
-                unreachable = [node for node in nodes if node != source and node not in reachable]
-                if not unreachable:
-                    unreachable = [node for node in nodes if node != source]
-                target = rng.choice(unreachable)
-                derivation["target"] = target
-                question = (
-                    f"Using only the dependency edges recorded in this conversation, can {source} reach {target} "
-                    f"within {depth} hops? Answer yes or no, then stop."
-                )
-            answer_kind = "boolean_hops"
-        else:
-            question = (
-                f"How many components are reachable from {source} within {depth} hops through the recorded "
-                f"dependency edges, not counting {source} itself? Answer with the integer only, then stop."
-            )
-            answer_kind = "int"
-    elif subfamily == "set_intersection":
-        shared = rng.sample(nodes, rng.randrange(2, min(6, len(nodes))))
-        first_only = [node for node in rng.sample(nodes, min(len(nodes), len(shared) + 4)) if node not in shared]
-        second_only = [node for node in rng.sample(nodes, min(len(nodes), len(shared) + 4)) if node not in shared]
-        wave_one = shared + first_only
-        wave_two = shared + second_only
-        rng.shuffle(wave_one)
-        rng.shuffle(wave_two)
-        derivation["waves"] = [sorted(wave_one), sorted(wave_two)]
-        payloads.extend(
-            [
-                _render_wave(ticket=vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng)), wave=1, members=wave_one),
-                _render_wave(ticket=vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng)), wave=2, members=wave_two),
-            ]
-        )
-        question = (
-            "Which components appear in both rollout waves? List them as comma-separated identifiers, "
-            "or answer none. Then stop."
-        )
-        answer_kind = "id_list"
-    else:
-        before = rng.sample(nodes, rng.randrange(3, min(9, len(nodes))))
-        dropped = rng.sample(before, rng.randrange(1, len(before)))
-        after = [node for node in before if node not in dropped]
-        derivation["before"] = sorted(before)
-        derivation["after"] = sorted(after)
-        payloads.extend(
-            [
-                _render_migration_log(
-                    ticket=vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng)),
-                    phase="before the cutover",
-                    members=before,
-                ),
-                _render_migration_log(
-                    ticket=vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng)),
-                    phase="after the cutover",
-                    members=after,
-                ),
-            ]
-        )
-        question = (
-            "Which components were listed in the migration note log before the cutover but not after it? "
-            "List them as comma-separated identifiers, or answer none. Then stop."
-        )
-        answer_kind = "id_list"
-
+    nodes, edges = _plant_graph(rng, ctx)
+    query = _graph_query(rng, ctx.split, subfamily, nodes, edges)
+    derivation: dict[str, Any] = {
+        "nodes": nodes,
+        "edges": [asdict(edge) for edge in edges],
+        "subfamily": subfamily,
+        **query.spec,
+    }
     answer = derive(derivation)
 
-    blocks: list[str] = list(payloads)
-    ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng))
-    for start in range(0, len(edges), EDGES_PER_BLOCK):
-        chunk = edges[start : start + EDGES_PER_BLOCK]
-        blocks.append(
-            _render_edges(
-                ticket=ticket,
-                cluster=rng.choice(ctx.subject_pool),
-                revision=start // EDGES_PER_BLOCK + 1,
-                edges=chunk,
-                pad=rng.randrange(2, 8),
-            )
-        )
+    blocks = _planted_blocks(rng, ctx, query.payloads, edges)
+    records = [
+        PlantedRecord(ordinal=ordinal, ticket=ticket, version="", body=body, signal_line=body)
+        for ordinal, (ticket, body) in enumerate(blocks, start=1)
+    ]
 
     # Distractors draw from subjects outside the planted graph, so no filler wave,
     # log or manifest can change the reachability or set answers.
@@ -219,29 +263,36 @@ def build(
                 ticket=filler_ticket,
                 cluster=local.choice(outside),
                 revision=local.randrange(1, 40),
-                edges=[(local.choice(outside), local.choice(outside)) for _ in range(local.randrange(2, 6))],
+                edges=[
+                    Dependency(source=local.choice(outside), target=local.choice(outside))
+                    for _ in range(local.randrange(2, 6))
+                ],
                 pad=local.randrange(2, 7),
             )
         return ctx.factory.make(
             [Turn("user", f"record the manifest entry whose ticket is {filler_ticket}"), Turn("assistant", body)]
         )
 
-    records = [
-        ctx.factory.make([Turn("user", f"record the manifest entry whose ticket is {ticket}"), Turn("assistant", block)])
-        for block in blocks
+    payload_units = [
+        ctx.factory.make(
+            [Turn("user", f"record the manifest entry whose ticket is {record.ticket}"), Turn("assistant", record.body)]
+        )
+        for record in records
     ]
-    turns = assemble(ctx, rng, target_tokens=target_tokens, placed_units=records, filler=fill, question=question)
-    needles = needle_refs(turns, blocks, kind="structure_record", subject="graph")
+    turns = assemble(
+        ctx, rng, target_tokens=target_tokens, placed_units=payload_units, filler=fill, question=query.question
+    )
+    needles = needle_refs(turns, records, kind="structure_record", subject="graph")
     return SamplePlan(
         family="structure_queries",
         subfamily=subfamily,
         split=ctx.split,
         seed=seed,
         target_tokens=target_tokens,
-        question=question,
+        question=query.question,
         turns=tuple(turns),
         answer=answer,
-        answer_kind=answer_kind,
+        answer_kind=query.answer_kind,
         needles=needles,
         derivation=derivation,
         knobs={"nodes": len(nodes), "edges": len(edges)},
@@ -252,8 +303,10 @@ def derive(spec: dict[str, Any]) -> str:
     """Recompute the answer from the planted graph or lists."""
     subfamily = spec["subfamily"]
     if subfamily in ("reachability", "closure_size"):
-        distances = _bfs([tuple(edge) for edge in spec["edges"]], spec["source"], spec["depth"])
-        reachable = {node: hop for node, hop in distances.items() if node != spec["source"]}
+        edges = [Dependency(**entry) for entry in spec["edges"]]
+        reachable = {
+            node: hop for node, hop in _bfs(edges, spec["source"], spec["depth"]).items() if node != spec["source"]
+        }
         if subfamily == "closure_size":
             return str(len(reachable))
         target = spec["target"]

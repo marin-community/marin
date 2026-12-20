@@ -209,8 +209,8 @@ class DeconChecker:
 def manifests_present(manifests_prefix: str) -> list[str]:
     """List the eval names that have a frozen manifest under the prefix."""
     names: set[str] = set()
-    for path in StoragePath(manifests_prefix).ls():
-        leaf = str(path).rstrip("/").split("/")[-1]
+    for path in StoragePath(prefix_join(manifests_prefix, "*")).glob():
+        leaf = path.name
         if "@" in leaf:
             names.add(leaf.split("@", 1)[0])
     return sorted(names)

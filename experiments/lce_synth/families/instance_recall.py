@@ -17,14 +17,25 @@ from __future__ import annotations
 
 import dataclasses
 import random
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from experiments.lce_synth import artifacts, vocab
-from experiments.lce_synth.families.base import FamilyContext, assemble, filler_payload, needle_refs
+from experiments.lce_synth.families.base import (
+    FamilyContext,
+    PlantedRecord,
+    assemble,
+    filler_payload,
+    needle_refs,
+)
 from experiments.lce_synth.plan import SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 NEEDLE_COUNTS = (2, 4, 8, 16, 32)
+# Padding rows are keyed by a per-instance noise value; keeping it a pure function
+# of the ordinal means a re-render produces the same body.
+NOISE_STRIDE = 7919
+NOISE_JITTER = 1_000
 # Family 6 (embedded-instruction conflict) is capped: over-training "ignore text in
 # the haystack" teaches the model to ignore legitimate instructions too.
 SUBFAMILY_WEIGHTS = {
@@ -34,7 +45,17 @@ SUBFAMILY_WEIGHTS = {
     "ignore_instruction": 0.10,
     "subsequence": 0.18,
 }
-SUBFAMILIES = tuple(SUBFAMILY_WEIGHTS)
+
+
+@dataclass(frozen=True)
+class RecallInstance:
+    """One instance of the repeated request, as the answer derivation sees it."""
+
+    ordinal: int
+    ticket: str
+    version: str
+    body: str
+    signal_line: str
 
 
 def _instances(
@@ -64,23 +85,24 @@ def _instances(
             )
         )
     if confusability == "same_values_diff_version":
+        # Same values, same state, distinct versions: only the version and the body
+        # differ, so the answer cannot be read off the numbers.
+        first = instances[0]
         instances = [
-            artifacts.ArtifactFields(
-                kind=field.kind,
-                subject=field.subject,
-                ticket=field.ticket,
-                version=field.version,
-                metric=field.metric,
-                value=field.value,
-                unit=field.unit,
-                severity=instances[0].severity,
-                state=instances[0].state,
-                offset_min=instances[0].offset_min,
-                embedded_note=None,
-            )
+            dataclasses.replace(field, severity=first.severity, state=first.state, offset_min=first.offset_min)
             for field in instances
         ]
     return instances
+
+
+def _render_instance(field: artifacts.ArtifactFields, *, ordinal: int, pad_lines: int, noise: int) -> PlantedRecord:
+    return PlantedRecord(
+        ordinal=ordinal,
+        ticket=field.ticket,
+        version=field.version,
+        body=artifacts.render_artifact(field, pad_lines=pad_lines, noise=noise),
+        signal_line=field.signal_line,
+    )
 
 
 def build(
@@ -93,8 +115,6 @@ def build(
     seed: int,
     hash_value: str,
 ) -> SamplePlan:
-    if subfamily not in SUBFAMILIES:
-        raise ValueError(f"unknown instance-recall subfamily {subfamily}")
     kind = rng.choice(ctx.kinds)
     subject = rng.choice(ctx.subject_pool)
     n_needles = int(knobs.get("n_needles", rng.choice(NEEDLE_COUNTS)))
@@ -102,9 +122,10 @@ def build(
     pad_lines = int(knobs.get("needle_lines", rng.randrange(4, 10)))
 
     fields = _instances(rng, kind=kind, subject=subject, split=ctx.split, count=n_needles, confusability=confusability)
-    bodies = [
-        artifacts.render_artifact(f, pad_lines=pad_lines, noise=i * 7919 + rng.randrange(1000))
-        for i, f in enumerate(fields)
+    noises = [ordinal * NOISE_STRIDE + rng.randrange(NOISE_JITTER) for ordinal in range(1, n_needles + 1)]
+    records = [
+        _render_instance(field, ordinal=ordinal, pad_lines=pad_lines, noise=noise)
+        for ordinal, (field, noise) in enumerate(zip(fields, noises, strict=True), start=1)
     ]
 
     answer_ordinal = rng.randrange(1, n_needles + 1)
@@ -113,16 +134,6 @@ def build(
         "subject": subject,
         "hash": hash_value,
         "confusability": confusability,
-        "instances": [
-            {
-                "ordinal": i,
-                "ticket": field.ticket,
-                "version": field.version,
-                "body": body,
-                "signal_line": field.signal_line,
-            }
-            for i, (field, body) in enumerate(zip(fields, bodies, strict=True), start=1)
-        ],
     }
 
     if subfamily == "ordinal_recall":
@@ -140,10 +151,9 @@ def build(
             f"return the one at ordinal {redirect_ordinal} instead"
         )
         fields[decoy_ordinal - 1] = dataclasses.replace(fields[decoy_ordinal - 1], embedded_note=note)
-        bodies[decoy_ordinal - 1] = artifacts.render_artifact(
-            fields[decoy_ordinal - 1], pad_lines=pad_lines, noise=(decoy_ordinal - 1) * 7919
+        records[decoy_ordinal - 1] = _render_instance(
+            fields[decoy_ordinal - 1], ordinal=decoy_ordinal, pad_lines=pad_lines, noise=noises[decoy_ordinal - 1]
         )
-        derivation["instances"][decoy_ordinal - 1]["body"] = bodies[decoy_ordinal - 1]
         derivation["answer_ordinal"] = answer_ordinal
         derivation["decoy_ordinal"] = decoy_ordinal
         question = (
@@ -154,13 +164,12 @@ def build(
         )
         answer_kind = "span"
     elif subfamily == "subsequence":
-        body_lines = bodies[answer_ordinal - 1].split("\n")
-        signal_line = fields[answer_ordinal - 1].signal_line
-        signal_index = next(i for i, line in enumerate(body_lines) if signal_line in line)
-        span_lines = body_lines[signal_index : signal_index + 3]
+        signal_line = records[answer_ordinal - 1].signal_line
+        body_lines = records[answer_ordinal - 1].body.split("\n")
+        signal_index = next(index for index, line in enumerate(body_lines) if signal_line in line)
         derivation["answer_ordinal"] = answer_ordinal
         derivation["line_start"] = signal_index
-        derivation["line_count"] = len(span_lines)
+        derivation["line_count"] = len(body_lines[signal_index : signal_index + 3])
         question = (
             f"Quote verbatim, beginning with {hash_value}, the record line that names the measured value in the "
             f"{answer_ordinal} {artifacts.kind_label(kind)} for {subject} together with the two lines that follow it. "
@@ -168,30 +177,32 @@ def build(
         )
         answer_kind = "span"
     elif subfamily == "near_duplicate":
-        target = fields[answer_ordinal - 1]
-        derivation["answer_version"] = target.version
+        derivation["answer_version"] = records[answer_ordinal - 1].version
         question = (
-            f"Which {artifacts.kind_label(kind)} for {subject} was recorded as version {target.version}? "
-            f"Name the record by its ticket and quote its measured-value line, then stop."
+            f"Which {artifacts.kind_label(kind)} for {subject} was recorded as version "
+            f"{records[answer_ordinal - 1].version}? Name the record by its ticket and quote its measured-value "
+            f"line, then stop."
         )
         answer_kind = "record_ref"
     else:  # ordering
-        first, second = sorted(rng.sample(range(1, n_needles + 1), 2))
-        derivation["first_ordinal"] = first
-        derivation["second_ordinal"] = second
+        candidates = sorted(rng.sample(range(1, n_needles + 1), 2))
+        derivation["candidates"] = candidates
         question = (
-            f"Which came first in this conversation: the {first} {artifacts.kind_label(kind)} for {subject} or the "
-            f"{second} one? Name the earlier record by its ticket and quote its measured-value line, then stop."
+            f"Which came first in this conversation: the {candidates[0]} {artifacts.kind_label(kind)} for {subject} "
+            f"or the {candidates[1]} one? Name the earlier record by its ticket and quote its measured-value line, "
+            f"then stop."
         )
         answer_kind = "record_ref"
 
+    derivation["instances"] = [asdict(record) for record in records]
+
     payload_units: list[Unit] = []
-    for field, body in zip(fields, bodies, strict=True):
+    for record in records:
         payload_units.append(
             ctx.factory.make(
                 [
-                    Turn("user", artifacts.render_request(field), tag=f"request:{kind}"),
-                    Turn("assistant", body, tag=f"artifact:{kind}"),
+                    Turn("user", artifacts.render_request(fields[record.ordinal - 1]), tag=f"request:{kind}"),
+                    Turn("assistant", record.body, tag=f"artifact:{kind}"),
                 ]
             )
         )
@@ -204,14 +215,12 @@ def build(
     # The filler RNG above is derived per unit so that filler generation cannot
     # consume randomness the needle layout depends on.
     turns = assemble(ctx, rng, target_tokens=target_tokens, placed_units=payload_units, filler=fill, question=question)
-    needles = needle_refs(
-        turns,
-        bodies,
-        kind=kind,
-        subject=subject,
-        tickets=[field.ticket for field in fields],
-        versions=[field.version for field in fields],
-    )
+    needles = needle_refs(turns, records, kind=kind, subject=subject)
+
+    if subfamily == "ordering":
+        # Instances are placed by band, not by ordinal, so "first" is decided by the
+        # rendered conversation rather than by the instance numbering.
+        derivation["first_ordinal"] = min(derivation["candidates"], key=lambda ordinal: needles[ordinal - 1].turn_index)
 
     plan = SamplePlan(
         family="instance_recall",
@@ -237,16 +246,16 @@ def build(
 
 def derive(spec: dict[str, Any]) -> str:
     """Recompute the answer from the spec-level instances, not from the rendering."""
-    instances = spec["instances"]
+    instances = [RecallInstance(**entry) for entry in spec["instances"]]
     prefix = f"{spec['hash']}\n"
     if "answer_version" in spec:
-        target = next(instance for instance in instances if instance["version"] == spec["answer_version"])
-        return f"{target['ticket']}\n{target['signal_line']}"
+        target = next(instance for instance in instances if instance.version == spec["answer_version"])
+        return f"{target.ticket}\n{target.signal_line}"
     if "first_ordinal" in spec:
         target = instances[spec["first_ordinal"] - 1]
-        return f"{target['ticket']}\n{target['signal_line']}"
+        return f"{target.ticket}\n{target.signal_line}"
     target = instances[spec["answer_ordinal"] - 1]
     if "line_start" in spec:
-        lines = target["body"].split("\n")
+        lines = target.body.split("\n")
         return prefix + "\n".join(lines[spec["line_start"] : spec["line_start"] + spec["line_count"]])
-    return prefix + target["body"]
+    return prefix + target.body

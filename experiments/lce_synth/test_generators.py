@@ -11,15 +11,17 @@ tampered answer is rejected.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import random
 
 import pytest
 
 from experiments.lce_synth import artifacts, vocab
 from experiments.lce_synth.families import FAMILIES, build_sample, derive_answer
-from experiments.lce_synth.families.base import FamilyContext, band_positions
+from experiments.lce_synth.families.base import FamilyContext, band_positions, place_sized
 from experiments.lce_synth.plan import SamplePlan
-from experiments.lce_synth.text import UnitFactory, WhitespaceCounter, flatten_turns
+from experiments.lce_synth.text import Turn, UnitFactory, WhitespaceCounter, flatten_turns
 from experiments.lce_synth.verify import verify_sample
 
 TEST_TARGET_TOKENS = 8000
@@ -44,7 +46,6 @@ def _build(family: str, subfamily: str, *, seed: int = TEST_SEED, split: str = "
         rng=random.Random(seed),
         target_tokens=TEST_TARGET_TOKENS,
         seed=seed,
-        hash_value=vocab.hash_for_seed(split, seed),
         subfamily=subfamily,
     )
 
@@ -64,6 +65,15 @@ def test_every_subfamily_renders_a_verifiable_sample(family: str, subfamily: str
     assert verification.answer_tokens > 0
 
 
+@pytest.mark.parametrize(("family", "subfamily"), ALL_SUBFAMILIES)
+def test_answers_are_derivable_from_the_serialized_manifest(family: str, subfamily: str) -> None:
+    plan = _build(family, subfamily)
+
+    stored = json.loads(json.dumps(plan.manifest()))
+
+    assert derive_answer(family, stored["derivation"]) == plan.answer
+
+
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_a_rerun_with_the_same_seed_is_identical(family: str) -> None:
     first = _build(family, random.Random(0).choice(list(FAMILIES[family].SUBFAMILY_WEIGHTS)))
@@ -74,6 +84,11 @@ def test_a_rerun_with_the_same_seed_is_identical(family: str) -> None:
     assert first.derivation == second.derivation
 
 
+def test_an_unknown_subfamily_is_rejected() -> None:
+    with pytest.raises(ValueError, match="unknown aggregation subfamily"):
+        _build("aggregation", "not_a_subfamily")
+
+
 def test_a_tampered_answer_is_rejected() -> None:
     plan = _build("instance_recall", "ordinal_recall")
     plan.answer = plan.answer + " and also the next record"
@@ -82,15 +97,24 @@ def test_a_tampered_answer_is_rejected() -> None:
         verify_sample(plan, WhitespaceCounter())
 
 
-def test_answer_must_lie_inside_generator_text() -> None:
+def test_a_quoted_answer_outside_generator_text_is_rejected() -> None:
     plan = _build("instance_recall", "ordinal_recall")
-    plan.derivation = {
-        **plan.derivation,
-        "instances": [{**entry, "body": "unrelated"} for entry in plan.derivation["instances"]],
-    }
+    plan.needles = (dataclasses.replace(plan.needles[0], span="a note the generator never wrote"),)
 
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="generator-authored needle span"):
         verify_sample(plan, WhitespaceCounter())
+
+
+def test_ordering_names_the_record_that_appears_first() -> None:
+    plan = _build("instance_recall", "ordering")
+
+    earlier_ticket = plan.answer.split("\n")[0]
+    candidates = [needle for needle in plan.needles if needle.ordinal in plan.derivation["candidates"]]
+    earlier = next(needle for needle in candidates if needle.ticket == earlier_ticket)
+    later = next(needle for needle in candidates if needle.ticket != earlier_ticket)
+
+    assert earlier.turn_index < later.turn_index
+    assert plan.derivation["first_ordinal"] == earlier.ordinal
 
 
 def test_band_positions_cover_distinct_slots() -> None:
@@ -99,6 +123,18 @@ def test_band_positions_cover_distinct_slots() -> None:
     assert len(set(positions)) == 8
     bands = {position * 8 // 400 for position in positions}
     assert bands == set(range(8))
+
+
+def test_placed_units_do_not_follow_their_ordinal() -> None:
+    ctx = _context()
+    units = [
+        ctx.factory.make([Turn("user", f"payload {index}"), Turn("assistant", f"body {index}")]) for index in range(8)
+    ]
+
+    slots = place_sized(random.Random(11), 400, units)
+
+    order = [slots.index(unit) for unit in units]
+    assert order != sorted(order)
 
 
 def test_a_metric_carries_its_own_unit() -> None:
