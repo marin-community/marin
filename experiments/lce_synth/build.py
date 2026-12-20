@@ -71,12 +71,16 @@ class ShardResult:
 
 
 def generator_git_sha() -> str:
-    """The commit of the tree the job bundled; ``unknown`` for a bare checkout."""
+    """The commit of the tree the job bundled; ``unknown`` for a bare checkout.
+
+    An Iris task workspace is a bundle without git metadata, so ``git rev-parse``
+    exits non-zero there; a host without git raises ``FileNotFoundError``.
+    """
     try:
         return subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=True
         ).stdout.strip()
-    except FileNotFoundError:
+    except (FileNotFoundError, subprocess.CalledProcessError):
         return "unknown"
 
 
