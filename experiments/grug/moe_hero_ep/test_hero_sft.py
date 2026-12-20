@@ -15,7 +15,7 @@ import optax
 import pytest
 from jax.sharding import AxisType, Mesh, reshard
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig, UrlDatasetSourceConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.testing.devices import use_test_devices
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
@@ -186,7 +186,7 @@ def test_reseed_copies_anchor_columns_and_zeros_only_their_moments():
 def test_frozen_router_bias_keeps_the_restored_betas(mode):
     config = _tiny_config()
     tokens = jnp.asarray(np.random.default_rng(0).integers(0, config.vocab_size, size=(2, 8), dtype=np.int32))
-    batch = GrugLmExample(tokens=tokens, loss_weight=jnp.ones((2, 8), jnp.float32).at[:, -1].set(0.0))
+    batch = LmExample(tokens=tokens, loss_weight=jnp.ones((2, 8), jnp.float32).at[:, -1].set(0.0))
     # Adam keeps momentum on the router bias, which a frozen bias must not follow.
     optimizer = optax.adam(1e-2)
     with jax.set_mesh(_one_device_mesh()):
@@ -286,7 +286,7 @@ def test_expert_placement_commutes_with_a_training_step():
     config = _tiny_config()
     placement = _placement([[2, 0, 3, 1], [1, 3, 0, 2]])
     tokens = jnp.asarray(np.random.default_rng(0).integers(0, config.vocab_size, size=(4, 8), dtype=np.int32))
-    batch = GrugLmExample(tokens=tokens, loss_weight=jnp.ones((4, 8), jnp.float32).at[:, -1].set(0.0))
+    batch = LmExample(tokens=tokens, loss_weight=jnp.ones((4, 8), jnp.float32).at[:, -1].set(0.0))
     optimizer = _optimizer()
     step = _make_train_step(optimizer, _FP32, z_loss_weight=1e-4, ema_beta=None, router_bias_mode=RouterBiasMode.FROZEN)
 

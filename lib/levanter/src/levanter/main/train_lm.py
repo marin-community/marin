@@ -31,15 +31,15 @@ from levanter.checkpoint import latest_checkpoint_path, load_checkpoint, resolve
 from levanter.compat.hf_checkpoints import HFCompatConfig, build_generation_config
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import named_lm_inputs
 from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
 from levanter.main.model_init import prepare_model_init_context
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from jax.sharding import PartitionSpec as P
-from levanter.models.lm_model import ArrayLmLoss, LmConfig, LmExample, LmHeadModel, ModelPlacement, split_activations
-from levanter.models.loss import next_token_loss_weight
+from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement, split_activations
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
@@ -308,18 +308,12 @@ def main(config: TrainLmConfig):
         explicit_layout = ExplicitTrainingLayout(config.trainer.device_mesh, P(placement.batch_axes, None))
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
 
-    def loss_function(model: LmHeadModel, example: LmExample | GrugLmExample, *, key=None):
-        if isinstance(example, GrugLmExample):
-            assert isinstance(model, ArrayLmLoss)
-            loss = model.raw_loss(example, key=key, logsumexp_weight=config.z_loss_weight)
-            if config.token_weighted_accumulation:
-                return loss, LossAux({}, jnp.sum(example.loss_weight[:, :-1], dtype=loss.dtype))
-            return loss, {}
-        loss, metrics = model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+    def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
+        loss, metrics = model.next_token_loss_and_metrics(
+            example, key=key, batch_axis=config.trainer.batch_axis_name, logsumexp_weight=config.z_loss_weight
+        )
         if config.token_weighted_accumulation:
-            Pos = example.tokens.resolve_axis(model.Pos.name)
-            weights = next_token_loss_weight(Pos, example.loss_weight).broadcast_to(example.tokens.axes)
-            return loss, LossAux(metrics, hax.sum(weights.astype(loss.dtype)).scalar())
+            return loss, LossAux(metrics, jnp.sum(example.loss_weight[..., :-1], dtype=loss.dtype))
         return loss, metrics
 
     # Using the trainer as a context manager does 3 things:
@@ -387,8 +381,7 @@ def main(config: TrainLmConfig):
                 config = replace(config, initialize_from_checkpoint_path=source.path)
 
         # Get the training dataset
-        build_train = config.data.train_mixture if explicit else config.data.train_set
-        train_dataset = build_train(
+        train_dataset = config.data.train_mixture(
             Pos,
             config.trainer.batch_schedule,
             key=data_key,
@@ -396,7 +389,7 @@ def main(config: TrainLmConfig):
         install_tensorstore_metrics_hook_if_enabled(trainer)
 
         # Get the tagged evaluation datasets
-        tagged_eval_datasets = config.data.raw_tagged_eval_sets(Pos) if explicit else config.data.tagged_eval_sets(Pos)
+        tagged_eval_datasets = config.data.tagged_eval_sets(Pos)
 
         adapter_key = jrandom.fold_in(model_key, ord("a"))
         load_source_model = functools.partial(
@@ -545,9 +538,8 @@ def main(config: TrainLmConfig):
         @named_jit(axis_resources=compute_axis_mapping)
         def compute_logits(model: LmHeadModel, example: LmExample):
             model = trainer.mp.cast_to_compute(model)
-            activations, _ = split_activations(
-                model.activations(example.tokens, key=None, attn_mask=example.attn_mask)
-            )
+            tokens, _, mask = named_lm_inputs(example, model.Pos, config.trainer.EvalBatch)
+            activations, _ = split_activations(model.activations(tokens, key=None, attn_mask=mask))
             head = model.get_lm_head()
             logits = hax.dot(activations, head, axis=model.Embed)
             return logits

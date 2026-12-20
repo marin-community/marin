@@ -28,7 +28,7 @@ from jaxpp import dime2, env_vars
 from levanter.cutlass_kernel_cache import install as install_cutlass_cache
 from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.pipeline import reshape_batch_into_microbatches
 from levanter.schedule import BatchSchedule
 from levanter.store.jagged_array import set_jagged_array_read_cache_bytes
@@ -293,7 +293,7 @@ async def _component_lengths(dataset: MixtureDataset) -> dict[str, int]:
 
 def _real_data_loader(
     args: argparse.Namespace, model_config: GrugModelConfig, batch_size: int, mesh: Mesh
-) -> DataLoader[GrugLmExample]:
+) -> DataLoader[LmExample]:
     set_jagged_array_read_cache_bytes(HERO_TENSORSTORE_CACHE_BYTES)
     # Resolve only the adopted input; no independent regional output prefix is used.
     source = HARRIER_MIX_2026_08_18_STORE.adopt_source
@@ -462,7 +462,7 @@ def main() -> None:
         with jax.set_mesh(mesh):
             sequence_axis = "context" if args.context_axis_size > 1 else None
             sharding = NamedSharding(mesh, P(BATCH_AXES, sequence_axis))
-            batch = GrugLmExample(tokens=jax.device_put(tokens, sharding), loss_weight=jax.device_put(weights, sharding))
+            batch = LmExample(tokens=jax.device_put(tokens, sharding), loss_weight=jax.device_put(weights, sharding))
     with jax.set_mesh(mesh):
         denominator = jnp.sum(batch.loss_weight)
         batches = reshape_batch_into_microbatches(batch, args.microbatches)

@@ -15,15 +15,15 @@ from typing import Any, Dict, Literal, TypedDict
 import dataclasses
 
 import equinox as eqx
-import haliax as hax
 import jax
+import jax.numpy as jnp
 import numpy as np
 from haliax import Axis
 
 from levanter.data._preprocessor import BatchProcessor
 from levanter.data.dataset import MappedAsyncDataset
 from levanter.data.packing import GreedyPrepackedDataset
-from levanter.models.lm_model import LmExample
+from levanter.data.text.examples import LmExample
 from levanter.store.cache import TreeCache
 from levanter.tokenizers import MarinTokenizer
 
@@ -251,7 +251,6 @@ class PreferencePairDataset(
             max_segments_per_example=max_segments_per_example,
             slice_strategy=slice_strategy,
         )
-        self.Pos = Pos
         self.mask_user_turns = mask_user_turns
 
         sharding = jax.sharding.SingleDeviceSharding(jax.local_devices(backend="cpu")[0])
@@ -264,16 +263,16 @@ class PreferencePairDataset(
 
             def build_one(prefix: Literal["chosen", "rejected"]) -> LmExample:
                 if prefix == "chosen":
-                    tokens = hax.named(example["chosen_input_ids"], self.Pos)
-                    seg = hax.named(seg_ids["chosen_input_ids"], self.Pos)
-                    mask = hax.named(example["chosen_assistant_masks"], self.Pos)
+                    tokens = jnp.asarray(example["chosen_input_ids"])
+                    seg = jnp.asarray(seg_ids["chosen_input_ids"])
+                    mask = jnp.asarray(example["chosen_assistant_masks"])
                 else:
-                    tokens = hax.named(example["rejected_input_ids"], self.Pos)
-                    seg = hax.named(seg_ids["rejected_input_ids"], self.Pos)
-                    mask = hax.named(example["rejected_assistant_masks"], self.Pos)
+                    tokens = jnp.asarray(example["rejected_input_ids"])
+                    seg = jnp.asarray(seg_ids["rejected_input_ids"])
+                    mask = jnp.asarray(example["rejected_assistant_masks"])
 
                 if self.mask_user_turns:
-                    loss_weight = hax.roll(mask, shift=-1, axis=self.Pos)
+                    loss_weight = jnp.roll(mask, shift=-1)
                 else:
                     loss_weight = None
 

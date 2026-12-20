@@ -171,12 +171,10 @@ class NamedTrainingLayout:
         return config.microbatch_size
 
     def accumulate(self, grad_fn, size, batch_name, batch, batch_kwargs):
-        axis = _resolve_axis_in_tree((batch, batch_kwargs), batch_name)
-        return (
-            grad_fn
-            if size is None
-            else microbatched(grad_fn, axis, size, self.parameter_mapping, self.compute_mapping)
-        )
+        if size is None:
+            return grad_fn
+        axis = _resolve_batch_axis(batch, batch_kwargs, batch_name)
+        return microbatched(grad_fn, axis, size, self.parameter_mapping, self.compute_mapping)
 
 
 @dataclass(frozen=True)
@@ -1384,15 +1382,17 @@ def _ensure_scalar(x: hax.types.Scalar | hax.NamedArray) -> hax.types.Scalar:
         return x
 
 
-def _resolve_axis_in_tree(tree, axis):
-    """
-    Resolves an axis in a tree of NamedArrays. This is useful for finding the batch axis in a batch of data.
-    """
-    for leaf in haliax.tree_util.tree_leaves(tree):
+def _resolve_batch_axis(batch, batch_kwargs, axis):
+    """Prefer the named batch axis, then the leading dimension of raw batch arrays."""
+    for leaf in haliax.tree_util.tree_leaves((batch, batch_kwargs)):
         if isinstance(leaf, haliax.NamedArray):
             try:
                 return leaf.resolve_axis(axis)
             except ValueError:
                 pass
 
-    raise ValueError(f"Could not find axis {axis} in tree {tree}")
+    # Keyword arguments such as the RNG key are shared across examples.
+    sizes = {leaf.shape[0] for leaf in haliax.tree_util.tree_leaves(batch) if eqx.is_array(leaf) and leaf.ndim > 0}
+    if len(sizes) != 1:
+        raise ValueError(f"Expected one leading batch dimension for {axis}, got {sizes}")
+    return Axis(axis, sizes.pop())

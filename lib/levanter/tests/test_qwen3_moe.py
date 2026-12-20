@@ -15,7 +15,7 @@ import haliax as hax
 from haliax.state_dict import from_torch_compatible_state_dict, to_torch_compatible_state_dict
 
 from levanter.layers.attention import AttentionMask
-from levanter.models.lm_model import LmExample
+from levanter.data.text.examples import LmExample
 from levanter.models.qwen3_moe import Qwen3MoeConfig, Qwen3MoeLMHeadModel, Qwen3MoeSparseMoeBlock
 from levanter.utils.mesh import local_cpu_mesh
 from levanter.utils.tree_utils import inference_mode
@@ -115,8 +115,8 @@ def test_qwen3_moe_forward_and_next_token_loss():
         @jax.jit
         def compute_loss(model, input_ids):
             loss_weight = hax.ones((Batch, Pos), dtype=jnp.float32)
-            example = LmExample(tokens=input_ids, loss_weight=loss_weight, attn_mask=AttentionMask.causal())
-            return model.compute_next_token_loss(example, reduction=None, reduction_axis=()).array
+            example = LmExample(tokens=input_ids.array, loss_weight=loss_weight.array)
+            return model.compute_next_token_loss(example, reduction=None)
 
         losses = compute_loss(model, input_ids)
 
@@ -279,11 +279,10 @@ def test_qwen3_moe_router_aux_loss_added_to_next_token_loss():
         @eqx.filter_jit
         def loss(model, ids):
             example = LmExample(
-                tokens=ids,
-                loss_weight=hax.ones((Batch, Pos), dtype=jnp.float32),
-                attn_mask=AttentionMask.causal(),
+                tokens=ids.array,
+                loss_weight=jnp.ones(ids.array.shape, dtype=jnp.float32),
             )
-            return model.compute_next_token_loss(example, reduction=hax.mean).scalar()
+            return model.compute_next_token_loss(example, reduction=hax.mean)
 
         @eqx.filter_jit
         def reported_aux(model, ids):
@@ -348,8 +347,8 @@ def test_qwen3_moe_hf_logits_and_loss_match_torch(local_gpt2_tokenizer_path):
         @hax.named_jit
         def compute_loss(model, input_ids):
             loss_weight = hax.ones((Batch, Pos), dtype=jnp.float32)
-            example = LmExample(tokens=input_ids, loss_weight=loss_weight, attn_mask=AttentionMask.causal())
-            return model.compute_next_token_loss(example, reduction=None, reduction_axis=()).array
+            example = LmExample(tokens=input_ids.array, loss_weight=loss_weight.array)
+            return model.compute_next_token_loss(example, reduction=None)
 
         jax_logits = compute_logits(model, input_ids)
         jax_loss = compute_loss(model, input_ids)

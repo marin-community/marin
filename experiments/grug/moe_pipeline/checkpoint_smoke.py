@@ -19,7 +19,7 @@ from jax.sharding import AxisType, Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 from levanter.checkpoint import latest_checkpoint_path, load_checkpoint
 from levanter.checkpoint import save_checkpoint as save_levanter_checkpoint
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.mpmd_checkpoint import checkpoint_arrays
 from levanter.pipeline import reshape_batch_into_microbatches
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -247,7 +247,7 @@ def main() -> None:
         weights = np.ones_like(tokens, dtype=np.float32)
         weights[:, -1] = 0
         sharding = NamedSharding(mesh, P(BATCH_AXES, None))
-        batch = GrugLmExample(tokens=jax.device_put(tokens, sharding), loss_weight=jax.device_put(weights, sharding))
+        batch = LmExample(tokens=jax.device_put(tokens, sharding), loss_weight=jax.device_put(weights, sharding))
         denominator = jnp.sum(batch.loss_weight)
         batches = reshape_batch_into_microbatches(batch, config.microbatches)
     if args.mode == "pp":

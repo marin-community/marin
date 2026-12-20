@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import equinox as eqx
 import haliax as hax
@@ -112,44 +112,37 @@ class CachedReferenceDataset(AsyncDataset[CachedDpoExample]):
 
 
 def dpo_loss_from_logps(
-    delta_pi: hax.NamedArray,
-    delta_ref: hax.NamedArray,
+    delta_pi: jax.Array,
+    delta_ref: jax.Array,
     *,
     beta: float,
 ) -> tuple[jnp.ndarray, dict[str, Metric]]:
     logits = (delta_pi - delta_ref) * beta
-    loss = hax.mean(hax.nn.softplus(-logits)).scalar()
+    loss = jnp.mean(jax.nn.softplus(-logits))
     metrics = {
         "dpo_loss": Metric.from_value(loss, ReductionType.MEAN),
-        "dpo_margin_policy": Metric.from_value(hax.mean(delta_pi).scalar(), ReductionType.MEAN),
-        "dpo_margin_ref": Metric.from_value(hax.mean(delta_ref).scalar(), ReductionType.MEAN),
-        "dpo_accuracy": Metric.from_value(hax.mean(logits > 0).scalar(), ReductionType.MEAN),
+        "dpo_margin_policy": Metric.from_value(jnp.mean(delta_pi), ReductionType.MEAN),
+        "dpo_margin_ref": Metric.from_value(jnp.mean(delta_ref), ReductionType.MEAN),
+        "dpo_accuracy": Metric.from_value(jnp.mean(logits > 0), ReductionType.MEAN),
     }
     return loss, metrics
 
 
-def logp_sum(model: LmHeadModel, example, *, key=None) -> hax.NamedArray:
+def logp_sum(model: LmHeadModel, example, *, key=None) -> jax.Array:
     nll = model.compute_next_token_loss(example, reduction=hax.sum, reduction_axis="position", key=key)
-    # NamedArray.__neg__ is typed with a broad Array | NamedArray overload; negating a NamedArray stays a NamedArray.
-    return cast(hax.NamedArray, -nll)
-
-
-def _cached_logp_named(logps: Any, axes: tuple[hax.Axis, ...]) -> hax.NamedArray:
-    return hax.named(jnp.reshape(jnp.asarray(logps), tuple(axis.size for axis in axes)), axes)
+    return -nll
 
 
 def _reference_logps_for_example(
     example: DpoExample | CachedDpoExample,
     *,
     reference_model: LmHeadModel | None,
-    logp_axes: tuple[hax.Axis, ...],
+    logp_shape: tuple[int, ...],
     key_chosen=None,
     key_rejected=None,
-) -> tuple[hax.NamedArray, hax.NamedArray]:
+) -> tuple[jax.Array, jax.Array]:
     if isinstance(example, CachedDpoExample):
-        return _cached_logp_named(example.logp_ref_chosen, logp_axes), _cached_logp_named(
-            example.logp_ref_rejected, logp_axes
-        )
+        return jnp.reshape(example.logp_ref_chosen, logp_shape), jnp.reshape(example.logp_ref_rejected, logp_shape)
 
     if reference_model is None:
         raise ValueError("reference_model is required when reference log-probs are not cached.")
@@ -178,7 +171,7 @@ def dpo_loss(
     logp_ref_chosen, logp_ref_rejected = _reference_logps_for_example(
         example,
         reference_model=reference_model,
-        logp_axes=logp_pi_chosen.axes,
+        logp_shape=logp_pi_chosen.shape,
         key_chosen=key_chosen,
         key_rejected=key_rejected,
     )
@@ -189,8 +182,8 @@ def dpo_loss(
     loss, metrics = dpo_loss_from_logps(delta_pi, delta_ref, beta=beta)
     chosen_reward = (logp_pi_chosen - logp_ref_chosen) * beta
     rejected_reward = (logp_pi_rejected - logp_ref_rejected) * beta
-    metrics["dpo_chosen_reward"] = Metric.from_value(hax.mean(chosen_reward).scalar(), ReductionType.MEAN)
-    metrics["dpo_rejected_reward"] = Metric.from_value(hax.mean(rejected_reward).scalar(), ReductionType.MEAN)
+    metrics["dpo_chosen_reward"] = Metric.from_value(jnp.mean(chosen_reward), ReductionType.MEAN)
+    metrics["dpo_rejected_reward"] = Metric.from_value(jnp.mean(rejected_reward), ReductionType.MEAN)
     return loss, metrics
 
 
@@ -299,8 +292,8 @@ def build_reference_eval_cache(
 
     for batch in eval_loader:
         logp_chosen, logp_rejected = ref_logprobs_fn(reference_model, batch)
-        chosen_gathered = jax.experimental.multihost_utils.process_allgather(logp_chosen.array, tiled=True)
-        rejected_gathered = jax.experimental.multihost_utils.process_allgather(logp_rejected.array, tiled=True)
+        chosen_gathered = jax.experimental.multihost_utils.process_allgather(logp_chosen, tiled=True)
+        rejected_gathered = jax.experimental.multihost_utils.process_allgather(logp_rejected, tiled=True)
         all_chosen.append(np.asarray(chosen_gathered, dtype=np.float32).reshape(-1))
         all_rejected.append(np.asarray(rejected_gathered, dtype=np.float32).reshape(-1))
 

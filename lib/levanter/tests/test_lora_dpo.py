@@ -23,7 +23,7 @@ from levanter.adaptor.lora import (
     unwrap_lora_modules,
 )
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
-from levanter.models.lm_model import LmExample
+from levanter.data.text.examples import LmExample
 from levanter.utils.tree_utils import inference_mode
 
 
@@ -46,8 +46,8 @@ def _make_dpo_example(key):
     k1, k2 = jrandom.split(key)
     chosen_tokens = hax.random.randint(k1, Pos, 0, Vocab.size)
     rejected_tokens = hax.random.randint(k2, Pos, 0, Vocab.size)
-    chosen = LmExample.causal(chosen_tokens)
-    rejected = LmExample.causal(rejected_tokens)
+    chosen = LmExample.causal(chosen_tokens.array)
+    rejected = LmExample.causal(rejected_tokens.array)
     return DpoExample(chosen=chosen, rejected=rejected)
 
 

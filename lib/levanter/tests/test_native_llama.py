@@ -17,8 +17,8 @@ from levanter.models.llama import LlamaConfig, LlamaLMHeadModel
 from levanter.models.llama_native_lm import NativeLlamaLmConfig
 from levanter.checkpoint import CheckpointerConfig, discover_latest_checkpoint
 from levanter.data.dataset import ListAsyncDataset
-from levanter.data.text.examples import GrugLmExample
-from levanter.data.text.named_examples import named_lm_example_from_grug
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import named_lm_inputs
 from levanter.eval import TaggedEvaluator, lm_eval_loss
 from levanter.testing.devices import use_test_devices
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
@@ -50,22 +50,22 @@ def test_native_keyed_rematerialized_gqa_raw_and_public_match_named_values_and_g
     mesh = Mesh(np.asarray(jax.devices()[:1]), ("data",), axis_types=(AxisType.Explicit,))
     with jax.set_mesh(mesh), hax.axis_mapping({}):
         tokens = jnp.array([[3, 13, 27, 6, 1, 19], [4, 1, 9, 25, 3, 17]], dtype=jnp.int32)
-        raw_example = jax.vmap(lambda row: GrugLmExample.causal(row, eos_id=1))(tokens)
-        example = named_lm_example_from_grug(raw_example, Pos, batch_axis=Batch)
+        raw_example = jax.vmap(lambda row: LmExample.causal(row, eos_id=1))(tokens)
+        named_tokens, _, mask = named_lm_inputs(raw_example, Pos, batch_axis=Batch)
         named = LlamaLMHeadModel.init(Vocab, config, key=jax.random.PRNGKey(127))
         source = named.to_state_dict()
         native = native_config.build(Vocab, key=jax.random.PRNGKey(131)).from_state_dict(source)
         for name, value in native.to_state_dict().items():
             np.testing.assert_array_equal(value, source[name].reshape(value.shape))
         forward_key = jax.random.PRNGKey(137)
-        named_logits = eqx.filter_jit(lambda model: model(example.tokens, example.attn_mask, key=forward_key))(named)
-        native_logits = eqx.filter_jit(lambda model: model(example.tokens, example.attn_mask, key=forward_key))(native)
+        named_logits = eqx.filter_jit(lambda model: model(named_tokens, mask, key=forward_key))(named)
+        native_logits = eqx.filter_jit(lambda model: model(named_tokens, mask, key=forward_key))(native)
         raw_logits = eqx.filter_jit(lambda model: model(tokens, raw_example.attn_mask, key=forward_key))(native.native)
         np.testing.assert_allclose(native_logits.array, named_logits.array, atol=1e-5, rtol=1e-4)
         np.testing.assert_allclose(raw_logits, named_logits.array, atol=1e-5, rtol=1e-4)
 
         def public_loss(model):
-            return model.compute_next_token_loss(example, key=forward_key, logsumexp_weight=0.0).scalar()
+            return model.compute_next_token_loss(raw_example, key=forward_key, logsumexp_weight=0.0)
 
         def raw_loss(model):
             return model.next_token_loss(
@@ -112,11 +112,11 @@ def test_native_tagged_eval_applies_fractional_weights_once(mapping):
         with jax.set_mesh(mesh), hax.axis_mapping(mapping), current_tracker(NoopTracker()):
             model = config.build(hax.Axis("vocab", 16), key=jax.random.PRNGKey(42))
             examples = [
-                GrugLmExample.causal((jnp.arange(4) + i) % 5, loss_weight=jnp.array([0.25, 0.75, 1.0, 0.0]))
+                LmExample.causal((jnp.arange(4) + i) % 5, loss_weight=jnp.array([0.25, 0.75, 1.0, 0.0]))
                 for i in range(batch_axis.size)
             ]
             batch = jax.tree.map(lambda *rows: jnp.stack(rows), *examples)
-            expected = eqx.filter_jit(lambda m, b: m.raw_loss(b))(model, batch)
+            expected = eqx.filter_jit(lambda m, b: m.compute_next_token_loss(b))(model, batch)
             evaluator = TaggedEvaluator(
                 batch_axis,
                 [(ListAsyncDataset(examples), ["held"])],
@@ -173,14 +173,14 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
         for row in range(4):
             tokens = (jnp.arange(8) + row * 3) % 19
             segments = jnp.array([0, 0, 0, 0, 1, 1, 1, 1])
-            examples.append(GrugLmExample.causal(tokens, segment_ids=segments))
+            examples.append(LmExample.causal(tokens, segment_ids=segments))
     dataset = ListAsyncDataset(examples)
 
     def loss(model, batch, *, key=None):
-        return model.raw_loss(batch, key=key)
+        return model.compute_next_token_loss(batch, key=key)
 
     def eval_loss(model, batch):
-        return model.raw_eval_loss(batch)
+        return lm_eval_loss(model, batch, EvalBatch=hax.Axis("batch", 4), mp=None)
 
     evaluator = TaggedEvaluator(
         hax.Axis("batch", 4),

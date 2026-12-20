@@ -51,9 +51,9 @@ from levanter.dpo import (
     reference_eval_cache_path,
 )
 from levanter.main.model_init import load_model_from_source, prepare_model_init_context
-from levanter.models.loss import next_token_ids
 from levanter.models.llama import LlamaConfig
-from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
+from levanter.models.lm_model import LmConfig, LmHeadModel
+from levanter.data.text.examples import LmExample
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
@@ -795,12 +795,9 @@ def main(config: TrainDpoConfig):
                     checkpoint_path = config.trainer.checkpointer.expanded_path(trainer.run_id)
 
                 def lm_eval_loss(model: DpoModel | LmHeadModel, batch: LmExample) -> levanter.eval.LossFnOutput:
-                    policy_model = inference_mode(_policy_model_for_hf_save(model), True)
-                    policy_model = trainer.mp.cast_to_compute(policy_model)
-                    per_pos_loss = policy_model.compute_next_token_loss(batch, reduction=None, reduction_axis=()).array
-                    per_pos_weight = batch.loss_weight.array
-                    per_pos_token_id = next_token_ids(policy_model.Pos.name, batch.tokens).array
-                    return per_pos_loss, per_pos_weight, per_pos_token_id
+                    return levanter.eval.lm_eval_loss(
+                        _policy_model_for_hf_save(model), batch, EvalBatch=trainer.EvalBatch, mp=trainer.mp
+                    )
 
                 lm_eval_callback = levanter.eval.cb_tagged_lm_evaluate(
                     trainer.EvalBatch,

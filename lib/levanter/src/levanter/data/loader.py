@@ -23,8 +23,8 @@ from haliax.partitioning import ResourceMapping
 
 from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import AsyncDataset
-from levanter.layers.attention import AttentionMask
-from levanter.models.lm_model import LmExample
+from levanter.grug.attention import AttentionMask
+from levanter.data.text.examples import LmExample
 from levanter.schedule import IntSchedule
 from levanter.utils.mesh import local_cpu_mesh
 
@@ -93,7 +93,7 @@ def _make_dummy_instance(batch, Pos):
     instance does not contribute to the loss during training.
     """
     dummy_instance: LmExample = tree_zeros_like(batch[0])
-    dummy_segment_mask = hax.full(Pos, -1, dtype=jnp.int32)
+    dummy_segment_mask = jnp.full(Pos.size, -1, dtype=jnp.int32)
     dummy_attn = AttentionMask.causal().with_segment_ids(dummy_segment_mask)
     dummy_instance = dataclasses.replace(dummy_instance, attn_mask=dummy_attn)
     return dummy_instance
