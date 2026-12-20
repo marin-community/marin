@@ -777,7 +777,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
 
             micro_buffer = []
             for local_step, experience in enumerate(pbar):
-                experience.to_device(torch.cuda.current_device())
+                # Replay targets are consumed one microbatch at a time by the scheduler.
+                experience.to_device(torch.cuda.current_device(), move_router_replay=False)
                 sequences = experience.sequences
                 attention_mask = experience.attention_mask
                 position_ids = attention_mask.long().cumsum(-1) - 1
