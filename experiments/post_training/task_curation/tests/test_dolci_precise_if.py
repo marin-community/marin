@@ -112,6 +112,37 @@ def test_port_preserves_released_judge_wire_contract_and_fail_closed_results(pre
     assert SFT_REPLY not in prompt and "PRIVATE_REASONING" not in prompt
 
 
+def test_truncated_hidden_reasoning_recovers_at_the_declared_retry_budget(precise_if_task, review_server):
+    # GLM cannot disable reasoning, so the released 2,048-token call can end on
+    # finish_reason=length with no visible text. The qualified contract declares
+    # one 16,384-token retry and recovers the verdict from it.
+    table = json.loads((Path(__file__).parent / "fixtures/dolci_precise_if_judge.json").read_text())
+    table["model"] = SUBSTITUTE_MODEL
+    mode = table.pop("mode")
+    released = precise_if_task.model_copy(update={"grader": VerifyitGrader(mode=mode, parameters=table)})
+    attempt = GradingAttempt(
+        ConversationTrace(
+            events=(
+                *precise_if_task.context.events,
+                TextMessage(role="assistant", content="CANDIDATE_ONLY"),
+            )
+        )
+    )
+    connection = JudgeConnection(f"http://127.0.0.1:{review_server.server_port}/v1", "fixture")
+
+    review_server.judge_replies = [JudgeReply("", "length")]
+    released_result = grade_remote_judge_answer(released, attempt, connection)
+    assert (released_result.status, released_result.reward) == (Outcome.INFRA_ERROR, None)
+    assert [request["max_completion_tokens"] for request in review_server.requests] == [2048]
+
+    review_server.requests.clear()
+    review_server.judge_replies = [JudgeReply("", "length"), JudgeReply("SCORE: 1")]
+    result = grade_remote_judge_answer(precise_if_task, attempt, connection)
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
+    assert [request["max_completion_tokens"] for request in review_server.requests] == [8192, 16384]
+    assert [entry["finish_reason"] for entry in result.detail["criteria"][0]["attempts"]] == ["length", "stop"]
+
+
 def test_matching_sft_reply_still_requires_a_judge_verdict(precise_if_task, review_server):
     review_server.judge_replies.append(JudgeReply("SCORE: 0"))
     result = grade_remote_judge_answer(
