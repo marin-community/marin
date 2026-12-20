@@ -1,0 +1,201 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Entry point for the in-region synthetic-generation jobs.
+
+    python -m experiments.lce_synth decon --prefix <s3 prefix>
+    python -m experiments.lce_synth generate --prefix <s3 prefix> --workers 25
+
+Both subcommands are meant to run inside an Iris task on ``cw-us-east-02a``,
+where object storage, the Hugging Face token and the tokenizer are reachable and
+nothing crosses the workstation. ``generate`` prints its summary and previews to
+stdout so the run can be read from the job log without downloading data.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import logging
+from concurrent.futures import ProcessPoolExecutor
+
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.log_setup import configure_logging
+
+from experiments.lce_synth import build, decon, eval_corpora, haystack, vocab
+from experiments.lce_synth.families import FAMILIES
+from experiments.lce_synth.text import HFTokenCounter
+from experiments.lce_synth.worker import GenerateConfig, ShardTaskTuple, run_shard, worker_init
+
+logger = logging.getLogger(__name__)
+
+TOKENIZER = "marin-community/marin-tokenizer"
+
+
+def run_decon(args: argparse.Namespace) -> None:
+    """Freeze one 13-gram manifest per eval (and a vocabulary denylist) under ``prefix``."""
+    if args.prefix.startswith("s3://"):
+        configure_coreweave_s3()
+    counter = HFTokenCounter(TOKENIZER)
+    manifests_prefix = f"{args.prefix}/decon"
+    metas = []
+    for name, corpus in eval_corpora.EVAL_CORPORA.items():
+        if args.evals and name not in args.evals:
+            continue
+        logger.info("hashing %s at %s", name, corpus.revision)
+        meta = decon.build_manifest(
+            name=corpus.name,
+            revision=corpus.revision,
+            texts=eval_corpora.LOADERS[name](),
+            output_prefix=manifests_prefix,
+            counter=counter,
+            note=corpus.note,
+        )
+        metas.append(meta)
+        logger.info("manifest %s: %s grams from %s documents", meta.name, meta.grams, meta.documents)
+    print(json.dumps({"manifests": [json.loads(meta.to_json()) for meta in metas]}, indent=2))
+    print(f"manifests written under {manifests_prefix}")
+
+
+def run_generate(args: argparse.Namespace) -> None:
+    """Generate every requested shard and print the summary."""
+    prefix = args.prefix
+    if prefix.startswith("s3://"):
+        configure_coreweave_s3()
+    families = args.families or sorted(FAMILIES)
+    if args.buckets:
+        default_counts = dict(build.BUCKET_PLAN)
+        buckets = tuple((int(tokens), default_counts.get(int(tokens), 100)) for tokens in args.buckets)
+    else:
+        buckets = build.BUCKET_PLAN
+    if args.samples_per_family is not None:
+        per_bucket = _distribute(args.samples_per_family, [tokens for tokens, _ in buckets])
+        buckets = tuple((tokens, per_bucket[index]) for index, (tokens, _) in enumerate(buckets))
+    elif args.scale != 1.0:
+        buckets = tuple((tokens, max(1, round(count * args.scale))) for tokens, count in buckets)
+
+    natural_source = ""
+    natural_excerpts: list[tuple[str, str, int]] = []
+    checker: decon.DeconChecker | None = None
+    if not args.no_decon:
+        checker = decon.DeconChecker.load(f"{prefix}/decon", list(eval_corpora.EVAL_CORPORA))
+        if not checker.names:
+            raise RuntimeError(f"no decon manifests under {prefix}/decon; run the decon subcommand first")
+    if not args.no_natural:
+        counter = HFTokenCounter(TOKENIZER)
+        pool, report = haystack.load_natural_pool(
+            counter,
+            prefix=args.marin_prefix,
+            budget_tokens=args.haystack_budget_tokens,
+            checker=checker,
+        )
+        logger.info("haystack: %s", report)
+        if pool is not None:
+            natural_source = pool.source
+            natural_excerpts = [(excerpt.doc_id, excerpt.text, excerpt.tokens) for excerpt in pool.excerpts]
+
+    config = GenerateConfig(
+        prefix=prefix,
+        split=args.split,
+        seed=args.seed,
+        natural_source=natural_source,
+        natural_excerpts=natural_excerpts,
+        decon_prefix=None if checker is None else f"{prefix}/decon",
+        eval_names=list(eval_corpora.EVAL_CORPORA),
+    )
+    tasks: list[ShardTaskTuple] = [
+        (family, tokens, count, args.split, args.seed) for family in families for tokens, count in buckets
+    ]
+    logger.info(
+        "%s shards, %s natural excerpts from %s", len(tasks), len(natural_excerpts), natural_source or "generated"
+    )
+
+    results: list[dict] = []
+    with ProcessPoolExecutor(max_workers=args.workers, initializer=worker_init, initargs=(config,)) as pool:
+        for result in pool.map(run_shard, tasks, [prefix] * len(tasks)):
+            results.append(result)
+
+    stats = [result["stats"] for result in results]
+    summary = build.summary_json(
+        stats,
+        extra={
+            "version": prefix.rsplit("/", 1)[-1],
+            "generated_at": dt.datetime.now(dt.UTC).isoformat(),
+            "tokenizer": TOKENIZER,
+            "vocab_version": vocab.VOCAB_VERSION,
+            "haystack_source": natural_source or "generated",
+            "families": families,
+            "buckets": [{"target_tokens": tokens, "count": count} for tokens, count in buckets],
+        },
+    )
+    build.write_text(prefix, "summary.json", summary)
+    build.write_text(prefix, "SUMMARY.md", render_summary_markdown(stats))
+    previews = "\n\n".join(result["preview"] for result in results)
+    build.write_text(prefix, "PREVIEWS.md", previews)
+    print(summary)
+    print(previews)
+    logger.info("wrote summary.json, SUMMARY.md and PREVIEWS.md under %s", prefix)
+
+
+def _distribute(total: int, tokens: list[int]) -> list[int]:
+    """Split ``total`` samples across buckets in inverse proportion to cost."""
+    cost = [1 + value / tokens[0] for value in tokens]
+    inverse = [1 / value for value in cost]
+    weights = [value / sum(inverse) for value in inverse]
+    counts = [max(1, round(total * weight)) for weight in weights]
+    return counts
+
+
+def render_summary_markdown(stats: list[dict]) -> str:
+    lines = [
+        "| shard | samples | total tokens | p50 tokens | p90 tokens | answers p90 | max answer | decon hits |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for entry in stats:
+        lines.append(
+            "| {shard} | {samples} | {total} | {p50} | {p90} | {ap90} | {amax} | {hits} |".format(
+                shard=entry["shard"],
+                samples=entry["samples"],
+                total=entry["tokens"]["total"],
+                p50=entry["tokens"]["p50"],
+                p90=entry["tokens"]["p90"],
+                ap90=entry["answer_tokens"]["p90"],
+                amax=entry["answer_tokens"]["max"],
+                hits=entry.get("decon_hits", 0),
+            )
+        )
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="LCE synthetic long-context generators")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    decon_parser = subparsers.add_parser("decon", help="freeze eval shingle manifests")
+    decon_parser.add_argument("--prefix", required=True)
+    decon_parser.add_argument("--evals", nargs="*", default=None)
+    decon_parser.set_defaults(func=run_decon)
+
+    generate_parser = subparsers.add_parser("generate", help="build and verify shards")
+    generate_parser.add_argument("--prefix", required=True)
+    generate_parser.add_argument("--families", nargs="*", default=None)
+    generate_parser.add_argument("--buckets", nargs="*", type=int, default=None)
+    generate_parser.add_argument("--samples-per-family", type=int, default=None)
+    generate_parser.add_argument("--scale", type=float, default=1.0)
+    generate_parser.add_argument("--split", default="train")
+    generate_parser.add_argument("--seed", type=int, default=build.DEFAULT_SEED)
+    generate_parser.add_argument("--workers", type=int, default=24)
+    generate_parser.add_argument("--marin-prefix", default=haystack.DEFAULT_MARIN_PREFIX)
+    generate_parser.add_argument("--haystack-budget-tokens", type=int, default=haystack.DEFAULT_POOL_TOKENS)
+    generate_parser.add_argument("--no-natural", action="store_true")
+    generate_parser.add_argument("--no-decon", action="store_true")
+    generate_parser.set_defaults(func=run_generate)
+
+    args = parser.parse_args(argv)
+    configure_logging(logging.INFO)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
