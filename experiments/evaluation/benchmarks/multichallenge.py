@@ -70,7 +70,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                         top_k=None,
                         max_tokens=None,
                         stop=(),
-                        chat_template_kwargs={},
+                        chat_template_kwargs={"enable_thinking": False},
                     ),
                     trials=TrialPolicy(count=1, seed=None),
                     metrics=(Metrics.ACCURACY,),
