@@ -14,11 +14,11 @@ import pytest
 from haliax.partitioning import ResourceAxis
 from jax.sharding import AxisType
 
-import levanter.utils.jax_utils as jax_utils
+from levanter.utils import multihost
+from levanter.utils.multihost import barrier_sync
 from levanter.testing.devices import use_test_devices
 from levanter.utils.jax_utils import (
     axis_resource_is_explicit,
-    barrier_sync,
     best_effort_sharding,
     move_tree_to_memory_kind,
     sharded_tree_size,
@@ -316,7 +316,7 @@ class _RecordingClient:
 def multiprocess_client(monkeypatch):
     client = _RecordingClient()
     monkeypatch.setattr(jax, "process_count", lambda: 2)
-    monkeypatch.setattr(jax_utils.jax_distributed.global_state, "client", client, raising=False)
+    monkeypatch.setattr(multihost.jax_distributed.global_state, "client", client, raising=False)
     return client
 
 
@@ -355,12 +355,12 @@ def test_multihost_allgather_can_use_a_pipeline_stage_without_world_rank_zero(mo
 
     monkeypatch.setattr(jax, "process_count", lambda: 3)
     monkeypatch.setattr(jax, "process_index", lambda: context.rank)
-    monkeypatch.setattr(jax_utils.jax_distributed.global_state, "client", Coordinator(), raising=False)
-    monkeypatch.setattr(jax_utils, "_group_sync_counters", defaultdict(int))
+    monkeypatch.setattr(multihost.jax_distributed.global_state, "client", Coordinator(), raising=False)
+    monkeypatch.setattr(multihost, "_group_sync_counters", defaultdict(int))
 
     def gather(rank):
         context.rank = rank
-        return jax_utils.multihost_allgather_sync({"rank": rank}, process_ids=(1, 2))
+        return multihost.multihost_allgather_sync({"rank": rank}, process_ids=(1, 2))
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(gather, (1, 2)))
