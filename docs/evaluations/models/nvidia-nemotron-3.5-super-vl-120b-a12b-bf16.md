@@ -6,8 +6,8 @@ code_anchors:
 # Nemotron 3.5 Super VL (120B-A12B bf16)
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Policy snapshot: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview

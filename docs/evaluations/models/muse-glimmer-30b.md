@@ -1,13 +1,13 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/meta-models/Muse-Glimmer-30B.yaml
-  sha256: de0ed38210165579056bf661c469b074519cd56eb612202de2c704eeaf592431
+  sha256: 862a20d5270096d29c4a293a1d52ee6d6fb80218a3f4129d9999bafa4ab33cc3
 ---
 # Muse Glimmer 30B
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Policy snapshot: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -34,7 +34,7 @@ code_anchors:
 | Tool-call parser | `muse_glimmer` |
 | Extra vLLM args | `--enable-prefix-caching` |
 | Thinking-off override | `reasoning_strength=low` |
-| Agent kwargs | `thinking_format=chat-template` |
+| Agent kwargs | `thinking_format=chat-template`, `interleaved_thinking=True` |
 <!-- END GENERATED: model:muse-glimmer-30b -->
 
 ## Serving Rationale

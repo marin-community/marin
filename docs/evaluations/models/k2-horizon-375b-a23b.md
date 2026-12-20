@@ -3,13 +3,13 @@ code_anchors:
 - target: experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml
   sha256: 3e500b014be5191855d4f379ec737e4b41507d04fc9093dec9e540498a5ffd02
 - target: experiments/evaluation/serve/vllm_plugins/k2_horizon_any_think_end.py
-  sha256: d425703663fe7e6e2abde09612c97248f5601135e188fdb193740d13403a0861
+  sha256: 03de990d2a9485dc87b2fcbc0aad487b21cb5cc3136ac5c53638cb6f53633b12
 ---
 # K2 Horizon 375B-A23B
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Policy snapshot: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview

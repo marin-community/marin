@@ -1,13 +1,13 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/Qwen/Qwen3.8-27B.yaml
-  sha256: 74b19250499ccd89655d8bd9b7f1316972b1df366abbfc026e7e9b214c925c24
+  sha256: 68b11f7b01b715ce35cae08549dccbf8763eb970d23d6f4ecc90839f31d4a92d
 ---
 # Qwen 3.8 27B
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Policy snapshot: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -34,7 +34,7 @@ code_anchors:
 | Tool-call parser | `qwen3_coder` |
 | Multimodal limits | `{"image":0,"video":0}` |
 | Extra vLLM args | `--enable-prefix-caching` |
-| Agent kwargs | `thinking_format=qwen-chat-template`, `extra_body={"chat_template_kwargs":{"enable_thinking":true}}` |
+| Agent kwargs | `thinking_format=qwen-chat-template`, `extra_body={"chat_template_kwargs":{"enable_thinking":true}}`, `interleaved_thinking=True` |
 <!-- END GENERATED: model:qwen3.8-27b -->
 
 ## Serving Rationale

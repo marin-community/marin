@@ -1,13 +1,13 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/mistralai/Mistral-Large-4-1T-A52B.yaml
-  sha256: f351bc46960a3805652f47b12ea77bd5079e73a0abef5d3974eebb409c79e01c
+  sha256: 476111e76b9ecdb7451d35ef1287def041a5eb337166703d8948c073ff46a466
 ---
 # Mistral Large 4 (1T-A52B)
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Policy snapshot: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -36,7 +36,7 @@ code_anchors:
 | Multimodal limits | `{"image":0}` |
 | Extra vLLM args | `--enable-prefix-caching` `--tokenizer-mode` `hf` `--config-format` `mistral` `--load-format` `mistral` |
 | Thinking-off override | `reasoning_effort=low` |
-| Agent kwargs | `thinking_format=chat-template` |
+| Agent kwargs | `thinking_format=chat-template`, `interleaved_thinking=True` |
 <!-- END GENERATED: model:mistral-large-4-1t-a52b -->
 
 ## Serving Rationale
