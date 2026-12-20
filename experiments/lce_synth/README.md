@@ -21,8 +21,9 @@ manifests.
   the sample id is a hash of its manifest.
 - **Mechanically verifiable.** The answer is recomputed from the sample's derivation record and
   compared; quoted answers must be generator-authored needle spans; the anti-hallucination prefix
-  must not appear in the haystack; questions may not leak positions; answers are capped (512 tokens,
-  or 96 for non-quote families); a style gate bans MRCR's creative-writing registers.
+  must not appear in the haystack; questions may not leak positions; answers are capped (512 tokens
+  for quoted or referenced spans, 96 for counts, booleans and id lists); a style gate bans MRCR's
+  creative-writing registers.
 - **Decontaminated.** Frozen token-level 13-gram manifests for MRCR, LongBench v2, AA-LCR and the
   RULER template set; any surviving hit in generator text fails the build.
 - **Regions.** Generation, tokenization and the manifests run in region; nothing large crosses a

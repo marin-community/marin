@@ -103,7 +103,12 @@ class ArtifactFields:
     @property
     def signal_line(self) -> str:
         """The single line that names this record's discriminating value."""
-        return f"{self.metric}: {self.value} {self.unit} (record {self.ticket})"
+        return measured_value_line(metric=self.metric, value=self.value, unit=self.unit, ticket=self.ticket)
+
+
+def measured_value_line(*, metric: str, value: int, unit: str, ticket: str) -> str:
+    """The discriminating line every record family embeds and every answer quotes."""
+    return f"{metric}: {value} {unit} (record {ticket})"
 
 
 def kind_label(kind: str) -> str:

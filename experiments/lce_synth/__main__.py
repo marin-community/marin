@@ -36,15 +36,21 @@ from experiments.lce_synth.worker import GenerateConfig, ShardReport, run_shard,
 
 logger = logging.getLogger(__name__)
 
+REMOTE_SCHEME = "s3://"
 SUMMARY_JSON = "summary.json"
 SUMMARY_MARKDOWN = "SUMMARY.md"
 PREVIEWS_MARKDOWN = "PREVIEWS.md"
 
 
+def _configure_storage(prefix: str) -> None:
+    """Wire the in-region object store when ``prefix`` is remote."""
+    if prefix.startswith(REMOTE_SCHEME):
+        configure_coreweave_s3()
+
+
 def run_decon(args: argparse.Namespace) -> None:
     """Freeze one 13-gram manifest per eval under ``prefix``/decon."""
-    if args.prefix.startswith("s3://"):
-        configure_coreweave_s3()
+    _configure_storage(args.prefix)
     counter = HFTokenCounter(MARIN_TOKENIZER)
     manifests_prefix = prefix_join(args.prefix, "decon")
     metas = []
@@ -115,8 +121,7 @@ def _run_shards(
 def run_generate(args: argparse.Namespace) -> None:
     """Generate every requested shard and print the summary."""
     prefix = args.prefix
-    if prefix.startswith("s3://"):
-        configure_coreweave_s3()
+    _configure_storage(prefix)
     families = args.families or sorted(FAMILIES)
     buckets = _buckets(args)
     decon_prefix = args.decon_prefix or prefix_join(prefix, "decon")
@@ -188,8 +193,7 @@ def render_summary_markdown(stats: Sequence[build.ShardStats]) -> str:
 
 def run_report(args: argparse.Namespace) -> None:
     """Print the stored summary and previews, so a run can be read from a job log."""
-    if args.prefix.startswith("s3://"):
-        configure_coreweave_s3()
+    _configure_storage(args.prefix)
     summary = json.loads(StoragePath(prefix_join(args.prefix, SUMMARY_JSON)).read_text())
     shards = summary["shards"]
     total_tokens = sum(shard["tokens"]["total"] for shard in shards)

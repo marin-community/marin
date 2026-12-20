@@ -6,10 +6,11 @@
 These loaders are the only place that touches eval data. They run only in the
 manifest job; the generator families never import them.
 
-Text is fetched from the Hugging Face CDN at a pinned revision rather than through
-the ``datasets`` API, because the API is rate-limited for anonymous callers and
-the manifest job has to be reproducible without a token. Nothing here is cached
-between runs beyond the job's own temp directory.
+Text is fetched over https at pinned revisions: the Hugging Face CDN for the
+datasets, and the GitHub raw host for the RULER generator sources. The ``datasets``
+API is avoided because it is rate-limited for anonymous callers and the manifest
+job has to be reproducible without a token. Nothing here is cached between runs
+beyond the job's own temp directory.
 """
 
 from __future__ import annotations

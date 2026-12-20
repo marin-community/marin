@@ -9,8 +9,9 @@ appendix of measured rows planted inside it. Answers are short spans or integers
 so this family never teaches "keep writing": it teaches locating a small fact
 inside a very long document and stopping.
 
-Only the appendix is answerable: verification requires every answer to live inside
-a needle span, and the natural document text is never a needle.
+Only the appendix is answerable: quoted and referenced answers must live inside a
+needle span, counts are checked by recomputation, and the natural document text is
+never a needle.
 """
 
 from __future__ import annotations

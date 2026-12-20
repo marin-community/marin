@@ -139,7 +139,7 @@ def next_ticket_index(rng: random.Random) -> int:
 
 
 def hash_for_seed(split: str, seed: int) -> str:
-    """The prefix the shard builder assigns to a sample seed."""
+    """The anti-hallucination prefix for one sample seed."""
     return hash_prefix(split, seed % 10**12)
 
 

@@ -3,11 +3,10 @@
 
 """Build-time verifiers. Every check is a hard failure, not a warning.
 
-The rules are the ones in the design note: the answer must be recomputable from
-the spec, it must lie inside generator-authored text (a needle span), the
-anti-hallucination hash must not already be in the haystack (the question itself
-carries it by design), the question must not leak a position, and answers must
-stay short.
+The answer must be recomputable from the spec, it must lie inside
+generator-authored text (a needle span), the anti-hallucination hash must not
+already be in the haystack (the question itself carries it by design), the
+question must not leak a position, and answers must stay short.
 """
 
 from __future__ import annotations

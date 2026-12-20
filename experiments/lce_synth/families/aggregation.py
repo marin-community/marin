@@ -37,6 +37,14 @@ class MetricRecord:
     value: int
     signal_line: str
 
+    @classmethod
+    def create(cls, *, ticket: str, metric: str, value: int, unit: str) -> MetricRecord:
+        return cls(
+            ticket=ticket,
+            value=value,
+            signal_line=artifacts.measured_value_line(metric=metric, value=value, unit=unit, ticket=ticket),
+        )
+
 
 def _render_metric_record(record: MetricRecord, *, subject: str, pad: int, noise: int) -> str:
     lines = [
@@ -67,7 +75,7 @@ def build(
     for ordinal in range(1, n_planted + 1):
         ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng))
         value = rng.randrange(10, 990)
-        record = MetricRecord(ticket=ticket, value=value, signal_line=f"{metric}: {value} {unit} (record {ticket})")
+        record = MetricRecord.create(ticket=ticket, metric=metric, value=value, unit=unit)
         body = _render_metric_record(record, subject=subject, pad=rng.randrange(2, 8), noise=rng.randrange(10**9))
         planted.append(record)
         records.append(
@@ -128,9 +136,7 @@ def build(
         ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(local))
         value = local.randrange(10, 990)
         unit = vocab.unit_for(filler_metric)
-        record = MetricRecord(
-            ticket=ticket, value=value, signal_line=f"{filler_metric}: {value} {unit} (record {ticket})"
-        )
+        record = MetricRecord.create(ticket=ticket, metric=filler_metric, value=value, unit=unit)
         body = _render_metric_record(
             record, subject=filler_subject, pad=local.randrange(2, 9), noise=local.randrange(10**9)
         )

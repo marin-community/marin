@@ -3,8 +3,8 @@
 
 """Natural-document haystacks read from our own tokenized caches, in region.
 
-The pool is built once per worker from a bounded prefix of a few shards and then
-shared across samples, so a 1M-token sample copies text instead of re-reading
+The pool is built once by the CLI from a bounded prefix of a few shards and shared
+with every worker, so a 1M-token sample copies text instead of re-reading
 storage. Documents are decoded and re-split at paragraph boundaries; nothing is
 cut mid-sentence, and each excerpt keeps its document id for provenance.
 

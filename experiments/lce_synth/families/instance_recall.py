@@ -259,6 +259,7 @@ def build(
     derivation: dict[str, Any] = {
         "kind": kind,
         "subject": subject,
+        "subfamily": subfamily,
         "hash": hash_value,
         "confusability": confusability,
         "instances": [asdict(record) for record in records],
@@ -306,7 +307,7 @@ def build(
         knobs={
             "n_needles": n_needles,
             "confusability": confusability,
-            "needle_lines": pad_lines,
+            "pad_lines": pad_lines,
         },
     )
     plan.hash_prefix = hash_value if question.answer_kind is AnswerKind.SPAN else None
@@ -317,15 +318,16 @@ def build(
 def derive(spec: dict[str, Any]) -> str:
     """Recompute the answer from the spec-level instances, not from the rendering."""
     instances = [PlantedRecord(**entry) for entry in spec["instances"]]
-    prefix = f"{spec['hash']}\n"
-    if "answer_version" in spec:
+    subfamily = spec["subfamily"]
+    if subfamily == "near_duplicate":
         target = next(instance for instance in instances if instance.version == spec["answer_version"])
         return f"{target.ticket}\n{target.signal_line}"
-    if "first_ordinal" in spec:
+    if subfamily == "ordering":
         target = instances[spec["first_ordinal"] - 1]
         return f"{target.ticket}\n{target.signal_line}"
     target = instances[spec["answer_ordinal"] - 1]
-    if "line_start" in spec:
+    if subfamily == "subsequence":
         lines = target.body.split("\n")
-        return prefix + "\n".join(lines[spec["line_start"] : spec["line_start"] + spec["line_count"]])
-    return prefix + target.body
+        section = lines[spec["line_start"] : spec["line_start"] + spec["line_count"]]
+        return f"{spec['hash']}\n" + "\n".join(section)
+    return f"{spec['hash']}\n" + target.body
