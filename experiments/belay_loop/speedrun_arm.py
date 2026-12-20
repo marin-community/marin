@@ -1018,7 +1018,14 @@ def run_one(args) -> None:
             checkpointer=dataclasses.replace(t.checkpointer,save_interval=timedelta(minutes=5),
                                              keep_last_temporary_checkpoints=2))
         config = dataclasses.replace(config,trainer=dataclasses.replace(config.trainer,trainer=tc))
-        install(dict(seed=args.seed,steps=args.num_steps,tag=sub,recipe="s7n",variant=args.variant,
+        migration_config = {}
+        parent_root = None
+        if "RA19_RESUME_PARENT" in os.environ:
+            from experiments.belay_loop.radial_resume import logging_migration
+            migration, parent_root = logging_migration(sub, args.seed, args.num_steps)
+            migration_config = dict(parent_arm=migration["parent"], parent_run=migration["receipt"]["run"],
+                                    parent_step=migration["step"], parent_source=migration["receipt"]["identity"]["source"])
+        install(dict(**migration_config,seed=args.seed,steps=args.num_steps,tag=sub,recipe="s7n",variant=args.variant,
                      radial_decay=config.optimizer.radial_rho_weight_decay,device="GB200x4"))
     facts = check_recipe_assumptions(config)
     kind, gpu_names = detect_hardware()
@@ -1026,6 +1033,11 @@ def run_one(args) -> None:
     config = fit_hardware(config, kind, tasks)
     checkpoint_dir = "checkpoints-gang" if gang else "checkpoints"
     config = localize(config, sub=sub, wandb_name=wandb_name, wandb_id=wandb_id, checkpoint_dir=checkpoint_dir)
+    if "RA19_RESUME_PARENT" in os.environ:
+        t = config.trainer.trainer
+        paths = [migration["checkpoint"]] if parent_root else t.load_checkpoint_path
+        config = dataclasses.replace(config,trainer=dataclasses.replace(config.trainer,
+            trainer=dataclasses.replace(t,load_checkpoint_path=paths,load_checkpoint=True)))
     opt = config.optimizer
     log(
         f"{sub}: variant={args.variant} seed={args.seed} steps={config.trainer.trainer.num_train_steps} "
@@ -1085,6 +1097,14 @@ def run_one(args) -> None:
     recorder.step0_reference = math.log(config.model.vocab_size)
     recorder.step0_floor = STEP0_FLOOR * max(1.0, config.model.logit_mult) ** 2
     norms_first_url = f"{store()}/{sub}/norms_first.json"
+    if "RA19_RESUME_PARENT" in os.environ and parent_root:
+        norms = read_json(parent_root+"/norms_first.json")
+        if norms:
+            write_json(norms_first_url, norms)
+        old = read_json(parent_root+"/step_records.json") or {}
+        write_json(f"{store()}/{sub}/step_records.json", {
+            k:{i:v for i,v in (old.get(k) or {}).items() if int(i)<migration["step"]}
+            for k in ("loss","duration")})
     saved = read_json(norms_first_url) if stop_after is None else None
     if saved:
         recorder.norms_first = (saved["step"], saved["norms"])
@@ -2017,6 +2037,11 @@ def ladder(args) -> None:
     }
     if "RADIAL_ADAMW_DECAY" in os.environ:
         metrics["radial_decay"] = float(os.environ["RADIAL_ADAMW_DECAY"])
+        if "RA19_RESUME_PARENT" in os.environ:
+            inherited = read_json(store()+"/keep/radial-migration.json")
+            if not summary.get("resumed") or inherited["parent"] != os.environ["RA19_RESUME_PARENT"]:
+                raise RuntimeError("No verified d768 continuation")
+            metrics["migration_step"] = inherited["step"]
         if os.environ.get("RA19_VERIFY") == "1":
             proof = read_json(store()+"/keep/radial-passed.json")
             if not proof or not proof.get("at5"):

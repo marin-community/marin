@@ -28,6 +28,13 @@ def check_start(state, run_id, seed, steps):
                     decay=os.environ["RADIAL_ADAMW_DECAY"], key=os.environ["LOOP_RUN_ID"])
     if required and (identity != required["identity"] or step < required["step"]):
         raise RuntimeError("Required compatible training checkpoint was not restored")
+    if "RA19_RESUME_PARENT" in os.environ:
+        lineage = read_json(location("migration"))
+        if (not lineage or lineage["parent"] != os.environ["RA19_RESUME_PARENT"]
+                or (not required and step != lineage["step"]) or step < lineage["step"]):
+            raise RuntimeError("Migration did not restore required checkpoint")
+        if not required:
+            os.environ["RA19_SAVE_AFTER_RESTORE"] = str(step + 1)
     proof = read_json(location("reference"))
     passed = read_json(location("passed"))
     if proof and not passed and (step != 4 or fingerprint(state) != proof["at4"]):
@@ -44,7 +51,7 @@ def after_step(context, state, checkpointer, batch, loss, run_id):
     identity, proof, passed = context
     step = int(state.step)
     verify = os.environ.get("RA19_VERIFY") == "1" and not passed
-    if step == 4:
+    if step == 4 or step == int(os.environ.get("RA19_SAVE_AFTER_RESTORE", "-1")):
         checkpointer.on_step(tree=state, step=step, force=True)
         checkpointer.wait_until_finished()
         marker = dict(identity=identity, step=step, run=run_id)
@@ -155,3 +162,38 @@ def compare_control(state,loss):
         print("RA19_BAD",[(int(j),data[j].shape,bound[j].tolist(),diff[j].tolist()) for j in bad[:10]],flush=True)
         raise RuntimeError("Next state outside same-process GPU control envelope")
     return result
+
+
+def logging_migration(sub, seed, steps):
+    """Only these three old-code d768 arms can seed an independent batched-logging run."""
+    parent = os.environ["RA19_RESUME_PARENT"]
+    wd = os.environ["RADIAL_ADAMW_DECAY"]
+    parents = {"0.3": "r14434", "0.03": "r14435", "0.1": "r14436"}
+    label = f"d768-nonsi-tld-hlw-d768-m1-r1-i2.82843-tair-02fe675f-el4-raw{wd}-s0"
+    if (parents.get(wd) != parent or sub != label or (seed, steps) != (0, 30389)
+            or os.environ["RA19_VERIFY"] != "0"):
+        raise RuntimeError("Unexpected logging migration recipe")
+    previous = read_json(location("migration"))
+    if read_json(location("saved")):
+        if not previous or previous["parent"] != parent:
+            raise RuntimeError("Missing migration lineage")
+        return previous, None
+    prefix = "s3://marin-us-east-04a/kaiyuew/research-loop/rloop-f3bf988a-" + parent
+    receipt = read_json(prefix+"/keep/radial-saved.json")
+    expected = dict(seed=seed, steps=steps, source="92618ed9d790e3c12fcb47124a5d7918281f4983",
+                    decay=wd, key=parent)
+    if not receipt or receipt["identity"] != expected or not receipt["run"].startswith("ra"+parent):
+        raise RuntimeError("Missing or incompatible parent checkpoint")
+    step = receipt["step"]
+    if not (15000 <= step < steps) or (previous and step < previous["step"]):
+        raise RuntimeError("Parent step missing or regressed")
+    root = f"{prefix}/{sub}"
+    path = f"{root}/checkpoints-tmp/step-{step}"
+    meta = read_json(path+"/metadata.json")
+    if not meta or meta["step"] != step or not meta["is_temporary"]:
+        raise RuntimeError("Missing completed parent checkpoint")
+    migration = dict(parent=parent, step=step, checkpoint=path, receipt=receipt, metadata=meta)
+    write_json(location("migration"),migration)
+    write_json(location("migration-"+str(step)),migration)
+    print("RA19_MIGRATE",json.dumps(migration),flush=True)
+    return migration, root
