@@ -1012,6 +1012,14 @@ def run_one(args) -> None:
         from datetime import timedelta
         from experiments.belay_loop.radial_online import install
         t = config.trainer.trainer
+        # Aligned ladders own their checkpoints. An old unaligned arm may never seed them.
+        aligned = os.environ.get("ADAM_ALIGN") == "muonc"
+        if aligned:
+            opt = config.optimizer
+            if (opt.adam_align != "muonc" or opt.embed_lr_mult != 1.0 or opt.adam_lr_mult != 1.0
+                    or opt.router_lr_mult != 1.0 or opt.muonw or opt.muonc or opt.head_law_decay is not None
+                    or opt.radial_muonh_cap or "RA19_TRAY_PARENT" in os.environ or "RA19_RESUME_PARENT" in os.environ):
+                raise RuntimeError("Aligned radial AdamW requires X0281 Adam groups, AdamH head and its own lineage")
         if gang != (os.environ.get("RA19_GANG") == "1"):
             raise RuntimeError("Explicit radial AdamW gang configuration required")
         if gang:
@@ -1019,7 +1027,7 @@ def run_one(args) -> None:
                 raise RuntimeError("Unqualified radial GB200 layout")
             if (args.seed != 0 or config.optimizer.radial_rho_weight_decay != 0.1 or t.train_batch_size != 1024
                     or os.environ.get("RA19_VERIFY") != "0" or "RA19_RESUME_PARENT" in os.environ
-                    or (args.rung == "d1280" and os.getenv("RA19_TRAY_PARENT") != "r14443")):
+                    or (args.rung == "d1280" and not aligned and os.getenv("RA19_TRAY_PARENT") != "r14443")):
                 raise RuntimeError("Invalid large-rung radial configuration or lineage")
             os.environ["RA19_GANG_TAG"] = sub
         assert config.trainer.save_checkpoints and t.seed == args.seed

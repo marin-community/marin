@@ -67,8 +67,11 @@ def prepare(trainer, run_id):
                 write_json(location("migration"), new)
             elif not old or old["parent"] != parent:
                 raise RuntimeError("Lost source lineage")
-        elif trainer.num_train_steps != 35568 or old:
-            raise RuntimeError("Only unstarted D1536 may run without a parent")
+        elif old or not (
+            trainer.num_train_steps == 35568
+            or (trainer.num_train_steps == 20023 and os.getenv("ADAM_ALIGN") == "muonc")
+        ):
+            raise RuntimeError("Original D1280 requires a parent. Fresh gangs must have their own lineage.")
     multi.sync_global_devices("radial-source-selected")
     source = read_json(location("migration")) if parent else None
     saved = read_json(location("saved"))
