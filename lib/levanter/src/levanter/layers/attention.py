@@ -31,7 +31,7 @@ import haliax
 import haliax as hax
 import haliax.nn as hnn
 from haliax import Axis, AxisSelection, AxisSelector, NamedArray, axis_name
-from haliax.jax_utils import maybe_rng_split, named_call
+from haliax.jax_utils import maybe_rng_split
 from haliax.nn.normalization import LayerNormBase
 from haliax.partitioning import pspec_for_axis, shard_map
 from haliax.types import PrecisionLike
@@ -46,6 +46,7 @@ else:
     _SPLASH_KERNEL_SUPPORTS_SINKS = "sinks" in inspect.signature(_splash_attention).parameters
 
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
+from levanter.utils.profiling import named_call
 from .attention_mask import AttentionMask, materialize_mask
 from .kv_cache import KvPageCache
 from .normalization import LayerNormConfigBase
