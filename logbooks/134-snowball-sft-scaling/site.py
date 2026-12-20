@@ -994,7 +994,7 @@ def _score_table(models: list[dict[str, Any]], column: str, title: str, note: st
     if not rows:
         rows = [f'<tr><td class="missing" colspan="{len(COLUMNS) + 1}">No model has a stored result here yet.</td></tr>']
     return (
-        f'<section><h2>{escape(title)}</h2>{legend}<p class="note">{note}</p>'
+        f'<section class="wide"><h2>{escape(title)}</h2>{legend}<p class="note">{note}</p>'
         f'<div class="scroll"><table class="grid sortable"><thead><tr><th class="model"></th>{groups}</tr>'
         f'<tr><th scope="col" class="model">Model</th>{benches}</tr></thead>'
         f'<tbody>{"".join(rows)}</tbody></table></div></section>'
@@ -1248,7 +1248,66 @@ footer {
   margin-top: 40px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line);
   padding-top: 12px;
 }
+section.phone { display: none; }
+table.phone { border-collapse: collapse; width: 100%; font-size: 12px; table-layout: fixed; }
+table.phone th, table.phone td { padding: 5px 4px; border-bottom: 1px solid var(--line); text-align: right; }
+table.phone thead th { position: sticky; top: 0; background: #f8fafc; font-size: 10.5px; font-weight: 600;
+  white-space: normal; line-height: 1.2; vertical-align: bottom; }
+table.phone th.bench { text-align: left; font-weight: 500; white-space: normal; width: 32%; }
+table.phone tr.policy th { text-align: left; background: #eef2f7; font-size: 11.5px; font-weight: 600; }
+table.phone td .score { font-size: 12px; }
+table.phone td .stop { font-size: 9.5px; }
+@media (max-width: 760px) {
+  body { padding: 14px 10px 40px; font-size: 13px; }
+  h1 { font-size: 19px; }
+  section.wide { display: none; }
+  section.phone { display: block; }
+  p.legend, p.note { font-size: 11.5px; }
+}
 """
+
+
+def _short_label(label: str) -> str:
+    """A model label short enough for a phone column header."""
+    return re.sub(r"^Phase \d+ ", "", re.sub(r"\s*\(.*?\)", "", label)).strip()
+
+
+def _phone_table(models: list[dict[str, Any]]) -> str:
+    """The score matrix transposed for narrow screens: one row per benchmark, one column per model.
+
+    Shown instead of the wide matrices below 760px; each cell keeps its score colour and cut-off share.
+    """
+    ranges = _column_ranges(models, COLUMNS)
+    head = "".join(f'<th scope="col">{escape(_short_label(model["label"]))}</th>' for model in models)
+    rows = []
+    for policy in POLICIES:
+        rows.append(f'<tr class="policy"><th colspan="{len(models) + 1}">{escape(policy.heading)}</th></tr>')
+        for benchmark in policy.benchmarks:
+            low, high = ranges[(policy.key, benchmark)]
+            cells = []
+            for model in models:
+                cell = model["policies"][policy.key]["cells"].get(benchmark)
+                if cell is None or cell["score"] is None:
+                    cells.append('<td class="missing">—</td>')
+                    continue
+                stop = ""
+                if cell.get("length_stop") is not None and cell["length_stop"] >= 0.05:
+                    stop = f'<span class="stop">cut {_percent(cell["length_stop"], 0)}</span>'
+                seal = "" if cell.get("sealed", True) else '<span class="partial">p</span>'
+                cells.append(
+                    f'<td{_heat(cell["score"], low, high)}><span class="score">{_percent(cell["score"])}</span>'
+                    f"{seal}{stop}</td>"
+                )
+            rows.append(f'<tr><th scope="row" class="bench">{escape(TITLES[benchmark])}</th>{"".join(cells)}</tr>')
+    return (
+        '<section class="phone"><h2>Policy scores</h2>'
+        '<p class="legend">Score per benchmark · colour runs red (lowest in that row) to green (highest) · '
+        "<strong>cut</strong> = share cut off at the token limit (shown at 5% or more) · "
+        "<strong>p</strong> = partial (&lt;90% valid) · — = no stored result. "
+        "Open on a wider screen for coverage, trace links and sorting.</p>"
+        f'<table class="phone"><thead><tr><th class="bench">Benchmark</th>{head}</tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></section>'
+    )
 
 
 def render_page(snapshot: dict[str, Any], site_version: str) -> str:
@@ -1294,6 +1353,7 @@ def render_page(snapshot: dict[str, Any], site_version: str) -> str:
         + "</details>"
     )
     body = [
+        _phone_table(policy_models),
         _score_table(policy_models, "score", "Policy scores", matrix_note, LEGEND),
         _score_table(
             policy_models,
