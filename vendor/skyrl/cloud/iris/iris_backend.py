@@ -18,10 +18,10 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 from urllib.parse import unquote, urlparse
 
@@ -77,23 +77,21 @@ OPTIONAL_PROVIDER_CREDENTIALS = (
     "TOGETHER_API_KEY",
 )
 # ── Per-cluster infra-env DEFAULTS (fill-gap belt for cluster-specific footguns) ──────────
-# Some clusters need a specific network/NCCL interface that a cluster-AGNOSTIC RL config
+# A cluster can need a specific network/NCCL interface that a cluster-agnostic RL config
 # won't (and shouldn't) carry. Fill it in here, keyed on the execution cluster, only if the
-# config's extra_env did not set it (lowest precedence — an explicit
-# value always wins). cw-rno2a: its host_network:true nodes expose IB/IPoIB (ibs*/ibp*) +
-# virtual ifaces, so NCCL AND Ray's raylet/GCS mis-detect the bootstrap interface and the
-# multi-node gang SILENTLY never forms (keep-6 2026-07-19: 6 arms idle-heartbeated 3.4h at
-# zero progress before this was diagnosed). Pin the bootstrap socket to the host ethernet PF
-# via the exclude pattern (value = cw-rno2a.yaml:128). No-op on cw-us-east-02a (auto-detect
-# already lands on the PF). Add a cluster row here rather than editing every RL config.
-# Do NOT add GLOO_SOCKET_IFNAME here with this value. Gloo does not accept
-# NCCL's `^exclude` syntax — it wants a literal interface name and fails with
-# `Unable to find address for: ^ibs` at engine init. Gloo picking loopback on
-# multi-node gangs is still an open problem; the fix needs a real interface
-# name, which differs per node, so the exclusion trick does not transfer.
-CLUSTER_INFRA_ENV_DEFAULTS: dict[str, dict[str, str]] = {
-    "cw-rno2a": {"NCCL_SOCKET_IFNAME": "^ibs,ibp,lo,docker,veth,cilium,lxc"},
-}
+# config's extra_env did not set it (lowest precedence — an explicit value always wins).
+# cw-rno2a's host_network nodes expose IB/IPoIB (ibs*/ibp*) and virtual interfaces, so NCCL
+# and Ray's raylet/GCS mis-detect the bootstrap interface and a multi-node gang silently
+# never forms. Pin the bootstrap socket to the host ethernet PF with the exclude pattern.
+# No-op on cw-us-east-02a, where auto-detection already lands on the PF. Add a cluster row
+# here rather than editing every RL config.
+# Do NOT add GLOO_SOCKET_IFNAME here with this value. Gloo does not accept NCCL's
+# `^exclude` syntax, wants a literal interface name, and fails with
+# `Unable to find address for: ^ibs` at engine init. Gloo picking loopback on multi-node
+# gangs needs a real per-node interface name, so the exclusion trick does not transfer.
+CLUSTER_INFRA_ENV_DEFAULTS: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {"cw-rno2a": MappingProxyType({"NCCL_SOCKET_IFNAME": "^ibs,ibp,lo,docker,veth,cilium,lxc"})}
+)
 FR_SLUG_ENV_VARS = ("TORCH_NCCL_DEBUG_INFO_TEMP_FILE", "TORCH_FR_DUMP_TEMP_FILE")
 # Leave the remainder of live allocatable RAM and disk to kubelet, daemonsets,
 # and filesystem overhead.
@@ -341,6 +339,24 @@ class SecretDelivery:
     environment: dict[str, str] = field(default_factory=dict, repr=False)
 
 
+@dataclass(frozen=True)
+class _NameSplit:
+    """Launch names split into OpenBao-inherited refs and names resolved locally."""
+
+    inherited: tuple[str, ...]
+    local: tuple[str, ...]
+
+
+def _split_inherited(names: Sequence[str]) -> _NameSplit:
+    """Split deduplicated names by whether this process received them through an OpenBao ref."""
+    managed = openbao_managed_secret_names()
+    ordered = tuple(dict.fromkeys(names))
+    return _NameSplit(
+        inherited=tuple(name for name in ordered if name in managed),
+        local=tuple(name for name in ordered if name not in managed),
+    )
+
+
 def _refuse_value_delivery(name: str) -> None:
     """Refuse to copy a locally supplied credential into a child job."""
     if get_job_info() is not None:
@@ -352,23 +368,10 @@ def _refuse_value_delivery(name: str) -> None:
 
 
 def _deliver_credentials(names: Sequence[str], *, required: bool) -> SecretDelivery:
-    """Split credential names into inherited OpenBao refs and locally obtained values.
-
-    Iris materializes an OpenBao ref's keys under ``/run/rigging/secrets`` and records
-    them in ``.openbao-secret-names``. A non-isolated child inherits the parent's
-    ``secret_refs`` and re-fetches those keys itself, so reading a fetched value here
-    and putting it in the child environment would store the credential in Iris job
-    state again. Only credentials this process obtained locally (a workstation
-    ``RIGGING_SECRETS_DIR`` or environment) are submitted as values, and only for a
-    top-level launch, where Iris applies its own insecure-secret gate.
-    """
-    managed = openbao_managed_secret_names()
+    """Deliver credentials through an inherited OpenBao ref, or by value for a top-level launch."""
+    split = _split_inherited(names)
     values: dict[str, str] = {}
-    inherited: list[str] = []
-    for name in dict.fromkeys(names):
-        if name in managed:
-            inherited.append(name)
-            continue
+    for name in split.local:
         value = get_secret(name)
         if not value:
             if required:
@@ -376,20 +379,16 @@ def _deliver_credentials(names: Sequence[str], *, required: bool) -> SecretDeliv
             continue
         _refuse_value_delivery(name)
         values[name] = value
-    return SecretDelivery(values=values, inherited=tuple(inherited))
+    return SecretDelivery(values=values, inherited=split.inherited)
 
 
 def _forwarded_environment(names: Sequence[str]) -> SecretDelivery:
     """Split ``--forward-env`` names into inherited refs, secret values, and ordinary env vars."""
-    managed = openbao_managed_secret_names()
+    split = _split_inherited(names)
     mounted = set(list_secret_names())
     values: dict[str, str] = {}
-    inherited: list[str] = []
     environment: dict[str, str] = {}
-    for name in dict.fromkeys(names):
-        if name in managed:
-            inherited.append(name)
-            continue
+    for name in split.local:
         value = get_secret(name)
         if value is None:
             raise ValueError(f"Missing forwarded environment variable: {name}")
@@ -398,7 +397,18 @@ def _forwarded_environment(names: Sequence[str]) -> SecretDelivery:
             values[name] = value
         else:
             environment[name] = value
-    return SecretDelivery(values=values, inherited=tuple(inherited), environment=environment)
+    return SecretDelivery(values=values, inherited=split.inherited, environment=environment)
+
+
+def _merge_deliveries(*deliveries: SecretDelivery) -> SecretDelivery:
+    """Combine deliveries; a later source wins a repeated value and env name."""
+    values: dict[str, str] = {}
+    environment: dict[str, str] = {}
+    for delivery in deliveries:
+        values.update(delivery.values)
+        environment.update(delivery.environment)
+    inherited = tuple(dict.fromkeys(name for delivery in deliveries for name in delivery.inherited))
+    return SecretDelivery(values=values, inherited=inherited, environment=environment)
 
 
 class IrisBackend:
@@ -659,8 +669,7 @@ def _load_cluster_config(cluster_config: str) -> dict[str, Any]:
 @dataclass(frozen=True)
 class TaskSettings:
     environment: dict[str, str]
-    secrets: dict[str, str] = field(default_factory=dict, repr=False)
-    inherited_secret_names: tuple[str, ...] = ()
+    delivery: SecretDelivery = field(default_factory=SecretDelivery)
     egress_allow: tuple[str, ...] = ()
 
 
@@ -703,8 +712,7 @@ def config_task_settings(config: DictConfig) -> TaskSettings:
     delivery = _deliver_credentials(credential_names, required=True)
     return TaskSettings(
         environment=out,
-        secrets=delivery.values,
-        inherited_secret_names=delivery.inherited,
+        delivery=delivery,
         egress_allow=tuple(dict.fromkeys(domains)),
     )
 
@@ -796,17 +804,12 @@ def task_environment(
         env_vars["OT_AGENT_IRIS_RENDEZVOUS_DIR"] = args.rendezvous_dir
     provider_credentials = _deliver_credentials(OPTIONAL_PROVIDER_CREDENTIALS, required=False)
     forwarded_credentials = _forwarded_environment(forward_env)
-    secrets = {**task_settings.secrets, **provider_credentials.values, **forwarded_credentials.values}
-    env_vars.update(forwarded_credentials.environment)
-    inherited_secret_names = tuple(
-        dict.fromkeys(
-            (*task_settings.inherited_secret_names, *provider_credentials.inherited, *forwarded_credentials.inherited)
-        )
-    )
-    if inherited_secret_names:
-        print(f"[rl-iris] Secrets via inherited OpenBao refs: {', '.join(inherited_secret_names)}", flush=True)
+    delivery = _merge_deliveries(task_settings.delivery, provider_credentials, forwarded_credentials)
+    env_vars.update(delivery.environment)
+    if delivery.inherited:
+        print(f"[rl-iris] Secrets via inherited OpenBao refs: {', '.join(delivery.inherited)}", flush=True)
     env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
-    return TaskEnvironment(env_vars=env_vars, secrets=secrets)
+    return TaskEnvironment(env_vars=env_vars, secrets=delivery.values)
 
 
 def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ...] = ()) -> LaunchOutcome:

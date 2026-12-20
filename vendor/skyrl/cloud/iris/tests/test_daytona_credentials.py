@@ -7,7 +7,7 @@ import pytest
 import yaml
 from omegaconf import OmegaConf
 from rigging.redaction import is_credential_env_var
-from rigging.secrets import SecretBehavior
+from rigging.secrets import OPENBAO_MANAGED_SECRET_NAMES_FILENAME, SecretBehavior
 from shellbox.deployment import DAYTONA_EGRESS
 
 import cloud.iris.iris_backend as launcher
@@ -58,7 +58,7 @@ def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(
     monkeypatch.setenv("UNRELATED_SECRET", "do-not-forward")
     settings = launcher.config_task_settings(config)
     assert settings.environment == {"SETTING": "1"}
-    assert settings.secrets == ({} if export else {"JUDGE_TEST_KEY": "secret-at-submission"})
+    assert settings.delivery.values == ({} if export else {"JUDGE_TEST_KEY": "secret-at-submission"})
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("JUDGE_TEST_KEY")
     if export:
@@ -87,7 +87,7 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
     monkeypatch.setenv("DAYTONA_RL_API_KEY", "rl-credential")
     monkeypatch.setenv("EVAL_ORG_KEY", "eval-credential")
     monkeypatch.setenv("DAYTONA_API_KEY", "generic-credential")
-    assert launcher.config_task_settings(config).secrets == {
+    assert launcher.config_task_settings(config).delivery.values == {
         "DAYTONA_RL_API_KEY": "rl-credential",
         "EVAL_ORG_KEY": "eval-credential",
     }
@@ -140,7 +140,7 @@ def _mount_secrets(tmp_path, monkeypatch, values, *, openbao=()):
     for name, value in values.items():
         (tmp_path / name).write_text(value)
     if openbao:
-        (tmp_path / ".openbao-secret-names").write_text("\n".join(openbao) + "\n")
+        (tmp_path / OPENBAO_MANAGED_SECRET_NAMES_FILENAME).write_text("\n".join(openbao) + "\n")
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
 
 
@@ -173,8 +173,8 @@ def test_child_task_settings_inherit_openbao_fetched_credential(tmp_path, monkey
 
     settings = launcher.config_task_settings(_daytona_config())
 
-    assert settings.secrets == {}
-    assert settings.inherited_secret_names == ("DAYTONA_RL_API_KEY",)
+    assert settings.delivery.values == {}
+    assert settings.delivery.inherited == ("DAYTONA_RL_API_KEY",)
 
 
 def test_child_task_settings_refuse_locally_mounted_credential(tmp_path, monkeypatch):
@@ -240,7 +240,7 @@ def test_child_environment_forwards_plain_env_and_inherits_credentials(tmp_path,
     assert environment.env_vars["MARIN_TEMP_PREFIX"] == "gs://marin-temp"
 
 
-def test_child_launch_refuses_unmanaged_forwarded_credential(tmp_path, monkeypatch):
+def test_in_job_backend_refuses_unmanaged_forwarded_credential(tmp_path, monkeypatch):
     monkeypatch.delenv("EXTRA_API_KEY", raising=False)
     _mount_secrets(tmp_path, monkeypatch, {"EXTRA_API_KEY": "extra-credential"})
     _child_job(monkeypatch)
