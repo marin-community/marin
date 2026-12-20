@@ -151,6 +151,8 @@ def tokenized(
     sample_count: int | None = None,
     tags: Sequence[str] = (),
     resources: ResourceConfig | None = None,
+    worker_resources: ResourceConfig | None = None,
+    levanter_batch_size: int | None = None,
 ) -> ArtifactStep[TokenizedCache]:
     """A tokenized-dataset handle.
 
@@ -163,6 +165,10 @@ def tokenized(
     to the ambient :class:`~marin.execution.build_context.BuildContext` when omitted — but a large
     corpus should pin an explicit calendar version, since a mutable (``dev``) tokenize rebuilds the
     whole cache on every run.
+
+    ``worker_resources`` and ``levanter_batch_size`` override the tokenize config's per-worker
+    footprint; raise them for corpora whose documents are larger than a default worker can hold in
+    memory. Leave both unset to keep the config defaults, which is what every existing handle does.
     """
     version = resolve_version(name, version)
     if sum(x is not None for x in (source, paths, raw)) != 1:
@@ -171,6 +177,11 @@ def tokenized(
         raise ValueError(f"{name}: raw and glob must be given together")
 
     fmt = TextLmDatasetFormat(text_key=text_key)
+    overrides: dict[str, object] = {}
+    if worker_resources is not None:
+        overrides["worker_resources"] = worker_resources
+    if levanter_batch_size is not None:
+        overrides["levanter_batch_size"] = levanter_batch_size
 
     def build_config(ctx: StepContext) -> TokenizeConfigBase:
         if source is not None and _looks_like_hf_id(source):
@@ -181,6 +192,7 @@ def tokenized(
                 format=fmt,
                 sample_count=sample_count,
                 tags=[*tags],
+                **overrides,
             )
         if raw is not None:
             resolved = [f"{ctx.artifact_path(raw)}/{glob}"]
@@ -196,6 +208,7 @@ def tokenized(
             format=fmt,
             sample_count=sample_count,
             tags=[*tags],
+            **overrides,
         )
 
     return ArtifactStep(
