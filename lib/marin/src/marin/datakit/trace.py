@@ -240,7 +240,7 @@ def build_response_index(responses: Sequence[Response], config: TraceConfig) -> 
         hashed_starts = word_starts[word_starts <= len(tokens) - k]
         keys.append(_kgram_hashes(tokens, k)[hashed_starts])
         owners.extend((number, start) for start in hashed_starts.tolist())
-    all_keys = np.concatenate(keys)
+    all_keys = np.concatenate(keys) if keys else np.zeros(0, dtype=np.uint64)
     order = np.argsort(all_keys, kind="stable")
     prefilter = np.zeros(1 << _PREFILTER_BITS, dtype=bool)
     prefilter[all_keys >> np.uint64(64 - _PREFILTER_BITS)] = True
@@ -313,12 +313,13 @@ def _scan_block(documents: list[CorpusDocument], index: ResponseIndex, state: Tr
             matches = state.positions[(response_number, start)]
             matches.longest = max(matches.longest, match_length)
             matches.occurrences[span_length] += 1
-            sample = matches.samples.setdefault(span_length, [])
-            occurrence = Occurrence(document.store, document.row, offset)
-            draw = (occurrence_priority(*occurrence), occurrence)
-            if len(sample) < config.sample_size or draw < sample[-1]:
-                bisect.insort(sample, draw)
-                del sample[config.sample_size :]
+            if config.sample_size > 0:
+                sample = matches.samples.setdefault(span_length, [])
+                occurrence = Occurrence(document.store, document.row, offset)
+                draw = (occurrence_priority(*occurrence), occurrence)
+                if len(sample) < config.sample_size or draw < sample[-1]:
+                    bisect.insort(sample, draw)
+                    del sample[config.sample_size :]
             best_key = (response_number, start, document_number)
             document_best[best_key] = max(document_best.get(best_key, 0), span_length)
     for (response_number, start, document_number), span_length in document_best.items():

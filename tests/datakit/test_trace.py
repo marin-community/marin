@@ -206,3 +206,29 @@ def test_trace_corpus_sharded_in_any_order_matches_single_scan(shard_count: int)
         traced = trace_corpus(Dataset.from_list(shards).flat_map(lambda shard: shard), responses, config, ctx)
 
     assert traced == _trace(documents, responses, config)
+
+
+def test_count_only_trace_finds_the_same_spans_without_samples():
+    documents, responses = _random_corpus(seed=7, longest_piece=14)
+    config = _random_config(min_span_length=2)
+
+    sampled = _trace(documents, responses, config)
+    counted = _trace(documents, responses, dataclasses.replace(config, sample_size=0))
+
+    assert counted == [
+        dataclasses.replace(
+            t,
+            spans=[dataclasses.replace(s, sample=()) for s in t.spans],
+            selected=[dataclasses.replace(s, sample=()) for s in t.selected],
+        )
+        for t in sampled
+    ]
+
+
+def test_trace_of_no_responses_is_empty():
+    documents, _ = _random_corpus(seed=7, longest_piece=14)
+    config = _random_config(min_span_length=2)
+
+    assert _trace(documents, [], config) == []
+    with ZephyrContext(name="trace-test") as ctx:
+        assert trace_corpus(Dataset.from_list(documents), [], config, ctx) == []
