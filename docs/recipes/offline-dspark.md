@@ -52,11 +52,15 @@ Marin input directory ends in its fixed version.
   "data": "s3://<regional-bucket>/<chat-mix>/<version>",
   "max_steps": 100,
   "teacher_replicas": 2,
-  "trainer_ranks": 2
+  "trainer_ranks": 2,
+  "draft_layers": 3,
+  "draft_intermediate_size": null
 }
 ```
 
-The recipe accepts `max_sequence_length` (default 32,768 tokens),
+`draft_layers` and `draft_intermediate_size` set the draft's shape and are required;
+a `null` width uses 1.5 times the teacher's hidden size. The recipe also accepts
+`markov_rank` (default 256), `max_sequence_length` (default 32,768 tokens),
 `max_anchors` (default 12,288) and `seed` (default 42). Set `MARIN_PREFIX` to a
 durable regional output prefix and `RECIPE_URI` to the stored recipe.
 
@@ -158,11 +162,6 @@ Qwen3 layers and a 6,144-wide FFN. It uses the same teacher, data, vocabulary,
 and training budget as `mochi-agentic-50m` and publishes a separate checkpoint.
 Both drafts share one prepared Arrow artifact and the same teacher activation
 cache, because the cache does not depend on the draft shape.
-
-A JSON recipe for either teacher sets the draft shape with `draft_layers` and
-`draft_intermediate_size`. Set `draft_intermediate_size` to `null` for the default
-width of 1.5 times the hidden size. `markov_rank` sets the Markov head's rank and
-defaults to 256.
 Mochi's one-rack RL presets use the qualified two-layer export from the interleaved
 50M mix. [Mochi RL launch defaults](../references/rl-launching.md)
 
