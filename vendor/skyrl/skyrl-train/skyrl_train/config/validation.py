@@ -37,6 +37,9 @@ def validate_megatron_config(cfg: DictConfig):
     assert cfg.generator.weight_sync_backend == "nccl", "only nccl is supported for megatron weight sync"
 
     policy = cfg.trainer.policy
+    if policy.megatron_config.get("offload_master_weights_during_backward", False):
+        if str(policy.optimizer_config.optimizer).lower() != "muonh":
+            raise ValueError("offload_master_weights_during_backward requires MuonH")
     projection_chunk = policy.megatron_config.get("output_projection_chunk_size")
     profile = policy.megatron_config.get("memory_profile", {})
     if projection_chunk is not None:

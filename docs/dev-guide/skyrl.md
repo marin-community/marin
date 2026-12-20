@@ -215,6 +215,13 @@ policy. It trades host memory and device-to-host/host-to-device copies for GPU
 headroom; update time can increase. It cannot be combined with Megatron's other
 activation-offload modes.
 
+MuonH can also store its FP32 master weights on the host during the policy
+forward and backward passes. Set
+`trainer.policy.megatron_config.offload_master_weights_during_backward=true`
+to free device memory during those passes. The optimizer restores those weights
+to the GPU before it applies the update. This storage option is independent of
+activation offload and momentum offload.
+
 ## Hero EP MuonH
 
 Set `trainer.policy.optimizer_config.optimizer: MuonH` and

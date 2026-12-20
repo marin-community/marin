@@ -378,7 +378,8 @@ def test_grug_megatron_eval_forward_is_independent_of_peer_rank_batch(
         ray.shutdown()
 
 
-def test_grug_megatron_pp2_train_step_updates_weights_and_exports(tmp_path):
+@pytest.mark.parametrize("optimizer", ["adam", "muonh"])
+def test_grug_megatron_pp2_train_step_updates_weights_and_exports(tmp_path, optimizer):
     world_size = 2
     require_hoppers(world_size)
     model_path = tmp_path / "model"
@@ -389,13 +390,17 @@ def test_grug_megatron_pp2_train_step_updates_weights_and_exports(tmp_path):
     names = [*PARAMETER_NAMES, *BIAS_NAMES]
     original = GrugMoeForCausalLM.from_pretrained(model_path, dtype=torch.float32).state_dict()
     results = []
-    for checkpoint_cpu_offload in (False, True):
+    for offload in (False, True):
         cfg = _config(str(model_path), world_size=world_size, pp=2, ep=1)
-        with open_dict(cfg.trainer.policy.megatron_config.transformer_config_kwargs):
-            cfg.trainer.policy.megatron_config.transformer_config_kwargs.grug_checkpoint_cpu_offload = (
-                checkpoint_cpu_offload
-            )
-        export_dir = tmp_path / ("checkpoint_cpu" if checkpoint_cpu_offload else "device")
+        megatron = cfg.trainer.policy.megatron_config
+        cfg.trainer.policy.optimizer_config.optimizer = optimizer
+        if optimizer == "muonh":
+            cfg.trainer.policy.optimizer_config.weight_decay = 0.0
+            megatron.offload_master_weights_during_backward = offload
+        else:
+            with open_dict(megatron.transformer_config_kwargs):
+                megatron.transformer_config_kwargs.grug_checkpoint_cpu_offload = offload
+        export_dir = tmp_path / ("host" if offload else "device")
         initialize_ray(cfg)
         try:
             policy = _init_policy(cfg, world_size)
