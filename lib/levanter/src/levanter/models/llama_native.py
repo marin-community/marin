@@ -32,6 +32,7 @@ from levanter.layers.rotary_native import apply_rotary
 from levanter.layers.scan_checkpoint import ScanCheckpointSpec
 from levanter.layers.stacked import ArrayStacked
 from levanter.utils.activation import ActivationFunctionEnum, JaxActivationFunction
+from levanter.utils.profiling import named_call
 
 
 _HF_TOKEN_EMBEDDING_WEIGHT_KEY = "model.embed_tokens.weight"
@@ -212,7 +213,7 @@ class NativeLlamaAttention(eqx.Module):
             sharding,
         )
 
-    @jax.named_call
+    @named_call
     def __call__(
         self,
         x: Float[Array, "B S D"],
@@ -304,10 +305,10 @@ class NativeLlamaMlp(eqx.Module):
             sharding,
         )
 
-    @jax.named_call
     def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
         return self.forward(x, sharding=self.sharding)
 
+    @named_call(name="NativeLlamaMlp")
     def forward(
         self,
         x: Float[Array, "B S D"],
@@ -341,7 +342,7 @@ class NativeLlamaBlock(eqx.Module):
             config.init_norm(config.hidden_dim, sharding.norm_storage) if config.hybrid_norm else None,
         )
 
-    @jax.named_call
+    @named_call
     def __call__(
         self,
         x: Float[Array, "B S D"],
@@ -424,7 +425,7 @@ class NativeLlamaModel(eqx.Module):
             sharding,
         )
 
-    @jax.named_call
+    @named_call
     def activations(
         self,
         tokens: Int[Array, "B S"],
