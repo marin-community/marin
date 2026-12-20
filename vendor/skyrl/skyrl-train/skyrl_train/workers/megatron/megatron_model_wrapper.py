@@ -297,6 +297,7 @@ class MegatronModelWrapper:
         )
 
         device = sequences.device
+        rollout_routed_experts = rollout_routed_experts.to(device=device)
         dense, mask_BS = dense_replay_targets(rollout_routed_experts, batch_size, seq_len, num_actions)
         prediction_BS = torch.zeros_like(mask_BS)
         prediction_window = slice(seq_len - num_actions - 1, seq_len - 1)
