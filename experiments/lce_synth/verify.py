@@ -25,6 +25,7 @@ MAX_ANSWER_TOKENS = 512
 MAX_REFERENCE_ANSWER_TOKENS = 96
 SPAN_ANSWER_KINDS = frozenset({"span", "record_ref", "short_span"})
 POSITION_LEAK_PATTERN = re.compile(r"\b(turn|message|index|offset)\s+\d+", re.IGNORECASE)
+IDENTIFIER_BREAK_PATTERN = re.compile(r"[:([\s]")
 
 
 @dataclass(frozen=True)
@@ -83,7 +84,7 @@ def verify_sample(plan: SamplePlan, counter: TokenCounter, *, token_ids: Sequenc
     if plan.answer_kind == "span" and span_hits != 1:
         raise AssertionError(f"{plan.family}: quoted answer appears {span_hits} times, expected once")
     if plan.answer_kind == "record_ref":
-        identifier = re.split(r"[:\s]", answer_body.split("\n")[0], maxsplit=1)[0]
+        identifier = _answer_identifier(answer_body)
         if identifier not in text:
             raise AssertionError(f"{plan.family}: answer identifier {identifier!r} does not appear in the conversation")
 
@@ -114,6 +115,12 @@ def _assert_answer_lives_in_needle_text(plan: SamplePlan, answer_body: str, span
         for identifier in ids:
             if not any(identifier in span for span in spans):
                 raise AssertionError(f"{plan.family}: answer id {identifier!r} is not in any needle span")
+
+
+def _answer_identifier(answer_body: str) -> str:
+    """The leading identifier of an answer's first line, e.g. ``TKT-4F91C2``."""
+    first_line = answer_body.split("\n")[0]
+    return IDENTIFIER_BREAK_PATTERN.split(first_line, maxsplit=1)[0]
 
 
 def rank_correlation(values: list[float], ranks: list[float]) -> float:

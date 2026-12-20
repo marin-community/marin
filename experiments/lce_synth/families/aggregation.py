@@ -55,10 +55,8 @@ def build(
     rng: random.Random,
     *,
     target_tokens: int,
-    knobs: dict[str, Any],
     subfamily: str,
     seed: int,
-    hash_value: str,
 ) -> SamplePlan:
     subject = rng.choice(ctx.subject_pool)
     metric, decoy_metric = rng.sample(vocab.METRIC_NAMES, 2)

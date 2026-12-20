@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import random
 import subprocess
 from collections.abc import Sequence
@@ -32,6 +33,8 @@ from experiments.lce_synth.plan import SamplePlan, messages_from
 from experiments.lce_synth.text import HFTokenCounter, flatten_turns
 from experiments.lce_synth.verify import rank_correlation, verify_sample
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_SEED = 20261219
 # ~1000 samples per family. The 1M bucket carries fewer samples per family because
 # it costs 20x a 32k sample; the band is still represented.
@@ -49,7 +52,7 @@ PREVIEW_COUNT = 3
 
 @dataclass(frozen=True)
 class ShardTask:
-    """One ``(family, target length)`` cell of the smoke."""
+    """One ``(family, target length)`` cell: the unit a worker builds and writes."""
 
     family: str
     target_tokens: int
@@ -145,7 +148,8 @@ def generator_git_sha() -> str:
         return subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=True
         ).stdout.strip()
-    except (FileNotFoundError, subprocess.CalledProcessError):
+    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+        logger.warning("recording generator_git_sha as unknown: %s", exc)
         return "unknown"
 
 
@@ -157,6 +161,52 @@ def sample_seed(task: ShardTask, *, split: str, index: int, attempt: int) -> int
 def sample_id(manifest: dict[str, Any]) -> str:
     canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:32]
+
+
+def _encode_sample(counter: HFTokenCounter, plan: SamplePlan) -> np.ndarray:
+    return np.asarray(counter.encode(flatten_turns(plan.turns)), dtype=np.int32)
+
+
+def _decon_hits(checker: DeconChecker | None, token_ids: np.ndarray, *, task: ShardTask, index: int) -> dict[str, int]:
+    """Hits per eval manifest, or a hard failure: a hit in generator text is a leak."""
+    hits = checker.check_ids(token_ids) if checker is not None else {}
+    if any(hits.values()):
+        raise AssertionError(
+            f"{task.name}: generated sample {index} matches an eval shingle: {hits}. "
+            "This is a template or vocabulary leak, not a sampling artifact."
+        )
+    return hits
+
+
+@dataclass
+class ShardTally:
+    """What the builder rejected and the per-family diagnostics the summary reports."""
+
+    seen: set[tuple[str, str]] = field(default_factory=set)
+    out_of_band: int = 0
+    duplicate_rejects: int = 0
+    answer_ordinals: list[int] = field(default_factory=list)
+    needle_lengths: list[tuple[int, int]] = field(default_factory=list)
+    band_of_answer: list[int] = field(default_factory=list)
+    decon_hits: dict[str, int] = field(default_factory=dict)
+
+    def record(self, plan: SamplePlan, hits: dict[str, int]) -> None:
+        self.seen.add((plan.question, plan.answer[:96]))
+        self.needle_lengths.extend((needle.ordinal, len(needle.span)) for needle in plan.needles)
+        for name, count in hits.items():
+            self.decon_hits[name] = self.decon_hits.get(name, 0) + count
+        self._record_answer_position(plan)
+
+    def _record_answer_position(self, plan: SamplePlan) -> None:
+        """Ordinal and position-band evidence; only instance recall has an answer ordinal."""
+        if "answer_ordinal" not in plan.derivation:
+            return
+        ordinal = int(plan.derivation["answer_ordinal"])
+        needle = plan.needles[ordinal - 1]
+        self.answer_ordinals.append(ordinal)
+        self.band_of_answer.append(
+            min(POSITION_BANDS - 1, needle.turn_index * POSITION_BANDS // max(1, len(plan.turns)))
+        )
 
 
 def build_shard(
@@ -171,54 +221,30 @@ def build_shard(
     """Build and verify every sample in one shard."""
     low = int(task.target_tokens * (1 - LENGTH_TOLERANCE))
     high = int(task.target_tokens * (1 + LENGTH_TOLERANCE))
-    seen: set[tuple[str, str]] = set()
     result = ShardResult(task=task, split=ctx.split)
-    out_of_band = 0
-    duplicate_rejects = 0
-    answer_ordinals: list[int] = []
-    needle_lengths: list[tuple[int, int]] = []
-    band_of_answer: list[int] = []
-    decon_hits_total: dict[str, int] = {}
+    tally = ShardTally()
 
     for index in range(task.count):
         for attempt in range(MAX_ATTEMPTS):
             seed = sample_seed(task, split=ctx.split, index=index, attempt=attempt)
-            rng = random.Random(seed)
             plan = build_sample(
                 family=task.family,
                 ctx=ctx,
-                rng=rng,
+                rng=random.Random(seed),
                 target_tokens=task.target_tokens,
                 seed=seed,
             )
-            text = flatten_turns(plan.turns)
-            token_ids = np.asarray(counter.encode(text), dtype=np.int32)
+            token_ids = _encode_sample(counter, plan)
             if not low <= token_ids.size <= high:
-                out_of_band += 1
+                tally.out_of_band += 1
                 continue
             verification = verify_sample(plan, counter, token_ids=token_ids)
-            signature = (plan.question, plan.answer[:96])
-            if signature in seen:
-                duplicate_rejects += 1
+            if (plan.question, plan.answer[:96]) in tally.seen:
+                tally.duplicate_rejects += 1
                 continue
-            hits = checker.check_ids(token_ids) if checker is not None else {}
-            for name, count in hits.items():
-                decon_hits_total[name] = decon_hits_total.get(name, 0) + count
-            if any(hits.values()):
-                raise AssertionError(
-                    f"{task.name}: generated sample {index} matches an eval shingle: {hits}. "
-                    "This is a template or vocabulary leak, not a sampling artifact."
-                )
-            seen.add(signature)
+            hits = _decon_hits(checker, token_ids, task=task, index=index)
             result.rows.append(_row(plan, token_ids.size, verification.answer_tokens, hits, git_sha, generated_at))
-            if "answer_ordinal" in plan.derivation and task.family == "instance_recall":
-                answer_ordinals.append(int(plan.derivation["answer_ordinal"]))
-            for needle in plan.needles:
-                needle_lengths.append((needle.ordinal, len(needle.span)))
-            if plan.needles and task.family == "instance_recall" and "answer_ordinal" in plan.derivation:
-                answer_needle = plan.needles[int(plan.derivation["answer_ordinal"]) - 1]
-                band = min(POSITION_BANDS - 1, answer_needle.turn_index * POSITION_BANDS // max(1, len(plan.turns)))
-                band_of_answer.append(band)
+            tally.record(plan, hits)
             break
         else:
             raise RuntimeError(f"{task.name}: sample {index} failed to land in band after {MAX_ATTEMPTS} attempts")
@@ -226,14 +252,9 @@ def build_shard(
     result.stats = _stats(
         task,
         result.rows,
-        out_of_band=out_of_band,
-        duplicate_rejects=duplicate_rejects,
-        answer_ordinals=answer_ordinals,
-        needle_lengths=needle_lengths,
-        band_of_answer=band_of_answer,
+        tally,
         ctx=ctx,
         checker=checker,
-        decon_hits_total=decon_hits_total,
     )
     return result
 
@@ -273,7 +294,7 @@ def _row(
         answer=plan.answer,
         question=plan.question,
         manifest=json.dumps(manifest),
-        haystack_provider=str(plan.haystack.get("provider", "generated")),
+        haystack_provider=plan.haystack.provider,
         generator_git_sha=git_sha,
     )
 
@@ -281,15 +302,10 @@ def _row(
 def _stats(
     task: ShardTask,
     rows: list[SampleRow],
+    tally: ShardTally,
     *,
-    out_of_band: int,
-    duplicate_rejects: int,
-    answer_ordinals: list[int],
-    needle_lengths: list[tuple[int, int]],
-    band_of_answer: list[int],
     ctx: FamilyContext,
     checker: DeconChecker | None,
-    decon_hits_total: dict[str, int],
 ) -> ShardStats:
     tokens = np.asarray([row.actual_tokens for row in rows], dtype=np.int64)
     answers = np.asarray([row.answer_tokens for row in rows], dtype=np.int64)
@@ -297,15 +313,15 @@ def _stats(
     for row in rows:
         subfamilies[row.subfamily] = subfamilies.get(row.subfamily, 0) + 1
     ordinal_histogram: dict[int, int] = {}
-    for ordinal in answer_ordinals:
+    for ordinal in tally.answer_ordinals:
         ordinal_histogram[ordinal] = ordinal_histogram.get(ordinal, 0) + 1
     band_histogram: dict[int, int] = {}
-    for band in band_of_answer:
+    for band in tally.band_of_answer:
         band_histogram[band] = band_histogram.get(band, 0) + 1
-    if needle_lengths:
+    if tally.needle_lengths:
         correlation = rank_correlation(
-            [float(ordinal) for ordinal, _ in needle_lengths],
-            [float(length) for _, length in needle_lengths],
+            [float(ordinal) for ordinal, _ in tally.needle_lengths],
+            [float(length) for _, length in tally.needle_lengths],
         )
     else:
         correlation = 0.0
@@ -328,15 +344,15 @@ def _stats(
             maximum=int(answers.max()) if rows else 0,
         ),
         subfamilies=subfamilies,
-        out_of_band_rejects=out_of_band,
-        duplicate_rejects=duplicate_rejects,
+        out_of_band_rejects=tally.out_of_band,
+        duplicate_rejects=tally.duplicate_rejects,
         answer_ordinal_histogram={str(key): value for key, value in sorted(ordinal_histogram.items())},
         answer_position_band_histogram={str(key): value for key, value in sorted(band_histogram.items())},
         needle_length_ordinal_rank_correlation=correlation,
         haystack_provider=ctx.natural.source if ctx.natural is not None else "generated",
         decon_manifests=checker.names if checker is not None else [],
-        decon_hits=int(sum(decon_hits_total.values())),
-        decon_hits_by_eval=decon_hits_total,
+        decon_hits=int(sum(tally.decon_hits.values())),
+        decon_hits_by_eval=tally.decon_hits,
         vocab_version=vocab.VOCAB_VERSION,
     )
 

@@ -171,16 +171,20 @@ class DeconChecker:
             ):
                 gram_path = prefix_join(directory, SHINGLES_FILE)
                 meta_path = prefix_join(directory, MANIFEST_META_FILE)
-                if not StoragePath(gram_path).exists() or not StoragePath(meta_path).exists():
-                    continue
+                for required in (gram_path, meta_path):
+                    if not StoragePath(required).exists():
+                        raise ValueError(f"{name} manifest at {directory} is missing {required}")
                 meta = json.loads(StoragePath(meta_path).read_text())
-                if int(meta.get("ngram_size", NGRAM_SIZE)) != NGRAM_SIZE:
+                for key in ("ngram_size", "sample_mod"):
+                    if key not in meta:
+                        raise ValueError(f"{name} manifest at {directory} has no {key}")
+                if int(meta["ngram_size"]) != NGRAM_SIZE:
                     raise ValueError(
                         f"{name} manifest uses {meta['ngram_size']}-grams; this checker hashes {NGRAM_SIZE}"
                     )
                 with StoragePath(gram_path).open("rb") as handle:
                     grams = np.frombuffer(handle.read(), dtype=np.uint64)
-                loaded[name] = (grams, int(meta.get("sample_mod", SAMPLE_MOD)))
+                loaded[name] = (grams, int(meta["sample_mod"]))
         return cls(loaded)
 
     @property
@@ -204,13 +208,3 @@ class DeconChecker:
             matches = in_range & (manifest[np.minimum(positions, manifest.size - 1)] == grams)
             hits[name] = int(matches.sum())
         return hits
-
-
-def manifests_present(manifests_prefix: str) -> list[str]:
-    """List the eval names that have a frozen manifest under the prefix."""
-    names: set[str] = set()
-    for path in StoragePath(prefix_join(manifests_prefix, "*")).glob():
-        leaf = path.name
-        if "@" in leaf:
-            names.add(leaf.split("@", 1)[0])
-    return sorted(names)

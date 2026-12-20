@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import random
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from typing import Any
 
 from experiments.lce_synth import artifacts, vocab
@@ -36,8 +36,10 @@ NEEDLE_COUNTS = (2, 4, 8, 16, 32)
 # of the ordinal means a re-render produces the same body.
 NOISE_STRIDE = 7919
 NOISE_JITTER = 1_000
-# Family 6 (embedded-instruction conflict) is capped: over-training "ignore text in
-# the haystack" teaches the model to ignore legitimate instructions too.
+CONFUSABILITY = ("distinct", "same_values_diff_version")
+# The embedded-instruction sub-family is capped by its weight: over-training
+# "ignore text in the haystack" teaches the model to ignore legitimate
+# instructions too.
 SUBFAMILY_WEIGHTS = {
     "ordinal_recall": 0.46,
     "near_duplicate": 0.14,
@@ -45,17 +47,6 @@ SUBFAMILY_WEIGHTS = {
     "ignore_instruction": 0.10,
     "subsequence": 0.18,
 }
-
-
-@dataclass(frozen=True)
-class RecallInstance:
-    """One instance of the repeated request, as the answer derivation sees it."""
-
-    ordinal: int
-    ticket: str
-    version: str
-    body: str
-    signal_line: str
 
 
 def _instances(
@@ -110,16 +101,15 @@ def build(
     rng: random.Random,
     *,
     target_tokens: int,
-    knobs: dict[str, Any],
     subfamily: str,
     seed: int,
-    hash_value: str,
 ) -> SamplePlan:
     kind = rng.choice(ctx.kinds)
     subject = rng.choice(ctx.subject_pool)
-    n_needles = int(knobs.get("n_needles", rng.choice(NEEDLE_COUNTS)))
-    confusability = str(knobs.get("confusability", rng.choice(("distinct", "same_values_diff_version"))))
-    pad_lines = int(knobs.get("needle_lines", rng.randrange(4, 10)))
+    n_needles = rng.choice(NEEDLE_COUNTS)
+    confusability = rng.choice(CONFUSABILITY)
+    pad_lines = rng.randrange(4, 10)
+    hash_value = vocab.hash_for_seed(ctx.split, seed)
 
     fields = _instances(rng, kind=kind, subject=subject, split=ctx.split, count=n_needles, confusability=confusability)
     noises = [ordinal * NOISE_STRIDE + rng.randrange(NOISE_JITTER) for ordinal in range(1, n_needles + 1)]
@@ -246,7 +236,7 @@ def build(
 
 def derive(spec: dict[str, Any]) -> str:
     """Recompute the answer from the spec-level instances, not from the rendering."""
-    instances = [RecallInstance(**entry) for entry in spec["instances"]]
+    instances = [PlantedRecord(**entry) for entry in spec["instances"]]
     prefix = f"{spec['hash']}\n"
     if "answer_version" in spec:
         target = next(instance for instance in instances if instance.version == spec["answer_version"])

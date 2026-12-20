@@ -42,13 +42,41 @@ class Dependency:
 
 
 @dataclass(frozen=True)
+class Reachability:
+    """The source, hop budget and target of a reachability or closure question."""
+
+    source: str
+    depth: int
+    target: str = ""
+
+
+@dataclass(frozen=True)
+class WavePair:
+    """The two rollout waves whose intersection is the answer."""
+
+    first: list[str]
+    second: list[str]
+
+
+@dataclass(frozen=True)
+class Migration:
+    """The component list before and after the cutover."""
+
+    before: list[str]
+    after: list[str]
+
+
+GraphSpec = Reachability | WavePair | Migration
+
+
+@dataclass(frozen=True)
 class GraphQuery:
     """The question, its answer kind, any rendered payloads, and the spec-level facts."""
 
     question: str
     answer_kind: str
     payloads: tuple[tuple[str, str], ...]
-    spec: dict[str, Any]
+    spec: GraphSpec
 
 
 def _render_edges(*, ticket: str, cluster: str, revision: int, edges: Sequence[Dependency], pad: int) -> str:
@@ -61,13 +89,11 @@ def _render_edges(*, ticket: str, cluster: str, revision: int, edges: Sequence[D
 
 
 def _render_wave(*, ticket: str, wave: int, members: list[str]) -> str:
-    joined = ", ".join(members)
-    return f"rollout wave {wave} ({ticket}) components: {joined}"
+    return f"rollout wave {wave} ({ticket}) components: {', '.join(members)}"
 
 
 def _render_migration_log(*, ticket: str, phase: str, members: list[str]) -> str:
-    joined = ", ".join(members)
-    return f"migration note log {ticket} — {phase}: {joined}"
+    return f"migration note log {ticket} — {phase}: {', '.join(members)}"
 
 
 def _bfs(edges: Sequence[Dependency], source: str, depth: int) -> dict[str, int]:
@@ -109,73 +135,73 @@ def _plant_graph(rng: random.Random, ctx: FamilyContext) -> tuple[list[str], lis
     return nodes, edges
 
 
-def _graph_query(
-    rng: random.Random, split: str, subfamily: str, nodes: Sequence[str], edges: Sequence[Dependency]
+def _reachability_query(
+    rng: random.Random, subfamily: str, nodes: Sequence[str], edges: Sequence[Dependency]
 ) -> GraphQuery:
-    payloads: list[tuple[str, str]] = []
-    spec: dict[str, Any] = {}
-    if subfamily in ("reachability", "closure_size"):
-        depth = rng.randrange(1, 5)
-        source = rng.choice(nodes)
-        reachable = {node: hop for node, hop in _bfs(edges, source, depth).items() if node != source}
-        spec["source"] = source
-        spec["depth"] = depth
-        if subfamily == "closure_size":
-            return GraphQuery(
-                question=(
-                    f"How many components are reachable from {source} within {depth} hops through the recorded "
-                    f"dependency edges, not counting {source} itself? Answer with the integer only, then stop."
-                ),
-                answer_kind="int",
-                payloads=(),
-                spec=spec,
-            )
-        if reachable and rng.random() < 0.6:
-            target = rng.choice(sorted(reachable, key=lambda node: (reachable[node], node)))
-            spec["target"] = target
-            question = (
-                f"Using only the dependency edges recorded in this conversation, can {source} reach {target}? "
-                f"Answer yes or no, and if yes give the number of hops on the shortest path. Then stop."
-            )
-        else:
-            unreachable = [node for node in nodes if node != source and node not in reachable]
-            if not unreachable:
-                unreachable = [node for node in nodes if node != source]
-            target = rng.choice(unreachable)
-            spec["target"] = target
-            question = (
-                f"Using only the dependency edges recorded in this conversation, can {source} reach {target} "
-                f"within {depth} hops? Answer yes or no, then stop."
-            )
-        return GraphQuery(question=question, answer_kind="boolean_hops", payloads=(), spec=spec)
-
-    if subfamily == "set_intersection":
-        shared = rng.sample(nodes, rng.randrange(2, min(6, len(nodes))))
-        first_only = [node for node in rng.sample(nodes, min(len(nodes), len(shared) + 4)) if node not in shared]
-        second_only = [node for node in rng.sample(nodes, min(len(nodes), len(shared) + 4)) if node not in shared]
-        wave_one = shared + first_only
-        wave_two = shared + second_only
-        rng.shuffle(wave_one)
-        rng.shuffle(wave_two)
-        spec["waves"] = [sorted(wave_one), sorted(wave_two)]
-        for wave, members in ((1, wave_one), (2, wave_two)):
-            ticket = vocab.ticket_id(split, vocab.next_ticket_index(rng))
-            payloads.append((ticket, _render_wave(ticket=ticket, wave=wave, members=members)))
+    depth = rng.randrange(1, 5)
+    source = rng.choice(nodes)
+    reachable = {node: hop for node, hop in _bfs(edges, source, depth).items() if node != source}
+    if subfamily == "closure_size":
         return GraphQuery(
             question=(
-                "Which components appear in both rollout waves? List them as comma-separated identifiers, "
-                "or answer none. Then stop."
+                f"How many components are reachable from {source} within {depth} hops through the recorded "
+                f"dependency edges, not counting {source} itself? Answer with the integer only, then stop."
             ),
-            answer_kind="id_list",
-            payloads=tuple(payloads),
-            spec=spec,
+            answer_kind="int",
+            payloads=(),
+            spec=Reachability(source=source, depth=depth),
         )
+    if reachable and rng.random() < 0.6:
+        target = rng.choice(sorted(reachable, key=lambda node: (reachable[node], node)))
+        question = (
+            f"Using only the dependency edges recorded in this conversation, can {source} reach {target}? "
+            f"Answer yes or no, and if yes give the number of hops on the shortest path. Then stop."
+        )
+    else:
+        unreachable = [node for node in nodes if node != source and node not in reachable]
+        if not unreachable:
+            unreachable = [node for node in nodes if node != source]
+        target = rng.choice(unreachable)
+        question = (
+            f"Using only the dependency edges recorded in this conversation, can {source} reach {target} "
+            f"within {depth} hops? Answer yes or no, then stop."
+        )
+    return GraphQuery(
+        question=question,
+        answer_kind="boolean_hops",
+        payloads=(),
+        spec=Reachability(source=source, depth=depth, target=target),
+    )
 
+
+def _intersection_query(rng: random.Random, split: str, nodes: Sequence[str]) -> GraphQuery:
+    shared = rng.sample(nodes, rng.randrange(2, min(6, len(nodes))))
+    first_only = [node for node in rng.sample(nodes, min(len(nodes), len(shared) + 4)) if node not in shared]
+    second_only = [node for node in rng.sample(nodes, min(len(nodes), len(shared) + 4)) if node not in shared]
+    wave_one = shared + first_only
+    wave_two = shared + second_only
+    rng.shuffle(wave_one)
+    rng.shuffle(wave_two)
+    payloads = []
+    for wave, members in ((1, wave_one), (2, wave_two)):
+        ticket = vocab.ticket_id(split, vocab.next_ticket_index(rng))
+        payloads.append((ticket, _render_wave(ticket=ticket, wave=wave, members=members)))
+    return GraphQuery(
+        question=(
+            "Which components appear in both rollout waves? List them as comma-separated identifiers, "
+            "or answer none. Then stop."
+        ),
+        answer_kind="id_list",
+        payloads=tuple(payloads),
+        spec=WavePair(first=sorted(wave_one), second=sorted(wave_two)),
+    )
+
+
+def _difference_query(rng: random.Random, split: str, nodes: Sequence[str]) -> GraphQuery:
     before = rng.sample(nodes, rng.randrange(3, min(9, len(nodes))))
     dropped = rng.sample(before, rng.randrange(1, len(before)))
     after = [node for node in before if node not in dropped]
-    spec["before"] = sorted(before)
-    spec["after"] = sorted(after)
+    payloads = []
     for phase, members in (("before the cutover", before), ("after the cutover", after)):
         ticket = vocab.ticket_id(split, vocab.next_ticket_index(rng))
         payloads.append((ticket, _render_migration_log(ticket=ticket, phase=phase, members=members)))
@@ -186,7 +212,7 @@ def _graph_query(
         ),
         answer_kind="id_list",
         payloads=tuple(payloads),
-        spec=spec,
+        spec=Migration(before=sorted(before), after=sorted(after)),
     )
 
 
@@ -217,18 +243,21 @@ def build(
     rng: random.Random,
     *,
     target_tokens: int,
-    knobs: dict[str, Any],
     subfamily: str,
     seed: int,
-    hash_value: str,
 ) -> SamplePlan:
     nodes, edges = _plant_graph(rng, ctx)
-    query = _graph_query(rng, ctx.split, subfamily, nodes, edges)
+    if subfamily in ("reachability", "closure_size"):
+        query = _reachability_query(rng, subfamily, nodes, edges)
+    elif subfamily == "set_intersection":
+        query = _intersection_query(rng, ctx.split, nodes)
+    else:
+        query = _difference_query(rng, ctx.split, nodes)
     derivation: dict[str, Any] = {
         "nodes": nodes,
         "edges": [asdict(edge) for edge in edges],
         "subfamily": subfamily,
-        **query.spec,
+        "spec": asdict(query.spec),
     }
     answer = derive(derivation)
 
@@ -303,19 +332,18 @@ def derive(spec: dict[str, Any]) -> str:
     """Recompute the answer from the planted graph or lists."""
     subfamily = spec["subfamily"]
     if subfamily in ("reachability", "closure_size"):
+        query = Reachability(**spec["spec"])
         edges = [Dependency(**entry) for entry in spec["edges"]]
-        reachable = {
-            node: hop for node, hop in _bfs(edges, spec["source"], spec["depth"]).items() if node != spec["source"]
-        }
+        reachable = {node: hop for node, hop in _bfs(edges, query.source, query.depth).items() if node != query.source}
         if subfamily == "closure_size":
             return str(len(reachable))
-        target = spec["target"]
-        if target in reachable:
-            return f"yes, {reachable[target]} hops"
+        if query.target in reachable:
+            return f"yes, {reachable[query.target]} hops"
         return "no"
     if subfamily == "set_intersection":
-        first, second = (set(wave) for wave in spec["waves"])
-        shared = sorted(first & second)
+        waves = WavePair(**spec["spec"])
+        shared = sorted(set(waves.first) & set(waves.second))
     else:
-        shared = sorted(set(spec["before"]) - set(spec["after"]))
+        migration = Migration(**spec["spec"])
+        shared = sorted(set(migration.before) - set(migration.after))
     return ", ".join(shared) if shared else "none"

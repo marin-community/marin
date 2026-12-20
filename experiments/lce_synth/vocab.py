@@ -16,9 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import random
-import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 VOCAB_VERSION = "2026.12.19.v1"
 
@@ -56,7 +54,8 @@ ONSETS = (
 VOWELS = ("a", "e", "i", "o", "u", "ae", "ei", "ou", "ia")
 CODAS = ("b", "d", "g", "k", "l", "m", "n", "r", "s", "t", "x", "sk", "rn", "lt")
 
-SERVICE_NAMES = ("svc", "pipe", "cluster", "queue")
+# Subject identifiers are built in one namespace: ``svc-kvarn``.
+SUBJECT_NAMESPACE = "svc"
 
 # A metric's unit is part of its identity; sampling them independently produced
 # "p99_latency_ms: 988 events/min", which is not text a reader could trust.
@@ -162,46 +161,6 @@ def digest_of(*parts: object) -> int:
     return _digest(VOCAB_VERSION, *(str(part) for part in parts))
 
 
-def word_ngrams(text: str, n: int) -> frozenset[tuple[str, ...]]:
-    """Word-level n-grams of ``text`` for the vocabulary disjointness check."""
-    words = tuple(re.findall(r"[a-z0-9_]+", text.lower()))
-    if len(words) < n:
-        return frozenset()
-    return frozenset(tuple(words[i : i + n]) for i in range(len(words) - n + 1))
-
-
-@dataclass(frozen=True)
-class EvalDenylist:
-    """Forbidden vocabulary, as banned strings and word n-grams.
-
-    Callers assemble it from a curated list of eval phrasings; the generators never
-    read eval data. ``EMPTY_DENYLIST`` is what production builds use today, with
-    the phrase gate in ``artifacts.eval_phrase_violations`` covering the wording.
-    """
-
-    version: str
-    banned_strings: frozenset[str]
-    banned_ngrams: frozenset[tuple[str, ...]]
-
-    def admits(self, candidate: str, *, n: int = 4) -> bool:
-        """True when ``candidate`` shares no banned 4-gram and is not banned verbatim."""
-        if candidate.lower() in self.banned_strings:
-            return False
-        return not (word_ngrams(candidate, n) & self.banned_ngrams)
-
-
-EMPTY_DENYLIST = EvalDenylist(version="empty", banned_strings=frozenset(), banned_ngrams=frozenset())
-
-
-def build_subject_pool(namespace: str, split: str, count: int, denylist: EvalDenylist = EMPTY_DENYLIST) -> list[str]:
-    """``count`` admitted subjects for ``(namespace, split)``, in stable order."""
-    pool: list[str] = []
-    index = 0
-    while len(pool) < count:
-        candidate = subject_id(namespace, split, index)
-        if denylist.admits(candidate):
-            pool.append(candidate)
-        index += 1
-        if index > count * 50 + 10_000:
-            raise ValueError(f"denylist rejects too many {namespace} subjects for split {split}")
-    return pool
+def build_subject_pool(split: str, count: int) -> list[str]:
+    """``count`` subject identifiers for ``split``, in stable order."""
+    return [subject_id(SUBJECT_NAMESPACE, split, index) for index in range(count)]

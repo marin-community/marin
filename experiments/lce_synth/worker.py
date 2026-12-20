@@ -88,7 +88,7 @@ def worker_init(config: GenerateConfig) -> None:
             factory=UnitFactory(counter),
             counter=counter,
             split=config.split,
-            subject_pool=tuple(vocab.build_subject_pool("svc", config.split, SUBJECT_POOL_SIZE)),
+            subject_pool=tuple(vocab.build_subject_pool(config.split, SUBJECT_POOL_SIZE)),
             natural=config.natural,
         ),
         checker=DeconCheckerProxy(config) if config.decon_prefix else None,

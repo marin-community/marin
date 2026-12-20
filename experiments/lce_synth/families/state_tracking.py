@@ -108,10 +108,8 @@ def build(
     rng: random.Random,
     *,
     target_tokens: int,
-    knobs: dict[str, Any],
     subfamily: str,
     seed: int,
-    hash_value: str,
 ) -> SamplePlan:
     subject = rng.choice(ctx.subject_pool)
     partner = rng.choice([candidate for candidate in ctx.subject_pool if candidate != subject])

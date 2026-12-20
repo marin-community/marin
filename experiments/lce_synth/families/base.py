@@ -116,16 +116,6 @@ class FamilyContext:
             offset_min=rng.randrange(0, 600),
         )
 
-    def attachment_unit(self, excerpt: NaturalExcerpt) -> Unit:
-        """A non-quotable attachment turn: natural text the answer may never target."""
-        head = f"here is the excerpt from {excerpt.doc_id} for context"
-        return self.factory.make(
-            [
-                Turn("user", f"{head}{TURN_SEPARATOR}{excerpt.text}", quotable=False, tag="attachment"),
-                Turn("assistant", "acknowledged; I have this excerpt in context.", tag="ack"),
-            ]
-        )
-
 
 def filler_payload(
     ctx: FamilyContext,

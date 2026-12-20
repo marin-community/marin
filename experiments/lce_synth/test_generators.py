@@ -34,7 +34,7 @@ def _context(split: str = "train") -> FamilyContext:
         factory=UnitFactory(counter),
         counter=counter,
         split=split,
-        subject_pool=tuple(vocab.build_subject_pool("svc", split, 60)),
+        subject_pool=tuple(vocab.build_subject_pool(split, 60)),
     )
 
 
@@ -82,11 +82,6 @@ def test_a_rerun_with_the_same_seed_is_identical(family: str) -> None:
     assert flatten_turns(first.turns) == flatten_turns(second.turns)
     assert first.answer == second.answer
     assert first.derivation == second.derivation
-
-
-def test_an_unknown_subfamily_is_rejected() -> None:
-    with pytest.raises(ValueError, match="unknown aggregation subfamily"):
-        _build("aggregation", "not_a_subfamily")
 
 
 def test_a_tampered_answer_is_rejected() -> None:
@@ -147,22 +142,10 @@ def test_a_metric_carries_its_own_unit() -> None:
 
 
 def test_subject_vocabularies_are_split_private() -> None:
-    train = set(vocab.build_subject_pool("svc", "train", 200))
-    dev = set(vocab.build_subject_pool("svc", "dev", 200))
+    train = set(vocab.build_subject_pool("train", 200))
+    dev = set(vocab.build_subject_pool("dev", 200))
 
     assert not (train & dev)
-
-
-def test_denylist_rejects_a_candidate_sharing_a_banned_ngram() -> None:
-    denylist = vocab.EvalDenylist(
-        version="test",
-        banned_strings=frozenset({"svc-kvarn"}),
-        banned_ngrams=vocab.word_ngrams("the special magic number for service is", 4),
-    )
-
-    assert not denylist.admits("svc-kvarn")
-    assert not denylist.admits("special magic number for service")
-    assert denylist.admits("svc-brelt")
 
 
 def test_style_gate_catches_a_banned_register() -> None:

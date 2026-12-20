@@ -1,10 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Family registry: the only place that knows every generator family exists.
+"""Generator family registry and sub-family sampling.
 
-This is also the single place that validates a sub-family name and derives the
-anti-hallucination hash prefix, so a caller supplies a seed and nothing else.
+`build_sample` resolves the family module, draws or checks the sub-family name and
+calls the family's `build`.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from __future__ import annotations
 import random
 from typing import Any
 
-from experiments.lce_synth import vocab
 from experiments.lce_synth.families import aggregation, doc_qa, instance_recall, state_tracking, structure_queries
 from experiments.lce_synth.families.base import FamilyContext
 from experiments.lce_synth.plan import SamplePlan
@@ -58,7 +57,6 @@ def build_sample(
     target_tokens: int,
     seed: int,
     subfamily: str | None = None,
-    knobs: dict[str, Any] | None = None,
 ) -> SamplePlan:
     """Build one sample in ``family``, drawing a sub-family unless one is pinned."""
     if family not in FAMILIES:
@@ -67,12 +65,4 @@ def build_sample(
     chosen = subfamily or sample_subfamily(family, rng)
     if chosen not in module.SUBFAMILY_WEIGHTS:
         raise ValueError(f"unknown {family} subfamily {chosen}; expected one of {sorted(module.SUBFAMILY_WEIGHTS)}")
-    return module.build(
-        ctx,
-        rng,
-        target_tokens=target_tokens,
-        knobs=knobs or {},
-        subfamily=chosen,
-        seed=seed,
-        hash_value=vocab.hash_for_seed(ctx.split, seed),
-    )
+    return module.build(ctx, rng, target_tokens=target_tokens, subfamily=chosen, seed=seed)

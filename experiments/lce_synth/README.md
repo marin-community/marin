@@ -1,10 +1,9 @@
 # `experiments.lce_synth` — synthetic long-context instruction generators
 
 Component C of the long-context-extension (LCE) mix: procedurally generated 32k–1M-token
-conversations whose answers are short, exactly derivable, and verified at build time. Design:
-`research/generator-design.md`; contamination rules: `research/contamination-policy.md`; the
-codebase survey behind the design: `research/generator-survey.md` (lane directory
-`~/Documents/experiments/active/longctx-synth-gen`).
+conversations whose answers are short, exactly derivable, and verified at build time. Nothing here
+reads eval data at generation time; the eval corpora are touched only to freeze decontamination
+manifests.
 
 ## Families
 

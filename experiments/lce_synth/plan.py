@@ -11,7 +11,7 @@ derivation and compares, so a rendering bug cannot quietly become a label bug.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from experiments.lce_synth.text import Turn
@@ -30,6 +30,18 @@ class Needle:
     turn_index: int
 
 
+@dataclass(frozen=True)
+class HaystackProvenance:
+    """Where a sample's document text came from."""
+
+    provider: str
+    source: str
+    documents: int
+
+
+GENERATED_HAYSTACK = HaystackProvenance(provider="generated", source="field-report grammar", documents=0)
+
+
 @dataclass
 class SamplePlan:
     """One generated sample, before verification and manifest assembly."""
@@ -46,7 +58,7 @@ class SamplePlan:
     needles: tuple[Needle, ...]
     derivation: dict[str, Any]
     knobs: dict[str, Any]
-    haystack: dict[str, Any] = field(default_factory=dict)
+    haystack: HaystackProvenance = GENERATED_HAYSTACK
     hash_prefix: str | None = None
 
     def manifest(self) -> dict[str, Any]:
@@ -60,7 +72,7 @@ class SamplePlan:
             "answer_kind": self.answer_kind,
             "hash_prefix": self.hash_prefix,
             "knobs": self.knobs,
-            "haystack": self.haystack,
+            "haystack": asdict(self.haystack),
             "needles": [asdict(needle) for needle in self.needles],
             "derivation": self.derivation,
         }

@@ -22,7 +22,7 @@ from typing import Any
 
 from experiments.lce_synth import vocab
 from experiments.lce_synth.families.base import POSITION_BANDS, FamilyContext
-from experiments.lce_synth.plan import Needle, SamplePlan
+from experiments.lce_synth.plan import HaystackProvenance, Needle, SamplePlan
 from experiments.lce_synth.text import TURN_SEPARATOR, Turn
 
 SUBFAMILY_WEIGHTS = {"field_lookup": 0.44, "max_entry": 0.28, "count_above": 0.28}
@@ -74,7 +74,7 @@ def _appendix_block(entries: list[AppendixEntry], ticket: str) -> str:
 
 def _document_chunks(
     ctx: FamilyContext, rng: random.Random, target_tokens: int, doc_subject: str
-) -> tuple[list[str], dict[str, Any]]:
+) -> tuple[list[str], HaystackProvenance]:
     """Chunks that fill the document, plus the provenance of whatever source was used."""
     chunks: list[str] = []
     tokens = 0
@@ -86,7 +86,7 @@ def _document_chunks(
             tokens += excerpt.tokens
             if tokens >= target_tokens:
                 break
-        provenance = {"provider": "natural", "source": ctx.natural.source, "documents": len(chunks)}
+        provenance = HaystackProvenance(provider="natural", source=ctx.natural.source, documents=len(chunks))
     else:
         while tokens < target_tokens:
             count = max(
@@ -98,7 +98,7 @@ def _document_chunks(
             block = "\n\n".join(paragraphs)
             chunks.append(block)
             tokens += ctx.counter.count(block)
-        provenance = {"provider": "generated", "source": "field-report grammar", "documents": len(chunks)}
+        provenance = HaystackProvenance(provider="generated", source="field-report grammar", documents=len(chunks))
     return chunks, provenance
 
 
@@ -107,10 +107,8 @@ def build(
     rng: random.Random,
     *,
     target_tokens: int,
-    knobs: dict[str, Any],
     subfamily: str,
     seed: int,
-    hash_value: str,
 ) -> SamplePlan:
     doc_subject = rng.choice(ctx.subject_pool)
     # Leave room for the appendix and the question.

@@ -23,7 +23,6 @@ from transformers import AutoTokenizer
 
 TURN_SEPARATOR = "\n\n"
 MARIN_TOKENIZER = "marin-community/marin-tokenizer"
-CHARS_PER_TOKEN_ESTIMATE = 3.6
 
 
 class TokenCounter(Protocol):
@@ -59,10 +58,6 @@ class HFTokenCounter:
 
     def decode(self, ids: Sequence[int]) -> str:
         return self._tokenizer.decode(list(ids), skip_special_tokens=True)
-
-    def count_many(self, texts: Sequence[str]) -> list[int]:
-        encoded = self._tokenizer(list(texts), add_special_tokens=False)
-        return [len(ids) for ids in encoded["input_ids"]]
 
     def encode_many(self, texts: Sequence[str]) -> list[list[int]]:
         """Encode a batch of texts to token ids without special tokens."""
@@ -125,17 +120,13 @@ class StreamAssembler:
             raise ValueError("target_tokens must be positive")
         self.target_tokens = target_tokens
         self._high = trim_ceiling(target_tokens)
-        # Fill just under the target and trim above the ceiling; stopping at a
-        # lower floor landed every sample ~5% short.
+        # Fill just under the target and trim above the ceiling, so a sample lands
+        # inside the length band without overshooting it.
         self._fill_target = int(target_tokens * 0.99)
         self._slots = slots
         # Placed units are needles: they may never be trimmed, or the needle's
         # position band stops meaning anything.
         self._keep = frozenset(index for index, unit in enumerate(slots) if unit is not None)
-
-    @property
-    def slots(self) -> list[Unit | None]:
-        return list(self._slots)
 
     def fill(self, filler: Callable[[], Unit], *, max_units: int = 1_000_000) -> list[Unit]:
         """Fill empty slots and append filler until the budget is met."""
