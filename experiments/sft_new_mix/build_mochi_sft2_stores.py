@@ -11,9 +11,11 @@ MARIN_CHAT_TEMPLATE. No Snowball token caches are reused.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import re
+import tarfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +23,7 @@ from tempfile import TemporaryDirectory
 
 import click
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from huggingface_hub import HfApi, hf_hub_download
@@ -84,9 +87,11 @@ from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 impo
 from experiments.sft_new_mix.decontaminate_1005 import read_drop_rows
 from experiments.sft_new_mix.scan_sft_stores import (
     all_chunks,
+    build_index,
     read_manifest_stores,
     scan_chunks,
     write_drop_list,
+    write_index,
 )
 from experiments.sft_new_mix.scan_sft_stores import (
     collect as collect_scan,
@@ -101,6 +106,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger(__name__)
 
 DEFAULT_OUTPUT_ROOT = "s3://marin-us-east-08a/marin/experiments/mochi-sft2/stores"
+RECEIPT_FILENAME = "receipt.json"
+TOKENIZER_SUBDIR = "_tokenizer"
+PHASE3_RAW_SUBDIR = "phase3-pooled-nmax-raw"
 SEQ_LEN = 262_144
 PACK = 256
 BOS_ID = 128000
@@ -111,6 +119,8 @@ ASSISTANT_PREFIX = (128006, 78191, 128007, 198)
 
 STORE_SUBDIRS = {
     "sft/mochisft2/phase3-pooled-nmax": "phase3-pooled-nmax",
+    "sft/mochisft2/phase3-terminal-bench": "phase3-terminal-bench",
+    "sft/mochisft2/phase3-tb-science-lite": "phase3-tb-science-lite",
     "sft/mochisft2/phase1-n31623": "phase1-n31623",
     "sft/mochisft2/lean-arm3-goedel": "lean-arm3-goedel",
     "sft/mochisft2/lean-arm3-nemotron": "lean-arm3-nemotron",
@@ -142,6 +152,12 @@ PHASE3_SPLIT_SHARDS: dict[str, int] = {
     "imo_proofbench": 1,
     "healthbench": 1,
 }
+PHASE3_ADDED_SPLITS: dict[str, str] = {
+    "terminal_bench": "phase3-terminal-bench",
+    "tb_science_lite": "phase3-tb-science-lite",
+}
+TB_SCIENCE_0_1_TARBALL_URL = "https://github.com/harbor-framework/terminal-bench-science/archive/refs/tags/v0.1.0.tar.gz"
+TB_SCIENCE_0_1_TASK_COUNT = 70
 PHASE3_ASSISTANT_WITH_WEIGHTS = """
     {%- set cut = message.get('budget_cut', false) -%}
     {%- set reasoning_cut = cut and message.get('reasoning_content')
@@ -451,6 +467,63 @@ def _phase3_chat_format() -> ChatLmDatasetFormat:
     )
 
 
+def _stage_and_tokenize_phase3_splits(
+    all_files: list[str],
+    split_expected_shards: dict[str, int | None],
+    out_dir: str,
+    tok_s3: str,
+    extra_receipt: dict,
+) -> dict:
+    """Stage selected Phase 3 HF parquet splits to JSONL and tokenize with Mochi's chat format."""
+    train_paths: list[str] = []
+    total_written = 0
+    cols = ["id", "trace_id", "messages", "tools", "n_train_tokens"]
+
+    for split, expected_shards in split_expected_shards.items():
+        split_files = sorted(f for f in all_files if f.startswith(f"data/{split}/") and f.endswith(".parquet"))
+        if expected_shards is not None and len(split_files) != expected_shards:
+            raise ValueError(f"Expected {expected_shards} shards for {split}, found {len(split_files)}")
+        if not split_files:
+            raise ValueError(f"No parquet shards found for Phase 3 split {split}")
+        for f in split_files:
+            local = hf_hub_download(repo_id=PHASE3_REPO, revision=PHASE3_REV, filename=f, repo_type="dataset")
+            shard_stem = Path(f).stem
+            dest = prefix_join(out_dir, f"staged/{split}/{shard_stem}.jsonl")
+            written = 0
+            with StoragePath(dest).open("wt") as handle:
+                for batch in pq.ParquetFile(local).iter_batches(batch_size=64, columns=cols):
+                    for row in batch.to_pylist():
+                        if row["n_train_tokens"] == 0:
+                            continue
+                        tools = json.loads(row["tools"]) if row["tools"] else []
+                        handle.write(
+                            json.dumps(
+                                {"messages": row["messages"], "chat_template_kwargs": {"tools": tools}},
+                                ensure_ascii=False,
+                            )
+                            + "\n"
+                        )
+                        written += 1
+            if written:
+                train_paths.append(dest)
+                total_written += written
+            logger.info("Phase 3 %s/%s: wrote %d rows", split, shard_stem, written)
+
+    tokenize(
+        TokenizeConfig(
+            train_paths=train_paths,
+            validation_paths=[],
+            tokenizer=tok_s3,
+            cache_path=out_dir,
+            format=_phase3_chat_format(),
+            max_workers=16,
+            worker_resources=ResourceConfig(cpu=2, ram="12GB", disk="24GB"),
+            levanter_batch_size=8,
+        )
+    )
+    return _finalize_tokenized_store(out_dir, total_written, extra_receipt)
+
+
 def build_phase3(output_root: str) -> None:
     """Build Mochi-tokenized TreeCache for Phase 3 pooled nmax from raw HF (pre-decontamination)."""
     configure_coreweave_s3()
@@ -461,53 +534,15 @@ def build_phase3(output_root: str) -> None:
 
         api = HfApi()
         all_files = api.list_repo_files(repo_id=PHASE3_REPO, revision=PHASE3_REV, repo_type="dataset")
-        out_dir = prefix_join(output_root, "phase3-pooled-nmax-raw")
-        train_paths: list[str] = []
-        total_written = 0
-        cols = ["id", "trace_id", "messages", "tools", "n_train_tokens"]
-
-        for split, expected_shards in PHASE3_SPLIT_SHARDS.items():
-            split_files = sorted(f for f in all_files if f.startswith(f"data/{split}/") and f.endswith(".parquet"))
-            if len(split_files) != expected_shards:
-                raise ValueError(f"Expected {expected_shards} shards for {split}, found {len(split_files)}")
-            for f in split_files:
-                local = hf_hub_download(repo_id=PHASE3_REPO, revision=PHASE3_REV, filename=f, repo_type="dataset")
-                shard_stem = Path(f).stem
-                dest = prefix_join(out_dir, f"staged/{split}/{shard_stem}.jsonl")
-                written = 0
-                with StoragePath(dest).open("wt") as handle:
-                    for batch in pq.ParquetFile(local).iter_batches(batch_size=64, columns=cols):
-                        for row in batch.to_pylist():
-                            if row["n_train_tokens"] == 0:
-                                continue
-                            tools = json.loads(row["tools"]) if row["tools"] else []
-                            handle.write(
-                                json.dumps(
-                                    {"messages": row["messages"], "chat_template_kwargs": {"tools": tools}},
-                                    ensure_ascii=False,
-                                )
-                                + "\n"
-                            )
-                            written += 1
-                if written:
-                    train_paths.append(dest)
-                    total_written += written
-                logger.info("Phase 3 %s/%s: wrote %d rows", split, shard_stem, written)
-
-        tokenize(
-            TokenizeConfig(
-                train_paths=train_paths,
-                validation_paths=[],
-                tokenizer=tok_s3,
-                cache_path=out_dir,
-                format=_phase3_chat_format(),
-                max_workers=16,
-                worker_resources=ResourceConfig(cpu=2, ram="12GB", disk="24GB"),
-                levanter_batch_size=8,
-            )
+        out_dir = prefix_join(output_root, PHASE3_RAW_SUBDIR)
+        receipt = _stage_and_tokenize_phase3_splits(
+            all_files,
+            dict(PHASE3_SPLIT_SHARDS),
+            out_dir,
+            tok_s3,
+            {"source": f"{PHASE3_REPO}@{PHASE3_REV}"},
         )
-        receipt = _finalize_tokenized_store(out_dir, total_written, {"source": f"{PHASE3_REPO}@{PHASE3_REV}"})
-        logger.info("phase3-pooled-nmax-raw complete: %s", json.dumps(receipt, sort_keys=True))
+        logger.info("%s complete: %s", PHASE3_RAW_SUBDIR, json.dumps(receipt, sort_keys=True))
 
 
 def _build_lean_eval_overlap(tmp: Path) -> LeanEvalOverlapIndex:
@@ -772,27 +807,102 @@ def build_lean(output_root: str) -> None:
 def decontam_phase3(output_root: str) -> None:
     """Scan phase3-pooled-nmax-raw against the SFT evaluation reference and drop matched rows."""
     configure_coreweave_s3()
-    raw_dir = prefix_join(output_root, "phase3-pooled-nmax-raw")
+    raw_dir = prefix_join(output_root, PHASE3_RAW_SUBDIR)
     clean_dir = prefix_join(output_root, STORE_SUBDIRS["sft/mochisft2/phase3-pooled-nmax"])
     scan_dir = prefix_join(output_root, "phase3-decontam-scan")
-    tok_s3 = prefix_join(output_root, "_tokenizer")
+    tok_s3 = prefix_join(output_root, TOKENIZER_SUBDIR)
 
     raw_train = prefix_join(raw_dir, "train")
     raw_ledger = CacheLedger.load(raw_train)
     if not raw_ledger.is_finished:
         raise ValueError(f"Unfinished raw Phase 3 cache at {raw_train}")
 
+    drops, drop_list_path = _scan_store_drops(
+        "phase3-pooled-nmax",
+        raw_dir,
+        int(raw_ledger.total_num_rows),
+        tok_s3,
+        scan_dir,
+        DEFAULT_CONTAM_INDEX,
+        DEFAULT_CONTAM_REFERENCE,
+    )
+    total_dropped = sum(len(v) for v in drops.values())
+    logger.info("Phase 3 scan matched %d rows across %d shards", total_dropped, len(drops))
+
+    clean_train = prefix_join(clean_dir, "train")
+    clean_ledger = _filter_chat_store(raw_train, clean_train, drops)
+    receipt = {
+        "raw_cache_path": raw_dir,
+        "cache_path": clean_dir,
+        "train_path": clean_train,
+        "drop_list_path": drop_list_path,
+        "raw_rows": int(raw_ledger.total_num_rows),
+        "dropped_rows": total_dropped,
+        "rows": int(clean_ledger.total_num_rows),
+        "total_tokens": int(clean_ledger.field_counts["input_ids"]),
+        "tokenizer": f"{MOCHI_TOKENIZER_URI}@{MOCHI_TOKENIZER_REVISION}",
+    }
+    (StoragePath(clean_dir) / RECEIPT_FILENAME).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    logger.info("phase3-pooled-nmax decontaminated complete: %s", json.dumps(receipt, sort_keys=True))
+
+
+def _build_tb_science_0_1_reference(scan_dir: str) -> tuple[str, str]:
+    """Download TB-Science 0.1 (70 tasks) from GitHub tag v0.1.0 and build an n-gram scan index."""
+    ref_path = prefix_join(scan_dir, "tb_science_0_1_reference.parquet")
+    idx_path = prefix_join(scan_dir, "tb_science_0_1_index.npz")
+    if StoragePath(ref_path).exists() and StoragePath(idx_path).exists():
+        return ref_path, idx_path
+
+    req = urllib.request.Request(TB_SCIENCE_0_1_TARBALL_URL, headers={"User-Agent": "marin-mochi-sft2"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        tarball_bytes = resp.read()
+
+    rows: list[dict[str, str]] = []
+    with tarfile.open(fileobj=io.BytesIO(tarball_bytes), mode="r:gz") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            parts = member.name.split("/")
+            if len(parts) >= 3 and parts[1] == "tasks" and parts[-1] == "instruction.md":
+                extracted = tf.extractfile(member)
+                if extracted is None:
+                    continue
+                task_id = "/".join(parts[2:-1])
+                text = extracted.read().decode("utf-8")
+                rows.append({"id": task_id, "eval": "tb-science-0.1", "text": text})
+
+    rows.sort(key=lambda r: r["id"])
+    if len(rows) != TB_SCIENCE_0_1_TASK_COUNT:
+        raise ValueError(f"Expected {TB_SCIENCE_0_1_TASK_COUNT} TB-Science 0.1 tasks, found {len(rows)}")
+
+    StoragePath(scan_dir).mkdirs()
+    with StoragePath(ref_path).open("wb") as stream:
+        pq.write_table(pa.Table.from_pylist(rows), stream)
+    write_index(build_index(rows), idx_path)
+    logger.info("Built TB-Science 0.1 reference (%d tasks) at %s", len(rows), ref_path)
+    return ref_path, idx_path
+
+
+def _scan_store_drops(
+    store_key: str,
+    raw_dir: str,
+    raw_rows: int,
+    tok_s3: str,
+    scan_dir: str,
+    index_path: str,
+    ref_path: str,
+) -> tuple[dict[str, frozenset[int]], str]:
     manifest_path = prefix_join(scan_dir, "raw_manifest.json")
     StoragePath(scan_dir).mkdirs()
     StoragePath(manifest_path).write_text(
         json.dumps(
             {
                 "stores": {
-                    "phase3-pooled-nmax": {
+                    store_key: {
                         "cache_path": raw_dir,
                         "tokenizer": tok_s3,
                         "max_length": SEQ_LEN,
-                        "packed_sequences": int(raw_ledger.total_num_rows),
+                        "packed_sequences": raw_rows,
                     }
                 }
             },
@@ -806,16 +916,16 @@ def decontam_phase3(output_root: str) -> None:
     drop_list_path = prefix_join(scan_dir, "drop_list.parquet")
 
     if not StoragePath(drop_list_path).exists():
-        logger.info("Scanning %d Phase 3 chunks against evaluation reference...", len(chunks))
-        scan_chunks(chunks, DEFAULT_CONTAM_INDEX, tok_s3, chunks_dir, workers=16, worker_ram="8g")
+        logger.info("Scanning %d chunks for %s against %s...", len(chunks), store_key, index_path)
+        scan_chunks(chunks, index_path, tok_s3, chunks_dir, workers=16, worker_ram="8g")
         collect_scan(chunks, chunks_dir, collected_dir)
-        write_drop_list(collected_dir, DEFAULT_CONTAM_REFERENCE, stores, None, drop_list_path)
+        write_drop_list(collected_dir, ref_path, stores, None, drop_list_path)
 
-    drops = read_drop_rows(drop_list_path).get("phase3-pooled-nmax", {})
-    total_dropped = sum(len(v) for v in drops.values())
-    logger.info("Phase 3 scan matched %d rows across %d shards", total_dropped, len(drops))
+    return read_drop_rows(drop_list_path).get(store_key, {}), drop_list_path
 
-    clean_train = prefix_join(clean_dir, "train")
+
+def _filter_chat_store(raw_train: str, clean_train: str, drops: dict[str, frozenset[int]]) -> CacheLedger:
+    raw_ledger = CacheLedger.load(raw_train)
     shard_dests: list[str] = []
     chat_ex = {"input_ids": np.zeros(0, dtype=np.int32), "assistant_masks": np.zeros(0, dtype=np.bool_)}
     for shard_name in raw_ledger.shard_rows:
@@ -836,20 +946,104 @@ def decontam_phase3(output_root: str) -> None:
     consolidate_shard_cache_ledgers(shard_dests, clean_train, chat_ex)
     clean_ledger = CacheLedger.load(clean_train)
     if "assistant_masks" not in clean_ledger.field_counts:
-        raise ValueError(f"Decontaminated Phase 3 cache at {clean_train} is missing assistant_masks")
+        raise ValueError(f"Decontaminated cache at {clean_train} is missing assistant_masks")
+    return clean_ledger
+
+
+def _decontam_phase3_split(
+    split: str,
+    store_subdir: str,
+    output_root: str,
+    tok_s3: str,
+    tb_science_ref: tuple[str, str],
+) -> None:
+    raw_dir = prefix_join(output_root, f"{store_subdir}-raw")
+    clean_dir = prefix_join(output_root, store_subdir)
+    raw_train = prefix_join(raw_dir, "train")
+    raw_ledger = CacheLedger.load(raw_train)
+    if not raw_ledger.is_finished:
+        raise ValueError(f"Unfinished raw cache at {raw_train}")
+    raw_rows = int(raw_ledger.total_num_rows)
+
+    drops_eval_ref, eval_ref_drop_list = _scan_store_drops(
+        store_subdir,
+        raw_dir,
+        raw_rows,
+        tok_s3,
+        prefix_join(output_root, f"{store_subdir}-decontam-dec-id"),
+        DEFAULT_CONTAM_INDEX,
+        DEFAULT_CONTAM_REFERENCE,
+    )
+    drops_tb: dict[str, frozenset[int]] = {}
+    tb_drop_list: str | None = None
+    if split == "tb_science_lite":
+        tb_ref_path, tb_idx_path = tb_science_ref
+        drops_tb, tb_drop_list = _scan_store_drops(
+            store_subdir,
+            raw_dir,
+            raw_rows,
+            tok_s3,
+            prefix_join(output_root, f"{store_subdir}-decontam-tb-science-0-1"),
+            tb_idx_path,
+            tb_ref_path,
+        )
+
+    all_shards = set(drops_eval_ref) | set(drops_tb)
+    merged_drops: dict[str, frozenset[int]] = {
+        shard: drops_eval_ref.get(shard, frozenset()) | drops_tb.get(shard, frozenset()) for shard in all_shards
+    }
+    dropped_eval_ref = sum(len(v) for v in drops_eval_ref.values())
+    dropped_tb_science_0_1 = sum(len(v) for v in drops_tb.values())
+    dropped_total = sum(len(v) for v in merged_drops.values())
+    dropped_overlap_both = dropped_eval_ref + dropped_tb_science_0_1 - dropped_total
+
+    clean_train = prefix_join(clean_dir, "train")
+    clean_ledger = _filter_chat_store(raw_train, clean_train, merged_drops)
     receipt = {
+        "source": f"{PHASE3_REPO}@{PHASE3_REV}",
+        "split": split,
         "raw_cache_path": raw_dir,
         "cache_path": clean_dir,
         "train_path": clean_train,
-        "drop_list_path": drop_list_path,
-        "raw_rows": int(raw_ledger.total_num_rows),
-        "dropped_rows": total_dropped,
+        "eval_ref_drop_list_path": eval_ref_drop_list,
+        "tb_science_0_1_drop_list_path": tb_drop_list,
+        "raw_rows": raw_rows,
+        "dropped_eval_ref": dropped_eval_ref,
+        "dropped_tb_science_0_1": dropped_tb_science_0_1,
+        "dropped_overlap_both": dropped_overlap_both,
+        "dropped_total": dropped_total,
         "rows": int(clean_ledger.total_num_rows),
         "total_tokens": int(clean_ledger.field_counts["input_ids"]),
         "tokenizer": f"{MOCHI_TOKENIZER_URI}@{MOCHI_TOKENIZER_REVISION}",
     }
-    (StoragePath(clean_dir) / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-    logger.info("phase3-pooled-nmax decontaminated complete: %s", json.dumps(receipt, sort_keys=True))
+    (StoragePath(clean_dir) / RECEIPT_FILENAME).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    logger.info("%s decontaminated complete: %s", store_subdir, json.dumps(receipt, sort_keys=True))
+
+
+def build_and_decontam_phase3_added(output_root: str) -> None:
+    """Tokenize and decontaminate the 2 added Phase 3 splits (terminal_bench, tb_science_lite)."""
+    configure_coreweave_s3()
+    with TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        _, tok_dir = _download_mochi_tokenizer(tmp / "tokenizer")
+        tok_s3 = _mirror_tokenizer_to_s3(tok_dir, output_root)
+
+        api = HfApi()
+        all_files = api.list_repo_files(repo_id=PHASE3_REPO, revision=PHASE3_REV, repo_type="dataset")
+        tb_science_ref = _build_tb_science_0_1_reference(prefix_join(output_root, "phase3-tb-science-0-1-ref"))
+
+        for split, store_subdir in PHASE3_ADDED_SPLITS.items():
+            raw_dir = prefix_join(output_root, f"{store_subdir}-raw")
+            if not (StoragePath(raw_dir) / RECEIPT_FILENAME).exists():
+                raw_receipt = _stage_and_tokenize_phase3_splits(
+                    all_files,
+                    {split: None},
+                    raw_dir,
+                    tok_s3,
+                    {"source": f"{PHASE3_REPO}@{PHASE3_REV}", "split": split},
+                )
+                logger.info("%s-raw complete: %s", store_subdir, json.dumps(raw_receipt, sort_keys=True))
+            _decontam_phase3_split(split, store_subdir, output_root, tok_s3, tb_science_ref)
 
 
 @click.group()
@@ -885,6 +1079,12 @@ def lean(output_root: str) -> None:
 @click.option("--output-root", default=DEFAULT_OUTPUT_ROOT)
 def decontam_phase3_cmd(output_root: str) -> None:
     decontam_phase3(output_root)
+
+
+@cli.command("phase3-added")
+@click.option("--output-root", default=DEFAULT_OUTPUT_ROOT)
+def phase3_added_cmd(output_root: str) -> None:
+    build_and_decontam_phase3_added(output_root)
 
 
 if __name__ == "__main__":

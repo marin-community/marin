@@ -5,7 +5,8 @@
 
 Mix shares (80 / 10 / 10, carrying over Packed Snowball proportions):
 - 80% new SFT pool (split proportionally by measured Mochi token count so every slice gets equal passes):
-  phase3-pooled-nmax, phase1-n31623, lean-arm3-goedel, lean-arm3-nemotron, bigmochi-trace-repair
+  phase3-pooled-nmax, phase3-terminal-bench, phase3-tb-science-lite, phase1-n31623,
+  lean-arm3-goedel, lean-arm3-nemotron, bigmochi-trace-repair
 - 10% decontaminated 10/05 SFT (216 stores; swappable between control and EOT-128009)
 - 10% long-context replay block (the single open gate: 'v10-2' vs 'clean-books')
 
