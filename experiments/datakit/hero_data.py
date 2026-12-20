@@ -122,8 +122,7 @@ NEMOTRON_TOKENIZER = TokenizerPin(
 #
 # The penfever-traces license repin moved the normalize hash of every penfever
 # source, so each one was normalized, tokenized under both tokenizers, minhashed
-# and bucketed again after both fleet runs, at version 4. Two of them keep the
-# pre-repin leaves instead; see below.
+# and bucketed again after both fleet runs, at version 4.
 _RETOKENIZED_ARTIFACT_VERSION = 4
 _ARTIFACT_VERSION_OVERRIDES = {
     "common-crawl-focus-2026-22": _RETOKENIZED_ARTIFACT_VERSION,
