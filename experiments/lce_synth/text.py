@@ -108,8 +108,8 @@ class UnitFactory:
 
 
 def target_bounds(target_tokens: int) -> tuple[int, int]:
-    """The accepted rendered-length band for a requested target (7% each side)."""
-    return int(target_tokens * 0.93), int(target_tokens * 1.07)
+    """The render band the assembler aims for: fill to 99%, trim above 103%."""
+    return int(target_tokens * 0.95), int(target_tokens * 1.03)
 
 
 class StreamAssembler:
@@ -128,7 +128,7 @@ class StreamAssembler:
         self._low, self._high = target_bounds(target_tokens)
         # Fill just under the target, then trim: stopping at the low bound would
         # land every sample 5% short.
-        self._fill_target = int(target_tokens * 0.995)
+        self._fill_target = int(target_tokens * 0.99)
         self._slots = slots
         # Placed units are needles: they may never be trimmed, or the needle's
         # position band stops meaning anything.

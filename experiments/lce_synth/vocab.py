@@ -71,6 +71,20 @@ METRIC_NAMES = (
     "retry_budget",
     "ingest_rows",
 )
+# A metric's unit is part of its identity; sampling them independently produced
+# "p99_latency_ms: 988 events/min", which is not text a reader could trust.
+METRIC_UNITS = {
+    "p50_latency_ms": "ms",
+    "p99_latency_ms": "ms",
+    "error_rate_bps": "bps",
+    "queue_depth": "rows",
+    "replica_count": "replicas",
+    "commit_lag_s": "s",
+    "checkpoint_bytes": "MiB",
+    "gc_pause_ms": "ms",
+    "retry_budget": "retries",
+    "ingest_rows": "rows",
+}
 STATES = ("open", "mitigated", "closed", "superseded")
 SEVERITIES = ("S1", "S2", "S3", "S4")
 PARAM_NAMES = (
@@ -132,6 +146,11 @@ def hash_prefix(split: str, index: int) -> str:
     """The MRCR-style anti-hallucination prefix (lowercase hex, 8 chars)."""
     digest = _digest(VOCAB_VERSION, "hash", SPLIT_SALT[split], str(index))
     return f"{digest:016x}"[:8]
+
+
+def unit_for(metric: str) -> str:
+    """The unit that belongs to ``metric``."""
+    return METRIC_UNITS[metric]
 
 
 def choose(options: Sequence[str], digest: int, offset: int = 0) -> str:

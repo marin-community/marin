@@ -86,14 +86,15 @@ class FamilyContext:
     def filler_record(self, rng: random.Random, subject: str, kind: str | None = None) -> artifacts.ArtifactFields:
         chosen = kind or rng.choice(self.kinds)
         ticket_index = rng.randrange(10_000_000)
+        metric = vocab.choose(vocab.METRIC_NAMES, vocab.digest_of(self.split, ticket_index))
         return artifacts.ArtifactFields(
             kind=chosen,
             subject=subject,
             ticket=vocab.ticket_id(self.split, ticket_index),
             version=vocab.version_string(ticket_index),
-            metric=vocab.choose(vocab.METRIC_NAMES, vocab.digest_of(self.split, ticket_index)),
+            metric=metric,
             value=rng.randrange(10, 9999),
-            unit=vocab.choose(vocab.UNIT_STRINGS, vocab.digest_of("unit", ticket_index)),
+            unit=vocab.unit_for(metric),
             severity=vocab.choose(vocab.SEVERITIES, vocab.digest_of("sev", ticket_index)),
             state=vocab.choose(vocab.STATES, vocab.digest_of("state", ticket_index)),
             offset_min=rng.randrange(0, 600),
@@ -204,8 +205,15 @@ def compile_turns(
     target_tokens: int,
     tail: Sequence[Turn],
 ) -> list[Turn]:
-    """Fill ``slots`` to budget and append the question turn(s)."""
-    assembler = StreamAssembler(ctx.factory, target_tokens, slots)
+    """Fill ``slots`` to budget and append the question turn(s).
+
+    The tail is reserved out of the budget before filling: charging it afterwards
+    pushed several families over the 7% length tolerance by the question's own
+    token count.
+    """
+    reserve = sum(ctx.factory.counter.count(turn.text) for turn in tail) + ctx.factory.counter.count(TURN_SEPARATOR)
+    budget = max(1024, target_tokens - reserve)
+    assembler = StreamAssembler(ctx.factory, budget, slots)
     units = assembler.fill(fill)
     turns: list[Turn] = []
     for unit in units:

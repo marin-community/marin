@@ -101,6 +101,15 @@ def test_band_positions_cover_distinct_slots() -> None:
     assert bands == set(range(8))
 
 
+def test_a_metric_carries_its_own_unit() -> None:
+    ctx = _context()
+    rng = random.Random(9)
+
+    records = [ctx.filler_record(rng, "svc-brelt") for _ in range(50)]
+
+    assert all(record.unit == vocab.unit_for(record.metric) for record in records)
+
+
 def test_subject_vocabularies_are_split_private() -> None:
     train = set(vocab.build_subject_pool("svc", "train", 200))
     dev = set(vocab.build_subject_pool("svc", "dev", 200))
@@ -125,6 +134,12 @@ def test_style_gate_catches_a_banned_register() -> None:
         "poem in 'a short poem for the service'"
     ]
     assert artifacts.style_gate_violations(["incident postmortem for svc-brelt"]) == []
+
+
+def test_eval_phrase_gate_rejects_mrcr_and_ruler_wording() -> None:
+    assert artifacts.eval_phrase_violations(["Prepend 8e1f to the 2nd poem about tapirs"])
+    assert artifacts.eval_phrase_violations(["the special magic number for alpha is 4"])
+    assert artifacts.eval_phrase_violations(["Quote verbatim, beginning with 8e1f, the 4 run log"]) == []
 
 
 def test_template_ids_cannot_claim_the_eval_namespace() -> None:

@@ -42,7 +42,7 @@ def _synthetic_paragraph(rng: random.Random, subject: str) -> str:
     shard = f"{rng.randrange(10_000):05d}"
     metric = rng.choice(vocab.METRIC_NAMES)
     value = rng.randrange(3, 990)
-    unit = rng.choice(vocab.UNIT_STRINGS)
+    unit = vocab.unit_for(metric)
     window = f"{rng.randrange(24):02d}h"
     return (
         f"shard {shard} under {subject} reporting window {window}: {metric} held at {value} {unit} across "

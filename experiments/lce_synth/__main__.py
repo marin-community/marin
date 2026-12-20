@@ -21,6 +21,7 @@ import logging
 from concurrent.futures import ProcessPoolExecutor
 
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
 
 from experiments.lce_synth import build, decon, eval_corpora, haystack, vocab
@@ -51,6 +52,7 @@ def run_decon(args: argparse.Namespace) -> None:
             output_prefix=manifests_prefix,
             counter=counter,
             note=corpus.note,
+            sample_mod=1 if name == "ruler" else decon.SAMPLE_MOD,
         )
         metas.append(meta)
         logger.info("manifest %s: %s grams from %s documents", meta.name, meta.grams, meta.documents)
@@ -78,8 +80,9 @@ def run_generate(args: argparse.Namespace) -> None:
     natural_source = ""
     natural_excerpts: list[tuple[str, str, int]] = []
     checker: decon.DeconChecker | None = None
+    decon_prefix = args.decon_prefix or f"{prefix}/decon"
     if not args.no_decon:
-        checker = decon.DeconChecker.load(f"{prefix}/decon", list(eval_corpora.EVAL_CORPORA))
+        checker = decon.DeconChecker.load(decon_prefix, list(eval_corpora.EVAL_CORPORA))
         if not checker.names:
             raise RuntimeError(f"no decon manifests under {prefix}/decon; run the decon subcommand first")
     if not args.no_natural:
@@ -101,7 +104,7 @@ def run_generate(args: argparse.Namespace) -> None:
         seed=args.seed,
         natural_source=natural_source,
         natural_excerpts=natural_excerpts,
-        decon_prefix=None if checker is None else f"{prefix}/decon",
+        decon_prefix=None if checker is None else decon_prefix,
         eval_names=list(eval_corpora.EVAL_CORPORA),
     )
     tasks: list[ShardTaskTuple] = [
@@ -168,6 +171,43 @@ def render_summary_markdown(stats: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def run_report(args: argparse.Namespace) -> None:
+    """Print the stored summary and previews, so a run can be read from a job log."""
+    if args.prefix.startswith("s3://"):
+        configure_coreweave_s3()
+    summary = json.loads(StoragePath(prefix_join(args.prefix, "summary.json")).read_text())
+    shards = summary["shards"]
+    total_tokens = sum(shard["tokens"]["total"] for shard in shards)
+    samples = sum(shard["samples"] for shard in shards)
+    hits = sum(shard["decon_hits"] for shard in shards)
+    print(f"version {summary['version']} | haystack {summary['haystack_source']} | tokenizer {summary['tokenizer']}")
+    print(f"samples {samples} | tokens {total_tokens:,} | decon hits {hits}")
+    print("")
+    print("| shard | n | total tokens | p50 | p90 | max | ans p50 | ans p90 | ans max | oob | dups | decon |")
+    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    for shard in shards:
+        print(
+            "| {shard} | {n} | {total:,} | {p50:,} | {p90:,} | {max:,} | "
+            "{a50} | {a90} | {amax} | {oob} | {dups} | {hits} |".format(
+                shard=shard["shard"],
+                n=shard["samples"],
+                total=shard["tokens"]["total"],
+                p50=shard["tokens"]["p50"],
+                p90=shard["tokens"]["p90"],
+                max=shard["tokens"]["max"],
+                a50=shard["answer_tokens"]["p50"],
+                a90=shard["answer_tokens"]["p90"],
+                amax=shard["answer_tokens"]["max"],
+                oob=shard["out_of_band_rejects"],
+                dups=shard["duplicate_rejects"],
+                hits=shard["decon_hits"],
+            )
+        )
+    print("")
+    preview_lines = StoragePath(prefix_join(args.prefix, "PREVIEWS.md")).read_text().splitlines()
+    print("\n".join(preview_lines[: args.preview_lines]))
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="LCE synthetic long-context generators")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -190,7 +230,17 @@ def main(argv: list[str] | None = None) -> None:
     generate_parser.add_argument("--haystack-budget-tokens", type=int, default=haystack.DEFAULT_POOL_TOKENS)
     generate_parser.add_argument("--no-natural", action="store_true")
     generate_parser.add_argument("--no-decon", action="store_true")
+    generate_parser.add_argument(
+        "--decon-prefix",
+        default=None,
+        help="reuse frozen manifests from another run instead of <prefix>/decon",
+    )
     generate_parser.set_defaults(func=run_generate)
+
+    report_parser = subparsers.add_parser("report", help="print a stored run summary")
+    report_parser.add_argument("--prefix", required=True)
+    report_parser.add_argument("--preview-lines", type=int, default=80)
+    report_parser.set_defaults(func=run_report)
 
     args = parser.parse_args(argv)
     configure_logging(logging.INFO)

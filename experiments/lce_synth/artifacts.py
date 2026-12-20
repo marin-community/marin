@@ -64,6 +64,27 @@ SPLIT_ARTIFACT_KINDS = {
     "internal_test": ("annotation_guideline_diff", "lab_notebook_entry"),
 }
 
+# Eval phrasings a leak would reproduce verbatim: RULER's magic strings
+# (NVIDIA/RULER@db43f92, Apache-2.0) and MRCR's question grammar (openai/mrcr,
+# MIT). Our questions must not converge on either.
+EVAL_PHRASE_DENYLIST = (
+    "best thing to do in san francisco",
+    "special magic number",
+    "special magic uuid",
+    "special magic word",
+    "magic word is",
+    "the magic word",
+    "one of the special",
+    "prepend",
+    "1-indexed",
+    "1 indexed",
+    "poem about",
+    "blog post about",
+    "social media post about",
+    "essay about",
+    "haiku about",
+)
+
 TEMPLATE_NAMESPACE_ROOT = "marin.insttrace"
 RESERVED_EVAL_NAMESPACE = "marin.eval"
 
@@ -213,6 +234,17 @@ def style_gate_violations(texts: list[str]) -> list[str]:
         for word in BANNED_FORMAT_WORDS:
             if re.search(rf"\b{re.escape(word)}\b", lower):
                 found.append(f"{word} in {original[:60]!r}")
+    return found
+
+
+def eval_phrase_violations(texts: list[str]) -> list[str]:
+    """Eval phrasings found in ``texts``; empty means our wording is disjoint."""
+    found: list[str] = []
+    for text in texts:
+        lowered = text.lower()
+        for phrase in EVAL_PHRASE_DENYLIST:
+            if phrase in lowered:
+                found.append(f"{phrase} in {text[:60]!r}")
     return found
 
 

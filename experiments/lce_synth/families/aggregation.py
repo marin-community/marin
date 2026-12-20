@@ -55,7 +55,7 @@ def build(
         raise ValueError(f"unknown aggregation subfamily {subfamily}")
     subject = rng.choice(ctx.subject_pool)
     metric, decoy_metric = rng.sample(vocab.METRIC_NAMES, 2)
-    unit = rng.choice(vocab.UNIT_STRINGS)
+    unit = vocab.unit_for(metric)
     n_planted = rng.randrange(8, MAX_PLANTED)
     values = [rng.randrange(10, 990) for _ in range(n_planted)]
     planted: list[dict[str, Any]] = []
@@ -132,7 +132,7 @@ def build(
             subject=filler_subject,
             metric=filler_metric,
             value=local.randrange(10, 990),
-            unit=local.choice(vocab.UNIT_STRINGS),
+            unit=vocab.unit_for(filler_metric),
             pad=local.randrange(2, 9),
             noise=local.randrange(10**9),
         )

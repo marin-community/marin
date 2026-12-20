@@ -92,6 +92,7 @@ def build_manifest(
     output_prefix: str,
     counter: HFTokenCounter,
     note: str = "",
+    sample_mod: int = SAMPLE_MOD,
 ) -> ManifestMeta:
     """Hash an eval corpus into a frozen manifest under ``output_prefix``."""
     collected: list[np.ndarray] = []
@@ -106,7 +107,7 @@ def build_manifest(
             array = np.asarray(ids, dtype=np.int32)
             documents += 1
             tokens += int(array.size)
-            collected.append(hash_ngrams(array))
+            collected.append(hash_ngrams(array, sample_mod=sample_mod))
         if documents % 200 < ENCODE_BATCH:
             logger.info("%s: %s documents, %s tokens", name, documents, tokens)
         if sum(part.size for part in collected) > 4 * MAX_MANIFEST_GRAMS:
@@ -132,7 +133,7 @@ def build_manifest(
         documents=documents,
         tokens=tokens,
         grams=int(grams.size),
-        sample_mod=SAMPLE_MOD,
+        sample_mod=sample_mod,
         ngram_size=NGRAM_SIZE,
         note=note,
     )
@@ -143,24 +144,32 @@ def build_manifest(
 
 
 class DeconChecker:
-    """Checks a sample's sampled 13-grams against frozen eval manifests."""
+    """Checks a sample's sampled 13-grams against frozen eval manifests.
 
-    def __init__(self, manifests: dict[str, np.ndarray]):
-        self._manifests = {name: np.sort(grams) for name, grams in manifests.items()}
+    Each manifest keeps the modulus it was built with, so a tiny corpus (the
+    RULER template literals) can be indexed exhaustively while a 555M-token
+    corpus is sampled.
+    """
+
+    def __init__(self, manifests: dict[str, tuple[np.ndarray, int]]):
+        self._manifests = {name: (np.sort(grams), mod) for name, (grams, mod) in manifests.items()}
 
     @classmethod
     def load(cls, manifests_prefix: str, names: Iterable[str]) -> DeconChecker:
         """Load every manifest named ``name@revision`` found under the prefix."""
-        loaded: dict[str, np.ndarray] = {}
+        loaded: dict[str, tuple[np.ndarray, int]] = {}
         for name in names:
             for directory in sorted(
                 str(path) for path in StoragePath(prefix_join(manifests_prefix, f"{name}@*")).glob()
             ):
                 gram_path = prefix_join(directory, "shingles.npy")
-                if not StoragePath(gram_path).exists():
+                meta_path = prefix_join(directory, "meta.json")
+                if not StoragePath(gram_path).exists() or not StoragePath(meta_path).exists():
                     continue
+                meta = json.loads(StoragePath(meta_path).read_text())
                 with StoragePath(gram_path).open("rb") as handle:
-                    loaded[name] = np.frombuffer(handle.read(), dtype=np.uint64)
+                    grams = np.frombuffer(handle.read(), dtype=np.uint64)
+                loaded[name] = (grams, int(meta.get("sample_mod", SAMPLE_MOD)))
         return cls(loaded)
 
     @property
@@ -169,11 +178,16 @@ class DeconChecker:
 
     def check_ids(self, token_ids: np.ndarray) -> dict[str, int]:
         """Hits per eval manifest for one sample's token ids."""
-        grams = hash_ngrams(token_ids)
-        if grams.size == 0:
-            return {name: 0 for name in self._manifests}
+        ids = np.asarray(token_ids, dtype=np.int32)
+        cache: dict[int, np.ndarray] = {}
         hits: dict[str, int] = {}
-        for name, manifest in self._manifests.items():
+        for name, (manifest, mod) in self._manifests.items():
+            if mod not in cache:
+                cache[mod] = hash_ngrams(ids, sample_mod=mod)
+            grams = cache[mod]
+            if grams.size == 0:
+                hits[name] = 0
+                continue
             positions = np.searchsorted(manifest, grams)
             in_range = positions < manifest.size
             matches = in_range & (manifest[np.minimum(positions, manifest.size - 1)] == grams)

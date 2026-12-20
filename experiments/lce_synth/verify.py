@@ -74,6 +74,10 @@ def verify_sample(plan: SamplePlan, counter: TokenCounter, *, token_ids: Sequenc
     if violations:
         raise AssertionError(f"{plan.family}: banned register in generator text: {violations}")
 
+    eval_phrases = artifacts.eval_phrase_violations([plan.question, plan.answer])
+    if eval_phrases:
+        raise AssertionError(f"{plan.family}: question wording collides with an eval: {eval_phrases}")
+
     span_hits = text.count(answer_body) if plan.answer_kind in SPAN_ANSWER_KINDS else 0
     if plan.answer_kind == "span" and span_hits != 1:
         raise AssertionError(f"{plan.family}: quoted answer appears {span_hits} times, expected once")

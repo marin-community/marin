@@ -62,6 +62,7 @@ def _instances(
     instances: list[artifacts.ArtifactFields] = []
     for ordinal in range(1, count + 1):
         index = rng.randrange(10_000_000)
+        metric = vocab.METRIC_NAMES[0] if confusability == "same_values_diff_version" else rng.choice(vocab.METRIC_NAMES)
         value = shared_value if confusability == "same_values_diff_version" else rng.randrange(120, 980)
         instances.append(
             artifacts.ArtifactFields(
@@ -69,11 +70,9 @@ def _instances(
                 subject=subject,
                 ticket=vocab.ticket_id(split, index),
                 version=f"v{major}.{minor}.{ordinal + 2}",
-                metric=vocab.METRIC_NAMES[0]
-                if confusability == "same_values_diff_version"
-                else rng.choice(vocab.METRIC_NAMES),
+                metric=metric,
                 value=value,
-                unit="ms",
+                unit=vocab.unit_for(metric),
                 severity=rng.choice(vocab.SEVERITIES),
                 state=rng.choice(vocab.STATES),
                 offset_min=rng.randrange(0, 240),
