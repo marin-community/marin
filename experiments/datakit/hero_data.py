@@ -59,7 +59,7 @@ from marin.processing.tokenize.attributes import tokenize_attributes_step
 
 from experiments.datakit.cluster.domain.v0.assign import assign_hash_attrs
 from experiments.datakit.cluster.quality.fast_transformer.bucket import quality_step
-from experiments.datakit.cluster.quality.fast_transformer.quality_model import QualityPin
+from experiments.datakit.cluster.quality.fast_transformer.quality_model import ContentTypePin, QualityPin
 from experiments.datakit.reference_pipeline import select_sources, zephyr_datakit_steps
 
 _MARIN_PREFIX_ENV = "MARIN_PREFIX"
@@ -193,6 +193,14 @@ NEMOTRON_88K = QualityPin(
     model_sha256="453745d4e06854eb8b9545f3014a8c5b59ad3a3072a18d1e26e0b916ca393196",
     calibration_sha256="b89b7b782e606394fd341e7705d438521e96fcb553f769c6c1dd520331da5758",
     tokenizer=NEMOTRON_TOKENIZER.pinned_name,
+)
+
+
+DOMAIN_MLP_V1 = ContentTypePin(
+    name="domain_mlp_v1",
+    model_path="datakit/models/content_type/domain_mlp_v1/domain_mlp.npz",
+    model_sha256="e9221ce6156928fbc967a3368be6ad9b58e6804fb99860dcfe2038ccf833c0df",
+    labels=("prose", "code", "math", "multilingual", "structured", "agentic", "other"),
 )
 
 
