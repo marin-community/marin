@@ -33,11 +33,6 @@ review and every mark hangs off two shared upstream steps. :func:`quality` is th
 bucket step over the pinned scores and types, so its path recomputes from that
 step's identity.
 
-Two penfever sources keep every stage at the run the corpus was built from,
-recorded in :data:`_PINNED_SOURCE_LEAVES`: their recreated Hub repositories no
-longer carry the document ids the pinned scores and embeddings were built from,
-so a fresh normalize cannot feed the bucket step until they are rescored.
-
 All paths resolve against ``MARIN_PREFIX``. CoreWeave Datakit has one storage
 root, ``s3://marin-us-east-02a/marin``; use it regardless of worker placement.
 """
@@ -135,28 +130,6 @@ _ARTIFACT_VERSION_OVERRIDES = {
     **{name: _RETOKENIZED_ARTIFACT_VERSION for name in penfever_rollouts_normalize_steps()},
 }
 
-# Hero leaves that stay at the pre-repin run. These two sources were repinned for
-# their license, but their new data no longer carries the document ids the pinned
-# fusion scores and Harrier embeddings were built from -- one changed its text with
-# the same 7,396 documents, the other grew from 102 to 4,874 documents -- so
-# re-deriving their stages would need a full GPU rescore first.
-_PINNED_SOURCE_LEAVES = {
-    "penfever-traces/minimax-m27-131k/llm-verifier-freelancer": {
-        "normalized": "normalized/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_8f3e0e19",
-        "minhash": "datakit/minhash/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_32f635c8",
-        "tokenize.marin": "datakit/tokenize/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_6e65b2bf",
-        "tokenize.nemotron": "datakit/tokenize/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_496c2711",
-        "quality": "datakit/quality/penfever-traces/minimax-m27-131k/llm-verifier-freelancer_456e5138",
-    },
-    "penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile": {
-        "normalized": "normalized/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_707a9700",
-        "minhash": "datakit/minhash/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_c8a33f18",
-        "tokenize.marin": "datakit/tokenize/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_e15d97fa",
-        "tokenize.nemotron": "datakit/tokenize/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_30fd57ef",
-        "quality": "datakit/quality/penfever-traces/qwen35-122b-131k-opencode/exp_rpt_multifile_abc94ca9",
-    },
-}
-
 DOMAIN_CLUSTER_ASSIGNMENT_PATH = "datakit/cluster/domain/v1/harrier-all-sources-10m/train_fe81b456"
 
 # The knobs the assign stage hashes. The pinned model ships one coarse view,
@@ -231,17 +204,6 @@ def _read_only(step: StepSpec) -> StepSpec:
     return replace(step, fn=_refuse_to_run)
 
 
-def _pinned_leaf(source: str, stage: str, step: StepSpec) -> StepSpec:
-    """``step``, or this source's recorded pre-repin leaf for ``stage``."""
-    path = _PINNED_SOURCE_LEAVES.get(source, {}).get(stage)
-    return step if path is None else _frozen_step(f"hero/{stage}/{source}", path)
-
-
-def pinned_leaf_sources() -> list[str]:
-    """Sources whose hero leaves are held at the run the corpus was built from."""
-    return sorted(_PINNED_SOURCE_LEAVES)
-
-
 def source_names() -> list[str]:
     """Every registered Datakit source name, sorted."""
     return sorted(all_sources())
@@ -252,12 +214,8 @@ def _normalize_step(source: str) -> StepSpec:
 
 
 def normalized(source: str) -> StepSpec:
-    """Return the normalized dataset for ``source``, as current code resolves it.
-
-    Sources in :data:`_PINNED_SOURCE_LEAVES` resolve to the run the corpus was built
-    from instead of a fresh normalize.
-    """
-    return _read_only(_pinned_leaf(source, "normalized", _normalize_step(source)))
+    """Return the normalized dataset for ``source``, as current code resolves it."""
+    return _read_only(_normalize_step(source))
 
 
 def tokenize_step_for(source: str, tokenizer: TokenizerPin) -> StepSpec:
@@ -270,7 +228,7 @@ def tokenize_step_for(source: str, tokenizer: TokenizerPin) -> StepSpec:
     """
     return tokenize_attributes_step(
         name=f"datakit/tokenize/{source}",
-        train_normalize=_pinned_leaf(source, "normalized", _normalize_step(source)),
+        train_normalize=_normalize_step(source),
         tokenizer=tokenizer.name,
         tokenizer_backend=TokenizerBackend.HF,
         tokenizer_revision=tokenizer.revision,
@@ -281,15 +239,13 @@ def tokenized(source: str, tokenizer: TokenizerPin = NEMOTRON_TOKENIZER) -> Step
     """Return the tokenized attributes for ``source`` under ``tokenizer``."""
     step = tokenize_step_for(source, tokenizer)
     version = _ARTIFACT_VERSION_OVERRIDES.get(source, tokenizer.artifact_version)
-    step = replace(step, hash_attrs={**step.hash_attrs, "artifact_version": version})
-    stage = {MARIN_TOKENIZER: "tokenize.marin", NEMOTRON_TOKENIZER: "tokenize.nemotron"}.get(tokenizer)
-    return _read_only(step if stage is None else _pinned_leaf(source, stage, step))
+    return _read_only(replace(step, hash_attrs={**step.hash_attrs, "artifact_version": version}))
 
 
 def minhash(source: str) -> StepSpec:
     """Return the MinHash signatures for ``source``, keyed off its normalized output."""
     steps = zephyr_datakit_steps({source: _normalize_step(source)})
-    return _read_only(_pinned_leaf(source, "minhash", steps.minhash[source]))
+    return _read_only(steps.minhash[source])
 
 
 def fusion_scores(source: str, quality_model: QualityPin = NEMOTRON_88K) -> StepSpec:
@@ -342,12 +298,9 @@ def quality(source: str, quality_model: QualityPin = NEMOTRON_88K) -> StepSpec:
     The bucket step over :func:`fusion_scores` and :func:`content_type`: one row per
     normalized document, in the normalized order, with ``raw_score``, the per-type
     calibrated ``score`` and ``quality_bucket``. Its identity is the step's own, so
-    a refit calibration or a repointed input moves the path, except for the sources
-    in :data:`_PINNED_SOURCE_LEAVES`, whose leaves stay at the run the corpus was
-    built from.
+    a refit calibration or a repointed input moves the path.
     """
-    step = quality_step_for(source, quality_model)
-    return _read_only(step if quality_model != NEMOTRON_88K else _pinned_leaf(source, "quality", step))
+    return _read_only(quality_step_for(source, quality_model))
 
 
 def decontaminated(source: str) -> StepSpec:
