@@ -50,7 +50,8 @@ def dump_grug_state_sharding_run_artifact(
 ) -> None:
     """Write the sharding specs under ``log_dir``, log them to the tracker, and copy them to ``path_override``."""
     dump_grug_state_sharding_artifact(state, default_grug_sharding_dump_path(log_dir, run_id))
-    if path_override is not None:
+    # Every process holds the same specs, so only the first writes a remote copy.
+    if path_override is not None and (StoragePath(path_override).is_local or jax.process_index() == 0):
         dump_grug_state_sharding(state, path_override)
 
 

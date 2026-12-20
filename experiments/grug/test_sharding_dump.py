@@ -84,3 +84,21 @@ def test_remote_sharding_dump_override_keeps_url_and_logs_local_copy(tmp_path, m
     assert tracker.artifacts == [str(local_copy)]
     assert json.loads(local_copy.read_text()) == expected
     assert not (tmp_path / "memory:").exists()
+
+
+def test_other_processes_write_local_but_not_remote_sharding_dump_overrides(tmp_path, monkeypatch) -> None:
+    state = _State(
+        params={"weight": jnp.ones((4,), dtype=jnp.float32)},
+        opt_state={"moment": jnp.zeros((4,), dtype=jnp.float32)},
+    )
+    remote = f"memory://grug-sharding/{tmp_path.name}/other-process.json"
+    local = tmp_path / "local" / "state-sharding.json"
+    monkeypatch.setattr(jax, "process_index", lambda: 1)
+
+    with current_tracker(NoopTracker()):
+        dump_grug_state_sharding_run_artifact(state, log_dir=tmp_path / "logs", run_id="run", path_override=remote)
+        dump_grug_state_sharding_run_artifact(state, log_dir=tmp_path / "logs", run_id="run", path_override=str(local))
+
+    assert not StoragePath(remote).exists()
+    assert json.loads(local.read_text()) == grug_state_sharding_dict(state)
+    assert (tmp_path / "logs" / "run" / "artifacts" / GRUG_SHARDING_DUMP_FILENAME).exists()
