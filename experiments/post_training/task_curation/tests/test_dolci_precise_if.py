@@ -56,6 +56,15 @@ def test_converter_keeps_sft_reply_out_of_solver_and_judge_context(precise_if_ta
     assert identity["identity"] == task.labels["judge_identity"]
 
 
+def released_judge_task(task):
+    """Rebuild the released MEDIUM contract from its retained fixture."""
+    # Its source is 645f5781a5 and retained release 3705ff47972eef44df33e4c160e7329b72af6021.
+    table = json.loads((Path(__file__).parent / "fixtures/dolci_precise_if_judge.json").read_text())
+    table["model"] = SUBSTITUTE_MODEL
+    mode = table.pop("mode")
+    return task.model_copy(update={"grader": VerifyitGrader(mode=mode, parameters=table)})
+
+
 @pytest.mark.parametrize(
     "status,reply,expected",
     [
@@ -65,13 +74,10 @@ def test_converter_keeps_sft_reply_out_of_solver_and_judge_context(precise_if_ta
         (401, "unauthorized", (Outcome.INFRA_ERROR, None)),
     ],
 )
-def test_port_preserves_released_judge_wire_contract_and_fail_closed_results(precise_if_task, status, reply, expected):
-    # The released MEDIUM contract predates candidate_steps and sampling. Its
-    # source is 645f5781a5 and retained release 3705ff47972eef44df33e4c160e7329b72af6021.
-    table = json.loads((Path(__file__).parent / "fixtures/dolci_precise_if_judge.json").read_text())
-    table["model"] = SUBSTITUTE_MODEL
-    mode = table.pop("mode")
-    released = precise_if_task.model_copy(update={"grader": VerifyitGrader(mode=mode, parameters=table)})
+def test_qualified_contract_changes_only_the_budget_and_keeps_fail_closed_results(
+    precise_if_task, status, reply, expected
+):
+    released = released_judge_task(precise_if_task)
     requests = []
 
     def respond(request):
@@ -116,10 +122,7 @@ def test_truncated_hidden_reasoning_recovers_at_the_declared_retry_budget(precis
     # GLM cannot disable reasoning, so the released 2,048-token call can end on
     # finish_reason=length with no visible text. The qualified contract declares
     # one 16,384-token retry and recovers the verdict from it.
-    table = json.loads((Path(__file__).parent / "fixtures/dolci_precise_if_judge.json").read_text())
-    table["model"] = SUBSTITUTE_MODEL
-    mode = table.pop("mode")
-    released = precise_if_task.model_copy(update={"grader": VerifyitGrader(mode=mode, parameters=table)})
+    released = released_judge_task(precise_if_task)
     attempt = GradingAttempt(
         ConversationTrace(
             events=(
