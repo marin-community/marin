@@ -30,8 +30,13 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2 import (
     repair_release,
     sealed,
 )
+from experiments.post_training.task_curation.tests.swe_rebench_fixtures import (
+    BASE,
+    PROJECT_NAME,
+    PROJECT_URL,
+    legacy_setup_command,
+)
 
-PROJECT_URL = "https://github.com/vaskoz/dailycodingproblem-go"
 # The fixture's native test command, which leaves a marker when the grader warm-up runs it.
 WARMUP_MARKER_COMMAND = '[ -z "${WARMUP_MARKER:-}" ] || touch "$WARMUP_MARKER"'
 # Simulate the grader user and deadline in the fixture shell. The workspace copy still runs the
@@ -63,16 +68,6 @@ def _git(*args: str, cwd: Path) -> str:
     return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
 
 
-def _legacy_setup_command(base: str, url: str = PROJECT_URL) -> str:
-    original = (
-        f"cd / && rm -rf /testbed && mkdir -p /testbed\n"
-        f"git clone -o origin {url} /testbed\n"
-        f"chmod -R 777 /testbed\ncd /testbed\n"
-        f"git reset --hard {base}\ngit remote remove origin"
-    )
-    return shlex.join(["bash", "-c", "set -eu\n" + original + '\ncontrol_python=""\nprintf \'%s\' "done"'])
-
-
 def _source_input(test_command: str, test_env: str = "") -> str:
     native_test = (
         f"#!/bin/bash\nTEST_FILES=(t)\n{test_env}"
@@ -83,7 +78,7 @@ def _source_input(test_command: str, test_env: str = "") -> str:
 
 
 def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
-    setup = _legacy_setup_command(base) if setup_command is None else setup_command
+    setup = legacy_setup_command(base) if setup_command is None else setup_command
     manifest = (
         'version = "1.0"\n\n'
         '[agent]\ntimeout_sec = 3000.0\nuser = "10001"\n\n'
@@ -289,7 +284,7 @@ def test_lowered_base_only_wrapper_preserves_checkout_and_warms_grader(tmp_path,
 
 
 def test_sealed_task_rejects_a_wrapper_built_before_the_repair():
-    base = "c75c744ad55327777ab60d4eb2f44abeea91207a"
+    base = BASE
     legacy_wrapper = _archived_task(base)
     with pytest.raises(ValueError, match="still contains a git clone targeting /testbed"):
         sealed.sealed_task(json.dumps(legacy_wrapper))
@@ -298,7 +293,7 @@ def test_sealed_task_rejects_a_wrapper_built_before_the_repair():
 def test_december_release_exports_only_base_only_tasks_outside_eval_repositories(tmp_path, monkeypatch):
     base = "a" * 40
     kept = repair_release.repaired_row(_release_row(_archived_task(base)))
-    eval_wrapper = _archived_task(base, setup_command=_legacy_setup_command(base, "https://github.com/Django/django"))
+    eval_wrapper = _archived_task(base, setup_command=legacy_setup_command(base, "https://github.com/Django/django"))
     held_out = repair_release.repaired_row(_release_row({**eval_wrapper, "id": "eval-overlap"}))
     published = tmp_path / "tasks.parquet"
     pq.write_table(pa.Table.from_pylist([kept, held_out]), published)
@@ -322,15 +317,13 @@ def test_december_release_exports_only_base_only_tasks_outside_eval_repositories
     assert task.id == json.loads(kept["task_spec"])["id"]
     assert isinstance(task.grader, ScriptGrader)
     assert (task.grader.placement, task.grader.argv) == (AgentMachine(), ("bash", "/tests/test.sh"))
-    assert checkout.base_only_repository(task.environment_requirements.setup_commands[-1]) == PROJECT_URL.removeprefix(
-        "https://github.com/"
-    )
+    assert checkout.base_only_repository(task.environment_requirements.setup_commands[-1]) == PROJECT_NAME
 
 
 def test_december_release_rejects_a_wrapper_with_a_different_archived_checkout():
     wrapper = _archived_task("a" * 40)
     wrapper["environment_requirements"]["setup_commands"] = [
-        checkout.repaired_bash_setup(_legacy_setup_command("a" * 40))
+        checkout.repaired_bash_setup(legacy_setup_command("a" * 40))
     ]
     with pytest.raises(ValueError, match="Archived setup differs"):
         sealed.sealed_task(json.dumps(wrapper))
@@ -352,9 +345,7 @@ def test_december_release_rejects_a_wrapper_with_a_different_archived_checkout()
                 [
                     "bash",
                     "-c",
-                    shlex.split(
-                        checkout.repaired_bash_setup(_legacy_setup_command("c75c744ad55327777ab60d4eb2f44abeea91207a"))
-                    )[2]
+                    shlex.split(checkout.repaired_bash_setup(legacy_setup_command(BASE)))[2]
                     + f"\ngit clone {PROJECT_URL} /tmp/extra",
                 ]
             ),
@@ -364,14 +355,14 @@ def test_december_release_rejects_a_wrapper_with_a_different_archived_checkout()
     ids=["unrecognized-testbed-clone", "malformed-shell-quoting", "secondary-target-repo-clone"],
 )
 def test_sealed_task_fails_closed_on_unsafe_setup(setup_command: str, error_match: str):
-    wrapper = _archived_task("c75c744ad55327777ab60d4eb2f44abeea91207a", setup_command=setup_command)
+    wrapper = _archived_task(BASE, setup_command=setup_command)
     with pytest.raises(ValueError, match=error_match):
         sealed.sealed_task(json.dumps(wrapper))
 
 
 def test_repaired_bash_setup_preserves_unrelated_fixture_clone():
-    base = "c75c744ad55327777ab60d4eb2f44abeea91207a"
-    args = shlex.split(_legacy_setup_command(base))
+    base = BASE
+    args = shlex.split(legacy_setup_command(base))
     args[2] += "\n( git clone https://github.com/w3c/qt3tests.git test/assets/qt3tests ) || true"
     repaired_with_dep = checkout.repaired_bash_setup(shlex.join(args))
     assert "w3c/qt3tests.git" in repaired_with_dep

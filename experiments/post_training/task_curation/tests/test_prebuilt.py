@@ -5,7 +5,6 @@
 
 import hashlib
 import json
-import shlex
 from pathlib import Path
 
 import pyarrow as pa
@@ -37,25 +36,15 @@ from taskcompendium.runtime.resources import inline_resource
 from experiments.post_training.task_curation import prebuilt
 from experiments.post_training.task_curation.campaign import CampaignRuntime
 from experiments.post_training.task_curation.config import PipelineOptions
-from experiments.post_training.task_curation.datasets.swe_rebench_v2 import checkout, repair_release, sealed
+from experiments.post_training.task_curation.datasets.swe_rebench_v2 import repair_release, sealed
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import base_only_repository
 from experiments.post_training.task_curation.driver import _write_corpus
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
+from experiments.post_training.task_curation.tests.swe_rebench_fixtures import PROJECT_NAME, legacy_setup_command
 
 IMAGE = "ubuntu:24.04@sha256:" + "a" * 64
-SWE_REBENCH_BASE = "c75c744ad55327777ab60d4eb2f44abeea91207a"
-SWE_REBENCH_REPOSITORY = "https://github.com/vaskoz/dailycodingproblem-go"
 # The release's pre-repair solver setup, which repair_release rewrites to a base-only checkout.
-LEGACY_SETUP = shlex.join(
-    [
-        "bash",
-        "-c",
-        "set -eu\n"
-        "cd / && rm -rf /testbed && mkdir -p /testbed\n"
-        f"git clone -o origin {SWE_REBENCH_REPOSITORY} /testbed\n"
-        "chmod -R 777 /testbed\ncd /testbed\n"
-        f"git reset --hard {SWE_REBENCH_BASE}\ngit remote remove origin",
-    ]
-)
+LEGACY_SETUP = legacy_setup_command()
 
 
 def _task(task_id: str, *, image: str | None = IMAGE, capabilities: tuple[str, ...] = ()) -> dict:
@@ -250,7 +239,7 @@ timeout_sec = 3600.0
 
 
 def _sealed_row(task_id: str) -> dict:
-    """A sealed release row: a pre-repair Harbor package that only Harbor grades.
+    """A published sealed row: a Harbor package that only Harbor grades.
 
     The row is repaired the way ``repair_release`` builds the published release: the solver's setup
     and the archived package's setup carry the same base-only checkout.
@@ -297,4 +286,4 @@ def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(t
         assert [resource.path for resource in task.resources.worker] == ["setup_files/input.zlib"]
         assert [resource.path for resource in task.resources.oracle] == ["solution/solve.sh"]
         assert task.tags == ("harbor", "swe-rebench")
-        assert checkout.base_only_repository(requirements.setup_commands[-1]) == "vaskoz/dailycodingproblem-go"
+        assert base_only_repository(requirements.setup_commands[-1]) == PROJECT_NAME
