@@ -1,0 +1,22 @@
+# Nemotron 3 Super 120B-A12B: hybrid Mamba-2/attention LatentMoE, 247 GB bf16.
+# Thinking is on by default and honors enable_thinking. Parsers and 4x H100 TP4 match
+# NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16.yaml, omitting optional MTP speculative decoding.
+name: nvidia-nemotron-3-super-120b-a12b-bf16
+location: nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16
+revision: 2dc98e2afe4face0e4ce40972a915c45368bd34a
+apply_chat_template: true
+resource_hint:
+  gpu:
+    H100: 4
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 4
+  max_model_len: 262144
+  tool_call_parser: qwen3_coder
+  reasoning_parser: nemotron_v3
+  vllm_extra_args:
+  - --enable-prefix-caching
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    extra_body: '{"chat_template_kwargs":{"enable_thinking":true}}'
