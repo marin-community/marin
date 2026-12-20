@@ -89,6 +89,17 @@ class OnlineRun:
 
 def install(config):
     from levanter.tracker.wandb import WandbConfig, WandbTracker
+    gang = os.getenv("RA19_GANG") == "1"
+    if gang:
+        from experiments.belay_loop.radial_gang import install_ids
+        install_ids()
+
     def start(self,run_id):
+        if gang:
+            import jax
+            from levanter.tracker.tracker import NoopTracker
+            if jax.process_index() != 0:
+                # The single global tracker is owned by process zero.
+                return NoopTracker()
         return WandbTracker(OnlineRun(run_id, config))
     WandbConfig.init=start

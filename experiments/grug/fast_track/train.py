@@ -1142,10 +1142,16 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         if released_initial_state:
             state = restore_template_from(state)
 
+        radial_gang_run = os.getenv("RA19_GANG") == "1"
+        paths = trainer.checkpoint_search_paths(run_id)
+        load = trainer.load_checkpoint
+        if radial_gang_run:
+            from experiments.belay_loop import radial_gang
+            paths, load, source = radial_gang.prepare(trainer, run_id)
         state = restore_grug_state_from_checkpoint(
             state,
-            checkpoint_search_paths=trainer.checkpoint_search_paths(run_id),
-            load_checkpoint_setting=trainer.load_checkpoint,
+            checkpoint_search_paths=paths,
+            load_checkpoint_setting=load,
             mesh=mesh,
             allow_partial=trainer.allow_partial_checkpoint,
         )
@@ -1155,7 +1161,11 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         radial_check = os.getenv("RADIAL_ADAMW_DECAY")
         if radial_check:
             from experiments.belay_loop import radial_resume
-            audit = radial_resume.check_start(state, run_id, trainer.seed, trainer.num_train_steps)
+            if radial_gang_run:
+                audit = radial_gang.start(state, run_id, trainer, source)
+                levanter.tracker.log_summary({"gang_parent_step":audit["parent_step"]})
+            else:
+                audit = radial_resume.check_start(state, run_id, trainer.seed, trainer.num_train_steps)
             levanter.tracker.log_summary({"restored_step":int(state.step)})
         levanter.tracker.log_summary({"parameter_count": parameter_count(state.params)})
 
@@ -1449,7 +1459,9 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     callbacks.ProgressEvent.CHECKPOINT_STARTED,
                     callbacks.ProgressEvent.CHECKPOINT_FINISHED,
                 ):
-                    if radial_check:
+                    if radial_gang_run:
+                        radial_gang.save(audit, step_state, checkpointer)
+                    elif radial_check:
                         if radial_resume.after_step(audit, step_state, checkpointer, rec.batch, loss, run_id):
                             levanter.tracker.current_tracker().finish()
                             os._exit(73)  # intentional process boundary after recording the reference
@@ -1511,8 +1523,13 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     if (radial_check and current_step == 4 and os.getenv("RA19_VERIFY") == "1"
                             and not audit[1] and not audit[2]):
                         radial_resume.repeat_controls(train_step, state_leaves, batch)
+                    if radial_gang_run and audit["verify"] and current_step == audit["start"] + 1:
+                        state, batch = radial_gang.replay(audit, state, train_step, batch, train_loader, trainer, mesh)
+                        state_leaves = jax.tree.leaves(state)
                     dispatch_start = time.perf_counter()
                     state_leaves, metrics, inline_watch_stats = train_step(state_leaves, batch)
+                    if radial_gang_run and "replay" in audit:
+                        radial_gang.check_loss(audit, metrics)
                     state = jax.tree.unflatten(state_treedef, state_leaves)
                     # Host time to hand the step to the devices (rebuilding the state tree, launch).
                     dispatch_time = time.perf_counter() - dispatch_start

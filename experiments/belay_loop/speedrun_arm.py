@@ -1012,7 +1012,17 @@ def run_one(args) -> None:
         from datetime import timedelta
         from experiments.belay_loop.radial_online import install
         t = config.trainer.trainer
-        assert not gang and config.trainer.save_checkpoints and t.seed == args.seed
+        if gang != (os.environ.get("RA19_GANG") == "1"):
+            raise RuntimeError("Explicit radial AdamW gang configuration required")
+        if gang:
+            if (tasks, args.rung, grad_accum) not in ((4, "d1280", 1), (4, "d1536", 4)):
+                raise RuntimeError("Unqualified radial GB200 layout")
+            if (args.seed != 0 or config.optimizer.radial_rho_weight_decay != 0.1 or t.train_batch_size != 1024
+                    or os.environ.get("RA19_VERIFY") != "0" or "RA19_RESUME_PARENT" in os.environ
+                    or (args.rung == "d1280" and os.getenv("RA19_TRAY_PARENT") != "r14443")):
+                raise RuntimeError("Invalid large-rung radial configuration or lineage")
+            os.environ["RA19_GANG_TAG"] = sub
+        assert config.trainer.save_checkpoints and t.seed == args.seed
         assert config.optimizer.radial_rho_weight_decay == float(os.environ["RADIAL_ADAMW_DECAY"])
         assert config.optimizer.radial_muonh == "nonsi" and not config.optimizer.radial_pin
         assert not t.allow_partial_checkpoint and t.load_checkpoint is not False
@@ -1029,17 +1039,18 @@ def run_one(args) -> None:
             migration_config = dict(parent_arm=migration["parent"], parent_run=migration["receipt"]["run"],
                                     parent_step=migration["step"], parent_source=migration["receipt"]["identity"]["source"])
         install(dict(**migration_config,seed=args.seed,steps=args.num_steps,tag=sub,recipe="s7n",variant=args.variant,
-                     radial_decay=config.optimizer.radial_rho_weight_decay,device="GB200x4"))
+                     radial_decay=config.optimizer.radial_rho_weight_decay,device=f"GB200x{4*tasks}",
+                     tray_parent=os.getenv("RA19_TRAY_PARENT"), grad_accum=grad_accum))
     facts = check_recipe_assumptions(config)
     kind, gpu_names = detect_hardware()
     log(f"GPUs: {gpu_names} -> {kind}; task {task_index()} of {tasks}")
     config = fit_hardware(config, kind, tasks)
     if args.rung == "d1536" and "RADIAL_ADAMW_DECAY" in os.environ:
-        # Compare with r13831 at fixed global batch and schedule on one GB200 tray.
+        # Compare with r13831 at fixed global batch and schedule.
         model, opt, tr = config.model, config.optimizer, config.trainer
         shape = (model.hidden_dim, model.num_layers, model.max_seq_len, model.attn_res_num_blocks)
         layout = (kind, tr.replica_axis_size, tr.expert_axis_size, tr.grad_accum_microbatches)
-        if shape != (1536, 20, 4096, 8) or layout != ("GB200", 1, 4, 16):
+        if shape != (1536, 20, 4096, 8) or layout != ("GB200", tasks, 4, 16 // tasks):
             raise ValueError(f"Unexpected D1536 shape or layout: {shape}, {layout}")
         if (tr.trainer.num_train_steps, tr.trainer.train_batch_size) != (35568, 1024):
             raise ValueError("D1536 must use the full X0281 schedule")
@@ -1047,6 +1058,8 @@ def run_one(args) -> None:
             raise ValueError("D1536 requires uncapped AIR and final evaluation")
     checkpoint_dir = "checkpoints-gang" if gang else "checkpoints"
     config = localize(config, sub=sub, wandb_name=wandb_name, wandb_id=wandb_id, checkpoint_dir=checkpoint_dir)
+    if gang and os.environ.get("RA19_GANG") == "1":
+        config = dataclasses.replace(config, trainer=dataclasses.replace(config.trainer, completion_marker_path=None))
     if "RA19_RESUME_PARENT" in os.environ:
         t = config.trainer.trainer
         paths = [migration["checkpoint"]] if parent_root else t.load_checkpoint_path
@@ -1119,6 +1132,20 @@ def run_one(args) -> None:
         write_json(f"{store()}/{sub}/step_records.json", {
             k:{i:v for i,v in (old.get(k) or {}).items() if int(i)<migration["step"]}
             for k in ("loss","duration")})
+    if gang and primary() and os.getenv("RA19_TRAY_PARENT") and not read_json(norms_first_url):
+        parent = os.environ["RA19_TRAY_PARENT"]
+        root = f"s3://marin-us-east-04a/kaiyuew/research-loop/rloop-f3bf988a-{parent}"
+        prior = read_json(root + "/keep/radial-saved.json")
+        if not prior:
+            raise RuntimeError("Missing parent checkpoint for radial gang")
+        norms = read_json(f"{root}/{sub}/norms_first.json")
+        if norms:
+            write_json(norms_first_url, norms)
+        if not read_json(f"{store()}/{sub}/step_records.json"):
+            records = read_json(f"{root}/{sub}/step_records.json") or {}
+            write_json(f"{store()}/{sub}/step_records.json", {
+                k: {i: v for i, v in (records.get(k) or {}).items() if int(i) < prior["step"]}
+                for k in ("loss", "duration")})
     saved = read_json(norms_first_url) if stop_after is None else None
     if saved:
         recorder.norms_first = (saved["step"], saved["norms"])
@@ -1143,7 +1170,7 @@ def run_one(args) -> None:
     if not primary():
         # Task 0 logs to W&B and writes the summary; the other trays only train. Leave without JAX teardown (r0645).
         log(f"{sub}: task {task_index()} of {tasks} finished training after {wall:.0f}s")
-        if tpu_gang:
+        if tpu_gang or os.environ.get("RA19_GANG") == "1":
             leave_tpu_gang(sub)
         sys.stdout.flush()
         sys.stderr.flush()
@@ -1281,7 +1308,7 @@ def run_one(args) -> None:
     write_json(summary_url, summary)
     (run_dir() / f"{sub}.json").write_text(json.dumps(summary, indent=1, sort_keys=True))
     log(f"{sub}: paloma macro {summary['paloma_macro_loss']}, {s_step if s_step is None else round(s_step, 4)} s/step, {recorder.url}")
-    if gang and is_tpu(kind):
+    if gang and (is_tpu(kind) or os.environ.get("RA19_GANG") == "1"):
         leave_tpu_gang(sub)
     # The run, its W&B finish and its summary are complete. Leave without interpreter teardown: in bs's smoke
     # r0645 the process hung for an hour in JAX's distributed shutdown after this point until it was killed.
@@ -2056,6 +2083,12 @@ def ladder(args) -> None:
             if not summary.get("resumed") or inherited["parent"] != os.environ["RA19_RESUME_PARENT"]:
                 raise RuntimeError("No verified d768 continuation")
             metrics["migration_step"] = inherited["step"]
+        if os.environ.get("RA19_GANG") == "1":
+            proof = read_json(store()+"/keep/radial-gang-passed.json")
+            if not proof or (os.getenv("RA19_TRAY_PARENT") and not summary.get("resumed")):
+                raise RuntimeError("Missing verified multi-host continuation")
+            metrics["continuation_verified"] = 1
+            metrics["migration_step"] = proof["parent_step"]
         if os.environ.get("RA19_VERIFY") == "1":
             proof = read_json(store()+"/keep/radial-passed.json")
             if not proof or not proof.get("at5"):
