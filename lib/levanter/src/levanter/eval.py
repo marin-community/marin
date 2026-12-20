@@ -29,6 +29,7 @@ from levanter.callbacks import ProgressEvent, StepInfo, progress_event_scope
 from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
 from levanter.data.text.examples import LmExample, LabeledLmExample, LossLabelSpec
+from levanter.grug.loss import next_token_ids
 from levanter.models.lm_model import LmHeadModel
 from levanter.tokenizers import MarinTokenizer
 from levanter.utils.hf_utils import byte_length_of_token
@@ -215,8 +216,7 @@ def lm_eval_loss(
     unweighted = dataclasses.replace(batch, loss_weight=jnp.ones_like(batch.loss_weight))
     losses = model.compute_next_token_loss(unweighted, reduction=None, batch_axis=EvalBatch.name)
     weights = batch.loss_weight.at[..., -1].set(0)
-    targets = jnp.take(batch.tokens, jnp.arange(1, batch.tokens.shape[-1] + 1), axis=-1, mode="wrap")
-    return losses, weights, targets
+    return losses, weights, next_token_ids(batch.tokens)
 
 
 def _default_labeled_lm_eval_loss_fn(
@@ -517,7 +517,7 @@ class TaggedEvaluator(Generic[Ex, M]):
             this_weights_per_tag = jnp.einsum("bt,bk->k", weights, tags, out_sharding=per_tag_out_sharding)
             this_loss_per_tag = jnp.einsum("bt,bk->k", weighted_loss, tags, out_sharding=per_tag_out_sharding)
 
-            mean = state.token_avg_loss.add(this_loss / jnp.maximum(this_weights, 1.0), this_weights)
+            mean = state.token_avg_loss.add(this_loss / jnp.where(this_weights > 0, this_weights, 1.0), this_weights)
             state = dataclasses.replace(state, token_avg_loss=mean)
 
             if len(self.dataset.tag_to_index) > 0:
@@ -533,8 +533,8 @@ class TaggedEvaluator(Generic[Ex, M]):
                     "bt,bt,bk->k", bytes_per_pos, weights, tags, out_sharding=per_tag_out_sharding
                 )
 
-                bpb = this_loss / jnp.maximum(this_bytes, 1.0) * log2e
-                bpb_per_tag = this_loss_per_tag / jnp.maximum(bytes_per_tag, 1.0) * log2e
+                bpb = this_loss / jnp.where(this_bytes > 0, this_bytes, 1.0) * log2e
+                bpb_per_tag = this_loss_per_tag / jnp.where(bytes_per_tag > 0, bytes_per_tag, 1.0) * log2e
 
                 bpb_mean = state.bpb.add(bpb, this_weights)
                 state = dataclasses.replace(state, bpb=bpb_mean)

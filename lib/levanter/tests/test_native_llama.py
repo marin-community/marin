@@ -51,7 +51,7 @@ def test_native_keyed_rematerialized_gqa_raw_and_public_match_named_values_and_g
     with jax.set_mesh(mesh), hax.axis_mapping({}):
         tokens = jnp.array([[3, 13, 27, 6, 1, 19], [4, 1, 9, 25, 3, 17]], dtype=jnp.int32)
         raw_example = jax.vmap(lambda row: LmExample.causal(row, eos_id=1))(tokens)
-        named_tokens, _, mask = named_lm_inputs(raw_example, Pos, batch_axis=Batch)
+        named_tokens, mask = named_lm_inputs(raw_example, Pos, batch_axis=Batch)
         named = LlamaLMHeadModel.init(Vocab, config, key=jax.random.PRNGKey(127))
         source = named.to_state_dict()
         native = native_config.build(Vocab, key=jax.random.PRNGKey(131)).from_state_dict(source)

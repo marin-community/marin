@@ -87,7 +87,9 @@ def test_tagged_evaluator_excludes_unscored_tags_from_macros_and_logs(compute_bp
     masked = ListAsyncDataset([jnp.array([8, 8], dtype=jnp.int32)] * EvalBatch.size)
 
     def loss_fn(_model, batch) -> LossFnOutput:
-        return batch.astype(jnp.float32), (batch != 8).astype(jnp.float32), batch
+        # Even the total weight of a full batch can be below one.
+        weights = (batch != 8).astype(jnp.float32) / (4 * EvalBatch.size)
+        return batch.astype(jnp.float32), weights, batch
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
         evaluator = TaggedEvaluator(

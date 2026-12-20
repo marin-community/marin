@@ -376,14 +376,15 @@ def test_snowball_training_reports_capacity_drops():
 def test_snowball_drop_fraction_supports_large_batches():
     # The 32-node SFT batch has 6,979,321,856 possible assignments across the layers.
     config = _tiny_config(num_layers=26, num_experts_per_token=4)
-    tokens = SimpleNamespace(array=jax.ShapeDtypeStruct((256, 262_144), jnp.int32))
-    example = SimpleNamespace(tokens=tokens, attn_mask=None)
 
     @jax.jit
     def fraction(dropped):
+        shape = (256, 262_144)
+        example = LmExample(jnp.zeros(shape, dtype=jnp.int32), jnp.ones(shape))
         # Stub the activation and loss helpers to isolate the large-batch metric.
         model = SimpleNamespace(
             config=config,
+            Pos=config.max_Pos,
             _activations=lambda *args, **kwargs: (None, None, SimpleNamespace(dropped=dropped)),
             _loss_from_activations=lambda *args, **kwargs: jnp.float32(0),
         )

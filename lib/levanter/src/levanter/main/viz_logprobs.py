@@ -81,7 +81,7 @@ def main(config: VizLmConfig):
             model = inference_mode(model, True)
             model = mp.cast_to_compute(model)
 
-            tokens, weights, mask = named_lm_inputs(example, model.Pos, config.trainer.EvalBatch)
+            tokens, mask = named_lm_inputs(example, model.Pos, config.trainer.EvalBatch)
             activations, _ = split_activations(model.activations(tokens, mask, key=key))
             logits = hax.dot(activations, model.get_lm_head(), axis=model.Embed)
 
@@ -90,7 +90,7 @@ def main(config: VizLmConfig):
                 model.Vocab,
                 logits=logits,
                 true_ids=tokens,
-                loss_weight=weights,
+                loss_weight=hax.named(example.loss_weight, tokens.axes),
                 reduction=None,
             )
             logprobs = -loss

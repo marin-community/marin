@@ -9,10 +9,7 @@ import haliax as hax
 import jax
 import jax.numpy as jnp
 from haliax import Axis
-from haliax.partitioning import ResourceAxis
 from haliax.util import is_named_array
-from jax.lax import with_sharding_constraint
-from jax.sharding import PartitionSpec
 
 from levanter.grad_accum import accumulate_microbatch, average_microbatches, weighted_microbatch
 from levanter.gradients import CustomGradientAccumulation
@@ -95,11 +92,8 @@ def microbatched(
     @functools.wraps(fn)
     def wrapped_fn(*args, **kwargs):
 
-        # first, determine the shape and make accumulator arrays
         r_shape = eqx.filter_eval_shape(weighted_value_and_grad, *args, **kwargs)
         acc = zeros_like_tree(r_shape, accum_axis_mapping, accum_dtype)
-
-        # then, reshape the inputs from (Batch, ...) to (AccumStep, Microbatch, ...)
 
         # Special handling for PRNGKey: it comes in as a single key, but we need to split it for each microbatch
         key = kwargs.get(patch_in_rng_key, None)
@@ -147,10 +141,9 @@ def _reshape_for_microbatch(Batch: Axis, Microbatch: Axis, AccumStep: Axis, inpu
                 x = x.unflatten_axis(Batch, (AccumStep, Microbatch))
             return hax.shard(x, axis_mapping)
         elif isinstance(x, jnp.ndarray) and x.ndim > 0 and x.shape[0] == Batch.size:
-            x = reshape_array_into_microbatches(x, AccumStep.size)
-            return with_sharding_constraint(x, PartitionSpec(None, ResourceAxis.DATA, *(None,) * (len(x.shape) - 2)))
+            # Preserve the loader's batch and sequence partitions across the split.
+            return reshape_array_into_microbatches(x, AccumStep.size)
         else:
-            # assert jnp.isscalar(x)
             return x
 
     return jax.tree_util.tree_map(_reshape, inputs, is_leaf=is_named_array)

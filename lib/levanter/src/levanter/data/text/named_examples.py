@@ -91,7 +91,7 @@ def named_attention_mask_from_grug(
 
 def named_lm_inputs(
     example: LmExample, Pos: Axis, batch_axis: AxisSelector = "batch"
-) -> tuple[NamedArray, NamedArray, AttentionMask]:
+) -> tuple[NamedArray, AttentionMask]:
     """Attach the model's logical axes to an unbatched or batched LM input."""
     tokens = example.tokens
     if tokens.ndim not in (1, 2) or tokens.shape != example.loss_weight.shape:
@@ -100,8 +100,4 @@ def named_lm_inputs(
         )
     Pos = Pos.resize(tokens.shape[-1])
     axes = (Pos,) if tokens.ndim == 1 else (_resolve_batch_axis(batch_axis, tokens.shape[0]), Pos)
-    return (
-        hax.named(tokens, axes),
-        hax.named(example.loss_weight, axes),
-        named_attention_mask_from_grug(example.attn_mask, Pos, batch_axis),
-    )
+    return hax.named(tokens, axes), named_attention_mask_from_grug(example.attn_mask, Pos, batch_axis)

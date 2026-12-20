@@ -281,7 +281,7 @@ class _LmEvalHarnessWorker:
             if self.mp is not None:
                 model = self.mp.cast_to_compute(model)
 
-            tokens, _, mask = named_lm_inputs(packed_example, model.Pos, self.EvalBatch)
+            tokens, mask = named_lm_inputs(packed_example, model.Pos, self.EvalBatch)
             activations, _ = split_activations(model.activations(tokens, attn_mask=mask))
 
             pred_embeddings = activations.astype(jnp.float32)

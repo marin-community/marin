@@ -122,7 +122,7 @@ def main(config: EvalLmConfig):
         @hax.named_jit(axis_resources=compute_axis_mapping)
         def compute_logits(model: LmHeadModel, example: LmExample):
             model = mp.cast_to_compute(model)
-            tokens, _, mask = named_lm_inputs(example, model.Pos, config.trainer.EvalBatch)
+            tokens, mask = named_lm_inputs(example, model.Pos, config.trainer.EvalBatch)
             activations, _ = split_activations(model.activations(tokens, key=None, attn_mask=mask))
             head = model.get_lm_head()
             logits = hax.dot(activations, head, axis=model.Embed)

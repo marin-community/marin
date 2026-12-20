@@ -8,6 +8,7 @@ from typing import Any, Generic, Mapping, Optional, Protocol, Type, TypeVar, cas
 
 import draccus
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import haliax.nn as hnn
 from haliax.jax_utils import maybe_rng_split
@@ -280,10 +281,10 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         logit_soft_cap: Optional[float] = None,
     ) -> jnp.ndarray:
         """Compute weighted next-token losses, reducing over the requested axes."""
-        tokens, weights, mask = named_lm_inputs(example, self.Pos, batch_axis)
+        tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
         return self._loss_from_activations(
             tokens,
-            weights,
+            example.loss_weight,
             self.activations(tokens, mask, key=key),
             reduction=reduction,
             reduction_axis=reduction_axis,
@@ -301,7 +302,7 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
     def _loss_from_activations(
         self,
         tokens: NamedArray,
-        weights: NamedArray,
+        weights: jax.Array,
         activations: NamedArray | tuple[NamedArray, NamedOrNumeric],
         *,
         reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
@@ -318,7 +319,7 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             activations,
             self.get_lm_head(),
             tokens,
-            loss_weight=weights,
+            loss_weight=hax.named(weights, tokens.axes),
             reduction=reduction,
             reduction_axis=reduction_axis,
             logsumexp_weight=logsumexp_weight,

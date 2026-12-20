@@ -1099,10 +1099,10 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
         Padding (negative segment ids) is routed nowhere, so it is neither a drop nor in the denominator.
         """
-        tokens, weights, mask = named_lm_inputs(example, self.Pos, batch_axis)
+        tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
         activations, _, counts = self._activations(tokens, False, mask, collect_counts=True)
         assert counts is not None
-        loss = self._loss_from_activations(tokens, weights, activations, **kwargs)
+        loss = self._loss_from_activations(tokens, example.loss_weight, activations, **kwargs)
         if mask.segment_ids is not None:
             query_segments = mask.segment_ids[0].broadcast_to(tokens.axes).array
             real_tokens = jnp.sum(query_segments >= 0, dtype=jnp.float32)
