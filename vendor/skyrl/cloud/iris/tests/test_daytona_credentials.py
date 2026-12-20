@@ -1,5 +1,6 @@
 """Iris task settings for sandbox backends and remote graders."""
 
+import json
 from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 
@@ -150,7 +151,7 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     "route",
     [
         "shellsim", "declarative", "daytona_actor", "daytona_verifier", "canonical_verifier",
-        "evaluation_override", "purge_failure",
+        "evaluation_override", "evaluation_profile", "json_shellsim", "jsonl_daytona", "purge_failure",
     ],
 )
 def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, route):
@@ -161,14 +162,14 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, rout
     shellsim = EnvironmentRequirements(
         command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell", "filesystem")
     )
-    verifier = route in {"daytona_verifier", "canonical_verifier", "evaluation_override", "purge_failure"}
+    verifier = route in {"daytona_verifier", "canonical_verifier", "evaluation_override", "evaluation_profile", "purge_failure"}
     task = TaskSpec(
         id="fixture",
         source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
         context=ConversationInput(events=(TextMessage(role="user", content="Question"),)),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
-        environment_requirements=linux if route in {"daytona_actor", "declarative"} else shellsim,
+        environment_requirements=linux if route in {"daytona_actor", "declarative", "jsonl_daytona"} else shellsim,
         grader=(
             ScriptGrader(placement=GraderMachine(environment=linux), argv=("true",))
             if verifier
@@ -206,7 +207,14 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, rout
         if route == "canonical_verifier"
         else {TASK_ROLLOUT_COLUMN: spec.model_dump_json()}
     )
-    pq.write_table(pa.Table.from_pylist([row]), path)
+    if route == "json_shellsim":
+        path = path.with_suffix(".json")
+        path.write_text(json.dumps([row]))
+    elif route == "jsonl_daytona":
+        path = path.with_suffix(".jsonl")
+        path.write_text(json.dumps(row) + "\n")
+    else:
+        pq.write_table(pa.Table.from_pylist([row]), path)
 
     raw = raw_launch_config()
     raw["run"]["submission"] = "detach"
@@ -230,7 +238,7 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, rout
         }
     }
     expected_key = "train-test"
-    if route == "evaluation_override":
+    if route in {"evaluation_override", "evaluation_profile"}:
         raw["inputs"]["train_data"] = []
         raw["inputs"]["validation_data"] = [source]
         raw["skyrl"]["trainer"]["eval_interval"] = 1
@@ -239,6 +247,19 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, rout
         }
         expected_key = "eval-test"
         monkeypatch.setenv("EVAL_TEST_KEY", expected_key)
+        if route == "evaluation_profile":
+            raw["run"]["export_hf"] = False
+            primary_path = tmp_path / "shellsim.parquet"
+            primary = spec.model_copy(update={
+                "task": task.model_copy(update={"grader": NoGrader(reason="ShellSim fixture")}),
+                "verifier_machine": None,
+            })
+            pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [primary.model_dump_json()]}), primary_path)
+            raw["inputs"]["validation_data"] = [{**source, "relative_path": primary_path.name}]
+            raw["skyrl"]["trainer"]["callbacks"] = [{
+                "type": "evaluation",
+                "additional_evaluations": {"daytona": {"data_files": [str(path)]}},
+            }]
     config_path = tmp_path / "launch.yaml"
     config_path.write_text(yaml.safe_dump(raw))
     monkeypatch.setenv("TRAIN_TEST_KEY", "train-test")
@@ -281,4 +302,4 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, rout
         assert events == ["connect", "purge"]
     else:
         assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
-        assert events == (["submit"] if route in {"shellsim", "declarative"} else ["connect", "purge", "submit"])
+        assert events == (["submit"] if route in {"shellsim", "declarative", "json_shellsim"} else ["connect", "purge", "submit"])

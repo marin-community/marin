@@ -3,7 +3,9 @@
 import asyncio
 import logging
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import closing
 from typing import Any
+from urllib.parse import urlsplit
 
 import pyarrow.parquet as pq
 from omegaconf import DictConfig, OmegaConf
@@ -22,35 +24,55 @@ from marinskyrl.runtime_options import shellbox_configs
 from marinskyrl.task_sources import DirectoryDataSource, data_source
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_train.config.utils import generation_context_limit
+from skyrl_train.dataset.dataset import read_prompt_files
 from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, canonical_row_task, source_row_task
+from skyrl_train.evaluation_profiles import resolve_evaluation_profiles
 
 logger = logging.getLogger(__name__)
 ROUTING_BATCH_SIZE = 256
 
 
-def _task_specs(sources: Sequence[Mapping[str, Any]], sessions: Mapping[str, Any]) -> Iterator[TaskRolloutSpec]:
-    """Yield lowered rollout specs from pinned Parquet task sources."""
-    for fields in sources:
-        source = data_source(fields)
-        if not isinstance(source, DirectoryDataSource):
-            raise ValueError(f"Daytona snapshot preflight requires task rows, got {source.kind}")
-        uri = join_resource_path(source.uri, source.relative_path)
-        fs, path = filesystem_and_path(uri)
-        with fs.open(path, "rb") as stream, pq.ParquetFile(stream) as parquet:
-            columns = parquet.schema_arrow.names
-            if TASK_ROLLOUT_COLUMN in columns:
-                for batch in parquet.iter_batches(batch_size=ROUTING_BATCH_SIZE, columns=[TASK_ROLLOUT_COLUMN]):
-                    for row in batch.column(0):
-                        yield TaskRolloutSpec.from_artifact(row.as_py())
-            elif TASK_SPEC_COLUMN in columns:
-                selected = [name for name in (TASK_SPEC_COLUMN, FAMILY_COLUMN) if name in columns]
-                for batch in parquet.iter_batches(batch_size=ROUTING_BATCH_SIZE, columns=selected):
-                    for row in batch.to_pylist():
-                        yield canonical_row_task(row, environment_configs=sessions)
-            else:
-                for index, row in enumerate(
-                    row for batch in parquet.iter_batches(batch_size=ROUTING_BATCH_SIZE) for row in batch.to_pylist()
-                ):
+TaskSource = str | Mapping[str, Any]
+
+
+def _source_uri(entry: TaskSource) -> str:
+    if isinstance(entry, str):
+        return entry
+    source = data_source(entry)
+    if not isinstance(source, DirectoryDataSource):
+        raise ValueError(f"Daytona snapshot preflight requires task rows, got {source.kind}")
+    return join_resource_path(source.uri, source.relative_path)
+
+
+def _task_rows(uri: str) -> Iterator[Mapping[str, Any]]:
+    """Read prompt rows, projecting only routing columns when available in Parquet."""
+    if not urlsplit(uri).path.lower().endswith(".parquet"):
+        yield from read_prompt_files([uri])
+        return
+    fs, path = filesystem_and_path(uri)
+    with fs.open(path, "rb") as stream, pq.ParquetFile(stream) as parquet:
+        columns = parquet.schema_arrow.names
+        if TASK_ROLLOUT_COLUMN in columns:
+            selected = [TASK_ROLLOUT_COLUMN]
+        elif TASK_SPEC_COLUMN in columns:
+            selected = [name for name in (TASK_SPEC_COLUMN, FAMILY_COLUMN) if name in columns]
+        else:
+            selected = None
+        for batch in parquet.iter_batches(batch_size=ROUTING_BATCH_SIZE, columns=selected):
+            yield from batch.to_pylist()
+
+
+def _task_specs(sources: Sequence[TaskSource], sessions: Mapping[str, Any]) -> Iterator[TaskRolloutSpec]:
+    """Yield lowered rollout specs from the inputs inspected for routing."""
+    for entry in sources:
+        uri = _source_uri(entry)
+        with closing(_task_rows(uri)) as rows:
+            for index, row in enumerate(rows):
+                if TASK_ROLLOUT_COLUMN in row:
+                    yield TaskRolloutSpec.from_artifact(row[TASK_ROLLOUT_COLUMN])
+                elif TASK_SPEC_COLUMN in row:
+                    yield canonical_row_task(row, environment_configs=sessions)
+                else:
                     yield source_row_task(row, index, source_name=uri, environment_configs=sessions)
 
 
@@ -69,7 +91,7 @@ def _agent_harnesses(config: DictConfig, sessions: Mapping[str, Any]) -> dict[st
 
 
 def _uses_daytona_snapshots(
-    sources: Sequence[Mapping[str, Any]],
+    sources: Sequence[TaskSource],
     sessions: Mapping[str, Any],
     deployment: ShellboxConfig,
     harnesses: Mapping[str, Harness],
@@ -112,12 +134,13 @@ def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
         trainer = config.skyrl.trainer
         extra_evals = config.inputs.get("evaluation_data") or {}
         probe = trainer.get("mismatch_probe") or {}
-        profiles = any(callback.get("additional_evaluations") for callback in trainer.get("callbacks") or ())
+        profiles = resolve_evaluation_profiles(config.skyrl)
         use_validation = generation or trainer.get("eval_interval", 0) > 0 or profiles or (
             probe.get("enabled") and probe.get("reuse_probe") is None
         )
-        sources = list(config.inputs.validation_data) if use_validation else []
-        sources.extend(source for group in extra_evals.values() for source in group)
+        sources: list[TaskSource] = list(config.inputs.validation_data) if use_validation else []
+        for name, profile in profiles.items():
+            sources.extend(extra_evals[name] if name in extra_evals else (profile.data_files or ()))
         if _uses_daytona_snapshots(sources, sessions, evaluation, harnesses):
             yield evaluation_key
 
