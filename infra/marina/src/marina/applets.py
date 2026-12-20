@@ -36,8 +36,19 @@ from marina.database_setup import (
     APPLET_ROLE_PREFIX,
     MARINA_SCHEMA,
     PROVISION_APPLET_FUNCTION,
+    PUBLIC_APPLET_READER_GROUP,
+    SET_APPLET_READER_ACCESS_FUNCTION,
+    public_applet_reader_grant_statements,
 )
-from marina.db import DatabaseSpec, QueryEngineCache, engine_for, engine_for_role, grant_read_on_connection, schema_name
+from marina.db import (
+    DatabaseSpec,
+    QueryEngineCache,
+    engine_for,
+    engine_for_role,
+    grant_read_on_connection,
+    revoke_read_on_connection,
+    schema_name,
+)
 from marina.host_bindings import migrate_host_bindings, normalize_hostname
 from marina.manifest import APP_NAME_PATTERN, KERNEL_PREFIXES, AgentPanelManifest, AppJob, agent_panel, app_jobs
 
@@ -447,7 +458,7 @@ class AppletStore:
 
     def __init__(self, database: DatabaseSpec):
         self.database = database
-        self.engine = engine_for(database, MARINA_SCHEMA)
+        self.engine = engine_for(database, MARINA_SCHEMA, create_schema=False)
         self._query_engines = QueryEngineCache(database)
 
     def close(self) -> None:
@@ -455,8 +466,31 @@ class AppletStore:
         self._query_engines.close()
         self.engine.dispose()
 
+    @staticmethod
+    def _sync_public_reader_grants(
+        connection: Connection,
+        applet_id: uuid.UUID,
+        name: str | None,
+        mode: AppletMode,
+    ) -> None:
+        schema = applet_schema(applet_id, name)
+        connection.execute(text(f'SET LOCAL ROLE "{applet_role(applet_id)}"'))
+        if mode is AppletMode.PUBLIC:
+            grant_read_on_connection(connection, schema, PUBLIC_APPLET_READER_GROUP)
+        else:
+            revoke_read_on_connection(connection, schema, PUBLIC_APPLET_READER_GROUP)
+        connection.execute(text("RESET ROLE"))
+        # Public applet roles must not inherit marina_reader, otherwise a view owned
+        # by the public applet role would execute with marina_reader privileges and
+        # expose private applet schemas to unauthenticated marina_public_ro callers.
+        connection.execute(
+            text(f"SELECT {SET_APPLET_READER_ACCESS_FUNCTION}(:applet_id, :enabled)"),
+            {"applet_id": applet_id, "enabled": mode is not AppletMode.PUBLIC},
+        )
+
     def migrate(self) -> None:
         statements = (
+            f'CREATE SCHEMA IF NOT EXISTS "{MARINA_SCHEMA}"',
             """CREATE TABLE IF NOT EXISTS applets (
                 id UUID PRIMARY KEY,
                 title TEXT NOT NULL,
@@ -514,6 +548,23 @@ class AppletStore:
             for statement in statements:
                 connection.execute(text(statement))
             migrate_host_bindings(connection)
+            for statement in public_applet_reader_grant_statements():
+                connection.execute(text(statement))
+            all_applets = connection.execute(
+                text(
+                    "SELECT a.id, a.name, a.mode, a.archived_at "
+                    "FROM applets a "
+                    "WHERE EXISTS (SELECT 1 FROM pg_roles "
+                    f"WHERE rolname = '{APPLET_ROLE_PREFIX}' || replace(a.id::TEXT, '-', ''))"
+                )
+            ).all()
+            for applet_id, name, raw_mode, archived_at in all_applets:
+                effective_mode = (
+                    AppletMode.PUBLIC
+                    if raw_mode == AppletMode.PUBLIC.value and archived_at is None
+                    else AppletMode.PRIVATE
+                )
+                self._sync_public_reader_grants(connection, applet_id, name, effective_mode)
 
     def host_applet(self, hostname: str) -> uuid.UUID | None:
         """Resolve a hostname; disabled hosts raise to keep their origins isolated."""
@@ -587,7 +638,7 @@ class AppletStore:
             raise ValueError("Named applications are private; public applets use the isolated applet origin")
         with self.engine.begin() as connection:
             self._lock_applet(connection, applet_id)
-            version, effective_mode = self._allocate_version(
+            version, previous_mode, effective_mode = self._allocate_version(
                 connection,
                 applet_id,
                 package.manifest,
@@ -603,6 +654,10 @@ class AppletStore:
             connection.execute(text(f'SET LOCAL search_path TO "{schema}", public'))
             self._run_migration(connection, applet_id, version, package)
             grant_read_on_connection(connection, schema, APPLET_READER_ROLE)
+            if effective_mode is AppletMode.PUBLIC:
+                grant_read_on_connection(connection, schema, PUBLIC_APPLET_READER_GROUP)
+            elif previous_mode is AppletMode.PUBLIC:
+                revoke_read_on_connection(connection, schema, PUBLIC_APPLET_READER_GROUP)
             for reader in reader_roles:
                 grant_read_on_connection(connection, schema, reader)
             connection.execute(text("RESET ROLE"))
@@ -645,7 +700,7 @@ class AppletStore:
         base_version: int | None,
         operators: frozenset[str],
         mode: AppletMode | None,
-    ) -> tuple[int, AppletMode]:
+    ) -> tuple[int, AppletMode, AppletMode]:
         existing = (
             connection.execute(
                 text("SELECT mode, current_version, archived_at, name FROM applets WHERE id = :id FOR UPDATE"),
@@ -667,8 +722,9 @@ class AppletStore:
                     {"id": applet_id},
                 ).scalar_one()
             )
-            effective_mode = AppletMode(existing["mode"]) if mode is None else mode
-            return version, effective_mode
+            previous_mode = AppletMode(existing["mode"])
+            effective_mode = previous_mode if mode is None else mode
+            return version, previous_mode, effective_mode
         if base_version not in (None, 0):
             raise AppletNotFound(str(applet_id))
         if manifest.name is not None and publisher not in operators:
@@ -695,7 +751,7 @@ class AppletStore:
                 "name": manifest.name,
             },
         )
-        return 1, effective_mode
+        return 1, AppletMode.PRIVATE, effective_mode
 
     @staticmethod
     def _adopt_schema(connection: Connection, schema: str, role: str) -> None:
@@ -958,16 +1014,14 @@ class AppletStore:
     ) -> None:
         with self.engine.begin() as connection:
             self._check_current_version(connection, applet_id, base_version)
-            if (
-                mode is AppletMode.PUBLIC
-                and connection.execute(text("SELECT name FROM applets WHERE id = :id"), {"id": applet_id}).scalar_one()
-                is not None
-            ):
+            name = connection.execute(text("SELECT name FROM applets WHERE id = :id"), {"id": applet_id}).scalar_one()
+            if mode is AppletMode.PUBLIC and name is not None:
                 raise ValueError("Named applications remain private")
             connection.execute(
                 text("UPDATE applets SET mode = :mode, updated_at = now() WHERE id = :id"),
                 {"id": applet_id, "mode": mode.value},
             )
+            self._sync_public_reader_grants(connection, applet_id, name, mode)
 
     def current_version(self, applet_id: uuid.UUID) -> int:
         with self.engine.connect() as connection:
@@ -1045,7 +1099,7 @@ class AppletStore:
         with self.engine.begin() as connection:
             applet = (
                 connection.execute(
-                    text("SELECT id FROM applets WHERE id = :id AND archived_at IS NULL FOR UPDATE"),
+                    text("SELECT id, mode, name FROM applets WHERE id = :id AND archived_at IS NULL FOR UPDATE"),
                     {"id": applet_id},
                 )
                 .mappings()
@@ -1056,6 +1110,8 @@ class AppletStore:
             connection.execute(
                 text("UPDATE applets SET archived_at = now(), updated_at = now() WHERE id = :id"), {"id": applet_id}
             )
+            if AppletMode(applet["mode"]) is AppletMode.PUBLIC:
+                self._sync_public_reader_grants(connection, applet_id, applet["name"], AppletMode.PRIVATE)
 
     def package(self, applet_id: uuid.UUID, version: int) -> AppletPackage:
         record = self.version(applet_id, version)
@@ -1171,8 +1227,11 @@ class AppletServices:
     name: str
     data_url: str
     schema: str
+    assume_role: bool = True
 
     def engine(self) -> Engine:
+        if not self.assume_role:
+            return engine_for(self.database, self.schema, create_schema=False)
         return engine_for_role(self.database, self.schema, applet_role(self.applet_id))
 
 
@@ -1276,9 +1335,10 @@ def remove_backend_revision(applet_id: uuid.UUID, version: int, digest: bytes) -
 class AppletRuntime:
     """Load and retain revision-specific ASGI applications."""
 
-    def __init__(self, store: AppletStore, data_root: str = ""):
+    def __init__(self, store: AppletStore, data_root: str = "", *, assume_applet_role: bool = True):
         self.store = store
         self.data_root = data_root
+        self.assume_applet_role = assume_applet_role
         self._apis: dict[tuple[uuid.UUID, int], ASGIApp] = {}
         self._registered: dict[tuple[uuid.UUID, int], RegisteredApi] = {}
         self._digests: dict[tuple[uuid.UUID, int], bytes] = {}
@@ -1316,6 +1376,7 @@ class AppletRuntime:
                         name=name,
                         data_url=manifest.data_url or prefix_join(self.data_root, name),
                         schema=self.store.schema(applet_id),
+                        assume_role=self.assume_applet_role,
                     )
                 )
                 if isinstance(candidate, RegisteredApi):
