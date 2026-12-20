@@ -584,6 +584,7 @@ def test_too_long_document_error():
 
 
 def test_greedy_pack_prompt_completions_simple():
+    Pos = hax.Axis("pos", size=10)
     pad_token = 0
     max_segments_per_example = 2
 
@@ -619,6 +620,7 @@ def test_greedy_pack_prompt_completions_simple():
 
 
 def test_greedy_pack_prompt_completions_max_segments():
+    Pos = hax.Axis("pos", size=10)
     pad_token = 0
     max_segments_per_example = 1
 
@@ -699,6 +701,7 @@ def test_greedy_pack_prompt_completions_too_long():
 
 
 def test_greedy_pack_prompt_completions_empty():
+    Pos = hax.Axis("pos", size=10)
     pad_token = 0
     max_segments_per_example = 2
 
