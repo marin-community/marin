@@ -1140,9 +1140,8 @@ def test_snowball_packed_context_parallel_hidden_states_and_loss_are_isolated(
                 @eqx.filter_jit(compiler_options={"xla_gpu_exclude_nondeterministic_ops": True})
                 def forward(model, tokens, mask):
                     hidden = model.activations(tokens, mask).array
-                    loss = model.compute_next_token_loss(
-                        LmExample(tokens.array, weights.array, grug_attention_mask_from_named(mask)), reduction=None
-                    )
+                    attn = GrugAttentionMask.causal() if mask is None else grug_attention_mask_from_named(mask)
+                    loss = model.compute_next_token_loss(LmExample(tokens.array, weights.array, attn), reduction=None)
                     return hidden, loss
 
                 before = tuple(np.asarray(x) for x in forward(model, ids, packed))
