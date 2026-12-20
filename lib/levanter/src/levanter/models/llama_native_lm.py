@@ -25,7 +25,7 @@ from transformers import LlamaConfig as HfLlamaConfig
 
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
 from levanter.compat.hf_config import hf_rope_config
-from levanter.data.text.examples import grug_attention_mask_from_named
+from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.grug.attention import AttentionMask as RawAttentionMask
 from levanter.layers.attention import AttentionBackend, AttentionMask
 from levanter.layers.scan_checkpoint import ScanCheckpointPolicy

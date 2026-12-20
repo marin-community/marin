@@ -11,7 +11,6 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
-from haliax.jax_utils import named_call
 from levanter.grug.sharding import _axis_names, _current_mesh, _reshard_for_shard_map, keep_reduced
 from levanter.kernels.pallas.fused_cross_entropy_loss import (
     BlockSizes,
@@ -19,6 +18,7 @@ from levanter.kernels.pallas.fused_cross_entropy_loss import (
     linear_softmax_cross_entropy_weighted_sum,
 )
 from levanter.sharding import partition_spec_of
+from levanter.utils.profiling import named_call
 
 
 def _token_dim_specs(x: jax.Array) -> tuple:
