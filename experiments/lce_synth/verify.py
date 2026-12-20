@@ -5,8 +5,9 @@
 
 The rules are the ones in the design note: the answer must be recomputable from
 the spec, it must lie inside generator-authored text (a needle span), the
-anti-hallucination hash must not already be in the conversation, the question
-must not leak a position, and answers must stay short.
+anti-hallucination hash must not already be in the haystack (the question itself
+carries it by design), the question must not leak a position, and answers must
+stay short.
 """
 
 from __future__ import annotations
@@ -116,7 +117,11 @@ def _assert_answer_lives_in_needle_text(plan: SamplePlan, answer_body: str, span
 
 
 def rank_correlation(values: list[float], ranks: list[float]) -> float:
-    """Spearman correlation over two equal-length samples (no scipy dependency)."""
+    """Rank correlation of two equal-length samples; ties break by sort order.
+
+    It returns 0 for samples shorter than three, so the shard audit treats a shard
+    with fewer needles as inconclusive rather than as evidence of independence.
+    """
     if len(values) < 3:
         return 0.0
 

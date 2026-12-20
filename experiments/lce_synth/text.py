@@ -107,9 +107,9 @@ class UnitFactory:
         return Unit(turns=tuple(turns), tokens=self.cost(turns))
 
 
-def target_bounds(target_tokens: int) -> tuple[int, int]:
-    """The assembler's fill floor and trim ceiling: 95% and 103% of the target."""
-    return int(target_tokens * 0.95), int(target_tokens * 1.03)
+def trim_ceiling(target_tokens: int) -> int:
+    """The highest rendered length the assembler accepts before trimming."""
+    return int(target_tokens * 1.03)
 
 
 class StreamAssembler:
@@ -124,9 +124,9 @@ class StreamAssembler:
         if target_tokens <= 0:
             raise ValueError("target_tokens must be positive")
         self.target_tokens = target_tokens
-        self._low, self._high = target_bounds(target_tokens)
-        # Fill just under the target, then trim: stopping at the low bound would
-        # land every sample 5% short.
+        self._high = trim_ceiling(target_tokens)
+        # Fill just under the target and trim above the ceiling; stopping at a
+        # lower floor landed every sample ~5% short.
         self._fill_target = int(target_tokens * 0.99)
         self._slots = slots
         # Placed units are needles: they may never be trimmed, or the needle's
@@ -137,14 +137,13 @@ class StreamAssembler:
     def slots(self) -> list[Unit | None]:
         return list(self._slots)
 
-    def fill(self, filler: Callable[[int], Unit], *, max_units: int = 1_000_000) -> list[Unit]:
+    def fill(self, filler: Callable[[], Unit], *, max_units: int = 1_000_000) -> list[Unit]:
         """Fill empty slots and append filler until the budget is met."""
-        units: list[Unit] = [unit if unit is not None else filler(i) for i, unit in enumerate(self._slots)]
+        units: list[Unit] = [unit if unit is not None else filler() for unit in self._slots]
         total = sum(unit.tokens for unit in units)
-        index = len(units)
         guard = 0
         while total < self._fill_target:
-            unit = filler(index + guard)
+            unit = filler()
             units.append(unit)
             total += unit.tokens
             guard += 1

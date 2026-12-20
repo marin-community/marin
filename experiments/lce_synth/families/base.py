@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from experiments.lce_synth import artifacts, vocab
+from experiments.lce_synth.plan import Needle
 from experiments.lce_synth.text import (
     TURN_SEPARATOR,
     StreamAssembler,
@@ -172,15 +173,10 @@ def place_with_filler(
     rng: random.Random,
     target_tokens: int,
     units: Sequence[Unit],
-    filler: Callable[[int], Unit],
+    filler: Callable[[], Unit],
 ) -> list[Unit | None]:
-    """Slot list sized from a real filler unit, with ``units`` scattered across the bands.
-
-    Sizing from the needles instead of the filler is the mistake that makes a
-    32k conversation render at 130k: needles are short and fillers are long, so
-    the slot count has to come from the text that actually fills the space.
-    """
-    probes = [filler(index) for index in range(FILLER_PROBES)]
+    """Slot list sized from the mean filler length, with ``units`` scattered over the bands."""
+    probes = [filler() for _ in range(FILLER_PROBES)]
     mean_tokens = max(1, sum(probe.tokens for probe in probes) // len(probes))
     n_slots = planned_slot_count(target_tokens, mean_tokens)
     return place_sized(rng, n_slots, units)
@@ -201,7 +197,7 @@ def compile_turns(
     ctx: FamilyContext,
     *,
     slots: list[Unit | None],
-    fill: Callable[[int], Unit],
+    fill: Callable[[], Unit],
     target_tokens: int,
     tail: Sequence[Turn],
 ) -> list[Turn]:
@@ -220,3 +216,52 @@ def compile_turns(
         turns.extend(unit.turns)
     turns.extend(tail)
     return turns
+
+
+def assemble(
+    ctx: FamilyContext,
+    rng: random.Random,
+    *,
+    target_tokens: int,
+    placed_units: Sequence[Unit],
+    filler: Callable[[], Unit],
+    question: str,
+) -> list[Turn]:
+    """Place ``placed_units`` across the bands, fill to budget and append the question."""
+    slots = place_with_filler(rng, target_tokens, placed_units, filler)
+    return compile_turns(
+        ctx,
+        slots=slots,
+        fill=filler,
+        target_tokens=target_tokens,
+        tail=[Turn("user", question, tag="question")],
+    )
+
+
+def needle_refs(
+    turns: Sequence[Turn],
+    blocks: Sequence[str],
+    *,
+    kind: str,
+    subject: str,
+    tickets: Sequence[str] = (),
+    versions: Sequence[str] = (),
+) -> tuple[Needle, ...]:
+    """Attach each rendered record block to the assistant turn that carries it."""
+    index_of = {turn.text: index for index, turn in enumerate(turns)}
+    refs: list[Needle] = []
+    for ordinal, block in enumerate(blocks, start=1):
+        if block not in index_of:
+            raise RuntimeError(f"record block {ordinal} missing from the rendered conversation")
+        refs.append(
+            Needle(
+                ordinal=ordinal,
+                kind=kind,
+                subject=subject,
+                ticket=tickets[ordinal - 1] if tickets else "",
+                version=versions[ordinal - 1] if versions else "",
+                span=block,
+                turn_index=index_of[block],
+            )
+        )
+    return tuple(refs)

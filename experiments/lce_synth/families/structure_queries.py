@@ -18,8 +18,8 @@ import random
 from typing import Any
 
 from experiments.lce_synth import vocab
-from experiments.lce_synth.families.base import FamilyContext, compile_turns, place_with_filler
-from experiments.lce_synth.plan import Needle, SamplePlan
+from experiments.lce_synth.families.base import FamilyContext, assemble, needle_refs
+from experiments.lce_synth.plan import SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 SUBFAMILY_WEIGHTS = {
@@ -143,8 +143,8 @@ def build(
         derivation["waves"] = [sorted(wave_one), sorted(wave_two)]
         payloads.extend(
             [
-                _render_wave(ticket=vocab.ticket_id(ctx.split, rng.randrange(10_000_000)), wave=1, members=wave_one),
-                _render_wave(ticket=vocab.ticket_id(ctx.split, rng.randrange(10_000_000)), wave=2, members=wave_two),
+                _render_wave(ticket=vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng)), wave=1, members=wave_one),
+                _render_wave(ticket=vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng)), wave=2, members=wave_two),
             ]
         )
         question = (
@@ -161,12 +161,12 @@ def build(
         payloads.extend(
             [
                 _render_migration_log(
-                    ticket=vocab.ticket_id(ctx.split, rng.randrange(10_000_000)),
+                    ticket=vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng)),
                     phase="before the cutover",
                     members=before,
                 ),
                 _render_migration_log(
-                    ticket=vocab.ticket_id(ctx.split, rng.randrange(10_000_000)),
+                    ticket=vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng)),
                     phase="after the cutover",
                     members=after,
                 ),
@@ -181,7 +181,7 @@ def build(
     answer = derive(derivation)
 
     blocks: list[str] = list(payloads)
-    ticket = vocab.ticket_id(ctx.split, rng.randrange(10_000_000))
+    ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng))
     for start in range(0, len(edges), EDGES_PER_BLOCK):
         chunk = edges[start : start + EDGES_PER_BLOCK]
         blocks.append(
@@ -198,9 +198,9 @@ def build(
     # log or manifest can change the reachability or set answers.
     outside = [candidate for candidate in ctx.subject_pool if candidate not in set(nodes)]
 
-    def fill(index: int) -> Unit:
+    def fill() -> Unit:
         local = random.Random(rng.randrange(2**62))
-        filler_ticket = vocab.ticket_id(ctx.split, local.randrange(10_000_000))
+        filler_ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(local))
         kind = local.randrange(3)
         if kind == 0:
             body = _render_wave(
@@ -217,12 +217,9 @@ def build(
         else:
             body = _render_edges(
                 ticket=filler_ticket,
-                cluster=local.choice(ctx.subject_pool),
+                cluster=local.choice(outside),
                 revision=local.randrange(1, 40),
-                edges=[
-                    (local.choice(ctx.subject_pool), local.choice(ctx.subject_pool))
-                    for _ in range(local.randrange(2, 6))
-                ],
+                edges=[(local.choice(outside), local.choice(outside)) for _ in range(local.randrange(2, 6))],
                 pad=local.randrange(2, 7),
             )
         return ctx.factory.make(
@@ -233,27 +230,8 @@ def build(
         ctx.factory.make([Turn("user", f"record the manifest entry whose ticket is {ticket}"), Turn("assistant", block)])
         for block in blocks
     ]
-    slots = place_with_filler(rng, target_tokens, records, fill)
-    turns = compile_turns(
-        ctx,
-        slots=slots,
-        fill=fill,
-        target_tokens=target_tokens,
-        tail=[Turn("user", question, tag="question")],
-    )
-    index_of = {turn.text: index for index, turn in enumerate(turns)}
-    needles = tuple(
-        Needle(
-            ordinal=i,
-            kind="structure_record",
-            subject="graph",
-            ticket="",
-            version="",
-            span=block,
-            turn_index=index_of[block],
-        )
-        for i, block in enumerate(blocks, start=1)
-    )
+    turns = assemble(ctx, rng, target_tokens=target_tokens, placed_units=records, filler=fill, question=question)
+    needles = needle_refs(turns, blocks, kind="structure_record", subject="graph")
     return SamplePlan(
         family="structure_queries",
         subfamily=subfamily,

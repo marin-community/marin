@@ -34,6 +34,8 @@ from experiments.lce_synth.text import HFTokenCounter
 logger = logging.getLogger(__name__)
 
 NGRAM_SIZE = 13
+SHINGLES_FILE = "shingles.npy"
+MANIFEST_META_FILE = "meta.json"
 SAMPLE_MOD = 64
 HASH_MULTIPLIER = np.uint64(1_000_003)
 MAX_MANIFEST_GRAMS = 6_000_000
@@ -139,8 +141,8 @@ def build_manifest(
         note=note,
     )
     directory = prefix_join(output_prefix, f"{name}@{revision}")
-    StoragePath(prefix_join(directory, "shingles.npy")).write_bytes(grams.tobytes())
-    StoragePath(prefix_join(directory, "meta.json")).write_text(meta.to_json())
+    StoragePath(prefix_join(directory, SHINGLES_FILE)).write_bytes(grams.tobytes())
+    StoragePath(prefix_join(directory, MANIFEST_META_FILE)).write_text(meta.to_json())
     return meta
 
 
@@ -167,11 +169,15 @@ class DeconChecker:
             for directory in sorted(
                 str(path) for path in StoragePath(prefix_join(manifests_prefix, f"{name}@*")).glob()
             ):
-                gram_path = prefix_join(directory, "shingles.npy")
-                meta_path = prefix_join(directory, "meta.json")
+                gram_path = prefix_join(directory, SHINGLES_FILE)
+                meta_path = prefix_join(directory, MANIFEST_META_FILE)
                 if not StoragePath(gram_path).exists() or not StoragePath(meta_path).exists():
                     continue
                 meta = json.loads(StoragePath(meta_path).read_text())
+                if int(meta.get("ngram_size", NGRAM_SIZE)) != NGRAM_SIZE:
+                    raise ValueError(
+                        f"{name} manifest uses {meta['ngram_size']}-grams; this checker hashes {NGRAM_SIZE}"
+                    )
                 with StoragePath(gram_path).open("rb") as handle:
                     grams = np.frombuffer(handle.read(), dtype=np.uint64)
                 loaded[name] = (grams, int(meta.get("sample_mod", SAMPLE_MOD)))
@@ -204,7 +210,7 @@ def manifests_present(manifests_prefix: str) -> list[str]:
     """List the eval names that have a frozen manifest under the prefix."""
     names: set[str] = set()
     for path in StoragePath(manifests_prefix).ls():
-        leaf = str(path).rstrip("/").rsplit("/", 1)[-1]
+        leaf = str(path).rstrip("/").split("/")[-1]
         if "@" in leaf:
             names.add(leaf.split("@", 1)[0])
     return sorted(names)

@@ -20,13 +20,8 @@ import random
 from typing import Any
 
 from experiments.lce_synth import artifacts, vocab
-from experiments.lce_synth.families.base import (
-    FamilyContext,
-    compile_turns,
-    filler_payload,
-    place_with_filler,
-)
-from experiments.lce_synth.plan import Needle, SamplePlan
+from experiments.lce_synth.families.base import FamilyContext, assemble, filler_payload, needle_refs
+from experiments.lce_synth.plan import SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 NEEDLE_COUNTS = (2, 4, 8, 16, 32)
@@ -50,7 +45,7 @@ def _instances(
     shared_value = rng.randrange(120, 980)
     instances: list[artifacts.ArtifactFields] = []
     for ordinal in range(1, count + 1):
-        index = rng.randrange(10_000_000)
+        index = vocab.next_ticket_index(rng)
         metric = vocab.METRIC_NAMES[0] if confusability == "same_values_diff_version" else rng.choice(vocab.METRIC_NAMES)
         value = shared_value if confusability == "same_values_diff_version" else rng.randrange(120, 980)
         instances.append(
@@ -190,19 +185,6 @@ def build(
         )
         answer_kind = "record_ref"
 
-    needles = tuple(
-        Needle(
-            ordinal=i,
-            kind=kind,
-            subject=subject,
-            ticket=field.ticket,
-            version=field.version,
-            span=body,
-            turn_index=0,  # patched by the builder from the rendered turn order
-        )
-        for i, (field, body) in enumerate(zip(fields, bodies, strict=True), start=1)
-    )
-
     payload_units: list[Unit] = []
     for field, body in zip(fields, bodies, strict=True):
         payload_units.append(
@@ -216,21 +198,20 @@ def build(
 
     forbidden = frozenset({(subject, kind)})
 
-    def fill(index: int) -> Unit:
+    def fill() -> Unit:
         return filler_payload(ctx, random.Random(rng.randrange(2**62)), subject_hint=subject, forbidden_pairs=forbidden)
 
-    slots = place_with_filler(rng, target_tokens, payload_units, fill)
-
-    # The producer RNG above is derived per filler so that filler generation cannot
+    # The filler RNG above is derived per unit so that filler generation cannot
     # consume randomness the needle layout depends on.
-    turns = compile_turns(
-        ctx,
-        slots=slots,
-        fill=fill,
-        target_tokens=target_tokens,
-        tail=[Turn("user", question, tag="question")],
+    turns = assemble(ctx, rng, target_tokens=target_tokens, placed_units=payload_units, filler=fill, question=question)
+    needles = needle_refs(
+        turns,
+        bodies,
+        kind=kind,
+        subject=subject,
+        tickets=[field.ticket for field in fields],
+        versions=[field.version for field in fields],
     )
-    needles = _locate_needles(turns, needles)
 
     plan = SamplePlan(
         family="instance_recall",
@@ -269,18 +250,3 @@ def derive(spec: dict[str, Any]) -> str:
         lines = target["body"].split("\n")
         return prefix + "\n".join(lines[spec["line_start"] : spec["line_start"] + spec["line_count"]])
     return prefix + target["body"]
-
-
-def _locate_needles(turns: list[Turn], needles: tuple[Needle, ...]) -> tuple[Needle, ...]:
-    """Attach each needle's assistant turn index once the conversation order is fixed."""
-    assistant_indices = [i for i, turn in enumerate(turns) if turn.role == "assistant"]
-    spans = {needle.span: needle for needle in needles}
-    located: list[Needle] = []
-    for index in assistant_indices:
-        needle = spans.get(turns[index].text)
-        if needle is None:
-            continue
-        located.append(dataclasses.replace(needle, turn_index=index))
-    if len(located) != len(needles):
-        raise RuntimeError(f"only {len(located)} of {len(needles)} needles were found in the rendered conversation")
-    return tuple(located)

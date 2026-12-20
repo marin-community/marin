@@ -5,11 +5,13 @@
 
     python -m experiments.lce_synth decon --prefix <s3 prefix>
     python -m experiments.lce_synth generate --prefix <s3 prefix> --workers 25
+    python -m experiments.lce_synth report --prefix <s3 prefix>
 
-Both subcommands are meant to run inside an Iris task on ``cw-us-east-02a``,
-where object storage, the Hugging Face token and the tokenizer are reachable and
-nothing crosses the workstation. ``generate`` prints its summary and previews to
-stdout so the run can be read from the job log without downloading data.
+All three are meant to run inside an Iris task on ``cw-us-east-02a``, where object
+storage, the Hugging Face token and the tokenizer are reachable and nothing
+crosses the workstation. ``generate`` prints its summary and previews to stdout,
+and ``report`` reprints a stored run, so a run can be read from the job log
+without downloading data.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from rigging.log_setup import configure_logging
 
 from experiments.lce_synth import build, decon, eval_corpora, haystack, vocab
 from experiments.lce_synth.families import FAMILIES
-from experiments.lce_synth.families.base import NaturalExcerpt
+from experiments.lce_synth.families.base import NaturalPool
 from experiments.lce_synth.text import MARIN_TOKENIZER, HFTokenCounter
 from experiments.lce_synth.worker import GenerateConfig, ShardReport, run_shard, worker_init
 
@@ -82,7 +84,7 @@ def run_generate(args: argparse.Namespace) -> None:
         buckets = tuple((tokens, max(1, round(count * args.scale))) for tokens, count in buckets)
 
     natural_source = ""
-    natural_excerpts: list[NaturalExcerpt] = []
+    natural: NaturalPool | None = None
     checker: decon.DeconChecker | None = None
     decon_prefix = args.decon_prefix or prefix_join(prefix, "decon")
     if not args.no_decon:
@@ -99,15 +101,14 @@ def run_generate(args: argparse.Namespace) -> None:
         )
         logger.info("haystack: %s", report)
         if pool is not None:
+            natural = pool
             natural_source = pool.source
-            natural_excerpts = list(pool.excerpts)
 
     config = GenerateConfig(
         prefix=prefix,
         split=args.split,
         seed=args.seed,
-        natural_source=natural_source,
-        natural_excerpts=natural_excerpts,
+        natural=natural,
         decon_prefix=None if checker is None else decon_prefix,
         eval_names=list(eval_corpora.EVAL_CORPORA),
     )
@@ -117,7 +118,10 @@ def run_generate(args: argparse.Namespace) -> None:
         for tokens, count in buckets
     ]
     logger.info(
-        "%s shards, %s natural excerpts from %s", len(tasks), len(natural_excerpts), natural_source or "generated"
+        "%s shards, %s natural excerpts from %s",
+        len(tasks),
+        len(natural.excerpts) if natural is not None else 0,
+        natural_source or "generated",
     )
 
     results: list[ShardReport] = []

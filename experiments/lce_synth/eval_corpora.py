@@ -29,6 +29,7 @@ import pyarrow.parquet as pq
 
 MRCR_REVISION = "f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"
 LONGBENCH_V2_REVISION = "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9"
+AA_LCR_REPO = "ArtificialAnalysis/AA-LCR"
 AA_LCR_REVISION = "9a77ef56b717057ade24ceab4d273712a0b4f19e"
 RULER_REVISION = "db43f92ff634bbce1c33d1fb15858aec4bba509a"
 
@@ -110,11 +111,11 @@ def longbench_v2_texts() -> Iterator[str]:
 
 
 def aa_lcr_texts() -> Iterator[str]:
-    csv_file = _hf_file("ArtificialAnalysis/AA-LCR", AA_LCR_REVISION, AA_LCR_CSV)
+    csv_file = _hf_file(AA_LCR_REPO, AA_LCR_REVISION, AA_LCR_CSV)
     with csv_file.open(newline="", encoding="utf-8") as handle:
         for row in csv.DictReader(handle):
             yield f"{row.get('question', '')}\n{row.get('answer', '')}"
-    archive = _hf_file("ArtificialAnalysis/AA-LCR", AA_LCR_REVISION, AA_LCR_ZIP)
+    archive = _hf_file(AA_LCR_REPO, AA_LCR_REVISION, AA_LCR_ZIP)
     with zipfile.ZipFile(archive) as bundle:
         for name in bundle.namelist():
             if name.endswith("/"):

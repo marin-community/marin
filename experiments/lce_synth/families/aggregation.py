@@ -19,8 +19,8 @@ import random
 from typing import Any
 
 from experiments.lce_synth import vocab
-from experiments.lce_synth.families.base import FamilyContext, compile_turns, place_with_filler
-from experiments.lce_synth.plan import Needle, SamplePlan
+from experiments.lce_synth.families.base import FamilyContext, assemble, needle_refs
+from experiments.lce_synth.plan import SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 SUBFAMILY_WEIGHTS = {"count_above": 0.45, "sum_total": 0.25, "max_record": 0.30}
@@ -62,7 +62,7 @@ def build(
     blocks: list[str] = []
     tickets: list[str] = []
     for value in values:
-        ticket = vocab.ticket_id(ctx.split, rng.randrange(10_000_000))
+        ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng))
         tickets.append(ticket)
         block = _render_metric_record(
             ticket=ticket,
@@ -117,7 +117,7 @@ def build(
         for ticket, block in zip(tickets, blocks, strict=True)
     ]
 
-    def fill(index: int) -> Unit:
+    def fill() -> Unit:
         local = random.Random(rng.randrange(2**62))
         roll = local.random()
         if roll < 0.45:
@@ -126,7 +126,7 @@ def build(
             filler_subject, filler_metric = local.choice(ctx.subject_pool), metric
         else:
             filler_subject, filler_metric = local.choice(ctx.subject_pool), local.choice(vocab.METRIC_NAMES)
-        ticket = vocab.ticket_id(ctx.split, local.randrange(10_000_000))
+        ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(local))
         body = _render_metric_record(
             ticket=ticket,
             subject=filler_subject,
@@ -140,27 +140,8 @@ def build(
             [Turn("user", f"file the metric record whose ticket is {ticket}"), Turn("assistant", body)]
         )
 
-    slots = place_with_filler(rng, target_tokens, records, fill)
-    turns = compile_turns(
-        ctx,
-        slots=slots,
-        fill=fill,
-        target_tokens=target_tokens,
-        tail=[Turn("user", question, tag="question")],
-    )
-    index_of = {turn.text: index for index, turn in enumerate(turns)}
-    needles = tuple(
-        Needle(
-            ordinal=i,
-            kind="metric_record",
-            subject=subject,
-            ticket=ticket,
-            version="",
-            span=block,
-            turn_index=index_of[block],
-        )
-        for i, (ticket, block) in enumerate(zip(tickets, blocks, strict=True), start=1)
-    )
+    turns = assemble(ctx, rng, target_tokens=target_tokens, placed_units=records, filler=fill, question=question)
+    needles = needle_refs(turns, blocks, kind="metric_record", subject=subject, tickets=tickets)
     return SamplePlan(
         family="aggregation",
         subfamily=subfamily,

@@ -32,6 +32,7 @@ DEFAULT_MARIN_PREFIX = "s3://marin-us-east-02a/marin"
 # Ranked by measured long-token supply (logbooks/162-lce-mix-natural).
 DEFAULT_HAYSTACK_SOURCES = ("institutional_books", "sec-edgar", "ghalogs/public", "dolma4pdfs")
 EXCERPT_TARGET_TOKENS = 2_000
+MIN_USABLE_EXCERPT_TOKENS = 200
 DEFAULT_POOL_TOKENS = 3_000_000
 MAX_SHARDS_PER_SOURCE = 2
 MAX_DOCUMENTS_PER_SHARD = 64
@@ -126,12 +127,12 @@ def load_natural_pool(
         for shard in shards[:MAX_SHARDS_PER_SOURCE]:
             for document_id, token_ids in _read_documents(shard):
                 documents += 1
-                if len(token_ids) < 200:
+                if len(token_ids) < MIN_USABLE_EXCERPT_TOKENS:
                     continue
                 text = counter.decode(np.asarray(token_ids, dtype=np.int32))  # type: ignore[attr-defined]
                 for chunk in excerpt_chunks(text, target_tokens=EXCERPT_TARGET_TOKENS, counter=counter):
                     excerpt_tokens = counter.count(chunk)
-                    if excerpt_tokens < 200:
+                    if excerpt_tokens < MIN_USABLE_EXCERPT_TOKENS:
                         continue
                     if checker is not None and any(checker.check_ids(np.asarray(counter.encode(chunk))).values()):
                         dropped += 1

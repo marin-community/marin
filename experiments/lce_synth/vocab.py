@@ -15,6 +15,7 @@ distinct and a template-memorized model is not scored by a leaked vocabulary.
 from __future__ import annotations
 
 import hashlib
+import random
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -56,7 +57,6 @@ VOWELS = ("a", "e", "i", "o", "u", "ae", "ei", "ou", "ia")
 CODAS = ("b", "d", "g", "k", "l", "m", "n", "r", "s", "t", "x", "sk", "rn", "lt")
 
 SERVICE_NAMES = ("svc", "pipe", "cluster", "queue")
-UNIT_STRINGS = ("ms", "req/s", "rows", "MiB", "events/min", "s")
 
 # A metric's unit is part of its identity; sampling them independently produced
 # "p99_latency_ms: 988 events/min", which is not text a reader could trust.
@@ -138,6 +138,11 @@ def hash_prefix(split: str, index: int) -> str:
     return f"{digest:016x}"[:8]
 
 
+def next_ticket_index(rng: random.Random) -> int:
+    """A random ticket index; keeps every generator inside ``TICKET_INDEX_BOUND``."""
+    return rng.randrange(TICKET_INDEX_BOUND)
+
+
 def hash_for_seed(split: str, seed: int) -> str:
     """The prefix the shard builder assigns to a sample seed."""
     return hash_prefix(split, seed % 10**12)
@@ -167,10 +172,11 @@ def word_ngrams(text: str, n: int) -> frozenset[tuple[str, ...]]:
 
 @dataclass(frozen=True)
 class EvalDenylist:
-    """Forbidden vocabulary from the eval corpora, as word n-grams and full strings.
+    """Forbidden vocabulary, as banned strings and word n-grams.
 
-    Built in region by ``decon.build_denylist`` from the frozen eval manifests;
-    the generators never read eval data themselves.
+    Callers assemble it from a curated list of eval phrasings; the generators never
+    read eval data. ``EMPTY_DENYLIST`` is what production builds use today, with
+    the phrase gate in ``artifacts.eval_phrase_violations`` covering the wording.
     """
 
     version: str

@@ -107,7 +107,6 @@ class ArtifactFields:
 
 
 def kind_label(kind: str) -> str:
-    """The human-readable name of an artifact kind."""
     return kind.replace("_", " ")
 
 

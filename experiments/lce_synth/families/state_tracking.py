@@ -19,8 +19,8 @@ import random
 from typing import Any
 
 from experiments.lce_synth import vocab
-from experiments.lce_synth.families.base import FamilyContext, compile_turns, place_with_filler
-from experiments.lce_synth.plan import Needle, SamplePlan
+from experiments.lce_synth.families.base import FamilyContext, assemble, needle_refs
+from experiments.lce_synth.plan import SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 SUBFAMILY_WEIGHTS = {
@@ -94,7 +94,7 @@ def build(
     def emit(op_spec: dict[str, Any], *, param: str, owner: str, expr: str) -> None:
         nonlocal revision
         revision += rng.randrange(3, 40)
-        ticket = vocab.ticket_id(ctx.split, rng.randrange(10_000_000))
+        ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng))
         tickets.append(ticket)
         ops.append(_op(revision=revision, subject=owner, param=param, expr=expr, spec=op_spec))
         blocks.append(
@@ -176,14 +176,14 @@ def build(
         for ticket, block in zip(tickets, blocks, strict=True)
     ]
 
-    def fill(index: int) -> Unit:
+    def fill() -> Unit:
         local = random.Random(rng.randrange(2**62))
         other_subject = local.choice(ctx.subject_pool)
         other_param = local.choice(PARAMS)
         # Churn must never touch the queried key, or it would change the answer.
         if other_subject == subject and other_param == queried_param:
             other_subject = partner
-        ticket = vocab.ticket_id(ctx.split, local.randrange(10_000_000))
+        ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(local))
         revision_local = rng.randrange(1, 900)
         body = _render_change(
             ticket=ticket,
@@ -198,15 +198,8 @@ def build(
             [Turn("user", f"apply the configuration change recorded as {ticket}"), Turn("assistant", body)]
         )
 
-    slots = place_with_filler(rng, target_tokens, records, fill)
-    turns = compile_turns(
-        ctx,
-        slots=slots,
-        fill=fill,
-        target_tokens=target_tokens,
-        tail=[Turn("user", question, tag="question")],
-    )
-    needles = _needle_refs(turns, tickets, blocks, subject)
+    turns = assemble(ctx, rng, target_tokens=target_tokens, placed_units=records, filler=fill, question=question)
+    needles = needle_refs(turns, blocks, kind="config_change", subject=subject, tickets=tickets)
     return SamplePlan(
         family="state_tracking",
         subfamily=subfamily,
@@ -223,27 +216,6 @@ def build(
     )
 
 
-def _needle_refs(turns: list[Turn], tickets: list[str], blocks: list[str], subject: str) -> tuple[Needle, ...]:
-    """Ledger entries that carry the dependency chain, with their turn indices."""
-    index_of = {turn.text: index for index, turn in enumerate(turns)}
-    refs: list[Needle] = []
-    for ordinal, (ticket, block) in enumerate(zip(tickets, blocks, strict=True), start=1):
-        if block not in index_of:
-            raise RuntimeError("ledger entry missing from the rendered conversation")
-        refs.append(
-            Needle(
-                ordinal=ordinal,
-                kind="config_change",
-                subject=subject,
-                ticket=ticket,
-                version="",
-                span=block,
-                turn_index=index_of[block],
-            )
-        )
-    return tuple(refs)
-
-
 def derive(spec: dict[str, Any]) -> str:
     """Recompute the answer by simulating the recorded ops."""
     state = _evaluate(spec["ops"], spec["revision"])
@@ -251,7 +223,8 @@ def derive(spec: dict[str, Any]) -> str:
     if "threshold" in spec:
         return "yes" if value > spec["threshold"] else "no"
     if spec["subfamily"] == "derived_at_revision":
-        source = next(op for op in spec["ops"] if op["subject"] == spec["subject"] and op["param"] == spec["param"])
+        relevant = [op for op in spec["ops"] if op["subject"] == spec["subject"] and op["param"] == spec["param"]]
+        source = max(relevant, key=lambda op: op["revision"])
         inner = source["spec"]
         if inner["kind"] == "const":
             return f"{spec['param']} = {value}"

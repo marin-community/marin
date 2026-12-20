@@ -4,8 +4,9 @@
 """Shard builder: deterministic seeds in, verified samples and a manifest out.
 
 One shard is one ``(family, length bucket)`` cell. Every sample's seed is derived
-from the shard key and its index, so a rerun reproduces the same data on any
-machine, and every sample carries the full spec-level manifest it was built from.
+from the shard key and its index, so a rerun reproduces the same text and answer
+on any machine. The sample id hashes the plan manifest alone; run metadata such as
+the timestamp is added afterwards, so ids are stable across reruns.
 """
 
 from __future__ import annotations
@@ -179,6 +180,7 @@ def _row(
     generated_at: str,
 ) -> dict[str, Any]:
     manifest = plan.manifest()
+    identifier = sample_id(manifest)
     manifest.update(
         {
             "actual_tokens": actual_tokens,
@@ -192,7 +194,7 @@ def _row(
         }
     )
     return {
-        "id": sample_id(manifest),
+        "id": identifier,
         "family": plan.family,
         "subfamily": plan.subfamily,
         "split": plan.split,
