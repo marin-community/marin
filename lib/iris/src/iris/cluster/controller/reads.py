@@ -207,17 +207,6 @@ def list_user_budgets(tx: Tx) -> list[UserBudget]:
     ]
 
 
-def get_all_user_budget_limits(tx: Tx) -> dict[str, int]:
-    """Return ``{user_id: budget_limit}`` for every user with a budget row."""
-    rows = tx.execute(
-        select(
-            user_budgets_table.c.user_id,
-            user_budgets_table.c.budget_limit,
-        )
-    ).all()
-    return {str(row.user_id): int(row.budget_limit) for row in rows}
-
-
 # ---------------------------------------------------------------------------
 # Dashboard composite reads (previously reads/dashboard.py)
 # ---------------------------------------------------------------------------
@@ -964,11 +953,10 @@ def running_task_band_rows(tx: Tx) -> Sequence[Row]:
     return tx.execute(_RUNNING_TASK_BAND_STMT, {"state": job_pb2.TASK_STATE_RUNNING}).all()
 
 
-_UNBUDGETED_PRIORITY_BANDS = (job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_SCAVENGER)
-
 _USER_SPEND_STMT = (
     select(
         local_tasks.c.job_id,
+        job_config_table.c.priority_band,
         job_config_table.c.res_cpu_millicores,
         job_config_table.c.res_memory_bytes,
         job_config_table.c.res_device_json,
@@ -976,17 +964,17 @@ _USER_SPEND_STMT = (
     )
     .select_from(local_tasks.join(job_config_table, job_config_table.c.job_id == local_tasks.c.job_id))
     .where(hint_rare_state(local_tasks.c.state.in_(bindparam("states", expanding=True))))
-    .where(job_config_table.c.priority_band.not_in(_UNBUDGETED_PRIORITY_BANDS))
+    .where(job_config_table.c.priority_band != job_pb2.PRIORITY_BAND_SCAVENGER)
     .group_by(local_tasks.c.job_id)
 )
 
 
 def user_spend_rows(tx: Tx) -> Sequence[Row]:
-    """Return per-job resource rows for active tasks outside BATCH and SCAVENGER (budget spend basis).
+    """Return active task counts and requested resources per job.
 
-    Each row carries ``(job_id, res_cpu_millicores,
-    res_memory_bytes, res_device_json, task_count)``. The exclusion uses
-    ``job_config.priority_band`` so scheduler-downgraded jobs still count.
+    Select the submitted priority from job_config. An explicit SCAVENGER
+    submission never counts, while the budget policy decides whether to
+    charge BATCH submissions.
     """
     return tx.execute(_USER_SPEND_STMT, {"states": list(ACTIVE_TASK_STATES)}).all()
 

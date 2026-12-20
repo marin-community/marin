@@ -14,6 +14,7 @@ import pytest
 from iris.cluster.constraints import AttributeValue, WellKnownAttribute
 from iris.cluster.controller import ops, reads
 from iris.cluster.controller.autoscaler.status import PendingHint, build_job_pending_hints
+from iris.cluster.controller.budget import BudgetContext
 from iris.cluster.controller.codec import constraints_from_json, device_counts_from_json, device_variant_from_json
 from iris.cluster.controller.ops.task import Assignment
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
@@ -170,10 +171,8 @@ def _make_context(
         pending_tasks=pending_tasks or [],
         jobs=jobs or {},
         pending_task_rows=[],
-        user_spend={},
-        user_budget_limits={},
+        budgets=BudgetContext({}, UserBudgetDefaults()),
         requested_bands={},
-        user_budget_defaults=UserBudgetDefaults(),
     )
 
 

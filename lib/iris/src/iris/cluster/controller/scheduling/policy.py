@@ -29,10 +29,10 @@ from iris.cluster.constraints import (
 from iris.cluster.controller import reads
 from iris.cluster.controller.autoscaler.models import DemandEntry
 from iris.cluster.controller.budget import (
+    BudgetContext,
     UserTask,
-    compute_effective_band,
-    compute_user_spend,
     interleave_by_user,
+    read_budget_context,
     resource_value,
 )
 from iris.cluster.controller.codec import (
@@ -42,7 +42,6 @@ from iris.cluster.controller.codec import (
     resource_spec_from_scalars,
 )
 from iris.cluster.controller.db import ControllerDB, Tx
-from iris.cluster.controller.federation_budget import BudgetContext
 from iris.cluster.controller.reads import WorkerAttrsSource
 from iris.cluster.controller.scheduling.scheduler import (
     DEFAULT_MAX_ASSIGNMENTS_PER_WORKER,
@@ -280,10 +279,8 @@ def compute_demand_entries(
             pending_tasks=[t.task_id for t in pending],
             jobs=jobs,
             pending_task_rows=[],
-            user_spend={},
-            user_budget_limits={},
+            budgets=BudgetContext({}, UserBudgetDefaults()),
             requested_bands={},
-            user_budget_defaults=UserBudgetDefaults(),
         )
         result = scheduler.find_assignments(dry_run_context)
         for task_id, _ in result.assignments:
@@ -781,10 +778,7 @@ def build_scheduling_context(
     pending = reads.pending_tasks_with_jobs(snap)
     requested_bands = reads.get_priority_bands(snap, {task.job_id for task in pending})
     pending = _sort_pending_tasks_by_resolved_band(pending, requested_bands)
-    user_spend = budget_context.spend if budget_context is not None else compute_user_spend(snap)
-    user_budget_limits = budget_context.limits if budget_context is not None else reads.get_all_user_budget_limits(snap)
-    if budget_context is not None:
-        defaults = budget_context.defaults
+    budgets = budget_context or read_budget_context(snap, defaults)
 
     if health is None or not pending:
         return SchedulingContext(
@@ -795,10 +789,8 @@ def build_scheduling_context(
             pending_tasks=[],
             jobs={},
             pending_task_rows=pending,
-            user_spend=user_spend,
-            user_budget_limits=user_budget_limits,
+            budgets=budgets,
             requested_bands=requested_bands,
-            user_budget_defaults=defaults,
             running_for_preemption=[],
         )
 
@@ -817,10 +809,8 @@ def build_scheduling_context(
         pending_tasks=[],
         jobs={},
         pending_task_rows=pending,
-        user_spend=user_spend,
-        user_budget_limits=user_budget_limits,
+        budgets=budgets,
         requested_bands=requested_bands,
-        user_budget_defaults=defaults,
         running_for_preemption=running,
     )
 
@@ -886,21 +876,16 @@ def compute_scheduling_order(
     """Compute priority-band interleaving order from gated candidates.
 
     Uses ``ctx.requested_bands`` (sourced from immutable job_config), not
-    ``tasks.priority_band`` (overwritten at assign time), so a task demoted
-    to BATCH while its user was over budget can recover after preemption.
+    ``tasks.priority_band`` (overwritten at assign time), so a task
+    downgraded while its user was over budget can recover after preemption.
     """
-    user_spend = ctx.user_spend
+    user_spend = ctx.budgets.spend
+    user_budget_limits = ctx.budgets.limits
     requested_bands = ctx.requested_bands
-    user_budget_limits = ctx.user_budget_limits
-    defaults = ctx.user_budget_defaults
     task_budget_users = {task.task_id: task.job_id.user for task in ctx.pending_task_rows}
     task_band_map: dict[JobName, int] = {
-        task.task_id: compute_effective_band(
-            requested_bands.get(task.job_id, task.priority_band),
-            task_budget_users[task.task_id],
-            user_spend,
-            user_budget_limits,
-            defaults,
+        task.task_id: ctx.budgets.effective_band(
+            requested_bands.get(task.job_id, task.priority_band), task_budget_users[task.task_id]
         )
         for task in ctx.pending_task_rows
     }

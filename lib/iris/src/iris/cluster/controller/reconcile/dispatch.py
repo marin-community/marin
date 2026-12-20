@@ -21,13 +21,12 @@ from sqlalchemy import select
 
 from iris.cluster.controller import reads, writes
 from iris.cluster.controller.budget import (
+    BudgetContext,
     UserTask,
-    compute_effective_band,
-    compute_user_spend,
     interleave_by_user,
+    read_budget_context,
 )
 from iris.cluster.controller.db import Tx
-from iris.cluster.controller.federation_budget import BudgetContext
 from iris.cluster.controller.projections.run_templates import build_run_request_fields
 from iris.cluster.controller.reads import (
     PENDING_DISPATCH_COLS,
@@ -294,16 +293,13 @@ def drain_for_dispatch(
     next sync.
 
     Candidates are ranked by *effective* band — the ancestor-resolved requested
-    band after :func:`compute_effective_band` demotes over-budget users to
-    BATCH — before the ``max_promotions`` rate cap applies, so a capped cycle
+    band after budget overflow downgrades eligible work — before the
+    ``max_promotions`` rate cap applies, so a capped cycle
     never exposes a lower-band pod ahead of a higher-band one. The effective
     band is stamped on ``tasks.priority_band`` and drives the Kueue
     WorkloadPriorityClass; a redrive reuses that fixed band even if spend or
     budget configuration later changes.
     """
-    defaults = defaults or UserBudgetDefaults()
-    if budget_context is not None:
-        defaults = budget_context.defaults
     now_ms = Timestamp.now().epoch_ms()
     tasks_to_run: list[job_pb2.RunTaskRequest] = []
 
@@ -323,18 +319,12 @@ def drain_for_dispatch(
         if candidates:
             job_ids = {row.job_id for row in candidates}
             resolved_bands = reads.get_priority_bands(cur, job_ids)
-            user_spend = budget_context.spend if budget_context is not None else compute_user_spend(cur)
-            user_budget_limits = (
-                budget_context.limits if budget_context is not None else reads.get_all_user_budget_limits(cur)
-            )
+            budgets = budget_context or read_budget_context(cur, defaults or UserBudgetDefaults())
             budget_users = {row.job_id: row.budget_user for row in candidates}
             effective_bands = {
-                job_id: compute_effective_band(
-                    resolved_bands[job_id], budget_users[job_id], user_spend, user_budget_limits, defaults
-                )
-                for job_id in job_ids
+                job_id: budgets.effective_band(resolved_bands[job_id], budget_users[job_id]) for job_id in job_ids
             }
-            units = _rank_promotion_units(_build_promotion_units(candidates), effective_bands, user_spend)
+            units = _rank_promotion_units(_build_promotion_units(candidates), effective_bands, budgets.spend)
             promote_units = _select_within_cap(units, effective_bands, max_promotions)
 
     # Load the runtime blobs for only the promoted rows, then stamp the effective
