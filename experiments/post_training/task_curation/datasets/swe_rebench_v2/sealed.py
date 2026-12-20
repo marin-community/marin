@@ -29,10 +29,7 @@ from taskcompendium.runtime.resources import write_resources
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
-from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import (
-    base_only_repository,
-    ensure_base_only_setup,
-)
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import base_only_repository
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.eval_overlap import benchmarks_by_repository
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warmup import (
     SOURCE_INPUT,
@@ -53,12 +50,7 @@ COUNT = 7207
 
 
 def sealed_task(document: str) -> TaskSpec:
-    """Lower an archived Harbor package for consumers that still read older releases."""
-    return _lower_sealed_task(TaskSpec.model_validate_json(document))
-
-
-def base_only_sealed_task(document: str) -> TaskSpec:
-    """Lower a released wrapper only if both copies of its setup use the same base-only checkout."""
+    """Lower a released wrapper after confirming both setup copies carry one base-only checkout."""
     wrapper = TaskSpec.model_validate_json(document)
     environment = wrapper.environment_requirements
     if environment is None or len(environment.setup_commands) != 1:
@@ -68,10 +60,10 @@ def base_only_sealed_task(document: str) -> TaskSpec:
         base_only_repository(command)
     except ValueError as error:
         raise ValueError(f"{wrapper.id}: {error}") from error
-    return _lower_sealed_task(wrapper, verified_setup=command)
+    return _lower_sealed_task(wrapper, command)
 
 
-def _lower_sealed_task(wrapper: TaskSpec, *, verified_setup: str | None = None) -> TaskSpec:
+def _lower_sealed_task(wrapper: TaskSpec, command: str) -> TaskSpec:
     if not isinstance(wrapper.grader, NoGrader):
         raise ValueError(f"A sealed row already has a grader: {wrapper.id}")
     resources = wrapper.resources
@@ -83,17 +75,17 @@ def _lower_sealed_task(wrapper: TaskSpec, *, verified_setup: str | None = None) 
         setup = parse_task_config(package).environment.setup
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
-        if verified_setup is not None and setup.command != verified_setup:
+        if setup.command != command:
             raise ValueError(f"Archived setup differs from the solver command: {wrapper.id}")
-        repaired_command = verified_setup if verified_setup is not None else ensure_base_only_setup(setup.command)
+        setup_command = command
         # Only packages graded by the shared-source bootstrap carry the input the warm-up reads.
         source_input = package / SOURCE_INPUT
         if source_input.exists():
-            repaired_command = warmed_bash_setup(repaired_command, native_grader_test(source_input.read_bytes()))
-        if repaired_command != setup.command:
+            setup_command = warmed_bash_setup(setup_command, native_grader_test(source_input.read_bytes()))
+        if setup_command != setup.command:
             manifest_path = package / "task.toml"
             manifest = tomlkit.parse(manifest_path.read_text(encoding="utf-8"))
-            manifest["environment"]["setup"]["command"] = repaired_command
+            manifest["environment"]["setup"]["command"] = setup_command
             manifest_path.write_text(manifest.as_string(), encoding="utf-8")
         # Every sealed package pins its images by digest, and lowering raises on an unpinned image.
         task = lower_package(
@@ -122,7 +114,7 @@ def import_sealed_release(
     source: RlDataSource[PrebuiltCohort], options: PipelineOptions
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the sealed release back and admit its tasks."""
-    return import_canonical_prebuilt(source, options, read_task=base_only_sealed_task, reject_task=reject_eval_overlap)
+    return import_canonical_prebuilt(source, options, read_task=sealed_task, reject_task=reject_eval_overlap)
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:

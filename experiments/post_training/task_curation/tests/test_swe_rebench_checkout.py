@@ -270,7 +270,7 @@ def test_repaired_setup_blocks_reference_fix_and_preserves_base_ancestry(tmp_pat
 
 def test_lowered_base_only_wrapper_preserves_checkout_and_warms_grader(tmp_path, upstream_fixture: UpstreamFixture):
     row = repair_release.repaired_row(_release_row(_archived_task(upstream_fixture.base)))
-    lowered = sealed.base_only_sealed_task(row["task_spec"])
+    lowered = sealed.sealed_task(row["task_spec"])
     (checkout_cmd,) = (cmd for cmd in lowered.environment_requirements.setup_commands if "git fetch" in cmd)
 
     repaired_checkout = tmp_path / "lowered-checkout"
@@ -288,13 +288,11 @@ def test_lowered_base_only_wrapper_preserves_checkout_and_warms_grader(tmp_path,
         assert subprocess.run(["git", "cat-file", "-e", obj], cwd=repaired_checkout).returncode != 0
 
 
-def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
+def test_sealed_task_rejects_a_wrapper_built_before_the_repair():
     base = "c75c744ad55327777ab60d4eb2f44abeea91207a"
     legacy_wrapper = _archived_task(base)
-    lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
-    repaired_row = repair_release.repaired_row(_release_row(legacy_wrapper))
-    lowered_again = sealed.sealed_task(repaired_row["task_spec"])
-    assert lowered_again.environment_requirements.setup_commands == lowered.environment_requirements.setup_commands
+    with pytest.raises(ValueError, match="still contains a git clone targeting /testbed"):
+        sealed.sealed_task(json.dumps(legacy_wrapper))
 
 
 def test_december_release_exports_only_base_only_tasks_outside_eval_repositories(tmp_path, monkeypatch):
@@ -335,7 +333,7 @@ def test_december_release_rejects_a_wrapper_with_a_different_archived_checkout()
         checkout.repaired_bash_setup(_legacy_setup_command("a" * 40))
     ]
     with pytest.raises(ValueError, match="Archived setup differs"):
-        sealed.base_only_sealed_task(json.dumps(wrapper))
+        sealed.sealed_task(json.dumps(wrapper))
 
 
 @pytest.mark.parametrize(
@@ -343,7 +341,7 @@ def test_december_release_rejects_a_wrapper_with_a_different_archived_checkout()
     [
         (
             shlex.join(["bash", "-c", f"git clone {PROJECT_URL} /testbed"]),
-            "Unrecognized git clone",
+            "still contains a git clone targeting /testbed",
         ),
         (
             "bash -c 'unterminated",
@@ -354,7 +352,9 @@ def test_december_release_rejects_a_wrapper_with_a_different_archived_checkout()
                 [
                     "bash",
                     "-c",
-                    shlex.split(_legacy_setup_command("c75c744ad55327777ab60d4eb2f44abeea91207a"))[2]
+                    shlex.split(
+                        checkout.repaired_bash_setup(_legacy_setup_command("c75c744ad55327777ab60d4eb2f44abeea91207a"))
+                    )[2]
                     + f"\ngit clone {PROJECT_URL} /tmp/extra",
                 ]
             ),

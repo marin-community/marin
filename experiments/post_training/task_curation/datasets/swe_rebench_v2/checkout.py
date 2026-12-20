@@ -65,10 +65,14 @@ def _unwrap_bash_c(command: str) -> str | None:
     return None
 
 
-def _assert_no_target_clone(script: str, repo_url: str) -> None:
-    """Fail closed if a script still clones the target repo or anything into /testbed."""
+def _assert_no_testbed_clone(script: str) -> None:
+    """Fail closed if a script still clones anything into /testbed."""
     if _TESTBED_CLONE_RE.search(script):
         raise ValueError(f"SWE-rebench setup still contains a git clone targeting {TESTBED}")
+
+
+def _assert_no_repository_clone(script: str, repo_url: str) -> None:
+    """Fail closed if a script still clones the task repository outside the base-only checkout."""
     repo_pattern = re.compile(
         rf"\bgit\s+clone\b[^\n]*{re.escape(repo_url)}(?:\.git)?(?=$|[\s'\"&;|)])",
         re.IGNORECASE,
@@ -85,7 +89,8 @@ def base_only_setup(command: str) -> str:
     match = matches[0]
     checkout = _render_base_only_checkout(match["cleanup"], match["url"], match["base"])
     repaired = command[: match.start()] + checkout + command[match.end() :]
-    _assert_no_target_clone(repaired, match["url"])
+    _assert_no_testbed_clone(repaired)
+    _assert_no_repository_clone(repaired, match["url"])
     return repaired
 
 
@@ -106,35 +111,19 @@ def github_repository(url: str) -> str:
 
 
 def base_only_repository(command: str) -> str:
-    """Verify the released base-only checkout and return its normalized GitHub repository."""
-    script = _unwrap_bash_c(command)
-    matches = [] if script is None else list(BASE_ONLY_CHECKOUT.finditer(script))
-    if len(matches) != 1:
-        raise ValueError("Expected exactly one canonical base-only SWE-rebench checkout")
-    assert script is not None
-    url = matches[0]["url"]
-    _assert_no_target_clone(script, url)
-    return github_repository(url)
+    """Verify a released base-only checkout and return its normalized GitHub repository.
 
-
-def ensure_base_only_setup(command: str) -> str:
-    """Enforce a base-only checkout for a sealed setup command.
-
-    Rewrites a legacy clone/reset block to a base-only fetch, verifies an already-repaired checkout
-    does not re-clone /testbed or the task repository, and rejects unrecognized git clones targeting
-    /testbed or malformed shell quoting.
+    The released setup must carry exactly one canonical base-only checkout and must not clone the
+    task repository or anything else into ``/testbed`` anywhere in the script.
     """
     script = _unwrap_bash_c(command)
-    if script is not None:
-        if CHECKOUT.search(script):
-            return repaired_bash_setup(command)
-        base_only = BASE_ONLY_CHECKOUT.search(script)
-        if base_only is not None:
-            _assert_no_target_clone(script, base_only["url"])
-            return command
-        if _TESTBED_CLONE_RE.search(script):
-            raise ValueError(f"Unrecognized git clone targeting {TESTBED} in SWE-rebench setup command")
-        return command
-    if _TESTBED_CLONE_RE.search(command):
-        raise ValueError(f"Unrecognized git clone targeting {TESTBED} in SWE-rebench setup command")
-    return command
+    if script is None:
+        raise ValueError("Expected the released SWE-rebench setup to use an explicit bash -c command")
+    matches = list(BASE_ONLY_CHECKOUT.finditer(script))
+    if len(matches) != 1:
+        _assert_no_testbed_clone(script)
+        raise ValueError("Expected exactly one canonical base-only SWE-rebench checkout")
+    url = matches[0]["url"]
+    _assert_no_testbed_clone(script)
+    _assert_no_repository_clone(script, url)
+    return github_repository(url)

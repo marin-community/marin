@@ -71,6 +71,8 @@ ROW_BATCH = 256
 ReadTask = Callable[[str], TaskSpec]
 """Reads the task spec from a published row's task-spec document."""
 RejectTask = Callable[[TaskSpec], ImportRejection | None]
+ReadRows = Callable[[StoragePath], Iterator[tuple[TaskSpec, str | None]]]
+"""The rows a published cohort yields: each task spec with the package path it was published from."""
 
 
 def canonical_cohort(
@@ -201,11 +203,53 @@ def import_canonical_prebuilt(
     )
 
 
+def _write_views(
+    published: StoragePath,
+    normalized: StoragePath,
+    final: StoragePath,
+    read_rows: ReadRows,
+    reject_task: RejectTask | None,
+) -> tuple[int, Counter[str]]:
+    """Write the normalized and final views, returning the admitted count and rejection tally.
+
+    The normalized view keeps every published row, rejected rows without a task spec and with the
+    rejecting reason; the final view keeps only the admitted tasks.
+    """
+    admitted = 0
+    rejections: Counter[str] = Counter()
+    with (
+        normalized.open("wb") as normalized_handle,
+        final.open("wb") as final_handle,
+        pq.ParquetWriter(normalized_handle, NORMALIZED_SCHEMA) as normalized_writer,
+        pq.ParquetWriter(final_handle, NORMALIZED_SCHEMA) as final_writer,
+    ):
+        for batch in itertools.batched(read_rows(published), ROW_BATCH):
+            rows = [_normalized_row(task, path, reject_task, rejections) for task, path in batch]
+            accepted = [row for row in rows if row["task_json"] is not None]
+            normalized_writer.write_table(pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA))
+            final_writer.write_table(pa.Table.from_pylist(accepted, schema=NORMALIZED_SCHEMA))
+            admitted += len(accepted)
+    return admitted, rejections
+
+
+def _normalized_row(
+    task: TaskSpec,
+    path: str | None,
+    reject_task: RejectTask | None,
+    rejections: Counter[str],
+) -> dict:
+    """One normalized row, tallied under its reason when the source rejects the task."""
+    rejection = None if reject_task is None else reject_task(task)
+    if rejection is not None:
+        rejections[rejection.reason] += 1
+    return normalization_columns(task.id, task.source, task if rejection is None else None, rejection, (), path)
+
+
 def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
     import_cohort_rows: Callable[[PrebuiltCohort], str],
-    read_rows: Callable[[StoragePath], Iterator[tuple[TaskSpec, str | None]]],
+    read_rows: ReadRows,
     reader: str,
     *,
     reject_task: RejectTask | None = None,
@@ -228,32 +272,10 @@ def _prebuilt_artifact(
         destination.mkdirs(exist_ok=True)
         tasks_path = destination / TASKS_FILENAME
         copy(str(published), str(tasks_path))
-        admitted = 0
-        rejections: Counter[str] = Counter()
         normalized, final = (destination / view / "part-00000.parquet" for view in ("normalize", "final"))
         for path in (normalized, final):
             path.parent.mkdirs(exist_ok=True)
-        with (
-            normalized.open("wb") as normalized_handle,
-            final.open("wb") as final_handle,
-            pq.ParquetWriter(normalized_handle, NORMALIZED_SCHEMA) as normalized_writer,
-            pq.ParquetWriter(final_handle, NORMALIZED_SCHEMA) as final_writer,
-        ):
-            for batch in itertools.batched(read_rows(published), ROW_BATCH):
-                rows = []
-                for task, path in batch:
-                    rejection = reject_task(task) if reject_task is not None else None
-                    if rejection is not None:
-                        rejections[rejection.reason] += 1
-                    rows.append(
-                        normalization_columns(
-                            task.id, task.source, task if rejection is None else None, rejection, (), path
-                        )
-                    )
-                accepted = [row for row in rows if row["task_json"] is not None]
-                normalized_writer.write_table(pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA))
-                final_writer.write_table(pa.Table.from_pylist(accepted, schema=NORMALIZED_SCHEMA))
-                admitted += len(accepted)
+        admitted, rejections = _write_views(published, normalized, final, read_rows, reject_task)
         manifest = {
             "mode": invocation.mode.value,
             "intended_use": "train",

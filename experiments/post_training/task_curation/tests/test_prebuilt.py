@@ -5,7 +5,7 @@
 
 import hashlib
 import json
-import subprocess
+import shlex
 from pathlib import Path
 
 import pyarrow as pa
@@ -32,17 +32,30 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
-from taskcompendium.runtime.environment import task_shell
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation import prebuilt
 from experiments.post_training.task_curation.campaign import CampaignRuntime
 from experiments.post_training.task_curation.config import PipelineOptions
-from experiments.post_training.task_curation.datasets.swe_rebench_v2 import sealed
+from experiments.post_training.task_curation.datasets.swe_rebench_v2 import checkout, repair_release, sealed
 from experiments.post_training.task_curation.driver import _write_corpus
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 IMAGE = "ubuntu:24.04@sha256:" + "a" * 64
+SWE_REBENCH_BASE = "c75c744ad55327777ab60d4eb2f44abeea91207a"
+SWE_REBENCH_REPOSITORY = "https://github.com/vaskoz/dailycodingproblem-go"
+# The release's pre-repair solver setup, which repair_release rewrites to a base-only checkout.
+LEGACY_SETUP = shlex.join(
+    [
+        "bash",
+        "-c",
+        "set -eu\n"
+        "cd / && rm -rf /testbed && mkdir -p /testbed\n"
+        f"git clone -o origin {SWE_REBENCH_REPOSITORY} /testbed\n"
+        "chmod -R 777 /testbed\ncd /testbed\n"
+        f"git reset --hard {SWE_REBENCH_BASE}\ngit remote remove origin",
+    ]
+)
 
 
 def _task(task_id: str, *, image: str | None = IMAGE, capabilities: tuple[str, ...] = ()) -> dict:
@@ -205,7 +218,8 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
 
 SEALED_PACKAGE = {
     "task.toml": (
-        """\
+        (
+            """\
 version = "1.0"
 
 [agent]
@@ -223,9 +237,10 @@ allow_internet = true
 workdir = "/testbed"
 
 [environment.setup]
-command = "set -euo pipefail; [[ -o posix ]] && exit 1; touch setup-ran"
+command = __SETUP_COMMAND__
 timeout_sec = 3600.0
 """
+        ).replace("__SETUP_COMMAND__", json.dumps(LEGACY_SETUP))
     ),
     "instruction.md": "Fix the repository.\n",
     "environment/Dockerfile": f"FROM {IMAGE}\nWORKDIR /testbed\n",
@@ -235,11 +250,15 @@ timeout_sec = 3600.0
 
 
 def _sealed_row(task_id: str) -> dict:
-    """A sealed release row: a Harbor package that only Harbor grades."""
+    """A sealed release row: a pre-repair Harbor package that only Harbor grades.
+
+    The row is repaired the way ``repair_release`` builds the published release: the solver's setup
+    and the archived package's setup carry the same base-only checkout.
+    """
     wrapper = TaskSpec(
         id=task_id,
         context=ConversationInput(events=(TextMessage(role="user", content=SEALED_PACKAGE["instruction.md"]),)),
-        environment_requirements=EnvironmentRequirements(setup_commands=("true",)),
+        environment_requirements=EnvironmentRequirements(setup_commands=(LEGACY_SETUP,)),
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         grader=NoGrader(reason="Harbor grades the completed trial"),
@@ -251,7 +270,9 @@ def _sealed_row(task_id: str) -> dict:
         tags=("harbor", "swe-rebench"),
     )
     serialized = wrapper.model_dump_json()
-    return {"task_spec": serialized, "task_sha256": hashlib.sha256(serialized.encode()).hexdigest()}
+    return repair_release.repaired_row(
+        {"path": task_id, "task_spec": serialized, "task_sha256": hashlib.sha256(serialized.encode()).hexdigest()}
+    )
 
 
 def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(tmp_path, monkeypatch):
@@ -264,7 +285,7 @@ def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(t
 
     options = PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())
     source = _source(sealed.import_sealed_release, 2)
-    artifact = run(prebuilt.import_canonical_prebuilt(source, options, read_task=sealed.sealed_task))[0]
+    artifact = run(sealed.import_sealed_release(source, options))[0]
     admitted = pq.read_table(next((Path(artifact.path) / "final").glob("*.parquet"))).to_pylist()
     tasks = [TaskSpec.model_validate_json(row["task_json"]) for row in admitted]
     assert [task.id for task in tasks] == ["a", "b"]
@@ -276,5 +297,4 @@ def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(t
         assert [resource.path for resource in task.resources.worker] == ["setup_files/input.zlib"]
         assert [resource.path for resource in task.resources.oracle] == ["solution/solve.sh"]
         assert task.tags == ("harbor", "swe-rebench")
-    subprocess.run(task_shell(tasks[0].environment_requirements.setup_commands[-1]), cwd=tmp_path, check=True)
-    assert (tmp_path / "setup-ran").exists()
+        assert checkout.base_only_repository(requirements.setup_commands[-1]) == "vaskoz/dailycodingproblem-go"
