@@ -80,6 +80,7 @@ from levanter.grug.sharding import (
 )
 from levanter.kernels.pallas.radix_select import radix_select
 from levanter.utils.activation import ActivationFunctionEnum
+from levanter.utils.profiling import named_call
 
 MOE_DROPPED_ASSIGNMENTS_METRIC = "moe/dropped_assignments"
 MOE_SENDER_DROPPED_ASSIGNMENTS_METRIC = "moe/sender_dropped_assignments"
@@ -289,7 +290,7 @@ class QBRoutedMoE(eqx.Module):
     # model hyperparameter: selected sigmoid weights are normalized to this sum.
     routing_renorm_sum: float = eqx.field(static=True, default=2.5)
 
-    @jax.named_scope("QBRoutedMoE")
+    @named_call
     def __call__(
         self,
         x: Float[Array, "T D"],
@@ -443,7 +444,7 @@ class MoEExpertMlp(eqx.Module):
             overflow_rounds=overflow_rounds,
         )
 
-    @jax.named_scope("MoEExpertMlp")
+    @named_call
     def __call__(
         self,
         x: Float[Array, "T D"],
@@ -476,7 +477,7 @@ class MoEExpertMlp(eqx.Module):
         )
 
 
-@jax.named_call
+@named_call
 def moe_mlp(
     x: Float[Array, "T D"],
     selected_experts: Int[Array, "T K"],

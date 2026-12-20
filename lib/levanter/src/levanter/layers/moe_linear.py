@@ -9,12 +9,12 @@ import equinox as eqx
 import haliax as hax
 import jax
 from haliax import Axis, AxisSpec, NamedArray
-from haliax.jax_utils import named_call
 from haliax.partitioning import ResourceAxis, shard_map
 from haliax.util import ensure_tuple
 from jaxtyping import PRNGKeyArray
 
 from levanter.kernels.ragged_dot import ragged_dot
+from levanter.utils.profiling import named_call
 
 
 class MoELinear(eqx.Module):
