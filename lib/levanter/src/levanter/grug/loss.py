@@ -18,6 +18,7 @@ from levanter.kernels.pallas.fused_cross_entropy_loss import (
     linear_softmax_cross_entropy_weighted_sum,
 )
 from levanter.sharding import partition_spec_of
+from levanter.utils.profiling import named_call
 
 
 def _token_dim_specs(x: jax.Array) -> tuple:
@@ -39,7 +40,7 @@ def _psum_over_axes(x: jax.Array, axis_names: tuple[str, ...]) -> jax.Array:
     return jax.lax.psum(x, axis_names)
 
 
-@jax.named_call
+@named_call
 def fused_linear_softmax_cross_entropy_loss(
     hidden: jax.Array,
     lm_head: jax.Array,
