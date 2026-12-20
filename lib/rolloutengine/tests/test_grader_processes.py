@@ -183,3 +183,21 @@ async def test_grade_cancelled_after_the_pool_closes_starts_no_grader():
     with pytest.raises(asyncio.CancelledError):
         await grading
     assert not [child for child in multiprocessing.active_children() if child.name == "grader"]
+
+
+async def test_grade_running_when_the_pool_closes_fails_as_its_grader_exits():
+    task = huge_task()
+    with GraderPool(1) as graders:
+        grading = asyncio.create_task(graders.grade(task, attempt(task, WRONG_REPLY)))
+        # One turn of the loop sends the grade to its grader before the pool closes.
+        await asyncio.sleep(0)
+    with pytest.raises(GraderProcessExited):
+        await asyncio.wait_for(grading, timeout=5)
+
+
+def test_closed_pool_cannot_be_started_again():
+    graders = GraderPool(1)
+    with graders:
+        pass
+    with pytest.raises(RuntimeError, match="only once"):
+        graders.start()

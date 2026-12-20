@@ -22,12 +22,13 @@ import multiprocessing
 import pickle
 import socket
 import struct
+from enum import StrEnum
 from multiprocessing.context import ForkServerContext, ForkServerProcess
 from types import TracebackType
 
 from taskcompendium.grading import grade_answer, grade_result
 from taskcompendium.grading_result import GradeResult
-from taskcompendium.models import GradingAttempt, TaskSpec, VerifyitGrader, verifyit_spec
+from taskcompendium.models import GradingAttempt, TaskSpec, VerifyitGrader
 from verifyit.grade import infra_error
 from verifyit.modes.grade_math import GRADE_PROCESS_DEADLINE_ERROR, GRADE_PROCESS_TIMEOUT, MATH_VERIFIER_DEADLINE
 from verifyit.spec import Mode
@@ -102,6 +103,12 @@ class _Grader:
         self.connection.close()
 
 
+class _PoolState(StrEnum):
+    CREATED = "created"
+    RUNNING = "running"
+    CLOSED = "closed"
+
+
 class GraderPool:
     """Grade in-process verifyit answers in ``size`` grader processes, one answer at a time each.
 
@@ -110,7 +117,8 @@ class GraderPool:
     cancelled, by the engine's verifier deadline or by its caller, or one whose grader exits, kills that grader and
     starts a replacement, so the pool keeps ``size`` graders.
     Use the pool as a context manager, or call ``start`` and ``close``: starting starts the graders, and closing kills
-    them. A closed pool cannot be started again.
+    them. A closed pool cannot be started again, and a grade still running when it closes fails with
+    ``GraderProcessExited``.
     """
 
     def __init__(self, size: int):
@@ -120,19 +128,28 @@ class GraderPool:
         self._context = multiprocessing.get_context(START_METHOD)
         self._idle: asyncio.Queue[_Grader] = asyncio.Queue()
         self._graders: set[_Grader] = set()
-        self._running = False
+        self._state = _PoolState.CREATED
 
     def start(self) -> None:
+        if self._state is not _PoolState.CREATED:
+            raise RuntimeError("A grader pool can be started only once")
         self._context.set_forkserver_preload(list(PRELOAD_MODULES))
-        self._running = True
+        self._state = _PoolState.RUNNING
         for _ in range(self.size):
             self._idle.put_nowait(self._start())
 
     def close(self) -> None:
-        self._running = False
+        self._state = _PoolState.CLOSED
         graders, self._graders = self._graders, set()
+        while not self._idle.empty():
+            idle = self._idle.get_nowait()
+            graders.discard(idle)
+            idle.kill()
+        # The event loop still waits on the socket of a grader that is grading. Ending its process wakes that grade,
+        # which then fails and closes the socket.
         for grader in graders:
-            grader.kill()
+            grader.process.kill()
+            grader.process.join()
 
     def __enter__(self) -> "GraderPool":
         self.start()
@@ -150,7 +167,7 @@ class GraderPool:
 
     async def grade(self, task: TaskSpec, attempt: GradingAttempt) -> GradeResult:
         """Grade ``attempt`` with ``task``'s in-process verifyit grader, as ``grade_answer`` does."""
-        if not self._running:
+        if self._state is not _PoolState.RUNNING:
             raise RuntimeError("Start the grader pool before grading")
         math = isinstance(task.grader, VerifyitGrader) and task.grader.mode == Mode.MATH
         grader = await self._idle.get()
@@ -164,13 +181,17 @@ class GraderPool:
             # ends after the pool was closed starts no replacement.
             self._graders.discard(grader)
             grader.kill()
-            if self._running:
+            if self._state is _PoolState.RUNNING:
                 self._idle.put_nowait(self._start())
             if isinstance(error, TimeoutError) and limit.expired():
                 verdict = infra_error(GRADE_PROCESS_DEADLINE_ERROR, code=MATH_VERIFIER_DEADLINE)
-                return grade_result(verifyit_spec(task.grader), verdict)
+                return grade_result(None, verdict)
             raise
-        self._idle.put_nowait(grader)
+        if self._state is _PoolState.RUNNING:
+            self._idle.put_nowait(grader)
+        else:
+            # The pool closed during this grade and ended the grader's process.
+            grader.kill()
         if isinstance(reply, Exception):
             raise reply
         return reply
