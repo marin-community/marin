@@ -1037,7 +1037,8 @@ def run_one(args) -> None:
         assert not t.checkpointer.append_run_id_to_base_path
         tc = dataclasses.replace(t, progress_watchdog=type(t.progress_watchdog)(),
             checkpointer=dataclasses.replace(t.checkpointer,save_interval=timedelta(minutes=5),
-                                             keep_last_temporary_checkpoints=2))
+                                             keep=None, delete_old_temp_checkpoints=True,
+                                             keep_last_temporary_checkpoints=1))
         config = dataclasses.replace(config,trainer=dataclasses.replace(config.trainer,trainer=tc))
         migration_config = {}
         parent_root = None

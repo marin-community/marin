@@ -7,7 +7,7 @@ from jax.experimental import multihost_utils as multi
 import numpy as np
 
 from experiments.belay_loop.speedrun_arm import read_json, write_json, store, primary, task_index
-from experiments.belay_loop.radial_resume import location
+from experiments.belay_loop.radial_resume import location, request_rolling
 from experiments.grug.checkpointing import restore_grug_state_from_checkpoint
 
 PARENTS = {
@@ -104,8 +104,9 @@ def start(state, run_id, trainer, source):
 
 def save(audit, state, checkpointer):
     step = int(state.step)
-    force = audit["verify"] and step == audit["start"] + 1
-    checkpointer.on_step(tree=state, step=step, force=force)
+    if audit["verify"] and step == audit["start"] + 1:
+        request_rolling(checkpointer)
+    checkpointer.on_step(tree=state, step=step)
     if checkpointer._last_save_step == step:
         checkpointer.wait_until_finished()
         multi.sync_global_devices(f"radial-saved-{step}")
@@ -139,7 +140,7 @@ def replay(audit, state, step_fn, batch, loader, trainer, mesh):
     expected = float(jax.device_get(metrics["train/loss"]))
     jax.block_until_ready(reference)
     del reference, metrics, watches
-    path = f"{trainer.checkpointer.base_path}/step-{step}"
+    path = f"{trainer.checkpointer.temporary_base_path}/step-{step}"
     restored = restore_grug_state_from_checkpoint(
         shapes, checkpoint_search_paths=[path], load_checkpoint_setting=True, allow_partial=False, mesh=mesh)
     if digest(restored) != before or int(restored.step) != step:

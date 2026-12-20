@@ -1121,9 +1121,19 @@ def _run_grug_local(config: GrugRunConfig) -> None:
     progress_watchdog = trainer.progress_watchdog.create(process_index=jax.process_index(), diagnostic=_stall_diagnostic)
 
     checkpointer = trainer.checkpointer.create(run_id) if config.trainer.save_checkpoints else None
-    dashboard = (
-        TrainingDashboard(config, checkpointer.request_checkpoint, run_id) if checkpointer is not None else nullcontext()
-    )
+    dashboard = nullcontext()
+    if checkpointer is not None:
+        request = checkpointer.request_checkpoint
+        if os.getenv("RADIAL_ADAMW_DECAY"):
+            # Only the final save is permanent. Its commit prunes the last rolling save.
+            from experiments.belay_loop.radial_resume import request_rolling
+
+            def rolling_request(retention):
+                request_rolling(checkpointer)
+
+            request = rolling_request
+
+        dashboard = TrainingDashboard(config, request, run_id)
     with set_mesh(mesh), dashboard:
         batch_schedule = trainer.batch_schedule
 

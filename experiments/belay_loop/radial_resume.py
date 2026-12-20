@@ -47,12 +47,20 @@ def check_start(state, run_id, seed, steps):
     return identity, proof, passed
 
 
+def request_rolling(checkpointer):
+    # The replay save must be synchronous, but force=True would pin it permanently.
+    from levanter.checkpoint import CheckpointRetention
+
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+
+
 def after_step(context, state, checkpointer, batch, loss, run_id):
     identity, proof, passed = context
     step = int(state.step)
     verify = os.environ.get("RA19_VERIFY") == "1" and not passed
     if step == 4 or step == int(os.environ.get("RA19_SAVE_AFTER_RESTORE", "-1")):
-        checkpointer.on_step(tree=state, step=step, force=True)
+        request_rolling(checkpointer)
+        checkpointer.on_step(tree=state, step=step)
         checkpointer.wait_until_finished()
         marker = dict(identity=identity, step=step, run=run_id)
         if step == 4 and verify:
