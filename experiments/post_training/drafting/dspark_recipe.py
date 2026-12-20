@@ -66,25 +66,25 @@ class OfflineDSpark:
     max_steps: int
     teacher_replicas: int
     trainer_ranks: int
+    draft_layers: int
+    draft_intermediate_size: int | None
     max_sequence_length: int = 32768
     max_anchors: int = 12288
     seed: int = DEFAULT_DRAFT_SEED
     mochi_sample: mochi.Sample = mochi.Sample.ALL
-    mochi_draft_size: mochi.DraftSize = mochi.DraftSize.ONE_LAYER
+    markov_rank: int = 256
 
     def training_recipe(self) -> DraftRecipe:
         shape, taps = _TARGETS[self.teacher.family]
-        layers, intermediate_size = (
-            self.mochi_draft_size.architecture if self.teacher.family is TeacherFamily.MOCHI else (3, None)
-        )
         return DraftRecipe(
             data=DraftDataConfig(
                 shape=shape,
                 mask_token_id=128004,
                 max_sequence_length=self.max_sequence_length,
             ),
-            draft_layers=layers,
-            draft_intermediate_size=intermediate_size,
+            draft_layers=self.draft_layers,
+            draft_intermediate_size=self.draft_intermediate_size,
+            markov_rank=self.markov_rank,
             feature_taps=taps,
             max_anchors=self.max_anchors,
             max_steps=self.max_steps,

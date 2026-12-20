@@ -23,18 +23,11 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.models import ModelConfig, download_model
 from experiments.post_training.drafting import mochi
-from experiments.post_training.drafting.dspark_recipe import (
-    MOCHI_STEP_400407,
-    CompletedSFT,
-    OfflineDSpark,
-    TeacherFamily,
-)
-from experiments.post_training.drafting.mochi_mix import scaled_mix, smoke_mix
+from experiments.post_training.drafting.dspark_presets import PRESETS
+from experiments.post_training.drafting.dspark_recipe import CompletedSFT, OfflineDSpark, TeacherFamily
 
 _RECIPE_VERSION = "2026.11.24"
 _MOCHI_CHECKPOINT_VERSION = "2026.11.25"
-_MOCHI_AGENTIC_PRESET = "mochi-agentic"
-_MOCHI_SCALE_PRESET = "mochi-agentic-50m"
 
 
 def _adopt_input(source: str, *, version: str | None = None) -> ArtifactStep:
@@ -113,44 +106,14 @@ def artifacts(
     return prepared, replace(draft, name=f"{draft.name}/{fingerprint}", expected_fingerprint=fingerprint)
 
 
-def _resolve_recipe(
-    config: str | None,
-    preset: str | None,
-    data: str | None,
-    prefix: str,
-    *,
-    steps: int | None = None,
-    draft_size: mochi.DraftSize | None = None,
-) -> tuple[OfflineDSpark, ArtifactStep]:
-    if config is not None:
-        if preset is not None or data is not None or steps is not None or draft_size is not None:
-            raise click.UsageError("Use --config or --preset")
-        recipe = draccus.decode(OfflineDSpark, json.loads(StoragePath(config).read_text()))
-        return recipe, _adopt_input(recipe.data)
-    if preset in (_MOCHI_AGENTIC_PRESET, _MOCHI_SCALE_PRESET):
-        scale = preset == _MOCHI_SCALE_PRESET
-        if data is not None:
-            mix = _adopt_input(data)
-        else:
-            mix = scaled_mix() if scale else smoke_mix()
-        sample = mochi.Sample.SMOKE if not scale and data is None and steps is None else mochi.Sample.ALL
-        step_budget = 15_000 if scale else 4_000
-        if sample is mochi.Sample.SMOKE:
-            step_budget = 3
-        recipe = OfflineDSpark(
-            teacher=MOCHI_STEP_400407,
-            data=mix.path(prefix),
-            max_steps=steps if steps is not None else step_budget,
-            teacher_replicas=8,
-            trainer_ranks=1,
-            max_sequence_length=8192,
-            max_anchors=1024,
-            mochi_sample=sample,
-        )
-        if draft_size is not None:
-            recipe = replace(recipe, mochi_draft_size=draft_size)
-        return recipe, mix
-    raise click.UsageError("Specify --config or choose a --preset")
+def _resolve_recipe(config: str | None, preset: str | None, prefix: str) -> tuple[OfflineDSpark, ArtifactStep]:
+    if (config is None) == (preset is None):
+        raise click.UsageError("Specify exactly one of --config and --preset")
+    if preset is not None:
+        return PRESETS[preset](prefix)
+    assert config is not None
+    recipe = draccus.decode(OfflineDSpark, json.loads(StoragePath(config).read_text()))
+    return recipe, _adopt_input(recipe.data)
 
 
 def _preflight(recipe: OfflineDSpark, teacher: ArtifactStep, prefix: str) -> dict:
@@ -211,21 +174,11 @@ def _prefill(recipe: OfflineDSpark, teacher: ArtifactStep, prepared: ArtifactSte
 
 @click.command()
 @click.option("--config", help="Path or object storage URI of the DSpark JSON recipe.")
-@click.option("--preset", type=click.Choice((_MOCHI_AGENTIC_PRESET, _MOCHI_SCALE_PRESET)))
-@click.option("--data", help="Replace the named preset's smoke mix with a completed train/validation chat mix.")
-@click.option("--steps", type=click.IntRange(min=1), help="Optimizer step cap for the named preset.")
-@click.option(
-    "--draft-size",
-    type=click.Choice([size.value for size in mochi.DraftSize]),
-    help="Mochi draft architecture for the named preset.",
-)
+@click.option("--preset", type=click.Choice(tuple(PRESETS)), help="A named Mochi recipe.")
 @click.option("--stage", type=click.Choice(("plan", "preflight", "prepare", "prefill", "train")), default="plan")
 def main(
     config: str | None,
     preset: str | None,
-    data: str | None,
-    steps: int | None,
-    draft_size: str | None,
     stage: str,
 ) -> None:
     """Plan, prepare, and run offline DSpark training on Iris."""
@@ -235,8 +188,7 @@ def main(
         raise click.UsageError(f"Submit the {stage} stage through Iris")
     configure_coreweave_s3()
     prefix = marin_prefix()
-    size = mochi.DraftSize(draft_size) if draft_size is not None else None
-    recipe, mix = _resolve_recipe(config, preset, data, prefix, steps=steps, draft_size=size)
+    recipe, mix = _resolve_recipe(config, preset, prefix)
     if requires_iris:
         _validate_training_locations(recipe, prefix)
     teacher = _teacher_artifact(recipe.teacher)
