@@ -12,6 +12,15 @@ class Updates:
         self.parent, self.kind = parent, kind
 
     def update(self, data, **kwargs):
+        if self.kind == "summary" and "throughput/mfu_sample_count" in data and all(
+            k.startswith("throughput/") for k in data
+        ):
+            # MFU is a rolling summary emitted on every step. Keep every snapshot
+            # in the durable event stream, refresh W&B with the last one per batch.
+            self.parent.mfu.append(dict(data))
+            if len(self.parent.mfu) >= 26:
+                self.parent.flush()
+            return
         self.parent.emit({self.kind: data})
 
 class OnlineRun:
@@ -19,6 +28,7 @@ class OnlineRun:
 
     def __init__(self, uid, config):
         self.id, self.i, self.step, self.buffer = uid, 0, 0, {}
+        self.mfu = []
         self.config, self.summary = Updates(self,"config"), Updates(self,"summary")
         self.fs, self.key = fsspec.core.url_to_fs(f"{ROOT}/{uid}/")
         self.key = self.key.rstrip("/") + "/"
@@ -36,7 +46,7 @@ class OnlineRun:
                     raise RuntimeError("online W&B relay failed")
                 return msg
             except FileNotFoundError:
-                time.sleep(3)
+                time.sleep(0.25 if label.startswith("confirmed-") else 3)
 
     def emit(self, obj):
         row=json.dumps(obj,default=str)
@@ -59,9 +69,13 @@ class OnlineRun:
             self.flush()
 
     def flush(self):
-        if self.buffer:
-            self.emit({"rows":self.buffer})
-            self.buffer={}
+        if self.buffer or self.mfu:
+            event = {"rows": self.buffer}
+            if self.mfu:
+                event.update(summary=self.mfu[-1], mfu_summaries=self.mfu)
+            self.emit(event)
+            self.buffer = {}
+            self.mfu = []
 
     def log_artifact(self,path,**kwargs):
         if Path(path).suffix not in (".yaml",".yml"):
