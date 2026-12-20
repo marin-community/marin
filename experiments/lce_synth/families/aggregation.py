@@ -19,9 +19,9 @@ import random
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from experiments.lce_synth import vocab
+from experiments.lce_synth import artifacts, vocab
 from experiments.lce_synth.families.base import FamilyContext, PlantedRecord, assemble, needle_refs
-from experiments.lce_synth.plan import SamplePlan
+from experiments.lce_synth.plan import AnswerKind, SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 SUBFAMILY_WEIGHTS = {"count_above": 0.45, "sum_total": 0.25, "max_record": 0.30}
@@ -44,7 +44,7 @@ def _render_metric_record(record: MetricRecord, *, subject: str, pad: int, noise
         f"  {record.signal_line}",
     ]
     for i in range(pad):
-        mixed = (noise // (3 ** (i % 9)) + i * 419) % 100_000
+        mixed = artifacts.padding_value(noise, i, base=3, cycle=9, stride=419)
         lines.append(f"  window {mixed % 97:02d}: sampled {mixed % 211 + 3} intervals, no alert")
     lines.append("  verdict: recorded")
     return "\n".join(lines)
@@ -90,19 +90,19 @@ def build(
             f"How many metric records for {subject} report {metric} strictly above {threshold} {unit}? "
             f"Answer with the integer only, then stop."
         )
-        answer_kind = "int"
+        answer_kind = AnswerKind.INT
     elif subfamily == "sum_total":
         question = (
             f"What is the total of {metric} across every metric record for {subject} in this conversation? "
             f"Answer with the integer and the unit only, then stop."
         )
-        answer_kind = "number"
+        answer_kind = AnswerKind.NUMBER
     else:
         question = (
             f"Which metric record for {subject} reports the highest {metric}? Name it by its ticket and quote its "
             f"measured-value line, then stop."
         )
-        answer_kind = "record_ref"
+        answer_kind = AnswerKind.RECORD_REF
 
     answer = derive(derivation)
 

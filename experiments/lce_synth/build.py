@@ -48,7 +48,7 @@ BUCKET_PLAN: tuple[tuple[int, int], ...] = (
 LENGTH_TOLERANCE = 0.07
 MAX_ATTEMPTS = 4
 PREVIEW_COUNT = 3
-# Answers longer than this prefix are still compared; the prefix keeps the key small.
+# Two samples count as the same record when the question and this answer prefix match.
 DUPLICATE_ANSWER_PREFIX = 96
 
 
@@ -281,8 +281,7 @@ def _row(
             "actual_tokens": actual_tokens,
             "answer_tokens": answer_tokens,
             "n_turns": len(plan.turns),
-            "quotable_turn_indices": [index for index, turn in enumerate(plan.turns) if turn.quotable],
-            "decontam": {"eval_shingle_hits": decon_hits or {}, "minhash_max_jaccard": 0.0},
+            "decontam": {"eval_shingle_hits": decon_hits or {}},
             "source_vocab_version": vocab.VOCAB_VERSION,
             "generator_git_sha": git_sha,
             "generated_at": generated_at,

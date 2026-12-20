@@ -77,6 +77,7 @@ EVAL_PHRASE_DENYLIST = (
 TEMPLATE_NAMESPACE_ROOT = "marin.insttrace"
 
 MIN_ARTIFACT_LINES = 4
+PAD_VALUE_MODULO = 100_000
 
 
 @dataclass(frozen=True)
@@ -109,11 +110,16 @@ def kind_label(kind: str) -> str:
     return kind.replace("_", " ")
 
 
+def padding_value(noise: int, index: int, *, base: int, cycle: int, stride: int) -> int:
+    """A deterministic pad-row value from a record's noise and the row index."""
+    return (noise // (base ** (index % cycle)) + index * stride) % PAD_VALUE_MODULO
+
+
 def _padding_rows(kind: str, noise: int, pad_lines: int, unit: str) -> list[str]:
     """Deterministic filler rows whose length never depends on the record's ordinal."""
     rows: list[str] = []
     for i in range(pad_lines):
-        mixed = (noise // (3 ** (i % 12)) + i * 977) % 100_000
+        mixed = padding_value(noise, i, base=3, cycle=12, stride=977)
         if kind in ("run_log", "lab_notebook_entry"):
             rows.append(f"  - sample_{mixed:05d}: {mixed % 97 + 3} {unit}, rechecked at step {mixed % 13 + 1}")
         elif kind in ("manifest", "changelog_entry"):

@@ -25,17 +25,6 @@ FAMILIES = {
     "structure_queries": structure_queries,
 }
 
-# Token weights for the eventual mix. Instance recall carries most of the mass
-# because it is the MRCR-shaped skill; the others keep the relation, not the
-# template, and stop the model from passing on one question grammar.
-FAMILY_WEIGHTS = {
-    "instance_recall": 0.40,
-    "state_tracking": 0.20,
-    "aggregation": 0.15,
-    "doc_qa": 0.10,
-    "structure_queries": 0.15,
-}
-
 
 def sample_subfamily(family: str, rng: random.Random) -> str:
     """Draw a sub-family by its declared weights."""

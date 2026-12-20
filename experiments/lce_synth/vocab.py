@@ -104,12 +104,12 @@ def _syllable_word(digest: int, syllables: int) -> str:
 
 
 def codename(namespace: str, index: int, *, syllables: int = 2) -> str:
-    """A stable pseudo-word for ``(namespace, index)``, e.g. ``kvarn``."""
+    """A stable pseudo-word for ``(namespace, index)``, e.g. ``trobliask``."""
     return _syllable_word(_digest(VOCAB_VERSION, namespace, str(index)), syllables)
 
 
 def subject_id(namespace: str, split: str, index: int) -> str:
-    """A subject identifier in a split-private namespace, e.g. ``svc-kvarn``."""
+    """A subject identifier in a split-private namespace, e.g. ``svc-trobliask``."""
     local = SPLIT_INDEX_BASE[split] + index
     body = codename(f"{namespace}:{SPLIT_SALT[split]}", local)
     return f"{namespace}-{body}"

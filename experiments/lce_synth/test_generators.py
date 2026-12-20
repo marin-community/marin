@@ -132,13 +132,21 @@ def test_placed_units_do_not_follow_their_ordinal() -> None:
     assert order != sorted(order)
 
 
-def test_a_metric_carries_its_own_unit() -> None:
+def test_a_rendered_record_embeds_its_signal_line() -> None:
     ctx = _context()
-    rng = random.Random(9)
+    field = ctx.filler_record(random.Random(9), "svc-brelt")
 
-    records = [ctx.filler_record(rng, "svc-brelt") for _ in range(50)]
+    body = artifacts.render_artifact(field, pad_lines=4, noise=7)
 
-    assert all(record.unit == vocab.unit_for(record.metric) for record in records)
+    assert field.signal_line in body
+    assert field.unit == vocab.unit_for(field.metric)
+
+
+def test_every_subfamily_records_a_distinct_namespaced_template() -> None:
+    templates = {_build(family, subfamily).manifest()["template"] for family, subfamily in ALL_SUBFAMILIES}
+
+    assert len(templates) == len(ALL_SUBFAMILIES)
+    assert all(template.startswith("marin.insttrace.train.") for template in templates)
 
 
 def test_subject_vocabularies_are_split_private() -> None:

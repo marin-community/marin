@@ -9,9 +9,8 @@ appendix of measured rows planted inside it. Answers are short spans or integers
 so this family never teaches "keep writing": it teaches locating a small fact
 inside a very long document and stopping.
 
-Only the appendix is answerable; the document turn is tagged ``attachment`` and
-marked non-quotable, which is the rule that keeps natural documents from becoming
-answer targets.
+Only the appendix is answerable: verification requires every answer to live inside
+a needle span, and the natural document text is never a needle.
 """
 
 from __future__ import annotations
@@ -23,7 +22,14 @@ from typing import Any
 
 from experiments.lce_synth import vocab
 from experiments.lce_synth.families.base import POSITION_BANDS, FamilyContext
-from experiments.lce_synth.plan import GENERATED_HAYSTACK, HaystackProvenance, Needle, SamplePlan
+from experiments.lce_synth.plan import (
+    GENERATED_HAYSTACK,
+    NATURAL_PROVIDER,
+    AnswerKind,
+    HaystackProvenance,
+    Needle,
+    SamplePlan,
+)
 from experiments.lce_synth.text import TURN_SEPARATOR, Turn
 
 SUBFAMILY_WEIGHTS = {"field_lookup": 0.44, "max_entry": 0.28, "count_above": 0.28}
@@ -87,7 +93,7 @@ def _document_chunks(
             tokens += excerpt.tokens
             if tokens >= target_tokens:
                 break
-        provenance = HaystackProvenance(provider="natural", source=ctx.natural.source, documents=len(chunks))
+        provenance = HaystackProvenance(provider=NATURAL_PROVIDER, source=ctx.natural.source, documents=len(chunks))
     else:
         while tokens < target_tokens:
             count = max(
@@ -163,13 +169,13 @@ def build(
             f"In the appendix at the end of this document, what {target_entry.field} does entry "
             f"{target_entry.entry_id} report? Answer with the value only, then stop."
         )
-        answer_kind = "short_span"
+        answer_kind = AnswerKind.SHORT_SPAN
     elif subfamily == "max_entry":
         question = (
             f"In the appendix, which entry reports the highest {queried_field}? Name the entry and give the value, "
             f"then stop."
         )
-        answer_kind = "record_ref"
+        answer_kind = AnswerKind.RECORD_REF
     else:
         threshold = sorted(entry.value for entry in entries)[rng.randrange(1, max(2, row_count - 1))]
         unit = APPENDIX_UNITS[queried_field]
@@ -178,11 +184,11 @@ def build(
             f"In the appendix, how many entries report {queried_field} above {threshold} {unit}? "
             f"Answer with the integer only, then stop."
         )
-        answer_kind = "int"
+        answer_kind = AnswerKind.INT
 
     answer = derive(derivation)
     turns = [
-        Turn("user", document, quotable=False, tag="attachment"),
+        Turn("user", document, tag="attachment"),
         Turn("assistant", "I have read the document and the appendix.", tag="ack"),
         Turn("user", question, tag="question"),
     ]

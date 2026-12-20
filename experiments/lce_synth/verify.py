@@ -18,12 +18,12 @@ from dataclasses import dataclass
 
 from experiments.lce_synth import artifacts
 from experiments.lce_synth.families import derive_answer
-from experiments.lce_synth.plan import SamplePlan
+from experiments.lce_synth.plan import AnswerKind, SamplePlan
 from experiments.lce_synth.text import TURN_SEPARATOR, TokenCounter, flatten_turns
 
 MAX_ANSWER_TOKENS = 512
 MAX_REFERENCE_ANSWER_TOKENS = 96
-SPAN_ANSWER_KINDS = frozenset({"span", "record_ref", "short_span"})
+SPAN_ANSWER_KINDS = frozenset({AnswerKind.SPAN, AnswerKind.RECORD_REF, AnswerKind.SHORT_SPAN})
 POSITION_LEAK_PATTERN = re.compile(r"\b(turn|message|index|offset)\s+\d+", re.IGNORECASE)
 IDENTIFIER_BREAK_PATTERN = re.compile(r"[:([\s]")
 
@@ -81,9 +81,9 @@ def verify_sample(plan: SamplePlan, counter: TokenCounter, *, token_ids: Sequenc
         raise AssertionError(f"{plan.family}: question wording collides with an eval: {eval_phrases}")
 
     span_hits = text.count(answer_body) if plan.answer_kind in SPAN_ANSWER_KINDS else 0
-    if plan.answer_kind == "span" and span_hits != 1:
+    if plan.answer_kind is AnswerKind.SPAN and span_hits != 1:
         raise AssertionError(f"{plan.family}: quoted answer appears {span_hits} times, expected once")
-    if plan.answer_kind == "record_ref":
+    if plan.answer_kind is AnswerKind.RECORD_REF:
         identifier = _answer_identifier(answer_body)
         if identifier not in text:
             raise AssertionError(f"{plan.family}: answer identifier {identifier!r} does not appear in the conversation")
@@ -102,14 +102,14 @@ def _assert_answer_lives_in_needle_text(plan: SamplePlan, answer_body: str, span
     aggregate are in the needles, but the rendered answer need not contain them.
     """
     kind = plan.answer_kind
-    if kind == "span":
+    if kind is AnswerKind.SPAN:
         if not any(answer_body in span for span in spans):
             raise AssertionError(f"{plan.family}: quoted answer is not a generator-authored needle span")
-    elif kind in ("record_ref", "short_span"):
+    elif kind in (AnswerKind.RECORD_REF, AnswerKind.SHORT_SPAN):
         identifier = _answer_identifier(answer_body)
         if not any(identifier in span for span in spans):
             raise AssertionError(f"{plan.family}: answer identifier {identifier!r} is not in any needle span")
-    elif kind == "id_list":
+    elif kind is AnswerKind.ID_LIST:
         ids = [] if answer_body.strip() == "none" else [part.strip() for part in answer_body.split(",")]
         for identifier in ids:
             if not any(identifier in span for span in spans):

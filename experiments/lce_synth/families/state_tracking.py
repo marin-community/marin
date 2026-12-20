@@ -19,9 +19,9 @@ import random
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from experiments.lce_synth import vocab
+from experiments.lce_synth import artifacts, vocab
 from experiments.lce_synth.families.base import FamilyContext, PlantedRecord, assemble, needle_refs
-from experiments.lce_synth.plan import SamplePlan
+from experiments.lce_synth.plan import AnswerKind, SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 SUBFAMILY_WEIGHTS = {
@@ -61,7 +61,7 @@ class LedgerOp:
 def _render_change(*, ticket: str, subject: str, revision: int, param: str, expr: str, pad: int, noise: int) -> str:
     lines = [f"config change {ticket} for {subject}; revision {revision}", f"  set {param} := {expr}"]
     for i in range(pad):
-        mixed = (noise // (5 ** (i % 10)) + i * 613) % 100_000
+        mixed = artifacts.padding_value(noise, i, base=5, cycle=10, stride=613)
         lines.append(f"  observed peer {mixed % 97:02d} healthy at {mixed % 59 + 1}s after apply")
     lines.append("  state observed: applied")
     return "\n".join(lines)
@@ -181,25 +181,25 @@ def build(
             f"After revision {answer_revision}, is {queried_param} for {subject} above {threshold}? "
             f"Answer yes or no, then stop."
         )
-        answer_kind = "boolean"
+        answer_kind = AnswerKind.BOOLEAN
     elif subfamily == "value_at_revision":
         question = (
             f"What is {queried_param} for {subject} immediately after revision {answer_revision}? "
             f"Answer with the integer only, then stop."
         )
-        answer_kind = "int"
+        answer_kind = AnswerKind.INT
     elif subfamily == "derived_at_revision":
         question = (
             f"Trace how {queried_param} for {subject} is set. After revision {answer_revision}, what value does "
             f"{queried_param} take? Show the one-line derivation and then the integer, then stop."
         )
-        answer_kind = "number"
+        answer_kind = AnswerKind.NUMBER
     else:
         question = (
             f"What is the final value of {queried_param} for {subject} at the end of this conversation? "
             f"Answer with the integer only, then stop."
         )
-        answer_kind = "int"
+        answer_kind = AnswerKind.INT
 
     answer = derive(derivation)
 

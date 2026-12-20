@@ -26,7 +26,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.lce_synth.decon import DeconIndex
 from experiments.lce_synth.families.base import NaturalExcerpt, NaturalPool
-from experiments.lce_synth.plan import GENERATED_HAYSTACK
+from experiments.lce_synth.plan import GENERATED_HAYSTACK, NATURAL_PROVIDER
 from experiments.lce_synth.text import HFTokenCounter, excerpt_chunks
 
 HERO_DATA_PATHS = "experiments/datakit/hero_data_paths.json"
@@ -146,7 +146,7 @@ def _excerpts_from_shards(
         if tokens >= budget_tokens:
             break
     return excerpts, PoolReport(
-        provider="natural",
+        provider=NATURAL_PROVIDER,
         source=selected.name,
         documents=documents,
         excerpts=len(excerpts),

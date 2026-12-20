@@ -21,7 +21,7 @@ from typing import Any
 
 from experiments.lce_synth import vocab
 from experiments.lce_synth.families.base import FamilyContext, PlantedRecord, assemble, needle_refs
-from experiments.lce_synth.plan import SamplePlan
+from experiments.lce_synth.plan import AnswerKind, SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 SUBFAMILY_WEIGHTS = {
@@ -74,7 +74,7 @@ class GraphQuery:
     """The question, its answer kind, any rendered payloads, and the spec-level facts."""
 
     question: str
-    answer_kind: str
+    answer_kind: AnswerKind
     payloads: tuple[tuple[str, str], ...]
     spec: GraphSpec
 
@@ -147,7 +147,7 @@ def _reachability_query(
                 f"How many components are reachable from {source} within {depth} hops through the recorded "
                 f"dependency edges, not counting {source} itself? Answer with the integer only, then stop."
             ),
-            answer_kind="int",
+            answer_kind=AnswerKind.INT,
             payloads=(),
             spec=Reachability(source=source, depth=depth),
         )
@@ -168,7 +168,7 @@ def _reachability_query(
         )
     return GraphQuery(
         question=question,
-        answer_kind="boolean_hops",
+        answer_kind=AnswerKind.BOOLEAN_HOPS,
         payloads=(),
         spec=Reachability(source=source, depth=depth, target=target),
     )
@@ -191,7 +191,7 @@ def _intersection_query(rng: random.Random, split: str, nodes: Sequence[str]) ->
             "Which components appear in both rollout waves? List them as comma-separated identifiers, "
             "or answer none. Then stop."
         ),
-        answer_kind="id_list",
+        answer_kind=AnswerKind.ID_LIST,
         payloads=tuple(payloads),
         spec=WavePair(first=sorted(wave_one), second=sorted(wave_two)),
     )
@@ -210,7 +210,7 @@ def _difference_query(rng: random.Random, split: str, nodes: Sequence[str]) -> G
             "Which components were listed in the migration note log before the cutover but not after it? "
             "List them as comma-separated identifiers, or answer none. Then stop."
         ),
-        answer_kind="id_list",
+        answer_kind=AnswerKind.ID_LIST,
         payloads=tuple(payloads),
         spec=Migration(before=sorted(before), after=sorted(after)),
     )

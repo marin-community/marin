@@ -67,11 +67,10 @@ class HFTokenCounter:
 
 @dataclass(frozen=True)
 class Turn:
-    """One chat turn. ``quotable`` is False for text the generator did not write."""
+    """One chat turn, in the role the chat template uses."""
 
     role: str
     text: str
-    quotable: bool = True
     tag: str = ""
 
 

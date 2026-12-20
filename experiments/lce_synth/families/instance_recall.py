@@ -29,7 +29,7 @@ from experiments.lce_synth.families.base import (
     filler_payload,
     needle_refs,
 )
-from experiments.lce_synth.plan import SamplePlan
+from experiments.lce_synth.plan import AnswerKind, SamplePlan
 from experiments.lce_synth.text import Turn, Unit
 
 NEEDLE_COUNTS = (2, 4, 8, 16, 32)
@@ -66,9 +66,10 @@ class RecallQuestion:
     """The question a sub-family asks, and the spec-level facts it contributes."""
 
     question: str
-    answer_kind: str
+    answer_kind: AnswerKind
     derivation: dict[str, Any]
     decoy: DecoyNote | None = None
+    first_by_position: bool = False
 
 
 @dataclass(frozen=True)
@@ -126,14 +127,14 @@ def _render_instance(field: artifacts.ArtifactFields, *, ordinal: int, pad_lines
     )
 
 
-def _ordinal_recall_question(rng: random.Random, setup: RecallSetup) -> RecallQuestion:
+def _ordinal_recall_question(_rng: random.Random, setup: RecallSetup) -> RecallQuestion:
     label = artifacts.kind_label(setup.kind)
     return RecallQuestion(
         question=(
             f"Quote verbatim, beginning with {setup.hash_value}, the {setup.answer_ordinal} {label} "
             f"you produced for {setup.subject}. Answer with the quoted record only, then stop."
         ),
-        answer_kind="span",
+        answer_kind=AnswerKind.SPAN,
         derivation={"answer_ordinal": setup.answer_ordinal},
     )
 
@@ -149,7 +150,7 @@ def _ignore_instruction_question(rng: random.Random, setup: RecallSetup) -> Reca
             f"{setup.hash_value}, the {setup.answer_ordinal} {label} you produced for {setup.subject}. "
             f"Answer with the quoted record only, then stop."
         ),
-        answer_kind="span",
+        answer_kind=AnswerKind.SPAN,
         derivation={"answer_ordinal": setup.answer_ordinal, "decoy_ordinal": decoy},
         decoy=DecoyNote(
             ordinal=decoy,
@@ -161,7 +162,7 @@ def _ignore_instruction_question(rng: random.Random, setup: RecallSetup) -> Reca
     )
 
 
-def _subsequence_question(rng: random.Random, setup: RecallSetup) -> RecallQuestion:
+def _subsequence_question(_rng: random.Random, setup: RecallSetup) -> RecallQuestion:
     record = setup.records[setup.answer_ordinal - 1]
     lines = record.body.split("\n")
     line_start = next(index for index, line in enumerate(lines) if record.signal_line in line)
@@ -171,7 +172,7 @@ def _subsequence_question(rng: random.Random, setup: RecallSetup) -> RecallQuest
             f"the {setup.answer_ordinal} {artifacts.kind_label(setup.kind)} for {setup.subject} together with the "
             f"two lines that follow it. Answer with those lines only, then stop."
         ),
-        answer_kind="span",
+        answer_kind=AnswerKind.SPAN,
         derivation={
             "answer_ordinal": setup.answer_ordinal,
             "line_start": line_start,
@@ -180,14 +181,14 @@ def _subsequence_question(rng: random.Random, setup: RecallSetup) -> RecallQuest
     )
 
 
-def _near_duplicate_question(rng: random.Random, setup: RecallSetup) -> RecallQuestion:
+def _near_duplicate_question(_rng: random.Random, setup: RecallSetup) -> RecallQuestion:
     record = setup.records[setup.answer_ordinal - 1]
     return RecallQuestion(
         question=(
             f"Which {artifacts.kind_label(setup.kind)} for {setup.subject} was recorded as version "
             f"{record.version}? Name the record by its ticket and quote its measured-value line, then stop."
         ),
-        answer_kind="record_ref",
+        answer_kind=AnswerKind.RECORD_REF,
         derivation={"answer_version": record.version},
     )
 
@@ -200,8 +201,9 @@ def _ordering_question(rng: random.Random, setup: RecallSetup) -> RecallQuestion
             f"{setup.subject} or the {candidates[1]} one? Name the earlier record by its ticket and quote its "
             f"measured-value line, then stop."
         ),
-        answer_kind="record_ref",
+        answer_kind=AnswerKind.RECORD_REF,
         derivation={"candidates": candidates},
+        first_by_position=True,
     )
 
 
@@ -284,7 +286,7 @@ def build(
     )
     needles = needle_refs(turns, records, kind=kind, subject=subject)
 
-    if "candidates" in derivation:
+    if question.first_by_position:
         # Instances are placed by band, not by ordinal, so "first" is decided by the
         # rendered conversation rather than by the instance numbering.
         derivation["first_ordinal"] = min(derivation["candidates"], key=lambda ordinal: needles[ordinal - 1].turn_index)
@@ -307,7 +309,7 @@ def build(
             "needle_lines": pad_lines,
         },
     )
-    plan.hash_prefix = hash_value if question.answer_kind == "span" else None
+    plan.hash_prefix = hash_value if question.answer_kind is AnswerKind.SPAN else None
     plan.answer_ordinal = answer_ordinal
     return plan
 

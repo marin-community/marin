@@ -30,6 +30,7 @@ from rigging.log_setup import configure_logging
 from experiments.lce_synth import build, decon, eval_corpora, haystack, vocab
 from experiments.lce_synth.families import FAMILIES
 from experiments.lce_synth.families.base import NaturalPool
+from experiments.lce_synth.plan import GENERATED_HAYSTACK
 from experiments.lce_synth.text import MARIN_TOKENIZER, HFTokenCounter
 from experiments.lce_synth.worker import GenerateConfig, ShardReport, run_shard, worker_init
 
@@ -137,7 +138,7 @@ def run_generate(args: argparse.Namespace) -> None:
         "%s shards, %s natural excerpts from %s",
         len(tasks),
         len(natural.excerpts) if natural is not None else 0,
-        natural_source or "generated",
+        natural_source or GENERATED_HAYSTACK.provider,
     )
     results = _run_shards(tasks, prefix, args.workers, config)
 
@@ -149,7 +150,7 @@ def run_generate(args: argparse.Namespace) -> None:
             "generated_at": dt.datetime.now(dt.UTC).isoformat(),
             "tokenizer": MARIN_TOKENIZER,
             "vocab_version": vocab.VOCAB_VERSION,
-            "haystack_source": natural_source or "generated",
+            "haystack_source": natural_source or GENERATED_HAYSTACK.provider,
             "families": families,
             "buckets": [{"target_tokens": tokens, "count": count} for tokens, count in buckets],
         },

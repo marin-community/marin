@@ -54,6 +54,6 @@ JSON manifest per row), `summary.json`, `SUMMARY.md`, `PREVIEWS.md`.
 uv run pytest experiments/lce_synth
 ```
 
-They cover every family and sub-family, determinism, tamper rejection, band placement independent of
-instance ordinal, split disjointness, the style gate, namespace protection and the decontamination
-hashing.
+They cover every family and sub-family, determinism, derivation from the serialized manifest, tamper
+and needle-span rejection, band placement independent of instance ordinal, template ids, split
+disjointness, the style gate and the decontamination hashing.

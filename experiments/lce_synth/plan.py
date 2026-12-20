@@ -12,9 +12,23 @@ derivation and compares, so a rendering bug cannot quietly become a label bug.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 from typing import Any
 
 from experiments.lce_synth.text import Turn
+
+
+class AnswerKind(StrEnum):
+    """How a question's answer is shaped, which decides the quoting rules it faces."""
+
+    SPAN = "span"
+    RECORD_REF = "record_ref"
+    SHORT_SPAN = "short_span"
+    ID_LIST = "id_list"
+    INT = "int"
+    NUMBER = "number"
+    BOOLEAN = "boolean"
+    BOOLEAN_HOPS = "boolean_hops"
 
 
 @dataclass(frozen=True)
@@ -39,7 +53,9 @@ class HaystackProvenance:
     documents: int
 
 
-GENERATED_HAYSTACK = HaystackProvenance(provider="generated", source="field-report grammar", documents=0)
+GENERATED_PROVIDER = "generated"
+NATURAL_PROVIDER = "natural"
+GENERATED_HAYSTACK = HaystackProvenance(provider=GENERATED_PROVIDER, source="field-report grammar", documents=0)
 
 
 @dataclass
@@ -54,7 +70,7 @@ class SamplePlan:
     question: str
     turns: tuple[Turn, ...]
     answer: str
-    answer_kind: str
+    answer_kind: AnswerKind
     needles: tuple[Needle, ...]
     derivation: dict[str, Any]
     knobs: dict[str, Any]
