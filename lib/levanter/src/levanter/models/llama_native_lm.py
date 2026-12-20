@@ -27,7 +27,10 @@ from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
 from levanter.compat.hf_config import hf_rope_config
 from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.grug.attention import AttentionMask as RawAttentionMask
+from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import AttentionBackend, AttentionMask
+from levanter.layers.paged_attention import ragged_paged_attention_append
+from levanter.layers.kv_cache import KvPageCache, ListCache
 from levanter.layers.scan_checkpoint import ScanCheckpointPolicy
 from levanter.layers.rotary import (
     DefaultRotaryEmbeddingsConfig,
@@ -48,6 +51,7 @@ _NATIVE_CHECKPOINT_VERSION = 1
 _NATIVE_MODEL_TYPE = "llama_native"
 _FSDP_AXIS = "data"
 _TENSOR_PARALLEL_AXIS = "model"
+_KV_HEAD_AXIS: Final = "kv_head"
 _REFERENCE_ATTENTION: Final = "reference"
 
 
@@ -144,7 +148,7 @@ class NativeLlamaLmConfig(LlamaConfig):
         if placement.parameter_mapping.get("embed", _FSDP_AXIS) != _FSDP_AXIS:
             raise ValueError("llama_native uses the data axis for FSDP")
         for mapping in (placement.compute_mapping, placement.parameter_mapping):
-            for dimension in ("mlp", "heads", "kv_head", "vocab"):
+            for dimension in ("mlp", "heads", _KV_HEAD_AXIS, "vocab"):
                 if mapping.get(dimension, _TENSOR_PARALLEL_AXIS) != _TENSOR_PARALLEL_AXIS:
                     raise ValueError(f"llama_native uses the model axis for {dimension}")
         return round_axis_for_partitioning(Vocab, {Vocab.name: sharding.model_axis})
@@ -506,6 +510,87 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         # The shared CE kernel partitions examples and requires a complete head
         # on each participant. Storage remains FSDP/tensor-parallel.
         return hax.named(reshard(self.native.get_lm_head(), P(None, None)), (self.Vocab, self.Embed))
+
+    def initial_cache(self, spec: PageTableSpec, *, dtype) -> ListCache[KvPageCache]:
+        """Allocate per-layer paged KV storage, replicated except for TP heads."""
+        model_axis = self.native.sharding.model_axis
+        model_size = 1 if model_axis is None else get_abstract_mesh().shape[model_axis]
+        if self.native.config.num_kv_heads % model_size:
+            raise ValueError("Paged native Llama requires KV heads divisible by tensor parallel size")
+        caches = []
+        with hax.axis_mapping({} if model_axis is None else {_KV_HEAD_AXIS: model_axis}, merge=False):
+            for _ in range(self.native.config.num_layers):
+                cache = KvPageCache.init(
+                    spec,
+                    Axis(_KV_HEAD_AXIS, self.native.config.num_kv_heads),
+                    Axis("head_size", self.native.config.actual_head_dim),
+                    dtype=dtype,
+                )
+                pages = reshard(cache.kv_pages.array, P(None, None, model_axis, None))
+                caches.append(dataclasses.replace(cache, kv_pages=hax.named(pages, cache.kv_pages.axes)))
+        return ListCache(tuple(caches))
+
+    def decode(
+        self,
+        input_ids: NamedArray,
+        kv_cache: ListCache[KvPageCache],
+        batch_info: PageBatchInfo,
+        pos_ids: NamedArray,
+        *,
+        logit_positions: NamedArray | None = None,
+        key=None,
+    ) -> tuple[NamedArray, ListCache[KvPageCache]]:
+        """Run packed causal prefill or decode using the existing paged engine.
+
+        The packed stream and page table are replicated over data axes; weights
+        retain FSDP storage and attention/cache heads retain tensor parallelism.
+        Positions are absolute within each sequence. Only the valid prefix in
+        ``batch_info`` updates cache. ``logit_positions`` selects rows of the
+        packed stream to project after all layers have updated their caches.
+        """
+        # Paged decode shares the public key callback, but this route has no stochastic operation.
+        del key
+        if input_ids.ndim != 1 or input_ids.axes[0].name != self.Pos.name or pos_ids.axes != input_ids.axes:
+            raise ValueError("Paged native Llama expects matching flat position token/position arrays")
+        if len(kv_cache) != self.native.config.num_layers:
+            raise ValueError("Paged native Llama requires one cache per decoder layer")
+        layout = dataclasses.replace(self.native.sharding, batch_axes=())
+        tokens = reshard(input_ids.array[None], layout.tokens)
+        positions = reshard(pos_ids.array[None], layout.tokens)
+        hidden = self.native.embed_tokens(tokens, sharding=layout)
+        config = self.native.config
+        count = input_ids.axes[0].size
+        caches = []
+        for index in range(config.num_layers):
+            layer = self.native.layers.get_layer(index)
+            q, k, v = layer.self_attn.project_qkv(layer.input_layernorm(hidden), positions, sharding=layout)
+            q = q.reshape(count, config.num_kv_heads, config.num_heads // config.num_kv_heads, config.actual_head_dim)
+            k = k.reshape(count, config.num_kv_heads, config.actual_head_dim)
+            v = v.reshape(count, config.num_kv_heads, config.actual_head_dim)
+            cache = kv_cache[index]
+            # Paged kernels accumulate scores in FP32 and dispatch on matching query and cache dtypes.
+            dtype = cache.kv_pages.dtype
+            output, pages = ragged_paged_attention_append(
+                q.astype(dtype),
+                cache.kv_pages.array,
+                batch_info,
+                k=k.astype(dtype),
+                v=v.astype(dtype),
+                sm_scale=1 / math.sqrt(config.actual_head_dim),
+            )
+            output = output.reshape(1, count, config.num_heads, config.actual_head_dim)
+            attn = layer.self_attn.project_output(output, dtype=hidden.dtype, sharding=layout)
+            hidden = layer.finish_attention(hidden, attn, sharding=layout)
+            caches.append(dataclasses.replace(cache, kv_pages=hax.named(pages, cache.kv_pages.axes)))
+        hidden = self.native.norm(hidden)
+        axes = input_ids.axes
+        if logit_positions is not None:
+            axes = logit_positions.axes
+            indices = reshard(logit_positions.array.reshape(-1), P(None))
+            hidden = jnp.take(hidden, indices, axis=1)
+        logits = self.native.unembed(hidden, sharding=layout)
+        logits = logits.reshape(*(axis.size for axis in axes), self.Vocab.size)
+        return hax.named(logits, (*axes, self.Vocab)), ListCache(tuple(caches))
 
     def compute_next_token_loss(
         self,
