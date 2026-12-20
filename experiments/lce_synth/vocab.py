@@ -72,7 +72,7 @@ METRIC_UNITS = {
     "ingest_rows": "rows",
 }
 METRIC_NAMES = tuple(METRIC_UNITS)
-# Ticket indices stay inside a range that keeps six hex digits.
+# Ticket indices stay below this bound; the ticket id is the digest's low six hex digits.
 TICKET_INDEX_BOUND = 10_000_000
 STATES = ("open", "mitigated", "closed", "superseded")
 SEVERITIES = ("S1", "S2", "S3", "S4")
@@ -101,10 +101,6 @@ def _syllable_word(digest: int, syllables: int) -> str:
         word += CODAS[state % len(CODAS)]
         state //= len(CODAS)
     return word
-
-
-def _pick(options: Sequence[str], digest: int, offset: int) -> str:
-    return options[(digest // (7**offset)) % len(options)]
 
 
 def codename(namespace: str, index: int, *, syllables: int = 2) -> str:
@@ -151,9 +147,9 @@ def unit_for(metric: str) -> str:
     return METRIC_UNITS[metric]
 
 
-def choose(options: Sequence[str], digest: int, offset: int = 0) -> str:
+def choose(options: Sequence[str], digest: int) -> str:
     """Pick from ``options`` deterministically for a caller-supplied digest."""
-    return _pick(options, digest, offset)
+    return options[digest % len(options)]
 
 
 def digest_of(*parts: object) -> int:

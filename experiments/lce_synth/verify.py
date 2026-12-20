@@ -106,8 +106,7 @@ def _assert_answer_lives_in_needle_text(plan: SamplePlan, answer_body: str, span
         if not any(answer_body in span for span in spans):
             raise AssertionError(f"{plan.family}: quoted answer is not a generator-authored needle span")
     elif kind in ("record_ref", "short_span"):
-        first_line = answer_body.split("\n")[0]
-        identifier = re.split(r"[:(\s]", first_line, maxsplit=1)[0]
+        identifier = _answer_identifier(answer_body)
         if not any(identifier in span for span in spans):
             raise AssertionError(f"{plan.family}: answer identifier {identifier!r} is not in any needle span")
     elif kind == "id_list":
@@ -123,13 +122,13 @@ def _answer_identifier(answer_body: str) -> str:
     return IDENTIFIER_BREAK_PATTERN.split(first_line, maxsplit=1)[0]
 
 
-def rank_correlation(values: list[float], ranks: list[float]) -> float:
+def rank_correlation(left_values: list[float], right_values: list[float]) -> float:
     """Rank correlation of two equal-length samples; ties break by sort order.
 
     It returns 0 for samples shorter than three, so the shard audit treats a shard
     with fewer needles as inconclusive rather than as evidence of independence.
     """
-    if len(values) < 3:
+    if len(left_values) < 3:
         return 0.0
 
     def _ranks(items: list[float]) -> list[float]:
@@ -139,7 +138,7 @@ def rank_correlation(values: list[float], ranks: list[float]) -> float:
             positions[index] = float(position)
         return positions
 
-    left, right = _ranks(values), _ranks(ranks)
+    left, right = _ranks(left_values), _ranks(right_values)
     mean_left = sum(left) / len(left)
     mean_right = sum(right) / len(right)
     numerator = sum((a - mean_left) * (b - mean_right) for a, b in zip(left, right, strict=True))

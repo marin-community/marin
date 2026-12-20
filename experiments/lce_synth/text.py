@@ -84,7 +84,7 @@ class Unit:
 
 
 def flatten_turns(turns: Sequence[Turn]) -> str:
-    """The flattened conversation text that char offsets refer to."""
+    """The flattened conversation text, in turn order."""
     return TURN_SEPARATOR.join(turn.text for turn in turns)
 
 

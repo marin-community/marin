@@ -14,6 +14,7 @@ reading a bounded number of shards. All of it must run inside the job's region.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -23,8 +24,9 @@ import pyarrow.parquet as pq
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from experiments.lce_synth.decon import DeconChecker
+from experiments.lce_synth.decon import DeconIndex
 from experiments.lce_synth.families.base import NaturalExcerpt, NaturalPool
+from experiments.lce_synth.plan import GENERATED_HAYSTACK
 from experiments.lce_synth.text import HFTokenCounter, excerpt_chunks
 
 HERO_DATA_PATHS = "experiments/datakit/hero_data_paths.json"
@@ -40,7 +42,7 @@ MAX_DOCUMENTS_PER_SHARD = 64
 
 @dataclass(frozen=True)
 class PoolReport:
-    """What the pool builder found, recorded in the run summary."""
+    """What the pool builder found; ``generate`` logs it and records the chosen source."""
 
     provider: str
     source: str
@@ -88,13 +90,78 @@ def _read_documents(shard: str) -> list[tuple[str, list[int]]]:
     return documents
 
 
+@dataclass(frozen=True)
+class SourceShards:
+    """The tokenized shard files chosen for one haystack source."""
+
+    name: str
+    shards: list[str]
+
+
+def _source_shards(source: str, prefix: str) -> tuple[SourceShards | None, str]:
+    """The shards to read for ``source``, or a note saying why there are none."""
+    directory = tokenized_source_dir(source, prefix)
+    if directory is None:
+        return None, f"{source}: not in hero_data_paths"
+    if not StoragePath(directory).exists():
+        return None, f"{source}: missing {directory}"
+    for pattern in ("train/*.parquet", "*/*.parquet", "*.parquet"):
+        shards = sorted(str(path) for path in StoragePath(prefix_join(directory, pattern)).glob())
+        if shards:
+            return SourceShards(name=source, shards=shards[:MAX_SHARDS_PER_SOURCE]), ""
+    return None, f"{source}: no shards under {directory}"
+
+
+def _excerpts_from_shards(
+    selected: SourceShards,
+    *,
+    counter: HFTokenCounter,
+    checker: DeconIndex | None,
+    budget_tokens: int,
+) -> tuple[list[NaturalExcerpt], PoolReport]:
+    """Decode, chunk and decon-filter whole documents until the token budget is met."""
+    excerpts: list[NaturalExcerpt] = []
+    tokens = 0
+    documents = 0
+    dropped = 0
+    for shard in selected.shards:
+        for document_id, token_ids in _read_documents(shard):
+            documents += 1
+            if len(token_ids) < MIN_USABLE_EXCERPT_TOKENS:
+                continue
+            text = counter.decode(np.asarray(token_ids, dtype=np.int32))  # type: ignore[attr-defined]
+            for chunk in excerpt_chunks(text, target_tokens=EXCERPT_TARGET_TOKENS, counter=counter):
+                excerpt_tokens = counter.count(chunk)
+                if excerpt_tokens < MIN_USABLE_EXCERPT_TOKENS:
+                    continue
+                if checker is not None and any(checker.check_ids(np.asarray(counter.encode(chunk))).values()):
+                    dropped += 1
+                    continue
+                excerpts.append(
+                    NaturalExcerpt(doc_id=f"{selected.name}:{document_id}", text=chunk, tokens=excerpt_tokens)
+                )
+                tokens += excerpt_tokens
+            if tokens >= budget_tokens:
+                break
+        if tokens >= budget_tokens:
+            break
+    return excerpts, PoolReport(
+        provider="natural",
+        source=selected.name,
+        documents=documents,
+        excerpts=len(excerpts),
+        tokens=tokens,
+        dropped_contaminated=dropped,
+    )
+
+
 def load_natural_pool(
     counter: HFTokenCounter,
     *,
     prefix: str = DEFAULT_MARIN_PREFIX,
     sources: Sequence[str] = DEFAULT_HAYSTACK_SOURCES,
     budget_tokens: int = DEFAULT_POOL_TOKENS,
-    checker: DeconChecker | None = None,
+    checker: DeconIndex | None = None,
 ) -> tuple[NaturalPool | None, PoolReport]:
     """Build a natural-excerpt pool from the first source that yields text.
 
@@ -105,62 +172,19 @@ def load_natural_pool(
     configure_coreweave_s3()
     notes: list[str] = []
     for source in sources:
-        directory = tokenized_source_dir(source, prefix)
-        if directory is None:
-            notes.append(f"{source}: not in hero_data_paths")
+        selected, note = _source_shards(source, prefix)
+        if selected is None:
+            notes.append(note)
             continue
-        if not StoragePath(directory).exists():
-            notes.append(f"{source}: missing {directory}")
-            continue
-        shards: list[str] = []
-        for pattern in ("train/*.parquet", "*/*.parquet", "*.parquet"):
-            shards = sorted(str(path) for path in StoragePath(prefix_join(directory, pattern)).glob())
-            if shards:
-                break
-        if not shards:
-            notes.append(f"{source}: no shards under {directory}")
-            continue
-        excerpts: list[NaturalExcerpt] = []
-        tokens = 0
-        documents = 0
-        dropped = 0
-        for shard in shards[:MAX_SHARDS_PER_SOURCE]:
-            for document_id, token_ids in _read_documents(shard):
-                documents += 1
-                if len(token_ids) < MIN_USABLE_EXCERPT_TOKENS:
-                    continue
-                text = counter.decode(np.asarray(token_ids, dtype=np.int32))  # type: ignore[attr-defined]
-                for chunk in excerpt_chunks(text, target_tokens=EXCERPT_TARGET_TOKENS, counter=counter):
-                    excerpt_tokens = counter.count(chunk)
-                    if excerpt_tokens < MIN_USABLE_EXCERPT_TOKENS:
-                        continue
-                    if checker is not None and any(checker.check_ids(np.asarray(counter.encode(chunk))).values()):
-                        dropped += 1
-                        continue
-                    excerpts.append(NaturalExcerpt(doc_id=f"{source}:{document_id}", text=chunk, tokens=excerpt_tokens))
-                    tokens += excerpt_tokens
-                if tokens >= budget_tokens:
-                    break
-            if tokens >= budget_tokens:
-                break
+        excerpts, report = _excerpts_from_shards(selected, counter=counter, checker=checker, budget_tokens=budget_tokens)
         if excerpts:
-            report = PoolReport(
-                provider="natural",
-                source=source,
-                documents=documents,
-                excerpts=len(excerpts),
-                tokens=tokens,
-                dropped_contaminated=dropped,
-                note="; ".join(notes),
-            )
-            return NaturalPool(excerpts, source), report
+            return NaturalPool(excerpts, source), dataclasses.replace(report, note="; ".join(notes))
         notes.append(f"{source}: decoded no usable paragraphs")
-    report = PoolReport(
-        provider="generated",
-        source="field-report grammar",
+    return None, PoolReport(
+        provider=GENERATED_HAYSTACK.provider,
+        source=GENERATED_HAYSTACK.source,
         documents=0,
         excerpts=0,
         tokens=0,
         note="; ".join(notes) or "no haystack source requested",
     )
-    return None, report

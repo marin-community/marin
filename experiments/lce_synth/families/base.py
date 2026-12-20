@@ -38,10 +38,10 @@ class NaturalExcerpt:
 
 @dataclass(frozen=True)
 class PlantedRecord:
-    """One payload block the questions can address, with the text it rendered.
+    """One payload block a question can address.
 
-    A family keeps one list of these instead of parallel ticket, version and body
-    lists, and both the needles and the derivation record are built from it.
+    ``body`` is the rendered text the needles point at, and ``signal_line`` is the
+    line inside it that names the record's discriminating value.
     """
 
     ordinal: int
@@ -101,7 +101,7 @@ class FamilyContext:
 
     def filler_record(self, rng: random.Random, subject: str, kind: str | None = None) -> artifacts.ArtifactFields:
         chosen = kind or rng.choice(self.kinds)
-        ticket_index = rng.randrange(10_000_000)
+        ticket_index = vocab.next_ticket_index(rng)
         metric = vocab.choose(vocab.METRIC_NAMES, vocab.digest_of(self.split, ticket_index))
         return artifacts.ArtifactFields(
             kind=chosen,
@@ -206,12 +206,7 @@ def compile_turns(
     target_tokens: int,
     tail: Sequence[Turn],
 ) -> list[Turn]:
-    """Fill ``slots`` to budget and append the question turn(s).
-
-    The tail is reserved out of the budget before filling: charging it afterwards
-    pushed several families over the 7% length tolerance by the question's own
-    token count.
-    """
+    """Fill ``slots`` to ``target_tokens`` with the tail reserved, then append the tail."""
     reserve = sum(ctx.factory.counter.count(turn.text) for turn in tail) + ctx.factory.counter.count(TURN_SEPARATOR)
     budget = max(1024, target_tokens - reserve)
     assembler = StreamAssembler(budget, slots)

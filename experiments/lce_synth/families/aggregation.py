@@ -38,10 +38,10 @@ class MetricRecord:
     signal_line: str
 
 
-def _render_metric_record(*, ticket: str, subject: str, metric: str, value: int, unit: str, pad: int, noise: int) -> str:
+def _render_metric_record(record: MetricRecord, *, subject: str, pad: int, noise: int) -> str:
     lines = [
-        f"metric record {ticket} for {subject}",
-        f"  {metric}: {value} {unit} (record {ticket})",
+        f"metric record {record.ticket} for {subject}",
+        f"  {record.signal_line}",
     ]
     for i in range(pad):
         mixed = (noise // (3 ** (i % 9)) + i * 419) % 100_000
@@ -67,20 +67,11 @@ def build(
     for ordinal in range(1, n_planted + 1):
         ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng))
         value = rng.randrange(10, 990)
-        body = _render_metric_record(
-            ticket=ticket,
-            subject=subject,
-            metric=metric,
-            value=value,
-            unit=unit,
-            pad=rng.randrange(2, 8),
-            noise=rng.randrange(10**9),
-        )
-        planted.append(
-            MetricRecord(ticket=ticket, value=value, signal_line=f"{metric}: {value} {unit} (record {ticket})")
-        )
+        record = MetricRecord(ticket=ticket, value=value, signal_line=f"{metric}: {value} {unit} (record {ticket})")
+        body = _render_metric_record(record, subject=subject, pad=rng.randrange(2, 8), noise=rng.randrange(10**9))
+        planted.append(record)
         records.append(
-            PlantedRecord(ordinal=ordinal, ticket=ticket, version="", body=body, signal_line=planted[-1].signal_line)
+            PlantedRecord(ordinal=ordinal, ticket=ticket, version="", body=body, signal_line=record.signal_line)
         )
 
     derivation: dict[str, Any] = {
@@ -135,14 +126,13 @@ def build(
         else:
             filler_subject, filler_metric = local.choice(ctx.subject_pool), local.choice(vocab.METRIC_NAMES)
         ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(local))
+        value = local.randrange(10, 990)
+        unit = vocab.unit_for(filler_metric)
+        record = MetricRecord(
+            ticket=ticket, value=value, signal_line=f"{filler_metric}: {value} {unit} (record {ticket})"
+        )
         body = _render_metric_record(
-            ticket=ticket,
-            subject=filler_subject,
-            metric=filler_metric,
-            value=local.randrange(10, 990),
-            unit=vocab.unit_for(filler_metric),
-            pad=local.randrange(2, 9),
-            noise=local.randrange(10**9),
+            record, subject=filler_subject, pad=local.randrange(2, 9), noise=local.randrange(10**9)
         )
         return ctx.factory.make(
             [Turn("user", f"file the metric record whose ticket is {ticket}"), Turn("assistant", body)]

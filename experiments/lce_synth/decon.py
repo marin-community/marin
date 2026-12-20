@@ -25,6 +25,7 @@ import json
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -41,6 +42,17 @@ HASH_MULTIPLIER = np.uint64(1_000_003)
 MAX_MANIFEST_GRAMS = 6_000_000
 # Manifest entries are long; consuming them in batches keeps memory bounded.
 ENCODE_BATCH = 8
+
+
+class DeconIndex(Protocol):
+    """The decontamination check a shard builder needs from a frozen manifest set."""
+
+    @property
+    def names(self) -> list[str]:
+        """The eval names that were loaded."""
+
+    def check_ids(self, token_ids: np.ndarray) -> dict[str, int]:
+        """Hits per eval manifest for one sample's token ids."""
 
 
 def hash_ngrams(token_ids: np.ndarray, *, n: int = NGRAM_SIZE, sample_mod: int = SAMPLE_MOD) -> np.ndarray:

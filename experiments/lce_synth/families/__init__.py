@@ -12,6 +12,7 @@ from __future__ import annotations
 import random
 from typing import Any
 
+from experiments.lce_synth import artifacts
 from experiments.lce_synth.families import aggregation, doc_qa, instance_recall, state_tracking, structure_queries
 from experiments.lce_synth.families.base import FamilyContext
 from experiments.lce_synth.plan import SamplePlan
@@ -65,4 +66,6 @@ def build_sample(
     chosen = subfamily or sample_subfamily(family, rng)
     if chosen not in module.SUBFAMILY_WEIGHTS:
         raise ValueError(f"unknown {family} subfamily {chosen}; expected one of {sorted(module.SUBFAMILY_WEIGHTS)}")
-    return module.build(ctx, rng, target_tokens=target_tokens, subfamily=chosen, seed=seed)
+    plan = module.build(ctx, rng, target_tokens=target_tokens, subfamily=chosen, seed=seed)
+    plan.template = artifacts.template_id(ctx.split, f"{family}.{chosen}")
+    return plan

@@ -9,20 +9,21 @@ appendix of measured rows planted inside it. Answers are short spans or integers
 so this family never teaches "keep writing": it teaches locating a small fact
 inside a very long document and stopping.
 
-Only the appendix is answerable; ``context_attachment`` text is marked
-non-quotable, which is the rule that keeps natural documents from becoming
+Only the appendix is answerable; the document turn is tagged ``attachment`` and
+marked non-quotable, which is the rule that keeps natural documents from becoming
 answer targets.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import random
 from dataclasses import asdict, dataclass
 from typing import Any
 
 from experiments.lce_synth import vocab
 from experiments.lce_synth.families.base import POSITION_BANDS, FamilyContext
-from experiments.lce_synth.plan import HaystackProvenance, Needle, SamplePlan
+from experiments.lce_synth.plan import GENERATED_HAYSTACK, HaystackProvenance, Needle, SamplePlan
 from experiments.lce_synth.text import TURN_SEPARATOR, Turn
 
 SUBFAMILY_WEIGHTS = {"field_lookup": 0.44, "max_entry": 0.28, "count_above": 0.28}
@@ -98,7 +99,7 @@ def _document_chunks(
             block = "\n\n".join(paragraphs)
             chunks.append(block)
             tokens += ctx.counter.count(block)
-        provenance = HaystackProvenance(provider="generated", source="field-report grammar", documents=len(chunks))
+        provenance = dataclasses.replace(GENERATED_HAYSTACK, documents=len(chunks))
     return chunks, provenance
 
 
@@ -140,7 +141,7 @@ def build(
         ]
         target_entry = None
 
-    ticket = vocab.ticket_id(ctx.split, rng.randrange(10_000_000))
+    ticket = vocab.ticket_id(ctx.split, vocab.next_ticket_index(rng))
     appendix = _appendix_block(entries, ticket)
     band = rng.randrange(POSITION_BANDS)
     position = min(len(chunks), max(1, band * max(1, len(chunks)) // POSITION_BANDS))

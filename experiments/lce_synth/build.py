@@ -26,7 +26,7 @@ import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.lce_synth import vocab
-from experiments.lce_synth.decon import DeconChecker
+from experiments.lce_synth.decon import DeconIndex
 from experiments.lce_synth.families import build_sample
 from experiments.lce_synth.families.base import POSITION_BANDS, FamilyContext
 from experiments.lce_synth.plan import SamplePlan, messages_from
@@ -48,6 +48,8 @@ BUCKET_PLAN: tuple[tuple[int, int], ...] = (
 LENGTH_TOLERANCE = 0.07
 MAX_ATTEMPTS = 4
 PREVIEW_COUNT = 3
+# Answers longer than this prefix are still compared; the prefix keeps the key small.
+DUPLICATE_ANSWER_PREFIX = 96
 
 
 @dataclass(frozen=True)
@@ -121,7 +123,7 @@ class ShardStats:
     answer_ordinal_histogram: dict[str, int]
     answer_position_band_histogram: dict[str, int]
     needle_length_ordinal_rank_correlation: float
-    haystack_provider: str
+    natural_pool_source: str
     decon_manifests: list[str]
     decon_hits: int
     decon_hits_by_eval: dict[str, int]
@@ -167,7 +169,7 @@ def _encode_sample(counter: HFTokenCounter, plan: SamplePlan) -> np.ndarray:
     return np.asarray(counter.encode(flatten_turns(plan.turns)), dtype=np.int32)
 
 
-def _decon_hits(checker: DeconChecker | None, token_ids: np.ndarray, *, task: ShardTask, index: int) -> dict[str, int]:
+def _decon_hits(checker: DeconIndex | None, token_ids: np.ndarray, *, task: ShardTask, index: int) -> dict[str, int]:
     """Hits per eval manifest, or a hard failure: a hit in generator text is a leak."""
     hits = checker.check_ids(token_ids) if checker is not None else {}
     if any(hits.values()):
@@ -191,17 +193,17 @@ class ShardTally:
     decon_hits: dict[str, int] = field(default_factory=dict)
 
     def record(self, plan: SamplePlan, hits: dict[str, int]) -> None:
-        self.seen.add((plan.question, plan.answer[:96]))
+        self.seen.add(duplicate_key(plan))
         self.needle_lengths.extend((needle.ordinal, len(needle.span)) for needle in plan.needles)
         for name, count in hits.items():
             self.decon_hits[name] = self.decon_hits.get(name, 0) + count
         self._record_answer_position(plan)
 
     def _record_answer_position(self, plan: SamplePlan) -> None:
-        """Ordinal and position-band evidence; only instance recall has an answer ordinal."""
-        if "answer_ordinal" not in plan.derivation:
+        """Ordinal and position-band evidence; only instance recall numbers its instances."""
+        if plan.answer_ordinal is None:
             return
-        ordinal = int(plan.derivation["answer_ordinal"])
+        ordinal = plan.answer_ordinal
         needle = plan.needles[ordinal - 1]
         self.answer_ordinals.append(ordinal)
         self.band_of_answer.append(
@@ -209,12 +211,17 @@ class ShardTally:
         )
 
 
+def duplicate_key(plan: SamplePlan) -> tuple[str, str]:
+    """The ``(question, answer prefix)`` pair a shard refuses to repeat."""
+    return (plan.question, plan.answer[:DUPLICATE_ANSWER_PREFIX])
+
+
 def build_shard(
     task: ShardTask,
     *,
     ctx: FamilyContext,
     counter: HFTokenCounter,
-    checker: DeconChecker | None,
+    checker: DeconIndex | None,
     git_sha: str,
     generated_at: str,
 ) -> ShardResult:
@@ -239,7 +246,7 @@ def build_shard(
                 tally.out_of_band += 1
                 continue
             verification = verify_sample(plan, counter, token_ids=token_ids)
-            if (plan.question, plan.answer[:96]) in tally.seen:
+            if duplicate_key(plan) in tally.seen:
                 tally.duplicate_rejects += 1
                 continue
             hits = _decon_hits(checker, token_ids, task=task, index=index)
@@ -305,7 +312,7 @@ def _stats(
     tally: ShardTally,
     *,
     ctx: FamilyContext,
-    checker: DeconChecker | None,
+    checker: DeconIndex | None,
 ) -> ShardStats:
     tokens = np.asarray([row.actual_tokens for row in rows], dtype=np.int64)
     answers = np.asarray([row.answer_tokens for row in rows], dtype=np.int64)
@@ -349,7 +356,7 @@ def _stats(
         answer_ordinal_histogram={str(key): value for key, value in sorted(ordinal_histogram.items())},
         answer_position_band_histogram={str(key): value for key, value in sorted(band_histogram.items())},
         needle_length_ordinal_rank_correlation=correlation,
-        haystack_provider=ctx.natural.source if ctx.natural is not None else "generated",
+        natural_pool_source="" if ctx.natural is None else ctx.natural.source,
         decon_manifests=checker.names if checker is not None else [],
         decon_hits=int(sum(tally.decon_hits.values())),
         decon_hits_by_eval=tally.decon_hits,

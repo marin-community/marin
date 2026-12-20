@@ -75,7 +75,6 @@ EVAL_PHRASE_DENYLIST = (
 )
 
 TEMPLATE_NAMESPACE_ROOT = "marin.insttrace"
-RESERVED_EVAL_NAMESPACE = "marin.eval"
 
 MIN_ARTIFACT_LINES = 4
 
@@ -138,12 +137,16 @@ def render_artifact(fields: ArtifactFields, *, pad_lines: int, noise: int) -> st
     rows = _padding_rows(fields.kind, noise, pad_lines, fields.unit)
     note = f"\nnote from reviewer: {fields.embedded_note}" if fields.embedded_note else ""
 
+    # Every kind embeds the same discriminated line, so the subsequence and
+    # field-lookup questions match the text the signal line declares.
+    signal = fields.signal_line
+
     if fields.kind == "incident_postmortem":
         body = [
             f"severity {fields.severity}; state {fields.state}",
             "timeline:",
             f"  - t+0m: alert fired on {fields.metric}",
-            f"  - t+{fields.offset_min}m: {fields.metric}: {fields.value} {fields.unit} (record {fields.ticket})",
+            f"  - t+{fields.offset_min}m: {signal}",
             *rows,
             f"mitigation: ramped traffic away from {fields.subject}",
             "open follow-ups: none",
@@ -152,7 +155,7 @@ def render_artifact(fields: ArtifactFields, *, pad_lines: int, noise: int) -> st
         body = [
             f"migration id {fields.ticket}; target {fields.subject}",
             f"ALTER TABLE {fields.subject} ADD COLUMN staged_at timestamptz;",
-            f"-- observed {fields.metric}: {fields.value} {fields.unit} (record {fields.ticket})",
+            f"-- observed {signal}",
             "risks:",
             *rows,
             f"state {fields.state}; severity {fields.severity}",
@@ -162,7 +165,7 @@ def render_artifact(fields: ArtifactFields, *, pad_lines: int, noise: int) -> st
             f"plan {fields.ticket} for {fields.subject}; severity {fields.severity}",
             "steps:",
             f"  1. freeze writes on {fields.subject} (offset t+{fields.offset_min}m)",
-            f"  2. assert {fields.metric}: {fields.value} {fields.unit} (record {fields.ticket})",
+            f"  2. assert {signal}",
             *rows,
             f"state {fields.state}",
         ]
@@ -170,35 +173,35 @@ def render_artifact(fields: ArtifactFields, *, pad_lines: int, noise: int) -> st
         body = [
             f"run log {fields.ticket} for {fields.subject}; version {fields.version}",
             "metrics:",
-            f"  {fields.metric}: {fields.value} {fields.unit} (record {fields.ticket})",
+            f"  {signal}",
             *rows,
             f"state {fields.state}; severity {fields.severity}",
         ]
     elif fields.kind == "changelog_entry":
         body = [
             f"{fields.subject} {fields.version} ({fields.ticket})",
-            f"  * changed {fields.metric}: {fields.value} {fields.unit} (record {fields.ticket})",
+            f"  * changed {signal}",
             *rows,
             f"state {fields.state}; severity {fields.severity}",
         ]
     elif fields.kind == "manifest":
         body = [
             f"manifest {fields.ticket} for {fields.subject}; severity {fields.severity}",
-            f"  {fields.metric}: {fields.value} {fields.unit} (record {fields.ticket})",
+            f"  {signal}",
             *rows,
             f"state {fields.state}",
         ]
     elif fields.kind == "annotation_guideline_diff":
         body = [
             f"guideline diff {fields.ticket} for {fields.subject}; version {fields.version}",
-            f"  base {fields.metric}: {fields.value} {fields.unit} (record {fields.ticket})",
+            f"  base {signal}",
             *rows,
             f"state {fields.state}; severity {fields.severity}",
         ]
     else:  # lab_notebook_entry
         body = [
             f"lab notebook entry {fields.ticket} for {fields.subject}; version {fields.version}",
-            f"  observation {fields.metric}: {fields.value} {fields.unit} (record {fields.ticket})",
+            f"  observation {signal}",
             *rows,
             f"state {fields.state}; severity {fields.severity}",
         ]
@@ -238,11 +241,3 @@ def template_id(split: str, family: str, version: str = "v1") -> str:
     if not family:
         raise ValueError("template family is required")
     return f"{TEMPLATE_NAMESPACE_ROOT}.{split}.{family}.{version}"
-
-
-def assert_namespace(template: str) -> None:
-    """Reject a template id that claims the eval namespace or escapes the root."""
-    if template.startswith(RESERVED_EVAL_NAMESPACE):
-        raise ValueError(f"template id {template!r} claims the reserved eval namespace")
-    if not template.startswith(f"{TEMPLATE_NAMESPACE_ROOT}."):
-        raise ValueError(f"template id {template!r} is outside {TEMPLATE_NAMESPACE_ROOT}")

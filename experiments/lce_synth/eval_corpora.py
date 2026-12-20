@@ -17,7 +17,6 @@ from __future__ import annotations
 import csv
 import io
 import json
-import logging
 import tempfile
 import urllib.request
 import zipfile
@@ -53,8 +52,6 @@ RULER_TEMPLATE_FILES = (
     "scripts/data/synthetic/qa.py",
 )
 DOWNLOAD_ATTEMPTS = 4
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -123,8 +120,10 @@ def aa_lcr_texts() -> Iterator[str]:
             payload = bundle.read(name)
             try:
                 yield payload.decode("utf-8")
-            except UnicodeDecodeError:
-                logger.warning("skipping undecodable AA-LCR document %s", name)
+            except UnicodeDecodeError as exc:
+                # Skipping a document would drop its text from the manifest, so a
+                # leak of it could never be detected.
+                raise ValueError(f"AA-LCR document {name} is not UTF-8") from exc
 
 
 def ruler_template_texts() -> Iterator[str]:

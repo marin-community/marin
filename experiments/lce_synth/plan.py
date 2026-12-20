@@ -60,6 +60,8 @@ class SamplePlan:
     knobs: dict[str, Any]
     haystack: HaystackProvenance = GENERATED_HAYSTACK
     hash_prefix: str | None = None
+    template: str = ""
+    answer_ordinal: int | None = None
 
     def manifest(self) -> dict[str, Any]:
         """The JSON-serializable record of how the sample was built, minus the messages."""
@@ -71,6 +73,7 @@ class SamplePlan:
             "target_tokens": self.target_tokens,
             "answer_kind": self.answer_kind,
             "hash_prefix": self.hash_prefix,
+            "template": self.template,
             "knobs": self.knobs,
             "haystack": asdict(self.haystack),
             "needles": [asdict(needle) for needle in self.needles],

@@ -157,10 +157,3 @@ def test_eval_phrase_gate_rejects_mrcr_and_ruler_wording() -> None:
     assert artifacts.eval_phrase_violations(["Prepend 8e1f to the 2nd poem about tapirs"])
     assert artifacts.eval_phrase_violations(["the special magic number for alpha is 4"])
     assert artifacts.eval_phrase_violations(["Quote verbatim, beginning with 8e1f, the 4 run log"]) == []
-
-
-def test_template_ids_cannot_claim_the_eval_namespace() -> None:
-    artifacts.assert_namespace(artifacts.template_id("train", "ordinal_recall"))
-
-    with pytest.raises(ValueError, match="reserved eval namespace"):
-        artifacts.assert_namespace("marin.eval.mrcr.ordinal.v1")
