@@ -132,7 +132,7 @@ LMCA_VARIANTS = (*LMCA_VARIANTS, "muonc-tld-lgt")
 # each rung's c is fixed by the variant; ``ladder`` refuses another rung or step count.
 from experiments.belay_loop import hlw_law as _hlw_law  # noqa: E402  (pure Python, no JAX)
 
-HLW_VARIANTS = {f"nonsi-tld-hlw-{_s}": _s for _s in ("d512", "d768", "d1024", "d1280")}  # d1024/d1280: d7x, scr
+HLW_VARIANTS = {f"nonsi-tld-hlw-{_s}": _s for _s in ("d512", "d768", "d1024", "d1280", "d1536")}
 for _name, _setting in HLW_VARIANTS.items():
     VARIANTS[_name] = (VARIANTS["nonsi-tld"][0], (f"logit_mult={_hlw_law.training_c(_setting)!r}",))
 NONSI_TLD_VARIANTS = (*NONSI_TLD_VARIANTS, *HLW_VARIANTS)
@@ -334,7 +334,10 @@ def recipe_args(
     from experiments.grug.fast_track import belay_s7
 
     args = [*belay_s7.recipe_args(belay_s7.Ladder.S7N, rung), "--num-steps", str(num_steps)]
-    if rung == "d1280":
+    if rung == "d1536":
+        # Preserve the 1,024-sequence batch on one tray, with 16 sequences per GB200.
+        args += ["--nodes", "1", "--grad-accum", str(16 if grad_accum is None else grad_accum)]
+    elif rung == "d1280":
         args += SINGLE_NODE_D1280 if grad_accum is None else ("--nodes", "1", "--grad-accum", str(grad_accum))
     elif grad_accum not in (None, 1):
         # q0160: a TPU host (or a same-layout reference smoke) splits the same global batch into microbatches.
@@ -1031,6 +1034,17 @@ def run_one(args) -> None:
     kind, gpu_names = detect_hardware()
     log(f"GPUs: {gpu_names} -> {kind}; task {task_index()} of {tasks}")
     config = fit_hardware(config, kind, tasks)
+    if args.rung == "d1536" and "RADIAL_ADAMW_DECAY" in os.environ:
+        # Compare with r13831 at fixed global batch and schedule on one GB200 tray.
+        model, opt, tr = config.model, config.optimizer, config.trainer
+        shape = (model.hidden_dim, model.num_layers, model.max_seq_len, model.attn_res_num_blocks)
+        layout = (kind, tr.replica_axis_size, tr.expert_axis_size, tr.grad_accum_microbatches)
+        if shape != (1536, 20, 4096, 8) or layout != ("GB200", 1, 4, 16):
+            raise ValueError(f"Unexpected D1536 shape or layout: {shape}, {layout}")
+        if (tr.trainer.num_train_steps, tr.trainer.train_batch_size) != (35568, 1024):
+            raise ValueError("D1536 must use the full X0281 schedule")
+        if opt.radial_muonh_cap or opt.elr_table_seq != "air" or not opt.elr_table or config.eval is None:
+            raise ValueError("D1536 requires uncapped AIR and final evaluation")
     checkpoint_dir = "checkpoints-gang" if gang else "checkpoints"
     config = localize(config, sub=sub, wandb_name=wandb_name, wandb_id=wandb_id, checkpoint_dir=checkpoint_dir)
     if "RA19_RESUME_PARENT" in os.environ:
@@ -4227,7 +4241,7 @@ def main() -> None:
     p = sub.add_parser("bsn-eqtime")
     p.add_argument("--seed", type=int, required=True)
     p = sub.add_parser("ladder")
-    p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280"), required=True)
+    p.add_argument("--rung", choices=("d512", "d768", "d1024", "d1280", "d1536"), required=True)
     p.add_argument(
         "--variant",
         choices=("control", "softcap", "nonsi", "muonw", "muonc", *TLD_VARIANTS, *LMCA_VARIANTS, *LAWBALL_VARIANTS,
