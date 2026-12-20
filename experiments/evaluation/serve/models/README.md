@@ -286,3 +286,32 @@ own local copy of the weights before vLLM starts, on the worker's host disk (`re
 `ServingGeometry` is GPU only: a TPU config with it fails validation. On TPU, leave
 `serving_geometry` unset and put `--data-parallel-size N` in `VllmEngineConfig.extra_args`, as
 `marin-serve iris --tpu` does.
+
+## Per-replica endpoints and rollout oversubscription
+
+A single broker in front of many replicas saturates its request path before the
+GPUs do. In the OpenEnv Phase 2 bring-up, about 900 rollout clients against one
+12-replica broker left sampled replicas at 0-3 running sequences and a data
+episode at 37 minutes. Starting one brokered endpoint per replica and assigning
+rollout workers round-robin restored 16/16 running sequences per replica,
+roughly 1.2-1.4k output tokens/s per replica (about 15k/s aggregate), and
+episode throughput more than doubled.
+
+Launch the split pool with `marin-serve iris ... --instances N
+--replica-endpoints`. It submits N one-instance services with endpoints
+`<endpoint>-r0` ... `<endpoint>-r{N-1}` and prints their addresses. Distribute
+clients over those URLs round-robin (`marin.inference.replica_endpoints.RoundRobinEndpoints`).
+
+Agentic episodes alternate model turns with tool and environment execution, so
+the client pool must be oversubscribed relative to the decode slots:
+
+```
+workers = replicas * max_num_seqs * oversubscription
+```
+
+`decode_slots` and `recommended_workers` in
+`marin/inference/replica_endpoints.py` compute this; four to six times the slots
+keeps them busy. Check a replica's `Running:`/`Waiting:` counters: 16 running
+with zero waiting is saturated; 0-3 running means the clients are not reaching
+that replica. One-session environment servers need one server per worker, not a
+smaller client pool.

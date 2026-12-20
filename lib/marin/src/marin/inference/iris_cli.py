@@ -95,6 +95,7 @@ from marin.inference.config import (
 from marin.inference.iris import IrisServiceConfig, run_iris_service
 from marin.inference.iris_tpu_vllm import RAY_PORTS
 from marin.inference.model_cache import ModelPreparationError, prepare_hf_models
+from marin.inference.replica_endpoints import replica_service_configs
 from marin.inference.vllm_release import load_vllm_gpu_release
 
 # The GPU serve worker only runs the dashboard/registry glue plus a `vllm serve`
@@ -564,6 +565,15 @@ def _wait_and_report_endpoint(
 )
 @click.option("--instances", type=click.IntRange(min=1), default=1, help="Number of Iris inference instances.")
 @click.option(
+    "--replica-endpoints",
+    is_flag=True,
+    default=False,
+    help=(
+        "Serve each instance behind its own endpoint (<endpoint>-rN) instead of one shared broker, "
+        "and print the per-replica URLs for round-robin clients."
+    ),
+)
+@click.option(
     "--broker",
     is_flag=True,
     default=False,
@@ -669,6 +679,7 @@ def main(
     preemptible: bool,
     priority: str | None,
     instances: int,
+    replica_endpoints: bool,
     broker: bool,
     served_model_name: str | None,
     vllm_args: tuple[str, ...],
@@ -917,26 +928,61 @@ def main(
                         tags,
                         secret_behavior=secret_behavior,
                     )
-                job = client.submit(
-                    entrypoint=Entrypoint.from_callable(run_iris_service, service),
-                    name=job_name,
-                    resources=convert_resources(submission_resources),
-                    environment=environment,
-                    ports=ports,
-                    replicas=replicas,
-                    coscheduling=coscheduling,
-                    constraints=constraints or None,
-                    max_retries_failure=0,
-                    max_retries_preemption=max_retries_preemption,
-                    task_image=None if brokered else task_image,
-                    priority_band=iris_config.priority,
-                    tags=job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue),
-                    description=description,
-                )
+                replica_jobs = []
+                if replica_endpoints and instances > 1:
+                    for index, child in enumerate(replica_service_configs(service, instances)):
+                        replica_jobs.append(
+                            (
+                                child.endpoint_name,
+                                client.submit(
+                                    entrypoint=Entrypoint.from_callable(run_iris_service, child),
+                                    name=f"{job_name}-r{index}",
+                                    resources=convert_resources(submission_resources),
+                                    environment=environment,
+                                    ports=ports,
+                                    replicas=1,
+                                    coscheduling=coscheduling,
+                                    constraints=constraints or None,
+                                    max_retries_failure=0,
+                                    max_retries_preemption=max_retries_preemption,
+                                    task_image=None if brokered else task_image,
+                                    priority_band=iris_config.priority,
+                                    tags=job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue),
+                                    description=f"{description} (replica {index})",
+                                ),
+                            )
+                        )
+                else:
+                    job = client.submit(
+                        entrypoint=Entrypoint.from_callable(run_iris_service, service),
+                        name=job_name,
+                        resources=convert_resources(submission_resources),
+                        environment=environment,
+                        ports=ports,
+                        replicas=replicas,
+                        coscheduling=coscheduling,
+                        constraints=constraints or None,
+                        max_retries_failure=0,
+                        max_retries_preemption=max_retries_preemption,
+                        task_image=None if brokered else task_image,
+                        priority_band=iris_config.priority,
+                        tags=job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue),
+                        description=description,
+                    )
             except InsecureSecretError as exc:
                 raise click.ClickException(
                     format_insecure_secret_error(secret_names=exc.secret_names, cluster_flag=cluster_flag)
                 ) from None
+            if replica_endpoints and instances > 1:
+                click.echo("")
+                click.echo(f"  replicas     {instances} independent endpoints")
+                for replica_endpoint, replica_job in replica_jobs:
+                    address = _wait_for_endpoint(client, replica_job, replica_endpoint, wait_timeout) if wait else ""
+                    suffix = f"  {address}" if address else ""
+                    click.echo(f"  {replica_endpoint}{suffix}")
+                click.echo("  distribute rollout workers across these endpoints round-robin")
+                return
+
             proxy_url = client.resolve_endpoint(endpoint)
             click.echo("")
             click.echo(f"  job          {job}")
