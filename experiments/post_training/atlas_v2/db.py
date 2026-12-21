@@ -427,7 +427,6 @@ def _drift_for_revocation(
     *,
     entry_stage: StageName,
     spec_commit_sha: str,
-    reason: str,
     detected_at: datetime,
 ) -> SourceDrift:
     """Drift record for a revocation that carries no declaration diff (an authorized revoke)."""
@@ -437,7 +436,6 @@ def _drift_for_revocation(
         old_digests=None,
         new_digests=None,
         spec_commit_sha=spec_commit_sha,
-        reason=reason,
         detected_at=detected_at,
     )
 
@@ -1128,7 +1126,6 @@ class _SqlAtlasTx:
                 detected = drift or _drift_for_revocation(
                     entry_stage=expanded[0],
                     spec_commit_sha=str(reg[2] or ""),
-                    reason=revoked_reason,
                     detected_at=now,
                 )
                 merged = existing_drift.merged_with(detected) if existing_drift is not None else detected
