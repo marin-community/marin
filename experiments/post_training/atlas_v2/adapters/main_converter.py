@@ -30,7 +30,15 @@ from taskcompendium.pipeline.controls import (
     run_controls,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import CheckResult, CheckStatus, Controls, ImportRejection, RawRow, Reply
+from taskcompendium.pipeline.models import (
+    CheckResult,
+    CheckStatus,
+    Controls,
+    ImportRejection,
+    NormalizedTask,
+    RawRow,
+    Reply,
+)
 from taskcompendium.pipeline.source_verification import REJECTING_CHECK_STATUSES
 from taskcompendium.runtime.task_grading import grade_answer
 from verifyit.modes.grade_judge import JudgeConnection
@@ -132,6 +140,8 @@ def convert_raw_rows_with_main_recipe(
         if isinstance(converted, ImportRejection):
             rejections[str(converted.reason)] += 1
             continue
+        if isinstance(converted, NormalizedTask):
+            converted = converted.task
 
         grader_type = _classify_grader_type(converted)
         golden = golden_control(converted) if golden_control is not None else None

@@ -171,8 +171,13 @@ def run_archive(
                 "files": copied_entries,
                 "total_bytes": total_bytes,
             }
+            manifest_name = (
+                f"manifest-{sha256_bytes(chr(10).join(sorted(declared_files)).encode())[:12]}.json"
+                if declared_files
+                else "manifest.json"
+            )
             manifest_uri, manifest_sha256 = store.write_json_immutable(
-                prefix_join(raw_prefix, "manifest.json"),
+                prefix_join(raw_prefix, manifest_name),
                 manifest,
             )
         except IntegrityError as exc:
