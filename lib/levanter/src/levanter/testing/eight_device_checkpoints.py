@@ -39,7 +39,7 @@ from levanter.tensorstore_serialization import (
     tree_deserialize_leaves_tensorstore,
     tree_serialize_leaves_tensorstore,
 )
-from levanter.utils.jax_utils import barrier_sync
+from levanter.utils.multihost import barrier_sync
 
 EIGHT_DEVICE_COUNT = 8
 DISTRIBUTED_PROCESS_COUNT = 2

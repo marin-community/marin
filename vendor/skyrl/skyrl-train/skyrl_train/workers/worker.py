@@ -1280,7 +1280,9 @@ class PolicyWorkerBase(Worker):
         # all_reduce(status) stays keyset-compatible.
         if local_step % accumulation_steps == 0 or getattr(self, "_log_ratio_monitor", None) is None:
             self._log_ratio_monitor = LogRatioMonitor(action_log_probs.device)
-        self._log_ratio_monitor.add(action_log_probs, old_action_log_probs, loss_mask)
+        self._log_ratio_monitor.add(
+            action_log_probs, old_action_log_probs, loss_mask, response_mask=experience.action_mask
+        )
 
         grad_norm = None
         ratio_diag = {}
