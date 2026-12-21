@@ -1,5 +1,4 @@
 # Copyright The Levanter Authors
-#
 # SPDX-License-Identifier: Apache-2.0
 
 from dataclasses import dataclass
@@ -7,7 +6,7 @@ from dataclasses import dataclass
 import jax
 import pytest
 
-from haliax.jax_utils import GpuFamily, device_kind, gpu_family
+from levanter.kernels.device import GpuFamily, device_kind, gpu_family
 
 
 @dataclass(frozen=True)
