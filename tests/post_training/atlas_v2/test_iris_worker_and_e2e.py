@@ -5,6 +5,7 @@
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ from experiments.post_training.atlas_v2.runner import (
 )
 from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
+from experiments.post_training.atlas_v2.stages.commit_db import git_is_ancestor
 from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.runtime_check import (
@@ -366,10 +368,13 @@ def test_branch_worker_commits_when_spec_commit_is_on_main_and_records_worker_pr
     db = LocalAtlasDb(str(tmp_path / "atlas.db"))
     store = LocalObjectStore(tmp_path / "store")
     spec = make_source(source_id="demo/on-main", repo="demo/on-main", spec_commit_sha=main_sha)
-    deps = make_per_source_deps(
-        store=store,
-        fixtures_by_repo={"demo/on-main": fixture_dir},
-        licenses_by_repo={"demo/on-main": ("MIT",)},
+    deps = replace(
+        make_per_source_deps(
+            store=store,
+            fixtures_by_repo={"demo/on-main": fixture_dir},
+            licenses_by_repo={"demo/on-main": ("MIT",)},
+        ),
+        git_ancestor_fn=git_is_ancestor,
     )
 
     report, _ = run_iris_ingest_worker(
@@ -406,10 +411,13 @@ def test_commit_db_refuses_spec_commit_not_on_main(
     db = LocalAtlasDb(str(tmp_path / "atlas.db"))
     store = LocalObjectStore(tmp_path / "store")
     spec = make_source(source_id="demo/off-main", repo="demo/off-main", spec_commit_sha=branch_sha)
-    deps = make_per_source_deps(
-        store=store,
-        fixtures_by_repo={"demo/off-main": fixture_dir},
-        licenses_by_repo={"demo/off-main": ("MIT",)},
+    deps = replace(
+        make_per_source_deps(
+            store=store,
+            fixtures_by_repo={"demo/off-main": fixture_dir},
+            licenses_by_repo={"demo/off-main": ("MIT",)},
+        ),
+        git_ancestor_fn=git_is_ancestor,
     )
 
     with pytest.raises(PromotionBlockedError, match="not an ancestor of origin/main"):
