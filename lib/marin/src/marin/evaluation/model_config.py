@@ -143,6 +143,12 @@ class ServeConfig:
             value = getattr(self, name)
             if value is not None and value < 1:
                 raise ValueError(f"{name} must be positive")
+        if (
+            self.backend is ServeBackend.LEVANTER
+            and self.data_parallel_size is not None
+            and self.tensor_parallel_size is None
+        ):
+            raise ValueError("Levanter data_parallel_size requires an explicit tensor_parallel_size")
         if self.pipeline_parallel_size > 1:
             if self.backend is not ServeBackend.VLLM:
                 raise ValueError("pipeline parallelism requires the vLLM backend")

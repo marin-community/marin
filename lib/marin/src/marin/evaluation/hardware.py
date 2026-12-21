@@ -194,7 +194,7 @@ def serving_geometry(serve: ServeConfig, choice: AcceleratorChoice, hint: Resour
         expert = (serve.levanter_config or LevanterEngineConfig()).expert_parallel_size
         tensor = serve.tensor_parallel_size or 1
         data = levanter_data_parallel_size(choice.gpu_count, tensor, expert)
-        requested_data = serve.data_parallel_size if serve.tensor_parallel_size is not None else None
+        requested_data = serve.data_parallel_size
         if requested_data is not None and requested_data != data:
             raise ValueError(
                 f"Levanter tensor_parallel_size={tensor}, expert_parallel_size={expert} and "

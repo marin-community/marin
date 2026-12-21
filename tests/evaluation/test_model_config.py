@@ -624,6 +624,11 @@ def test_invalid_pipeline_or_memory_settings_fail_before_submission(serve):
         ServeConfig(**serve)
 
 
+def test_levanter_rejects_replica_count_without_explicit_tensor_parallelism():
+    with pytest.raises(ValueError, match="data_parallel_size requires an explicit tensor_parallel_size"):
+        ServeConfig(backend=ServeBackend.LEVANTER, data_parallel_size=2)
+
+
 def test_native_evaluation_lowers_levanter_config_from_yaml(tmp_path):
     body = textwrap.dedent(
         """
