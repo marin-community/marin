@@ -9,12 +9,12 @@ from typing import Literal, NamedTuple, TypeAlias, cast, get_args
 
 import jax
 import jax.numpy as jnp
-from haliax.jax_utils import named_call
 from jax.sharding import PartitionSpec as P
 from jaxtyping import Array, Bool, Float, Int, Key
 
 from levanter.grug.sharding import _current_sharding
 from levanter.utils.activation import ActivationFunctionEnum
+from levanter.utils.profiling import named_call
 
 _DEFAULT_EP_CAPACITY_FACTOR = 1.25
 # #2710 used 1.25 as the practical EP ring default to avoid over/under-packing.
@@ -149,10 +149,11 @@ MOE_REMAT_SAVE_NAMES = (
 
 
 class CapacityDrops(NamedTuple):
-    """Valid assignments a backend dropped before and after transport."""
+    """Transport capacity drops and optional mesh-wide overflow round count."""
 
     sender_dropped: Int[Array, ""]
     receiver_dropped: Int[Array, ""]
+    overflow_round_count: Int[Array, ""] | None = None
 
     @property
     def dropped(self) -> Int[Array, ""]:
@@ -160,11 +161,12 @@ class CapacityDrops(NamedTuple):
 
 
 class MoeDispatchCounts(NamedTuple):
-    """Assignment counts omitted from expert dispatch."""
+    """Assignment counts omitted from dispatch and optional overflow round count."""
 
     sender_dropped: Int[Array, ""]
     receiver_dropped: Int[Array, ""]
     padding_skipped: Int[Array, ""]
+    overflow_round_count: Int[Array, ""] | None = None
 
     @property
     def dropped(self) -> Int[Array, ""]:

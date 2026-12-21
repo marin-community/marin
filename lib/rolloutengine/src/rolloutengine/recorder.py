@@ -40,6 +40,7 @@ from rolloutengine.models import (
     ModelRequestError,
     ModelTurn,
     ModelTurnCompleted,
+    OverlappingModelRequest,
     Prompt,
     RenderedRequestFailure,
     Rollout,
@@ -64,8 +65,12 @@ FAILURE_ERROR_LIMIT = 2_000
 
 
 def _failure_record(operation: RolloutOperation, cause: BaseException) -> ErrorIdentity:
-    """The failure of an interrupted attempt: its operation, and the cause's type, message, and notes."""
-    diagnostics: dict[str, str | list[str]] = {"error": str(cause)[:FAILURE_ERROR_LIMIT]}
+    """The failure of an interrupted attempt: its operation, the cause's type, message, and notes, and the
+    diagnostics its producer attached. A wrapped provider error's message is left out: it can carry
+    credential-bearing URLs, so backends put only safe fields in their diagnostics."""
+    producer = getattr(cause, "failure", None)
+    diagnostics: dict[str, Any] = dict(producer.diagnostics) if isinstance(producer, ErrorIdentity) else {}
+    diagnostics["error"] = str(cause)[:FAILURE_ERROR_LIMIT]
     notes = getattr(cause, "__notes__", ())
     if notes:
         diagnostics["notes"] = list(notes)
@@ -90,6 +95,7 @@ class _Conversation:
         self.messages: list[dict[str, Any]] = list(prompt.messages)
         self.options = prompt.options
         self.prompt_token_ids = prompt.token_ids
+        self.submission_schema = prompt.submission_schema
         self.trace = _token_trace(mode)
         self.steps: list[RolloutStep] = []
         self.pending: RolloutStep | None = None
@@ -104,11 +110,18 @@ class _Conversation:
     def request(self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None) -> ModelRequest:
         messages = (*self.messages, *observations)
         if token_ids is not None:
-            return ModelRequest(messages, self.options, prompt_token_ids=token_ids)
+            return ModelRequest(
+                messages, self.options, prompt_token_ids=token_ids, submission_schema=self.submission_schema
+            )
         # A chat endpoint re-tokenizes every request, so a messages trace never continues served tokens.
         if self.assistant_index is None or self.mode == TraceMode.MESSAGES:
-            return ModelRequest(messages, self.options)
-        return ModelRequest(messages, self.options, Continuation(self.trace.prefix, self.assistant_index))
+            return ModelRequest(messages, self.options, submission_schema=self.submission_schema)
+        return ModelRequest(
+            messages,
+            self.options,
+            Continuation(self.trace.prefix, self.assistant_index),
+            submission_schema=self.submission_schema,
+        )
 
     def add_turn(self, turn: ModelTurn, request_options: dict[str, Any]) -> None:
         # The last step's transition holds the observations and the pinned tokens of the request that this turn answers.
@@ -368,7 +381,7 @@ class _Recorder:
                 raise asyncio.CancelledError
             raise refusal
         if self.model_call is not None:
-            raise RuntimeError("A harness sends only one model request at a time")
+            raise OverlappingModelRequest()
 
     def _refusal(self) -> RolloutEnded | None:
         """Why the attempt takes no more requests, or ``None`` if it takes them."""

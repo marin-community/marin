@@ -18,7 +18,7 @@ from typing import NamedTuple
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from finestore.rl.rl_progress import Comparison, ComparisonRole, EvaluationScore, Invariant
+from finestore.rl.rl_progress import Comparison, EvalPoint, Invariant
 from finestore.rl.run_records import AttemptRecord, LineageEntry, attempt_lineage, read_attempt_metrics, read_evaluations
 from marin.rl.skyrl import read_skyrl_attempt
 from marin.rl.skyrl_records import (
@@ -35,11 +35,11 @@ from taskcompendium.grading_result import Outcome
 
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_presets as presets
+from experiments.post_training.rl_eval_points import answer_points
 from experiments.post_training.rl_scoring import (
     ANSWER_SCHEMA,
     answer_table,
     score_answers,
-    score_membership,
     score_slices,
 )
 from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
@@ -246,6 +246,7 @@ class RunInputs(BaseModel, frozen=True):
     options: RunOptions | None = None
     sft_preset: str | None = None
     evaluation_profiles: tuple[StoredEvaluation, ...] | None = None
+    draft: str | None = None
 
 
 def run_inputs(
@@ -259,6 +260,7 @@ def run_inputs(
     options: RunOptions | None = None,
     sft_preset: str | None = None,
     preset: presets.Preset | None = None,
+    draft: str | None = None,
 ) -> RunInputs:
     values = recipe.override_document(tuple(settings))
     return RunInputs(
@@ -271,6 +273,7 @@ def run_inputs(
         options=options,
         sft_preset=sft_preset,
         evaluation_profiles=_declared_evaluations(preset) if preset is not None else None,
+        draft=draft,
     )
 
 
@@ -435,7 +438,7 @@ class RunMeasurements:
     provenance: dict
     values: dict[str, float]
     invariants: tuple[Invariant, ...]
-    evaluations: tuple[Comparison, ...]
+    evaluations: tuple[EvalPoint, ...]
     slices: dict[str, int]
     evaluation_identity: dict[str, tuple[str | None, dict]]
     scoring_groups: dict[tuple[str, str], tuple[str | None, str | None]]
@@ -445,9 +448,15 @@ class RunMeasurements:
 
 
 class EvaluationStatus(BaseModel):
-    evaluations: tuple[Comparison, ...] = ()
+    evaluations: tuple[EvalPoint, ...] = ()
     evaluation_invariants: tuple[Invariant, ...] = ()
     evaluation_error: str | None = None
+
+    def cli_fields(self, comparisons: list[Comparison]) -> dict:
+        fields = self.model_dump(mode="json", exclude_unset=True, exclude_none=True, exclude={"evaluations"})
+        if "evaluations" in self.model_fields_set:
+            fields["evaluations"] = [row.model_dump(mode="json", exclude_none=True) for row in comparisons]
+        return fields
 
 
 def evaluation_status(
@@ -457,6 +466,7 @@ def evaluation_status(
     launch: RecordedLaunch,
     *,
     inputs: RunInputs | None = None,
+    status_rows: list[Comparison] | None = None,
 ) -> EvaluationStatus:
     """Read successful-attempt evaluation summaries and invariants for status and publication."""
     if not (launch.validation_data or launch.evaluation_data) or attempt.native.result.state != "succeeded":
@@ -468,7 +478,7 @@ def evaluation_status(
                 inputs = read_run_inputs(path)
             except FileNotFoundError:
                 inputs = RunInputs(preset_name=preset.name)
-        data = read_measurements(path, effective, inputs, attempt=attempt)
+        data = read_measurements(path, effective, inputs, attempt=attempt, status_rows=status_rows)
         names = tuple(profile.name + "/" for profile in _recorded_evaluations(effective, launch, inputs))
         return EvaluationStatus(
             evaluations=data.evaluations,
@@ -495,6 +505,9 @@ def read_measurements(
     *,
     attempt: AttemptRecord | None = None,
     gate_profiles: bool = False,
+    running: bool = False,
+    observed_metrics: Mapping[int, Mapping[str, float]] | None = None,
+    status_rows: list[Comparison] | None = None,
 ) -> RunMeasurements:
     if inputs is None:
         try:
@@ -504,16 +517,20 @@ def read_measurements(
     terminal = attempt or read_skyrl_attempt(path)
     if terminal is None:
         raise FileNotFoundError(f"no terminal attempt record at {path}")
-    if terminal.native.result.state != "succeeded":
+    if not running and terminal.native.result.state != "succeeded":
         raise InvalidComparison(f"native job {terminal.native.result.iris_job_id} is {terminal.native.result.state}")
-    if terminal.native.result.provenance is None:
+    if not running and terminal.native.result.provenance is None:
         raise InvalidComparison(f"run has no recorded source provenance: {path}")
     launch = read_recorded_launch(terminal)
-    metrics = read_attempt_metrics(launch.export_root, terminal.attempt_id)
+    metrics = (
+        observed_metrics
+        if observed_metrics is not None
+        else read_attempt_metrics(launch.export_root, terminal.attempt_id)
+    )
     workload = preset.recipe.layout.workload
     planned = workload.planned_steps(preset.updates)
     training = [row for step, row in sorted(metrics.items()) if step in planned]
-    invariants = list(training_invariants(preset, metrics))
+    invariants = [] if running else list(training_invariants(preset, metrics))
     profiles = _recorded_evaluations(preset, launch, inputs, gate_profiles=gate_profiles)
     tracking = attempt_tracking(terminal, launch)
     try:
@@ -558,10 +575,12 @@ def read_measurements(
                 if scoring_groups.setdefault(task, assignment) != assignment:
                     raise InvalidComparison(f"held-out evaluation scoring groups differ: {task}")
         if evaluation.at_start:
-            if initial.num_rows and frozenset(initial["task_id"].to_pylist()) != ids:
+            if not running and initial.num_rows and frozenset(initial["task_id"].to_pylist()) != ids:
                 raise InvalidComparison(f"initial and final evaluation task IDs differ: {path}")
             sessions.append((evaluation.name + "/initial", initial, 0))
-        scheduled = set(range(evaluation.every, preset.updates, evaluation.every)) if evaluation.every else set()
+        scheduled = (
+            set(range(evaluation.every, preset.updates, evaluation.every)) if evaluation.every and not running else set()
+        )
         sessions.extend(
             (f"{evaluation.name}/step-{step}", all_scores.filter(pc.equal(all_scores["step"], step)), step)
             for step in sorted(
@@ -570,44 +589,23 @@ def read_measurements(
         )
         prefix = native_prefix(launch, evaluation.name) + "all/outcome/"
         for session_name, session, metric_step in sessions:
-            statistics = score_answers(session)
-            slices = score_slices(session)
-            for key, value in statistics.items():
-                statistic = key.removeprefix(evaluation.name + "/")
-                coordinate = None
-                family_slice = statistic.startswith("family/") and statistic.endswith("/mean")
-                if statistic in ("mean", "family_mean") or family_slice:
-                    final = metric_step == intended_step
-                    comparison_digest = None
-                    if final and ids and ids == frozenset(recorded_tasks):
-                        comparison_digest = hashlib.sha256(
-                            json.dumps(
-                                (
-                                    recorded_task_sets[evaluation.name].task_set_sha256,
-                                    evaluation_protocol(launch, evaluation.name),
-                                    score_membership(session, statistic),
-                                ),
-                                sort_keys=True,
-                            ).encode()
-                        ).hexdigest()
-                    coordinate = EvaluationScore(
-                        profile=evaluation.name,
-                        step=metric_step,
-                        statistic=statistic,
-                        final=final,
-                        comparability=comparison_digest,
-                    )
-                evaluations.append(
-                    Comparison(
-                        metric=f"{evaluation.name}@{metric_step}/{statistic}",
-                        evaluation_score=coordinate,
-                        role=ComparisonRole.SLICE,
-                        run=value,
-                        n_run=1,
-                        n_control=0,
-                        tasks=len({row["task_id"] for row in slices[key]}) if key in slices else None,
-                    )
+            length_stop = metrics.get(metric_step, {}).get("eval/all/length_stop_fraction")
+            truncated = length_stop if length_stop is not None and 0 <= length_stop <= 1 else None
+            evaluations.extend(
+                answer_points(
+                    evaluation.name,
+                    metric_step,
+                    session,
+                    protocol=identities[evaluation.name][1],
+                    expected_tasks=recorded_task_sets[evaluation.name].task_set_sha256,
+                    tasks_match=frozenset(session["task_id"].to_pylist()) == frozenset(recorded_tasks),
+                    truncated=truncated,
+                    expected=len(recorded_tasks) * recorded_answers,
+                    status_rows=status_rows,
                 )
+            )
+            if running:
+                continue
             invariants.extend(
                 _session_invariants(session_name, session, recorded_tasks, recorded_answers, required_coverage)
             )
@@ -621,9 +619,10 @@ def read_measurements(
                     )
                 )
     prefix = workload.outcome_prefix
-    invariants.append(_grader_errors(training, prefix, "grader_error_fraction"))
+    if not running:
+        invariants.append(_grader_errors(training, prefix, "grader_error_fraction"))
     fixed = preset.recipe.fixed_reply_tokens
-    if fixed is not None:
+    if fixed is not None and not running:
         if response_token_counts == {None} and isinstance(workload, presets.Generation):
             lengths = metrics.get(0, {})
             if (
@@ -654,7 +653,7 @@ def read_measurements(
         recorded=launch,
         path=path,
         held_out_tasks=task_set,
-        provenance=terminal.native.result.provenance,
+        provenance=terminal.native.result.provenance or {},
         values=values,
         invariants=tuple(invariants),
         evaluations=tuple(evaluations),

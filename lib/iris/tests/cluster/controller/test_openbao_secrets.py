@@ -18,6 +18,7 @@ from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.bundle import BundleStore
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.config import (
+    PRINCIPAL_REFERENCE_PREFIX,
     AuthConfig,
     IapAuthConfig,
     IrisClusterConfig,
@@ -69,9 +70,11 @@ from iris.testing.controller_state import ControllerTestState
 from rigging.cw_oidc import TemporaryS3Credentials
 from rigging.openbao_secrets import materialize_secrets_to_dir
 from rigging.secrets import COREWEAVE_SECRET_NAMES
-from rigging.server_auth import VerifiedIdentity, _verified_identity
+from rigging.server_auth import VerifiedIdentity, _verified_identity, identity_scope
 from rigging.testing import FakeOpenBaoServer
 from rigging.token_authority import JwksVerifier, generate_ed25519_keypair
+
+_KEY_EXPIRATION = "2099-01-01T00:00:00Z"
 
 
 def _make_service(
@@ -491,7 +494,7 @@ def test_default_inherit_submissions_and_broker_creds_work_without_bao_token(
         storage_credential_minter=lambda *_a, **_kw: TemporaryS3Credentials(
             access_key_id="cw-temp-key",
             secret_access_key="cw-temp-secret",
-            expiration="2099-01-01T00:00:00Z",
+            expiration=_KEY_EXPIRATION,
             session_token="cw-temp-session",
         ),
         plan=SubmitPlan(SubmitDisposition.QUEUE, pinned_peer_id="cw-rno2a"),
@@ -546,7 +549,7 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
         storage_key = {
             "CW_KEY_ID": "broker-cw-key",
             "CW_KEY_SECRET": "broker-cw-secret",
-            "CW_KEY_EXPIRATION": "2099-01-01T00:00:00Z",
+            "CW_KEY_EXPIRATION": _KEY_EXPIRATION,
             "CW_SESSION_TOKEN": "broker-session",
         }
         materialize_secrets_to_dir(
@@ -1009,6 +1012,53 @@ def test_resolve_principal_references_resolves_secret_group_members() -> None:
         signing_key_pem=generate_ed25519_keypair().private_pem,
     )
     assert controller_auth.secret_group_members == {"research": ("alice@openathena.ai", "*@openathena.ai")}
+
+
+def test_local_spoke_replaces_hub_key_and_keeps_task_secrets_on_https(tmp_path: Path, log_client: LogClient) -> None:
+    config = load_config(Path(__file__).parents[3] / "config" / "cw-us-east-02a.yaml")
+    assert config.auth is not None
+    # The deployment mounts the real directory; give each referenced principal a placeholder address.
+    references = [user for user in config.auth.allowed_submitters if user.startswith(PRINCIPAL_REFERENCE_PREFIX)]
+    principal_ids = [reference.removeprefix(PRINCIPAL_REFERENCE_PREFIX) for reference in references]
+    directory = json.dumps({principal_id: f"{principal_id}@example.com" for principal_id in principal_ids})
+    config = resolve_principal_references(
+        config.model_copy(update={"auth": config.auth.model_copy(update={"principal_directory": directory})})
+    )
+    svc, _, db, _ = _make_service(
+        tmp_path,
+        log_client,
+        auth_config=config.auth,
+        cluster_name=config.name,
+        storage_credential_minter=lambda *_args, **_kwargs: TemporaryS3Credentials(
+            access_key_id="spoke-key", secret_access_key="spoke-secret", expiration=_KEY_EXPIRATION
+        ),
+    )
+    try:
+        user = "alice@openathena.ai"
+        job_id = JobName.root(user, "handoff")
+        req = make_job_request(job_id.to_wire())
+        req.federation.requester_id = "marin"
+        req.federation.owner_principal = user
+        req.federation.submitting_user = user
+        req.environment.secrets.update({"CW_KEY_ID": "hub-key", "CW_KEY_SECRET": "hub-secret"})
+        req.environment.secret_refs.append(f"secret/tasks/users/{user}/hf")
+        with identity_scope(VerifiedIdentity("marin", FEDERATION_PEER_ROLE)):
+            svc.launch_job(req, None)
+
+        with db.read_snapshot() as tx:
+            row = reads.get_job_detail(tx, job_id)
+        assert row is not None
+        env = proto_from_json(row.environment_json, job_pb2.EnvironmentConfig)
+        assert env.secrets["CW_KEY_ID"] == "spoke-key"
+        assert env.secrets["CW_KEY_EXPIRATION"] == _KEY_EXPIRATION
+
+        attempt_uid = _start_attempt(db, job_id, worker_name="worker-local")
+        with identity_scope(VerifiedIdentity(user, TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=attempt_uid)):
+            token = svc.mint_open_bao_token(controller_pb2.Controller.MintOpenBaoTokenRequest(), None)
+        assert token.openbao_addr == "https://openbao.oa.dev"
+        assert list(token.secret_refs) == [f"secret/tasks/users/{user}/hf"]
+    finally:
+        db.close()
 
 
 def test_cw_us_west_04a_smoke_config_admits_smoke_group_and_rejects_research(
