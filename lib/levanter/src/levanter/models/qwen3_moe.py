@@ -15,10 +15,11 @@ from jax import shard_map
 import haliax as hax
 import haliax.nn as hnn
 from haliax import Axis, NamedArray
-from haliax.jax_utils import maybe_rng_split, named_call, shaped_rng_split
+from haliax.jax_utils import maybe_rng_split, shaped_rng_split
 from haliax.nn.scan import BlockFoldable, BlockSeq, Stacked
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
+from levanter.layers.moe_linear import MoELinear
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.compat.hf_config import hf_config_from_kwargs, hf_rope_config
 from levanter.layers.attention import Attention, AttentionBackend, AttentionMask
@@ -29,6 +30,7 @@ from levanter.models.moe import dense_router_delta
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 
 silence_transformer_nag()
@@ -232,9 +234,9 @@ class Qwen3MoeConfig(LlamaConfig):
 
 
 class Qwen3MoeExperts(ModuleWithStateDictSerialization):
-    gate_proj: hnn.MoELinear
-    up_proj: hnn.MoELinear
-    down_proj: hnn.MoELinear
+    gate_proj: MoELinear
+    up_proj: MoELinear
+    down_proj: MoELinear
     act: Callable = eqx.field(static=True)
 
     @staticmethod
@@ -248,9 +250,9 @@ class Qwen3MoeExperts(ModuleWithStateDictSerialization):
         use_bias: bool = False,
     ) -> "Qwen3MoeExperts":
         k_gate, k_up, k_down = jrandom.split(key, 3)
-        gate_proj = hnn.MoELinear.init(Experts=Experts, Out=Mlp, In=Embed, key=k_gate, use_bias=use_bias)
-        up_proj = hnn.MoELinear.init(Experts=Experts, Out=Mlp, In=Embed, key=k_up, use_bias=use_bias)
-        down_proj = hnn.MoELinear.init(Experts=Experts, Out=Embed, In=Mlp, key=k_down, use_bias=use_bias)
+        gate_proj = MoELinear.init(Experts=Experts, Out=Mlp, In=Embed, key=k_gate, use_bias=use_bias)
+        up_proj = MoELinear.init(Experts=Experts, Out=Mlp, In=Embed, key=k_up, use_bias=use_bias)
+        down_proj = MoELinear.init(Experts=Experts, Out=Embed, In=Mlp, key=k_down, use_bias=use_bias)
         return Qwen3MoeExperts(gate_proj, up_proj, down_proj, activation_fn)
 
     @named_call
