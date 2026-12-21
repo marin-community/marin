@@ -34,6 +34,7 @@ METRICS_TABLE = "metrics"
 ATTEMPTS_TABLE = "attempts"
 EVALUATIONS_TABLE = "evaluations"
 EVALUATION_TRACES_TABLE = "evaluation_traces"
+EVAL_ONLY_STEP = -1
 METRIC_ATTEMPT_IDS = "metric_attempt_ids"
 METRIC_METADATA_KEYS = frozenset(("step", "attempt_id", METRIC_ATTEMPT_IDS))
 
@@ -68,6 +69,8 @@ class LaunchResult(BaseModel):
     runtime_profile: str | None = None
     model: ExportedPolicy | None = None
     failure: str | None = None
+    iris_error: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    iris_exit_code: int | None = Field(default=None, exclude_if=lambda value: value is None)
     started_at: str | None = None
     finished_at: str | None = None
 
@@ -111,6 +114,15 @@ class RunIndexIdentity(BaseModel):
         return tags
 
 
+class RolloutMetadata(BaseModel):
+    """Generation metadata shared by the rollout conversations of one run attempt."""
+
+    tokenizer_uri: Identity
+    tokenizer_revision: str | None = None
+    tokenizer_fingerprint: Identity
+    inference_backend: Identity
+
+
 class AttemptRecord(BaseModel):
     """One native attempt with its receipt, startup facts and checkpoint parent."""
 
@@ -120,9 +132,11 @@ class AttemptRecord(BaseModel):
     attempt_id: str
     started_at: str | None = None
     iris_job_id: str | None = None
+    hublot_url: Identity | None = None
     vllm_version: str | None = None
     metrics_started_at: str | None = None
     evaluation_storage_version: Literal[1] | None = None
+    rollout_metadata: RolloutMetadata | None = None
     resumed_step: int | None = None
     parent: CheckpointReference | None = None
     config: dict[str, Any] | None = None
@@ -179,6 +193,7 @@ class EvaluationAnswerRow(BaseModel):
     error_type: str | None
     error_treatment: str | None
     response_token_count: int | None = None
+    rollout_id: str | None = None
 
 
 class EvaluationTaskRow(BaseModel):

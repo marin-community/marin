@@ -1,0 +1,43 @@
+{
+  "content_sha256": "85b1016476b4480a1198cafd2134193407973dbe9dd1501cb5c1769c69071dcf",
+  "definition_sha256": "4b5c259f54ca320cdfc60d18890e53477568288d767039effc8c3d8ed8e4c11d",
+  "held_out": {
+    "eval-lite": "2026.11.25.1"
+  },
+  "kind": "selection",
+  "rows": {
+    "skipped": 0,
+    "train": 76038
+  },
+  "sources": {
+    "AllenAI:rlvr_ifeval": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/rlvr_ifeval-c000635bf2321263/2026.10.12.1",
+      "source_key": "94da0c6f3440e97ac57b8ea8df6f572830d12c8135ad822239ec5b356a97e56d"
+    },
+    "Marin:forge-main-20261117": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/forge-main-20261117-da2ad9c22c91003c/2026.10.12.1",
+      "source_key": "8287716bdbb3e84522e9c74e6139dce3a40ed502b857399ead786308670137a5"
+    },
+    "Marin:forge-main-remainder-20261207": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/forge-main-remainder-20261207-d2a93183056c4272/2026.10.12.1",
+      "source_key": "4a2c74068812f720bd29487747414c46d2d91c09d56878c883ba02ef1b337388"
+    },
+    "Marin:taskforge-kimi-rich-20261207": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/taskforge-kimi-rich-20261207-a7207e64f24fe5af/2026.10.12.1",
+      "source_key": "6bee97dbf8c421ea57dae021bd7e4bf211531f87ebee4a04801e8dce3a6f86fa"
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/nemotron_ultra_rlvr2_ultra_sft_step3200_stem_mcqa_cot_rima_new-f3b829e2ad7d1cdd/2026.10.12.1",
+      "source_key": "6e257a0d46e9fbfb814f00ddbd97cea329d18fc9ac70daa5db1f437c5625ae21"
+    },
+    "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124": {
+      "root": "s3://marin-us-east-02a/marin/swe-rebench-v2-1-repaired-release-20261211-v1/2026.12.11.3",
+      "source_key": "02072283b04f357cc89ae22e81c2d44266a58ea0b589bbeac955003ff5781de2"
+    },
+    "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/tasktrove-if_calendar-3f4ff05324635a13/2026.10.12.1",
+      "source_key": "2a3d5e2c5a84815f8dee178c0127579c9c060b9e9428e98b327a462d7583c406"
+    }
+  },
+  "version": "2026.12.15.2459309"
+}

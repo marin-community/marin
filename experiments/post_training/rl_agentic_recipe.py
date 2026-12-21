@@ -7,8 +7,6 @@ from dataclasses import replace
 from fractions import Fraction
 
 from rolloutengine.agents.pi.agent import PI_HARNESS
-from rolloutengine.models import MachineRuntimeSpec
-from shellbox.machine import Backend, CommandSemantics, NetworkPolicy
 from skyrlrecipe import RecipePatch, sections
 
 from experiments.post_training.rl_presets import CHECKPOINT_EVALUATION, BatchMix, Preset, Recipe
@@ -25,13 +23,20 @@ NO_AGENTIC_TASKS = "no-agentic-tasks"
 NO_IMAGE_SANDBOX = "no-image-sandbox"
 
 _BATCH_MIX = BatchMix({"agentic": Fraction(1, 2), "nonagentic": Fraction(1, 2)})
-_DAYTONA_RL_KEY = "DAYTONA_RL_API_KEY"
 _TRAINING_MACHINE_SLOTS = 256
+
+IMAGE_SANDBOX_DEPLOYMENT = RecipePatch(
+    environment=sections.Environment(
+        task_sessions={
+            "factory_order": ["shellsim", "daytona", "docker", "local"],
+            "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
+        }
+    )
+)
 
 _AGENTIC_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
-            "daytona": {"api_key_env": _DAYTONA_RL_KEY},
             "retry": {"max_retries": 1, "wait_multiplier": 2},
             "agent_harnesses": {
                 PI_HARNESS: {
@@ -51,7 +56,8 @@ _AGENTIC_RECIPE = RecipePatch(
 def agentic_limits(
     *, trial_timeout: int, agent_timeout: int, stall_timeout: int, memory_mb: int | None = None
 ) -> RecipePatch:
-    machine = SWESMITH_MACHINE.model_copy(update={"memory_mb": memory_mb})
+    allocation = SWESMITH_MACHINE.model_dump(include={"network", "cpus", "storage_mb", "gpus"}, mode="json")
+    allocation["memory_mb"] = memory_mb
     return RecipePatch(
         environment=sections.Environment(
             task_sessions={
@@ -63,7 +69,11 @@ def agentic_limits(
                         "model_turn_timeout": agent_timeout,
                         "verifier_timeout": VERIFIER_TIMEOUT,
                     },
-                    "task_machine_by_dataset": {SWESMITH_DATASET: machine.model_dump(mode="json")},
+                    "task_machine": {
+                        "startup_timeout": SWESMITH_MACHINE.startup_timeout,
+                        "cleanup_timeout": SWESMITH_MACHINE.cleanup_timeout,
+                        **allocation,
+                    },
                 },
             }
         ),
@@ -92,49 +102,22 @@ def agentic_preset(preset: Preset, *, name: str, limits: RecipePatch) -> Preset:
         batch_mix=_BATCH_MIX,
         checkpoint_evaluation=CHECKPOINT_EVALUATION if preset.evaluations else (),
         then=task_health_step,
-        recipe=_task_recipe(preset.recipe, _AGENTIC_RECIPE, limits, max_turns=128),
+        recipe=_task_recipe(preset.recipe, IMAGE_SANDBOX_DEPLOYMENT, _AGENTIC_RECIPE, limits, max_turns=128),
     )
 
 
 TOOL_TURNS = 16
-TASK_MACHINE_STARTUP_TIMEOUT = 600
-TASK_MACHINE_CLEANUP_TIMEOUT = 60
-# Each shell-tool task runs on a machine that matches its command semantics.
-TASK_MACHINES = {
-    # ShellSim has no guest network.
-    CommandSemantics.SHELL_SIMULATOR: MachineRuntimeSpec(
-        backend=Backend.SHELLSIM,
-        network=NetworkPolicy.DENY,
-        cpus=None,
-        memory_mb=None,
-        storage_mb=None,
-        gpus=0,
-        user=None,
-        startup_timeout=TASK_MACHINE_STARTUP_TIMEOUT,
-        cleanup_timeout=TASK_MACHINE_CLEANUP_TIMEOUT,
-    ),
-    CommandSemantics.LINUX_PROCESS: MachineRuntimeSpec(
-        backend=Backend.DAYTONA,
-        network=NetworkPolicy.ALLOW,
-        cpus=1,
-        memory_mb=2048,
-        storage_mb=10240,
-        gpus=0,
-        user=None,
-        startup_timeout=TASK_MACHINE_STARTUP_TIMEOUT,
-        cleanup_timeout=TASK_MACHINE_CLEANUP_TIMEOUT,
-    ),
-}
 _SHELL_TOOL_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
-            # Linux task machines and image graders are training work, so they use the RL organization.
-            "daytona": {"api_key_env": _DAYTONA_RL_KEY, "ttl_minutes": 60},
+            "daytona": {"ttl_minutes": 60},
             "task_spec": {
                 "session": {"max_turns": TOOL_TURNS},
-                "task_machine_by_command_semantics": {
-                    semantics.value: machine.model_dump(mode="json") for semantics, machine in TASK_MACHINES.items()
+                "task_machine": {
+                    "memory_mb": 2048,
+                    "network": "allow",
                 },
+                "linux_task_resources": {"cpus": 1, "storage_mb": 10240},
             },
         }
     ),
@@ -147,6 +130,6 @@ def shell_tool_preset(preset: Preset, *, name: str) -> Preset:
         preset,
         name=name,
         tasks_input="required",
-        recipe=_task_recipe(preset.recipe, _SHELL_TOOL_RECIPE, max_turns=TOOL_TURNS),
+        recipe=_task_recipe(preset.recipe, IMAGE_SANDBOX_DEPLOYMENT, _SHELL_TOOL_RECIPE, max_turns=TOOL_TURNS),
         gaps=tuple(gap for gap in preset.gaps if gap not in (NO_AGENTIC_TASKS, NO_IMAGE_SANDBOX)),
     )

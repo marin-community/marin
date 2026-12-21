@@ -15,12 +15,12 @@ from finestore.rl.strata import SelectionDefinition, SelectionParent, SelectionT
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath
 from rigging.filesystem.transfer import copy
-from rolloutengine.models import MachineRuntimeSpec
-from shellbox.machine import Backend, NetworkPolicy
+from shellbox.machine import NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import AgentMachine, FileReward, NoGrader, ScriptGrader, TaskSpec
-from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.runtime.resources import write_resources
 
 from experiments.evaluation.benchmarks.harbor import image_lock
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
@@ -37,13 +37,11 @@ from experiments.post_training.task_curation.selection import (
 SWESMITH_DATASET = "long-loop-smartie-swesmith"
 SWESMITH_PI_VERSION = "0.87.0"
 SWESMITH_MACHINE = MachineRuntimeSpec(
-    backend=Backend.DAYTONA,
     network=NetworkPolicy.ALLOW,
     cpus=None,
     memory_mb=None,
     storage_mb=None,
     gpus=0,
-    user="longloop-agent",
     startup_timeout=1800,
     cleanup_timeout=120,
 )
@@ -58,12 +56,7 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
         raise ValueError(f"Expected a released SWESmith task wrapper: {task.id}")
     with TemporaryDirectory(prefix="swesmith-package-") as directory:
         package = Path(directory) / "task"
-        for resource in task.resources.verifier:
-            path = package / resource.path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(resource_bytes(resource))
-            if resource.mode is not None:
-                path.chmod(int(resource.mode, 8))
+        write_resources(task.resources.verifier, package)
         lock = json.loads((package / _PI_LOCK).read_text())
         if lock.get("packages", {}).get(_PI_LOCK_PACKAGE, {}).get("version") != SWESMITH_PI_VERSION:
             raise ValueError(f"SWESmith package does not lock Pi {SWESMITH_PI_VERSION}: {task.id}")
@@ -73,14 +66,13 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
             source=task.source,
             rule=PackageTests(),
             image_digests=image_digests,
-            job=JobSettings(
-                verifier_timeout=VERIFIER_TIMEOUT, agent_user=machine.user, setup_timeout=machine.startup_timeout
-            ),
+            job=JobSettings(verifier_timeout=VERIFIER_TIMEOUT, setup_timeout=machine.startup_timeout),
         )
-    native, episode = lowered.task, lowered.episode
+    native = lowered.task
+    requirements = native.environment_requirements
     if native.environment_requirements.setup_commands[1:] != task.environment_requirements.setup_commands:
         raise ValueError(f"Archived setup does not match the admitted SWESmith setup: {task.id}")
-    if (episode.network, episode.cpus, episode.memory_mb, episode.storage_mb) != (
+    if (requirements.network, requirements.cpus, requirements.memory_mb, requirements.storage_mb) != (
         machine.network,
         machine.cpus,
         machine.memory_mb,
@@ -92,7 +84,13 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
     reward = native.grader.reward
     assert isinstance(reward, FileReward)
     grader = native.grader.model_copy(update={"reward": reward.model_copy(update={"pass_above": 0.0})})
-    return native.model_copy(update={"tags": task.tags, "labels": task.labels, "grader": grader})
+    return native.model_copy(
+        update={
+            "tags": task.tags,
+            "labels": task.labels,
+            "grader": grader,
+        }
+    )
 
 
 def _convert_training(
@@ -180,7 +178,8 @@ def _derive_selection(
 
 def native_swesmith_selection(selection: ArtifactStep) -> ArtifactStep:
     """Build a native Pi selection with the parent selection's exact membership and task IDs."""
-    name = f"{selection.name}-pi"
+    # The old -pi output omitted the execution user from its task rows.
+    name = f"{selection.name}-pi-native"
     step = apply(
         name,
         _derive_selection,

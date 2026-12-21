@@ -36,6 +36,7 @@ from finestore.rl.run_records import (
     METRIC_METADATA_KEYS,
     METRICS_TABLE,
     AttemptRecord,
+    RolloutMetadata,
     write_attempt,
     CheckpointReference,
     MetricRow,
@@ -90,7 +91,15 @@ class WandbNodeLogger:
 class Tracking:
     supported_backends = ["wandb", "mlflow", "swanlab", "tensorboard", "console", "records"]
 
-    def __init__(self, project_name, experiment_name, backends: Sequence[str] = ("console",), config=None):
+    def __init__(
+        self,
+        project_name,
+        experiment_name,
+        backends: Sequence[str] = ("console",),
+        config=None,
+        *,
+        rollout_metadata: RolloutMetadata | None = None,
+    ):
         for backend in backends:
             assert backend in self.supported_backends, f"{backend} is not supported"
 
@@ -117,14 +126,14 @@ class Tracking:
                     "run_id": tracking_config["run_id"],
                     "attempt_id": tracking_config["attempt_id"],
                 }
-            write_attempt(
-                str(config.trainer.export_path),
-                AttemptRecord(
-                    run_id=tracking_config["run_id"],
-                    attempt_id=tracking_config["attempt_id"],
-                    evaluation_storage_version=1,
-                ),
+            attempt = AttemptRecord(
+                run_id=tracking_config["run_id"],
+                attempt_id=tracking_config["attempt_id"],
+                evaluation_storage_version=1,
             )
+            if rollout_metadata is not None:
+                attempt = attempt.model_copy(update={"rollout_metadata": rollout_metadata})
+            write_attempt(str(config.trainer.export_path), attempt)
 
         if "records" in backends:
             self.logger["records"] = _RecordsAdapter(

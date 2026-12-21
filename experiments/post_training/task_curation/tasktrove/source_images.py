@@ -7,7 +7,8 @@ import ast
 import re
 from pathlib import Path
 
-from taskcompendium.models import DockerBuildContext, TaskSpec, VerifyitGrader, verifyit_spec
+from shellbox.image import DockerBuildContext
+from taskcompendium.models import TaskSpec, VerifyitGrader, verifyit_spec
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.spec import Mode, PytestSpec
 

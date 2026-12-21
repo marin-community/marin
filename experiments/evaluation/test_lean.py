@@ -11,9 +11,10 @@ import tarfile
 import pytest
 from evalrecords.records import EvaluationSelection, PromptFormat
 from fray.local_backend import LocalClient
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskSpec, TextMessage
+from taskcompendium.models import EnvironmentRequirements, TaskSpec, TextMessage
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.models import ImportRejection
 from zephyr.context import ZephyrContext
@@ -110,6 +111,13 @@ def test_a_minif2f_proof_that_changed_upstream_is_a_source_defect():
     rows = {row["name"]: row for row in lean.minif2f_rows(StagedFile(text.encode()))}
     result = convert_row(lean.minif2f("greedy").config.recipe, rows["mathd_numbertheory_66"])
     assert isinstance(result, ImportRejection) and result.reason == "unexpected_proof"
+
+
+def test_a_putnambench_theorem_inside_a_namespace_keeps_its_informal_statement():
+    text = putnam_file("putnam_1999_a1").replace("/--", "namespace Putnam\n\n/--", 1)
+    task = putnam_task("putnam_1999_a1", text)
+    assert isinstance(task, TaskSpec)
+    assert "What is two plus two?" in task.context.events[0].content
 
 
 @pytest.mark.parametrize(

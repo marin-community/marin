@@ -10,8 +10,8 @@
 # Port 8081 is config.BRIDGE_PORT, a constant rather than a setting precisely so
 # these URLs cannot drift out of sync with the process they address.
 #
-# `marin` is the federation hub (the CoreWeave clusters forward their rows to it),
-# so it sees the whole fleet; `marin-dev` forwards nowhere and sees only itself.
+# `marin` is the federation hub. The CoreWeave clusters forward their rows to it,
+# so it sees the whole fleet.
 apiVersion: 1
 
 datasources:
@@ -26,13 +26,3 @@ datasources:
       allowedHosts: ["http://127.0.0.1:8081"]
     url: http://127.0.0.1:8081/finelog/marin
 
-  - name: finelog-marin-dev
-    uid: finelog-marin-dev
-    type: yesoreyeram-infinity-datasource
-    access: proxy
-    editable: false
-    jsonData:
-      global_queries: []
-      auth_method: none
-      allowedHosts: ["http://127.0.0.1:8081"]
-    url: http://127.0.0.1:8081/finelog/marin-dev
