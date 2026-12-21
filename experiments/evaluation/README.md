@@ -9,7 +9,9 @@ the selected compute and storage. Daytona runs also need a credential; see
 [Daytona and verifier credentials](../../docs/tutorials/run-lm-evals.md#daytona-and-verifier-credentials).
 
 For Hugging Face checkpoint preparation, cache placement, and failure behavior,
-see [running evaluations](../../docs/tutorials/run-lm-evals.md).
+see [running evaluations](../../docs/tutorials/run-lm-evals.md). For canonical
+eval-policy runs (`experiments.evaluation.cli policy ...`), see
+[eval policies](policy/README.md).
 
 ## Launch
 

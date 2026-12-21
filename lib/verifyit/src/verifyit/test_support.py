@@ -1,8 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Importable trusted scorers for real subprocess grading tests."""
+"""Test helpers importable by module name: subprocess scorers and mode-test staging."""
 
+import json
 import os
 import subprocess
 import sys
@@ -54,3 +55,11 @@ def trusted_script(behavior):
         return Reward(1, Status.SCORED, {"value": float("inf")})
     print("ordinary grader output")
     return scored(0.25, observations=[True, False, False, False])
+
+
+def staged_answer(workspace: Path, text: str) -> None:
+    (workspace / "answer.txt").write_text(text)
+
+
+def staged_contract(tests: Path, value: dict) -> None:
+    (tests / "contract.json").write_text(json.dumps(value))

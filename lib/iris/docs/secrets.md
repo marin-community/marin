@@ -39,7 +39,7 @@ in-flight pipelines do not fail after accelerator startup. When
 into non-sandbox, non-isolated job environments so child jobs inherit the opt-in.
 On Kubernetes clusters with OpenBao configured, use `--secret-behavior isolate`
 with OpenBao secret references below instead (supported on `iris job run`,
-`marin-serve iris`, `experiments/evaluation/cli.py launch`, RL launchers, and
+`marin-serve iris`, `experiments.evaluation.cli launch` / `policy launch`, RL launchers, and
 `experiments/taskforge/run_taskforge.py`).
 
 In Python, pass explicit credentials through `EnvironmentSpec.secrets`.

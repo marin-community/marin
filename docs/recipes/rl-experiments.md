@@ -263,7 +263,7 @@ The run's artifact version identifies its storage format.
   Use `compare` to check its verdict against the indexed controls.
 - **Submit and wait.** Replace `--plan` with `--run` to submit an Iris coordinator. Add `--wait` to keep
   the terminal report in the current shell. A detached launch prints the path to its publication log.
-  Pass `--issue ISSUE_NUMBER` when the experimenter supplies an issue number.
+  Pass `--tracking-gh-issue ISSUE_NUMBER` when the experimenter supplies an issue number.
   If tracking is undecided, ask whether to open a new issue, use an existing one, or run without an issue.
   Open an approved issue after confirming the plan. Retries of the same native output
   inherit the issue stored for that output.
@@ -300,13 +300,17 @@ uv run python -m experiments.post_training.snowball_rl publish --preset train-lo
 
 Set `RUN_OUTPUT` to the path in the run's status, `ATTEMPT_ID` to the selected native attempt,
 and `MARINA_ORIGIN` to the target Marina origin. Both attempt selectors are required together.
-Use `--issue NUMBER` to associate that stored attempt with an issue. Each native output accepts
+Use `--tracking-gh-issue NUMBER` to associate that stored attempt with an issue. Each native output accepts
 one issue number across its attempts.
 EvalDash links a saved evaluation to its Marina record when the evaluation has a native
 attempt reference. Historical attempts retain their own native identity and window.
 Per-attempt evaluation summaries use the evaluation results saved by that attempt.
-The dashboard's detail view shows each evaluation step's counts and strata means, including
-family, AAII category and difficulty, and links to the run's Grafana window.
+The dashboard's run page shows checkpoint scores across resumed attempts. Select a step for
+evaluation coverage, strata means and links to saved EvalDash records. The attempt drawer links
+to the native Grafana window.
+
+Set a gated preset's `purpose` beside its definition. Nightly control health carries that text to
+the tracker's Overview, preset page and preset link tooltips.
 
 Presets configured for grader diagnostics save them in
 `exports/grader_reports/<attempt_id>/grader_report.json`. The report groups
@@ -356,24 +360,25 @@ Learning and train-long can change task sampling, optimizer, schedule and batch 
 Data presets require `--tasks` and refuse `--set`.
 
 Snowball generation and disaggregated training presets using the pinned 09.21 Datakit initializer
-load the frozen Dr. Doom DSpark draft.
-DSpark uses probabilistic drafting and standard verification. Use
-`--set generator.speculative_decoding=null` for plain decoding on presets that accept settings.
+load the frozen Dr. Doom DSpark draft, `dspark-dr-doom`.
+DSpark uses probabilistic drafting and standard verification. Use `--draft none` for plain decoding.
+A `--draft` value that changes the served draft is a recorded input, like `--init`.
 Snowball uses four proposals. The `speed-short` burst preset uses a 0.80 vLLM GPU memory
 fraction. The other presets use 0.75.
-To compare another draft against the same policy, set `generator.speculative_decoding.model` to a
-JSON object with `source_uri` and `source_identity`. For `hf://` sources, use the full Hub commit SHA.
-Use `--set generator.speculative_decoding.num_speculative_tokens=N` to sweep proposal count.
-With an alternate initializer, set the complete `generator.speculative_decoding` block to use its
-compatible draft. Online draft training remains EAGLE3-only.
+To serve another draft, add a `Draft` to the preset's `optional_drafts` whose `target` is the
+step of the initializer it was trained for, such as the preset's `model.step`, then pass
+`--draft NAME`. For `hf://` sources, use the full Hub commit SHA.
+While a draft is served, `--set generator.speculative_decoding.num_speculative_tokens=N` sweeps
+proposal count; other `generator.speculative_decoding` settings are refused.
+Online draft training remains EAGLE3-only.
 
 Mochi one-rack presets using the pinned step-400407 initializer default to a
-766M two-layer DSpark draft with four proposals. An alternate initializer can
-supply a compatible draft through `generator.speculative_decoding`. The
+766M two-layer DSpark draft, `dspark-two-layer`, with four proposals. The
 one-rack vLLM memory fraction of 0.775 gave
-about 119,400 KV tokens per inference GPU in the five-update trial. Use `--set generator.speculative_decoding=null`
+about 119,400 KV tokens per inference GPU in the five-update trial. Use `--draft none`
 to run plain decoding. Also set `--set generator.gpu_memory_utilization=0.75` to
-reproduce the previous one-rack serving budget. Three-rack presets use plain decoding.
+reproduce the previous one-rack serving budget. The `train-long-3rack` presets decode plain unless
+run with `--draft dspark-two-layer`. Big Mochi decodes plain.
 
 Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
 Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's
@@ -455,10 +460,15 @@ the source revision recorded with that candidate.
    uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_plans_generation_and_training_launches
    ```
 
-3. The scheduled SkyRL nightly workflow on main starts one Mochi control, alternating between speed
-   and learning on successive UTC dates. Each run uses one GB200 rack. Snowball's gated presets use
-   Reno H100s. The workflow fills missing Snowball controls up to five per preset version, then
-   starts one per preset. Manual dispatches apply this same refill policy to every selected preset.
+3. The SkyRL nightly workflow on main publishes pending results before refilling with default inputs.
+   Scheduled runs start at most one Mochi control, alternating between speed and learning by UTC date.
+   Each Mochi attempt uses one GB200 rack. Gated Snowball presets use Reno H100s. The workflow fills
+   missing Snowball controls up to five per preset version, then requests one per preset. Manual
+   dispatches apply this refill policy to every selected preset.
+
+   Handoffs are stored under `s3://marin-us-east-08a/marin/ci/rl-controls/pending/`.
+   Iris-confirmed preemption or pod deletion counts as interruption. Other ineligible attempts fail the workflow.
+   Inspect a handoff with `uv run fsutil cat s3://marin-us-east-08a/marin/ci/rl-controls/pending/snowball-learning-medium.json`.
 
    To refresh selected controls, dispatch the workflow on `main` with `controls=true` and a space-separated
    `presets` list. With repository write access, comment `/rl-controls snowball/learning-medium mochi`
@@ -472,6 +482,11 @@ the source revision recorded with that candidate.
 learning-medium and data-medium; train-long uses the active set. EvalLite evaluations request one
 greedy answer per task with natural replies up to 8,192 tokens. Data-short evaluates a sample of 256
 candidate training tasks with four sampled answers each; it does not evaluate EvalLite.
+
+With separate inference workers, set `--set trainer.overlap_eval_with_rollouts=true` to let active training
+requests finish during evaluation. New training requests wait until evaluation ends. The default drains
+active requests first. Compare `timing/eval` across runs for total evaluation time, including the drain.
+Use `rollout/in_flight_groups_at_eval` and `timing/eval_drain` to see how much work was active and how long it took to drain.
 
 Speed-short measures 512 training tasks with four 4,096-token answers before its separate EvalLite pass.
 Learning/data medium evaluate at update 0 and 25; train-long evaluates before training and every ten updates.

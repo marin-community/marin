@@ -193,6 +193,7 @@ def scale_with_grug_muonh(
     use_syrk: bool = True,
     expert_normalization: ExpertNormalization = ExpertNormalization.ALL_EXPERTS,
     expert_bank_learning_rate: float | None = None,
+    momentum_dtype: jnp.dtype | None = None,
 ) -> optax.GradientTransformation:
     """MuonH transform for the stacked hero model: Newton-Schulz direction + Frobenius hyperball step."""
     expert_normalization = ExpertNormalization(expert_normalization)
@@ -203,6 +204,7 @@ def scale_with_grug_muonh(
         muon_eps=muon_eps,
         coefficient_type=coefficient_type,
         use_syrk=use_syrk,
+        momentum_dtype=momentum_dtype,
     )
 
     def init_fn(params):
@@ -256,6 +258,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``bank_optimizer`` can route the scanned 4-D expert banks to Adam.
     ``expert_bank_lr_multiplier`` scales the scheduled MuonH rate for the routed expert banks
     only (scanned 4-D and pipeline 3-D), so it requires the scanned banks on MuonH.
+    ``momentum_dtype`` names the dtype the MuonH momentum is stored in, by default the parameters'.
     """
 
     adam_lr: float = 6e-4
@@ -276,6 +279,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         default=BankOptimizer.MUONH, metadata={"fingerprint_omit_value": BankOptimizer.MUONH}
     )
     expert_bank_lr_multiplier: float = field(default=1.0, metadata={"fingerprint_omit_value": 1.0})
+    momentum_dtype: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
 
     def __post_init__(self):
         if not math.isfinite(self.expert_bank_lr_multiplier) or self.expert_bank_lr_multiplier <= 0:
@@ -328,6 +332,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                             if self.expert_bank_lr_multiplier != 1.0
                             else None
                         ),
+                        momentum_dtype=None if self.momentum_dtype is None else jnp.dtype(self.momentum_dtype),
                     )
                 )
                 components.append(_match_named_update_sharding())

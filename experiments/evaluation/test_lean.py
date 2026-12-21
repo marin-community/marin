@@ -113,6 +113,13 @@ def test_a_minif2f_proof_that_changed_upstream_is_a_source_defect():
     assert isinstance(result, ImportRejection) and result.reason == "unexpected_proof"
 
 
+def test_a_putnambench_theorem_inside_a_namespace_keeps_its_informal_statement():
+    text = putnam_file("putnam_1999_a1").replace("/--", "namespace Putnam\n\n/--", 1)
+    task = putnam_task("putnam_1999_a1", text)
+    assert isinstance(task, TaskSpec)
+    assert "What is two plus two?" in task.context.events[0].content
+
+
 @pytest.mark.parametrize(
     ("name", "answer"),
     [
