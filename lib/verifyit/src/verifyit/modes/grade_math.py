@@ -46,6 +46,7 @@ from verifyit.modes.extract import (
     final_math_claim,
     last_line,
     strip_math_delimiters,
+    strip_trailing_sentence_punctuation,
 )
 from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
 from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
@@ -221,8 +222,17 @@ def _split_choice(text: str, label_pattern: re.Pattern[str]) -> tuple[str, str] 
     return letter[0], value
 
 
+def _unwrap_math_delimiters(text: str, punctuation: str = ".,") -> str:
+    """Strip outer math delimiters and at most one surrounding sentence mark."""
+    stripped = strip_trailing_sentence_punctuation(text, punctuation)
+    inner = strip_math_delimiters(stripped)
+    if inner != stripped:
+        return strip_trailing_sentence_punctuation(inner, punctuation)
+    return inner
+
+
 def _unwrap_choice_text(text: str) -> str:
-    return strip_math_delimiters(text.strip().removesuffix(".")).removesuffix(".")
+    return _unwrap_math_delimiters(text, ".")
 
 
 def _choice_value_text(text: str) -> str:
@@ -470,7 +480,7 @@ def _has_ellipsis_mismatch(reference: _ParsedReference, candidate: str, *, is_se
 
 def _prepare_math_latex(text: str) -> str:
     # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
-    value = DELIMITER_SIZE.sub("", strip_math_delimiters(text))
+    value = DELIMITER_SIZE.sub("", _unwrap_math_delimiters(text))
     value = _unwrap_math_text(value)
     value = _normalize_degrees(value)
     value = _rewrite_tex_over(value)
@@ -605,7 +615,7 @@ def _parse_unboxed_candidate(text: str, strip_units: bool) -> list:
 
 
 def _parse_final_expression(text: str, strip_units: bool) -> list:
-    value = strip_math_delimiters(text)
+    value = _unwrap_math_delimiters(text)
     if not value or TEXT_ALTERNATIVE.search(value, 1):
         return []
     if currency := CURRENCY_AMOUNT.fullmatch(value):
@@ -908,7 +918,7 @@ def _split_members(text: str) -> list[str]:
     character: ``[1, 2], [3, 4]`` keeps both bracketed members, and ``(1,2),(3,4)`` keeps both
     parenthesized pairs.
     """
-    value = DELIMITER_SIZE.sub("", strip_math_delimiters(text))
+    value = DELIMITER_SIZE.sub("", _unwrap_math_delimiters(text, "."))
     for command in STRETCH_COMMANDS:
         value = value.replace(command, "")
     value = value.strip()
