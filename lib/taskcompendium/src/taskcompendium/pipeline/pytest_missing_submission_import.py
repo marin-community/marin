@@ -28,6 +28,7 @@ from taskcompendium.models import (
     verifyit_spec,
 )
 from taskcompendium.pipeline.controls import control_machine_spec
+from taskcompendium.pipeline.models import Controls
 from taskcompendium.pipeline.repair_records import RepairFinding
 from taskcompendium.runtime.grading import grade_empty_in_sandbox, grade_in_sandbox
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
@@ -407,7 +408,7 @@ async def verify_repair(
     environment = grader_environment(original.grader)
     if environment is None or environment != grader_environment(candidate.grader):
         raise ValueError("Pytest repair requires an unchanged grader environment")
-    request = control_machine_spec(environment, memory_mb)
+    request = control_machine_spec(environment, Controls(memory_mb=memory_mb))
     before_empty = await grade_empty_in_sandbox(original, machines, request)
     after_empty = await grade_empty_in_sandbox(candidate, machines, request)
     if correct_submission is None:
