@@ -351,7 +351,12 @@ def propose_repair(task: TaskSpec, finding: ImportFinding, replacement_module: s
             edits.append(VerifierEdit(path, hashlib.sha256(source).hexdigest(), patched))
     if not edits:
         raise ValueError("No supported solution import to rewrite")
-    return PytestTaskRepair(task_sha256, verifier_edits=tuple(edits))
+    # The verifier imports from the workspace root; an app-qualified declaration
+    # does not classify the corresponding unqualified missing import as a submission failure.
+    modules = None
+    if not any(_module_overlap(module, replacement_module) for module in spec.candidate_modules):
+        modules = (*spec.candidate_modules, replacement_module)
+    return PytestTaskRepair(task_sha256, candidate_modules=modules, verifier_edits=tuple(edits))
 
 
 def apply_repair(task: TaskSpec, repair: PytestTaskRepair) -> TaskSpec:

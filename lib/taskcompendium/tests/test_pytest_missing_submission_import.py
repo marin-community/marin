@@ -222,6 +222,20 @@ def test_detect_pytest_missing_submission_import(instruction, modules, missing, 
     assert (finding.kind, finding.add_candidate_modules) == (kind, additions)
 
 
+def test_import_repair_declares_prompt_module_when_only_app_alias_was_declared(tmp_path):
+    original = make_task(WRONG_IMPORT_TEST, ("app.calculator",), "Create a Python file at /app/calculator.py.")
+    before_empty = replay(original, tmp_path / "before-empty", correct=False)
+    assert before_empty.status == Status.INVALID_TASK
+    finding = detect_pytest_missing_submission_import(original, grade_result(None, before_empty))
+    assert finding is not None and finding.kind == ImportFindingKind.TEST_IMPORT_MISMATCH
+
+    candidate = apply_repair(original, propose_repair(original, finding, "calculator"))
+    after_empty = replay(candidate, tmp_path / "after-empty", correct=False)
+    after_correct = replay(candidate, tmp_path / "after-correct", correct=True)
+    assert (after_empty.status, after_empty.reward) == (Status.SCORED, 0.0)
+    assert (after_correct.status, after_correct.reward) == (Status.SCORED, 1.0)
+
+
 def test_proposed_import_repair_preserves_other_symbols_and_comments():
     original = make_task(
         b"# keep the word solution in comments\nimport solution\nfrom pkg import solution\n"
