@@ -54,7 +54,7 @@ def test_hero_export_load_matches_experiment_logits(rope_fused, expert_layout, s
         moe_implementation="ring",
     )
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
-        experiment = Transformer.init(exp_cfg, key=jax.random.key(13))
+        experiment = eqx.filter_jit(Transformer.init)(exp_cfg, key=jax.random.key(13))
         block = experiment.stacked_blocks.stacked
         # Identity-initialized convolutions and zero head gates would hide omitted weights.
         conv_weights = (block.attn.sconv_k.weight, block.sconv_attn.weight, block.sconv_mlp.weight)
@@ -87,7 +87,7 @@ def test_hero_export_load_matches_experiment_logits(rope_fused, expert_layout, s
         hf_config = exp_cfg.to_hf_config(exp_cfg.vocab_size)
         cfg = HeroConfig.from_hf_config(hf_config)
         cfg = dataclasses.replace(cfg, attention_implementation="reference", moe_implementation="ring")
-        native = HeroLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(99))
+        native = eqx.filter_jit(HeroLMHeadModel.init)(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(99))
         native = hax.named_jit(lambda m, state: m.from_state_dict(state))(native, exported)
         actual_weights = native.to_state_dict()
         assert actual_weights.keys() == canonical.keys()
