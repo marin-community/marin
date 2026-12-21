@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from haliax.jax_utils import is_amd_instinct
+from levanter.kernels.device import is_amd_instinct
 from levanter.grug._moe.ep_ring_filtered import _xla_expert_rows, _xla_send_slots
 from levanter.grug._moe.pallas_routing_metadata import expert_rows, send_slots
 

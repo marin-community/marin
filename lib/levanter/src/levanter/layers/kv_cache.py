@@ -12,10 +12,10 @@ import haliax as hax
 import jax
 import jax.numpy as jnp
 from haliax import Axis, NamedArray
-from haliax.jax_utils import named_call
 from jax import lax
 
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
+from levanter.utils.profiling import named_call
 
 
 class PageCache(eqx.Module):
