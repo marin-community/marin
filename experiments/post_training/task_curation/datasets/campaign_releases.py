@@ -39,6 +39,7 @@ from finestore.rl.curation import (
     Verdict,
     huggingface_dataset_url,
 )
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt, LicenseSourcePin
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from rigging.filesystem.storage_path import prefix_join
@@ -293,6 +294,39 @@ def sources() -> list[RlDataSource]:
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:smartie-calibforge-rebuilt-v1",
+                    dataset_id="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
+                    revision="883c460ade70afd067d2bca64886e754638368bd",
+                    resolved_at="2026-12-21T22:02:45+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/ricdomolm/CalibForge-decontaminated/resolve/a33f23c4f489d7a543a28fd2038f78cd1eb2c38a/README.md",
+                            kind="dataset_card",
+                            sha256="11700ba2957410d22335b7a731ba2476e0db2339233ea3a38cfc6c6ae6a26d7b",
+                            license_ids=["cc-by-4.0"],
+                            quoted_lines=["L7: license: cc-by-4.0"],
+                        ),
+                    ],
+                    bundled_third_party=False,
+                    model_generated_outputs=False,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="ricdomolm/CalibForge-decontaminated",
+                        revision="a33f23c4f489d7a543a28fd2038f78cd1eb2c38a",
+                        url="https://huggingface.co/datasets/ricdomolm/CalibForge-decontaminated/tree/a33f23c4f489d7a543a28fd2038f78cd1eb2c38a",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/calibforge-v4-rebuilt-taskcompendium-20261209/resolve/883c460ade70afd067d2bca64886e754638368bd/README.md",
+                            kind="wrapper_source",
+                            sha256="ae9bc2223907001d77c40b5079cd4d023d50f340eed48d6d9eff7d45d511ff3a",
+                            license_ids=[],
+                            quoted_lines=[
+                                "L34: | Upstream source | CalibForge V1, "
+                                "`smartie-continuation-20261016/calibforge` |",
+                            ],
+                        ),
+                    ),
+                ),
                 daytona_snapshot_count=17,
                 daytona_count_basis=(
                     "Daytona's production snapshot naming function measured 17 distinct image and "
