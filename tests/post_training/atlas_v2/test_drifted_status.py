@@ -152,10 +152,12 @@ def test_available_source_drifts_and_keeps_serving_its_committed_release(
     served = next(entry for entry in project_api_sources(atlas_db, load_id)["sources"] if entry["id"] == SOURCE_ID)
     assert served["status"] == "Drifted"
     assert served["filtration"]["admitted_count"] == committed.final_task_count
-    assert served["drift"]["entry_stage"] == "runtime_check"
-    assert served["drift"]["changed_components"] == ["grader"]
+    assert "drift" not in served
     statuses = project_api_source_statuses(atlas_db, load_id)
-    assert statuses["sources"][0]["drift"]["entry_stage"] == "runtime_check"
+    status_drift = statuses["sources"][0]["drift"]
+    assert status_drift["entry_stage"] == "runtime_check"
+    assert status_drift["changed_components"] == ["grader"]
+    assert "reason" not in status_drift
 
 
 def test_pending_excluded_and_deprecated_sources_keep_todays_spec_sync_behavior(

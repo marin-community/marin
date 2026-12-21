@@ -7,6 +7,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from finestore.rl.status_taxonomy import DriftComponent
+
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
     PER_SOURCE_STAGES,
@@ -24,7 +26,7 @@ class _SpecDiff:
     """The stages and components one stored declaration diff invalidates."""
 
     stages: frozenset[StageName]
-    components: tuple[str, ...]
+    components: tuple[DriftComponent, ...]
     reasons: tuple[str, ...]
 
     @property
@@ -36,51 +38,51 @@ class _SpecDiff:
 def _diff_specs(old: RegistryDigests, new: RegistryDigests) -> _SpecDiff:
     """Map a stored declaration diff onto the stages its components feed."""
     stages: set[StageName] = set()
-    components: list[str] = []
+    components: set[DriftComponent] = set()
     reasons: list[str] = []
 
     if old.upstream_digest != new.upstream_digest:
         stages.add(StageName.LICENSE_CHECK)
-        components.append("upstream")
+        components.add(DriftComponent.UPSTREAM)
         reasons.append("upstream pin changed")
     if old.converter_digest != new.converter_digest:
         stages.add(StageName.CONVERT)
-        components.append("converter")
+        components.add(DriftComponent.CONVERTER)
         reasons.append("converter changed")
     if old.env_digest != new.env_digest:
         stages.add(StageName.BUILD_ENV)
-        components.append("env_spec")
+        components.add(DriftComponent.ENV)
         reasons.append("env_spec changed")
     if old.grader_digest != new.grader_digest:
         stages.add(StageName.RUNTIME_CHECK)
-        components.append("grader")
+        components.add(DriftComponent.GRADER)
         reasons.append("grader changed")
     if old.modes_digest != new.modes_digest:
         old_modes = old.modes
         new_modes = new.modes
         if old_modes.get("build_mode") != new_modes.get("build_mode"):
             stages.add(StageName.BUILD_ENV)
-            components.append("modes.build_mode")
+            components.add(DriftComponent.MODES)
             reasons.append("build_mode changed")
         if old_modes.get("runtime_mode") != new_modes.get("runtime_mode"):
             stages.add(StageName.RUNTIME_CHECK)
-            components.append("modes.runtime_mode")
+            components.add(DriftComponent.MODES)
             reasons.append("runtime_mode changed")
         if old_modes.get("qc_mode") != new_modes.get("qc_mode") or old_modes.get("qc_tier") != new_modes.get("qc_tier"):
             stages.add(StageName.QC_REVIEW)
-            components.append("modes.qc")
+            components.add(DriftComponent.MODES)
             reasons.append("qc_mode/qc_tier changed")
         if old_modes.get("decontam_mode") != new_modes.get("decontam_mode"):
             stages.add(StageName.DECONTAMINATE)
-            components.append("modes.decontam_mode")
+            components.add(DriftComponent.MODES)
             reasons.append("decontam_mode changed")
     if not stages:
         # The spec digest moved on a field the component digests do not name (intended_use).
         # Revisit the converted task rows rather than leaving stale receipts valid.
         stages.add(StageName.CONVERT)
-        components.append("intended_use")
+        components.add(DriftComponent.CONVERTER)
         reasons.append("intended_use changed")
-    return _SpecDiff(frozenset(stages), tuple(sorted(components)), tuple(reasons))
+    return _SpecDiff(frozenset(stages), tuple(sorted(components, key=lambda c: c.value)), tuple(reasons))
 
 
 def run_spec_sync(
@@ -122,7 +124,6 @@ def run_spec_sync(
             old_digests=old,
             new_digests=new,
             spec_commit_sha=git_commit_sha,
-            reason=revoked_reason,
             detected_at=datetime.now(UTC),
         )
 

@@ -16,17 +16,10 @@ from experiments.post_training.atlas_v2.runner import group_action_items
 
 
 def _drift_payload(rec: LoadSourceRecord) -> dict[str, Any] | None:
-    """The served caveat for a Drifted source: entry stage, changed components and the pin."""
+    """Typed drift metadata for /api/source-statuses: enums, digests, and commit only."""
     if rec.status != SourceStatus.DRIFTED or rec.source_drift is None:
         return None
-    drift = rec.source_drift
-    return {
-        "entry_stage": drift.entry_stage.value,
-        "changed_components": list(drift.changed_components),
-        "spec_commit_sha": drift.spec_commit_sha,
-        "reason": drift.reason,
-        "detected_at": drift.detected_at.isoformat(),
-    }
+    return rec.source_drift.to_dict()
 
 
 def project_api_load_meta(db: AtlasDb, load_id: str) -> dict[str, Any]:
@@ -121,8 +114,6 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
             "parent_source_id": rec.parent_source_id,
             "folded_children": sorted(children_by_parent.get(rec.source_id, []), key=lambda c: str(c["source_id"])),
         }
-        if (drift := _drift_payload(rec)) is not None:
-            entry["drift"] = drift
         if rec.grading_environment is not None:
             entry["grading_environment"] = rec.grading_environment
         sources_payload.append(entry)

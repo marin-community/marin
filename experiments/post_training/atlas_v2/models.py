@@ -15,7 +15,7 @@ from types import MappingProxyType
 from typing import Any, TypeVar
 from uuid import UUID
 
-from finestore.rl.status_taxonomy import SourceStatus
+from finestore.rl.status_taxonomy import DriftComponent, SourceStatus
 
 _T = TypeVar("_T")
 TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
@@ -465,21 +465,19 @@ class SourceDrift:
     """
 
     entry_stage: StageName
-    changed_components: tuple[str, ...]
+    changed_components: tuple[DriftComponent, ...]
     old_digests: RegistryDigests | None
     new_digests: RegistryDigests | None
     spec_commit_sha: str
-    reason: str
     detected_at: datetime
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "entry_stage": self.entry_stage.value,
-            "changed_components": list(self.changed_components),
+            "changed_components": [component.value for component in self.changed_components],
             "old_digests": self.old_digests.to_dict() if self.old_digests is not None else None,
             "new_digests": self.new_digests.to_dict() if self.new_digests is not None else None,
             "spec_commit_sha": self.spec_commit_sha,
-            "reason": self.reason,
             "detected_at": self.detected_at.isoformat(),
         }
 
@@ -488,11 +486,12 @@ class SourceDrift:
         detected_at = payload["detected_at"]
         return cls(
             entry_stage=StageName(payload["entry_stage"]),
-            changed_components=tuple(str(component) for component in payload.get("changed_components") or ()),
+            changed_components=tuple(
+                DriftComponent(str(component)) for component in payload.get("changed_components") or ()
+            ),
             old_digests=_digests_from(payload.get("old_digests")),
             new_digests=_digests_from(payload.get("new_digests")),
             spec_commit_sha=str(payload.get("spec_commit_sha") or ""),
-            reason=str(payload.get("reason") or ""),
             detected_at=detected_at if isinstance(detected_at, datetime) else datetime.fromisoformat(str(detected_at)),
         )
 
@@ -505,11 +504,12 @@ class SourceDrift:
         )
         return SourceDrift(
             entry_stage=entry_stage,
-            changed_components=tuple(sorted(set(self.changed_components) | set(later.changed_components))),
+            changed_components=tuple(
+                sorted(set(self.changed_components) | set(later.changed_components), key=lambda c: c.value)
+            ),
             old_digests=self.old_digests or later.old_digests,
             new_digests=later.new_digests,
             spec_commit_sha=later.spec_commit_sha,
-            reason=later.reason,
             detected_at=later.detected_at,
         )
 
