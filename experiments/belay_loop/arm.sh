@@ -30,11 +30,13 @@ if [ "$MODE" = "gpu" ] && nvidia-smi --query-gpu=name --format=csv,noheader 2>/d
   echo "[belay_loop/arm.sh] GB200 host: LEVANTER_TS_COPY_SOURCE=1"
 fi
 SECRETS=/run/rigging/secrets
+if [ ! -r "${AWS_SHARED_CREDENTIALS_FILE:-}" ]; then
 for name in CW_KEY_ID CW_KEY_SECRET; do
   if [ -z "${!name:-}" ] && [ -f "$SECRETS/$name" ]; then export "$name=$(tr -d '\n' < "$SECRETS/$name")"; fi
 done
 if [ -z "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${CW_KEY_ID:-}" ]; then
   export AWS_ACCESS_KEY_ID="$CW_KEY_ID" AWS_SECRET_ACCESS_KEY="$CW_KEY_SECRET"
+fi
 fi
 present=""
 for v in CW_KEY_ID AWS_ACCESS_KEY_ID AWS_ENDPOINT_URL WANDB_API_KEY WANDB_ENTITY WANDB_PROJECT LOOP_GCS_DIR; do

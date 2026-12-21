@@ -26,6 +26,8 @@ def check_start(state, run_id, seed, steps):
     required = read_json(location("saved"))
     identity = dict(seed=seed, steps=steps, source=os.environ["LOOP_SOURCE_COMMIT"],
                     decay=os.environ["RADIAL_ADAMW_DECAY"], key=os.environ["LOOP_RUN_ID"])
+    if os.getenv("MUONHT"):
+        identity["muonht"] = os.environ["MUONHT"]
     if required and (identity != required["identity"] or step < required["step"]):
         raise RuntimeError("Required compatible training checkpoint was not restored")
     if "RA19_RESUME_PARENT" in os.environ:

@@ -1047,6 +1047,10 @@ def run_one(args) -> None:
             migration, parent_root = logging_migration(sub, args.seed, args.num_steps)
             migration_config = dict(parent_arm=migration["parent"], parent_run=migration["receipt"]["run"],
                                     parent_step=migration["step"], parent_source=migration["receipt"]["identity"]["source"])
+        if os.getenv("MUONHT"):
+            assert opt.muonht == os.environ["MUONHT"] and opt.radial_radius_frozen and opt.radial_r0_mult == 1
+            migration_config.update(muonht=opt.muonht, activation_beta=0.938, activation_damping=0.001,
+                                    fixed_init_radius=True, routed_samples=64, dense_samples=4096)
         install(dict(**migration_config,seed=args.seed,steps=args.num_steps,tag=sub,recipe="s7n",variant=args.variant,
                      radial_decay=config.optimizer.radial_rho_weight_decay,device=f"GB200x{4*tasks}",
                      tray_parent=os.getenv("RA19_TRAY_PARENT"), grad_accum=grad_accum))
@@ -2040,10 +2044,18 @@ def ladder(args) -> None:
     label += suffix
     if "RADIAL_ADAMW_DECAY" in os.environ:
         wd = float(os.environ["RADIAL_ADAMW_DECAY"])
-        if not args.variant.startswith("nonsi-tld-hlw-") or not 0 < wd < float("inf") or os.environ.get("RADIAL_PIN"):
+        if os.getenv("MUONHT"):
+            mode = os.environ["MUONHT"]
+            if (mode not in ("proj", "full") or wd != 0 or args.rung != "d512" or args.seed != 0
+                    or os.getenv("RA19_VERIFY") != "1" or os.getenv("ADAM_ALIGN") != "muonc"):
+                raise ValueError("Unexpected MuonHT recipe")
+            extra = (*extra, "radial_radius_frozen=true", f"muonht={mode}")
+            label += f"-muonht-{mode}"
+        elif not args.variant.startswith("nonsi-tld-hlw-") or not 0 < wd < float("inf") or os.environ.get("RADIAL_PIN"):
             raise ValueError("Use a finite positive log-radius decay on unpinned nonsi only")
-        extra = (*extra, f"radial_rho_weight_decay={wd!r}")
-        label += f"-raw{wd:g}"
+        else:
+            extra = (*extra, f"radial_rho_weight_decay={wd!r}")
+            label += f"-raw{wd:g}"
     tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:

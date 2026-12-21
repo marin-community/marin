@@ -680,6 +680,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     rescaled to its table norm (``scale_initial_params``); the sphere step keeps |W|, so that is the slice's r0.
     Frozen (``RADIAL_FROZEN``) spheres, the head and the Adam groups keep their init. Empty: off. Excludes
     ``radial_r0_mult`` != 1."""
+    muonht: str = ""
     radial_radius_frozen: bool = False
     """belay-wn node psn: the learned-radius leaves take the plain MuonH sphere step (no log-radius), so their size
     stays at r0 (the init, or ``radial_r0_table``'s per-slice norms) and only the direction trains. Same angular LR
@@ -1064,6 +1065,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             )
 
         def muonh_at(lr):
+            if self.muonht:
+                from experiments.grug.fast_track.muonht import transformation
+                return transformation(self, lr)
             return optax.chain(sphere_step(lr), _match_named_update_sharding())
 
         def radial_at(lr, cap, sphere_lr=None, pin=""):
@@ -1253,6 +1257,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             transforms = transforms_dict(learning_rate, adam_lr, head_lr, angle_lr)
             if self.hyb_group2 is not None:
                 transforms = hyb_compose(transforms, muonw_dict(learning_rate, adam_lr, head_lr, angle_lr))
+            if self.muonht:
+                if not self.radial_radius_frozen or self.muonht not in ("proj", "full") or self.hyb_group2:
+                    raise ValueError("MuonHT requires the fixed-radius groups")
+                return optax.multi_transform(transforms, self.create_mask)
             groups = optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )

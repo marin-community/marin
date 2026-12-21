@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 import equinox as eqx
 import jax
+from experiments.grug.fast_track import muonht as ht
 import jax.numpy as jnp
 import numpy as np
 from einops import rearrange
@@ -865,6 +866,11 @@ class CausalSelfAttention(eqx.Module):
             (*attn_out.shape[:2], math.prod(attn_out.shape[2:])),
             out_sharding=P(_BATCH_AXES, None, "model"),
         )
+        if ht.ENABLED:
+            stats["ht/attn.w_o"] = ht.sample(attn_out)
+            stats["ht/attn.w_q"] = stats["ht/attn.w_dkv"] = ht.sample(x)
+            latent = self.kv_latent_norm(_proj(x, self.w_dkv))
+            stats["ht/attn.w_uk"] = stats["ht/attn.w_uv"] = ht.sample(latent)
         return jnp.einsum("bsh,hd->bsd", attn_out, self.w_o, out_sharding=_batch_spec()), stats
 
 
@@ -1039,6 +1045,11 @@ class KimiDeltaAttention(eqx.Module):
         gate = jax.nn.sigmoid(_proj(x, self.w_g))
         gate_heads = rearrange(gate, "... (n d) -> ... n d", d=head_dim)
         _log_head_gate_off(jnp.mean(gate_heads.astype(jnp.float32), axis=-1), stats)
+        if ht.ENABLED:
+            source = ht.sample(x)
+            for name in ("w_q","w_k","w_v","w_g","w_beta"):
+                stats["ht/attn."+name] = source
+            stats["ht/attn.w_o"] = ht.sample(o*gate)
         out = _proj(o * gate, self.w_o, out_sharding=_batch_spec())
         return out, stats
 
@@ -1244,6 +1255,10 @@ class MoEMLP(eqx.Module):
 
         # Expand after the combine: `expert_mlp` already returns the weight-summed expert output,
         # which is the vector the paper's W_up acts on.
+        if ht.ENABLED:
+            ht.routed(router_stats, routed_input, selected_experts, self.expert_mlp.w_up)
+            router_stats["ht/mlp.w_latent_down"] = ht.sample(x_flat)
+            router_stats["ht/mlp.w_latent_up"] = ht.sample(routed_flat)
         if self.w_latent_up is not None:
             routed_flat = _proj(routed_flat, self.w_latent_up.astype(routed_flat.dtype), out_sharding=_batch_spec())
 
@@ -1292,6 +1307,11 @@ def moe_and_shared_fused(
     w_down = jnp.concatenate([reshard(e.w_down, replicated) for e in shared], axis=0)
     parts = list(_fused_projection(x_flat, tuple(moe_weights + shared_weights)))
     routed, stats = mlp(x, projected=parts[: len(moe_weights)])
+    if ht.ENABLED:
+        assert not gated
+        for i, u in enumerate(parts[len(moe_weights):]):
+            stats[f"ht/shared.{i}.w_up"] = ht.sample(x_flat)
+            stats[f"ht/shared.{i}.w_down"] = jnp.square(jax.nn.relu(ht.sample(u)))
     shared_out = _shared_experts_tail(mlp.cfg, parts[len(moe_weights) :], len(shared), gated, w_down, _batch_spec())
     shared_out = _batch_reshard(rearrange(shared_out, "(b s) d -> b s d", b=b, s=s))
     return routed + shared_out, stats
@@ -1394,6 +1414,8 @@ class Block(eqx.Module):
             out, stats = self.attn(
                 attn_in, mask, disable_rope=disable_rope, is_global=is_global, token_ids=token_ids, kv_input=kv_input
             )
+        if ht.ENABLED:
+            ht.gated(stats, "attn_gated_norm", self.attn_gated_norm, self.rms_attn(h))
         if self.sconv_attn is not None:
             out = self.sconv_attn(out, _sconv_segment_ids(mask))
         return out, stats
@@ -1409,6 +1431,8 @@ class Block(eqx.Module):
             out, stats = moe_and_shared_fused(self.mlp, self.shared, mlp_in)
         else:
             out, stats = self.mlp(mlp_in)
+        if ht.ENABLED:
+            ht.gated(stats, "mlp_gated_norm", self.mlp_gated_norm, self.rms_mlp(h))
         if self.sconv_mlp is not None:
             out = self.sconv_mlp(out, _sconv_segment_ids(mask))
         return out, stats
@@ -1954,6 +1978,9 @@ class Transformer(eqx.Module):
         cfg = self.config
         hidden = _embedding_gather(self.token_embed, token_ids)
         hidden = self.embed_norm(hidden)
+        samples = {}
+        if ht.ENABLED:
+            ht.gated(samples, "embed_gated_norm", self.embed_gated_norm, hidden)
         if self.embed_gated_norm is not None:
             hidden = self.embed_gated_norm(hidden)
 
@@ -2037,6 +2064,9 @@ class Transformer(eqx.Module):
             router_metrics[FINAL_NORM_INPUT_RMS_KEY] = rms
             hidden = lm_head_grad_probe(hidden, pre_norm_grad_probe, jnp.asarray(jnp.inf, jnp.float32))
         hidden = self.final_norm(hidden)
+        if ht.ENABLED:
+            ht.gated(samples, "final_gated_norm", self.final_gated_norm, hidden)
+            router_metrics.update(samples)
         if self.final_gated_norm is not None:
             hidden = self.final_gated_norm(hidden)
         return hidden, router_metrics
@@ -2170,6 +2200,12 @@ class Transformer(eqx.Module):
         final_stats["attn_res_query_norm_max"] = jnp.max(query_norms)
         for g in range(queries.shape[0]):
             final_stats[f"attn_res_query_norm_g{g:02d}"] = query_norms[g]
+        if ht.ENABLED:
+            for prefix, indices in zip(("stacked_blocks","kda_blocks"), _stack_layer_indices(cfg)):
+                for key in list(stats_out[indices[0]]):
+                    if key.startswith("ht/"):
+                        final_stats["ht/"+prefix+".stacked."+key[3:]] = jnp.stack(
+                            [stats_out[i].pop(key) for i in indices])
         stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *stats_out)
         return hidden, stacked, final_stats
 
@@ -2305,7 +2341,10 @@ class Transformer(eqx.Module):
                 **entropy_metrics,
                 **temp_metrics,
             }
+        ht_metrics = {k: jax.lax.stop_gradient(router_metrics.pop(k)) for k in list(router_metrics) if k.startswith("ht/")}
         summarized_metrics = summarize_router_metrics(router_metrics)
+        if train_terms:
+            summarized_metrics.update(ht_metrics)
         summarized_metrics.update(temp_metrics)
         summarized_metrics.update(final_gate_metrics)
         summarized_metrics.update(entropy_metrics)

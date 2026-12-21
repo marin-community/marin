@@ -996,9 +996,10 @@ def _make_train_step(
             (loss, summarized_metrics), grads = _loss_and_grads(
                 qb_params, batch, mp, z_loss, layer_skip, extra_active, lm_head_grad_probe_site, lm_head_grad_clip
             )
+        ht = {k[3:]: summarized_metrics.pop(k) for k in list(summarized_metrics) if k.startswith("ht/")}
         metrics = {"train/loss": loss, **summarized_metrics}
         with jax.named_scope("opt_update"):
-            updates, opt_state = optimizer.update(grads, state.opt_state, qb_params)
+            updates, opt_state = optimizer.update(grads, state.opt_state, qb_params, **({"ht_inputs": ht} if ht else {}))
         with jax.named_scope("apply_updates"):
             params = optax.apply_updates(qb_params, updates)
         if token_embed_stats:
