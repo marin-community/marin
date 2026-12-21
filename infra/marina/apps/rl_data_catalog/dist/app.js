@@ -38,10 +38,24 @@ function statusText(row) {
   // out-of-enum values, so a miss here is a client/server contract break.
   return statusLabels[row.status]?.label ?? `Unknown status "${row.status}"`;
 }
+function driftText(drift) {
+  // Pipeline stage names, not catalog Pending stages: render them as words.
+  const stage = String(drift.entry_stage || '').replaceAll('_', ' ');
+  const components = (drift.changed_components || []).join(', ');
+  return components ? `${components} changed; resumes at ${stage}` : `resumes at ${stage}`;
+}
+function driftChip(drift) {
+  const chip = node('span', `Drifted: ${driftText(drift)}`, 'chip');
+  chip.title = `Serving the last committed task release. ${driftText(drift)}${drift.spec_commit_sha ? ` at commit ${drift.spec_commit_sha}` : ''}.`;
+  return chip;
+}
 function statusChip(row) {
+  const holder = node('span');
   const chip = node('span', statusText(row), 'chip');
   chip.title = statusLabels[row.status]?.meaning || '';
-  return chip;
+  holder.append(chip);
+  if (row.drift) holder.append(' ', driftChip(row.drift));
+  return holder;
 }
 function shownByDefault(row) {
   return row.quality !== 'QUICK' && row.result !== 'BAD' && row.status !== 'Excluded' && row.status !== 'Pending';
@@ -169,6 +183,7 @@ function sourceRow(row, others, canonical) {
     const name = node('td'), open = node('button', row.display_name, 'source-name');
     open.title = row.display_name; open.addEventListener('click', () => details(row));
     name.append(open);
+    if (row.drift) name.append(driftChip(row.drift));
     if (others.length) {
       const groupId = row.duplicate_group.group_id, expanded = expandedGroups.has(groupId);
       const toggle = node('button', expanded ? '▾' : '▸', 'text-button duplicate-toggle');

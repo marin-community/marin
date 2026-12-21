@@ -7,13 +7,16 @@ import json
 from typing import Any
 
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
 ATLAS_V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS atlas_v2_source_registry (
     source_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('Pending', 'Available', 'Excluded', 'Deprecated', 'Removed')),
+    status TEXT NOT NULL CHECK (
+        status IN ('Pending', 'Available', 'Drifted', 'Excluded', 'Deprecated', 'Removed')
+    ),
     exclusion_reason TEXT,
     replacement_source_id TEXT,
     parent_source_id TEXT,
@@ -31,6 +34,7 @@ CREATE TABLE IF NOT EXISTS atlas_v2_source_registry (
     final_tasks_sha256 TEXT,
     final_task_count INTEGER,
     commit_receipt_id UUID,
+    drift_json JSONB,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS atlas_v2_repackager_origins (
@@ -98,6 +102,7 @@ CREATE TABLE IF NOT EXISTS atlas_v2_loads (
     pending_sources INTEGER NOT NULL,
     excluded_sources INTEGER NOT NULL,
     deprecated_sources INTEGER NOT NULL DEFAULT 0,
+    drifted_sources INTEGER NOT NULL DEFAULT 0,
     total_tasks INTEGER NOT NULL,
     open_action_items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -117,6 +122,7 @@ CREATE TABLE IF NOT EXISTS atlas_v2_load_sources (
     final_task_count INTEGER,
     commit_receipt_id UUID,
     receipts_json JSONB NOT NULL,
+    drift_json JSONB,
     PRIMARY KEY (load_id, source_id)
 );
 CREATE TABLE IF NOT EXISTS atlas_v2_release_receipts (
@@ -187,7 +193,7 @@ def active_v2_load(connection: Connection) -> dict[str, Any] | None:
                 """
         SELECT c.load_id, c.previous_load_id, c.updated_at AS flipped_at,
                l.main_commit_sha, l.run_id, l.available_sources, l.pending_sources,
-               l.excluded_sources, l.deprecated_sources, l.total_tasks,
+               l.excluded_sources, l.deprecated_sources, l.drifted_sources, l.total_tasks,
                l.open_action_items_json, l.created_at
         FROM atlas_v2_current c
         JOIN atlas_v2_loads l USING (load_id)
@@ -207,7 +213,7 @@ def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, di
             """
         SELECT source_id, status, exclusion_reason, replacement_source_id,
                duplicate_group_id, parent_source_id, overlap_fraction, relation,
-               final_tasks_uri, final_tasks_sha256, final_task_count, receipts_json
+               final_tasks_uri, final_tasks_sha256, final_task_count, receipts_json, drift_json
         FROM atlas_v2_load_sources
         WHERE load_id = :load_id
         ORDER BY source_id ASC
@@ -216,6 +222,23 @@ def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, di
         {"load_id": load_id},
     ).mappings()
     return {str(r["source_id"]): dict(r) for r in rows}
+
+
+_USABLE_STATUS_VALUES: frozenset[str] = frozenset(status.value for status in USABLE_SOURCE_STATUSES)
+
+
+def _drift_metadata(v2: dict[str, Any]) -> dict[str, Any] | None:
+    """The served caveat of a Drifted source: the entry stage and the components that changed."""
+    drift = _parse_json_obj(v2.get("drift_json"))
+    if not drift:
+        return None
+    return {
+        "entry_stage": str(drift.get("entry_stage") or ""),
+        "changed_components": [str(component) for component in drift.get("changed_components") or []],
+        "spec_commit_sha": str(drift.get("spec_commit_sha") or ""),
+        "reason": str(drift.get("reason") or ""),
+        "detected_at": str(drift.get("detected_at") or ""),
+    }
 
 
 def _parse_json_obj(raw: Any) -> dict[str, Any]:
@@ -303,6 +326,7 @@ def _normalize_grader_type(raw: Any) -> str | None:
 def _filtration_from_receipts(
     receipts: dict[str, Any],
     task_count: int,
+    source_status: str,
 ) -> dict[str, Any]:
     runtime_ref = _parse_json_obj(receipts.get("runtime_check"))
     oracle_status = str(runtime_ref.get("oracle_status") or "")
@@ -326,7 +350,7 @@ def _filtration_from_receipts(
         "admitted_count": task_count,
         "population_count": task_count + dropped,
         "excluded_count": dropped,
-        "source_status": "Available",
+        "source_status": source_status,
         "reason": reason,
     }
 
@@ -642,6 +666,7 @@ def v2_source_response(
             "status": str(v2.get("status") or "Available"),
             "task_count": int(v2.get("final_task_count") or 0),
             "final_tasks_uri": v2.get("final_tasks_uri"),
+            "drift": _drift_metadata(v2),
         },
         "assessment": assessment,
         "cohort_summaries": {},
@@ -722,6 +747,7 @@ def _synthesize_available_v2_source(
             "ngram_length": int(decontam_ref.get("ngram_size") or 8),
             "matched_evals": matched_evals,
         }
+    source_status = str(v2.get("status") or "Available")
     return {
         "id": source_id,
         "display_name": display_name,
@@ -734,7 +760,7 @@ def _synthesize_available_v2_source(
         "type": "RLVR",
         "turns": "Multi-turn",
         "family": str(convert_ref.get("family") or "agentic"),
-        "status": "Available",
+        "status": source_status,
         "stage": None,
         "intended_use": intended_use,
         "is_benchmark": intended_use == "eval",
@@ -744,7 +770,7 @@ def _synthesize_available_v2_source(
         "tags": ["atlas-v2"],
         "notes": str(lc.get("notes") or "Promoted to Available via Atlas v2 pipeline."),
         "task_count": task_count,
-        "filtration": _filtration_from_receipts(receipts, task_count),
+        "filtration": _filtration_from_receipts(receipts, task_count, source_status),
         "quality": qc_tier,
         "quality_review_status": None,
         "review_scope": qc_tier,
@@ -854,6 +880,7 @@ def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[
 def v2_status_counts(v2_load: dict[str, Any]) -> dict[str, int]:
     return {
         "Available": int(v2_load["available_sources"]),
+        "Drifted": int(v2_load["drifted_sources"]),
         "Pending": int(v2_load["pending_sources"]),
         "Excluded": int(v2_load["excluded_sources"]),
         "Deprecated": int(v2_load["deprecated_sources"]),
@@ -928,10 +955,12 @@ def overlay_v2_source_statuses(
             continue
         new_status = str(v2["status"])
         patched = {**rec, "status": new_status}
-        if new_status == "Available":
+        if new_status in _USABLE_STATUS_VALUES:
             patched["exclusion_claims"] = []
             patched["pending_claims"] = []
             patched["stage"] = None
+            if new_status == "Drifted":
+                patched["drift"] = _drift_metadata(v2)
         elif new_status == "Pending":
             items = action_items_by_source.get(sid) or []
             if items:
@@ -969,6 +998,7 @@ def overlay_v2_source_statuses(
                 "method_tags": ["RL"],
                 "replacement_source_id": v2["replacement_source_id"],
                 "notes": "Ingested via Atlas v2 pipeline.",
+                "drift": _drift_metadata(v2) if new_status == "Drifted" else None,
             }
         )
     return updated
@@ -1001,12 +1031,14 @@ def overlay_v2_sources_payload(
             "final_tasks_uri": v2["final_tasks_uri"],
             "final_tasks_sha256": v2["final_tasks_sha256"],
         }
+        if new_status == "Drifted":
+            patched["drift"] = _drift_metadata(v2)
         if v2["final_task_count"] is not None and int(v2["final_task_count"]) > 0:
             patched["task_count"] = int(v2["final_task_count"])
         lifecycle = patched.get("lifecycle")
         if isinstance(lifecycle, dict):
             lc = {**lifecycle, "status": new_status}
-            if new_status == "Available":
+            if new_status in _USABLE_STATUS_VALUES:
                 lc["exclusion_claims"] = []
                 lc["pending_claims"] = []
                 lc["stage"] = None
@@ -1016,11 +1048,13 @@ def overlay_v2_sources_payload(
     stage_receipts_by_source = _v2_frozen_stage_receipts_by_source(connection, by_id)
     dup_groups = _v2_duplicate_groups(connection)
     for sid, v2 in by_id.items():
-        if sid in seen_ids or str(v2["status"]) != "Available":
+        if sid in seen_ids or str(v2["status"]) not in _USABLE_STATUS_VALUES:
             continue
         row = _synthesize_available_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
         if sid in dup_groups:
             row["duplicate_group"] = dup_groups[sid]
+        if drift := _drift_metadata(v2):
+            row["drift"] = drift
         patched_sources.append(row)
 
     for row in patched_sources:
