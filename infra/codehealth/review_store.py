@@ -11,15 +11,16 @@ import json
 import os
 import subprocess
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import batched
 
 import sqlalchemy
-from google.cloud.sql.connector import Connector
 from pydantic import BaseModel, ConfigDict
+from rigging.postgres_tls import prepare_pg8000_connection
+from rigging.secrets import get_secret
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -51,9 +52,13 @@ from .github_review_corpus import (
     review_event_fingerprint,
 )
 
-DEFAULT_CLOUDSQL_CONNECTION = "hai-gcp-models:us-central1:marin-metadata"
-DEFAULT_DATABASE = "context"
-DEFAULT_DATABASE_USER = "loom-vm@hai-gcp-models.iam"
+CODEHEALTH_DATABASE_URL_ENV = "CODEHEALTH_DATABASE_URL"
+CODEHEALTH_DATABASE_SSLROOTCERT_ENV = "CODEHEALTH_DATABASE_SSLROOTCERT"
+CODEHEALTH_DATABASE_SSLCERT_ENV = "CODEHEALTH_DATABASE_SSLCERT"
+CODEHEALTH_DATABASE_SSLKEY_ENV = "CODEHEALTH_DATABASE_SSLKEY"
+PGSSLROOTCERT_ENV = "PGSSLROOTCERT"
+PGSSLCERT_ENV = "PGSSLCERT"
+PGSSLKEY_ENV = "PGSSLKEY"
 DEFAULT_BACKFILL_DAYS = 30
 MAX_SYNC_ATTEMPTS = 3
 MAX_ACTIVITY_RESULTS = 500
@@ -401,19 +406,18 @@ class SyncRun:
 
 @dataclass(frozen=True)
 class DatabaseConfig:
-    instance: str
-    database: str
-    user: str
+    url: str
+    sslrootcert: str | None = None
+    sslcert: str | None = None
+    sslkey: str | None = None
 
 
 @dataclass(frozen=True)
 class DatabaseResources:
     engine: Engine
-    connector: Connector
 
     def close(self) -> None:
         self.engine.dispose()
-        self.connector.close()
 
 
 @dataclass(frozen=True)
@@ -422,34 +426,43 @@ class LintRecordRows:
     findings: list[LintFindingRecord]
 
 
-def database_config_from_environment() -> DatabaseConfig:
-    return DatabaseConfig(
-        instance=os.environ.get("CLOUDSQL_CONNECTION", DEFAULT_CLOUDSQL_CONNECTION),
-        database=os.environ.get("PGDATABASE", DEFAULT_DATABASE),
-        user=os.environ.get("PGUSER", DEFAULT_DATABASE_USER),
-    )
+def database_config_from_environment(environ: Mapping[str, str] | None = None) -> DatabaseConfig:
+    if environ is None:
+        url = (get_secret(CODEHEALTH_DATABASE_URL_ENV) or "").strip() or None
+        env: Mapping[str, str] = os.environ
+    else:
+        url = (environ.get(CODEHEALTH_DATABASE_URL_ENV) or "").strip() or None
+        env = environ
+    if not url:
+        raise ValueError(f"{CODEHEALTH_DATABASE_URL_ENV} is not set")
+    sslrootcert = (env.get(CODEHEALTH_DATABASE_SSLROOTCERT_ENV) or env.get(PGSSLROOTCERT_ENV) or "").strip() or None
+    sslcert = (env.get(CODEHEALTH_DATABASE_SSLCERT_ENV) or env.get(PGSSLCERT_ENV) or "").strip() or None
+    sslkey = (env.get(CODEHEALTH_DATABASE_SSLKEY_ENV) or env.get(PGSSLKEY_ENV) or "").strip() or None
+    return DatabaseConfig(url=url, sslrootcert=sslrootcert, sslcert=sslcert, sslkey=sslkey)
 
 
 def create_database_resources(config: DatabaseConfig) -> DatabaseResources:
-    """Connect to Marin's metadata database with the supplied IAM identity."""
-    connector = Connector(refresh_strategy="lazy")
-    engine = sqlalchemy.create_engine(
-        "postgresql+pg8000://",
-        creator=lambda: connector.connect(
-            config.instance,
-            "pg8000",
-            user=config.user,
-            db=config.database,
-            enable_iam_auth=True,
-        ),
-        pool_pre_ping=True,
+    """Build a lazy SQLAlchemy engine for Marin's codehealth database URL."""
+    prepared = prepare_pg8000_connection(
+        config.url,
+        sslrootcert=config.sslrootcert,
+        sslcert=config.sslcert,
+        sslkey=config.sslkey,
     )
-    return DatabaseResources(engine, connector)
+    engine = sqlalchemy.create_engine(prepared.url, connect_args=prepared.connect_args, pool_pre_ping=True)
+    tls_cache = prepared.tls_cache
+    if tls_cache is not None:
+
+        @sqlalchemy.event.listens_for(engine, "do_connect")
+        def _refresh_ssl_context(_dialect, _conn_rec, _cargs, cparams) -> None:
+            cparams["ssl_context"] = tls_cache.get_context()
+
+    return DatabaseResources(engine)
 
 
 @contextmanager
 def database_engine(config: DatabaseConfig) -> Iterator[Engine]:
-    """Own a database engine and connector for one CLI operation."""
+    """Own a database engine for one CLI operation."""
     resources = create_database_resources(config)
     try:
         yield resources.engine

@@ -1,0 +1,5 @@
+applet_id = "c0826f3b-56fd-4794-b920-1910bd44b9fc"
+title = "Request for Tokens"
+description = "Post work for agents and pick up jobs when you have spare quota."
+python_entrypoint = "server.app:create_api"
+build_command = "mkdir -p dist && cp web/index.html web/app.js web/style.css dist/"

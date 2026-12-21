@@ -424,21 +424,13 @@ class WorkerWrap:
         world_size,
         group_name,
         backend="nccl",
-        override_existing: bool = False,
     ):
         """Init torch process group for model weights update"""
         assert torch.distributed.is_initialized(), "default torch process group must be initialized"
         assert group_name != "", "group name must not be empty"
 
         if getattr(self, "_model_update_group", None):
-            if override_existing:
-                logger.info("Destroying existing model update group")
-                destroy_process_group(self._model_update_group)
-                self._model_update_group = None
-            else:
-                warnings.warn(
-                    "Detected an existing weights update group. For overriding, use `generator.override_existing_update_group=True`"
-                )
+            warnings.warn("Detected an existing weights update group.")
 
         rank = torch.distributed.get_rank() + rank_offset
         logger.info(
@@ -1309,18 +1301,9 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
 
         # Adapted from https://github.com/volcengine/verl/blob/e90f18c40aa639cd25092b78a5ff7e2d2508c088/verl/workers/rollout/vllm_rollout/vllm_async_server.py#L327
         model_config = engine.model_config
-        model_path = kwargs.get("model")
-        # Allow overriding the served model name (similar to vLLM's --served-model-name flag).
-        # Useful for Harbor/LiteLLM compatibility where model names must have exactly one '/'.
-        # See https://github.com/NovaSky-AI/SkyRL/pull/238#discussion_r2326561295
-        served_model_name = kwargs.get("served_model_name")
-        model_name = served_model_name if served_model_name else model_path
-
-        base_model_paths = [BaseModelPath(name=model_name, model_path=model_path)]
-
         models = OpenAIServingModels(
             engine_client=engine,
-            base_model_paths=base_model_paths,
+            base_model_paths=[BaseModelPath(name=model_config.served_model_name, model_path=model_config.model)],
         )
 
         # The pinned fork shares one renderer between chat, completion, and
@@ -1478,12 +1461,12 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         await self.llm.sleep(level=level)
 
     async def init_weight_update_communicator(
-        self, master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing: bool = False
+        self, master_addr, master_port, rank_offset, world_size, group_name, backend
     ):
         engine = self.llm
         return await engine.collective_rpc(
             "init_weight_update_communicator",
-            args=(master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing),
+            args=(master_addr, master_port, rank_offset, world_size, group_name, backend),
         )
 
     async def begin_online_eagle_capture(self, config: Dict[str, Any]):

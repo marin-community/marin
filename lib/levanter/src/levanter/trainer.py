@@ -5,10 +5,12 @@ import atexit
 import copy
 import functools
 import logging as pylogging
+import math
 import os
 import sys
 import typing
 import warnings
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import Path
@@ -42,14 +44,13 @@ from haliax.partitioning import ResourceMapping, named_jit
 from haliax.quantization import QuantizationConfig
 from haliax.types import Scalar
 from jax.experimental import multihost_utils
-from jax.sharding import AxisType, Mesh
+from jax.sharding import AxisType, Mesh, PartitionSpec
 from jax.tree_util import register_dataclass
 from jaxtyping import PRNGKeyArray, PyTree
 from optax import GradientTransformation
 
 import levanter.callbacks
 import levanter.callbacks._metrics
-import levanter.checkpoint
 import levanter.tracker
 import levanter.tracker.wandb
 import levanter.utils.logging
@@ -68,8 +69,10 @@ from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import (
     Checkpointer,
     CheckpointerConfig,
+    CheckpointCandidate,
     CheckpointMetadataProvider,
     CheckpointRetention,
+    discover_checkpoint_candidates,
     is_checkpoint_path,
     load_checkpoint_or_initialize,
 )
@@ -81,7 +84,7 @@ from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
 from levanter.data.loader import _round_to_nearest_multiple
 from levanter.distributed import DistributedConfig
-from levanter.grad_accum import microbatched
+from levanter.grad_accum import microbatched, microbatched_arrays
 from levanter.metrics import Metric, auto_metric_from_name, unwrap_metrics
 from levanter.optim.model_averaging import ModelAveragingConfig
 from levanter.schedule import BatchSchedule, IntSchedule, ScheduleStep, distinct_values, value_at_step
@@ -94,7 +97,7 @@ from levanter.utils.hardware_topology import hardware_topology_summary
 from levanter.utils.jax_utils import zeros_like_tree
 from levanter.utils.mesh import MeshConfig, create_mesh_from_axis_specs
 from levanter.utils.tree_utils import inference_mode
-from levanter.utils.types import ComputeLossFunction, FilterSpec
+from levanter.utils.types import ComputeLossFunction, FilterSpec, LossAux, loss_aux
 
 logger = pylogging.getLogger(__name__)
 
@@ -106,6 +109,121 @@ DEFAULT_JAX_CONFIG: Dict[str, JsonAtom] = {
     "jax_threefry_partitionable": True,
     "jax_softmax_custom_jvp": True,
 }
+
+
+@dataclass(frozen=True)
+class NamedTrainingLayout:
+    """Haliax parameter and computation mappings on a training mesh."""
+
+    mesh: Mesh
+    parameter_mapping: ResourceMapping
+    compute_mapping: ResourceMapping
+
+    def mesh_context(self):
+        return haliax.partitioning.set_mesh(self.mesh)
+
+    def parameter_context(self):
+        return hax.axis_mapping(self.parameter_mapping)
+
+    def compute_context(self):
+        return hax.axis_mapping(self.compute_mapping)
+
+    def jit_step(self, step):
+        return named_jit(
+            step,
+            axis_resources=self.parameter_mapping,
+            out_axis_resources=self.parameter_mapping,
+            donate_args=(True,),
+        )
+
+    def place_step_result(self, result):
+        return hax.shard_with_axis_mapping(result, self.parameter_mapping)
+
+    def place_state(self, state):
+        return hax.shard(state, self.parameter_mapping)
+
+    def loader_mapping(self, _batch_name: str) -> ResourceMapping:
+        return self.compute_mapping
+
+    def microbatch_size(self, config: "TrainerConfig") -> int | None:
+        return config.microbatch_size
+
+    def accumulate(self, grad_fn, size, batch_name, batch, batch_kwargs):
+        axis = _resolve_axis_in_tree((batch, batch_kwargs), batch_name)
+        return (
+            grad_fn
+            if size is None
+            else microbatched(grad_fn, axis, size, self.parameter_mapping, self.compute_mapping)
+        )
+
+
+@dataclass(frozen=True)
+class ExplicitTrainingLayout:
+    """Placement for raw-array training; models own parameter and computation layouts.
+
+    The first positional loss argument after the model is a batch pytree whose
+    nonscalar arrays all lead with the example dimension. Other loss arguments
+    are shared across microbatches except the split RNG key. The first entry of ``batch_spec`` controls
+    example-axis placement in ``Trainer.data_loader`` and microbatch sizing.
+    That loader requires all trailing entries to be ``None``; callers may pass
+    manually feature-sharded batches directly to ``Trainer.train_step``.
+    """
+
+    mesh: Mesh
+    batch_spec: PartitionSpec
+
+    def __post_init__(self):
+        if any(axis_type is not AxisType.Explicit for axis_type in self.mesh.axis_types):
+            raise ValueError("Raw-array training requires explicit mesh axes")
+
+    @property
+    def batch_axes(self):
+        return self.batch_spec[0] if self.batch_spec else None
+
+    def mesh_context(self):
+        return jax.set_mesh(self.mesh)
+
+    def parameter_context(self):
+        return nullcontext()
+
+    def compute_context(self):
+        return nullcontext()
+
+    def jit_step(self, step):
+        return jax.jit(step, donate_argnums=(0,))
+
+    def place_step_result(self, result):
+        return result
+
+    def place_state(self, state):
+        return state
+
+    def loader_mapping(self, batch_name: str) -> ResourceMapping:
+        if any(axis is not None for axis in self.batch_spec[1:]):
+            raise ValueError(
+                "Explicit data loaders only shard the leading example dimension; "
+                "provide feature-sharded batches directly to train_step"
+            )
+        return {batch_name: self.batch_axes or ()}
+
+    def microbatch_size(self, config: "TrainerConfig") -> int | None:
+        if config.per_device_parallelism < 0:
+            return None
+        return config.per_device_parallelism * self.data_axis_size
+
+    @property
+    def data_axis_size(self) -> int:
+        entry = self.batch_axes
+        axes = () if entry is None else (entry,) if isinstance(entry, str) else entry
+        return math.prod(self.mesh.shape[axis] for axis in axes)
+
+    def accumulate(self, grad_fn, size, _batch_name, batch, _batch_kwargs):
+        if len(batch) != 1:
+            raise ValueError("Explicit training accepts one positional batch pytree")
+        return grad_fn if size is None else microbatched_arrays(grad_fn, size)
+
+
+TrainingLayout = NamedTrainingLayout | ExplicitTrainingLayout
 
 
 # A note on the semantics of "step" vs "next_step":
@@ -225,13 +343,13 @@ class WrappedLossFunction:
 
     _raw_fn: ComputeLossFunction
     _mp: jmp.Policy
-    _compute_axis_mapping: ResourceMapping
+    _compute_axis_mapping: ResourceMapping | None
 
     def __init__(
         self,
         raw_fn: ComputeLossFunction,
         mp: jmp.Policy,
-        compute_axis_mapping: ResourceMapping,
+        compute_axis_mapping: ResourceMapping | None,
     ):
         """
         Args:
@@ -244,34 +362,37 @@ class WrappedLossFunction:
         self._compute_axis_mapping = compute_axis_mapping
 
     def __call__(self, model, *batch, **batch_kwargs) -> Tuple[Scalar, Dict[str, Metric]]:
-        """
-        Call the loss function with model casting and axis mapping.
-        Always returns (loss, wrapped_metrics) where metrics are Metric objects.
-        """
-        with hax.axis_mapping(self._compute_axis_mapping):
+        """Return the scalar loss and wrapped metrics."""
+        loss, aux = self.with_aux(model, *batch, **batch_kwargs)
+        return loss, aux.metrics
+
+    def with_aux(self, model, *batch, **batch_kwargs) -> tuple[Scalar, LossAux[dict[str, Metric]]]:
+        """Return the loss, wrapped metrics, and the weight of the loss mean."""
+        with nullcontext() if self._compute_axis_mapping is None else hax.axis_mapping(self._compute_axis_mapping):
             model = self._mp.cast_to_compute(model)
             result = self._raw_fn(model, *batch, **batch_kwargs)
 
         if isinstance(result, tuple) and len(result) == 2:
-            loss, metrics = result
+            loss, aux = result
         else:
-            # Treat scalar return as (loss, {})
             loss = result
-            metrics = {}
+            aux = {}
 
-        if not isinstance(metrics, dict):
-            raise ValueError(f"Expected metrics to be dict, got {type(metrics)}")
+        aux = loss_aux(aux)
+        if not isinstance(aux.metrics, Mapping):
+            raise ValueError(f"Expected a metrics mapping, got {type(aux.metrics)}")
 
         # Auto-wrap plain values into Metric objects
         wrapped_metrics = {}
-        for key, value in metrics.items():
+        for key, value in aux.metrics.items():
             if isinstance(value, Metric):
                 wrapped_metrics[key] = value
             else:
                 # Infer type from name and wrap
                 wrapped_metrics[key] = auto_metric_from_name(key, value)
 
-        return _ensure_scalar(loss.mean()), wrapped_metrics
+        mean_loss = loss.mean() if isinstance(loss, hax.NamedArray) else jnp.mean(loss)
+        return _ensure_scalar(mean_loss), LossAux(wrapped_metrics, aux.weight)
 
 
 class Trainer:
@@ -290,19 +411,30 @@ class Trainer:
         loss_fn: ComputeLossFunction,
         *,
         add_default_hooks: bool = True,
+        layout: TrainingLayout | None = None,
     ):
         """
         Args:
             config:  the trainer config
             optimizer: the optimizer, e.g. `optax.adam(1e-3)` or produced by [levanter.optim.OptimizerConfig][]
-            loss_fn (Callable): the loss function. This should be a function that takes a model and some inputs and returns
-                either a scalar loss, or a tuple of (scalar loss, metrics_dict). The metrics dict will be automatically
-                logged to the tracker with appropriate prefixes (e.g., "train/accuracy", "eval/perplexity").
-                The function should be jit-able and should not have any side effects.
+            loss_fn: a JIT-compatible, side-effect-free function of the model and batch inputs that returns a scalar
+                loss or ``(loss, aux)``. Use a metrics mapping for ``aux``, or a ``LossAux`` with the metrics and the
+                denominator of a weighted mean loss. Metrics are logged with train and evaluation prefixes.
+            layout: Placement for model state and batches. Defaults to the configured Haliax mappings.
         """
         self.hooks = TrainerHooks()
         self.config = config
         self.optimizer = optimizer
+        self._layout = layout
+        if isinstance(layout, ExplicitTrainingLayout):
+            if config.quantization is not None:
+                raise ValueError("Explicit raw-array training does not yet support quantization")
+            shards = config.validated_data_axis_size
+            if shards is not None and shards != layout.data_axis_size:
+                raise ValueError(
+                    f"TrainerConfig initialized batch sizes for {shards} data shards, "
+                    f"but the explicit layout uses {layout.data_axis_size}"
+                )
         self._raw_loss_function = loss_fn
         self._checkpointer: Optional[Checkpointer] = None
         self._xla_dump_upload: Callable[[StepInfo], None] | None = None
@@ -324,15 +456,24 @@ class Trainer:
         self._logged_jaxprs: set[str] = set()
 
     @cached_property
+    def layout(self) -> TrainingLayout:
+        if self._layout is not None:
+            return self._layout
+        return NamedTrainingLayout(
+            self.config.device_mesh, self.config.parameter_axis_mapping, self.config.compute_axis_mapping
+        )
+
+    @cached_property
     def loss_fn(self) -> WrappedLossFunction:
-        """
-        Wrapped loss function that always returns (loss, metrics_dict).
-        Casts the model to compute precision and sets the context axis mapping to compute.
+        """Wrap the loss to return (loss, metrics_dict), casting the model to compute precision.
+
+        Set the compute axis mapping unless an explicit training layout is active.
+        Explicit layouts preserve the caller's current axis-mapping context.
         """
         return WrappedLossFunction(
             self._raw_loss_function,
             self.mp,
-            self.compute_axis_mapping,
+            self.layout.compute_mapping if isinstance(self.layout, NamedTrainingLayout) else None,
         )
 
     @property
@@ -383,15 +524,23 @@ class Trainer:
 
     @property
     def parameter_axis_mapping(self) -> ResourceMapping:
-        return self.config.parameter_axis_mapping
+        if isinstance(self.layout, ExplicitTrainingLayout):
+            raise ValueError("Explicit training layouts have no Haliax parameter mapping")
+        return self.layout.parameter_mapping
 
     @property
     def compute_axis_mapping(self) -> ResourceMapping:
-        return self.config.compute_axis_mapping
+        if isinstance(self.layout, ExplicitTrainingLayout):
+            raise ValueError("Explicit training layouts have no Haliax compute mapping")
+        return self.layout.compute_mapping
 
     @property
     def device_mesh(self) -> Mesh:
-        return self.config.device_mesh
+        return self.layout.mesh
+
+    @property
+    def microbatch_size(self) -> int | None:
+        return self.layout.microbatch_size(self.config)
 
     @property
     def TrainBatch(self):
@@ -399,6 +548,10 @@ class Trainer:
 
     @property
     def EvalBatch(self):
+        if isinstance(self.layout, ExplicitTrainingLayout):
+            return Axis(
+                self.config.batch_axis_name, self.config.per_device_eval_parallelism * self.layout.data_axis_size
+            )
         return self.config.EvalBatch
 
     def __enter__(self):
@@ -407,8 +560,8 @@ class Trainer:
 
         self._cmanagers = [
             levanter.tracker.current_tracker(self.tracker),
-            haliax.partitioning.set_mesh(self.device_mesh),
-            hax.axis_mapping(self.parameter_axis_mapping),
+            self.layout.mesh_context(),
+            self.layout.parameter_context(),
         ]
 
         for cmanager in self._cmanagers:
@@ -472,8 +625,8 @@ class Trainer:
         model_init = _unify_model_and_model_init(model, model_init)
         assert model_init is not None
 
-        # first try to load a full trainer state checkpoint
-        checkpoint_search_paths, load_checkpoint = self.checkpoint_load_plan()
+        checkpoint = self.checkpoint_to_load
+        explicit = isinstance(self.layout, ExplicitTrainingLayout)
 
         def init_state_and_model(model_init, training_key):
             model = model_init()
@@ -490,9 +643,9 @@ class Trainer:
             )
             return state
 
-        if model is not None and not load_checkpoint:
-            # The concrete model is on its target mesh. Avoid a compiled init/merge with
-            # another live copy of its parameters.
+        if (model is not None or explicit) and checkpoint is None:
+            # Explicit model initialization already owns its placement. Avoid a second
+            # compiled initialization/merge that would donate its buffers.
             return init_state_and_model(model_init, training_key)
 
         trainer_state_shape = eqx.filter_eval_shape(init_state_and_model, model_init, training_key)
@@ -500,35 +653,40 @@ class Trainer:
 
         state = load_checkpoint_or_initialize(
             init_state_and_model,
-            checkpoint_search_paths,
-            axis_mapping=self.parameter_axis_mapping,
+            [checkpoint.path] if checkpoint is not None else self.checkpoint_search_paths,
+            discover_latest=False,
+            axis_mapping=self.parameter_axis_mapping if not explicit else None,
             mesh=self.device_mesh,
+            donate_args=not explicit,
             is_checkpointed=saveable_train_state,
-            do_load=load_checkpoint,
+            do_load=checkpoint is not None,
             allow_partial=self.config.allow_partial_checkpoint,
         )(model_init, training_key)
 
         return state
 
-    def checkpoint_load_plan(self) -> tuple[list[str], bool]:
-        """Resolve whether to restore a trainer checkpoint and where to find it."""
-        checkpoint_search_paths = self.checkpoint_search_paths
-        load_checkpoint = self.config.load_checkpoint
-        if load_checkpoint is True and not any(StoragePath(path).exists() for path in checkpoint_search_paths):
-            raise FileNotFoundError(f"Checkpoint search paths do not exist: {checkpoint_search_paths}")
-        elif load_checkpoint is None:
-            load_checkpoint = any(levanter.checkpoint.is_checkpoint_path(path) for path in checkpoint_search_paths)
+    @cached_property
+    def checkpoint_to_load(self) -> CheckpointCandidate | None:
+        """Pin one checkpoint for both model construction and state restoration."""
+        paths = self.checkpoint_search_paths
+        load = self.config.load_checkpoint
+        if load is None:
+            load = any(is_checkpoint_path(path) for path in paths)
+        if not load:
+            source = self.config.initialize_from
+            if source is None:
+                return None
+            if not is_checkpoint_path(source):
+                raise ValueError(f"initialize_from must be a checkpoint path, got {source}")
+            logger.info(f"Initializing from {source}")
+            paths = [source]
 
-        if load_checkpoint is False and self.config.initialize_from is not None:
-            # we're not going to load a checkpoint from this run, so instead we can initialize from a different run
-            logger.info(f"Initializing from {self.config.initialize_from}")
-            load_checkpoint = True
-            checkpoint_path = self.config.initialize_from
-            checkpoint_search_paths = [checkpoint_path]
-            if not is_checkpoint_path(checkpoint_path):
-                raise ValueError(f"initialize_from must be a checkpoint path, got {checkpoint_path}")
-
-        return checkpoint_search_paths, load_checkpoint
+        if not paths:
+            raise ValueError("checkpoint_search_paths must contain at least one path")
+        candidates = discover_checkpoint_candidates(*paths)
+        if not candidates:
+            raise FileNotFoundError(f"No complete checkpoint found in {paths}")
+        return candidates[-1]
 
     @property
     def checkpoint_search_paths(self) -> list[str]:
@@ -712,6 +870,9 @@ class Trainer:
     def data_loader(self, dataset: AsyncDataset[X], batch: Optional[hax.Axis | int] = None) -> DataLoader[X]:
         """Creates a data loader for the given dataset and batch axis.
 
+        Explicit raw-array loading shards only the leading example dimension.
+        For feature-sharded inputs, place batches before calling ``train_step``.
+
         Args:
             dataset (AsyncDataset): the dataset to load
             batch: Optional batch axis or integer batch size. If None, uses the trainer batch axis
@@ -735,7 +896,7 @@ class Trainer:
             batch_size=batch_size,
             max_buffered_batches=128,
             mesh=self.device_mesh,
-            axis_resources=self.compute_axis_mapping,
+            axis_resources=self.layout.loader_mapping(batch_name),
             fetch_batch_size=32,
             batch_axis_name=batch_name,
             allow_nondivisible_batch_size=self.config.allow_nondivisible_batch_size,
@@ -743,47 +904,31 @@ class Trainer:
 
     @cached_property
     def _jit_train_step_fn(self):
-        return named_jit(
-            self._train_step,
-            axis_resources=self.parameter_axis_mapping,
-            out_axis_resources=self.parameter_axis_mapping,
-            donate_args=(True,),
-        )
+        return self.layout.jit_step(self._train_step)
 
     @cached_property
     def _jit_train_step_fn_no_hook(self):
-        return named_jit(
-            functools.partial(self._train_step, _no_hooks=True),
-            axis_resources=self.parameter_axis_mapping,
-            out_axis_resources=self.parameter_axis_mapping,
-            donate_args=(True,),
-        )
+        return self.layout.jit_step(functools.partial(self._train_step, _no_hooks=True))
 
     def _train_step(self, state: S, batch, batch_kwargs, _no_hooks=False) -> TrainStepResult[S]:
         key, new_key = jax.random.split(state.training_key)
         model = inference_mode(state.model, False)
 
         # Returns (loss, grads, wrapped_metrics) where wrapped_metrics is Dict[str, Metric]
-        loss, grads, wrapped_metrics = self._compute_gradients_microbatched(
-            self.loss_fn, model, *batch, **batch_kwargs, key=key
-        )
+        loss, grads, wrapped_metrics = self._compute_gradients_microbatched(model, *batch, **batch_kwargs, key=key)
 
         # Some optimizers need to be able to access the loss function
         def obj_fun(trainable_model):
             model = eqx.combine(trainable_model, state.model)
-            with hax.axis_mapping(self.compute_axis_mapping):
-                model = self.mp.cast_to_compute(model)
-                result = self._raw_loss_function(model, *batch, **batch_kwargs, key=key)
-                # result is (loss, metrics) tuple
-                loss_for_opt, _metrics = result
-                return loss_for_opt.scalar()
+            loss_for_opt, _ = self.loss_fn(model, *batch, **batch_kwargs, key=key)
+            return loss_for_opt
 
         new_state, updates = state.take_step(grads, obj_fun=obj_fun, loss=loss, key=new_key)
-        new_state = hax.shard(new_state, self.parameter_axis_mapping)
+        new_state = self.layout.place_state(new_state)
 
         hook_infos = None
         if not _no_hooks:
-            with hax.axis_mapping(self.parameter_axis_mapping):
+            with self.layout.parameter_context():
                 jit_info: InsideJitInfo = InsideJitInfo(grads=grads, updates=updates)
                 hook_infos = self.hooks.run_jit_hooks(state, jit_info, force=False)
 
@@ -797,35 +942,23 @@ class Trainer:
             loss_metrics=train_metrics,
             hook_infos=hook_infos,
         )
-        return hax.shard_with_axis_mapping(result, self.parameter_axis_mapping)
+        return self.layout.place_step_result(result)
 
-    def _compute_gradients_microbatched(
-        self, loss_fn: WrappedLossFunction, model: M, *batch, **batch_kwargs
-    ) -> Tuple[Scalar, M, Dict[str, Metric]]:
+    def _compute_gradients_microbatched(self, model: M, *batch, **batch_kwargs) -> Tuple[Scalar, M, Dict[str, Metric]]:
         """
         Compute gradients, optionally with microbatching.
         Returns (loss, grads, dict[str, Metric]).
         """
-        Batch = _resolve_axis_in_tree((batch, batch_kwargs), self.config.batch_axis_name)
+        # Only batch inputs should be split; model dimensions can match the batch size.
+        grad_fn = partial(eqx.filter_value_and_grad(self.loss_fn.with_aux, has_aux=True), model)
+        grad_fn = self.layout.accumulate(
+            grad_fn, self.microbatch_size, self.config.batch_axis_name, batch, batch_kwargs
+        )
 
-        # loss_fn always returns (loss, metrics), so has_aux=True
-        # Only batch inputs should be split; raw model dimensions can match the batch size.
-        grad_fn = partial(eqx.filter_value_and_grad(loss_fn, has_aux=True), model)
+        with self.layout.compute_context():
+            (loss, aux), grads = grad_fn(*batch, **batch_kwargs)
 
-        mbs = self.config.microbatch_size
-        if mbs is not None:
-            grad_fn = microbatched(
-                grad_fn,
-                Batch,
-                mbs,
-                self.parameter_axis_mapping,
-                self.compute_axis_mapping,
-            )
-
-        with hax.axis_mapping(self.compute_axis_mapping):
-            (loss, metrics), grads = grad_fn(*batch, **batch_kwargs)
-
-        return loss, grads, metrics
+        return loss, grads, aux.metrics
 
     def write_artifact(self, name: str, artifact: Any, type: Optional[str] = None):
         """Saves an artifact to disk (in the run dir) and logs it to the tracker."""
@@ -1017,6 +1150,7 @@ class TrainerConfig:
         return self.per_device_parallelism * self.data_axis_size
 
     def __post_init__(self):
+        self.validated_data_axis_size: int | None = None
         if self.wandb is not None:
             warnings.warn(
                 "wandb is deprecated. use tracker with type wandb instead",
@@ -1041,6 +1175,7 @@ class TrainerConfig:
             raise RuntimeError("No accelerator found. Please run on a TPU or GPU.")
 
         self._validate_and_set_defaults()
+        self.validated_data_axis_size = self.data_axis_size
 
         id = self._maybe_set_id()
         levanter.utils.logging.init_logging(self.log_dir, f"{id}.log")

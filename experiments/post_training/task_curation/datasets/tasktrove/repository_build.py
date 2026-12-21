@@ -3,17 +3,16 @@
 
 """Deferred repository images and private workspace graders."""
 
+from shellbox.image import DockerBuildContext, TaskResource
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     ResourceGroups,
     ScriptGrader,
-    TaskResource,
     TaskSpec,
     VerifierArtifact,
 )
