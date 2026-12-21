@@ -41,6 +41,7 @@ auth:
     "principal:human-088": user
     "principal:human-080": user
     "principal:human-079": user
+    "principal:human-054": user
   openbao_api_addr: https://openbao.oa.dev
   secret_group_members:
     research:
@@ -170,6 +171,8 @@ user_budgets:
     budget_limit: 0
     max_band: PRIORITY_BAND_SCAVENGER
   # Collaborator Batch ceiling.
-  - user_ids: [principal:human-089]
+  - user_ids:
+      - principal:human-054
+      - principal:human-089
     budget_limit: 0
     max_band: PRIORITY_BAND_BATCH
