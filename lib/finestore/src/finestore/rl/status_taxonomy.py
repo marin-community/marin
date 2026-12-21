@@ -46,9 +46,19 @@ USABLE_SOURCE_STATUSES: frozenset[SourceStatus] = frozenset({SourceStatus.AVAILA
 """Statuses whose committed task release a consumer may select.
 
 ``Available`` clears every admission claim at the pin. ``Drifted`` serves the
-release it committed before its declaration changed; its caveat records what
-changed and which stage the pipeline resumes from.
+release it committed before its declaration changed; its drift record names
+the changed components and the pipeline stage a re-run resumes from.
 """
+
+
+class DriftComponent(StrEnum):
+    """Typed declaration component whose digest changed on a Drifted source."""
+
+    UPSTREAM = "upstream"
+    CONVERTER = "converter"
+    ENV = "env"
+    GRADER = "grader"
+    MODES = "modes"
 
 
 class SourceMethod(StrEnum):
@@ -618,6 +628,35 @@ STATUS_EXPLANATIONS: dict[SourceStatus, ReasonExplanation] = {
 }
 
 
+DRIFT_COMPONENT_EXPLANATIONS: dict[DriftComponent, ReasonExplanation] = {
+    DriftComponent.UPSTREAM: ReasonExplanation(
+        label="Upstream",
+        meaning="The upstream dataset pin or revision changed.",
+        clears="Re-running from license check and archiving the new upstream pin.",
+    ),
+    DriftComponent.CONVERTER: ReasonExplanation(
+        label="Converter",
+        meaning="The source converter or declaration changed.",
+        clears="Re-converting and re-committing the task release.",
+    ),
+    DriftComponent.ENV: ReasonExplanation(
+        label="Environment",
+        meaning="The execution environment specification changed.",
+        clears="Rebuilding the environment and re-running downstream checks.",
+    ),
+    DriftComponent.GRADER: ReasonExplanation(
+        label="Grader",
+        meaning="The grader implementation or configuration changed.",
+        clears="Re-running runtime checks, QC, decontamination, and commit.",
+    ),
+    DriftComponent.MODES: ReasonExplanation(
+        label="Modes",
+        meaning="The pipeline execution mode or policy tier changed.",
+        clears="Re-running from the affected stage through commit.",
+    ),
+}
+
+
 STAGE_EXPLANATIONS: dict[PendingStage, ReasonExplanation] = {
     PendingStage.INTAKE_QUEUED: ReasonExplanation(
         label="Intake queued",
@@ -789,6 +828,9 @@ def taxonomy_tables(requirement_values: Sequence[str]) -> dict[str, Any]:
     """
     return {
         "status": {status.value: item.model_dump(mode="json") for status, item in STATUS_EXPLANATIONS.items()},
+        "drift-component": {
+            component.value: item.model_dump(mode="json") for component, item in DRIFT_COMPONENT_EXPLANATIONS.items()
+        },
         "stage": {stage.value: item.model_dump(mode="json") for stage, item in STAGE_EXPLANATIONS.items()},
         "reason": {
             reason.value: {**item.model_dump(mode="json"), **REASON_ROUTES[reason].model_dump(mode="json")}
