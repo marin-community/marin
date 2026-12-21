@@ -17,7 +17,7 @@ import pytest
 import haliax as hax
 from haliax import Axis
 from haliax.partitioning import ResourceAxis, set_mesh
-from haliax.quantization import apply_updates, partition_for_grad_overwrite
+from levanter.gradients import apply_updates, partition_for_grad_overwrite
 from haliax.jax_utils import is_jax_array_like
 from jax.sharding import Mesh
 from safetensors import safe_open
