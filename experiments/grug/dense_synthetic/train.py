@@ -42,7 +42,8 @@ from levanter.callbacks.profiler import ProfileOptionsConfig, ProfilerConfig, Xp
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import NamedLmDataset
-from levanter.data.text.examples import GrugLmExample, grug_lm_example_from_named
+from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.named_examples import grug_lm_example_from_named
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import GrugAttentionImplementation
 from levanter.models.lm_model import LmExample

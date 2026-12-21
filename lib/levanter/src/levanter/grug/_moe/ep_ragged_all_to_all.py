@@ -33,7 +33,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Bool, Float, Int
 
-from haliax.nn.ragged_dot import ragged_dot
+from levanter.kernels.ragged_dot import ragged_dot
 from levanter.grug._moe.common import (
     _assignment_validity,
     _deinterleave_gate_up,
