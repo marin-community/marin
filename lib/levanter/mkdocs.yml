@@ -109,6 +109,7 @@ nav:
       - 'reference/Array-Stacked.md'
       - 'reference/Layers.md'
       - 'reference/Native-Llama.md'
+      - 'reference/Quantization.md'
       - 'reference/Native-Model-Sharding.md'
       - "reference/Data-Formats.md"
       - 'reference/Trackers.md'
