@@ -364,7 +364,7 @@ def test_branch_worker_commits_when_spec_commit_is_on_main_and_records_worker_pr
     fixture_dir = tmp_path / "fixtures"
     write_jsonl_fixture(fixture_dir, [{"id": "t1", "prompt": "1+1?", "answer": "2"}])
     db = LocalAtlasDb(str(tmp_path / "atlas.db"))
-    store = LocalObjectStore(str(tmp_path / "store"))
+    store = LocalObjectStore(tmp_path / "store")
     spec = make_source(source_id="demo/on-main", repo="demo/on-main", spec_commit_sha=main_sha)
     deps = make_per_source_deps(
         store=store,
@@ -404,7 +404,7 @@ def test_commit_db_refuses_spec_commit_not_on_main(
     fixture_dir = tmp_path / "fixtures"
     write_jsonl_fixture(fixture_dir, [{"id": "t1", "prompt": "1+1?", "answer": "2"}])
     db = LocalAtlasDb(str(tmp_path / "atlas.db"))
-    store = LocalObjectStore(str(tmp_path / "store"))
+    store = LocalObjectStore(tmp_path / "store")
     spec = make_source(source_id="demo/off-main", repo="demo/off-main", spec_commit_sha=branch_sha)
     deps = make_per_source_deps(
         store=store,
