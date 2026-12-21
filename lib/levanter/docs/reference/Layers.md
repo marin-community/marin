@@ -1,6 +1,6 @@
 # Levanter layers
 
-Layers are Equinox modules. Parameter arrays are PyTree leaves. Use static
+Layers are [Equinox modules](https://docs.kidger.site/equinox/api/module/module/). Parameter arrays are PyTree leaves. Use static
 fields for shape and placement information needed during tracing. A static
 `init` method builds the parameters and returns the module. Pass a PRNG key
 for random initialization.

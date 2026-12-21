@@ -1,9 +1,10 @@
 # grafana
 
 > **Status:** Grafana runs on CoreWeave `cw-us-east-02a` (namespace `grafana`)
-> from [`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). It has no public URL
-> at this time. To open it, run
-> `kubectl --context marin-gpu_US-EAST-02A -n grafana port-forward svc/grafana 8080:8080`.
+> from [`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). Open it at
+> https://grafana.oa.dev after the first exposure steps in [Access](#access).
+> Grafana accepts only requests with a Cloudflare Access JWT, so a port-forward
+> gets 401.
 > Slack delivery is off until the token in `secret/grafana/slack-alerts` exists.
 
 The Marin infra dashboard: Grafana plus a bridge that fronts four sources for its
@@ -809,6 +810,7 @@ enter Pulumi or Git.
 | `CW_READ_TOKEN` | `secret/grafana/cw-read-token` | CoreWeave k8s APIs |
 | `COREWEAVE_OBSERVE_TOKEN` | `secret/grafana/coreweave-observe` | `coreweave-observe` Prometheus datasource (Observability Viewer role) |
 | `SLACK_ALERTS_BOT_TOKEN` | `secret/grafana/slack-alerts` (optional) | Slack contact points |
+| `GRAFANA_EDITOR_EMAILS` | `secret/grafana/editors` (optional) | Editor role (see [Access](#access)) |
 
 Each OpenBao key has the same name as its env var. Store a value from stdin, for
 example `bao kv put secret/grafana/cw-read-token CW_READ_TOKEN=-`. The pod does
@@ -819,8 +821,13 @@ running pod keeps its old environment, so restart Grafana after the sync:
 `kubectl --context marin-gpu_US-EAST-02A -n grafana rollout restart deploy/grafana`.
 A restart removes silences and notification state.
 
-`CW_READ_TOKEN` is an org-wide CoreWeave API token minted with only the `read`
-role (CKS binds it to the built-in `view` ClusterRole). Because the built-in
+A CoreWeave API token gets all IAM roles of the user that makes it. The Create
+Token dialog has no role field. Thus make `CW_READ_TOKEN` and
+`COREWEAVE_OBSERVE_TOKEN` from the dedicated CoreWeave user
+`coreweave-observer@openathena.ai`, whose IAM policy has only viewer roles. Do
+not make them from the account of a person. The Managed Auth username of a token
+is `cwtoken-<user id>-<token name>`, in the group `read` (CKS binds it to the
+built-in `view` ClusterRole). Because the built-in
 role omits Nodes and the NodePool CRD, the CoreWeave Pulumi stacks bind each
 Managed Auth username in `provisioning.coreweave.grafana_observer_rbac` to
 `marin-grafana-node-reader`. Keep both the old and new `cwtoken-…` usernames in
@@ -836,8 +843,8 @@ cd marin-infra-panel
 npm ci
 npm run typecheck && npm run lint && npm run test:ci && npm run build
 docker build -t marin-grafana .
-docker run --rm -p 3000:8080 -e PORT=8080 marin-grafana
-# → http://localhost:3000 (without an IAP identity header, anonymous Viewer; panels need VPC access to finelog)
+docker run --rm -p 3000:8080 -e PORT=8080 -e GF_AUTH_ANONYMOUS_ENABLED=true marin-grafana
+# → http://localhost:3000 (anonymous Viewer, local only; panels need VPC access to finelog)
 ```
 
 No alerting credentials are needed to start.
@@ -869,12 +876,17 @@ commits on `main` thus have no Grafana image.
 
 To deploy:
 
-1. Make sure that OpenBao has the 2 required secrets. Without them, the new pod
-   cannot start, and `strategy: Recreate` stops the old pod first.
+1. Make sure that OpenBao has the 2 required secrets, and that the Grafana
+   database `marin-postgres` ([`infra/postgres`](../postgres/README.md)) runs.
+   Without them, the new pod cannot start, and `strategy: Recreate` stops the
+   old pod first. If `secret/grafana/slack-alerts` exists, the deploy also
+   starts Slack delivery.
 
    ```bash
    bao kv metadata get secret/grafana/cw-read-token >/dev/null
    bao kv metadata get secret/grafana/coreweave-observe >/dev/null
+   kubectl --context marin-gpu_US-EAST-02A -n postgres \
+     get clusters.postgresql.cnpg.io marin-postgres
    ```
 
 2. Pin the image from the last successful `grafana-image` run on `main`, and
@@ -893,14 +905,15 @@ To deploy:
    ```
 
 3. Wait 10 minutes (2 evaluations of the 5-minute rule groups). Then list each
-   rule whose last evaluation failed:
+   rule whose last evaluation failed. Grafana accepts only requests with an
+   Access JWT, so send the request through `grafana.oa.dev`:
 
    ```bash
-   kubectl --context marin-gpu_US-EAST-02A -n grafana port-forward deploy/grafana 3000:8080 &
-   sleep 3
-   curl -sS http://localhost:3000/api/prometheus/grafana/api/v1/rules \
+   cloudflared access login https://grafana.oa.dev
+   CF_TOKEN="$(cloudflared access token -app=https://grafana.oa.dev)"
+   curl -sS --header "cf-access-token: ${CF_TOKEN}" \
+     https://grafana.oa.dev/api/prometheus/grafana/api/v1/rules \
      | jq -r '.data.groups[].rules[] | select(.health == "error") | "\(.name)\t\(.lastError)"'
-   kill %1
    ```
 
    The check passes when the output is empty. The 4 CoreWeave storage rules send
@@ -917,12 +930,51 @@ never duplicates across parallel instances. Local SQLite state lives on an
 `emptyDir` mounted at `GF_PATHS_DATA` (`/var/lib/grafana-data`) rather than NFS.
 Each restart thus removes silences and notification state.
 
-The container grants each request with a `Cf-Access-Authenticated-User-Email`
-header the `Editor` role, and anonymous users get `Viewer`. Thus keep Grafana
-private (port-forward only) until it verifies the Cloudflare Access JWT.
-
 *(The inactive GCP Cloud Run Pulumi project in `infra/grafana/Pulumi.yaml` keeps
 its state backend disabled.)*
+
+### Access
+
+Cloudflare proxies `grafana.oa.dev` to the Traefik Ingress `grafana`. The
+Middleware `grafana-cloudflare-only` admits only Cloudflare edge addresses. The
+Cloudflare Access application `Marin Grafana` admits `@openathena.ai` accounts
+and adds a signed JWT to each request (`Cf-Access-Jwt-Assertion`). Grafana
+verifies the signature, the issuer, and the AUD tag of the application
+(`GF_AUTH_JWT_*` in the manifest). A request without a valid JWT gets 401. There
+is no anonymous access and no login form.
+
+At each login, Grafana gives the Editor role to each email in
+`GRAFANA_EDITOR_EMAILS` (`secret/grafana/editors`) and Viewer to all other users.
+Write the list as comma-separated lowercase emails. An entry that is not a
+lowercase email stops the container. Restart Grafana after a change to the list:
+
+```bash
+printf '%s' 'ops@openathena.ai,oncall@openathena.ai' \
+  | bao kv put secret/grafana/editors GRAFANA_EDITOR_EMAILS=-
+```
+
+To put Grafana on `grafana.oa.dev` the first time:
+
+1. Apply the manifest (see [Deploy](#deploy)). Wait until the DNS-01
+   certificate is ready:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n grafana wait certificate/grafana-tls \
+     --for=condition=Ready --timeout=10m
+   ```
+
+2. Point the `grafana` DNS record at Traefik: a proxied CNAME to
+   `control-plane.208261-marin-gpu.coreweave.app`. `infra/control-plane` owns
+   this record behind `enableGrafanaCutover`. On `cw-us-east-02a` the flag is
+   `true`, and the record is in the stack state.
+3. Open https://grafana.oa.dev and log in. Then make sure that a request that
+   does not go through Cloudflare gets 403 from the allowlist:
+
+   ```bash
+   curl -sS -o /dev/null -w '%{http_code}\n' \
+     --resolve "grafana.oa.dev:443:$(dig +short control-plane.208261-marin-gpu.coreweave.app)" \
+     https://grafana.oa.dev/api/health
+   ```
 
 ## Adding a dashboard
 

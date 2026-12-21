@@ -121,7 +121,7 @@ def select_controls(controls: Sequence[Control], replay: Callable[[Control], Gra
 def select_reply_controls(
     controls: Sequence[Control], replay: Callable[[Control], GradeResult]
 ) -> tuple[SelectionResult, bool]:
-    """Select reply-only controls without losing their original archive indices."""
+    """Select controls with original archive indices and report whether any file candidates were skipped."""
     indices = [i for i, control in enumerate(controls) if not control.candidate.files]
     selected = select_controls([controls[i] for i in indices], replay)
     pair = selected.controls

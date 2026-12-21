@@ -14,7 +14,7 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import UnsupportedMachineSpec
 from taskcompendium.grading_result import GradeResult
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import CONVERSATION_ANSWERS, AnswerType, TaskSpec, TextMessage, grades_in_process
+from taskcompendium.models import TaskSpec, TextMessage, grades_in_process
 from taskcompendium.pipeline.controls import replay_control_reply, run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -37,7 +37,11 @@ from experiments.post_training.task_curation.taskforge_control_backfill import (
     match_indexed_workpiece,
 )
 from experiments.post_training.task_curation.taskforge_control_selection import SelectionStatus, select_reply_controls
-from experiments.post_training.task_curation.taskforge_release_controls import CONTROLS_COLUMN, released_task_payload
+from experiments.post_training.task_curation.taskforge_release_controls import (
+    CONTROLS_COLUMN,
+    released_task_payload,
+    supports_authored_replies,
+)
 
 REPAIR_ID = "taskforge.missing-authored-controls"
 REPAIR_VERSION = "1"
@@ -138,7 +142,7 @@ def repair_missing_authored_controls(
     records_root: str | None = None,
     inventory: Sequence[Mapping[str, Any]] = (),
 ) -> TaskforgeRepairResult:
-    """Apply and verify one finding, with no writer, publication, or pin mutation."""
+    """Return a repair receipt and a replacement row only if both controls verify."""
     evidence_sha256 = None
 
     def result(status: RepairStatus, reason: str, repaired: RawRow | None = None) -> TaskforgeRepairResult:
@@ -165,7 +169,7 @@ def repair_missing_authored_controls(
     try:
         pinned = _resolve_archive(row, records_root, inventory)
         task = pinned.task
-        if task.answer_type not in CONVERSATION_ANSWERS or task.answer_type == AnswerType.NATIVE_ACTION:
+        if not supports_authored_replies(task.answer_type):
             return result(RepairStatus.UNSUPPORTED, "answer_type")
         archive = decode_archived_controls(
             pinned.pointer, read_archive(pinned.pointer.uri), pinned_record_sha256=pinned.record_sha256
@@ -182,9 +186,7 @@ def repair_missing_authored_controls(
 
     def replay(control: Control) -> GradeResult:
         submission = Reply(TextMessage(role="assistant", content=control.candidate.reply))
-        return replay_control_reply(
-            task, submission, open_machines=open_machines, memory_mb=TASKFORGE_CONTROLS.memory_mb
-        )
+        return replay_control_reply(task, submission, controls=TASKFORGE_CONTROLS, open_machines=open_machines)
 
     try:
         selected, skipped_files = select_reply_controls(archive.controls, replay)

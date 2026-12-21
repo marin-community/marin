@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from shellbox.image import TaskResource
+from taskcompendium.models import CONVERSATION_ANSWERS, AnswerType
 from taskcompendium.pipeline.repair_records import SHA256
 
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN
@@ -17,6 +18,11 @@ from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 
 CONTROLS_COLUMN = "controls"
 type NegativeOutcome = Literal["no_credit", "rejected"]
+
+
+def supports_authored_replies(answer_type: AnswerType) -> bool:
+    """Whether a released answer type can be checked with an authored reply alone."""
+    return answer_type in CONVERSATION_ANSWERS and answer_type != AnswerType.NATIVE_ACTION
 
 
 class ReleaseSubmission(BaseModel):

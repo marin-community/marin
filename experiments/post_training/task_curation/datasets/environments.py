@@ -133,9 +133,13 @@ CURRICULUM_EASY_TEST_IMPORTS = (
     # TaskTrove curriculum-easy tests need these imports. The pins predate EXCLUDE_NEWER
     # and resolve to the same versions on Linux aarch64 and x86_64, so both use one lock.
     "boto3==1.43.108",
+    "gensim==4.4.0",  # the whatlies language task (5e030af33c00) imports it
+    "pscript==0.8.1",  # the bokeh-like FuncTickFormatter task (02ba41a8ce8a) compares py2js output
     "pyarrow==26.0.0",
     "pytest-asyncio==1.4.0",
+    "rasterio==1.5.2",  # the rio_cogeo task (55c14d5b441d)
     "shapely==2.2.0",
+    "spacy==3.8.16",  # the medspacy task (cb0200d0d3c2)
     "tensorflow==2.21.0",
     "torch==2.14.1",
     "vcrpy==8.3.0",

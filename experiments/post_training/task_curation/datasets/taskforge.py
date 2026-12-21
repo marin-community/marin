@@ -21,7 +21,6 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
-    AnswerType,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
@@ -55,6 +54,7 @@ from experiments.post_training.task_curation.taskforge_release_controls import (
     CONTROLS_COLUMN,
     decode_release_controls,
     released_task_payload,
+    supports_authored_replies,
 )
 
 CONVERTER_VERSION = "5"
@@ -100,12 +100,7 @@ def authored_pair(task: TaskSpec, data: Mapping[str, Any]) -> AuthoredControlPai
     if not isinstance(payload, str):
         raise ValueError("authored controls must be a serialized document")
     pair = decode_release_controls(payload, task_payload=task_payload, runtime_payload=runtime_payload)
-    if (
-        task.answer_type not in CONVERSATION_ANSWERS
-        or task.answer_type == AnswerType.NATIVE_ACTION
-        or pair.golden.files
-        or pair.negative.files
-    ):
+    if not supports_authored_replies(task.answer_type) or pair.golden.files or pair.negative.files:
         # Do not drop workspace files or reinterpret them as replies.
         raise UnsupportedAuthoredControls("authored replay currently supports reply-only controls")
     return AuthoredControlPair(

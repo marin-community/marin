@@ -132,8 +132,8 @@ class Controls:
     expected partial reward. When neither callable supplies a submission,
     the task is graded on an empty submission, which must score zero; a sandbox grader grades it in
     a fresh grading machine. ``authored(task, data)`` can supply a private row-specific pair instead
-    of those fallbacks. ``memory_mb`` sizes each fresh grading machine. Judge-graded tasks use the
-    campaign's explicit remote judge connection rather than a network-denied grading machine.
+    of those fallbacks. Judge-graded tasks use the campaign's explicit remote judge connection
+    rather than a network-denied grading machine.
     """
 
     golden: Callable[[TaskSpec], ControlSubmission | None] | None = None
@@ -141,6 +141,8 @@ class Controls:
     memory_mb: int = DEFAULT_CONTROL_MEMORY_MB
     """Memory requested for image and simulated controls. Native package controls use the worker's limits."""
     negative_reward: Callable[[TaskSpec], float] | None = None
+    storage_mb: int | None = None
+    """Default disk size in MiB for image-backed task and grader machines. None uses the backend default."""
     authored: Callable[[TaskSpec, Mapping[str, Any]], AuthoredControlPair | None] | None = None
 
 

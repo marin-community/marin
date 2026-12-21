@@ -16,7 +16,7 @@ import pytest
 from huggingface_hub import RepoFile
 from huggingface_hub.errors import HfHubHTTPError
 from levanter.compat.hf_export import HFShardRecord
-from levanter.grug.grug_moe import ShadowExperts
+from levanter.grug.grug_moe import OverflowRounds, ShadowExperts
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from safetensors.numpy import save_file
 
@@ -225,7 +225,10 @@ def upload_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(upload_hf, "snapshot_download", tokenizer_download)
 
     def build(dtype=jnp.bfloat16, *, shards=2):
+        # Match manifests pinned before the model had these transport fields.
         encoded = draccus.encode(config)
+        del encoded["model"]["shadow_experts"]
+        del encoded["model"]["overflow_rounds"]
         request = {
             "export_version": EXPORT_VERSION,
             "implementation": "cpu",
@@ -391,10 +394,14 @@ def test_upload_resumes_an_interrupted_second_batch_without_rewriting_identity(u
     assert reused["weights_commit"] == result["weights_commit"] and len(hub.snapshots) == commits
 
 
-def test_upload_accepts_an_export_whose_model_config_gained_shadow_experts(upload_fixture):
+def test_upload_accepts_exports_pinned_before_shadow_and_overflow(upload_fixture):
     build, hub = upload_fixture
     config = build()
-    model = dataclasses.replace(config.export.model, shadow_experts=ShadowExperts(count=2, rows_per_token=1.0))
+    model = dataclasses.replace(
+        config.export.model,
+        shadow_experts=ShadowExperts(count=2, rows_per_token=1.0),
+        overflow_rounds=OverflowRounds(rows_per_token=4),
+    )
     config = dataclasses.replace(config, export=dataclasses.replace(config.export, model=model))
     result = upload_hf.upload(config, clock=hub.clock.time, wait=hub.clock.wait)
     assert result["weights_commit"] in hub.snapshots

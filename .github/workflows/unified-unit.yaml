@@ -356,6 +356,14 @@ jobs:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+      - name: Install worker Pi
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pi" @earendil-works/pi-coding-agent@0.87.0
+          test -x "$RUNNER_TEMP/pi/node_modules/.bin/pi"
+          echo "$RUNNER_TEMP/pi/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Test rollout execution and private grading
         run: >-
           uv run --package marin-rolloutengine --frozen --group test pytest
