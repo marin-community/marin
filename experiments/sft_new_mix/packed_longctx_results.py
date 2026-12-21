@@ -8,11 +8,12 @@ from collections import defaultdict
 
 import click
 from evalrecords.policy_runs import PolicyRunId
-from evalrecords.records import CW_RECORDS_PREFIX, EvalRunRecord, read_record
-from evalrecords.rollout_results import score_curated_record, terminal_attempts
+from evalrecords.records import CW_RECORDS_PREFIX, EvalRunRecord, RunStatus, read_record
+from evalrecords.rollout_results import SCORED_OUTCOMES, benchmark_scores, score_curated_record, terminal_attempts
 from finestore.eval import ARCHIVE_SAMPLES_TABLE
 from finestore.store import DataStore
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from taskcompendium.evaluation.spec import SummaryKind, TrialAggregation
 
 from experiments.sft_new_mix.packed_longctx_evals import EVAL_COMMIT, GROUPS, MODEL_NAMES
 
@@ -22,6 +23,9 @@ MODELS = {
     **MODEL_NAMES,
 }
 MODEL_LABELS = {"packed": "Packed", "pooled-nmax": "Pooled nmax", "longctx": "Long-context swap", "eot": "10/05 EOT"}
+TRIVIAQA_POLICY = "marin-2026-11-20-trial"
+TRIVIAQA_MODELS = frozenset(MODELS[label] for label in ("packed", "longctx", "eot"))
+TRIVIAQA_VERDICT_ERROR = "Cannot read reward file: /app/verdict.json"
 ATTEMPT_COLUMNS = ("dataset", "source_row", "task_id", "trial", "retry", "phase", "stop_reason", "prompt_tokens")
 MRCR_BOUNDS = (16_384, 32_768, 65_536)
 MRCR_BUCKETS = ("0-16k", "16k-32k", "32k-64k", "64k-131k")
@@ -40,23 +44,93 @@ LONG_COT = (
 )
 
 
-def find_records(model: str, policy: str) -> dict[str, tuple[str, EvalRunRecord]]:
-    """Find the latest successful same-policy, same-runtime records for a model."""
+def find_records(
+    model: str, policy: str, *, include_failed_triviaqa: bool = False
+) -> dict[str, tuple[str, EvalRunRecord]]:
+    """Select records for this model, preferring successful attempts."""
     prefix = f"policy-{policy}-{model}-"
-    records: dict[str, tuple[int, str, EvalRunRecord]] = {}
+    include_failed_triviaqa = include_failed_triviaqa and policy == TRIVIAQA_POLICY and model in TRIVIAQA_MODELS
+    records = {}
     for path in StoragePath(prefix_join(CW_RECORDS_PREFIX, f"{prefix}*/record.json")).glob():
         run_id = StoragePath(path).parent.name
         parsed = PolicyRunId.try_parse(run_id)
         if parsed is None or parsed.commit != EVAL_COMMIT[:12]:
             continue
         record = read_record(str(path))
-        if record.status.value != "succeeded" or record.model.name != model:
-            continue
         name = record.evaluation.name
+        succeeded = record.status == RunStatus.SUCCEEDED
+        eligible_failure = include_failed_triviaqa and name == "triviaqa" and record.status == RunStatus.FAILED
+        if record.model.name != model or not (succeeded or eligible_failure):
+            continue
+        rank = (succeeded, parsed.attempt, record.created_at)
         previous = records.get(name)
-        if previous is None or (parsed.attempt, record.created_at) > (previous[0], previous[2].created_at):
-            records[name] = parsed.attempt, str(path), record
+        if previous is None or rank > previous[0]:
+            records[name] = rank, str(path), record
     return {name: (path, record) for name, (_, path, record) in records.items()}
+
+
+def measure_fail_closed_triviaqa(record: EvalRunRecord) -> dict[str, object] | None:
+    """Seal trial-policy TriviaQA per #10197 when only capped completions lack a verdict."""
+    parsed = PolicyRunId.try_parse(record.run_id)
+    model = record.model.name
+    if (
+        parsed is None
+        or parsed.commit != EVAL_COMMIT[:12]
+        or model not in TRIVIAQA_MODELS
+        or not parsed.base.startswith(f"policy-{TRIVIAQA_POLICY}-{model}-triviaqa-")
+        or record.evaluation.name != "triviaqa"
+        or record.status != RunStatus.FAILED
+    ):
+        return None
+
+    view = DataStore(record.results_path).read_view()
+    attempts = terminal_attempts(view, columns=(*ATTEMPT_COLUMNS, "outcome", "error"))
+    ungraded = [row for row in attempts.values() if row["outcome"] not in SCORED_OUTCOMES]
+    if not ungraded or any(
+        row["outcome"] != "infra_error"
+        or row["stop_reason"] != "length"
+        or TRIVIAQA_VERDICT_ERROR not in (row["error"] or "")
+        for row in ungraded
+    ):
+        return None
+
+    summary = benchmark_scores(view)["triviaqa"]
+    coverage = summary.coverage
+    metric_name = summary.protocol.primary_metric
+    metric = next(metric for metric in summary.protocol.metrics if metric.name == metric_name)
+    total = len(attempts)
+    zeroed = len(ungraded)
+    if (
+        coverage.n_attempted != total
+        or coverage.n_scored + zeroed != total
+        or coverage.errors != {"infra_error": zeroed}
+        or coverage.n_scored * 10 < total * 9
+        or coverage.n_correct is None
+        or summary.protocol.summary != SummaryKind.MEAN
+        or metric.trial_aggregation == TrialAggregation.MAX
+        or metric_name != "exact_match,strict_answer"
+    ):
+        return None
+
+    score = coverage.n_correct / total
+    adjusted_coverage = coverage.model_copy(update={"n_scored": total, "errors": {}})
+    return {
+        "run_id": record.run_id,
+        "metrics": {"triviaqa": {metric_name: score}},
+        "primary_metrics": {"triviaqa": {"metric": metric_name, "value": score}},
+        "coverage": {"triviaqa": adjusted_coverage.model_dump(mode="json")},
+        "terminal_trials": total,
+        "reported_stop_reasons": sum(row["stop_reason"] is not None for row in attempts.values()),
+        "length_stops": sum(row["stop_reason"] == "length" for row in attempts.values()),
+        "fail_closed": {
+            "rule": "#10197",
+            "archive_status": record.status.value,
+            "graded_trials": coverage.n_scored,
+            "zero_scored_trials": zeroed,
+            "applied_score": 0,
+            "reason": "Length-stopped completion with missing grader verdict",
+        },
+    }
 
 
 def measure(record: EvalRunRecord) -> dict[str, object]:
@@ -124,6 +198,11 @@ def result_cell(record: dict, packed: dict | None = None) -> str:
     if denominator:
         stops = record["length_stops"]
         details.append(f"{stops}/{denominator} length stops ({stops / denominator:.1%})")
+    if treatment := record.get("fail_closed"):
+        details.append(
+            f"{treatment['graded_trials']:,}/{record['terminal_trials']:,} graded, "
+            f"{treatment['zero_scored_trials']} missing verdict(s) scored zero per {treatment['rule']}"
+        )
     trace = record.get("trace_loops")
     if trace and trace["inspected_traces"]:
         loops, inspected = trace["loop_traces"], trace["inspected_traces"]
@@ -192,6 +271,13 @@ def comparison_markdown(data: dict, models: list[str]) -> str:
             lines.append(f"| {policy} / {name} | {' | '.join(record_cells(by_model))} |")
     lines.extend(("", "Dashes mark unavailable results. Δ is the difference from Packed under the same policy."))
     if any(
+        "fail_closed" in record for policy in data.values() for records in policy.values() for record in records.values()
+    ):
+        lines.append(
+            "Under #10197, trial-policy TriviaQA scores eligible length-stopped trials with missing grader verdicts "
+            "as zero. The denominator includes those trials. Sealing requires at least 90% grader coverage."
+        )
+    if any(
         "trace_loops" in record for policy in data.values() for records in policy.values() for record in records.values()
     ):
         lines.append(
@@ -205,7 +291,7 @@ def comparison_markdown(data: dict, models: list[str]) -> str:
 @click.command()
 @click.option("--output", required=True)
 @click.option("--markdown", help="Write a Markdown comparison beside the full metrics receipt.")
-@click.option("--require-longctx", is_flag=True, help="Fail if a variant evaluation has no successful record.")
+@click.option("--require-longctx", is_flag=True, help="Require all 48 reportable long-context swap evaluations.")
 @click.option("--require-eot", is_flag=True, help="Include the EOT arm and check that it has all 48 evaluations.")
 def main(output: str, markdown: str | None, require_longctx: bool, require_eot: bool) -> None:
     """Write an aggregate comparison receipt for all available policy results."""
@@ -214,18 +300,21 @@ def main(output: str, markdown: str | None, require_longctx: bool, require_eot: 
     for policy, groups in GROUPS.items():
         expected = {name for group in groups for name in group.split(",")}
         for label, model in models.items():
-            records = find_records(model, policy)
+            records = find_records(model, policy, include_failed_triviaqa=True)
             for name in sorted(expected & records.keys()):
                 path, record = records[name]
-                summary = {"record_path": path, **measure(record)}
-                data.setdefault(policy, {}).setdefault(label, {})[name] = summary
-                if "mrcr_prompt_buckets" in summary:
+                summary = (
+                    measure(record) if record.status == RunStatus.SUCCEEDED else measure_fail_closed_triviaqa(record)
+                )
+                if summary is None:
+                    continue
+                data.setdefault(policy, {}).setdefault(label, {})[name] = {"record_path": path, **summary}
+                if "mrcr_prompt_buckets" in summary or "fail_closed" in summary:
                     identity = {"policy": policy, "model": label, "eval": name}
-                    click.echo("packed_longctx_mrcr " + json.dumps({**identity, **summary}))
-            click.echo(f"{policy} {label}: {len(expected & records.keys())}/{len(expected)} recorded")
-    StoragePath(output).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
-    if markdown is not None:
-        StoragePath(markdown).write_text(comparison_markdown(data, list(models)))
+                    kind = "fail_closed" if "fail_closed" in summary else "mrcr"
+                    click.echo(f"packed_longctx_{kind} " + json.dumps({**identity, **summary}))
+            reported = len(data.get(policy, {}).get(label, {}))
+            click.echo(f"{policy} {label}: {reported}/{len(expected)} recorded")
     required = [name for name, enabled in (("longctx", require_longctx), ("eot", require_eot)) if enabled]
     incomplete = [
         f"{policy}/{name}"
@@ -234,7 +323,10 @@ def main(output: str, markdown: str | None, require_longctx: bool, require_eot: 
         if len(data.get(policy, {}).get(name, {})) != sum(len(group.split(",")) for group in groups)
     ]
     if incomplete:
-        raise click.ClickException(f"The receipt is partial. Missing evaluations for {', '.join(incomplete)}.")
+        raise click.ClickException(f"Missing evaluations for {', '.join(incomplete)}.")
+    if markdown is not None:
+        StoragePath(markdown).write_text(comparison_markdown(data, list(models)))
+    StoragePath(output).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 if __name__ == "__main__":
