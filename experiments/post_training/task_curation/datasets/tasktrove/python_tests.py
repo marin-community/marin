@@ -12,6 +12,7 @@ environment.
 from dataclasses import dataclass, field, replace
 
 from finestore.rl.curation import huggingface_dataset_url
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt, LicenseSourcePin
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, NormalizedTask, RawRow
@@ -222,6 +223,39 @@ SOURCES = {
             origin=SourceOrigin.TASKTROVE,
             family="unit-test-gen",
             tags=("agentic", "multi-turn", "language:python"),
+            license_receipt=LicenseReceipt(
+                source_id="TaskTrove:DCAgent__exp_rpt_curriculum-easy",
+                dataset_id="open-athena/task-trove-curriculum-easy-qc-20261215-v1",
+                revision="02b5efb80f2cb814a42a3d1cdb148d1d7ac0657f",
+                resolved_at="2026-12-21T22:02:44+00:00",
+                resolver_version=LICENSE_RESOLVER_VERSION,
+                evidence=[
+                    LicenseEvidence(
+                        url="https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md",
+                        kind="dataset_card",
+                        sha256="a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+                        license_ids=["apache-2.0"],
+                        quoted_lines=["L4: license: apache-2.0"],
+                    ),
+                ],
+                bundled_third_party=True,
+                model_generated_outputs=True,
+                resolved_source=LicenseSourcePin(
+                    dataset_id="open-thoughts/TaskTrove",
+                    revision="02923004846e4e73862c20962f823a6d05100e7a",
+                    url="https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
+                    declaration=LicenseEvidence(
+                        url="https://huggingface.co/datasets/open-athena/task-trove-curriculum-easy-qc-20261215-v1/resolve/02b5efb80f2cb814a42a3d1cdb148d1d7ac0657f/README.md",
+                        kind="wrapper_source",
+                        sha256="6a4d51909b86a9ff5bccdc19b84c08cd027f63cd607a93bcded1cb732b9dd78e",
+                        license_ids=[],
+                        quoted_lines=[
+                            "L34: Private pending release; upstream provenance "
+                            "`open-thoughts/TaskTrove @ 02923004846e4e73862c20962f823a6d05100e7a`",
+                        ],
+                    ),
+                ),
+            ),
             notes=(
                 "Self-contained pytest tasks. In a 10-task sample, empty and trivial submissions "
                 "failed every task. Kept with the kata tag. This source resolves to the QC release "
