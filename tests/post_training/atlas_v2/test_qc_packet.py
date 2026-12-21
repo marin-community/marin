@@ -1,0 +1,111 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for QcPanelJudge evidence-packet construction (grader_config + truncation policy)."""
+
+import json
+from collections.abc import Mapping
+from typing import Any
+
+from finestore.rl.curation import Verdict
+from taskcompendium.pipeline.assessment_review import TOOL_NAME
+
+from experiments.post_training.atlas_v2.adapters.llm_judges import (
+    DEFAULT_MAX_PROMPT_CHARS,
+    QcPanelJudge,
+    build_qc_packet,
+)
+from experiments.post_training.atlas_v2.models import GraderType, TaskSpec
+
+
+def _make_task(*, task_id: str, prompt: str, grader_config: dict[str, Any]) -> TaskSpec:
+    return TaskSpec(
+        task_id=task_id,
+        prompt=prompt,
+        reference_solution="<|start_think|>Check workspace.<|end_think|>",
+        grader_type=GraderType.RULE_BASED,
+        grader_config=grader_config,
+        intended_use="eval",
+        has_golden_control=True,
+        metadata={"source_id": "Marin:thoughtcrime"},
+    )
+
+
+def test_build_qc_packet_includes_grader_config_and_untruncated_long_prompt() -> None:
+    grader_cfg = {
+        "recipe_name": "thoughtcrime",
+        "taskcompendium_spec": {
+            "grader": {"kind": "verifyit", "mode": "reasoning_markup"},
+            "answer_format": {"kind": "final_action", "require_call": False},
+        },
+    }
+    long_prompt = "x" * 120_000  # > old 48k cap, well inside 256k-token budget
+    packet = build_qc_packet(_make_task(task_id="tc-1", prompt=long_prompt, grader_config=grader_cfg))
+
+    assert packet["omissions"] == []
+    payload = json.loads(packet["packet_json"])["task"]
+    assert payload["prompt"] == long_prompt
+    assert payload["grader_config"]["taskcompendium_spec"]["grader"]["mode"] == "reasoning_markup"
+    assert payload["grader_config"]["taskcompendium_spec"]["answer_format"]["kind"] == "final_action"
+
+
+def test_qc_panel_judge_truncation_records_omissions_and_instructs_unknown_never_bad() -> None:
+    captured_bodies: list[Mapping[str, Any]] = []
+
+    class _CaptureChatClient:
+        priority = "bulk"
+
+        def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+            captured_bodies.append(body)
+            user_msg = json.loads(body["messages"][1]["content"])
+            tid = user_msg["task_id"]
+            verdict = Verdict.UNKNOWN.value if user_msg["omissions"] else Verdict.GOOD.value
+            return {
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": TOOL_NAME,
+                                        "arguments": json.dumps(
+                                            {
+                                                "task_id": tid,
+                                                "verdict": verdict,
+                                                "explanation": "Target may lie in omitted middle span.",
+                                                "evidence_ids": ["task"],
+                                            }
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+
+    oversized_prompt = "A" * (DEFAULT_MAX_PROMPT_CHARS + 50_000)
+    tasks = [
+        _make_task(task_id="ok-1", prompt="short prompt", grader_config={"grader": {"mode": "mrcr"}}),
+        _make_task(task_id="mrcr-1", prompt=oversized_prompt, grader_config={"grader": {"mode": "mrcr"}}),
+    ]
+    judge = QcPanelJudge(_CaptureChatClient(), model_id="Qwen/Qwen3.6-35B-A3B")
+    result = judge.review_panel(tasks)
+
+    assert len(captured_bodies) == 2
+    system_prompt = captured_bodies[1]["messages"][0]["content"]
+    assert "NEVER a defect" in system_prompt
+    assert "verdict='unknown'" in system_prompt
+
+    user_payload = json.loads(captured_bodies[1]["messages"][1]["content"])
+    assert len(user_payload["omissions"]) == 1
+    assert user_payload["omissions"][0]["field"] == "prompt"
+    assert "...[truncated middle]..." in user_payload["evidence"]["task"]["prompt"]
+    assert user_payload["evidence"]["task"]["grader_config"] == {"grader": {"mode": "mrcr"}}
+    by_id = {row["task_id"]: row for row in result.rows}
+    assert by_id["mrcr-1"]["verdict"] == Verdict.UNKNOWN.value
+    assert result.defective_task_ids == []
