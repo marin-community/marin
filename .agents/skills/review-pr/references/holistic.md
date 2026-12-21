@@ -406,7 +406,7 @@ follow-up lint findings. This is a separate comment from the overview. Use
 `gh pr comment <PR> --body-file <file>` and this format:
 
 ```markdown
-🤖 Follow-up findings for <sha>. [Updated overview](<overview-url>).
+🤖 Follow-up findings for <sha>. See the updated overview at <overview-url>
 
 - **6. Should fix:** `<file>:<line>` <consequence>. <replacement>.
 

@@ -141,7 +141,7 @@ Use the verified PR number, full SHA, and overview URL.
 ```bash
 gh api --method POST "repos/marin-community/marin/pulls/$pr/reviews" \
   -f commit_id="$sha" -f event=REQUEST_CHANGES \
-  -f body="🤖 Please resolve the blocking findings in the [review](${overview_url}).
+  -f body="🤖 Please resolve the blocking findings in the review at ${overview_url}
 
 <!-- marin-review:block -->"
 ```
