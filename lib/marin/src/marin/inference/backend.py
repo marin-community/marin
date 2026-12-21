@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 OPENAI_API_SUFFIX = "/v1"
+METRICS_SUFFIX = "/metrics"
 CONCAT_CHAT_TEMPLATE = "{%- for message in messages -%}{{ message['content'] }}\n\n{%- endfor -%}"
 
 

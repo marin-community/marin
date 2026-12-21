@@ -278,12 +278,7 @@ def _vllm_engine_config(
         raise ValueError("model-specific vLLM source and plugins require GPU serving")
     source = serve.vllm_source or (VllmSource.MARIN_FORK if platform is Platform.GPU else VllmSource.UPSTREAM)
     router = (
-        VllmRouterConfig(
-            request_timeout_seconds=max(
-                VllmRouterConfig.request_timeout_seconds,
-                math.ceil(request_timeout_seconds) if request_timeout_seconds is not None else 0,
-            )
-        )
+        VllmRouterConfig.for_request_timeout(request_timeout_seconds, margin_seconds=_BROKER_DEADLINE_MARGIN_SECONDS)
         if serve.vllm_session_router
         else None
     )
@@ -358,9 +353,8 @@ def inference_config_for_model(
     serve = resolved_serve_config(model)
     resolved_instances = serve.instances if instances is None else instances
     geometry = serving_geometry(serve, accelerator, model.resource_hint)
-    # Multi-host TPU and multi-node GPU servers are one Iris job with one task per host,
-    # while a broker worker runs one single-task server. Serve those directly; a failed
-    # host stops the whole server, and the evaluator's retries are the recovery.
+    # Multi-host TPU, multi-node GPU, and session-routed servers are served directly rather than
+    # behind the single-task broker; a failed host stops the server and evaluator retries recover.
     multihost_tpu = accelerator.tpu_type is not None and get_tpu_topology(accelerator.tpu_type).vm_count > 1
     if (
         broker is None

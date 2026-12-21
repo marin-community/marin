@@ -43,7 +43,7 @@ from rolloutengine.models import (
     TaskGradeSource,
     TaskRolloutSpec,
 )
-from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
+from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness, session_key
 from rolloutengine.validation import agent_verifier_capabilities, validate_spec
 
 
@@ -143,7 +143,12 @@ class RolloutEngine:
             harness,
             rollout_id,
             _Recorder(
-                model, spec.limits, spec.trace, events, context_recovery=harness.context_recovery, session_id=rollout_id
+                model,
+                spec.limits,
+                spec.trace,
+                events,
+                context_recovery=harness.context_recovery,
+                session_id=session_key(rollout_id),
             ),
             _Cleanup(spec.limits.cleanup_timeout),
             events,

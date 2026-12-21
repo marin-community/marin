@@ -41,7 +41,7 @@ from marin.external_dependencies import (
     VLLM_GPU_RELEASE,
     VllmGpuRelease,
 )
-from marin.inference.backend import OPENAI_API_SUFFIX
+from marin.inference.backend import METRICS_SUFFIX, OPENAI_API_SUFFIX
 from marin.inference.config import (
     STANDARD_VLLM_METRIC_FAMILIES,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
@@ -1139,7 +1139,7 @@ class VllmEnvironment:
     @property
     def metrics_url(self) -> str:
         """Native worker metrics URL, including ``/metrics``, with or without routing."""
-        return f"{self.worker_server_url.removesuffix(OPENAI_API_SUFFIX)}/metrics"
+        return f"{self.worker_server_url.removesuffix(OPENAI_API_SUFFIX)}{METRICS_SUFFIX}"
 
     def debug_snapshot(self) -> dict[str, str | int | None]:
         return {

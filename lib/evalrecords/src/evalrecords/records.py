@@ -216,6 +216,8 @@ class ModelServeConfig(BaseModel):
     object_store_load_mode: str = "stream"
     vllm_extra_args: tuple[str, ...]
     speculative: SpeculativeServingRef | None = None
+    # Omitted when false so adding this setting leaves earlier records' config digests unchanged.
+    vllm_session_router: bool = Field(default=False, exclude_if=lambda value: not value)
     chat_template: str | None
     auto_overrides: bool
 

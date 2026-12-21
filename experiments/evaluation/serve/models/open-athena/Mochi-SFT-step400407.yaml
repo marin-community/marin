@@ -9,7 +9,8 @@
 # data- and expert-parallel. Full decode CUDA graphs (FULL_AND_PIECEWISE, marin-community/vllm#130, in the
 # 47a8e415bff1 pin) need vllm::grug_moe_short_conv in splitting_ops; without it the fork resolves cudagraph_mode to
 # NONE. Check the resolved mode in the worker startup log. NCCL symmetric memory lowers single-request decode from
-# about 20 to 18 ms/token. Prefix caching is left at vLLM's default (on) for multi-turn agents.
+# about 20 to 18 ms/token. Prefix caching is left at vLLM's default (on) for multi-turn agents, and
+# vllm_session_router keeps each rollout attempt on one DP rank across turns via X-Session-ID.
 #
 # The template sends Reasoning: /think or /nothink only when enable_thinking is set, so the server default turns
 # thinking on and a benchmark's enable_thinking=false still selects /nothink, which Mochi honors. A reply with more

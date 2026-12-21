@@ -31,6 +31,16 @@ def _rejects_context_length(error: openai.BadRequestError) -> bool:
     return error.code == CONTEXT_LENGTH_CODE or any(phrase in str(error).lower() for phrase in CONTEXT_LENGTH_PHRASES)
 
 
+def session_headers(options: Mapping[str, Any], session_id: str | None) -> dict[str, str] | None:
+    """Merge ``X-Session-ID`` into ``options['extra_headers']`` without overriding a caller-supplied value."""
+    if session_id is None:
+        return None
+    extra_headers = dict(options.get("extra_headers") or {})
+    if not any(key.lower() == SESSION_ID_HEADER.lower() for key in extra_headers):
+        extra_headers[SESSION_ID_HEADER] = session_id
+    return extra_headers
+
+
 @dataclass(frozen=True)
 class ChatModel:
     """Serve each ``ModelRequest`` with one chat completion, for a ``TraceMode.MESSAGES`` rollout.
@@ -68,10 +78,7 @@ class ChatModel:
             "messages": list(request.messages),
             "extra_body": extra_body,
         }
-        if request.session_id is not None:
-            extra_headers = dict(options.get("extra_headers") or {})
-            if not any(key.lower() == SESSION_ID_HEADER.lower() for key in extra_headers):
-                extra_headers[SESSION_ID_HEADER] = request.session_id
+        if (extra_headers := session_headers(options, request.session_id)) is not None:
             arguments["extra_headers"] = extra_headers
         try:
             response = await self.client.chat.completions.create(stream=False, **arguments)

@@ -32,6 +32,7 @@ from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import timestamp_to_proto
 from jinja2 import Template
 from marin.external_dependencies import CUDA_TOOLCHAIN_VERSION_BY_BACKEND, VLLM_GPU_RELEASE
+from marin.inference import iris as iris_module
 from marin.inference import iris_vllm, vllm_server
 from marin.inference.backend import ModelSpec
 from marin.inference.broker import InferenceBroker
@@ -40,6 +41,7 @@ from marin.inference.config import (
     IrisConfig,
     LevanterEngineConfig,
     ObjectStoreLoadMode,
+    RemoteInferenceConfig,
     ResolvedModelLocator,
     ServedModelConfig,
     ServingGeometry,
@@ -48,6 +50,7 @@ from marin.inference.config import (
     VllmCompilationCacheMode,
     VllmEngineConfig,
     VllmLauncherType,
+    VllmRouterConfig,
     VllmSource,
     normalize_vllm_option,
 )
@@ -1752,6 +1755,47 @@ def test_dashboard_routes_chat_to_router_and_metrics_and_tokenize_to_worker():
 
     assert router_paths == ["/v1/chat/completions"]
     assert worker_paths == ["/metrics", "/tokenize"]
+
+
+def test_direct_routed_inference_scales_proxy_timeout_above_router_deadline(monkeypatch):
+    submitted_services = []
+
+    class FakeClient:
+        def submit(self, request):
+            submitted_services.append(request.entrypoint.callable_entrypoint.args[0])
+            return SimpleNamespace(job_id="/alice/inference-1", status=lambda: None)
+
+    monkeypatch.setattr(iris_module, "current_client", lambda: FakeClient())
+    monkeypatch.setattr(
+        iris_module,
+        "_wait_for_endpoint",
+        lambda _job, _name, timeout_seconds: (
+            "http://127.0.0.1:8000",
+            {
+                "tensor_parallel_size": "1",
+                "data_parallel_size": "1",
+                "pipeline_parallel_size": "1",
+                "task_count": "1",
+                "max_model_len": "",
+                "backend": "vllm",
+            },
+        ),
+    )
+    monkeypatch.setattr(iris_module, "_terminate_job", lambda _job: None)
+
+    config = RemoteInferenceConfig(
+        model=ServedModelConfig(weights="fake"),
+        engine=VllmEngineConfig(router=VllmRouterConfig(request_timeout_seconds=50_000)),
+        iris=IrisConfig(
+            worker_resources=ResourceConfig.with_gpu("H100", count=1),
+            worker_environment=create_environment(docker_image="test"),
+        ),
+    )
+    with iris_module._start_direct_inference(config):
+        pass
+
+    assert len(submitted_services) == 1
+    assert submitted_services[0].controller_proxy_timeout_seconds > 50_000
 
 
 def test_dashboard_health_reports_loading_when_upstream_down():

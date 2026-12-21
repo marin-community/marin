@@ -8,6 +8,7 @@ Accelerator-heavy serving implementations translate them inside worker jobs.
 """
 
 import json
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -417,6 +418,17 @@ class VllmRouterConfig:
     def __post_init__(self) -> None:
         if self.request_timeout_seconds < 1:
             raise ValueError("router request timeout must be positive")
+
+    @classmethod
+    def for_request_timeout(
+        cls, request_timeout_seconds: float | None, *, margin_seconds: int = 0
+    ) -> "VllmRouterConfig":
+        """Size the router deadline for a caller request budget plus optional relay margin."""
+        if request_timeout_seconds is None:
+            return cls()
+        return cls(
+            request_timeout_seconds=max(cls.request_timeout_seconds, math.ceil(request_timeout_seconds) + margin_seconds)
+        )
 
 
 @dataclass(frozen=True)

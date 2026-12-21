@@ -654,15 +654,21 @@ def test_session_router_disables_broker_scales_timeout_and_isolates_build_spec()
 
     assert config.broker is None
     assert isinstance(config.engine, VllmEngineConfig)
-    assert config.engine.router == VllmRouterConfig(request_timeout_seconds=21600)
+    assert config.engine.router == VllmRouterConfig(request_timeout_seconds=21660)
     assert "vllm_router_version" not in inference_build_spec(base_serve, Platform.GPU)
     assert "vllm_router_version" in inference_build_spec(routed_serve, Platform.GPU)
 
 
-def test_mochi_multinode_session_router_lowers_cleanly():
-    mochi = models()["mochi-sft-step400407"]
-    choice = MARIN_EVAL_HARDWARE.select(mochi, Platform.GPU, override=None)
-    config = inference_config_for_model(mochi, choice, env_vars={}, priority=0)
+def test_multinode_session_router_lowers_cleanly():
+    model = ModelConfig(
+        name="routed-multinode-dp",
+        location="s3://models/model",
+        tokenizer="org/tokenizer",
+        resource_hint=ResourceHint(gpu={"GB200": 4}, memory="880g"),
+        serve=ServeConfig(tensor_parallel_size=1, data_parallel_size=16, vllm_session_router=True, auto_overrides=False),
+    )
+    choice = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
+    config = inference_config_for_model(model, choice, env_vars={}, priority=0)
 
     assert config.broker is None
     assert config.iris.worker_resources.replicas == 4

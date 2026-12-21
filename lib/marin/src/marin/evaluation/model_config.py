@@ -22,6 +22,7 @@ from marin.inference.config import (
     UpstreamVllmNightly,
     VllmSource,
     resolve_tokenizer_revision,
+    uses_native_vllm_group,
     validate_serving_geometry_args,
 )
 
@@ -263,9 +264,9 @@ def has_vllm_option(args: tuple[str, ...], option: str) -> bool:
 def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | None) -> tuple[str, ...]:
     """Render a :class:`ServeConfig`'s typed serve knobs into ``vllm serve`` flags.
 
-    Explicit ``vllm_extra_args`` take precedence over derived flags. When ``geometry`` is present,
-    it supplies the data-parallel size. The native server enables ``--trust-remote-code`` for every
-    evaluated model.
+    Explicit ``vllm_extra_args`` take precedence over derived flags. For a server spanning Iris
+    tasks or using session routing with explicit geometry, the launcher supplies the data-parallel
+    size. The native server enables ``--trust-remote-code`` for every evaluated model.
     """
     explicit = tuple(serve.vllm_extra_args)
     derived: list[str] = []
@@ -274,7 +275,11 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
         if not has_vllm_option(explicit, option):
             derived.extend((option, *values))
 
-    if serve.data_parallel_size is not None and geometry is None:
+    if (
+        serve.data_parallel_size is not None
+        and not uses_native_vllm_group(geometry)
+        and not (serve.vllm_session_router and geometry is not None)
+    ):
         add("--data-parallel-size", str(serve.data_parallel_size))
     if serve.gpu_memory_utilization is not None:
         add("--gpu-memory-utilization", str(serve.gpu_memory_utilization))

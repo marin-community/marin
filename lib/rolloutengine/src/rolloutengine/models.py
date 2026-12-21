@@ -5,7 +5,7 @@
 
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -67,6 +67,12 @@ class ModelRequest:
     """A full prompt that the harness pinned. Serve it unchanged."""
     session_id: str | None = None
     """Routing key shared by all requests of one rollout attempt."""
+
+    def identity_dict(self) -> dict[str, Any]:
+        """Request fields that define the model input, excluding per-attempt routing."""
+        fields = asdict(self)
+        fields.pop("session_id", None)
+        return fields
 
 
 @dataclass(frozen=True)

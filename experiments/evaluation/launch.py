@@ -427,8 +427,8 @@ def build_evaluation_batch(
         model = pinned_model(model)
     source_model_config = ModelConfigRef.model_validate(asdict(model))
     accelerator = MARIN_EVAL_HARDWARE.select(model, spec.platform, spec.accelerator)
-    if spec.instances > 1 and uses_native_vllm_group(accelerator.geometry):
-        raise ValueError("a server spanning several Iris tasks requires one serving instance")
+    if spec.instances > 1 and (uses_native_vllm_group(accelerator.geometry) or model.serve.vllm_session_router):
+        raise ValueError("a multi-task or session-routed server requires one serving instance")
     if spec.federated_cluster is not None:
         if accelerator.platform is not Platform.GPU:
             raise ValueError("--federated_cluster requires a GPU accelerator")

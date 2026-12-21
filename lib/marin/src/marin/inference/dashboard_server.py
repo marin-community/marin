@@ -47,6 +47,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from marin.inference.backend import METRICS_SUFFIX
 from marin.inference.chat_template_protocol import ChatTemplateProtocol
 from marin.inference.http_proxy import forwardable_request_headers, forwardable_response_headers
 from marin.inference.model_feedback import save_feedback_report
@@ -221,7 +222,7 @@ def build_dashboard_app(
         fwd_headers = forwardable_request_headers(request.headers)
         upstream_url = (
             f"{worker_base_url.rstrip('/')}{request.url.path}"
-            if worker_base_url and request.url.path in ("/metrics", "/tokenize")
+            if worker_base_url and request.url.path in (METRICS_SUFFIX, "/tokenize")
             else request.url.path
         )
         upstream_request = client.build_request(

@@ -4,6 +4,7 @@
 """Record one attempt's model turns under its limits, and run a harness without the engine."""
 
 import asyncio
+import hashlib
 import time
 import uuid
 from collections.abc import Callable, Coroutine, Mapping
@@ -62,6 +63,11 @@ ADVANCE_INCOMPLETE = "advance_incomplete"
 """``Transition.metrics`` key of a turn that the harness did not finish handling; training must exclude its step."""
 FAILURE_ERROR_LIMIT = 2_000
 """The characters of the failure's message that ``ErrorIdentity.diagnostics["error"]`` keeps."""
+
+
+def session_key(rollout_id: str) -> str:
+    """Derive a bounded ASCII-safe routing key from an arbitrary attempt ID."""
+    return hashlib.sha256(rollout_id.encode("utf-8")).hexdigest()[:32]
 
 
 def _failure_record(operation: RolloutOperation, cause: BaseException) -> ErrorIdentity:
@@ -663,7 +669,9 @@ async def harness_rollout(
     """
     harness.check(task, limits)
     rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
-    recorder = _Recorder(model, limits, trace, events, context_recovery=harness.context_recovery, session_id=rollout_id)
+    recorder = _Recorder(
+        model, limits, trace, events, context_recovery=harness.context_recovery, session_id=session_key(rollout_id)
+    )
     cleanup = _Cleanup(limits.cleanup_timeout)
     async with AsyncExitStack() as released, AsyncExitStack() as stopped:
         context = HarnessContext(

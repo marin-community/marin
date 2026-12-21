@@ -36,7 +36,6 @@ endpoint is ready, the command always mints and prints an endpoint-scoped capabi
 import contextlib
 import importlib.metadata
 import logging
-import math
 import re
 import shlex
 import time
@@ -737,13 +736,7 @@ def main(
             startup_timeout_seconds=int(wait_timeout),
             extra_args=tuple(vllm_args),
             extra_metric_families=extra_metric_families,
-            router=(
-                VllmRouterConfig(
-                    request_timeout_seconds=max(VllmRouterConfig.request_timeout_seconds, math.ceil(proxy_timeout))
-                )
-                if session_router
-                else None
-            ),
+            router=VllmRouterConfig.for_request_timeout(proxy_timeout) if session_router else None,
         ),
         levanter=LevanterEngineConfig(max_seqs=max_seqs, page_size=page_size, hbm_utilization=hbm_utilization),
         extras=extras,

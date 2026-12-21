@@ -54,6 +54,7 @@ serve:                          # ServeConfig -> model-server behavior
   vllm_version: null            # exact upstream version, e.g. "0.29.0"
   vllm_nightly: null            # {commit, torch_backend, cuda_toolchain_version} for an unreleased vllm_version
   vllm_plugin_requirements: []  # pinned packages installed with GPU vLLM in its isolated environment
+  vllm_session_router: false    # run vllm-router consistent-hash DP routing in front of vLLM
   vllm_extra_args: ["--enable-prefix-caching"]   # escape hatch for flags without a typed field
   chat_template: null           # jinja served in place of the tokenizer's own
   auto_overrides: true          # derive remaining flags + clamp max_model_len from config.json

@@ -465,6 +465,17 @@ def test_inputs_digest_is_version_independent_and_tracks_build_and_checkpoint_ch
     after = plan_for(ckpt, {"aime24"}, records_prefix=records, baseline=False)["aime24"].inputs_digest
     assert before != after
 
+    # vllm_session_router=False must preserve historical digests (where the field was absent),
+    # while vllm_session_router=True must produce an isolated digest.
+    planned_unrouted = v1["aime24"]
+    historical_payload = planned_unrouted.model_ref.model_dump(mode="json")
+    assert "vllm_session_router" not in historical_payload["config"]["serve"]
+    historical_ref = type(planned_unrouted.model_ref).model_validate(historical_payload)
+    assert historical_ref == planned_unrouted.model_ref
+    routed = replace(qwen, serve=replace(qwen.serve, vllm_session_router=True))
+    planned_routed = plan_for(routed, {"aime24"}, records_prefix=records)["aime24"]
+    assert planned_routed.inputs_digest != planned_unrouted.inputs_digest
+
 
 def test_plan_launch_skips_compliant_resumes_failed_and_blocks_invalid_until_rerun(qwen, tmp_path):
     records = str(tmp_path / "records")

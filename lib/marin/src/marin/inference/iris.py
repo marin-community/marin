@@ -38,7 +38,7 @@ from rigging.secrets import SecretBehavior, forwarded_secrets
 from rigging.timing import Deadline, Duration
 
 from marin.inference.auxiliary import build_auxiliary_app
-from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
+from marin.inference.backend import METRICS_SUFFIX, OPENAI_API_SUFFIX, ModelSpec
 from marin.inference.broker import InferenceBroker
 from marin.inference.chat_template_protocol import protocol_for_chat_template
 from marin.inference.config import (
@@ -112,6 +112,7 @@ _METADATA_STREAMING = "streaming"
 _MARIN_SERVE_KIND = "marin-serve"
 _CAPABILITY_TTL = Duration.from_hours(24 * 7)
 _BROKER_ACTOR_MAX_CONCURRENCY = 32
+_DIRECT_PROXY_TIMEOUT_MARGIN_SECONDS = 60.0
 
 
 class InferenceStartupPhase(StrEnum):
@@ -559,7 +560,7 @@ def run_iris_service(service: IrisServiceConfig) -> None:
                 streaming=True,
                 chat_template_content=local_session.chat_template_content,
                 worker_base_url=(
-                    local_session.metrics_url.removesuffix("/metrics") if local_session.metrics_url else None
+                    local_session.metrics_url.removesuffix(METRICS_SUFFIX) if local_session.metrics_url else None
                 ),
             ):
                 _block_until_timeout(local_session.check_alive, service.timeout_hours)
@@ -615,7 +616,7 @@ def _ready_vllm_dashboard(service, model, environment, *, tensor_parallel_size, 
         backend_name=backend_name,
         streaming=True,
         chat_template_content=_model_tool_chat_template(model),
-        worker_base_url=environment.metrics_url.removesuffix("/metrics") if environment.metrics_url else None,
+        worker_base_url=environment.metrics_url.removesuffix(METRICS_SUFFIX) if environment.metrics_url else None,
     ):
         yield
 
@@ -844,12 +845,19 @@ def _start_direct_inference(
     model = config.model
     iris = config.iris
     run_id, endpoint_name = _new_endpoint_identity()
+    controller_proxy_timeout_seconds = IrisServiceConfig.controller_proxy_timeout_seconds
+    if isinstance(config.engine, VllmEngineConfig) and config.engine.router is not None:
+        controller_proxy_timeout_seconds = max(
+            controller_proxy_timeout_seconds,
+            config.engine.router.request_timeout_seconds + _DIRECT_PROXY_TIMEOUT_MARGIN_SECONDS,
+        )
     service = IrisServiceConfig(
         model=model,
         engine=config.engine,
         iris=iris,
         endpoint_name=endpoint_name,
         timeout_hours=iris.task_timeout.to_seconds() / _SECONDS_PER_HOUR if iris.task_timeout is not None else None,
+        controller_proxy_timeout_seconds=controller_proxy_timeout_seconds,
         port_name=None,
     )
     device = iris.worker_resources.device
@@ -908,7 +916,7 @@ def _start_direct_inference(
             tensor_parallel_size=tensor_parallel_size,
             backend_name=backend_name,
             effective_serving=effective_serving,
-            metrics_url=f"{_server_root(exposed_model)}/metrics" if backend_name == "vllm" else None,
+            metrics_url=f"{_server_root(exposed_model)}{METRICS_SUFFIX}" if backend_name == "vllm" else None,
         )
     finally:
         _terminate_job(job)
@@ -1098,7 +1106,7 @@ def _expose_brokered_inference(
                 effective_serving=effective_serving,
                 broker=response_provider,
                 metrics_url=(
-                    f"{_server_root(internal_model)}/metrics"
+                    f"{_server_root(internal_model)}{METRICS_SUFFIX}"
                     if config.instances == 1 and worker_metadata.backend_name == "vllm"
                     else None
                 ),

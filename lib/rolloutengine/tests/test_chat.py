@@ -364,19 +364,17 @@ async def test_rollout_sends_one_stable_session_id_per_attempt_across_turns():
     spec = rollout_spec(task, harness="agent", trace=TraceMode.MESSAGES, max_total_tokens=100)
     model = server.model()
     try:
-        first = await engine.run_task(spec, model)
-        second = await engine.run_task(spec, model)
+        await engine.run_task(spec, model)
+        second = await engine.run_task(spec, model, rollout_id="café:0:1")
     finally:
         await model.client.close()
 
     session_ids = [headers.get("x-session-id") for headers in server.headers]
-    assert session_ids == [
-        first.rollout.rollout_id,
-        first.rollout.rollout_id,
-        second.rollout.rollout_id,
-        second.rollout.rollout_id,
-    ]
-    assert first.rollout.rollout_id != second.rollout.rollout_id
+    assert all(session_id and session_id.isascii() for session_id in session_ids)
+    assert session_ids[0] == session_ids[1]
+    assert session_ids[2] == session_ids[3]
+    assert session_ids[0] != session_ids[2]
+    assert second.rollout.rollout_id == "café:0:1"
 
 
 async def test_chat_model_omits_session_header_when_unset_and_preserves_explicit_header():
