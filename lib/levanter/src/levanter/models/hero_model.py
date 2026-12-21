@@ -171,8 +171,6 @@ class ShortConv(eqx.Module):
     A kernel of ``W`` taps mixes each channel with its own ``W-1`` causal predecessors,
     ``out[t] = sum_{lag} weight[lag] * x[t-lag]``, independently per channel. Identity-init
     (``weight[0]=1``, later taps 0) preserves the input before training.
-    Context shards exchange a left halo of ``W-1`` sequence positions.
-
     """
 
     weight: Float[Array, "W C"]

@@ -1178,7 +1178,7 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
     def _match_converter_config(
         hf_config: HfConfig, candidates: Sequence[type[HFCompatConfig]]
     ) -> type[HFCompatConfig]:
-        """Find a converter for this Transformers config or raise ValueError."""
+        """Return the Levanter config class whose converter accepts this Transformers config."""
         config_name = type(hf_config).__name__
         for candidate in candidates:
             instance = candidate()  # pyrefly: ignore[missing-argument]
