@@ -25,14 +25,30 @@ class SourceStatus(StrEnum):
     ``Deprecated`` means trainable but no longer supported or recommended:
     selection may use a Deprecated source when explicitly asked, never by
     default, and a Deprecated row must carry no exclusion reason.
+
+    ``Drifted`` means a declaration change invalidated admission evidence of a
+    served source. The row keeps the task release, hash, count and commit
+    receipt it last committed, so selection may still use it, while the caveat
+    beside it names the entry stage the pipeline resumes from and the
+    components that changed.
     """
 
     PENDING = "Pending"
     AVAILABLE = "Available"
+    DRIFTED = "Drifted"
     EXCLUDED = "Excluded"
     DEPRECATED = "Deprecated"
     REMOVED = "Removed"
     """The source is absent from the current declaration set and omitted from new snapshots."""
+
+
+USABLE_SOURCE_STATUSES: frozenset[SourceStatus] = frozenset({SourceStatus.AVAILABLE, SourceStatus.DRIFTED})
+"""Statuses whose committed task release a consumer may select.
+
+``Available`` clears every admission claim at the pin. ``Drifted`` serves the
+release it committed before its declaration changed; its caveat records what
+changed and which stage the pipeline resumes from.
+"""
 
 
 class SourceMethod(StrEnum):
@@ -577,6 +593,12 @@ STATUS_EXPLANATIONS: dict[SourceStatus, ReasonExplanation] = {
         label="Available",
         meaning="Every admission claim is cleared at the current pin; selection may admit the source.",
         clears="Nothing; the status holds while its receipts stay valid at the pin.",
+    ),
+    SourceStatus.DRIFTED: ReasonExplanation(
+        label="Drifted",
+        meaning="A declaration change invalidated admission evidence from its entry stage onward; "
+        "the last committed task release stays selectable with that caveat.",
+        clears="The pipeline committing a new release from the entry stage, or a terminal exclusion.",
     ),
     SourceStatus.EXCLUDED: ReasonExplanation(
         label="Excluded",
