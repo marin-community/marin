@@ -1430,6 +1430,7 @@ class InferenceEngine:
         route_chunks: dict[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]] | None,
         capture_routes: bool,
     ) -> int:
+        """Decode one round and return the number of tokens appended across all choices."""
         iter_start = time.time()
 
         future_state, decode_outputs = _run_generation_loop(
