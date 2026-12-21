@@ -17,6 +17,7 @@ from taskcompendium.runtime.models import RolloutRecord
 RESOURCE_BUDGET_BYTES = 1_000_000
 """Default limit on one task's decoded resource bytes; larger rows are deferred at normalization."""
 RESOURCES_OVER_BUDGET = "resources_over_budget"
+DEFAULT_CONTROL_MEMORY_MB = 512
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,15 @@ type ControlSubmission = Reply | WorkspaceFiles | OracleCommand
 
 
 @dataclass(frozen=True)
+class AuthoredControlPair:
+    """Private positive and negative submissions attached to a source row."""
+
+    golden: ControlSubmission
+    negative: ControlSubmission
+    negative_requires_rejection: bool = False
+
+
+@dataclass(frozen=True)
 class Controls:
     """The one control submission that tests a source's grader on each sampled task.
 
@@ -121,17 +131,19 @@ class Controls:
     known-invalid submission, which must score zero unless ``negative_reward(task)`` supplies the
     expected partial reward. When neither callable supplies a submission,
     the task is graded on an empty submission, which must score zero; a sandbox grader grades it in
-    a fresh grading machine. Judge-graded tasks use
-    the campaign's explicit remote judge connection rather than a network-denied grading machine.
+    a fresh grading machine. ``authored(task, data)`` can supply a private row-specific pair instead
+    of those fallbacks. Judge-graded tasks use the campaign's explicit remote judge connection
+    rather than a network-denied grading machine.
     """
 
     golden: Callable[[TaskSpec], ControlSubmission | None] | None = None
     negative: Callable[[TaskSpec], ControlSubmission | None] | None = None
-    memory_mb: int = 512
+    memory_mb: int = DEFAULT_CONTROL_MEMORY_MB
     """Memory requested for image and simulated controls. Native package controls use the worker's limits."""
     negative_reward: Callable[[TaskSpec], float] | None = None
     storage_mb: int | None = None
     """Default disk size in MiB for image-backed task and grader machines. None uses the backend default."""
+    authored: Callable[[TaskSpec, Mapping[str, Any]], AuthoredControlPair | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +244,8 @@ class CheckSuite:
     run: Callable[[TaskSpec], VerificationReport]
     runtime_parameters: Mapping[str, Any] = field(default_factory=dict)
     reuse_trials: bool = True
+    run_row: Callable[[TaskSpec, Mapping[str, Any]], VerificationReport] | None = None
+    """Optional verifier consuming private raw row data as well as the normalized task."""
 
 
 class Quality(StrEnum):

@@ -37,6 +37,7 @@ separately, with its own execution, staging, and publishing policy.
 | Repair and defect | Supported input | Detector / callable | Verification |
 | --- | --- | --- | --- |
 | `pytest.missing-submission-import`: an empty pytest submission cannot import an expected deliverable | Pinned TaskSpecs, forced-empty grades, and private reviewed controls as needed | [`detect_pytest_missing_submission_import`](pytest_missing_submission_import.py) / [`run_pytest_missing_import_repair`](pytest_missing_submission_import_job.py) | Reproduce the original import failure; replay empty = 0 and known-correct = 1 in the declared grader environment. |
+| `taskforge.missing-authored-controls`: Taskforge curation rejects a row as `missing_golden_control` | Pinned canonical or lowered Taskforge release row with absent or null `controls`, and its original archive | [`detect_missing_authored_controls` / `repair_missing_authored_controls`](../../../../../experiments/post_training/task_curation/taskforge_controls_repair.py) | Reproduce the rejection, verify archive provenance, and replay the authored golden and negative controls through curation. Only add the private `controls` field. |
 
 Use [repair records](repair_records.py) for a finding and an audit receipt:
 repair ID/version, defect, pinned source, input digest, outcome, and verified
@@ -84,6 +85,13 @@ attempts on recognized findings include a shared `RepairReceipt`. Planned rows
 and rows waiting on a control have no receipt. Input and output digests cover
 the canonical TaskSpec JSON. The Parquet contains only verified replacements.
 Nothing publishes or repins the input.
+
+### Missing Taskforge authored controls
+
+This repair adds only a private `controls` field. Its receipt digests cover the
+complete release row, including the serialized runtime when present. In the
+canonical Taskforge Parquet format, `task_sha256` still covers the exact bytes
+of the emitted `task_spec` string; it is not a repair receipt digest.
 
 ## Conversion without a recipe
 
