@@ -316,7 +316,6 @@ def run_source_pipeline(
     main_commit_sha: str,
     on_main: bool = True,
     stop_after: StageName = StageName.COMMIT_DB,
-    git_ancestor_fn: GitAncestorFn = git_is_ancestor,
 ) -> SourceRunOutcome:
     """Run the unified single-loop pipeline for one source from its earliest missing valid stage.
 
@@ -332,7 +331,6 @@ def run_source_pipeline(
         main_commit_sha=main_commit_sha,
         on_main=on_main,
         storage_root=deps.storage_root,
-        git_ancestor_fn=git_ancestor_fn,
     )
     stop_idx = PER_SOURCE_STAGES.index(stop_after)
     target_stages = PER_SOURCE_STAGES[: stop_idx + 1]
@@ -390,7 +388,6 @@ def run_batch_pipeline(
     worker_branch: str | None = None,
     on_main: bool = True,
     stop_after: StageName = StageName.COMMIT_DB,
-    git_ancestor_fn: GitAncestorFn = git_is_ancestor,
 ) -> BatchRunOutcome:
     """Execute Stage 0 spec_sync + unified per-source loop + end-of-run Infra Action List."""
     effective_run_id = run_id or uuid4()
@@ -414,7 +411,6 @@ def run_batch_pipeline(
             main_commit_sha=main_commit_sha,
             on_main=on_main,
             stop_after=stop_after,
-            git_ancestor_fn=git_ancestor_fn,
         )
         for source in specs
     ]

@@ -71,7 +71,7 @@ from experiments.post_training.atlas_v2.stages.build_env import (
     EnvBuildResult,
     UniqueEnvSpec,
 )
-from experiments.post_training.atlas_v2.stages.commit_db import GitAncestorFn, git_is_ancestor
+from experiments.post_training.atlas_v2.stages.commit_db import git_is_ancestor
 from experiments.post_training.atlas_v2.stages.decontaminate import Decontaminator, LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.qc_review import QcJudgeClient, QcPanelJudgment
@@ -139,7 +139,6 @@ def run_iris_ingest_worker(
     on_main: bool = True,
     stop_after: StageName = StageName.COMMIT_DB,
     report_uri: str | None = None,
-    git_ancestor_fn: GitAncestorFn = git_is_ancestor,
 ) -> tuple[IrisWorkerReport, BatchRunOutcome]:
     """Run an Atlas v2 ingestion batch carrying iris_job_id through leases and action items."""
     batch = run_batch_pipeline(
@@ -155,7 +154,6 @@ def run_iris_ingest_worker(
         worker_branch=worker_branch,
         on_main=on_main,
         stop_after=stop_after,
-        git_ancestor_fn=git_ancestor_fn,
     )
     action_text = format_infra_action_list(batch.action_list)
     report = IrisWorkerReport(
