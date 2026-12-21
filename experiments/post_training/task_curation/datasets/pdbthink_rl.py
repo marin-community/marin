@@ -15,6 +15,7 @@ import json
 import tarfile
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.tasks import conversation_task
@@ -37,7 +38,44 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET = "pdbthink-rl"
 REPO = f"timodonnell/{DATASET}"
 REVISION = "7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74"
-VERSION = "2026.12.21.1"
+VERSION = "2026.12.21.2"
+FAMILIES = (
+    "G01",
+    "G02",
+    "G03",
+    "G04",
+    "I01",
+    "N01",
+    "P01",
+    "P02",
+    "P03",
+    "S01",
+    "S02",
+    "S03",
+    "S04",
+    "S05",
+    "S06",
+    "S07",
+    "S08",
+    "S09",
+    "T01",
+)
+# Frozen decisions from the Mochi-SFT step 400407 sequential screen, with up to 16 rollouts
+# per task and a 16,384-token output budget (the informal "30% threshold").
+# https://github.com/marin-community/marin/pull/13611#issuecomment-7872763497
+MOCHI_SFT_SCREENED_FAMILIES = (
+    "G01",
+    "G02",
+    "G03",
+    "P02",
+    "P03",
+    "S01",
+    "S02",
+    "S03",
+    "S04",
+    "S08",
+    "S09",
+)
 SOLUTION_PATH = "solution/answer.txt"
 STATUS_ADAPTER_PATH = "pdbthink_rl_grader.py"
 STATUS_ADAPTER = inline_resource(STATUS_ADAPTER_PATH, Path(__file__).with_name(STATUS_ADAPTER_PATH).read_bytes())
@@ -63,9 +101,17 @@ required or permitted. The host writes the captured reply to the verifier's inpu
 """
 
 
-def convert(row: RawRow, context: ConversionContext, *, split: str) -> TaskSpec | ImportRejection:
+def select(row: dict[str, Any], _context: ConversionContext, *, split: str, families: tuple[str, ...]) -> bool:
+    return row["split"] == split and row["family"] in families
+
+
+def convert(
+    row: RawRow, context: ConversionContext, *, split: str, families: tuple[str, ...]
+) -> TaskSpec | ImportRejection:
     if row.data["split"] != split:
         raise ValueError(f"PDBThink row belongs to another split: {row.data['path']}")
+    if row.data["family"] not in families:
+        raise ValueError(f"PDBThink row belongs to another question group: {row.data['path']}")
     if row.data["dataset_version"] != "1.5.0":
         raise ValueError("PDBThink RL requires the corrected v1.5.0 release")
     data = unpack_task_binary(row.data, context)
@@ -115,21 +161,34 @@ def original_solution(task: TaskSpec) -> Reply:
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
-        _split("train", IntendedUse.TRAIN),
-        _split("validation", IntendedUse.EVAL),
-        _split("test", IntendedUse.EVAL),
+        *(
+            _source(split, use, group=family, families=(family,))
+            for split, use in (
+                ("train", IntendedUse.TRAIN),
+                ("validation", IntendedUse.EVAL),
+                ("test", IntendedUse.EVAL),
+            )
+            for family in FAMILIES
+        ),
+        _source("train", IntendedUse.TRAIN, group="mochi-sft-screened", families=MOCHI_SFT_SCREENED_FAMILIES),
     ]
 
 
-def _split(split: str, use: IntendedUse) -> RlDataSource[CurationRecipe]:
+def _source(split: str, use: IntendedUse, *, group: str, families: tuple[str, ...]) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         pipeline=process_rows,
         config=CurationRecipe(
-            name=f"{DATASET}-{split}",
+            name=f"{DATASET}-{split}-{group.lower()}",
             version=VERSION,
             intended_use=use,
-            source=HfSource(REPO, REVISION, (f"release/data/{split}-*.parquet",), SourceFormat.PARQUET),
-            convert=partial(convert, split=split),
+            source=HfSource(
+                REPO,
+                REVISION,
+                (f"release/data/{split}-*.parquet",),
+                SourceFormat.PARQUET,
+                select=partial(select, split=split, families=families),
+            ),
+            convert=partial(convert, split=split, families=families),
             rubric=RUBRIC,
             controls=Controls(golden=original_solution),
             grader=GRADER_PACKAGES,
@@ -138,7 +197,7 @@ def _split(split: str, use: IntendedUse) -> RlDataSource[CurationRecipe]:
             origin=SourceOrigin.TIMODONNELL,
             upstream_dataset=DATASET,
             upstream_name="PDBThink RL Coordinate Tasks",
-            subset=split,
+            subset=f"{split}/{group}",
             upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
             build_path="PDBThink RL coordinate-task intake",
             data_restriction=DataRestriction.OPEN,

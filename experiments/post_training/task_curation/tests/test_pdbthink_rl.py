@@ -10,13 +10,23 @@ import sys
 import tarfile
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from taskcompendium.models import Source, grader_environment
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.models import NormalizedTask, RawRow
+from taskcompendium.pipeline.sources import conversion_shards, staged_raw_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets.pdbthink_rl import REPO, REVISION, original_solution, sources
+from experiments.post_training.task_curation.datasets.pdbthink_rl import (
+    FAMILIES,
+    REPO,
+    REVISION,
+    original_solution,
+    sources,
+)
+from experiments.post_training.task_curation.pipeline import source_files
 from experiments.post_training.task_curation.tests.conversion import fixture_context
 
 FIXTURE = Path(__file__).with_name("fixtures") / "pdbthink-rl.json"
@@ -26,8 +36,9 @@ ROWS = [
 ]
 
 
-def convert_published_row(data, split):
-    source = next(source for source in sources() if source.info.subset == split)
+def convert_published_row(data, split, *, group=None):
+    subset = f"{split}/{group or data['family']}"
+    source = next(source for source in sources() if source.info.subset == subset)
     row = RawRow(
         f"atlas-{data['path']}",
         Source(dataset=REPO, revision=REVISION, row=data["path"], importer_revision=source.version),
@@ -36,6 +47,29 @@ def convert_published_row(data, split):
     converted = convert_row(row, source.config.convert, fixture_context(source.config))
     assert isinstance(converted, NormalizedTask)
     return converted.task
+
+
+def test_sources_select_groups_and_splits_before_sampling(tmp_path):
+    splits = ("train", "validation", "test")
+    screened = {"G01", "G02", "G03", "P02", "P03", "S01", "S02", "S03", "S04", "S08", "S09"}
+    # Include other splits in each shard to exercise both membership constraints.
+    rows = [{"split": split, "family": family} for split in splits for family in FAMILIES]
+    directory = tmp_path / "release/data"
+    directory.mkdir(parents=True)
+    for split in splits:
+        pq.write_table(pa.Table.from_pylist(rows), directory / f"{split}-00000.parquet")
+    expected = {f"{split}/{family}": {(split, family)} for split in splits for family in FAMILIES}
+    expected["train/mochi-sft-screened"] = {("train", family) for family in screened}
+    selected = {}
+    for source in sources():
+        spec = source_files(source.config.source)
+        records = [
+            record["data"]
+            for shard in conversion_shards(str(tmp_path), spec)
+            for record in staged_raw_file_rows(str(tmp_path), shard, spec, fixture_context(source.config))
+        ]
+        selected[source.info.subset] = {(row["split"], row["family"]) for row in records}
+    assert selected == expected
 
 
 @pytest.mark.parametrize("data", ROWS, ids=lambda row: row["family"])
@@ -54,8 +88,9 @@ def test_conversion_preserves_tool_free_input_and_private_scorer(data):
     ]
     assert not task.environment_requirements.capabilities
     assert task.environment_requirements.docker_image is None
-    source = next(source for source in sources() if source.info.subset == data["split"])
+    source = next(source for source in sources() if source.info.subset == f"{data['split']}/{data['family']}")
     assert grader_environment(task.grader) == fixture_context(source.config).grader_environment
+    assert task.labels["family"] == data["family"] and task.labels["split"] == data["split"]
     assert not task.resources.worker and not task.resources.all
     assert not task.final_tools and not task.interaction_tools
     verifier = {resource.path: resource_bytes(resource) for resource in task.resources.verifier}
@@ -68,6 +103,14 @@ def test_conversion_preserves_tool_free_input_and_private_scorer(data):
 def test_training_recipe_refuses_heldout_questions(data):
     with pytest.raises(ValueError):
         convert_published_row(data, "train")
+
+
+def test_screened_source_preserves_selected_tasks_and_refuses_other_groups():
+    data = next(row for row in ROWS if row["family"] == "G01")
+    assert convert_published_row(data, "train", group="mochi-sft-screened") == convert_published_row(data, "train")
+    # Bypassing the raw selector must not admit an excluded group into this source.
+    with pytest.raises(ValueError, match="another question group"):
+        convert_published_row({**data, "family": "G04"}, "train", group="mochi-sft-screened")
 
 
 @pytest.fixture
