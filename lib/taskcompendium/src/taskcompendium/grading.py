@@ -10,6 +10,7 @@ validation and scoring.
 
 import json
 import math
+import re
 
 from openai import APIError
 from verifyit.candidate import Candidate, grade_candidate, grade_ejection_candidate
@@ -35,10 +36,12 @@ from taskcompendium.models import (
     ActionSubmission,
     AnswerType,
     AssistantToolCalls,
+    Boxed,
     GradingAttempt,
     JsonSubmission,
     PlainText,
     ScriptGrader,
+    StatedFormat,
     StateSubmission,
     Submission,
     SubmissionFailure,
@@ -56,6 +59,7 @@ from taskcompendium.submission import (
     is_ejection,
     native_action_text,
     require_submission_compatibility,
+    visible_format,
 )
 
 
@@ -103,6 +107,18 @@ def answer_submission(task: TaskSpec, attempt: GradingAttempt) -> Submission:
         )
         if is_ejection(submission) and not any(tool.name == EJECT_CALL_NAME for tool in task.final_tools):
             raise SubmissionFailure("Ejection was not advertised for this task")
+        if (
+            isinstance(visible_format(task.answer_format), Boxed)
+            and isinstance(submission, TextSubmission)
+            and isinstance(task.grader, VerifyitGrader)
+            and task.grader.mode == "exact"
+        ):
+            # One complete LaTeX text group in a math box renders a plain word or phrase.
+            group = re.fullmatch(r"\\text\{([A-Za-z]+(?:[ -][A-Za-z]+)*)\}", submission.value)
+            if group:
+                match verifyit_spec(task.grader):
+                    case ExactSpec(expected=[reference], substring=False) if "\\" not in reference:
+                        return TextSubmission(group[1])
         return submission
     if task.answer_type == AnswerType.STATE:
         if attempt.state is None:
@@ -159,7 +175,9 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
 
 def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec | None) -> bool:
     """Whether a blank final text is a candidate under the verifier's explicit policy."""
-    if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, PlainText):
+    if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(
+        visible_format(task.answer_format), PlainText | StatedFormat | Boxed
+    ):
         return False
     if any(has_ejection(event) for event in attempt.conversation.events[len(task.context.events) :]):
         return False

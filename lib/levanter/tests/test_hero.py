@@ -14,7 +14,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.hero import HeroConfig
 from levanter.models.hero_model import HeroLMHeadModel
@@ -50,7 +50,7 @@ def test_hero_rejects_checkpoint_with_global_query_log_scaling(tmp_path):
     )
     hf_config.save_pretrained(tmp_path)
     _save_tiny_tokenizer(tmp_path)
-    converter = HFCheckpointConverter.from_hf(str(tmp_path))
+    converter = HfLmCheckpointConverter.from_hf(str(tmp_path))
     with pytest.raises(ValueError):
         _ = converter.default_config
 
@@ -62,7 +62,7 @@ def test_hero_rejects_checkpoint_with_global_query_log_scaling(tmp_path):
 def test_hf_checkpoint_discovery_distinguishes_grug_recipes(tmp_path, config, schema):
     config.to_hf_config(4, {"grugmoe_artifact_schema_version": schema}).save_pretrained(tmp_path)
     _save_tiny_tokenizer(tmp_path)
-    converter = HFCheckpointConverter.from_hf(str(tmp_path))
+    converter = HfLmCheckpointConverter.from_hf(str(tmp_path))
     assert converter.LevConfigClass is type(config)
     restored = converter.LevConfigClass.from_hf_config(converter.default_hf_config)
     assert restored == dataclasses.replace(config, vocab_size=4)
@@ -108,7 +108,7 @@ def test_hero_checkpoint_load_preserves_logits(tmp_path):
         save_file(
             {name: np.asarray(value) for name, value in model.to_state_dict().items()}, tmp_path / "model.safetensors"
         )
-        converter = HFCheckpointConverter.from_hf(str(tmp_path))
+        converter = HfLmCheckpointConverter.from_hf(str(tmp_path))
         loaded = converter.load_pretrained(HeroLMHeadModel, config=cfg, dtype=jnp.float32)
         tokens = hax.named(
             jnp.broadcast_to(jnp.arange(5, dtype=jnp.int32), (jax.device_count(), 5)),

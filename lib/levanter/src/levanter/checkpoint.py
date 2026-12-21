@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
-from typing import Any, Callable, List, Optional, ParamSpec, Sequence, TypeVar, Union
+from typing import Any, Callable, List, Optional, ParamSpec, Protocol, Sequence, TypeVar, Union, runtime_checkable
 
 import equinox
 import fsspec
@@ -369,6 +369,14 @@ class CheckpointCandidate:
     metadata: Mapping[str, Any]
 
 
+@dataclass(frozen=True)
+class ResolvedCheckpoint:
+    """The path returned by checkpoint resolution and any available metadata."""
+
+    path: str
+    metadata: Mapping[str, Any]
+
+
 @dataclass
 class CheckpointDebugConfig:
     enabled: bool = False
@@ -429,6 +437,13 @@ class CheckpointRetention(StrEnum):
 
     TEMPORARY = "temporary"
     PERMANENT = "permanent"
+
+
+@runtime_checkable
+class CheckpointMetadataProvider(Protocol):
+    """A model that records application metadata with its training checkpoint."""
+
+    def checkpoint_metadata(self) -> Mapping[str, Any]: ...
 
 
 class Checkpointer:
@@ -565,7 +580,14 @@ class Checkpointer:
         ret_dict = self.load_checkpoint({"model": model}, checkpoint_path, axis_mapping=axis_mapping, mesh=mesh)
         return ret_dict["model"]
 
-    def on_step(self, *, tree: PyTree, step: int, force: bool = False):
+    def on_step(
+        self,
+        *,
+        tree: PyTree,
+        step: int,
+        force: bool = False,
+        metadata_provider: CheckpointMetadataProvider | None = None,
+    ):
         step = int(step)
 
         if step == 0:
@@ -591,24 +613,15 @@ class Checkpointer:
             self._manager.wait_until_finished()
             return
         if force and step == self._last_save_step and self.temporary_base_path is None:
-            # Promote the committed temporary save without rewriting its arrays or manifest.
-            self._manager.wait_until_finished()
-            # Match save_checkpoint's path so the temporary retention entry can be removed.
-            checkpoint_path = os.path.join(self.base_path, f"step-{step}")
-            _save_metadata(checkpoint_path, step, is_temporary=False, extra_metadata=self.metadata)
-            if jax.process_index() == 0:
-                self._temporary_checkpoints = [r for r in self._temporary_checkpoints if r.path != checkpoint_path]
-                self._prune_temporary_checkpoints(0)
-            self._last_save_permanent = True
+            self._promote_temporary_checkpoint(step)
             return
 
         my_should_save = force or requested_retention is not None
         my_save_permanent_ckpt = force or requested_retention == CheckpointRetention.PERMANENT
 
         if not force:
-            current_every = self._get_current_step_save_interval(step)
             last_save_time = self._dt_now_injection() - self._last_save_time
-            if current_every is not None and step % current_every == 0:
+            if self._is_permanent_save_step(step):
                 my_should_save = True
                 my_save_permanent_ckpt = True
             elif requested_retention is None and self.save_interval and last_save_time >= self.save_interval:
@@ -629,32 +642,85 @@ class Checkpointer:
                 logger.info(f"Saving temporary checkpoint at step {step}.")
 
         if should_save:
-            destination = f"step-{step}"
-
-            # Route temporary checkpoints to temporary_base_path when configured
-            if not save_permanent_ckpt and self.temporary_base_path is not None:
-                save_base_path = self.temporary_base_path
-            else:
-                save_base_path = self.base_path
-
-            checkpoint_path = os.path.join(save_base_path, destination)
-
-            def callback():
-                if jax.process_index() == 0:
-                    if not save_permanent_ckpt:
-                        self._record_temporary_checkpoint(checkpoint_path)
-                        self._prune_temporary_checkpoints(self.keep_last_temporary_checkpoints)
-                    else:
-                        self._prune_temporary_checkpoints(0)
-
-            self.save_checkpoint(
+            save_base_path = (
+                self.temporary_base_path
+                if not save_permanent_ckpt and self.temporary_base_path is not None
+                else self.base_path
+            )
+            self._save_step(
                 tree=tree,
                 step=step,
-                destination=destination,
-                commit_callback=callback,
+                base_path=save_base_path,
                 is_temporary=not save_permanent_ckpt,
-                base_path_override=save_base_path,
+                metadata=metadata_provider.checkpoint_metadata() if metadata_provider is not None else None,
             )
+
+    def _save_step(
+        self,
+        *,
+        tree: PyTree,
+        step: int,
+        base_path: str,
+        is_temporary: bool,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        destination = f"step-{step}"
+        checkpoint_path = os.path.join(base_path, destination)
+
+        def update_retention():
+            if is_temporary:
+                self._record_temporary_checkpoint(checkpoint_path)
+                self._prune_temporary_checkpoints(self.keep_last_temporary_checkpoints)
+            else:
+                self._prune_temporary_checkpoints(0)
+
+        self.save_checkpoint(
+            tree=tree,
+            step=step,
+            destination=destination,
+            commit_callback=update_retention,
+            is_temporary=is_temporary,
+            base_path_override=base_path,
+            metadata=metadata,
+        )
+
+    def save_preemption_checkpoint(self, *, tree: PyTree, step: int) -> None:
+        """Commit a recovery checkpoint under the caller's rolling root."""
+        rolling_root = self.temporary_base_path
+        if (
+            rolling_root is None
+            or StoragePath(rolling_root) == StoragePath(self.base_path)
+            or self.keep_last_temporary_checkpoints == 0
+            or self._is_permanent_save_step(step)
+        ):
+            # A rolling save at a permanent milestone would let the retry skip that milestone.
+            return
+
+        self._manager.wait_until_finished()
+        if self._last_save_step == step:
+            return
+
+        already_committed = False
+        if jax.process_index() == 0:
+            for root in (self.base_path, rolling_root):
+                path = prefix_join(root, f"step-{step}/{CHECKPOINT_METADATA_FILENAME}")
+                if StoragePath(path).exists():
+                    already_committed = True
+                    break
+        if not broadcast_one_to_all(jnp.array(already_committed)):
+            self._save_step(tree=tree, step=step, base_path=rolling_root, is_temporary=True)
+            self._manager.wait_until_finished()
+
+    def _promote_temporary_checkpoint(self, step: int) -> None:
+        self._manager.wait_until_finished()
+        if jax.process_index() == 0:
+            # Match save_checkpoint's path so the temporary retention entry can be removed.
+            checkpoint_path = os.path.join(self.base_path, f"step-{step}")
+            metadata = load_checkpoint_metadata(checkpoint_path)
+            _save_metadata(checkpoint_path, step, is_temporary=False, extra_metadata=metadata)
+            self._temporary_checkpoints = [r for r in self._temporary_checkpoints if r.path != checkpoint_path]
+            self._prune_temporary_checkpoints(0)
+        self._last_save_permanent = True
 
     def request_checkpoint(self, retention: CheckpointRetention) -> None:
         """Request a checkpoint on the next step.
@@ -721,6 +787,10 @@ class Checkpointer:
                 retained.append(record)
 
         self._temporary_checkpoints = sorted(retained, key=_temporary_checkpoint_sort_key)
+
+    def _is_permanent_save_step(self, step: int) -> bool:
+        interval = self._get_current_step_save_interval(step)
+        return interval is not None and step % interval == 0
 
     def _get_current_step_save_interval(self, step):
         # binary search for the correct interval
@@ -791,6 +861,7 @@ class Checkpointer:
         *,
         is_temporary: bool = False,
         base_path_override: Optional[str] = None,
+        metadata: Mapping[str, Any] | None = None,
     ):
         base = base_path_override if base_path_override is not None else self.base_path
         path = os.path.join(base, destination)
@@ -805,7 +876,7 @@ class Checkpointer:
             is_temporary=is_temporary,
             debug=self.debug,
             write_config=self.write_config,
-            metadata=self.metadata,
+            metadata={**(self.metadata or {}), **(metadata or {})} or None,
         )
         self._last_save_step = step
         self._last_save_permanent = not is_temporary
@@ -850,6 +921,8 @@ def save_checkpoint(
         write_config: how the save divides work across the processes holding the state
     """
     _check_application_metadata(metadata)
+    if metadata is not None:
+        metadata = json.loads(json.dumps(dict(metadata), allow_nan=False))
     step = int(step)
     checkpoint_path = str(checkpoint_path)
     checkpoint_debug = debug or CheckpointDebugConfig()
@@ -1126,7 +1199,7 @@ def load_checkpoint_or_initialize(
 def load_checkpoint_metadata(checkpoint_path, fs=None) -> dict[str, Any]:
     """Read a concrete checkpoint's ``metadata.json``: step, timestamp, retention, and application metadata."""
     if fs is None:
-        fs, _, _ = fsspec.get_fs_token_paths(str(checkpoint_path))
+        return json.loads(StoragePath(prefix_join(str(checkpoint_path), CHECKPOINT_METADATA_FILENAME)).read_text())
     with fs.open(os.path.join(checkpoint_path, CHECKPOINT_METADATA_FILENAME)) as metadata_in:
         metadata = json.load(metadata_in)
     return metadata
@@ -1163,6 +1236,21 @@ def discover_checkpoint_candidates(
             candidates_by_path[candidate.path] = candidate
 
     return sorted(candidates_by_path.values(), key=_checkpoint_candidate_sort_key)
+
+
+def resolve_checkpoint(checkpoint_path: PathLike) -> ResolvedCheckpoint:
+    """Return the latest candidate or the input path with available metadata.
+
+    If no candidate or metadata is found, return the input path with empty metadata.
+    """
+    checkpoint_path = str(checkpoint_path)
+    candidates = discover_checkpoint_candidates(checkpoint_path)
+    if candidates:
+        candidate = candidates[-1]
+        return ResolvedCheckpoint(path=candidate.path, metadata=candidate.metadata)
+    if StoragePath(prefix_join(checkpoint_path, CHECKPOINT_METADATA_FILENAME)).exists():
+        return ResolvedCheckpoint(path=checkpoint_path, metadata=load_checkpoint_metadata(checkpoint_path))
+    return ResolvedCheckpoint(path=checkpoint_path, metadata={})
 
 
 def _checkpoint_candidate_sort_key(candidate: CheckpointCandidate) -> tuple[int, datetime.datetime, str]:

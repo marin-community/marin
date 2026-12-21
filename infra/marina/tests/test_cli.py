@@ -209,7 +209,7 @@ def test_apps_list_includes_named_and_unnamed_releases(tmp_path: Path, job_regis
     release_job(tmp_path, store, "alpha", "def main(): pass")
     source = Path(__file__).parents[1] / "examples" / "static-html-app"
     published = store.publish(read_applet_package(package_applet(source)), "anonymous")
-    config = MarinaConfig(data_root=str(tmp_path), iap_audience=None, database=store.database)
+    config = MarinaConfig(data_root=str(tmp_path), database=store.database)
     expected_names = {"alpha", str(published.applet_id)}
     with running_kernel(config) as kernel:
         runner = CliRunner()
@@ -229,7 +229,6 @@ def test_app_host_commands_change_persisted_binding(tmp_path: Path, database_url
     published = store.publish(package, "anonymous")
     config = MarinaConfig(
         data_root=str(tmp_path),
-        iap_audience=None,
         database=store.database,
         applet_operators=frozenset({"anonymous"}),
         applet_domains=frozenset({"cli.example"}),

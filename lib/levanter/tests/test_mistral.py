@@ -16,7 +16,6 @@ from levanter.testing.helpers import (
     check_load_config,
     check_model_works_with_seqlen,
     parameterize_with_configs,
-    skip_if_hf_model_not_accessible,
     skip_if_no_torch,
     use_test_mesh,
 )
@@ -28,10 +27,11 @@ from levanter.utils.flop_utils import lm_flops_per_token
 
 
 @skip_if_no_torch
-@skip_if_hf_model_not_accessible("mistralai/Mistral-7B-v0.1")
 def test_mistral_config():
     # load HF config and convert to levanter config
-    hf_config = transformers.MistralConfig.from_pretrained("mistralai/Mistral-7B-v0.1")
+    hf_config = transformers.MistralConfig.from_pretrained(
+        "mistralai/Mistral-7B-v0.1", revision="27d67f1b5f57dc0953326b2601d68371d40ea8da", token=False
+    )
     mistral_config = MistralConfig.from_hf_config(hf_config)
 
     # convert back to HF config

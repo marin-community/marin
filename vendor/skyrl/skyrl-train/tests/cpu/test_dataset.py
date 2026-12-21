@@ -1,7 +1,9 @@
 import errno
+import hashlib
 import json
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 from importlib.util import spec_from_file_location
 from pathlib import Path
 
@@ -10,11 +12,17 @@ import pyarrow.parquet as pq
 import pytest
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from omegaconf import OmegaConf
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
+from shellbox.machine import NetworkPolicy
+from shellbox.requirements import machine_spec
 from skyrl_train import task_inputs
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY
 from skyrl_train.config.utils import get_default_config
+from skyrl_train.dataset import tasks as dataset_tasks
+from skyrl_train.dataset.dataset import read_prompt_files
 from skyrl_train.dataset.prepared_tasks import PROMPT_LENGTH_COLUMN
 from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, SourceTaskDataset, TaskDataset, source_row_task, write_tasks
+from skyrl_train.entrypoints.main_base import BasePPOExp
 from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.task_inputs import task_messages
 from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
@@ -29,6 +37,67 @@ from tests.cpu.task_specs import NATIVE_ENVIRONMENT, text_task, write_selection_
 class _StubTokenizer:
     def apply_chat_template(self, messages, add_generation_prompt):
         return messages if isinstance(messages, str) else "".join(message["content"] for message in messages)
+
+
+@pytest.mark.parametrize(
+    ("family", "setup", "network", "online_setup"),
+    [
+        ("listed", ("install-dependencies",), None, True),
+        ("other", ("install-dependencies",), None, False),
+        ("listed", (), None, False),
+        ("listed", ("prepare-workspace",), NetworkPolicy.DENY, False),
+    ],
+)
+def test_actor_network_during_setup(family, setup, network, online_setup):
+    config = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)
+    config["task_spec"]["online_setup_families"] = ["listed"]
+    environment = NATIVE_ENVIRONMENT.model_copy(update={"setup_commands": setup, "network": network})
+    task = text_task().model_copy(update={"environment_requirements": environment})
+    row = {TASK_SPEC_COLUMN: task.model_dump_json(), FAMILY_COLUMN: family}
+
+    prompt = dataset_tasks._canonical_task_prompt(row, 0, environment_configs=config)
+    lowered = TaskRolloutSpec.from_artifact(prompt[TASK_ROLLOUT_COLUMN])
+    request = machine_spec(lowered.task.environment_requirements, lowered.task_machine)
+    assert request.network == (NetworkPolicy.ALLOW if online_setup else NetworkPolicy.DENY)
+    assert request.offline_after_setup is online_setup
+
+
+@pytest.mark.parametrize("widths", [(False, True), (True, False), (False, False)])
+def test_prompt_files_preserve_tasks_and_metadata_across_arrow_text_widths(tmp_path, widths):
+    rows = []
+    paths = []
+    for index, wide in enumerate(widths):
+        task_json = text_task(f"unicode-λ-{index}").model_dump_json()
+        row = {
+            "task_spec": task_json,
+            "task_sha256": hashlib.sha256(task_json.encode()).hexdigest(),
+            "runtime": '{"backend":"local"}',
+            "teacher_route": f"route-{index}",
+            "optional": None,
+            "weight": 0.5,
+        }
+        arrow_text = pa.large_string() if wide else pa.string()
+        columns = {
+            name: pa.array([value], type=arrow_text) if isinstance(value, str) else pa.array([value])
+            for name, value in row.items()
+        }
+        path = tmp_path / f"source-{index}.parquet"
+        pq.write_table(pa.table(columns), path)
+        paths.append(str(path))
+        rows.append(row)
+    combined = read_prompt_files(paths)
+    assert combined.to_list() == rows
+    assert combined.features["task_sha256"].dtype == "large_string"
+
+
+def test_prompt_files_reject_incompatible_non_text_metadata(tmp_path):
+    paths = []
+    for index, value in enumerate((0.5, "not-a-weight")):
+        path = tmp_path / f"source-{index}.parquet"
+        pq.write_table(pa.table({"prompt": ["Question"], "weight": [value]}), path)
+        paths.append(str(path))
+    with pytest.raises(ValueError):
+        read_prompt_files(paths)
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -64,6 +133,9 @@ def test_task_preprocessing_preserves_filtered_rows_and_forks_only_large_inputs(
     indices = [i for i in range(row_count) if i % 3 != 1]
     prepared = dataset.collate_fn([dataset[i] for i in range(len(dataset))])
     assert [task_messages(row["input"].spec) for row in prepared] == [rows[i]["prompt"] for i in indices]
+    assert [(row["input"].input_row.uri, row["input"].input_row.index) for row in prepared] == [
+        (str(path), index) for index in indices
+    ]
     assert [row["input"].spec.task.source.row for row in prepared] == [str(i) for i in indices]
     assert [row["input"].metadata.data_source for row in prepared] == ["fixture"] * len(indices)
     assert all(row["input"].metadata.teacher_route == "math" for row in prepared)
@@ -75,9 +147,9 @@ def test_task_preprocessing_preserves_filtered_rows_and_forks_only_large_inputs(
     [
         (None, "requires a family column"),
         ([None] * 4 + ["math"] * 3 + ["agentic"], "requires a family on every training row"),
-        (["math"] * 4 + ["agentic"] * 4, "requires 2 rows for family 'agentic', found 1"),
+        (["math"] * 3 + ["agentic"] * 5, "requires 3 distinct prompts for family 'agentic'"),
     ],
-    ids=["missing-column", "null-before-named", "undersized-after-filtering"],
+    ids=["missing-column", "null-before-named", "no-spare-after-filtering"],
 )
 def test_training_context_checks_family_pools_on_prepared_rows(tmp_path, monkeypatch, families, error):
     monkeypatch.setattr("skyrl_train.dataset.dataset.PARALLEL_DATASET_MIN_ROWS", 4)
@@ -158,26 +230,40 @@ def test_prepared_selection_reuses_lengths_across_budgets_and_preserves_rollout_
     monkeypatch.setattr("skyrl_train.dataset.dataset.PARALLEL_DATASET_MIN_ROWS", 2)
     monkeypatch.setattr("skyrl_train.dataset.prepared_tasks.PREPARED_TASK_BATCH_SIZE", 1)
     cache, configs = prepared_selection
+    configs["task_spec"].pop("by_dataset")
+    artifact_uri = "gs://test-fixtures/selection/tasks.parquet"
+    input_artifacts = {cache.path: (artifact_uri, cache.identity)}
     if cache_location == "object":
         cache = replace(cache, cache_dir=f"memory://{Path(cache.path).parent.parent.name}/prepared")
     full = SourceTaskDataset(
-        [cache.path], _selection_tokenizer(), 1000, environment_configs=configs, prepared_cache=cache, num_workers=2
+        [cache.path], _selection_tokenizer(), 1000, environment_configs=configs, prepared_cache=cache, num_workers=2,
+        input_artifacts=input_artifacts,
     )
-    reference = SourceTaskDataset([cache.path], _selection_tokenizer(), 100, environment_configs=configs, num_workers=2)
+    reference = SourceTaskDataset(
+        [cache.path], _selection_tokenizer(), 100, environment_configs=configs, num_workers=2,
+        input_artifacts=input_artifacts,
+    )
 
     def unavailable(*_args, **_kwargs):
         pytest.fail("A prepared cache hit should not render or tokenize prompts")
 
     monkeypatch.setattr(TokenizersBackend, "apply_chat_template", unavailable)
-    warm = SourceTaskDataset(
-        [cache.path], _selection_tokenizer(), 100, environment_configs=configs, prepared_cache=cache
-    )
+    config = get_default_config()
+    config.trainer.max_prompt_length = 100
+    config.environment.task_sessions.task_spec.by_dataset = {"fixture": {"max_tokens": 2048, "attempt_timeout": 30}}
+    OmegaConf.update(config, "runtime.prepared_task_cache", OmegaConf.structured(cache), force_add=True)
+    OmegaConf.update(config, "runtime.input_artifacts", input_artifacts, force_add=True)
+    warm = BasePPOExp.task_dataset(SimpleNamespace(cfg=config, tokenizer=_selection_tokenizer()), [cache.path])
 
     assert [full.label(i) for i in range(len(full))] == ["fixture:4", "fixture:1", "fixture:3"]
     assert [warm.label(i) for i in range(len(warm))] == ["fixture:4", "fixture:3"]
     assert warm.prompts_dropped_too_long == 1
     assert [warm[i] for i in range(len(warm))] == [reference[i] for i in range(len(reference))]
-    assert warm.collate_fn([warm[0], warm[1]]) == reference.collate_fn([reference[0], reference[1]])
+    inputs = warm.collate_fn([warm[0], warm[1]])
+    assert inputs == reference.collate_fn([reference[0], reference[1]])
+    assert [(row["input"].input_row.uri, row["input"].input_row.index) for row in inputs] == [
+        (artifact_uri, 0), (artifact_uri, 2)
+    ]
 
 
 @pytest.mark.parametrize("damage", ["truncated", "invalid last batch"])

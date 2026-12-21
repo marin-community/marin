@@ -44,9 +44,7 @@ def write_rows(file):
 
 def test_publication_sends_full_prompt_and_binds_request_and_document(tmp_path, monkeypatch):
     [source] = evaluation_benchmarks()["facts-grounding-v2"].resolve()
-    cases = sorted(
-        published_cases(source, write_rows, tmp_path, monkeypatch, len(ROWS)), key=lambda case: case.item.source_ordinal
-    )
+    cases = sorted(published_cases(source, write_rows, tmp_path, monkeypatch), key=lambda case: case.item.source_ordinal)
     assert [case.item.groups for case in cases] == [{"domain": "Retail/Product"}, {"domain": "Legal"}]
     assert {case.item.operation.response_selection for case in cases} == {"final_only"}
     for case, row in zip(cases, ROWS, strict=True):

@@ -18,6 +18,7 @@ Example:
 """
 
 import logging
+import os
 import re
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
@@ -29,8 +30,9 @@ from typing import Protocol, TypeVar, cast
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from finelog.rpc import logging_pb2
+from pyarrow import Table
 from rigging.credentials import ClientCredentials
-from rigging.secrets import SecretBehavior, forwarded_secrets
+from rigging.secrets import COREWEAVE_SECRET_NAMES, SecretBehavior, forwarded_secrets
 from rigging.timing import Deadline, Duration, ExponentialBackoff, Timestamp
 
 from iris.actor.resolver import ResolvedEndpoint, Resolver, ResolveResult
@@ -59,16 +61,24 @@ from iris.cluster.constraints import (
 )
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.log_keys import build_log_source
+from iris.cluster.secrets import (
+    IRIS_ENABLE_INSECURE_SECRET_ENV,
+    InsecureSecretError,
+    insecure_secret_enabled,
+)
 from iris.cluster.types import (
+    MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
     EndpointAccess,
     Entrypoint,
     EnvironmentSpec,
+    JobCategory,
     JobName,
     Namespace,
     ResourceSpec,
     TaskAttempt,
     adjust_tpu_replicas,
+    gh_issue_url,
 )
 from iris.resources.state import TERMINAL_TASK_STATES, JobState, TaskState, is_job_finished
 from iris.rpc import controller_pb2, job_pb2
@@ -939,6 +949,8 @@ class IrisClient:
         egress_policy: job_pb2.EgressPolicy = job_pb2.EGRESS_POLICY_UNSPECIFIED,
         egress_allow: Sequence[str] = (),
         submit_argv: list[str] | None = None,
+        tags: job_pb2.JobTags | None = None,
+        description: str | None = None,
     ) -> Job:
         """Submit a job with automatic job_id hierarchy.
 
@@ -985,12 +997,21 @@ class IrisClient:
                 ``iris.cluster.egress``). They take effect when the job runs
                 under ALLOWLIST, so a launcher can declare them on every
                 cluster. An explicit ``egress_policy`` must be ALLOWLIST.
+            tags: What the job is for (category, GitHub issue), for
+                compute accounting. ``gh_issue`` is the issue URL,
+                ``https://github.com/<owner>/<repo>/issues/<n>``, or
+                ``<owner>/<repo>#<n>``; either is sent as the lowercase URL.
+                On a child job, each unset field comes from the parent.
+            description: Free-form text on what this job does, up to
+                ``MAX_JOB_DESCRIPTION_CHARS`` characters. A child job does not
+                take its parent's. Copied to Finelog and kept permanently.
 
         Returns:
             Job handle for the submitted job
 
         Raises:
-            ValueError: If the name is invalid or replicas < 1.
+            ValueError: If the name is invalid, replicas < 1, or a tag or the
+                description is one the controller would refuse.
             JobAlreadyExists: If a job with the same name already exists
         """
         if "/" in name:
@@ -1000,6 +1021,18 @@ class IrisClient:
         replicas = adjust_tpu_replicas(resources.device, replicas)
         if coscheduling is not None:
             coscheduling.validate(replicas)
+        # The controller refuses these too, but only after the workspace bundle is built and sent.
+        if tags is not None and tags.category and tags.category not in JobCategory:
+            raise ValueError(f"Job tag category {tags.category!r} is not one of {', '.join(JobCategory)}")
+        if description is not None and len(description) > MAX_JOB_DESCRIPTION_CHARS:
+            raise ValueError(
+                f"Job description has {len(description)} characters; the limit is {MAX_JOB_DESCRIPTION_CHARS}"
+            )
+        if tags is not None and tags.gh_issue:
+            sent_tags = job_pb2.JobTags()
+            sent_tags.CopyFrom(tags)
+            sent_tags.gh_issue = gh_issue_url(tags.gh_issue)
+            tags = sent_tags
 
         # iris is a dumb scheduler: it runs the entrypoint verbatim. Multi-process GPU
         # execution and profiling are composed into the command by the caller
@@ -1046,6 +1079,7 @@ class IrisClient:
                     sync_packages=environment.sync_packages,
                     secrets=environment.secrets,
                     secret_behavior=environment.secret_behavior,
+                    secret_refs=environment.secret_refs,
                 )
             else:
                 environment = EnvironmentSpec(env_vars=child_env, setup_scripts=parent_setup_scripts)
@@ -1074,14 +1108,49 @@ class IrisClient:
 
         # Convert to wire format
         resources_proto = resources.to_proto()
+        insecure_enabled = insecure_secret_enabled()
         if sandboxed:
             environment_proto = (environment or EnvironmentSpec()).to_sandbox_proto()
+            if environment_proto.secrets and not insecure_enabled:
+                if parent_job_id is None:
+                    raise InsecureSecretError(list(environment_proto.secrets))
+                logger.warning(
+                    "Child sandbox job %s submits %d plaintext secret(s); plaintext job secrets are deprecated "
+                    "and will be removed soon. Set %s=1 to silence this warning.",
+                    name,
+                    len(environment_proto.secrets),
+                    IRIS_ENABLE_INSECURE_SECRET_ENV,
+                )
         else:
             environment = environment or EnvironmentSpec()
             environment_proto = environment.to_proto()
+            if (
+                environment.secret_behavior != SecretBehavior.ISOLATE
+                and IRIS_ENABLE_INSECURE_SECRET_ENV not in environment_proto.env_vars
+                and insecure_enabled
+            ):
+                environment_proto.env_vars[IRIS_ENABLE_INSECURE_SECRET_ENV] = os.environ[IRIS_ENABLE_INSECURE_SECRET_ENV]
+            forwarded: dict[str, str] = {}
             if environment.secret_behavior == SecretBehavior.INHERIT:
                 supplied = set(environment_proto.secrets) | set(environment_proto.env_vars)
-                environment_proto.secrets.update(forwarded_secrets(exclude=supplied))
+                forwarded = forwarded_secrets(exclude=supplied)
+                environment_proto.secrets.update(forwarded)
+            # Child tasks inside OpenBao-only pods inherit controller-brokered CoreWeave S3
+            # credentials from /run/rigging/secrets (including via explicit isolated child
+            # environments such as inference workers); this exemption is by key name and
+            # client-side/advisory.
+            brokered_child_keys = set(COREWEAVE_SECRET_NAMES) if parent_job_id is not None else set()
+            guarded_secret_names = (set(environment.secrets) | set(forwarded)) - brokered_child_keys
+            if guarded_secret_names and not insecure_enabled:
+                if parent_job_id is None:
+                    raise InsecureSecretError(list(guarded_secret_names))
+                logger.warning(
+                    "Child job %s submits %d plaintext secret(s); plaintext job secrets are deprecated "
+                    "and will be removed soon. Migrate to OpenBao secret_refs or set %s=1 to silence this warning.",
+                    name,
+                    len(guarded_secret_names),
+                    IRIS_ENABLE_INSECURE_SECRET_ENV,
+                )
         constraints_proto = [c.to_proto() for c in constraints or []]
         coscheduling_proto = coscheduling.to_proto() if coscheduling else None
 
@@ -1109,6 +1178,8 @@ class IrisClient:
                 egress_policy=egress_policy,
                 egress_allow=parse_egress_rules(egress_allow),
                 submit_argv=submit_argv,
+                tags=tags,
+                description=description,
             )
         except ConnectError as e:
             if e.code == Code.ALREADY_EXISTS:
@@ -1231,6 +1302,10 @@ class IrisClient:
     def resolve_endpoint(self, url: str) -> str:
         """Resolve a logical endpoint URL to a concrete HTTP address via the controller registry."""
         return self._cluster_client.resolve_endpoint(url)
+
+    def query_finelog(self, sql: str, *, max_rows: int) -> Table:
+        """Read bounded Finelog query results through the current Iris connection."""
+        return self._cluster_client.query_finelog(sql, max_rows=max_rows)
 
     def list_endpoints(self, prefix: str) -> list[controller_pb2.Controller.Endpoint]:
         """List registered endpoints matching a name prefix."""

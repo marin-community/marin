@@ -464,17 +464,6 @@ def test_composed_launch_records_whether_training_runs_ahead_of_its_updates(
     assert load_launch_config(path).runtime.training_type == expected
 
 
-def test_object_store_uris_in_skyrl_config_reach_the_task_unchanged(tmp_path: Path) -> None:
-    raw = raw_launch_config()
-    raw["skyrl"]["trainer"]["rollout_buffer"] = {"object_store_root": "s3://runs/smoke/rollouts"}
-    path = tmp_path / "launch.yaml"
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
-
-    config = load_launch_config(path)
-
-    assert config.skyrl.trainer.rollout_buffer.object_store_root == "s3://runs/smoke/rollouts"
-
-
 @pytest.mark.parametrize("model", ["", " policy "])
 def test_launch_rejects_a_noncanonical_model_label(tmp_path: Path, model: str) -> None:
     raw = raw_launch_config()
@@ -621,11 +610,17 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
                         tracker.log(invalid, step=9)
             tracker.log({"startup/ready": 1}, step=0)
             if resume:
-                batch = {"task_ids": ["task"], "response_ids": [[1]], "rewards": [1.0], "task_outcomes": [Outcome.GRADED]}
+                batch = {
+                    "task_ids": ["task"],
+                    "prompt_token_ids": [[0]],
+                    "response_ids": [[1]],
+                    "rewards": [1.0],
+                    "task_outcomes": [Outcome.GRADED],
+                }
                 rollouts = _EvaluationRollouts(
                     batch, ["answer"], [TrajectoryMetadata("task", "fixture")], [0], [], batch
                 )
-                _persist_evaluation(config, 3, None, rollouts, export_root)
+                _persist_evaluation(config, 3, SimpleNamespace(decode=str), rollouts, val_set_name=None)
 
     monkeypatch.setattr(skyrl_entrypoint, "get_job_info", lambda: SimpleNamespace(job_id="/tests/bootstrap-trainer"))
 
@@ -845,6 +840,10 @@ def test_additional_evaluation_data_is_staged_and_bound_in_training_driver(
         profile = config.skyrl.trainer.callbacks[0].additional_evaluations.sampled
         observed["primary"] = pq.read_table(config.skyrl.data.val_data[0])["task_id"].to_pylist()
         observed["profile"] = pq.read_table(profile.data_files[0])["task_id"].to_pylist()
+        observed["input_artifacts"] = [
+            tuple(config.skyrl.runtime.input_artifacts[path])
+            for path in (config.skyrl.data.val_data[0], profile.data_files[0])
+        ]
         observed["request"] = OmegaConf.to_container(profile.sampling_params, resolve=True)
         observed["count"] = profile.n_samples_per_prompt
         assert config.skyrl.generator.eval_sampling_params.stop == ["base-stop"]
@@ -855,6 +854,9 @@ def test_additional_evaluation_data_is_staged_and_bound_in_training_driver(
     assert runner.run() == 0
     assert observed["primary"] == ["throughput-only"]
     assert observed["profile"] == ["task_set-only"]
+    assert observed["input_artifacts"] == [
+        (f"{source['uri']}/rows.parquet", source["identity"]) for source in sources
+    ]
     assert observed["count"] == (3 if case == "explicit" else 2)
     assert {key: observed["request"][key] for key in expected_sampling} == expected_sampling
 
@@ -925,7 +927,6 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
 @pytest.mark.parametrize(
     ("overrides", "error"),
     [
-        ({"algorithm.batch_invariant": True}, "cannot configure a remote inference server"),
         (
             {
                 "policy.megatron_config.moe_router_replay": True,
@@ -1005,10 +1006,6 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
         ),
         ({"algorithm.dynamic_sampling.max_mean_reward": 0.9}, "requires dynamic_sampling.type=filter"),
         ({"algorithm.dynamic_sampling.max_mean_reward": 0.9, "algorithm.dynamic_sampling.type": "filter"}, None),
-        (
-            {"rollout_buffer.groups_per_family": {"math": 8}, "rollout_buffer.batch_policy": "rolling"},
-            "requires batch_policy=full_batch",
-        ),
         ({"rollout_buffer.groups_per_family": {"math": 7}}, "sums to 7, expected train_batch_size=8"),
         (
             {"rollout_buffer.groups_per_family": {"math": 8}, "data.sampling.kind": "domain-weighted"},
@@ -1023,9 +1020,6 @@ def test_launch_validates_correction_and_selection_contract(tmp_path: Path, over
         OmegaConf.update(raw.skyrl, path, value, force_add=True)
     if overrides.get("placement.colocate_all") is False:
         raw.iris.allocation.num_nodes = 2
-    if overrides.get("algorithm.batch_invariant"):
-        raw.skyrl.generator.run_engines_locally = False
-        raw.skyrl.generator.remote_inference_engine_urls = ["http://inference.test:8000"]
     path = tmp_path / "launch.yaml"
     OmegaConf.save(raw, path)
     if error is not None:
@@ -1050,15 +1044,17 @@ def test_source_launch_preserves_nested_open_mappings(tmp_path):
 @pytest.mark.parametrize(
     ("remaining_families", "error"),
     [
-        (["code"] * 7, "requires 8 rows for family 'code', found 7"),
-        (["code"] * 8 + ["other"], r"names .* but training rows have families .*'other'"),
-        (["code"] * 8, None),
+        (["code"] * 8, "requires 9 distinct prompts for family 'code'.*found 8"),
+        (["code"] * 9 + ["other"], r"names .* but training rows have families .*'other'"),
+        (["code"] * 9, None),
     ],
-    ids=["insufficient", "unlisted-family", "valid-pool"],
+    ids=["no-spare", "unlisted-family", "pool-with-spare"],
 )
-def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error):
+@pytest.mark.parametrize("batch_policy", ["full_batch", "rolling"])
+@pytest.mark.parametrize("window", [{}, {"max_staleness_steps": 8, "dispatch_batches": 2}])
+def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error, batch_policy, window):
     data_path = tmp_path / "tasks.parquet"
-    pq.write_table(pa.table({"family": ["math"] * 8 + remaining_families}), data_path)
+    pq.write_table(pa.table({"family": ["math"] * 9 + remaining_families}), data_path)
     raw = raw_launch_config()
     raw["inputs"]["data_kind"] = "parquet"
     raw["inputs"]["train_data"] = [
@@ -1068,8 +1064,10 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
     raw["skyrl"]["data"] = {"kind": "parquet"}
     trainer = raw["skyrl"]["trainer"]
     trainer["rollout_buffer"] = {
+        "batch_policy": batch_policy,
         "groups_per_family": {"math": 4, "code": 4},
         "max_staleness_steps": 1,
+        **window,
     }
     trainer["placement"]["colocate_all"] = False
     trainer["algorithm"]["off_policy_correction"] = "none"
@@ -1235,6 +1233,20 @@ def test_loaded_launch_policy_revision_reaches_trainer_config(tmp_path, monkeypa
     assert OmegaConf.load(trainer_config).skyrl.trainer.policy.model.revision == revision
 
 
+def test_runai_engine_uses_boto3_for_iris_credential_process_unless_overridden(monkeypatch):
+    key = "RUNAI_STREAMER_NO_BOTO3_SESSION"
+    monkeypatch.delenv(key, raising=False)
+    other = _build_inference_engine_runtime_env()
+    assert other is None or key not in other["env_vars"]
+
+    runtime = _build_inference_engine_runtime_env(runai_streamer_enabled=True)
+    assert runtime is not None and runtime["env_vars"][key] == "0"
+
+    monkeypatch.setenv(key, "1")
+    overridden = _build_inference_engine_runtime_env(runai_streamer_enabled=True)
+    assert overridden is not None and overridden["env_vars"][key] == "1"
+
+
 @pytest.mark.parametrize(("colocate_all", "colocate_policy_ref"), [(True, False), (False, True), (False, False)])
 def test_resolved_nccl_buffers_override_inherited_small_buffer(
     tmp_path, monkeypatch, colocate_all, colocate_policy_ref
@@ -1278,3 +1290,13 @@ def test_resolved_nccl_buffers_override_inherited_small_buffer(
         nccl_buffer_size_bytes=resolved.trainer.policy.nccl_buffer_size_bytes
     )
     assert runtime_env["env_vars"]["NCCL_BUFFSIZE"] == "8388608"
+
+
+def test_launch_document_without_trace_jobs_root_still_loads(tmp_path: Path) -> None:
+    """Documents written before judge traces existed must keep loading."""
+    raw = raw_launch_config()
+    del raw["artifacts"]["trace_jobs_root"]
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    resolved = load_launch_config(path)
+    assert resolved.artifacts.trace_jobs_root is None

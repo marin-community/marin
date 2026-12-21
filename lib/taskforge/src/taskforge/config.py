@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Protocol, cast
 
-from taskcompendium.models import TaskResource
+from shellbox.image import TaskResource
 
 from taskforge.harness.protocol import Harness, Tool
 from taskforge.harness.tools.submit import Gate
@@ -62,7 +62,6 @@ class TaskforgeConfig:
     band: BandRules
     budget: Budget
     transitions: Transitions
-    initial_stage: Stage = Stage.AUTHOR
     workspace: WorkspaceHydration = WorkspaceHydration()
 
     def __post_init__(self) -> None:

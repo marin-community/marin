@@ -10,9 +10,10 @@ from dataclasses import dataclass
 from haliax import Axis
 from transformers import PretrainedConfig
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig
-from levanter.grug.attention import GrugAttentionImplementation, PagedAttentionImplementation, RotaryConfig
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
+from levanter.grug.attention import GrugAttentionImplementation, RotaryConfig
 from levanter.grug.grug_moe import MoeImplementation
+from levanter.layers.paged_attention import PagedAttentionImplementation
 from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.models.snowball import (
     GRUG_MOE_ARTIFACT_SCHEMA_VERSION_KEY,
@@ -120,9 +121,11 @@ class HeroConfig(HFCompatConfig):
 
         return HeroLMHeadModel
 
+    hf_model_type = GRUG_MOE_MODEL_TYPE
+
     @classmethod
     def matches_hf_config(cls, hf_config: PretrainedConfig) -> bool:
-        return hf_config.model_type == GRUG_MOE_MODEL_TYPE and getattr(
+        return super().matches_hf_config(hf_config) and getattr(
             hf_config, GRUG_MOE_ARTIFACT_SCHEMA_VERSION_KEY, None
         ) in (_HERO_SCHEMA_VERSION, _HERO_LOG_SCALING_SCHEMA_VERSION)
 
@@ -206,9 +209,9 @@ class HeroConfig(HFCompatConfig):
             values.update(config_overrides)
         return GrugMoeHfConfig(**values)
 
-    def hf_checkpoint_converter(self, ref_checkpoint: str | None = None) -> HFCheckpointConverter:
+    def hf_checkpoint_converter(self, ref_checkpoint: str | None = None) -> HfLmCheckpointConverter:
         ref = self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint
-        return HFCheckpointConverter(
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=ref,
             HfConfigClass=GrugMoeHfConfig,

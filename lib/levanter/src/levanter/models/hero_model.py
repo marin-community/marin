@@ -27,7 +27,6 @@ from levanter.grug.attention import (
     attention,
     fa4_cute_segment_bounds,
     token_validity_from_attention_mask,
-    ragged_paged_attention,
 )
 from levanter.grug.grug_moe import MoEExpertMlp, MoEExpertMlpPspecs
 from levanter.grug.sharding import unshard
@@ -35,6 +34,7 @@ from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.kernels.triton.short_conv import short_conv
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import PageCache, KvPageCache, ListCache
+from levanter.layers.paged_attention import ragged_paged_attention_append
 from levanter.layers.paged_short_conv import ShortConvSequenceCache, paged_short_conv
 from levanter.layers.stacked import ArrayStacked
 from levanter.models.hero import HeroConfig
@@ -812,29 +812,23 @@ def _decode_attention(
         )
     elif not use_long:
         q, k = _apply_split_half_rope(q, k, cfg.rope, positions.array[:, None])
-    axes = (positions.axes[0], Axis("kv_head", cfg.stored_kv_heads), Axis("head_size", width))
-    kv = cache.kv.update(
-        info,
-        hax.named(reshard(k[:, 0], P(None, "model", None)), axes),
-        hax.named(reshard(v[:, 0], P(None, "model", None)), axes),
-    )
     q = q * cfg.qk_mult
     if use_long and cfg.qk_mult_long_scale != 1.0:
         q = q * cfg.qk_mult_long_scale
     query = q.reshape(x.shape[0], cfg.stored_kv_heads, cfg.num_heads // cfg.stored_kv_heads, width)
     query = reshard(query, P(None, "model", None, None))
-    output = ragged_paged_attention(
+    output, pages = ragged_paged_attention_append(
         query,
-        kv.kv_pages.array,
-        info.seq_lens.array,
-        info.page_indices.array,
-        info.cu_q_lens.array,
-        info.num_seqs,
+        cache.kv.kv_pages.array,
+        info,
+        k=reshard(k[:, 0], P(None, "model", None)),
+        v=reshard(v[:, 0], P(None, "model", None)),
         sm_scale=width**-0.5,
         sliding_window=None if use_long else cfg.sliding_window,
         implementation=cfg.inference_attention_implementation
         or ("reference" if cfg.attention_implementation == "reference" else None),
     )
+    kv = KvPageCache(hax.named(pages, cache.kv.kv_pages.axes))
     output = output.reshape(x.shape[0], 1, cfg.num_heads, width)
     output = _attention_output(attn, x, output, v)
     return output, dataclasses.replace(cache, kv=kv, k_history=k_history)

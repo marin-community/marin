@@ -25,6 +25,7 @@ class Flash4CuteSm100BackwardConfig:
     tile: tuple[int, int]
     zero_fill_threads: int
     postprocess_threads: int
+    deterministic: bool = False
 
 
 class Sm90BackwardSchedule(StrEnum):
@@ -105,7 +106,7 @@ def flash4_cute_kernel_config(
     raise NotImplementedError(f"FA4/CuTe attention does not support SM{arch}.")
 
 
-def sm100_flash4_cute_kernel_config() -> Flash4CuteKernelConfig:
+def sm100_flash4_cute_kernel_config(*, deterministic: bool = False) -> Flash4CuteKernelConfig:
     """Return the native SM100 forward and backward configuration for BF16 D128 GQA."""
     return Flash4CuteKernelConfig(
         forward_tile=(128, 64),
@@ -117,6 +118,7 @@ def sm100_flash4_cute_kernel_config() -> Flash4CuteKernelConfig:
             tile=(128, 128),
             zero_fill_threads=512,
             postprocess_threads=128,
+            deterministic=deterministic,
         ),
     )
 
