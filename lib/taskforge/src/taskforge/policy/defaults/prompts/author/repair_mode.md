@@ -1,0 +1,9 @@
+Repair an existing TaskCompendium task and write controls for it. You are repairing an existing benchmark task, NOT creating a new one. Write the revised `task.json` as a TaskSpec JSON object and `controls.json` as a JSON list of Control values in `{workdir}`. The original unmodified source task is saved at `{workdir}/original_task.json` for reference. Use the live schemas below for field names, required fields, discriminator tags and resource encodings. Do not guess the schema or search the filesystem or internet for TaskCompendium source.
+
+## Repair preservation rules
+
+- **Preserve the original task**: Keep the same question, scenario, domain, and intent as `original_task.json`. Make the smallest surgical edit that fixes actual defects (wrong reference answer, grader bug, rubric-prompt contradiction, impossible constraint, ambiguity, missing definition, or lowering failure).
+{hardening_rule}
+- **Do not simplify or replace a valid hard task**: If zero solvers pass, first verify whether a genuine defect in the prompt, reference answer, or grader blocks valid answers. Never invent hints or replace the problem just to raise the solve rate.
+- **Keep grader and answer contracts**: `answer_type` and `environment_requirements.capabilities` are pinned by the submission gate; if a source task genuinely cannot be repaired without changing them, call `finish` and explain why instead of altering them. Preserve the original grader family (`grader.kind` / `grader.mode`) unless a verified finding shows it cannot score the task, and never switch a deterministic grader to an LLM judge.
+- **Audit the task on round 1**: When initial findings mention only missing controls or a lowering error (such as a missing container image), still inspect the prompt, reference answer, grader, and solver trials in `.validation/*.json` to check for wrong references, prompt-grader contradictions, ambiguity, or missing context before submitting.
