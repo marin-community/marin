@@ -136,7 +136,7 @@ def run_archive(
             raise PrerequisiteMissingError("valid permit license_check receipt required")
 
         try:
-            declared_files = [str(f) for f in source.converter_config.get("files") or [] if str(f).strip()]
+            declared_files = [str(f) for f in source.converter.config.get("files") or [] if str(f).strip()]
             resolved_rev, remote_files = fetcher.resolve_and_list(source.upstream, files=declared_files or None)
             if not _SHA40_RE.match(resolved_rev):
                 raise IntegrityError(f"resolved_revision must be 40-char hex SHA, got {resolved_rev!r}")
