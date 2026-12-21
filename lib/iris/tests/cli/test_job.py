@@ -16,7 +16,7 @@ from iris.cli.job import (
 )
 from iris.client.client import IrisClient
 from iris.cluster.client.bundle import collect_workspace_files
-from iris.cluster.config import IrisClusterConfig, ScaleGroupConfig, WorkerSettings
+from iris.cluster.config import AuthConfig, IrisClusterConfig, ScaleGroupConfig, WorkerSettings
 from iris.cluster.constraints import (
     CLUSTER_CONSTRAINT_KEY,
     Constraint,
@@ -26,8 +26,10 @@ from iris.cluster.constraints import (
     preemptible_constraint,
     region_constraint,
 )
-from iris.cluster.types import JobName
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName
 from iris.rpc import job_pb2 as _job_pb2
+from iris.rpc.controller_connect import ControllerServiceClientSync
 from rigging.secrets import SecretBehavior
 from rigging.timing import Duration
 
@@ -59,6 +61,7 @@ def test_job_run_rejects_deprecated_gvisor_choice():
 def test_job_run_resolves_secret_reference_and_isolation(recorded_job_submissions, monkeypatch):
     value = "private-application-value"
     monkeypatch.setenv("APPLICATION_CREDENTIAL", value)
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
     result = _run_cli(["--secret-behavior", "isolate", "--secret", "arbitrary", "env:APPLICATION_CREDENTIAL"])
     assert result.exit_code == 0, result.output
     environment = recorded_job_submissions[0]["environment"]
@@ -66,6 +69,142 @@ def test_job_run_resolves_secret_reference_and_isolation(recorded_job_submission
     assert environment.secret_behavior == SecretBehavior.ISOLATE
     assert "arbitrary" not in environment.env_vars
     assert value not in result.output
+
+
+def test_job_run_gates_legacy_secret_behind_opt_in_env(recorded_job_submissions, monkeypatch):
+    value = "never-leak-legacy-secret"
+    monkeypatch.setenv("APPLICATION_CREDENTIAL", value)
+    monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+
+    blocked = _run_cli(["--secret", "arbitrary", "env:APPLICATION_CREDENTIAL"])
+    assert blocked.exit_code != 0
+    assert recorded_job_submissions == []
+    assert IRIS_ENABLE_INSECURE_SECRET_ENV in blocked.output
+    assert value not in blocked.output
+
+    # Passing -e IRIS_ENABLE_INSECURE_SECRET 1 on the job does not unlock the submit-time guard.
+    via_env_flag = _run_cli(
+        ["-e", IRIS_ENABLE_INSECURE_SECRET_ENV, "1", "--secret", "arbitrary", "env:APPLICATION_CREDENTIAL"]
+    )
+    assert via_env_flag.exit_code != 0
+    assert recorded_job_submissions == []
+
+
+def test_job_run_formats_ambient_insecure_secret_error_as_click_exception(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv("HF_TOKEN", "hf_ambient_should_not_leak")
+    monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+
+    result = CliRunner().invoke(
+        run,
+        ["--no-wait", "--", "echo", "ok"],
+        obj={"controller_url": "http://controller.test", "config": None, "cluster_name": "marin", "credentials": None},
+    )
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "--cluster=marin" in result.output
+    assert IRIS_ENABLE_INSECURE_SECRET_ENV in result.output
+    assert "hf_ambient_should_not_leak" not in result.output
+
+
+def test_job_run_secret_refs_are_explicit_opt_in(recorded_job_submissions):
+    config = IrisClusterConfig(auth=AuthConfig(openbao_api_addr="https://openbao.oa.dev"))
+
+    result = _run_cli([], config=config)
+    assert result.exit_code == 0, result.output
+    assert recorded_job_submissions[0]["environment"].secret_refs == ()
+
+    explicit = _run_cli(
+        [
+            "--secret-ref",
+            "secret/tasks/users/me/hf",
+            "--secret-ref",
+            "secret/tasks/teams/research/wandb",
+        ],
+        config=config,
+    )
+    assert explicit.exit_code == 0, explicit.output
+    env = recorded_job_submissions[1]["environment"]
+    assert env.secret_refs == ("secret/tasks/users/me/hf", "secret/tasks/teams/research/wandb")
+
+
+@pytest.mark.parametrize(
+    ("args", "remedy"),
+    [
+        (["--secret-behavior", "isolate", "-e", "SERVICE_API_KEY", "example-key"], "--secret"),
+        ([], "fine-grained"),
+    ],
+    ids=["explicit-env", "inherited-classic-pat"],
+)
+def test_job_run_rejects_credentials_before_launch_rpc(tmp_path, monkeypatch, args, remedy):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
+    (tmp_path / "DEPLOY").write_text("ghp_" + "a" * 36)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("The client sent a prohibited credential to the controller")
+
+    monkeypatch.setattr(ControllerServiceClientSync, "launch_job", unexpected_launch)
+    result = _run_cli(args)
+    assert isinstance(result.exception, ValueError)
+    assert remedy in str(result.exception)
+
+
+def test_job_run_sends_tags_only_when_given(recorded_job_submissions):
+    issue = "https://github.com/marin-community/marin/issues/1"
+    assert _run_cli(["--tracking-category", "data-processing"]).exit_code == 0
+    assert _run_cli(["--tracking-gh-issue", issue]).exit_code == 0
+    assert _run_cli(["--description", "made-up description"]).exit_code == 0
+    assert _run_cli([]).exit_code == 0
+    assert [(s["tags"], s["description"]) for s in recorded_job_submissions] == [
+        (_job_pb2.JobTags(category="data-processing"), None),
+        (_job_pb2.JobTags(gh_issue=issue), None),
+        (None, "made-up description"),
+        (None, None),
+    ]
+
+
+def test_job_run_stores_a_short_github_issue_as_its_url(recorded_job_submissions):
+    assert _run_cli(["--tracking-gh-issue", "Marin-Community/marin#7"]).exit_code == 0
+    assert _run_cli(["--tracking-gh-issue", "https://github.com/Marin-Community/Marin/issues/7"]).exit_code == 0
+    stored = [s["tags"].gh_issue for s in recorded_job_submissions]
+    assert stored == ["https://github.com/marin-community/marin/issues/7"] * 2
+
+
+def test_job_run_refuses_a_github_issue_in_another_form_before_submitting(recorded_job_submissions):
+    result = _run_cli(["--tracking-gh-issue", "#7"])
+    assert result.exit_code == 2
+    assert recorded_job_submissions == []
+
+
+def test_job_run_refuses_an_over_long_description_before_submitting(recorded_job_submissions):
+    result = _run_cli(["--description", "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)])
+    assert result.exit_code == 2
+    assert "--description" in result.output
+    assert recorded_job_submissions == []
+
+
+def test_job_run_refuses_a_category_outside_the_list_before_submitting(recorded_job_submissions):
+    result = _run_cli(["--tracking-category", "post-training"])
+    assert result.exit_code == 2
+    assert recorded_job_submissions == []
+
+
+def test_job_run_leaves_everything_after_double_dash_to_the_command(recorded_job_submissions):
+    # Iris options may come before or after the command's first word; everything
+    # after '--' is the command's, including its own --tracking-category and --memory.
+    result = CliRunner().invoke(
+        run,
+        ["--no-wait", "script.py", "--memory", "2G", "--", "--tracking-category", "rl", "--memory", "3G"],
+        obj={"controller_url": "http://controller.test", "config": None, "credentials": None},
+    )
+    assert result.exit_code == 0, result.output
+    [submission] = recorded_job_submissions
+    assert submission["entrypoint"].command[-5:] == ["script.py", "--tracking-category", "rl", "--memory", "3G"]
+    assert submission["resources"].memory == "2G"
+    assert submission["tags"] is None
 
 
 def test_validate_region_zone_valid_region(recorded_job_submissions):

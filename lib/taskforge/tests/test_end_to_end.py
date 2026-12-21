@@ -18,9 +18,11 @@ from lib.taskforge.tests.stage_fakes import CandidateEngine, SolverEngine, solve
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, Rollout, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task
+from shellbox.context import ShellboxContext
+from shellbox.image import TaskResource
 from shellbox.machine import Command, ExitReason, GuestHelperFailed, Machine, Result
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskResource
+from taskcompendium.models import EnvironmentRequirements
 
 from taskforge import checkpoint, driver
 from taskforge.config import TaskforgeConfig
@@ -35,7 +37,7 @@ from taskforge.model.llm import Completion, FinishReason, ToolCall
 from taskforge.model.proposal import TASK_PROPOSAL, TaskProposal
 from taskforge.model.review import Abandon, Accept, BandRules, Budget, Cause, Decision, Incomplete, Modify, Retry
 from taskforge.model.stage import Stage
-from taskforge.model.workpiece import WORKPIECE, Conversation, Submission, Terminal, Workpiece
+from taskforge.model.workpiece import WORKPIECE, Conversation, Generated, Repaired, Submission, Terminal, Workpiece
 from taskforge.policy import Policy, load_policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.clock import Clock
@@ -118,7 +120,7 @@ def resources(envs: EnvFactory, responses: Sequence[Completion]) -> Resources:
         GradingResource(CandidateEngine(), "grader"),
         Clock(lambda: 1),
         Ids(lambda: "workpiece"),
-        {},
+        ShellboxContext(),
         FakeWeb({}, {}),
     )
 
@@ -126,14 +128,18 @@ def resources(envs: EnvFactory, responses: Sequence[Completion]) -> Resources:
 def config(arm: str) -> TaskforgeConfig:
     root = Path(__file__).parents[1] / "src/taskforge/policy/defaults"
     policy = load_policy(root).overlaid({"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1})
-    return build_config(policy, arm, {})
+    return build_config(policy, arm, ShellboxContext())
 
 
 @pytest.mark.parametrize("arm", ("S", "T"))
 async def test_both_arms_accept_and_record_stage_sequence(proposal: TaskProposal, arm: str) -> None:
     log = EventLog()
     wp = await run_workpiece(
-        Workpiece(proposal.header.id, proposal), config(arm), resources(Envs(), script(arm)), log, install=install
+        Workpiece(proposal.header.id, Generated(proposal)),
+        config(arm),
+        resources(Envs(), script(arm)),
+        log,
+        install=install,
     )
     assert wp.terminal == Terminal.ACCEPTED
     stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
@@ -148,13 +154,17 @@ async def test_crash_resume_replays_commands_without_repeating_inference(proposa
     first = EventLog(sink=sink)
     broken = resources(Envs(fail=True), script("S"))
     assert (
-        await run_workpiece(Workpiece(proposal.header.id, proposal), config("S"), broken, first, install=install)
+        await run_workpiece(
+            Workpiece(proposal.header.id, Generated(proposal)), config("S"), broken, first, install=install
+        )
     ).terminal == Terminal.HELD
     assert isinstance(broken.inference, FakeInference)
     assert len(broken.inference.requests) == 2
     resumed = resources(Envs(), script("S")[2:])
     log = EventLog(replay_from=await sink.read(), sink=sink)
-    wp = await run_workpiece(Workpiece(proposal.header.id, proposal), config("S"), resumed, log, install=install)
+    wp = await run_workpiece(
+        Workpiece(proposal.header.id, Generated(proposal)), config("S"), resumed, log, install=install
+    )
     assert wp.terminal == Terminal.ACCEPTED
     assert isinstance(resumed.inference, FakeInference)
     assert isinstance(resumed.envs, Envs)
@@ -170,7 +180,7 @@ def needs_revision(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
 async def test_modify_budget_ends_abandoned(proposal: TaskProposal) -> None:
     class RoundPool(RoundVerifier):
         def __init__(self) -> None:
-            super().__init__(RolloutEngine({}, {}), 5)
+            super().__init__(RolloutEngine(ShellboxContext(), {}), 5)
             self.closes = 0
 
         @override
@@ -181,7 +191,7 @@ async def test_modify_budget_ends_abandoned(proposal: TaskProposal) -> None:
     pool = RoundPool()
     settings = replace(config("S"), review=needs_revision)
     wp = await run_workpiece(
-        Workpiece(proposal.header.id, proposal),
+        Workpiece(proposal.header.id, Generated(proposal)),
         settings,
         replace(resources(Envs(), (*script("S"), *script("S"))), verifiers=pool),
         EventLog(),
@@ -201,9 +211,10 @@ async def test_modify_budget_ends_abandoned(proposal: TaskProposal) -> None:
 
 async def test_source_task_gets_as_many_author_sessions_as_a_proposal(proposal: TaskProposal) -> None:
     settings = replace(config("S"), review=needs_revision)
-    source = Workpiece("source", submission=Submission(arithmetic_task(), (), "source task"))
+    task = Submission(arithmetic_task(), (), "source task")
+    source = Workpiece("source", Repaired(task), submission=task)
     runs = {}
-    for name, seed in (("proposal", Workpiece(proposal.header.id, proposal)), ("source", source)):
+    for name, seed in (("proposal", Workpiece(proposal.header.id, Generated(proposal))), ("source", source)):
         log = EventLog()
         bundle = resources(Envs(), (*script("S"), *script("S")))
         wp = await run_workpiece(seed, settings, bundle, log, install=install)
@@ -219,14 +230,14 @@ async def test_validation_retry_budget_holds_without_restarting_author(proposal:
 
     class UngradedEngine(Engine):
         @override
-        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
-            assert run_id is not None
-            return GradedRollout(Rollout(run_id, (), "stop"), GradeResult(Outcome.UNAVAILABLE, None))
+        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+            assert rollout_id is not None
+            return GradedRollout(Rollout(rollout_id, (), "stop"), GradeResult(Outcome.UNAVAILABLE, None))
 
     bundle = resources(Envs(), script("S"))
     bundle = replace(bundle, rollouts=replace(bundle.rollouts, engine=UngradedEngine()))
     log = EventLog()
-    wp = await run_workpiece(Workpiece(proposal.header.id, proposal), settings, bundle, log, install=install)
+    wp = await run_workpiece(Workpiece(proposal.header.id, Generated(proposal)), settings, bundle, log, install=install)
     assert wp.terminal == Terminal.HELD
     assert len(wp.decisions) == settings.budget.max_validation_retries + 1
     stages = [r.event.stage for r in log.records if isinstance(r.event, StageCompleted)]
@@ -239,16 +250,16 @@ async def test_unavailable_control_grade_is_regraded_on_validation_retry(proposa
         calls: int = 0
 
         @override
-        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
+        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
             self.calls += 1
             if self.calls == 1:
-                return GradedRollout(Rollout(run_id or "grade", (), "stop"), GradeResult(Outcome.UNAVAILABLE, None))
-            return await CandidateEngine().run_task(spec, model, run_id=run_id)
+                return GradedRollout(Rollout(rollout_id or "grade", (), "stop"), GradeResult(Outcome.UNAVAILABLE, None))
+            return await CandidateEngine().run_task(spec, model, rollout_id=rollout_id)
 
     without_grade_tool = tuple(c for c in script("S") if c.tool_calls[0].name != "grade")
     bundle = replace(resources(Envs(), without_grade_tool), grading=GradingResource(OnceUnavailable(), "grader"))
     wp = await run_workpiece(
-        Workpiece(proposal.header.id, proposal),
+        Workpiece(proposal.header.id, Generated(proposal)),
         config("S"),
         bundle,
         EventLog(replayable=replayable_grade),
@@ -265,13 +276,13 @@ class FlakySolver(Engine):
         self.failures = failures
 
     @override
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
-        assert run_id is not None
-        trial, attempt = (int(part) for part in run_id.split(":")[-2:])
+    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+        assert rollout_id is not None
+        trial, attempt = (int(part) for part in rollout_id.split(":")[-2:])
         if trial == 0 and self.failures.get(attempt, 0):
             self.failures[attempt] -= 1
             raise Restart("solver sandbox preempted")
-        return GradedRollout(Rollout(run_id, (), "stop"), GradeResult(Outcome.GRADED, float(trial % 2 == 0)))
+        return GradedRollout(Rollout(rollout_id, (), "stop"), GradeResult(Outcome.GRADED, float(trial % 2 == 0)))
 
 
 # Review 2026-11-20: a same-round validation retry inherited the earlier visit's replay attempts and held.
@@ -285,7 +296,7 @@ async def test_stage_replay_budget_restarts_after_each_completed_stage(proposal:
     bundle = resources(Envs(), script("S"))
     bundle = replace(bundle, rollouts=replace(bundle.rollouts, engine=solver))
     wp = await run_workpiece(
-        Workpiece(proposal.header.id, proposal),
+        Workpiece(proposal.header.id, Generated(proposal)),
         replace(config("S"), review=retry_once),
         bundle,
         EventLog(),
@@ -351,7 +362,7 @@ async def test_driver_persists_programming_failure_then_reraises(
     async def broken_runtime(
         policy: Policy, arm: str, _source: EndpointSource, _key: str
     ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
-        yield build_config(policy, arm, {}), resources(Envs(), ())
+        yield build_config(policy, arm, ShellboxContext()), resources(Envs(), ())
 
     monkeypatch.setattr(driver, "runtime", broken_runtime)
     args = driver_args
@@ -423,7 +434,7 @@ def test_author_abandonment_publishes_stop_cause(proposal: TaskProposal, reason:
     edge = settings.transitions[(Stage.AUTHOR, Stopped)]
     assert edge[0] is None
     previous = Modify(("prior review",))
-    wp = Workpiece(proposal.header.id, proposal).with_(decisions=(previous,))
+    wp = Workpiece(proposal.header.id, Generated(proposal)).with_(decisions=(previous,))
     session = Conversation((), ())
     stopped = edge[1](wp, Stopped(reason, session))
     published = WORKPIECE.validate_json(WORKPIECE.dump_json(stopped))
@@ -445,7 +456,7 @@ async def test_stage_restart_replays_on_fresh_machine_without_repeating_inferenc
     envs = Recovers(fail=True)
     resource = resources(envs, script("S"))
     result = await run_workpiece(
-        Workpiece(proposal.header.id, proposal), config("S"), resource, EventLog(), install=install
+        Workpiece(proposal.header.id, Generated(proposal)), config("S"), resource, EventLog(), install=install
     )
     assert result.terminal == Terminal.ACCEPTED
     assert len(envs.created) == 2
@@ -458,7 +469,7 @@ async def test_stage_restart_stops_after_three_attempts_with_cause(proposal: Tas
     envs = Envs(fail=True)
     resource = resources(envs, script("S"))
     result = await run_workpiece(
-        Workpiece(proposal.header.id, proposal), config("S"), resource, EventLog(), install=install
+        Workpiece(proposal.header.id, Generated(proposal)), config("S"), resource, EventLog(), install=install
     )
     assert result.terminal == Terminal.HELD
     assert len(envs.created) == 3
@@ -490,8 +501,8 @@ async def test_driver_only_resumes_held_on_request_and_reexecutes_ungraded_trial
 ) -> None:
     class Unavailable(SolverEngine):
         @override
-        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
-            return GradedRollout(Rollout(run_id or "trial", (), "stop"), GradeResult(Outcome.UNAVAILABLE, None))
+        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+            return GradedRollout(Rollout(rollout_id or "trial", (), "stop"), GradeResult(Outcome.UNAVAILABLE, None))
 
     first = resources(Envs(), script("S"))
     first = replace(first, rollouts=replace(first.rollouts, engine=Unavailable(2)))
@@ -614,6 +625,10 @@ class HelperlessMachine(Machine):
     @override
     async def download(self, source: str, target: Path) -> None:
         raise GuestHelperFailed("Iris command failed (127): wc: not found")
+
+    @override
+    async def download_file(self, source: str, target: Path) -> None:
+        await self.download(source, target)
 
     @override
     async def close(self) -> None:
@@ -779,7 +794,7 @@ async def test_driver_repairs_source_task_without_proposal(
     destination = tmp_path / "out" / driver.input_key(str(source))
     wp = WORKPIECE.validate_json((destination / "workpiece.json").read_bytes())
     assert wp.terminal == Terminal.ACCEPTED
-    assert wp.proposal is None
+    assert isinstance(wp.origin, Repaired)
     first, second = wp.decisions
     # SolverEngine solves even-numbered trials, so the source task measures 1 of 2 before any author touches it.
     intake = (NO_CONTROLS, "1 of 2 trials solved: in_band")

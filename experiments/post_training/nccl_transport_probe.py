@@ -13,11 +13,9 @@ stdout and stderr for the transport NCCL selected (``via NET/IB/...`` versus
 object on stdout. A failing variant records the worker log tail instead of
 aborting the run.
 
-Example submission (the vendored SkyRL runtime image and its megatron profile
-provide torch with the production NCCL build; the pinned image digest is the
-`IRIS_TASK_IMAGE` from `vendor/skyrl/cloud/iris/runtime_environment.py`):
-
-    IMAGE=ghcr.io/marin-community/iris-task@sha256:13519c59442bd70ed5ec2902869f15094992d6849d7e34e353f1338dec7ff5f8
+Set ``IMAGE`` to ``IRIS_TASK_IMAGE`` from
+``vendor/skyrl/cloud/iris/runtime_environment.py`` before submitting. The image's
+``megatron`` profile provides torch with the production NCCL build.
 
     iris --config lib/iris/config/marin.yaml job run \
         --target-cluster cw-rno2a --gpu H100x1 --enable-extra-resources \
@@ -50,6 +48,8 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -58,11 +58,11 @@ from typing import IO, Literal
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.actor.resolver import Resolver
-from iris.client.client import iris_ctx
+from iris.client.client import IrisContext, iris_ctx
 from iris.cluster.client.job_info import JobInfo, get_job_info
 from iris.cluster.types import EndpointAccess
-from rigging.filesystem.factory import open_url
 from rigging.network import interface_for_ipv4
+from rigging.port_lease import allocate_tcp_port
 
 logger = logging.getLogger("nccl_transport_probe")
 
@@ -194,35 +194,40 @@ def parse_nccl_census(lines: list[str]) -> NcclCensus:
     return NcclCensus(version, transports, ib_device_lines, sorted(nvls_rank_counts), sorted(mnnvl_channels))
 
 
-def allocate_port_block(count: int) -> int:
-    """Find a base port where the next ``count`` ports are all free."""
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("0.0.0.0", 0))
-    base = probe.getsockname()[1]
-    probe.close()
-    for offset in range(count):
-        check = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            check.bind(("0.0.0.0", base + offset))
-        except OSError:
-            check.close()
-            return allocate_port_block(count)
-        check.close()
-    return base
+@contextmanager
+def _rendezvous(
+    ctx: IrisContext,
+    endpoint_name: str,
+    variants: list[Variant],
+    *,
+    coordinator_host: str | None,
+    timeout: int = RENDEZVOUS_TIMEOUT_SECONDS,
+    access: EndpointAccess = EndpointAccess.ENDPOINT_ACCESS_PRIVATE,
+) -> Iterator[tuple[str, dict[str, int]]]:
+    if coordinator_host is None:
+        yield wait_for_rendezvous(ctx.resolver, endpoint_name, timeout=timeout)
+        return
+
+    ports = {variant.name: allocate_tcp_port() for variant in variants}
+    address = f"{coordinator_host}:{ports[variants[0].name]}"
+    metadata = {name: str(port) for name, port in ports.items()}
+    with ctx.registry.registered(endpoint_name, address, metadata=metadata, access=access):
+        logger.info("Registered rendezvous %s at %s", endpoint_name, address)
+        yield coordinator_host, ports
 
 
 def wait_for_rendezvous(
     resolver: Resolver, endpoint_name: str, timeout: int = RENDEZVOUS_TIMEOUT_SECONDS
-) -> tuple[str, int]:
-    """Poll the Iris endpoint registry until task 0's master address appears."""
+) -> tuple[str, dict[str, int]]:
+    """Find task 0's address and its port for each variant."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
             resolved = resolver.resolve(endpoint_name)
             if not resolved.is_empty:
-                url = resolved.first().url
-                host, _, port = url.rpartition(":")
-                return host, int(port)
+                endpoint = resolved.first()
+                host, _, _ = endpoint.url.rpartition(":")
+                return host, {name: int(port) for name, port in endpoint.metadata.items()}
         except ConnectError as error:
             # A not-yet-registered endpoint and a briefly unreachable controller
             # are both expected while task 0 starts; everything else is real.
@@ -517,35 +522,27 @@ def run_launcher(args: argparse.Namespace) -> None:
         endpoint_name = rendezvous_endpoint_name(job_info, mode="launcher")
         coordinator = task_index == 0
     variants = build_variants(extra_env=args.env_pairs)
-    if coordinator:
-        base_port = allocate_port_block(len(variants) + 1)
-        master_host = job_info.advertise_host
-        access = EndpointAccess.ENDPOINT_ACCESS_LINK if args.endpoint_name else EndpointAccess.ENDPOINT_ACCESS_PRIVATE
-        endpoint_id = ctx.registry.register(endpoint_name, f"{master_host}:{base_port}", access=access)
-        logger.info("Registered rendezvous %s at %s:%d", endpoint_name, master_host, base_port)
-    else:
-        rendezvous_timeout = (
-            args.rendezvous_timeout_seconds
-            if args.rendezvous_timeout_seconds
-            else (args.init_timeout_seconds or RENDEZVOUS_TIMEOUT_SECONDS)
-        )
-        master_host, base_port = wait_for_rendezvous(ctx.resolver, endpoint_name, timeout=rendezvous_timeout)
-        logger.info("Resolved rendezvous at %s:%d", master_host, base_port)
+    access = EndpointAccess.ENDPOINT_ACCESS_LINK if args.endpoint_name else EndpointAccess.ENDPOINT_ACCESS_PRIVATE
+    with _rendezvous(
+        ctx,
+        endpoint_name,
+        variants,
+        coordinator_host=job_info.advertise_host if coordinator else None,
+        timeout=args.rendezvous_timeout_seconds or args.init_timeout_seconds or RENDEZVOUS_TIMEOUT_SECONDS,
+        access=access,
+    ) as (master_host, ports):
+        log_dir = RESULT_DIR / f"task{task_index}"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        selected = set(args.variants.split(",")) if args.variants else None
+        results = []
+        run = partial(run_variant, pynccl_init=args.pynccl_init)
+        for variant in variants:
+            if selected is not None and variant.name not in selected:
+                continue
+            logger.info("[task %s] variant %s starting", task_index, variant.name)
+            results.append(run(variant, rank_offset, local_gpus, world_size, master_host, ports[variant.name], log_dir))
+            logger.info("[task %s] variant %s finished pass=%s", task_index, variant.name, results[-1]["pass"])
 
-    log_dir = RESULT_DIR / f"task{task_index}"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    selected = set(args.variants.split(",")) if args.variants else None
-    results = []
-    run = partial(run_variant, pynccl_init=args.pynccl_init)
-    for offset, variant in enumerate(variants):
-        if selected is not None and variant.name not in selected:
-            continue
-        logger.info("[task %s] variant %s starting", task_index, variant.name)
-        results.append(run(variant, rank_offset, local_gpus, world_size, master_host, base_port + 1 + offset, log_dir))
-        logger.info("[task %s] variant %s finished pass=%s", task_index, variant.name, results[-1]["pass"])
-
-    if coordinator:
-        ctx.registry.unregister(endpoint_id)
     report = {
         "job": {
             "task_index": task_index,
@@ -610,24 +607,16 @@ def run_gate(args: argparse.Namespace) -> None:
         for variant in build_variants(extra_env=args.env_pairs or None)
         if variant.name in ("baseline_default_env", "env_overlay")
     ]
-    if task_index == 0:
-        base_port = allocate_port_block(len(gate_variants))
-        master_host = job_info.advertise_host
-        endpoint_id = ctx.registry.register(endpoint_name, f"{master_host}:{base_port}")
-        logger.info("gate: registered rendezvous %s at %s:%d", endpoint_name, master_host, base_port)
-    else:
-        master_host, base_port = wait_for_rendezvous(ctx.resolver, endpoint_name)
-        logger.info("gate: resolved rendezvous at %s:%d", master_host, base_port)
-
-    log_dir = RESULT_DIR / f"gate-task{task_index}"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    rank_offset = task_index if args.gate_coverage == "first-pair" else task_index * local_gpus
-    results = []
-    run = partial(run_variant, pynccl_init=args.pynccl_init, allow_interhost_nvlink=args.gate_single_nvlink_domain)
-    for offset, variant in enumerate(gate_variants):
-        results.append(run(variant, rank_offset, local_gpus, world_size, master_host, base_port + offset, log_dir))
-    if task_index == 0:
-        ctx.registry.unregister(endpoint_id)
+    with _rendezvous(
+        ctx, endpoint_name, gate_variants, coordinator_host=job_info.advertise_host if task_index == 0 else None
+    ) as (master_host, ports):
+        log_dir = RESULT_DIR / f"gate-task{task_index}"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        rank_offset = task_index if args.gate_coverage == "first-pair" else task_index * local_gpus
+        results = []
+        run = partial(run_variant, pynccl_init=args.pynccl_init, allow_interhost_nvlink=args.gate_single_nvlink_domain)
+        for variant in gate_variants:
+            results.append(run(variant, rank_offset, local_gpus, world_size, master_host, ports[variant.name], log_dir))
     verdicts = [result["interconnect_verdict"] for result in results]
     verdict = next((item for item in verdicts if item != "pass"), "pass")
     report = {
@@ -639,24 +628,7 @@ def run_gate(args: argparse.Namespace) -> None:
             "ib_ports": collect_ib_port_inventory(),
         }
     }
-    report_json = json.dumps(report)
-    print(report_json)
-    # Persist alongside stdout: the pod-local copy is the durable evidence for
-    # an offline postmortem when the task exits nonzero.
-    (RESULT_DIR / f"gate-results-task{task_index}.json").write_text(report_json)
-    if args.gate_report_prefix:
-        # The pod-local copy is deleted with the terminal pod; publish to the
-        # regional evidence prefix before the nonzero exit. A publish failure
-        # is reported loudly but never changes the verdict.
-        try:
-            report_uri = publish_gate_report(args.gate_report_prefix, job_info.attempt_id, task_index, report_json)
-            logger.info("gate: published report to %s", report_uri)
-        except Exception as publish_error:
-            print(
-                f"gate: report publish under {args.gate_report_prefix} failed: "
-                f"{type(publish_error).__name__}: {publish_error}",
-                file=sys.stderr,
-            )
+    print(json.dumps(report), flush=True)
     if verdict != "pass":
         for result in results:
             for rank in result["ranks"]:
@@ -665,19 +637,6 @@ def run_gate(args: argparse.Namespace) -> None:
                 for line in rank["error_tail"]:
                     print(line, file=sys.stderr)
         raise SystemExit(f"gate: interconnect check failed ({verdict}); refusing to start the trainer")
-
-
-def publish_gate_report(report_prefix: str, attempt_id: str, task_index: int, report_json: str) -> str:
-    """Publish the full gate report to the regional evidence prefix.
-
-    The pod-local copy is deleted with the terminal GPU pod, so the report is
-    written to the launch-provided prefix (``rendezvous_dir``/interconnect-gate)
-    before the task exits. Returns the published URI.
-    """
-    uri = f"{report_prefix.rstrip('/')}/attempt-{attempt_id}/gate-results-task{task_index}.json"
-    with open_url(uri, "wb") as report_file:
-        report_file.write(report_json.encode())
-    return uri
 
 
 def collect_ib_port_inventory() -> list[dict[str, str]]:
@@ -904,10 +863,6 @@ def main() -> None:
         choices=("first-pair", "all-gpus"),
         default="first-pair",
         help="Gate mode: first-pair checks tasks 0+1 one GPU each; all-gpus joins every task with all local GPUs",
-    )
-    parser.add_argument(
-        "--gate-report-prefix",
-        help="Gate mode: regional evidence prefix (rendezvous_dir/interconnect-gate) for the full report JSON",
     )
     parser.add_argument(
         "--gate-single-nvlink-domain",

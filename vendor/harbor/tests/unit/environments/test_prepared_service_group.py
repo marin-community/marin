@@ -14,7 +14,7 @@ import httpx
 from harbor.host_capabilities import HostCapabilities
 from harbor.environments.local import LocalEnvironment
 from harbor.environments import model_relay
-from tests.unit.environments.transport import ProcessMachine, available_port
+from tests.unit.environments.transport import LocalTaskFactory, ProcessMachine, available_port
 from harbor.models.task.config import EnvironmentConfig, MCPServerConfig
 from harbor.models.trial.paths import TrialPaths
 from rigging.filesystem.storage_path import StoragePath
@@ -45,13 +45,10 @@ ThreadingHTTPServer(('127.0.0.1',int(sys.argv[1])),Handler).serve_forever()
 """
 
 
-class ProcessTaskFactory:
+class ServiceGroupFactory(LocalTaskFactory):
     def __init__(self, root: Path, port: int):
         self.root, self.port = root, port
         self.closed = False
-
-    def check_environment(self, requirements, spec) -> None:
-        pass
 
     async def create_task(self, spec: TaskSpec) -> Task:
         actor = ProcessMachine(self.root / "actor", spec.primary_container.machine)
@@ -149,9 +146,9 @@ def test_tau3_runtime_model_relay_and_verifier_state_handoff(tmp_path, monkeypat
             transport=httpx.MockTransport(provider), **kwargs
         ),
     )
-    factory = ProcessTaskFactory(tmp_path, runtime_port)
+    factory = ServiceGroupFactory(tmp_path, runtime_port)
     monkeypatch.setattr(
-        "harbor.environments.local.LocalMachineFactory", lambda **kwargs: factory
+        "shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory
     )
 
     async def check() -> None:

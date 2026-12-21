@@ -9,6 +9,7 @@ import pytest
 import ray
 from omegaconf import DictConfig, OmegaConf
 from tests.cpu.tiny_training.tiny_model import build_tiny_policy
+from skyrl_train.config.rollout_validation import RolloutWorkerPlacement
 from skyrl_train.utils.algorithm_registry import sync_registries
 from skyrl_train.rollouts.workers import RolloutWorkerPool, RolloutWorkerResources, WorkerShard
 
@@ -76,3 +77,63 @@ async def test_shutdown_kills_every_worker_after_startup_failure(ray_init, tmp_p
         except (psutil.NoSuchProcess, psutil.TimeoutExpired):
             pass
         assert not psutil.pid_exists(pid), "worker survived shutdown"
+
+
+@dataclass(frozen=True)
+class _ExportProbeSpec:
+    config: DictConfig
+
+    def build(self, tokenizer, shard: WorkerShard):
+        # Resolve the relative export path in each actor's simulated local filesystem.
+        os.chdir(self.config.worker_roots[shard.index])
+
+        async def idle():
+            pass
+
+        return SimpleNamespace(startup=idle, shutdown=idle)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("shared", "start_interval_seconds"), [(True, 0), (False, 0.01)])
+@pytest.mark.asyncio
+async def test_spread_workers_require_shared_export(ray_init, tmp_path, monkeypatch, shared, start_interval_seconds):
+    model = build_tiny_policy(tmp_path / "model")
+    sync_registries()
+    driver, isolated = tmp_path / "driver", tmp_path / "isolated"
+    driver.mkdir()
+    isolated.mkdir()
+    monkeypatch.chdir(driver)
+    spec = _ExportProbeSpec(
+        OmegaConf.create(
+            {
+                "trainer": {
+                    "policy": {"model": {"tokenizer_path": str(model)}},
+                    "disable_fast_tokenizer": False,
+                    "export_path": "exports",
+                },
+                "generator": {"chat_template": None},
+                "worker_roots": [str(driver), str(driver if shared else isolated)],
+            }
+        )
+    )
+    pool = RolloutWorkerPool(
+        spec,
+        RolloutWorkerResources(
+            num_workers=2,
+            cpus_per_worker=1,
+            executor_threads=1,
+            progress_timeout_seconds=30,
+            start_interval_seconds=start_interval_seconds,
+            placement=RolloutWorkerPlacement.SPREAD,
+        ),
+    )
+    try:
+        if shared:
+            await asyncio.wait_for(pool.startup(), timeout=120)
+            assert len(pool.activity_readers()) == 2
+        else:
+            with pytest.raises(RuntimeError, match="requires trainer.export_path to be shared"):
+                await asyncio.wait_for(pool.startup(), timeout=120)
+        assert not list(tmp_path.rglob(".rollout-worker-probe-*"))
+    finally:
+        await asyncio.wait_for(pool.shutdown(), timeout=30)
