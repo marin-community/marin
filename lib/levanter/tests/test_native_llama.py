@@ -12,20 +12,20 @@ import pytest
 import optax
 from jax.sharding import AxisType, Mesh, PartitionSpec as P
 
-from levanter.layers.attention import AttentionBackend, AttentionMask
+from levanter.layers.attention import AttentionBackend
 from levanter.models.llama import LlamaConfig, LlamaLMHeadModel
 from levanter.models.llama_native_lm import NativeLlamaLmConfig
 from levanter.checkpoint import CheckpointerConfig, discover_latest_checkpoint
 from levanter.data.dataset import ListAsyncDataset
-from levanter.data.text.examples import GrugLmExample, named_lm_example_from_grug
-from levanter.eval import TaggedEvaluator
+from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.named_examples import named_lm_example_from_grug
+from levanter.eval import TaggedEvaluator, lm_eval_loss
+from levanter.testing.devices import use_test_devices
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
-from levanter.models.loss import next_token_ids
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
 from levanter.tracker import NoopTracker, current_tracker
 from levanter.utils.mesh import MeshConfig
-from levanter.models.lm_model import LmExample
 
 
 pytestmark = pytest.mark.tpu
@@ -89,6 +89,46 @@ def test_native_keyed_rematerialized_gqa_raw_and_public_match_named_values_and_g
                 )
 
 
+@pytest.mark.multidevice
+@pytest.mark.parametrize("mapping", [{"batch": ("replica_dcn", "replica", "data")}, {"batch": ()}])
+def test_native_tagged_eval_applies_fractional_weights_once(mapping):
+    config = NativeLlamaLmConfig(
+        hidden_dim=16,
+        intermediate_dim=24,
+        num_layers=1,
+        num_heads=4,
+        num_kv_heads=2,
+        max_seq_len=4,
+        gradient_checkpointing=False,
+        attn_backend=AttentionBackend.VANILLA,
+    )
+    batch_axis = hax.Axis("batch", 4)
+    with use_test_devices(4) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(1, 1, 2, 2),
+            ("replica_dcn", "replica", "data", "model"),
+            axis_types=(AxisType.Explicit,) * 4,
+        )
+        with jax.set_mesh(mesh), hax.axis_mapping(mapping), current_tracker(NoopTracker()):
+            model = config.build(hax.Axis("vocab", 16), key=jax.random.PRNGKey(42))
+            examples = [
+                GrugLmExample.causal((jnp.arange(4) + i) % 5, loss_weight=jnp.array([0.25, 0.75, 1.0, 0.0]))
+                for i in range(batch_axis.size)
+            ]
+            batch = jax.tree.map(lambda *rows: jnp.stack(rows), *examples)
+            expected = eqx.filter_jit(lambda m, b: m.raw_loss(b))(model, batch)
+            evaluator = TaggedEvaluator(
+                batch_axis,
+                [(ListAsyncDataset(examples), ["held"])],
+                lambda m, b: lm_eval_loss(m, b, EvalBatch=batch_axis, mp=None),
+                tokenizer=llama3_style_chat_tokenizer(),
+                device_mesh=mesh,
+                axis_mapping=mapping,
+            )
+            result = evaluator.evaluate(model)
+            np.testing.assert_allclose(result.micro_avg_loss, expected, rtol=1e-5)
+
+
 def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_state(tmp_path):
     if len(jax.devices()) < 4:
         pytest.skip("Requires four devices for DP2/TP2 placement")
@@ -131,21 +171,16 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
     examples = []
     with jax.set_mesh(mesh), hax.axis_mapping({}):
         for row in range(4):
-            tokens = hax.named((jnp.arange(8) + row * 3) % 19, config.max_Pos)
-            weight = hax.named(jnp.ones(8).at[-1].set(0), config.max_Pos)
-            segments = hax.named(jnp.array([0, 0, 0, 0, 1, 1, 1, 1]), config.max_Pos)
-            examples.append(LmExample(tokens, weight, AttentionMask.causal().with_segment_ids(segments)))
+            tokens = (jnp.arange(8) + row * 3) % 19
+            segments = jnp.array([0, 0, 0, 0, 1, 1, 1, 1])
+            examples.append(GrugLmExample.causal(tokens, segment_ids=segments))
     dataset = ListAsyncDataset(examples)
 
     def loss(model, batch, *, key=None):
-        return model.compute_next_token_loss(batch, key=key)
+        return model.raw_loss(batch, key=key)
 
     def eval_loss(model, batch):
-        return (
-            model.compute_next_token_loss(batch, reduction=None, reduction_axis=()).array,
-            batch.loss_weight.array,
-            next_token_ids(model.Pos, batch.tokens).array,
-        )
+        return model.raw_eval_loss(batch)
 
     evaluator = TaggedEvaluator(
         hax.Axis("batch", 4),
