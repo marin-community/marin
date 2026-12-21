@@ -1436,6 +1436,36 @@ def sources() -> list[RlDataSource]:
                 family="competitive-programming",
                 tags=("language:python", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:tasktrove-taco-built-image",
+                    dataset_id="open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1",
+                    revision="eaaf91e9180bc6fbead91e8ee3cd63b117d205f4",
+                    resolved_at="2026-12-21T22:02:45+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md",
+                            kind="dataset_card",
+                            sha256="a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+                            license_ids=["apache-2.0"],
+                            quoted_lines=["L4: license: apache-2.0"],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=True,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="open-thoughts/TaskTrove",
+                        revision="02923004846e4e73862c20962f823a6d05100e7a",
+                        url="https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1/resolve/eaaf91e9180bc6fbead91e8ee3cd63b117d205f4/README.md",
+                            kind="wrapper_source",
+                            sha256="7d32a7c849e97aa36cb593b20fcbb469440e7dab434b0aac54c3229fb95ed208",
+                            license_ids=[],
+                            quoted_lines=["L10: - Marin PR: `#13000`"],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
