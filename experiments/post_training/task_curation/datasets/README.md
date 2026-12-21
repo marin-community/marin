@@ -87,34 +87,6 @@ ones stay out of `final/`.
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
 
-## PDBThink group selection
-
-Use `pdbthink-rl-train-mochi-sft-screened` to select the 11 question groups
-accepted by the [Mochi-SFT sequential screening run](https://github.com/marin-community/marin/pull/13611#issuecomment-7872763497).
-This preset freezes that run's pass decisions, informally called the "30% threshold".
-The run used step 400407, at most 16 rollouts per task and a 16,384-token output
-budget. It measures suitability for those settings.
-
-Print a conversion plan with:
-
-```bash
-uv run python -m experiments.post_training.task_curation.driver --mode quick \
-  --source pdbthink-rl-train-mochi-sft-screened --output-root /tmp/pdbthink-screened
-```
-
-After FULL curation, select catalog ID
-`timodonnell:pdbthink-rl/train/mochi-sft-screened` in the experiment's
-[task-set definition](../../../../docs/references/task-curation.md#define-and-lock-a-task-set).
-Task quotas belong to that definition. The screened source must still pass
-curation before a training task set can be built and locked.
-
-All 19 groups are also available separately in each original split. For example,
-`pdbthink-rl-train-g01` has catalog ID `timodonnell:pdbthink-rl/train/G01`;
-replace `train` with `validation` or `test` for held-out sources. Use individual
-training sources when setting per-group quotas. Choose either those individual
-sources or the combined screened source in a task set to avoid overlapping inputs.
-Each task retains its `family`, `split` and `source_group` labels.
-
 ## Judge-graded sources
 
 TaskTrove judged, open-QA and MultiChallenge declarations use VerifyIT judges

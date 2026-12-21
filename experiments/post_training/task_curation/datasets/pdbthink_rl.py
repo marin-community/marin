@@ -1,12 +1,35 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""
+r"""
 PDBThink coordinate-reasoning RL tasks.
 
 These were generated using the same question groups as the PDBThink benchmark. The prompts are
 slightly reworded compared to the benchmark to make sure we are measuring generalization.
 The tasks were all generated using DeepSeek v4.1 Flash.
+
+Use `pdbthink-rl-train-mochi-sft-screened` to select the 11 question groups accepted by
+the Mochi-SFT sequential screening run, informally called the "30% threshold":
+https://github.com/marin-community/marin/pull/13611#issuecomment-7872763497
+This preset freezes that run's pass decisions. They apply to step 400407, at most
+16 rollouts per task and a 16,384-token output budget.
+
+Print a conversion plan with:
+
+    uv run python -m experiments.post_training.task_curation.driver --mode quick \
+      --source pdbthink-rl-train-mochi-sft-screened --output-root /tmp/pdbthink-screened
+
+After FULL curation, select catalog ID `timodonnell:pdbthink-rl/train/mochi-sft-screened`
+in the experiment's task-set definition, where task quotas are configured. See
+`docs/references/task-curation.md#define-and-lock-a-task-set` for the build and lock
+workflow. The screened source must pass curation before building a training task set.
+
+All 19 groups are also available separately in each original split. For example,
+`pdbthink-rl-train-g01` has catalog ID `timodonnell:pdbthink-rl/train/G01`; replace
+`train` with `validation` or `test` for held-out sources. Use individual training
+sources for per-group quotas. Choose either those sources or the combined screened
+source in a task set to avoid overlapping inputs. Each task retains its `family`,
+`split` and `source_group` labels.
 """
 
 import hashlib
