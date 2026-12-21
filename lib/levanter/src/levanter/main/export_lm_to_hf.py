@@ -29,7 +29,8 @@ from levanter.compat.hf_checkpoints import (
 from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.trainer import TrainerConfig
-from levanter.utils.jax_utils import is_inexact_arrayish, local_cpu_mesh
+from levanter.gradients import is_inexact_arrayish
+from levanter.utils.jax_utils import local_cpu_mesh
 
 logger = logging.getLogger(__name__)
 

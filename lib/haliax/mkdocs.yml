@@ -98,7 +98,6 @@ nav:
     - Vectorization: 'vmap.md'
   - Neural Networks: 'nn.md'
   - Partitioning: 'partitioning.md'
-  - FP8: 'fp8.md'
   - Serialization: 'state-dict.md'
   - API Reference: 'api.md'
   - FAQ: 'faq.md'
