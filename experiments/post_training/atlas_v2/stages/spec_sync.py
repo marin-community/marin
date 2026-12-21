@@ -42,7 +42,11 @@ def _diff_specs(old: RegistryDigests, new: RegistryDigests) -> _SpecDiff:
     reasons: list[str] = []
 
     if old.upstream_digest != new.upstream_digest:
-        stages.add(StageName.LICENSE_CHECK)
+        # User ruling 2026-11-27: license is ingest-time provenance for a source_id.
+        # An upstream-pin revision of an existing source inherits its ingest-time
+        # license_check receipt and re-enters at archive; only a new source_id runs
+        # a fresh license_check.
+        stages.add(StageName.ARCHIVE)
         components.add(DriftComponent.UPSTREAM)
         reasons.append("upstream pin changed")
     if old.converter_digest != new.converter_digest:

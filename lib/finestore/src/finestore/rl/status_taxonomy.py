@@ -243,7 +243,6 @@ class ExclusionReason(StrEnum):
     RECIPE_DRIFT = "recipe-drift"
     CONSUMER_REJECTED = "consumer-rejected"
     CONTAMINATION_RISK = "contamination-risk"
-    ARCHIVE_INTEGRITY_FAILED = "archive-integrity-failed"
     CONVERSION_FAILED = "conversion-failed"
     CONVERTER_FORMAT_MISMATCH = "converter-format-mismatch"
     ALL_ROWS_REJECTED = "all-rows-rejected"
