@@ -406,6 +406,7 @@ def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
     "evidence", ["aligned", "router_aligned", "no_logprobs", "no_trainable_tokens", "router_missing", "cleanup_failed"]
 )
 async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, monkeypatch, evidence):
+    transcript = "Partial response"
     router_aligned = evidence == "router_aligned"
     eligible = evidence == "aligned" or router_aligned
     handling = ErrorHandlingConfig(
@@ -423,7 +424,7 @@ async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, m
     steps = ()
     if router_aligned:
         turn = ModelTurn(
-            message={"role": "assistant", "content": "Partial response"},
+            message={"role": "assistant", "content": transcript},
             prompt_token_ids=(1,),
             response_token_ids=(2, 3),
             logprobs=(-0.1, -0.2),
@@ -433,7 +434,7 @@ async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, m
         steps = (TrainingStep(turn, TrainingTransition(done=False), response_end=1, message_index=0),)
     rollout = TrainingRollout(
         task_id="fixture",
-        messages=({"role": "assistant", "content": "Partial response"},),
+        messages=({"role": "assistant", "content": transcript},),
         prompt_token_ids=(1,),
         response_token_ids=(2, 3),
         stop_reason="error",
@@ -466,7 +467,7 @@ async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, m
     assert batch["verification_results"][0].score is None
 
     flagged = {
-        name: {"flag": name == "looping", "confidence": 0.9, "evidence_span": "Partial response"}
+        name: {"flag": name == "looping", "confidence": 0.9, "evidence_span": transcript}
         for name in ("looping", "rambling", "off_policy")
     }
 
