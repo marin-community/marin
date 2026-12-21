@@ -515,3 +515,33 @@ class TestMultiStepMixedVerifierLifecycle:
             assert len(verifier_session_id) <= 63
             assert re.fullmatch(r"[A-Za-z0-9._-]+", verifier_session_id)
             assert verifier_session_id.startswith("very-long-trial-name")
+
+
+@pytest.mark.asyncio
+async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, monkeypatch):
+    task = _multi_step_task_all_separate(tmp_path)
+    recipe = task / "task.toml"
+    recipe.write_text(recipe.read_text().replace('name = "build"', 'name = "build"\nmin_reward = 1.0'))
+    trials = tmp_path / "trials"
+    trials.mkdir()
+    agent, first, second = [_stock_mock_env() for _ in range(3)]
+    release = asyncio.Event()
+    async def stop(*, delete):
+        await release.wait()
+
+    first.stop.side_effect = stop
+    monkeypatch.setattr("harbor.trial.trial.ENVIRONMENT_STOP_TIMEOUT_SEC", 0.01)
+    factory, calls = _make_factory_recorder(agent, [first, second])
+    trial = await _run_trial(task, trials, factory)
+    try:
+        result = TrialResult.model_validate_json(trial.paths.result_path.read_text())
+        assert len(result.step_results) == 1
+        assert result.step_results[0].verifier_result.rewards == {"reward": 1.0}
+        [cleanup_error] = result.secondary_exception_info
+        assert cleanup_error.exception_type == "EnvironmentStopError"
+        assert cleanup_error.cause_type == "TimeoutError"
+        assert result.completion is None
+        second.start.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.gather(*trial.pending_cleanup_tasks())

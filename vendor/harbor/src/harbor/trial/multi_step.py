@@ -21,7 +21,7 @@ from harbor.models.trial.config import (
 from harbor.models.trial.result import ExceptionInfo, StepResult, TimingInfo
 from harbor.models.verifier.result import VerifierResult
 from harbor.trial.hooks import TrialEvent
-from harbor.trial.errors import AgentTimeoutError
+from harbor.trial.errors import AgentTimeoutError, EnvironmentStopError
 from harbor.trial.trial import Trial
 
 
@@ -184,6 +184,11 @@ class MultiStepTrial(Trial):
         step: StepConfig,
         step_result: StepResult,
     ) -> bool:
+        if any(
+            error.exception_type == EnvironmentStopError.__name__
+            for error in self.result.secondary_exception_info
+        ):
+            return True
         if step_result.exception_info and not step_result.verifier_result:
             self.logger.warning(f"Step '{step.name}' failed, aborting remaining steps")
             return True
