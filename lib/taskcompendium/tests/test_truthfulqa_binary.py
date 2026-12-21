@@ -6,18 +6,13 @@
 import csv
 
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics
 from verifyit.spec import McqSpec
 
 from taskcompendium.evaluation.spec import ChoiceLikelihood
 from taskcompendium.importers.evalchemy.truthfulqa import convert_truthfulqa_binary, truthfulqa_binary_template
 from taskcompendium.importers.fewshot import read_choice_file
-from taskcompendium.models import (
-    CommandSemantics,
-    EnvironmentRequirements,
-    GraderMachine,
-    Source,
-    verifyit_spec,
-)
+from taskcompendium.models import EnvironmentRequirements, GraderMachine, Source, verifyit_spec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 

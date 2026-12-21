@@ -121,7 +121,14 @@ class TerminusLLM:
     def get_model_output_limit(self) -> int:
         return self._output_limit
 
-    async def call(self, prompt: str, message_history: list[dict[str, Any]], **kwargs: Any) -> LLMResponse:
+    async def call(
+        self,
+        prompt: str,
+        message_history: list[dict[str, Any]],
+        *,
+        submission_schema: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> LLMResponse:
         messages = add_vllm_reasoning([*message_history, {"role": "user", "content": prompt}])
         options: dict[str, Any] = {}
         if self._temperature is not None:
@@ -130,7 +137,7 @@ class TerminusLLM:
             options["reasoning_effort"] = self._reasoning_effort
         options.update({key: value for key, value in kwargs.items() if value is not None})
         try:
-            turn = await self._complete(Prompt(tuple(messages), options))
+            turn = await self._complete(Prompt(tuple(messages), options, submission_schema=submission_schema))
         except ContextWindowExceeded as error:
             raise ContextLengthExceededError(str(error)) from error
         response = _response(turn)

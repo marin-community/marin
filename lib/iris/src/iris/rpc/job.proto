@@ -478,6 +478,12 @@ message ResourceSpecProto {
 // ENVIRONMENT CONFIGURATION
 // ============================================================================
 
+// Whether a child job inherits its parent's secrets / OpenBao secret_refs.
+enum SecretBehavior {
+  SECRET_BEHAVIOR_INHERIT = 0;
+  SECRET_BEHAVIOR_ISOLATE = 1;
+}
+
 // Job environment configuration.
 message EnvironmentConfig {
   map<string, string> env_vars = 2;  // Environment variables to set
@@ -488,6 +494,11 @@ message EnvironmentConfig {
   // client builds this list (default project sync, or caller-provided); empty
   // means no setup. Child jobs inherit it to reproduce the parent's environment.
   repeated string setup_scripts = 6;
+  // Non-secret OpenBao KV v2 secret refs fetched by the task at startup
+  // (e.g. "secret/tasks/users/<email>/..." or "secret/tasks/teams/research/...").
+  repeated string secret_refs = 8;
+  // Controls whether child jobs inherit parent OpenBao secret_refs server-side.
+  SecretBehavior secret_behavior = 9;
 
   // pip_packages(1), extras(3), python_version(4) are resolved into setup_scripts
   // client-side; dockerfile(5) is replaced by RunTaskRequest.task_image.
@@ -647,16 +658,19 @@ enum ExistingJobPolicy {
 }
 
 // A client that does not care about the band leaves it INHERIT. LaunchJob resolves
-// INHERIT to the parent's band, or INTERACTIVE for a root, and stores the result;
+// INHERIT to the parent's band, or for a root to INTERACTIVE or the owner's lower
+// max_band, and stores the result;
 // nothing behind that entry point sees INHERIT, so the scheduler, budget, and
 // dispatch paths only ever compare real bands.
 enum PriorityBand {
-  PRIORITY_BAND_INHERIT = 0;      // resolved at LaunchJob: parent's band, else INTERACTIVE
+  PRIORITY_BAND_INHERIT = 0;      // resolved at LaunchJob: parent's band, else INTERACTIVE or a lower max_band
   PRIORITY_BAND_PRODUCTION = 1;   // admin-only critical work; below SYSTEM
   // Appended at value 4 to preserve the published PRODUCTION/INTERACTIVE/BATCH wire values.
   PRIORITY_BAND_SYSTEM = 4;       // admin-only Iris, Finelog, and hero work
   PRIORITY_BAND_INTERACTIVE = 2;  // normal work, default
   PRIORITY_BAND_BATCH = 3;        // opportunistic, preemptible
+  // Appended at value 5 for the same reason; ranks below BATCH.
+  PRIORITY_BAND_SCAVENGER = 5;    // idle capacity only; every other band preempts it
 }
 
 // Named container security posture. Selects a bundle of container/pod security
@@ -688,6 +702,13 @@ enum ContainerProfile {
   // ALLOWLIST. The job must carry no workspace bundle. CPU-only (Iris rejects
   // accelerator requests for this profile). Not elevated.
   CONTAINER_PROFILE_SANDBOX = 6;
+  // Unprivileged pod user namespace on Kubernetes (hostUsers: false) with
+  // unmasked /proc, userns-scoped SYS_ADMIN/NET_ADMIN, and unconfined
+  // seccomp/AppArmor so trusted workers can run nested bubblewrap sandboxes
+  // with cgroup v2 delegation without host-root privileges. Keeps normal
+  // cluster resources, caches, and workspace bundles; drops hostNetwork.
+  // Kubernetes-only and CPU-only. Not elevated.
+  CONTAINER_PROFILE_USERNS = 7;
 }
 
 // What a task's network can reach. INTERNET and NONE both deny the controller,
@@ -716,6 +737,19 @@ enum EgressPolicy {
   // is a GPU job with more than one task, which needs InfiniBand. Not allowed
   // for SANDBOX.
   EGRESS_POLICY_ALLOWLIST = 4;
+}
+
+// A job's classification, for compute accounting. Written to the Finelog
+// iris.controller_db__job_config table's tags column as a JSON object; empty fields
+// are omitted.
+message JobTags {
+  // The kind of work the job does: a value of iris.cluster.types.JobCategory
+  // ("pre-training"). The controller refuses any other value.
+  string category = 1;
+  // The GitHub issue the job is for, as its URL
+  // (https://github.com/<owner>/<repo>/issues/<n>); the controller refuses any
+  // other form (iris.cluster.types.GH_ISSUE_URL).
+  string gh_issue = 2;
 }
 
 // A destination an ALLOWLIST task may reach beyond the cluster's allowlist.

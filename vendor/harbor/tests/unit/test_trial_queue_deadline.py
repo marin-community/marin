@@ -776,7 +776,7 @@ async def test_daytona_output_unavailable_retries_by_name(
     )
     assert first.completion is not None
     assert first.exception_info.exception_type == "DaytonaOutputUnavailable"
-    assert error_category(first.exception_info.exception_type, categories=ERROR_CATEGORIES) is ErrorCategory.INFRASTRUCTURE
+    assert first.exception_info.category is ErrorCategory.INFRASTRUCTURE
     assert result.trial_relpath == "daytona-command/attempts/001"
     assert result.verifier_result.rewards == {"reward": 1.0}
 
@@ -1055,7 +1055,7 @@ async def test_result_persistence_failure_is_primary_and_retryable(
             ),
         },
     )
-    monkeypatch.setattr("harbor.trial.attempt.get_artifact_writer", FailingWriter)
+    monkeypatch.setattr(artifact_writer, "_WRITER", FailingWriter())
     queue = TrialQueue(
         n_concurrent=1,
         retry_config=RetrySettings(
