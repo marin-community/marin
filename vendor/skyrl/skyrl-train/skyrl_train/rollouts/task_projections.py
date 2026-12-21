@@ -23,7 +23,7 @@ from skyrl_gym.verification import (
 )
 from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
-from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
+from rolloutengine.models import CLEANUP_ERRORS_DIAGNOSTIC, RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
 from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
@@ -161,8 +161,10 @@ def judgeable_timeout_loss_mask(
     carries a trainable transcript with the behavior logprobs the run requests
     qualifies; every other record returns ``None`` and stays exactly as masked
     as before. A response the run's overlong filter would zero out is not
-    trainable either, so it stays out of the judge's reach.
+    trainable either. Attempts whose cleanup is unconfirmed stay masked.
     """
+    if rollout.grade.diagnostics.get(CLEANUP_ERRORS_DIAGNOSTIC):
+        return None
     if not _is_judgeable_timeout(rollout.failure, rollout.stop_reason):
         return None
     if logprobs_required and rollout.logprobs is None:

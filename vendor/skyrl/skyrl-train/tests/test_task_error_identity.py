@@ -19,7 +19,13 @@ from rigging.task_errors import (
     RetryDisposition,
     TRIAL_TIMEOUT_ERROR,
 )
-from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
+from rolloutengine.models import (
+    CLEANUP_ERRORS_DIAGNOSTIC,
+    GradedRolloutInterrupted,
+    ModelTurn,
+    Rollout,
+    RolloutOperation,
+)
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.metric_names import MASKED_TIMEOUT_FRACTION_METRIC
 from skyrl_train.rollouts import loop_judge
@@ -30,7 +36,7 @@ from skyrl_train.rollouts.task_projections import (
     WholeTaskProjection,
     with_timeout_failure,
 )
-from skyrl_train.rollouts.task_worker import _failed_rollout, _interruption_identity
+from skyrl_train.rollouts.task_worker import _failed_rollout, _interruption_identity, _reject_unconfirmed_cleanup
 from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
 from skyrl_train.task_error_handling import ErrorHandlingConfig
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
@@ -396,7 +402,9 @@ def test_judge_opt_in_retains_the_transcript_of_a_masked_timeout_only():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("evidence", ["aligned", "router_aligned", "no_logprobs", "no_trainable_tokens", "router_missing"])
+@pytest.mark.parametrize(
+    "evidence", ["aligned", "router_aligned", "no_logprobs", "no_trainable_tokens", "router_missing", "cleanup_failed"]
+)
 async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, monkeypatch, evidence):
     router_aligned = evidence == "router_aligned"
     eligible = evidence == "aligned" or router_aligned
@@ -440,6 +448,10 @@ async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, m
             diagnostics={TIMED_OUT_DIAGNOSTIC: True},
         ),
     )
+    if evidence == "cleanup_failed":
+        grade = replace(rollout.grade, diagnostics={CLEANUP_ERRORS_DIAGNOSTIC: ["cleanup timed out"]})
+        rollout = _reject_unconfirmed_cleanup(replace(rollout, grade=grade))
+        assert rollout.grade.status == Outcome.INFRA_ERROR
     projection = WholeTaskProjection(config, EvidenceTokenizer(), error_handling=handling)
     request = TaskRequestBatch(
         rows=(task_input(lowered_task(text_task())),),
@@ -457,7 +469,13 @@ async def test_attempt_timeout_only_offers_safe_tokens_to_loop_judge(tmp_path, m
         name: {"flag": name == "looping", "confidence": 0.9, "evidence_span": "Partial response"}
         for name in ("looping", "rambling", "off_policy")
     }
-    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(flagged), {}))
+
+    def judge_reply(*_):
+        if not eligible:
+            pytest.fail("An ineligible timeout reached the loop judge")
+        return JudgeReply(json.dumps(flagged), {})
+
+    monkeypatch.setattr(loop_judge, "judge_reply", judge_reply)
     callback = LoopJudgeCallback(
         LoopJudgeConfig(enabled=True, trace_root=str(tmp_path), judge_masked_timeouts=True, penalty=0.7),
         EvidenceTokenizer(),
