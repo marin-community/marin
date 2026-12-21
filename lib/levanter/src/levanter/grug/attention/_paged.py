@@ -16,7 +16,6 @@ from jax.sharding import reshard
 
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.kernels.pallas.paged_attention import tpu_paged_attention, tpu_paged_attention_available
-
 from levanter.kernels.pallas.ragged_paged_attention_v3 import ragged_paged_attention as tpu_ragged_paged_attention_v3
 
 PagedAttentionImplementation = Literal["reference", "tpu", "tpu_v3"]
