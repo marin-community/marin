@@ -36,13 +36,14 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.evalchemy.long_context import (
     convert_graphwalks,
     convert_mrcr,
+    decode_mrcr,
     graphwalks_item,
     mrcr_item,
     read_mrcr,
 )
 from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
-from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -55,6 +56,8 @@ from experiments.evaluation.benchmarks.long_context import (
     GRAPHWALKS_COHORT,
     GRAPHWALKS_CONTEXT_POLICY,
     MRCR_COHORT,
+    MRCR_MAX_OUTPUT_TOKENS,
+    mrcr_source,
 )
 
 
@@ -487,3 +490,29 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
     samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
     assert len(samples) == 4
     assert all(sample.metrics.get("accuracy", sample.metrics.get("f1")) == 1 for sample in samples)
+
+
+def test_mrcr_source_filters_prompts_exceeding_window() -> None:
+    """MRCR variants keep prompts within max_context - max_tokens and drop too-long prompts."""
+    max_context = 32704
+    source = mrcr_source(name="MRCR-32k", max_context=max_context)
+    recipe = source.config.recipe
+    select = recipe.source.select
+    assert select is not None
+    assert f"window{max_context}" in recipe.version
+
+    context = ConversionContext({}, None)
+    budget = max_context - MRCR_MAX_OUTPUT_TOKENS
+    fitting = decode_mrcr(mrcr_row(0, 2, 100))
+    assert fitting["official_prompt_tokens"] <= budget
+    assert select(fitting, context) is True
+
+    too_long = {**fitting, "official_prompt_tokens": budget + 1}
+    assert select(too_long, context) is False
+
+    at_boundary = {**fitting, "official_prompt_tokens": budget}
+    assert select(at_boundary, context) is True
+
+    # Raw prompt fallback (when official_prompt_tokens is absent) still drops an oversized prompt.
+    raw_too_long = mrcr_row(1, 2, budget + 500)
+    assert select(raw_too_long, context) is False

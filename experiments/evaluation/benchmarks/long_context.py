@@ -3,6 +3,8 @@
 
 """Full pinned long-context populations and run-time eligibility policy."""
 
+from functools import partial
+
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     CohortOrder,
@@ -27,6 +29,7 @@ from taskcompendium.importers.evalchemy.long_context import (
     convert_graphwalks,
     convert_mrcr,
     graphwalks_item,
+    mrcr_fits_window,
     mrcr_item,
     read_mrcr,
 )
@@ -50,6 +53,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 MRCR_REVISION = "f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"
+MRCR_MAX_OUTPUT_TOKENS = 4096
 LONG_CONTEXT_RESOURCE_BYTES = 64 * 1024 * 1024
 MRCR_FILES = (
     "2needle/2needle_0.parquet",
@@ -91,6 +95,7 @@ GRAPHWALKS_CONTEXT_POLICY = ContextPolicy(
 
 
 def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpusRecipe]:
+    max_prompt_tokens = max_context - MRCR_MAX_OUTPUT_TOKENS
     return RlDataSource(
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -105,9 +110,16 @@ def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpus
         config=EvaluationCorpusRecipe(
             CurationRecipe(
                 name="evalchemy-" + name.lower(),
-                source=HfSource("openai/mrcr", MRCR_REVISION, MRCR_FILES, SourceFormat.PARQUET, read=read_mrcr),
+                source=HfSource(
+                    "openai/mrcr",
+                    MRCR_REVISION,
+                    MRCR_FILES,
+                    SourceFormat.PARQUET,
+                    select=partial(mrcr_fits_window, max_prompt_tokens=max_prompt_tokens),
+                    read=read_mrcr,
+                ),
                 convert=convert_mrcr,
-                version=scorer_revision("mrcr"),
+                version=f"{scorer_revision('mrcr')}-window{max_context}",
                 intended_use=IntendedUse.EVAL,
                 resource_budget_bytes=LONG_CONTEXT_RESOURCE_BYTES,
                 grader=BASIC_GRADER,
@@ -121,7 +133,7 @@ def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpus
                     temperature=None,
                     top_p=None,
                     top_k=None,
-                    max_tokens=4096,
+                    max_tokens=MRCR_MAX_OUTPUT_TOKENS,
                     stop=(),
                     chat_template_kwargs={"enable_thinking": False},
                 ),
