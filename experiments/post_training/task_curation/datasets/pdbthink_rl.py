@@ -14,13 +14,13 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import GraderPackage
 from taskcompendium.models import TaskSpec, TextMessage
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
+from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     archive_file,
-    archive_requirements,
     archive_resources,
     archive_script_grader,
     unpack_task_binary,
@@ -31,7 +31,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET = "pdbthink-rl"
 REPO = f"timodonnell/{DATASET}"
 REVISION = "7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74"
-VERSION = "2026.12.17.1"
+VERSION = "2026.12.21.1"
 SOLUTION_PATH = "solution/answer.txt"
 STATUS_ADAPTER_PATH = "pdbthink_rl_grader.py"
 STATUS_ADAPTER = inline_resource(STATUS_ADAPTER_PATH, Path(__file__).with_name(STATUS_ADAPTER_PATH).read_bytes())
@@ -74,7 +74,7 @@ def convert(row: RawRow, context: ConversionContext, *, split: str) -> TaskSpec 
     grader = archive_script_grader(
         data,
         required=("tests/gold.json", "tests/verify.py", "tests/coordinate_scoring/scorers.py"),
-        environment=archive_requirements(data),
+        environment=required_grader_environment(context),
         answer_path="/app/answer.txt",
     )
     if isinstance(grader, ImportRejection):
@@ -126,6 +126,7 @@ def _split(split: str, use: IntendedUse) -> RlDataSource[CurationRecipe]:
             convert=partial(convert, split=split),
             rubric=RUBRIC,
             controls=Controls(golden=original_solution),
+            grader=GRADER_PACKAGES,
         ),
         info=SourceInfo(
             origin=SourceOrigin.TIMODONNELL,

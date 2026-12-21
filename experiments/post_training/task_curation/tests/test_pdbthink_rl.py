@@ -11,13 +11,13 @@ import tarfile
 from pathlib import Path
 
 import pytest
-from taskcompendium.models import Source
+from taskcompendium.models import Source, grader_environment
 from taskcompendium.pipeline.conversion import convert_row
-from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.pdbthink_rl import REPO, REVISION, original_solution, sources
+from experiments.post_training.task_curation.tests.conversion import fixture_context
 
 FIXTURE = Path(__file__).with_name("fixtures") / "pdbthink-rl.json"
 ROWS = [
@@ -33,7 +33,7 @@ def convert_published_row(data, split):
         Source(dataset=REPO, revision=REVISION, row=data["path"], importer_revision=source.version),
         data,
     )
-    converted = convert_row(row, source.config.convert, ConversionContext({}, None))
+    converted = convert_row(row, source.config.convert, fixture_context(source.config))
     assert isinstance(converted, NormalizedTask)
     return converted.task
 
@@ -54,6 +54,8 @@ def test_conversion_preserves_tool_free_input_and_private_scorer(data):
     ]
     assert not task.environment_requirements.capabilities
     assert task.environment_requirements.docker_image is None
+    source = next(source for source in sources() if source.info.subset == data["split"])
+    assert grader_environment(task.grader) == fixture_context(source.config).grader_environment
     assert not task.resources.worker and not task.resources.all
     assert not task.final_tools and not task.interaction_tools
     verifier = {resource.path: resource_bytes(resource) for resource in task.resources.verifier}
