@@ -18,7 +18,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
-from taskcompendium.convert.answers import math_type, source_defect, unsupported
+from taskcompendium.convert.answers import BOXED_ANSWER_FORMAT, math_type, source_defect, unsupported
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB, python_reply, validate_code_cases
 from taskcompendium.convert.nemotron_ultra import (
     PLACEHOLDER_FIELD,
@@ -33,6 +33,7 @@ from taskcompendium.grader import GraderPackage, verifyit_package
 from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
+    BaseAnswerFormat,
     EnvironmentRequirements,
     FinalAction,
     GraderMachine,
@@ -41,6 +42,7 @@ from taskcompendium.models import (
     ProviderRequirement,
     ReasoningMarkupPolicy,
     ResourceGroups,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     verifyit_spec,
@@ -185,12 +187,13 @@ def _scored(
     resources: tuple[Any, ...] = (),
     answer_type: AnswerType = AnswerType.TEXT,
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask:
     """Package a generic verifyit spec for the grading machine and build the task."""
     package = verifyit_package(
         spec, resources, placement=GraderMachine(environment=required_grader_environment(context))
     )
-    return blend_task(row, request, package, answer_type, reasoning_markup=reasoning_markup)
+    return blend_task(row, request, package, answer_type, reasoning_markup=reasoning_markup, answer_format=answer_format)
 
 
 def _text_scored(
@@ -201,11 +204,20 @@ def _text_scored(
     *,
     resources: tuple[Any, ...] = (),
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask | ImportRejection:
     request = text_request(row.data, agents)
     if isinstance(request, ImportRejection):
         return request
-    return _scored(row, request, spec, context, resources=resources, reasoning_markup=reasoning_markup)
+    return _scored(
+        row,
+        request,
+        spec,
+        context,
+        resources=resources,
+        reasoning_markup=reasoning_markup,
+        answer_format=answer_format,
+    )
 
 
 def convert_calendar(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -320,7 +332,7 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     if not all(texts):
         texts = ()
     spec = McqSpec(expected=expected, options=len(letters), option_texts=texts)
-    return _scored(row, request, spec, context)
+    return _scored(row, request, spec, context, answer_format=StatedFormat())
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -358,7 +370,7 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
             "The question cites a passage, article, study or document that the row does not carry",
         )
     spec = abstention_judge.abstention_spec(question, answer, model=GLM_MODEL, request_timeout=JUDGE_TIMEOUT)
-    normalized = _scored(row, request, spec, context)
+    normalized = _scored(row, request, spec, context, answer_format=StatedFormat())
     task = normalized.task.model_copy(update={"tags": ("judge", "abstention")})
     return NormalizedTask(task, normalized.changes)
 
@@ -579,6 +591,7 @@ def _agent_task(
     providers: dict[str, ProviderRequirement],
     package: GraderPackage,
     changes: tuple[NormalizationChange, ...] = (),
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask:
     expected_action = request.contract.get("expected_action", {})
     answers_with_call = isinstance(expected_action, dict) and expected_action.get("type") == "function_call"
@@ -593,7 +606,7 @@ def _agent_task(
         final_tools=request.tools,
         interaction_tools=request.tools,
         answer_type=AnswerType.NATIVE_ACTION if action else AnswerType.TEXT,
-        answer_format=FinalAction() if action else PlainText(),
+        answer_format=FinalAction() if action else (answer_format if answer_format is not None else PlainText()),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
         labels={SUBSET_LABEL: blend_component(request.contract)},
@@ -727,8 +740,8 @@ def convert_math(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
     )
     changes = (*changes, replacement)
     if request.tools:
-        return _agent_task(row, request, _agent_provider(request), package, changes)
-    return blend_task(row, request, package, changes=changes)
+        return _agent_task(row, request, _agent_provider(request), package, changes, answer_format=BOXED_ANSWER_FORMAT)
+    return blend_task(row, request, package, changes=changes, answer_format=BOXED_ANSWER_FORMAT)
 
 
 def _mcq_expected(task: TaskSpec) -> str:

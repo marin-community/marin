@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from taskcompendium.models import TextMessage
+from taskcompendium.pipeline.controls import control_machine_spec
 from taskcompendium.pipeline.models import ImportRejection
 
 from experiments.post_training.task_curation.datasets.lean import lean_grade, numina, proofs
@@ -68,7 +69,7 @@ from experiments.post_training.task_curation.datasets.lean.numina import (
 )
 from experiments.post_training.task_curation.datasets.lean.numina import proof_key as numina_proof_key
 from experiments.post_training.task_curation.driver import _selected_sources
-from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
+from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task, fixture_context
 from experiments.post_training.task_curation.tests.lean_rows import (
     NUMINA,
     NUMINA_ROWS,
@@ -81,6 +82,15 @@ from experiments.post_training.task_curation.tests.lean_rows import (
 )
 
 ADD_ZERO = Contract(prefix="import Mathlib", statement="theorem t (n : Nat) : n + 0 = n :=", target="t")
+
+
+@pytest.mark.parametrize("recipe", [PROOFNET, NUMINA], ids=["proofnet", "numina"])
+def test_lean_controls_request_sized_daytona_snapshots(recipe):
+    snapshot = pytest.importorskip("shellbox.backends.daytona.snapshot")
+    environment = fixture_context(recipe).grader_environment
+    assert environment is not None
+    request = snapshot.snapshot_request_for_spec(control_machine_spec(environment, recipe.controls))
+    assert (request.resources.memory, request.resources.disk) == (8, 20)
 
 
 def test_a_proofnet_row_freezes_its_statement_and_shows_it_with_a_sorry_proof():
