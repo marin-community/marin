@@ -8,6 +8,9 @@ These were generated using the same question groups as the PDBThink benchmark. T
 slightly reworded compared to the benchmark to make sure we are measuring generalization.
 The tasks were all generated using DeepSeek v4.1 Flash.
 
+Use `pdbthink-rl` for all 19 groups in the training split, with catalog ID
+`timodonnell:pdbthink-rl/train`. Validation and test remain separate sources.
+
 Use `pdbthink-rl-train-mochi-sft-screened` to select the 11 question groups accepted by
 the Mochi-SFT sequential screening run, informally called the "30% threshold":
 https://github.com/marin-community/marin/pull/13611#issuecomment-7872763497
@@ -26,9 +29,9 @@ workflow. The screened source must pass curation before building a training task
 
 All 19 groups are also available separately in each original split. For example,
 `pdbthink-rl-train-g01` has catalog ID `timodonnell:pdbthink-rl/train/G01`; replace
-`train` with `validation` or `test` for held-out sources. Use individual training
-sources for per-group quotas. Choose either those sources or the combined screened
-source in a task set to avoid overlapping inputs. Each task retains its `family`,
+`train` with `validation` or `test` for held-out sources. Choose one combined training
+source, or individual sources for per-group quotas, to avoid overlapping inputs in
+a task set. Each task retains its `family`,
 `split` and `source_group` labels.
 """
 
@@ -61,7 +64,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET = "pdbthink-rl"
 REPO = f"timodonnell/{DATASET}"
 REVISION = "7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74"
-VERSION = "2026.12.21.2"
+VERSION = "2026.12.21.3"
 FAMILIES = (
     "G01",
     "G02",
@@ -184,6 +187,7 @@ def original_solution(task: TaskSpec) -> Reply:
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
+        _source("train", IntendedUse.TRAIN, group=None, families=FAMILIES),
         *(
             _source(split, use, group=family, families=(family,))
             for split, use in (
@@ -197,11 +201,13 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
     ]
 
 
-def _source(split: str, use: IntendedUse, *, group: str, families: tuple[str, ...]) -> RlDataSource[CurationRecipe]:
+def _source(
+    split: str, use: IntendedUse, *, group: str | None, families: tuple[str, ...]
+) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         pipeline=process_rows,
         config=CurationRecipe(
-            name=f"{DATASET}-{split}-{group.lower()}",
+            name=f"{DATASET}-{split}-{group.lower()}" if group else DATASET,
             version=VERSION,
             intended_use=use,
             source=HfSource(
@@ -220,7 +226,7 @@ def _source(split: str, use: IntendedUse, *, group: str, families: tuple[str, ..
             origin=SourceOrigin.TIMODONNELL,
             upstream_dataset=DATASET,
             upstream_name="PDBThink RL Coordinate Tasks",
-            subset=f"{split}/{group}",
+            subset=f"{split}/{group}" if group else split,
             upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
             build_path="PDBThink RL coordinate-task intake",
             data_restriction=DataRestriction.OPEN,

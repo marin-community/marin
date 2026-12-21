@@ -59,6 +59,7 @@ def test_sources_select_groups_and_splits_before_sampling(tmp_path):
     for split in splits:
         pq.write_table(pa.Table.from_pylist(rows), directory / f"{split}-00000.parquet")
     expected = {f"{split}/{family}": {(split, family)} for split in splits for family in FAMILIES}
+    expected["train"] = {("train", family) for family in FAMILIES}
     expected["train/mochi-sft-screened"] = {("train", family) for family in screened}
     selected = {}
     for source in sources():
