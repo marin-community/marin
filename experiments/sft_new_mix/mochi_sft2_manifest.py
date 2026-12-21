@@ -64,12 +64,19 @@ class ReplayVariant(StrEnum):
     V10_2 = "v10-2"
     CLEAN_BOOKS = "clean-books"
     RICARDO_CLEAN_BOOKS = "ricardo-clean-books"
+    RICARDO_LEAN_REPAIR_BOOKS = "ricardo-lean-repair-books"
 
 
 RICARDO_PHASE3_SUBDIRS = {
     "sft/mochisft2/phase3-pooled-nmax": STORE_SUBDIRS["sft/mochisft2/phase3-pooled-nmax"],
     "sft/mochisft2/phase3-terminal-bench": STORE_SUBDIRS["sft/mochisft2/phase3-terminal-bench"],
     "sft/mochisft2/phase3-tb-science-lite": STORE_SUBDIRS["sft/mochisft2/phase3-tb-science-lite"],
+}
+RICARDO_LEAN_REPAIR_SUBDIRS = {
+    **RICARDO_PHASE3_SUBDIRS,
+    "sft/mochisft2/lean-arm3-goedel": STORE_SUBDIRS["sft/mochisft2/lean-arm3-goedel"],
+    "sft/mochisft2/lean-arm3-nemotron": STORE_SUBDIRS["sft/mochisft2/lean-arm3-nemotron"],
+    "sft/mochisft2/bigmochi-trace-repair": STORE_SUBDIRS["sft/mochisft2/bigmochi-trace-repair"],
 }
 
 
@@ -271,16 +278,21 @@ def main(
     configure_coreweave_s3()
     variant = ReplayVariant(replay_variant)
     out_dir = prefix_join(output_root, variant.value)
-    two_component = variant == ReplayVariant.RICARDO_CLEAN_BOOKS
+    no_1005 = variant in (ReplayVariant.RICARDO_CLEAN_BOOKS, ReplayVariant.RICARDO_LEAN_REPAIR_BOOKS)
 
-    active_subdirs = RICARDO_PHASE3_SUBDIRS if two_component else STORE_SUBDIRS
-    new_sft_share = RICARDO_TWO_COMPONENT_SHARE if two_component else NEW_SFT_SHARE
+    if variant == ReplayVariant.RICARDO_CLEAN_BOOKS:
+        active_subdirs = RICARDO_PHASE3_SUBDIRS
+    elif variant == ReplayVariant.RICARDO_LEAN_REPAIR_BOOKS:
+        active_subdirs = RICARDO_LEAN_REPAIR_SUBDIRS
+    else:
+        active_subdirs = STORE_SUBDIRS
+    new_sft_share = RICARDO_TWO_COMPONENT_SHARE if no_1005 else NEW_SFT_SHARE
     new_sft_paths = {comp: prefix_join(stores_root, f"{subdir}/train") for comp, subdir in active_subdirs.items()}
 
     s1005_stores: dict[str, dict] = {}
     s1005_total_packed = 0
     all_sft_paths = dict(new_sft_paths)
-    if not two_component:
+    if not no_1005:
         s1005_raw = json.loads(StoragePath(decontam_1005_manifest).read_text())
         s1005_stores = s1005_raw["stores"]
         s1005_total_packed = sum(int(rec["packed_sequences"]) for rec in s1005_stores.values())
