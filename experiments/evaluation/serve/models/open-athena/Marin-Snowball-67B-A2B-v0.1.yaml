@@ -23,6 +23,7 @@ serve:
   max_num_seqs: 32
   tool_call_parser: hermes
   reasoning_parser: grug
+  vllm_session_router: true
   auto_overrides: false
   vllm_extra_args:
   - --enable-expert-parallel
