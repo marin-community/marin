@@ -35,6 +35,79 @@ TRIAGE_SYSTEM_PROMPT = (
     '{"decisions": [{"task_id": "...", "classification": "...", "signature": "...", "diagnosis": "..."}]}'
 )
 
+# Fits Qwen3.6-35B-A3B's 256k-token context alongside rubric, grader spec, and output tokens
+# without truncating long-context tasks such as mrcr-32k (~130k chars) or mrcr-65k (~260k chars).
+DEFAULT_MAX_PROMPT_CHARS = 700_000
+MAX_GRADER_CONFIG_CHARS = 64_000
+MAX_REFERENCE_PREVIEW_CHARS = 4_000
+
+TRUNCATION_RUBRIC_ADDENDUM = (
+    "\n\nEvidence-packet truncation rule: a truncation marker (such as '...[truncated middle]...') "
+    "or an entry in `omissions` is an evidence-packet size limitation, NEVER a defect in the "
+    "underlying task. If the target item or context required to verify answerability may lie "
+    "inside an omitted span, you MUST return verdict='unknown' (never 'bad' or 'some_issues')."
+)
+
+
+def _compact_grader_config(grader_config: Mapping[str, Any]) -> dict[str, Any]:
+    """Return grader_config preserving verifyit grader spec and answer_format within budget."""
+    raw = json.dumps(grader_config, ensure_ascii=False, sort_keys=True)
+    if len(raw) <= MAX_GRADER_CONFIG_CHARS:
+        return dict(grader_config)
+    compact: dict[str, Any] = {}
+    for key, value in grader_config.items():
+        if key == "taskcompendium_spec" and isinstance(value, Mapping):
+            compact[key] = {
+                k: value[k]
+                for k in ("grader", "answer_format", "answer_type", "final_tools", "intended_use")
+                if k in value
+            }
+        else:
+            compact[key] = value
+    return compact
+
+
+def build_qc_packet(
+    task: TaskSpec,
+    *,
+    max_prompt_chars: int = DEFAULT_MAX_PROMPT_CHARS,
+) -> dict[str, Any]:
+    """Build a bounded QC evidence packet with full grader_config and context-aware prompt sizing."""
+    prompt = task.prompt
+    omissions: list[dict[str, Any]] = []
+    if len(prompt) > max_prompt_chars:
+        half = max_prompt_chars // 2
+        omissions.append(
+            {
+                "field": "prompt",
+                "original_chars": len(prompt),
+                "kept_prefix": half,
+                "kept_suffix": half,
+            }
+        )
+        prompt = prompt[:half] + "\n...[truncated middle]...\n" + prompt[-half:]
+
+    ref = task.reference_solution
+    if ref is not None and len(ref) > MAX_REFERENCE_PREVIEW_CHARS:
+        ref = ref[:MAX_REFERENCE_PREVIEW_CHARS] + "…"
+
+    task_payload: dict[str, Any] = {
+        "task_id": task.task_id,
+        "prompt": prompt,
+        "grader_type": task.grader_type.value,
+        "grader_config": _compact_grader_config(task.grader_config),
+        "has_reference": bool(task.reference_solution),
+    }
+    if ref is not None:
+        task_payload["reference_preview"] = ref
+
+    return {
+        "task_id": task.task_id,
+        "cohort": Cohort.ADMITTED.value,
+        "packet_json": json.dumps({"task": task_payload}, ensure_ascii=False),
+        "omissions": omissions,
+    }
+
 
 class CompletionClient(Protocol):
     """Minimal injectable LLM completion interface for offline-testable judges."""
@@ -192,6 +265,7 @@ class QcPanelJudge:
         model_id: str | None = None,
         rubric: str = ASSESSMENT_RUBRIC,
         max_concurrent: int = 8,
+        max_prompt_chars: int = DEFAULT_MAX_PROMPT_CHARS,
     ) -> None:
         if model is None:
             if not model_id:
@@ -199,8 +273,11 @@ class QcPanelJudge:
             model = AssessmentModel(model=model_id, revision=model_id)
         self._chat_client = chat_client
         self._model = model
-        self._rubric = rubric
+        self._rubric = (
+            rubric if "Evidence-packet truncation rule:" in rubric else f"{rubric}{TRUNCATION_RUBRIC_ADDENDUM}"
+        )
         self._max_concurrent = max_concurrent
+        self._max_prompt_chars = max_prompt_chars
 
     @property
     def model_id(self) -> str:
@@ -213,22 +290,7 @@ class QcPanelJudge:
         packets: dict[str, dict[str, Any]] = {}
         requests: list[dict[str, Any]] = []
         for task in tasks:
-            packet = {
-                "task_id": task.task_id,
-                "cohort": Cohort.ADMITTED.value,
-                "packet_json": json.dumps(
-                    {
-                        "task": {
-                            "task_id": task.task_id,
-                            "prompt": task.prompt,
-                            "grader_type": task.grader_type.value,
-                            "has_reference": bool(task.reference_solution),
-                        }
-                    },
-                    ensure_ascii=False,
-                ),
-                "omissions": [],
-            }
+            packet = build_qc_packet(task, max_prompt_chars=self._max_prompt_chars)
             packets[task.task_id] = packet
             requests.append(
                 assessment_request(
