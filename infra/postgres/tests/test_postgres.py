@@ -455,3 +455,26 @@ def test_postgres_config_rejects_local_storage_shared_backup_bucket_and_explicit
         )
     with pytest.raises(ValueError, match="at least 3 instances"):
         PostgresStackArgs.from_config_mapping({"marin-postgres:instances": 0})
+
+
+def test_ops_docker_images_workflow_builds_scans_and_pushes_postgres_pgvector() -> None:
+    """`ops-docker-images.yaml` builds, scans, and pushes `postgres-pgvector:16` on Dockerfile changes."""
+    workflow_path = POSTGRES_DIR.parents[1] / ".github" / "workflows" / "ops-docker-images.yaml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    # PyYAML (YAML 1.1) parses the bare `on:` key as boolean True.
+    triggers = workflow[True]
+    assert "infra/postgres/Dockerfile" in triggers["push"]["paths"]
+
+    job = workflow["jobs"]["postgres-pgvector-image"]
+    assert job["runs-on"] == "ubuntu-latest"
+    assert job["permissions"] == {"contents": "read", "packages": "write"}
+
+    build_step = next(step for step in job["steps"] if step.get("id") == "build-push")
+    assert build_step["env"]["IMAGE"] == "ghcr.io/marin-community/postgres-pgvector"
+    script = build_step["run"]
+    assert "--file infra/postgres/Dockerfile" in script
+    assert "--platform linux/amd64" in script
+    assert "python -m rigging.image_scan" in script
+    assert '--tag "$IMAGE:16"' in script
+    assert '--tag "$IMAGE:16-$DATE_TAG"' in script
+    assert '--tag "$IMAGE:16-$HASH_TAG"' in script

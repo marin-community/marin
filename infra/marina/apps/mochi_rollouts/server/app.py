@@ -24,7 +24,7 @@ MAX_RECORD_BYTES = 4 * MIB
 RECORD_SUFFIXES = (".json", ".json.gz", ".jsonl", ".jsonl.gz")
 ZIP_SUFFIX = ".zip"
 ROLLOUT_SUFFIXES = (*RECORD_SUFFIXES, ZIP_SUFFIX)
-INVALID_URL = "Enter an s3://bucket/path or gs://bucket/path URL."
+INVALID_URL = "Enter an s3://bucket/path URL."
 
 
 @dataclass(frozen=True)
@@ -67,7 +67,7 @@ def checked_url(url: str) -> str:
     except ValueError as error:
         raise HTTPException(400, INVALID_URL) from error
     if (
-        parsed.scheme not in ("s3", "gs")
+        parsed.scheme != "s3"
         or not parsed.netloc
         or not parsed.path.strip("/")
         or parsed.query
