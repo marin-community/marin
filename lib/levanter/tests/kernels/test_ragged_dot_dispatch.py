@@ -1,17 +1,14 @@
 # Copyright The Levanter Authors
-#
 # SPDX-License-Identifier: Apache-2.0
 
-import importlib
 from typing import Literal
 
 import jax
 import jax.numpy as jnp
 import pytest
 
-from haliax.nn import ragged_dot
-
-ragged_dot_module = importlib.import_module("haliax.nn.ragged_dot")
+from levanter.kernels import ragged_dot as ragged_dot_module
+from levanter.kernels.ragged_dot import ragged_dot
 
 
 def _inputs():
