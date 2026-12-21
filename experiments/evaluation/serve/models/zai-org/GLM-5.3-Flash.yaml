@@ -24,6 +24,9 @@ serve:
   tool_call_parser: glm47
   vllm_source: upstream
   vllm_version: 0.34.0
+  vllm_plugin_requirements:
+  - tokenspeed-triton==3.9.10.post20261028
+  - cuda-tile==1.8.1
   vllm_extra_args:
   - --tokenizer-mode
   - glm5_next
