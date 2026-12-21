@@ -962,6 +962,13 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
                         license_ids=["cc-by-4.0"],
                         quoted_lines=["L4: license: cc-by-4.0"],
                     ),
+                    LicenseEvidence(
+                        url="https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/resolve/482392c14c6418e26804ea2e5d10359df9877df4/README.md",
+                        kind="readme_license",
+                        sha256="2b9bb8c4c104444d7f7940a6535d63a3833c8261fda4d86130b6a16b550ec72e",
+                        license_ids=["cc-by-sa-4.0"],
+                        quoted_lines=["v1 ingest record readme_license: cc-by-sa-4.0"],
+                    ),
                 ],
                 bundled_third_party=False,
                 model_generated_outputs=True,
