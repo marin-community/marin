@@ -1233,6 +1233,20 @@ def test_loaded_launch_policy_revision_reaches_trainer_config(tmp_path, monkeypa
     assert OmegaConf.load(trainer_config).skyrl.trainer.policy.model.revision == revision
 
 
+def test_runai_engine_uses_boto3_for_iris_credential_process_unless_overridden(monkeypatch):
+    key = "RUNAI_STREAMER_NO_BOTO3_SESSION"
+    monkeypatch.delenv(key, raising=False)
+    other = _build_inference_engine_runtime_env()
+    assert other is None or key not in other["env_vars"]
+
+    runtime = _build_inference_engine_runtime_env(runai_streamer_enabled=True)
+    assert runtime is not None and runtime["env_vars"][key] == "0"
+
+    monkeypatch.setenv(key, "1")
+    overridden = _build_inference_engine_runtime_env(runai_streamer_enabled=True)
+    assert overridden is not None and overridden["env_vars"][key] == "1"
+
+
 @pytest.mark.parametrize(("colocate_all", "colocate_policy_ref"), [(True, False), (False, True), (False, False)])
 def test_resolved_nccl_buffers_override_inherited_small_buffer(
     tmp_path, monkeypatch, colocate_all, colocate_policy_ref

@@ -483,6 +483,11 @@ learning-medium and data-medium; train-long uses the active set. EvalLite evalua
 greedy answer per task with natural replies up to 8,192 tokens. Data-short evaluates a sample of 256
 candidate training tasks with four sampled answers each; it does not evaluate EvalLite.
 
+With separate inference workers, set `--set trainer.overlap_eval_with_rollouts=true` to let active training
+requests finish during evaluation. New training requests wait until evaluation ends. The default drains
+active requests first. Compare `timing/eval` across runs for total evaluation time, including the drain.
+Use `rollout/in_flight_groups_at_eval` and `timing/eval_drain` to see how much work was active and how long it took to drain.
+
 Speed-short measures 512 training tasks with four 4,096-token answers before its separate EvalLite pass.
 Learning/data medium evaluate at update 0 and 25; train-long evaluates before training and every ten updates.
 Speed-medium measures update time over updates 2–10, speed-long over 3–20. Their mismatch guard uses the
