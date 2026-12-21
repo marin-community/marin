@@ -124,15 +124,18 @@ V10_1_262K_176NODE = replace(
 MOCHI_SFT2_VERSION = "2026.12.19"
 MOCHI_SFT2_DEFAULT_UPDATES = 5240
 MOCHI_SFT2_MIDPOINT_CHECKPOINT_UPDATE = 2455
+MOCHI_SFT2_RICARDO_VERSION = "2026.12.21"
+MOCHI_SFT2_RICARDO_UPDATES = 3240
+MOCHI_SFT2_RICARDO_MIDPOINT_UPDATE = 1620
 MOCHI_SFT2_MUON_LR = MOCHI_SFT_MUON_LR / math.sqrt(11 / 2)
 MOCHI_SFT2_WARMUP_FRACTION = 0.02
 
 
-def mochi_sft2_data(replay: ReplayVariant) -> PreparedData:
-    """Published Mochi SFT2 manifest with ``replay`` as the single swappable gate parameter."""
+def mochi_sft2_data(replay: ReplayVariant, *, version: str = MOCHI_SFT2_VERSION) -> PreparedData:
+    """Published Mochi SFT2 manifest for the selected mix/replay variant."""
     step = ArtifactStep.adopt(
         f"documents/mochi-sft2/manifest-{replay.value}",
-        MOCHI_SFT2_VERSION,
+        version,
         f"{MOCHI_SFT2_MANIFEST_ROOT}/{replay.value}",
         kind=Artifact,
         read_only=True,
@@ -144,8 +147,10 @@ def mochi_sft2_preset(
     replay: ReplayVariant,
     *,
     updates: int = MOCHI_SFT2_DEFAULT_UPDATES,
+    midpoint_checkpoint_update: int = MOCHI_SFT2_MIDPOINT_CHECKPOINT_UPDATE,
+    version: str = MOCHI_SFT2_VERSION,
 ) -> SFTPreset[MochiSFT]:
-    """Build the 128-GB200 (2-rack) Mochi SFT2 preset for the selected replay gate variant."""
+    """Build the 128-GB200 (2-rack) Mochi SFT2 preset for the selected mix/replay variant."""
     recipe = replace(
         MOCHI_SFT,
         run_id=f"mochi-sft2-{replay.value}",
@@ -153,21 +158,27 @@ def mochi_sft2_preset(
         muon_lr=MOCHI_SFT2_MUON_LR,
         adam_lr=MOCHI_SFT2_MUON_LR / MoeHeuristic().muonh_ratio,
         dp_racks=2,
-        prepared_data=mochi_sft2_data(replay),
+        prepared_data=mochi_sft2_data(replay, version=version),
         updates=updates,
         replay_fraction=0.0,
         reseed_special_tokens=False,
         warmup_fraction=MOCHI_SFT2_WARMUP_FRACTION,
         warmup_start_lr_ratio=launch_hero_sft.SFT_MIN_LR_RATIO,
-        permanent_checkpoint_updates=(MOCHI_SFT2_MIDPOINT_CHECKPOINT_UPDATE,),
+        permanent_checkpoint_updates=(midpoint_checkpoint_update,),
         source_revision=None,
-        version=MOCHI_SFT2_VERSION,
+        version=version,
     )
     return replace(_preset(recipe), name=f"mochi-sft2-{replay.value}-262k-32node")
 
 
 MOCHI_SFT2_V10_2_262K_32NODE = mochi_sft2_preset(ReplayVariant.V10_2)
 MOCHI_SFT2_CLEAN_BOOKS_262K_32NODE = mochi_sft2_preset(ReplayVariant.CLEAN_BOOKS)
+MOCHI_SFT2_RICARDO_CLEAN_BOOKS_262K_32NODE = mochi_sft2_preset(
+    ReplayVariant.RICARDO_CLEAN_BOOKS,
+    updates=MOCHI_SFT2_RICARDO_UPDATES,
+    midpoint_checkpoint_update=MOCHI_SFT2_RICARDO_MIDPOINT_UPDATE,
+    version=MOCHI_SFT2_RICARDO_VERSION,
+)
 
 MOCHI_SFT_PRESETS = (
     MIXTURE_262K_176NODE,
@@ -176,6 +187,7 @@ MOCHI_SFT_PRESETS = (
     V10_1_262K_176NODE,
     MOCHI_SFT2_V10_2_262K_32NODE,
     MOCHI_SFT2_CLEAN_BOOKS_262K_32NODE,
+    MOCHI_SFT2_RICARDO_CLEAN_BOOKS_262K_32NODE,
 )
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}
 

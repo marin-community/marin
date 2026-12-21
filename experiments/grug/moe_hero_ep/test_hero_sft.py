@@ -51,6 +51,9 @@ from experiments.post_training.mochi_sft import (
     MOCHI_SFT,
     MOCHI_SFT2_CLEAN_BOOKS_262K_32NODE,
     MOCHI_SFT2_DEFAULT_UPDATES,
+    MOCHI_SFT2_RICARDO_CLEAN_BOOKS_262K_32NODE,
+    MOCHI_SFT2_RICARDO_MIDPOINT_UPDATE,
+    MOCHI_SFT2_RICARDO_UPDATES,
     MOCHI_SFT2_V10_2_262K_32NODE,
 )
 from experiments.sft.launcher import PreparedData
@@ -494,6 +497,25 @@ def test_mochi_sft2_continued_checkpoint_and_swappable_replay(monkeypatch):
     np.testing.assert_allclose(float(sched(400407)), peak * 0.1, rtol=1e-5)
     np.testing.assert_allclose(float(sched(400407 + 105)), peak, rtol=1e-5)
     np.testing.assert_allclose(float(sched(cfg.stop_step)), peak * 0.1, rtol=1e-5)
+
+    # Verify 2-component ricardo-clean-books preset scales updates, midpoint checkpoint, and 2% warmup.
+    ricardo = MOCHI_SFT2_RICARDO_CLEAN_BOOKS_262K_32NODE.recipe.train_artifact(
+        MOCHI_SFT2_RICARDO_CLEAN_BOOKS_262K_32NODE.resources
+    )
+    ricardo_cfg = ricardo.build_config(StepContext.for_fingerprint(ricardo.runtime_args.keys(), ricardo.deps))
+    assert ricardo_cfg.stop_step == 400407 + MOCHI_SFT2_RICARDO_UPDATES
+    assert ricardo_cfg.trainer.special_tokens is None
+    assert ricardo_cfg.trainer.trainer.train_batch_size == 32
+    assert ricardo_cfg.trainer.trainer.checkpointer.keep == [
+        {"every": 500, "until": 400407 + MOCHI_SFT2_RICARDO_MIDPOINT_UPDATE - 1},
+        {"every": 1, "until": 400407 + MOCHI_SFT2_RICARDO_MIDPOINT_UPDATE},
+        {"every": 500, "until": None},
+    ]
+    ricardo_sched = ricardo_cfg.optimizer.lr_scheduler(ricardo_cfg.stop_step)
+    ricardo_peak = ricardo_cfg.optimizer.learning_rate
+    np.testing.assert_allclose(float(ricardo_sched(400407)), ricardo_peak * 0.1, rtol=1e-5)
+    np.testing.assert_allclose(float(ricardo_sched(400407 + 65)), ricardo_peak, rtol=1e-5)
+    np.testing.assert_allclose(float(ricardo_sched(ricardo_cfg.stop_step)), ricardo_peak * 0.1, rtol=1e-5)
 
     # Mismatched or missing recorded placement on a non-source checkpoint must still fail.
     monkeypatch.setattr("experiments.grug.moe_hero_ep.launch_hero_sft.checkpoint_expert_placement", lambda _: None)

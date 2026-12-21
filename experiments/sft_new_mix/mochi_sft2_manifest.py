@@ -63,6 +63,14 @@ logger = logging.getLogger(__name__)
 class ReplayVariant(StrEnum):
     V10_2 = "v10-2"
     CLEAN_BOOKS = "clean-books"
+    RICARDO_CLEAN_BOOKS = "ricardo-clean-books"
+
+
+RICARDO_PHASE3_SUBDIRS = {
+    "sft/mochisft2/phase3-pooled-nmax": STORE_SUBDIRS["sft/mochisft2/phase3-pooled-nmax"],
+    "sft/mochisft2/phase3-terminal-bench": STORE_SUBDIRS["sft/mochisft2/phase3-terminal-bench"],
+    "sft/mochisft2/phase3-tb-science-lite": STORE_SUBDIRS["sft/mochisft2/phase3-tb-science-lite"],
+}
 
 
 DEFAULT_OUTPUT_ROOT = "s3://marin-us-east-08a/marin/experiments/mochi-sft2/manifests"
@@ -74,6 +82,7 @@ MIXTURE_BLOCK_SIZE = 64_000
 PACK_LOOKAHEAD = 128
 
 NEW_SFT_SHARE = 0.80
+RICARDO_TWO_COMPONENT_SHARE = 0.90
 SFT_1005_SHARE = 0.10
 REPLAY_SHARE = 0.10
 
@@ -262,15 +271,21 @@ def main(
     configure_coreweave_s3()
     variant = ReplayVariant(replay_variant)
     out_dir = prefix_join(output_root, variant.value)
+    two_component = variant == ReplayVariant.RICARDO_CLEAN_BOOKS
 
-    new_sft_paths = {comp: prefix_join(stores_root, f"{subdir}/train") for comp, subdir in STORE_SUBDIRS.items()}
-    s1005_raw = json.loads(StoragePath(decontam_1005_manifest).read_text())
-    s1005_stores = s1005_raw["stores"]
-    s1005_total_packed = sum(int(rec["packed_sequences"]) for rec in s1005_stores.values())
+    active_subdirs = RICARDO_PHASE3_SUBDIRS if two_component else STORE_SUBDIRS
+    new_sft_share = RICARDO_TWO_COMPONENT_SHARE if two_component else NEW_SFT_SHARE
+    new_sft_paths = {comp: prefix_join(stores_root, f"{subdir}/train") for comp, subdir in active_subdirs.items()}
 
+    s1005_stores: dict[str, dict] = {}
+    s1005_total_packed = 0
     all_sft_paths = dict(new_sft_paths)
-    for name, rec in sorted(s1005_stores.items()):
-        all_sft_paths[f"sft/1005/{name}"] = prefix_join(rec["cache_path"], "train")
+    if not two_component:
+        s1005_raw = json.loads(StoragePath(decontam_1005_manifest).read_text())
+        s1005_stores = s1005_raw["stores"]
+        s1005_total_packed = sum(int(rec["packed_sequences"]) for rec in s1005_stores.values())
+        for name, rec in sorted(s1005_stores.items()):
+            all_sft_paths[f"sft/1005/{name}"] = prefix_join(rec["cache_path"], "train")
 
     logger.info("Loading %d SFT cache ledgers...", len(all_sft_paths))
     sft_ledgers = _load_ledgers_parallel(all_sft_paths)
@@ -279,13 +294,13 @@ def main(
     weights: dict[str, float] = {}
     catalog_entries: dict[str, CacheCatalogEntry] = {}
 
-    # 80% new SFT pool split proportionally by unique Mochi tokens
+    # New SFT pool split proportionally by unique Mochi tokens (80% in 3-block mix, 90% in 2-component mix)
     new_sft_tokens = {comp: int(sft_ledgers[comp].field_counts["input_ids"]) for comp in new_sft_paths}
     new_sft_total = sum(new_sft_tokens.values())
     slice_summary: dict[str, dict] = {}
     for comp, split_path in new_sft_paths.items():
         ledger = sft_ledgers[comp]
-        w = NEW_SFT_SHARE * (new_sft_tokens[comp] / new_sft_total)
+        w = new_sft_share * (new_sft_tokens[comp] / new_sft_total)
         components[comp] = _cached_component(split_path, STORED_CHAT_FORMAT)
         weights[comp] = w
         catalog_entries[comp] = CacheCatalogEntry(cache_dir=split_path, ledger=ledger)
@@ -295,25 +310,26 @@ def main(
             "weight": round(w, 6),
         }
 
-    # 10% decontaminated 10/05 SFT
-    s1005_rows = 0
-    s1005_tokens = 0
-    for name, rec in sorted(s1005_stores.items()):
-        comp = f"sft/1005/{name}"
-        split_path = all_sft_paths[comp]
-        ledger = sft_ledgers[comp]
-        w = SFT_1005_SHARE * (int(rec["packed_sequences"]) / s1005_total_packed)
-        components[comp] = _cached_component(split_path, SERIALIZED_CHAT_FORMAT)
-        weights[comp] = w
-        catalog_entries[comp] = CacheCatalogEntry(cache_dir=split_path, ledger=ledger)
-        s1005_rows += int(ledger.total_num_rows)
-        s1005_tokens += int(ledger.field_counts["input_ids"])
-    slice_summary["sft/1005/*"] = {
-        "components": len(s1005_stores),
-        "rows": s1005_rows,
-        "unique_tokens": s1005_tokens,
-        "weight": SFT_1005_SHARE,
-    }
+    # 10% decontaminated 10/05 SFT (omitted in the 2-component ricardo-clean-books mix)
+    if s1005_stores:
+        s1005_rows = 0
+        s1005_tokens = 0
+        for name, rec in sorted(s1005_stores.items()):
+            comp = f"sft/1005/{name}"
+            split_path = all_sft_paths[comp]
+            ledger = sft_ledgers[comp]
+            w = SFT_1005_SHARE * (int(rec["packed_sequences"]) / s1005_total_packed)
+            components[comp] = _cached_component(split_path, SERIALIZED_CHAT_FORMAT)
+            weights[comp] = w
+            catalog_entries[comp] = CacheCatalogEntry(cache_dir=split_path, ledger=ledger)
+            s1005_rows += int(ledger.total_num_rows)
+            s1005_tokens += int(ledger.field_counts["input_ids"])
+        slice_summary["sft/1005/*"] = {
+            "components": len(s1005_stores),
+            "rows": s1005_rows,
+            "unique_tokens": s1005_tokens,
+            "weight": SFT_1005_SHARE,
+        }
 
     # 10% swappable replay block
     replay_sample_comp: str
@@ -379,7 +395,9 @@ def main(
     StoragePath(manifest_path).write_text(json.dumps(manifest, sort_keys=True))
 
     data = draccus.decode(LmDataConfig, manifest)
-    sample_comps = [*new_sft_paths.keys(), "sft/1005/nemotron_sft_v3/math_v3/train", replay_sample_comp]
+    sample_comps = [*new_sft_paths.keys(), replay_sample_comp]
+    if s1005_stores:
+        sample_comps.insert(-1, "sft/1005/nemotron_sft_v3/math_v3/train")
     packed_checks = _verify_packed_sequences(data, sample_comps, num_samples=verify_samples)
     realized = _realized_schedule_shares(data, updates=updates, batch_size=batch_size)
 
