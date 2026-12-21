@@ -89,9 +89,10 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      Traefik restricts it to allowlisted HTTPS machine/CLI paths while UI and admin APIs require
      `kubectl port-forward`.
    - Control-plane DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`,
-     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`); `grafana.oa.dev` is
-     independently gated by `enableGrafanaCutover: false`, and Marina's 7 proxied hosts
-     (`marina.oa.dev`, `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`,
+     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`). `grafana.oa.dev`
+     has its own gate, `enableGrafanaCutover`, which is `true` on `cw-us-east-02a`: the proxied
+     CNAME was set in the Cloudflare dashboard and imported into the stack state. Marina's 7
+     proxied hosts (`marina.oa.dev`, `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`,
      `filer.marina.oa.dev`, `public.applets.marina.oa.dev`, `atlas.oa.dev`) are independently
      gated by `enableMarinaCutover: false` until explicit cutover.
 

@@ -89,6 +89,10 @@ def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:AMC23")})
 
 
+OLYMPIAD_JUDGE_MAX_COMPLETION_TOKENS = 32768
+OLYMPIAD_JUDGE_REQUEST_TIMEOUT = 300.0
+
+
 def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -> TaskSpec:
     answers = reference_answers(row.data["answer"])
     judge = (
@@ -96,7 +100,9 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             references=(json.dumps(list(answers), ensure_ascii=False),),
             question=row.data["problem"],
             rubric="labels",
+            request_timeout=OLYMPIAD_JUDGE_REQUEST_TIMEOUT,
             transport_attempts=1,
+            transport_budget=OLYMPIAD_JUDGE_REQUEST_TIMEOUT,
             parse_attempts=1,
             exact_gate=False,
             prompt_template=EQUIVALENCE_JUDGE_TEMPLATE.replace("{reference_answers}", "{reference}").replace(
@@ -114,7 +120,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             },
             label_scan="whole",
             label_case="upper",
-            max_completion_tokens=2048,
+            max_completion_tokens=OLYMPIAD_JUDGE_MAX_COMPLETION_TOKENS,
         )
         if judged
         else None
