@@ -163,8 +163,8 @@ def visualize_shardings(tree) -> None:
     """Print the sharding for each array-like leaf in ``tree``.
 
     Both :class:`NamedArray` and regular JAX arrays are supported. NamedArrays
-    will show the mapping from logical axis names to physical axes. Plain arrays
-    will fall back to :func:`jax.debug.visualize_sharding`.
+    show the mapping from logical to physical axes. Plain arrays show the
+    JAX diagram when available, otherwise their shape and sharding.
     """
 
     def _show(x):
@@ -181,8 +181,9 @@ def visualize_shardings(tree) -> None:
             else:
                 try:
                     jax.debug.visualize_sharding(arr.shape, sh)
-                except Exception:
-                    pass
+                except ValueError:
+                    # JAX's diagram requires Rich and a rank-one or rank-two array.
+                    print(f"shape={arr.shape}, sharding={sh}")
 
         jax.debug.inspect_array_sharding(arr, callback=cb)
         return x

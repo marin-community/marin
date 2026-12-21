@@ -11,8 +11,8 @@ config:
   marin-postgres:instances: "3"
   marin-postgres:storageSize: 500Gi
   marin-postgres:walStorageSize: 50Gi
-  # Build and digest-pin from infra/postgres/Dockerfile before first production rollout.
-  marin-postgres:postgresImage: ghcr.io/marin-community/postgres-pgvector:16
+  # Digest-pinned from infra/postgres/Dockerfile via `Ops - Docker Images` run 50383878543 (#13671).
+  marin-postgres:postgresImage: ghcr.io/marin-community/postgres-pgvector:16@sha256:fcb5b1e587fe7badc99b7ac134fc0801bd2ce9457ba1f213fda9eaff2ae1f070
   marin-postgres:backupDestinationPath: s3://marin-postgres-backups/
   marin-postgres:backupEndpointUrl: https://cwobject.com
   marin-postgres:backupRetentionPolicy: 30d
