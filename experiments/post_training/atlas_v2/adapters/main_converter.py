@@ -8,8 +8,11 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import Any
 
+import fsspec
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
 from taskcompendium.grading_result import Outcome
@@ -40,6 +43,7 @@ from taskcompendium.pipeline.models import (
     Reply,
 )
 from taskcompendium.pipeline.source_verification import REJECTING_CHECK_STATUSES
+from taskcompendium.runtime.local import LOCK_FILE
 from taskcompendium.runtime.task_grading import grade_answer
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -53,6 +57,7 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
+from experiments.post_training.task_curation.images.build import compile_lock, runtime_requirements
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     Environment,
@@ -82,6 +87,19 @@ def _classify_grader_type(tc_spec: TaskCompendiumSpec) -> GraderType:
     return GraderType.UNIT_TEST
 
 
+def _ensure_lock_materialized(grader: Environment, lock_url: str) -> None:
+    """Compile and upload ``requirements.lock`` once when a uv-lock grader artifact is not yet built."""
+    fs, path = fsspec.core.url_to_fs(lock_url)
+    if fs.exists(path):
+        return
+    with TemporaryDirectory(prefix="atlas-grader-lock-") as td:
+        lock_file = Path(td) / LOCK_FILE
+        compile_lock(tuple(sorted({*grader.requirements, *runtime_requirements()})), lock_file)
+        fs.makedirs(str(PurePosixPath(path).parent), exist_ok=True)
+        with fs.open(path, "wb") as dst:
+            dst.write(lock_file.read_bytes())
+
+
 def _resolve_grader_environment(grader: Environment | None) -> EnvironmentRequirements | None:
     """Resolve ConversionContext.grader_environment for both image-backed and uv-lock environments."""
     if grader is None:
@@ -89,9 +107,11 @@ def _resolve_grader_environment(grader: Environment | None) -> EnvironmentRequir
     if grader.image is not None:
         return environment_requirements(grader)
     if placement(grader) != Placement.BUILT_IMAGE:
+        lock_url = planned_lock_url(grader)
+        _ensure_lock_materialized(grader, lock_url)
         return EnvironmentRequirements(
             command_semantics=CommandSemantics.LINUX_PROCESS,
-            packages_lock=planned_lock_url(grader),
+            packages_lock=lock_url,
         )
     return None
 
