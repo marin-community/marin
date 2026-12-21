@@ -36,7 +36,6 @@ from experiments.evaluation.task_driver import (
     JUDGE_ENDPOINT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
-    WORKER_TIMEOUT,
     submit_evaluation,
 )
 
@@ -155,10 +154,9 @@ def main() -> None:
             config,
             name=f"qwen-task-eval-{uuid.uuid4().hex[:8]}",
             resources=ResourceSpec(cpu=4, memory="32g", disk="64g"),
-            timeout=WORKER_TIMEOUT,
             secrets={**secrets, SOLVER_ENDPOINT: endpoint.base_url, SOLVER_API_KEY: endpoint.api_key or "unused"},
         )
-        job.wait(timeout=WORKER_TIMEOUT, stream_logs=True)
+        job.wait(timeout=float("inf"), stream_logs=True)
 
 
 if __name__ == "__main__":

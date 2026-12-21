@@ -18,7 +18,6 @@ from marin.evaluation.task_worker import (
     JUDGE_ENDPOINT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
-    WORKER_TIMEOUT,
     evaluation_worker_egress,
     execute_with_retries,
     execution_config,
@@ -44,8 +43,8 @@ def submit_evaluation(
     *,
     name: str,
     resources: ResourceSpec,
-    timeout: int,
     secrets: dict[str, str],
+    timeout: int = 0,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
 ) -> Job:
@@ -66,7 +65,7 @@ def submit_evaluation(
             config.deployment, endpoints=(secrets.get(SOLVER_ENDPOINT), secrets.get(JUDGE_ENDPOINT))
         ),
         container_profile=worker_container_profile(config.deployment),
-        timeout=Duration.from_seconds(timeout),
+        timeout=Duration.from_seconds(timeout) if timeout else None,
         max_retries_failure=0,
         tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
     )
@@ -102,7 +101,7 @@ def main() -> None:
     parser.add_argument("--cpu", type=float, default=4)
     parser.add_argument("--memory", default="32g")
     parser.add_argument("--disk", default="64g")
-    parser.add_argument("--timeout", type=int, default=WORKER_TIMEOUT, help="Iris worker lifetime in seconds.")
+    parser.add_argument("--timeout", type=int, default=0, help="Iris worker timeout in seconds (0 = no timeout).")
     parser.add_argument("--no-wait", action="store_true", help="Return after Iris submission.")
     parser.add_argument(
         "--max-attempts",
@@ -158,7 +157,7 @@ def main() -> None:
         )
         print(job.job_id)
         if not arguments.no_wait:
-            job.wait(timeout=arguments.timeout, stream_logs=True)
+            job.wait(timeout=arguments.timeout or float("inf"), stream_logs=True)
 
 
 if __name__ == "__main__":

@@ -49,7 +49,6 @@ RETRY_WAIT = 60.0
 OUTAGE_WAIT = 15 * 60.0
 # The Iris image's native build exposes the Linux namespace and pidfd APIs Shellbox requires.
 WORKER_PYTHON = "/usr/local/bin/python3.12"
-WORKER_TIMEOUT = 36 * 60 * 60
 SOLVER_ENDPOINT = "EVALUATION_SOLVER_ENDPOINT"
 SOLVER_API_KEY = "EVALUATION_SOLVER_API_KEY"
 JUDGE_ENDPOINT = "EVALUATION_JUDGE_ENDPOINT"

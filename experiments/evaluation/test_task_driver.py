@@ -363,6 +363,7 @@ def test_cli_sends_the_responses_root_to_the_iris_worker(tmp_path, iris_submissi
     task_driver.main()
 
     (request,) = requests
+    assert not request.HasField("timeout")
     worker, arguments, options = Entrypoint.from_proto(request.entrypoint).resolve()
     assert worker is task_worker.run_worker
     assert signature(worker).bind(*arguments, **options).arguments["responses_from"] == "s3://fixture/results"
@@ -444,6 +445,7 @@ def test_served_cli_submits_through_task_client_with_private_judge_connection(
     with iris_ctx_scope(IrisContext(job_id=None, client=client)):
         served_qwen3.main()
     (request,) = requests
+    assert not request.HasField("timeout")
     expected_secrets = {
         SOLVER_ENDPOINT: endpoint.base_url,
         SOLVER_API_KEY: endpoint.api_key,

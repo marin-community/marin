@@ -28,7 +28,6 @@ from marin.evaluation.task_worker import (
     MODEL_REQUEST_RETRIES,
     OUTAGE_WAIT,
     RETRY_WAIT,
-    WORKER_TIMEOUT,
 )
 from marin.rollouts.evaluation import (
     CHAT_OPERATIONS,
@@ -265,9 +264,9 @@ def render_runtime_retries(root: Path, ref: str) -> str:
             + symbol_link("marin.evaluation.task_worker:OUTAGE_WAIT", root, ref),
         ),
         (
-            "Iris worker lifetime",
-            _fmt_seconds(WORKER_TIMEOUT),
-            symbol_link("marin.evaluation.task_worker:WORKER_TIMEOUT", root, ref),
+            "Iris worker execution timeout (default)",
+            "None",
+            symbol_link("marin.evaluation.dataset_evaluator:DatasetEvaluator.__call__", root, ref),
         ),
         (
             "Known retryable infrastructure errors",

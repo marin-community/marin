@@ -217,6 +217,15 @@ def test_agent_worker_rejects_a_server_window_other_than_the_planned_one(created
     assert submitted == {}
 
 
+def test_curated_policy_worker_has_no_iris_execution_timeout(created, submitted):
+    evaluator = DatasetEvaluator(("s3://corpora/chat",), MODEL, CuratedSettings())
+
+    evaluator(SESSION, "s3://results/chat", {}, backend_state=lambda: InferenceBackendState.READY)
+
+    assert submitted["name"].startswith("curated-eval-")
+    assert submitted.get("timeout") is None
+
+
 def test_failed_curated_worker_keeps_iris_log_text(created, monkeypatch):
     job_id = JobName.from_wire("/test/eval")
 
