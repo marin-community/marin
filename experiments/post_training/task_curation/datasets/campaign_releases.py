@@ -466,6 +466,36 @@ def sources() -> list[RlDataSource]:
                     "converted",
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__music",
+                    dataset_id="open-athena/tasktrove-mimo-v2-6-rl-oss-music-qc-drop-20261207-v1",
+                    revision="7994dbf91202035a8b85fbd3ab7c3905d84bab08",
+                    resolved_at="2026-12-21T22:02:44+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/XiaomiMiMo/MiMo-V2.6-RL-oss/resolve/639865fd3374018d6cb29b9fb82dd531406fcf5f/README.md",
+                            kind="dataset_card",
+                            sha256="a7a6216652a80d91a9dbbc558a406bb3344abdc462e850707477c8a7fb8b3ba9",
+                            license_ids=["apache-2.0"],
+                            quoted_lines=["L2: license: apache-2.0"],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=True,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="XiaomiMiMo/MiMo-V2.6-RL-oss",
+                        revision="639865fd3374018d6cb29b9fb82dd531406fcf5f",
+                        url="https://huggingface.co/datasets/XiaomiMiMo/MiMo-V2.6-RL-oss/tree/639865fd3374018d6cb29b9fb82dd531406fcf5f",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/tasktrove-mimo-v2-6-rl-oss-music-qc-drop-20261207-v1/resolve/7994dbf91202035a8b85fbd3ab7c3905d84bab08/README.md",
+                            kind="wrapper_source",
+                            sha256="a29a5f1eb3a09ab61be0f969fe3dfd2b595530173dc38f2ecea4d192d3284d73",
+                            license_ids=[],
+                            quoted_lines=["L10: - Marin PR: `#12993`"],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
