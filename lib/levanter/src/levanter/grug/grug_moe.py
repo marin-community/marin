@@ -22,7 +22,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
-from haliax.jax_utils import is_amd_instinct, tree_checkpoint_name
+from levanter.kernels.device import is_amd_instinct
+from levanter.layers.stacked import tree_checkpoint_name
 from jax import shard_map
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
