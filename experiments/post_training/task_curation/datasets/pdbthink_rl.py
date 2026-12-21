@@ -1,7 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""PDBThink coordinate-reasoning RL tasks, pending Atlas qualification."""
+"""
+PDBThink coordinate-reasoning RL tasks.
+
+These were generated using the same question groups as the PDBThink benchmark. The prompts are
+slightly reworded compared to the benchmark to make sure we are measuring generalization.
+The tasks were all generated using DeepSeek v4.1 Flash.
+"""
 
 import hashlib
 import io
