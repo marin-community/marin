@@ -9,6 +9,11 @@ by cluster. If automatic lookup fails, try the run's UTC start date. Links
 opened with a date keep it in the URL. If a name matches multiple executions,
 choose one by cluster and job. The time bar controls the chart range.
 
+Switching panes keeps the current run in tab memory for up to an hour.
+You can return to your charts, buffer position and last rollout page.
+Hidden panes stop polling. **Open run** starts a fresh read. Reloading
+or closing the tab clears the data.
+
 For active runs, **Overview** checks Finelog every 15 seconds after the
 previous check finishes. **Checked** shows the last successful check.
 **Latest activity** shows when the run last reported work. A worker
@@ -50,6 +55,20 @@ to move a chart ahead of background reads.
 Select ten minutes or less for 10-second points and per-engine charts.
 Checkpoint and evaluation bands use the trainer's logged timer names and durations.
 White chart backgrounds mark gaps between recorded phases.
+
+## Buffer
+
+Open **Buffer** or choose **Replay rollout buffer** in Trainer. Scrub the
+timeline or pick a step. **Wait starts** shows which groups are missing.
+**Just before** and **Just after** show the batch leaving at admission.
+Each bar division represents one batch quota. Policy age is the next batch step
+minus the dispatch policy step. Groups held for later batches cannot fill
+the next one. Outstanding leases span all batches.
+
+Replay uses recorded SkyRL buffer snapshots for rolling and full-batch
+runs. It shows up to seven days and leaves gaps where readings are missing.
+Without snapshots, buffer counts are unknown. Scrubbing pauses refresh.
+**Return to live** and **Check latest** reread the window for late snapshots.
 
 ## Rollouts
 
@@ -108,9 +127,9 @@ The graph reads up to
 twelve short slices, starting near recent activity. Open charts can read
 more samples while waiting for detail, up to 72 slices per overview.
 The first request reads up to four slices. Later requests read up to twelve
-and skip the intervening data. Background detail reads requests and token
-rates before inference timing and KV cache. Opening a tab brings its metrics
-forward in the queue. Selections over two hours start with a 20-minute page.
+and skip the intervening data. Request counts and token rates load
+automatically. Opening the timing or KV cache tab requests those counters.
+Selections over two hours start with a 20-minute page.
 Later pages cover up to two hours. Charts fill in as each page arrives.
 Each Marina worker runs one Hublot read at a time and waits at least two seconds
 after a background read before accepting another. Detail uses time buckets
