@@ -25,7 +25,7 @@ from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.openai import InferenceServer, InferenceServerConfig
 from levanter.inference.snowball_engine_replay import generate_snowball_replay
 from levanter.inference.snowball_loading import load_snowball_serving_model
-from levanter.models.snowball import SnowballConfig
+from levanter.models.snowball import EXPERT_LOCAL_KV_SHARDING, SnowballConfig
 from levanter.trainer import TrainerConfig
 from levanter.utils.mesh import MeshConfig
 from marin.inference.dashboard_server import bind_serving_socket, serve_app_background
@@ -115,7 +115,7 @@ def main() -> None:
     parser.add_argument("--decode-experts", choices=("grouped", "separate", "split"), default="grouped")
     parser.add_argument("--decode-token-layout", choices=("packed", "replicated"), default="packed")
     parser.add_argument("--replicate-window-kv", action="store_true")
-    parser.add_argument("--kv-sharding", choices=("model", "expert"), default="model")
+    parser.add_argument("--kv-sharding", choices=("model", "expert", EXPERT_LOCAL_KV_SHARDING), default="model")
     parser.add_argument("--kv-append", choices=("separate", "fused"), default="separate")
     parser.add_argument("--kv-cache-contexts", type=int, default=1)
     parser.add_argument("--window-cache-pages", type=int, help="Separate capacity for sliding-window KV")

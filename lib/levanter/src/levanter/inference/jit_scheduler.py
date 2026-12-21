@@ -282,26 +282,17 @@ class SequenceTable(eqx.Module):
         old_num_pages_needed = hax.where(valid_updated, old_num_pages_needed["seq", safe_updated], 0)
         new_num_pages_needed = hax.where(valid_updated, new_num_pages_needed["seq", safe_updated], 0)
         required = jnp.maximum(new_num_pages_needed.array - old_num_pages_needed.array, 0)
-        offsets = jnp.cumsum(required)
-        total_required = offsets[-1]
+        total_required = jnp.sum(required)
 
         def allocate(state):
             indices, refs = state
-            free = refs.array == 0
-            num_pages = page_table.num_pages
-            available = jnp.nonzero(free, size=num_pages, fill_value=num_pages)[0]
-            available = eqx.error_if(available, total_required > jnp.sum(free), "Out of free pages during allocation")
-
             logical = jnp.arange(page_table.pages_per_seq)[None, :]
             previous = old_num_pages_needed.array[:, None]
             write = (previous <= logical) & (logical < new_num_pages_needed.array[:, None])
-            # Each sequence takes a disjoint run of the ascending free-page list.
-            ranks = (offsets - required)[:, None] + logical - previous
-            physical = available.at[jnp.where(write, ranks, num_pages)].get(mode="fill", fill_value=INVALID)
+            positions = logical - previous
+            physical, updated_refs = page_table.reserve_pages(safe_updated.array, required, positions, write)
             slots = jnp.where(write, safe_updated.array[:, None], self.max_seqs)
             updated = indices.array.at[slots, logical].set(physical, mode="drop")
-            assigned = jnp.where(jnp.arange(num_pages) < total_required, available, num_pages)
-            updated_refs = refs.array.at[assigned].set(1, mode="drop")
             return hax.named(updated, indices.axes), hax.named(updated_refs, refs.axes)
 
         base = (self.page_indices, page_table.page_ref_counts)
@@ -411,6 +402,12 @@ class SequenceTable(eqx.Module):
         dst_seq_id: int,
     ) -> tuple["SequenceTable", "PageTable"]:
         # jax.debug.print("clone {} -> {}", src_seq_id, dst_seq_id)
+        if page_table.ranks > 1:
+            dst_seq_id = eqx.error_if(
+                jnp.asarray(dst_seq_id),
+                src_seq_id // page_table.slots_per_rank != dst_seq_id // page_table.slots_per_rank,
+                "Cannot share KV pages between slots on different ranks",
+            )
         src_pages = self.page_indices["seq", src_seq_id]
         src_len = self.seq_lens["seq", src_seq_id].scalar()
         size = self.page_size
@@ -437,9 +434,12 @@ class SequenceTable(eqx.Module):
 
         def handle_partial(state):
             ref_counts, indices = state
-            has_free = hax.any(ref_counts == 0).scalar()
-            ref_counts = eqx.error_if(ref_counts, ~has_free, "Out of free pages during clone_pages_from")
-            free_idx = hax.argmax(ref_counts == 0, "page")
+            free = ref_counts == 0
+            if page_table.ranks > 1:
+                rank = dst_seq_id // page_table.slots_per_rank
+                free &= hax.arange(ref_counts.resolve_axis("page")) // page_table.pages_per_rank == rank
+            free = eqx.error_if(free, ~hax.any(free).scalar(), "Out of free pages during clone_pages_from")
+            free_idx = hax.argmax(free, "page")
             indices = indices.at["seq", dst_seq_id, "page", last_idx].set(free_idx)
             ref_counts = ref_counts.at["page", free_idx].add(1)
             return ref_counts, indices

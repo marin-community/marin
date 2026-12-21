@@ -675,7 +675,9 @@ class Block(eqx.Module):
         mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
         token_valid = token_validity_from_attention_mask(short_mask, batch_size=x.shape[0], sequence_length=x.shape[1])
         capture = self.mlp.capture_routes(mlp_in, token_valid)
-        mlp_out, _ = self.mlp(mlp_in, token_valid, route_capture=capture)
+        # Route packing reads host values. Compile the following shard_map as a unit
+        # to avoid eager per-operation dispatch during replay capture.
+        mlp_out, _ = eqx.filter_jit(self.mlp)(mlp_in, token_valid, route_capture=capture)
         if self.shared is not None:
             mlp_out = mlp_out + self.shared(mlp_in, activation=ActivationFunctionEnum.silu)
         return x + mlp_out, capture

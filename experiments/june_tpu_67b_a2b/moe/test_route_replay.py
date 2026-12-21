@@ -49,7 +49,9 @@ def test_june_snowball_route_replay_reaches_weighted_learner_update():
     example = LmExample(tokens=ids, loss_weight=weights, attn_mask=mask)
 
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
-        model = JuneSnowballLMHeadModel.init(Axis("vocab", config.vocab_size), config, key=jax.random.key(0))
+        model = eqx.filter_jit(JuneSnowballLMHeadModel.init)(
+            Axis("vocab", config.vocab_size), config, key=jax.random.key(0)
+        )
         with hax.axis_mapping({"batch": ("replica_dcn", "data", "expert"), "position": None, "vocab": "model"}):
             captures = model.capture_route_captures(ids, mask)
             assert not bool(np.asarray(captures.route_captures[0].token_valid)[-1])
@@ -64,13 +66,14 @@ def test_june_snowball_route_replay_reaches_weighted_learner_update():
             )
 
             grug_mask = GrugAttentionMask(is_causal=True, segment_ids=(segments.array, segments.array))
-            replay_loss = changed.transformer.next_token_loss(
+            next_token_loss = eqx.filter_jit(changed.transformer.next_token_loss)
+            replay_loss = next_token_loss(
                 ids.array,
                 weights.array,
                 mask=grug_mask,
                 route_captures=captures.route_captures,
             )
-            ordinary_loss = changed.transformer.next_token_loss(ids.array, weights.array, mask=grug_mask)
+            ordinary_loss = next_token_loss(ids.array, weights.array, mask=grug_mask)
 
             def loss(current):
                 return current.transformer.next_token_loss(
@@ -80,7 +83,7 @@ def test_june_snowball_route_replay_reaches_weighted_learner_update():
                     route_captures=captures.route_captures,
                 )
 
-            loss_value, gradients = eqx.filter_value_and_grad(loss)(changed)
+            loss_value, gradients = eqx.filter_jit(eqx.filter_value_and_grad(loss))(changed)
             optimizer = optax.sgd(0.01)
             opt_state = optimizer.init(eqx.filter(changed, eqx.is_array))
             updates, _ = optimizer.update(eqx.filter(gradients, eqx.is_array), opt_state)
@@ -142,12 +145,12 @@ def test_june_public_loss_replays_cached_snowball_routes_under_jit():
     example = LmExample(tokens=teacher_ids, loss_weight=loss_weight, attn_mask=AttentionMask.causal())
 
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
-        serving_model = SnowballLMHeadModel.init(
+        serving_model = eqx.filter_jit(SnowballLMHeadModel.init)(
             Axis("vocab", serving_config.vocab_size), serving_config, key=jax.random.key(0)
         )
         cache = serving_model.initial_cache(PageTableSpec(num_pages=4, page_size=2, max_seqs=1), dtype=jnp.float32)
-        _, _, decode_capture = serving_model.decode_with_route_captures(
-            serving_ids, cache, serving_info, serving_positions
+        _, _, decode_capture = eqx.filter_jit(SnowballLMHeadModel.decode_with_route_captures)(
+            serving_model, serving_ids, cache, serving_info, serving_positions
         )
         replay_capture = decode_capture.as_teacher_forced(
             teacher_ids,
@@ -161,7 +164,7 @@ def test_june_public_loss_replays_cached_snowball_routes_under_jit():
             token_valid=valid.at[0].set(False, out_sharding=valid.sharding)
         )
         mismatched_validity_capture = replay_capture._replace(route_captures=tuple(later_layer_bad_routes))
-        june_model = JuneSnowballLMHeadModel.init(
+        june_model = eqx.filter_jit(JuneSnowballLMHeadModel.init)(
             Axis("vocab", config.vocab_size), config, key=jax.random.key(1)
         ).from_state_dict(serving_model.to_state_dict())
         changed_router = june_model.transformer.blocks[0].mlp.router.at[:, 0].add(100.0)
@@ -179,6 +182,7 @@ def test_june_public_loss_replays_cached_snowball_routes_under_jit():
                 dynamic_example = dataclasses.replace(example, tokens=hax.named(token_array, teacher_ids.axes))
                 return current.compute_next_token_loss(dynamic_example, route_captures=capture)
 
+            @eqx.filter_jit
             def ordinary_loss(current, token_array):
                 return current.transformer.next_token_loss(
                     token_array,
@@ -199,10 +203,16 @@ def test_june_public_loss_replays_cached_snowball_routes_under_jit():
                 bad_validity_loss, _ = jitted_loss(changed, teacher_ids.array, mismatched_validity_capture)
                 jax.block_until_ready(bad_validity_loss)
 
-            replay_none = changed.compute_next_token_loss(example, reduction=None, route_captures=replay_capture)
-            replay_sum = changed.compute_next_token_loss(example, reduction=hax.sum, route_captures=replay_capture)
-            replay_mean = changed.compute_next_token_loss(example, reduction=hax.mean, route_captures=replay_capture)
-            logits = changed(teacher_ids, route_captures=replay_capture)
+            @eqx.filter_jit
+            def reductions(current, example, capture):
+                return (
+                    current.compute_next_token_loss(example, reduction=None, route_captures=capture),
+                    current.compute_next_token_loss(example, reduction=hax.sum, route_captures=capture),
+                    current.compute_next_token_loss(example, reduction=hax.mean, route_captures=capture),
+                    current(example.tokens, route_captures=capture),
+                )
+
+            replay_none, replay_sum, replay_mean, logits = reductions(changed, example, replay_capture)
             logits_host = np.asarray(jax.device_get(logits.array))
             targets_host = np.roll(np.asarray(teacher_ids.array), -1, axis=1)
             log_probs = logits_host - jax.nn.logsumexp(logits_host, axis=-1, keepdims=True)

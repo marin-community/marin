@@ -6,6 +6,7 @@ import dataclasses
 import equinox as eqx
 import haliax as hax
 import haliax.haxtyping as ht
+import jax
 import jax.numpy as jnp
 from haliax import NamedArray
 
@@ -37,15 +38,18 @@ class PageTable(eqx.Module):
     page_size: int = eqx.field(static=True)
     _max_seqs: int = eqx.field(static=True)
     _pages_per_seq: int = eqx.field(static=True)
+    ranks: int = eqx.field(static=True, default=1)
 
     @staticmethod
-    def init(max_pages: int, max_seqs: int, page_size: int, max_pages_per_seq: int) -> "PageTable":
+    def init(max_pages: int, max_seqs: int, page_size: int, max_pages_per_seq: int, *, ranks: int = 1) -> "PageTable":
+        if ranks < 1 or max_pages % ranks or max_seqs % ranks:
+            raise ValueError("Page and sequence capacities must divide evenly across KV ranks")
         ref_counts = hax.full({"page": max_pages}, 0, dtype=jnp.int32)
-        return PageTable(ref_counts, page_size, max_seqs, max_pages_per_seq)
+        return PageTable(ref_counts, page_size, max_seqs, max_pages_per_seq, ranks)
 
     def reset(self) -> "PageTable":
         ref_counts = hax.full_like(self.page_ref_counts, 0)
-        return PageTable(ref_counts, self.page_size, self._max_seqs, self._pages_per_seq)
+        return dataclasses.replace(self, page_ref_counts=ref_counts)
 
     @property
     def num_pages(self) -> int:
@@ -62,6 +66,52 @@ class PageTable(eqx.Module):
     @property
     def max_len_per_seq(self) -> int:
         return self.page_size * self.pages_per_seq
+
+    @property
+    def pages_per_rank(self) -> int:
+        return self.num_pages // self.ranks
+
+    @property
+    def slots_per_rank(self) -> int:
+        return self.max_seqs // self.ranks
+
+    def reserve_pages(
+        self, slots: jax.Array, required: jax.Array, page_offsets: jax.Array, write: jax.Array
+    ) -> tuple[jax.Array, jax.Array]:
+        """Reserve free pages on each sequence slot's rank.
+
+        Returns the assigned physical page IDs and the updated page reference counts.
+        """
+        count = self.pages_per_rank
+
+        def available_pages(refs, needed):
+            free = refs == 0
+            available = jnp.nonzero(free, size=count, fill_value=count)[0]
+            return eqx.error_if(available, needed > jnp.sum(free), "Out of free KV pages during allocation")
+
+        refs = self.page_ref_counts.array
+        if self.ranks == 1:
+            scanned = jnp.cumsum(required)
+            needed = scanned[-1]
+            available = available_pages(refs, needed)
+            offsets = (scanned - required)[:, None] + page_offsets
+            physical = available.at[jnp.where(write, offsets, count)].get(mode="fill", fill_value=INVALID)
+            assigned = jnp.where(jnp.arange(count) < needed, available, self.num_pages)
+            return physical, refs.at[assigned].set(1, mode="drop")
+
+        owners = slots // self.slots_per_rank
+        ranks = jnp.arange(self.ranks, dtype=jnp.int32)
+        used_by_rank = jnp.where(ranks[:, None] == owners[None, :], required, 0)
+        scanned = jnp.cumsum(used_by_rank, axis=1)
+        needed = scanned[:, -1]
+        prefix = (scanned - used_by_rank)[owners, jnp.arange(slots.size)]
+        available = jax.vmap(available_pages)(refs.reshape(self.ranks, count), needed)
+        physical = available[owners[:, None], jnp.clip(prefix[:, None] + page_offsets, 0, count - 1)]
+        physical = jnp.where(write, owners[:, None] * count + physical, INVALID)
+        assigned = jnp.where(
+            jnp.arange(count)[None, :] < needed[:, None], ranks[:, None] * count + available, self.num_pages
+        )
+        return physical, refs.at[assigned].set(1, mode="drop")
 
     def spec(self) -> PageTableSpec:
         return PageTableSpec(num_pages=self.num_pages, page_size=self.page_size, max_seqs=self.max_seqs)

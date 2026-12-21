@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import levanter.kernels.pallas.rms_norm.pallas_tpu as pallas_tpu
 
+from levanter.testing.devices import use_cpu_devices
 from levanter.kernels.pallas.rms_norm import batch_invariant_rms_norm, batch_invariant_rms_norm_reference
 from levanter.kernels.pallas.rms_norm.pallas_tpu import (
     PallasRmsNormUnsupportedError,
@@ -227,15 +228,13 @@ def test_batch_invariant_rms_norm_normalizes_short_specs_and_rejects_invalid_lay
         np.asarray(_sharded_local_pallas(x_short, replicated_weight, eps=1e-5)), np.ones((1, 128), dtype=np.float32)
     )
 
+    replicated_x = jax.device_put(
+        jnp.ones((1, 128), dtype=jnp.float32),
+        jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec()),
+    )
+    np.testing.assert_array_equal(_sharded_local_pallas(replicated_x, replicated_weight, eps=1e-5), replicated_x)
+
     invalid_cases = (
-        (
-            jax.device_put(
-                jnp.ones((1, 128), dtype=jnp.float32),
-                jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec()),
-            ),
-            replicated_weight,
-            "row-sharded",
-        ),
         (
             x_short,
             jax.device_put(
@@ -293,3 +292,13 @@ def test_batch_invariant_rms_norm_rejects_same_shape_different_concrete_meshes(m
     monkeypatch.setattr(pallas_tpu, "_local_pallas", lambda value, scale, *, eps: value)
     with pytest.raises(PallasRmsNormUnsupportedError, match="same mesh"):
         _sharded_local_pallas(x, weight, eps=1e-5)
+
+
+def test_batch_invariant_rms_norm_rejects_replicated_rows_across_devices():
+    with use_cpu_devices(2):
+        mesh = jax.sharding.Mesh(np.asarray(jax.devices()), ("data",))
+        replicated = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
+        x = jax.device_put(jnp.ones((2, 128)), replicated)
+        weight = jax.device_put(jnp.ones((128,)), replicated)
+        with pytest.raises(PallasRmsNormUnsupportedError, match="row-sharded"):
+            _sharded_local_pallas(x, weight, eps=1e-5)

@@ -21,6 +21,7 @@ from levanter.inference.snowball_engine_replay import (
     replay_snowball_logits,
     replay_snowball_loss,
 )
+from levanter.inference.utils import INVALID
 from levanter.layers.kv_cache import StackedKvPageCache
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 from levanter.policy_model import PolicyBatch, PolicyRouteCaptures, pack_policy_batch, response_logprobs
@@ -408,32 +409,41 @@ def _capture(model, cache, tokens, info, positions):
     return model.decode_with_route_captures(tokens, cache, info, positions)
 
 
-def _public_serving_oracle(model, payload):
-    """Teacher-force each actual input through independent public cached decode."""
-    cache = model.initial_cache(PageTableSpec(2, 4, 1), dtype=jnp.float32)
+def _public_serving_oracle(model, payload, config: InferenceEngineConfig):
+    """Teacher-force one request with the same matrix widths as the serving kernels."""
+    assert config.max_pages is not None
+    spec = PageTableSpec(config.max_pages, config.page_size, config.max_seqs)
+    cache = model.initial_cache(spec, dtype=config.compute_dtype)
     outputs = []
     routes = []
-    for position, token in enumerate(payload.tokens):
+    # Changing a matrix multiply to a single-row matvec can change the last bit
+    # of the router coefficients on x86. Keep padding independent of other requests.
+    for start in (0, *range(payload.prompt_length, len(payload.tokens))):
+        end = payload.prompt_length if start == 0 else start + 1
+        width = config.max_prefill_size if start == 0 else config.imputed_max_tokens_per_round
+        count = end - start
+        offsets = jnp.arange(start, end, dtype=jnp.int32)
+        padding = (0, width - count)
         info = PageBatchInfo(
             slot_ids=hax.named(jnp.asarray([0], jnp.int32), "seq"),
-            page_indices=hax.named(jnp.asarray([[0, 1]], jnp.int32), ("seq", "page")),
-            seq_lens=hax.named(jnp.asarray([position + 1], jnp.int32), "seq"),
-            cu_q_lens=hax.named(jnp.asarray([0, 1], jnp.int32), "seq"),
+            page_indices=hax.named(jnp.arange(config.max_pages_per_seq, dtype=jnp.int32)[None, :], ("seq", "page")),
+            seq_lens=hax.named(jnp.asarray([end], jnp.int32), "seq"),
+            cu_q_lens=hax.named(jnp.asarray([0, count], jnp.int32), "seq"),
             num_seqs=jnp.asarray(1, jnp.int32),
-            new_token_dests=hax.named(jnp.asarray([position], jnp.int32), "position"),
-            page_size=4,
+            new_token_dests=hax.named(jnp.pad(offsets, padding, constant_values=INVALID), "position"),
+            page_size=config.page_size,
         )
-        tokens = hax.named(jnp.asarray([token], jnp.int32), "position")
-        positions = hax.named(jnp.asarray([position], jnp.int32), "position")
-        # Capture and noncapture use the same pre-call cache for independent
-        # logit comparison before advancing the noncapturing state.
+        tokens = hax.named(jnp.pad(jnp.asarray(payload.tokens[start:end], jnp.int32), padding), "position")
+        positions = hax.named(jnp.pad(offsets, padding), "position")
         logits, next_cache = _decode(model, cache, tokens, info, positions)
         captured_logits, _, captured = _capture(model, cache, tokens, info, positions)
         np.testing.assert_array_equal(np.asarray(logits.array), np.asarray(captured_logits.array))
-        assert np.asarray(captured.token_ids).tolist() == [token]
-        assert np.asarray(captured.position_ids).tolist() == [position]
-        outputs.append(np.asarray(logits.array)[0])
-        routes.append(jax.device_get(captured.route_captures))
+        np.testing.assert_array_equal(np.asarray(captured.token_ids)[:count], payload.tokens[start:end])
+        np.testing.assert_array_equal(np.asarray(captured.position_ids)[:count], np.arange(start, end))
+        outputs.extend(np.asarray(logits.array)[:count])
+        layers = jax.device_get(captured.route_captures)
+        for row in range(count):
+            routes.append(jax.tree.map(lambda value: value[row : row + 1], layers))
         cache = next_cache
     return np.stack(outputs), routes
 
@@ -462,7 +472,7 @@ def test_engine_replay_matches_real_scheduling_and_preserves_every_target(servin
         np.testing.assert_array_equal(predictor_rows, np.arange(payload.prompt_length - 1, len(payload.tokens) - 1))
         assert len(predictor_rows) == len(payload.sampled_logprobs)
         assert payload.positions[-1] == len(payload.tokens) - 1
-        oracle, serving_routes = _public_serving_oracle(serving_model, payload)
+        oracle, serving_routes = _public_serving_oracle(serving_model, payload, engine.config)
         learner = np.asarray(replay_snowball_logits(serving_model, payload, policy_id="tiny-41").array)
         np.testing.assert_allclose(learner, oracle, rtol=1e-4, atol=1e-4)
         for position, layers in enumerate(serving_routes):
