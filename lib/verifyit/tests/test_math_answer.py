@@ -352,7 +352,6 @@ def test_math_unparsable_expected_is_an_invalid_task(tmp_path, expected):
     "expected, math_type",
     [
         (r"67.\overline{3}", MathType.SCALAR),
-        (r"\begin{pmatrix} -1 & 0 \\ 0 & -1 \end{pmatrix}.", MathType.SCALAR),
         (r"2007 + \frac\pi 2", MathType.SCALAR),
         (r"\{x \mid 2 < x < 3\}", MathType.SET),
         (r"32 \text{ white}, 16 \text{ black}", MathType.SCALAR),
@@ -365,6 +364,10 @@ def test_math_unparsable_expected_is_an_invalid_task(tmp_path, expected):
         (r"1$ + ", MathType.SCALAR),
         (r"[1, x = \frac\pi 2 = 2]", MathType.LIST),
         (r"[1, 1$ + $2]", MathType.LIST),
+        ("42..", MathType.SCALAR),
+        ("...", MathType.SCALAR),
+        ("42.,", MathType.SCALAR),
+        (r"\left( x \right.", MathType.SCALAR),
     ],
 )
 def test_math_partial_reference_is_invalid_before_scoring(expected, math_type):
@@ -941,3 +944,46 @@ def test_a_candidate_sympy_cannot_build_scores_zero(profile):
     huge = "8" * 70_000
     result = grade_math.grade_math_text_candidate(MathSpec("12", profile=profile), rf"\boxed{{{huge}}}")
     assert result.reward == 0
+
+
+@pytest.mark.parametrize(
+    ("expected", "math_type", "text", "reward"),
+    [
+        # References with trailing sentence punctuation parse as whole expressions.
+        (r"\pi \ln 2.", MathType.SCALAR, r"\boxed{\pi \ln 2}", 1.0),
+        (r"$\pi \ln 2.$", MathType.SCALAR, r"\boxed{\pi \ln 2}", 1.0),
+        (r"$\pi \ln 2$.", MathType.SCALAR, r"\boxed{\pi \ln 2}", 1.0),
+        ("42.", MathType.SCALAR, r"\boxed{42}", 1.0),
+        ("42,", MathType.SCALAR, r"\boxed{42}", 1.0),
+        (
+            r"\begin{pmatrix} -1 & 0 \\ 0 & -1 \end{pmatrix}.",
+            MathType.SCALAR,
+            r"\boxed{\begin{pmatrix} -1 & 0 \\ 0 & -1 \end{pmatrix}}",
+            1.0,
+        ),
+        (r"\begin{pmatrix} -1 & 0 \\ 0 & -1 \end{pmatrix}.", MathType.SCALAR, r"\boxed{-1}", 0.0),
+        ("1, 2.", MathType.LIST, "1, 2", 1.0),
+        ("[1, 2].", MathType.LIST, "[1, 2]", 1.0),
+        # Boxed and unboxed replies with trailing sentence punctuation still match.
+        (r"\pi \ln 2", MathType.SCALAR, r"\boxed{\pi \ln 2.}", 1.0),
+        (r"\pi \ln 2", MathType.SCALAR, r"\boxed{\pi \ln 2,}", 1.0),
+        ("42", MathType.SCALAR, r"\boxed{42.}", 1.0),
+        ("42", MathType.SCALAR, r"\boxed{42,}", 1.0),
+        ("3.14", MathType.SCALAR, r"\boxed{3.14.}", 1.0),
+        ("5", MathType.SCALAR, r"\boxed{5\,}", 1.0),
+        ("5", MathType.SCALAR, r"\boxed{5\,.}", 1.0),
+        ("42", MathType.SCALAR, r"The answer is $42.$", 1.0),
+        ("42", MathType.SCALAR, "The answer is 42,", 1.0),
+        ("0.2", MathType.SCALAR, r"The answer is $20\%.$", 1.0),
+        # Ellipses, repeated punctuation, truncated lists, and distinct decimals stay wrong.
+        ("1", MathType.SCALAR, r"\boxed{...}", 0.0),
+        (r"\pi \ln 2", MathType.SCALAR, r"\boxed{\pi \ln 2..}", 0.0),
+        ("42", MathType.SCALAR, "The answer is 42..", 0.0),
+        ("42", MathType.SCALAR, "The answer is 42,.", 0.0),
+        ("1.5", MathType.SCALAR, r"\boxed{1.}", 0.0),
+        ("[1, 2]", MathType.LIST, "1, 2,", 0.0),
+    ],
+)
+def test_math_trailing_sentence_punctuation(expected, math_type, text, reward):
+    spec = MathSpec(expected=expected, math_type=math_type)
+    assert grade_math.grade_math_text_candidate(spec, text).reward == reward

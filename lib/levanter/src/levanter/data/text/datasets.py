@@ -44,10 +44,8 @@ from levanter.data.text.cache import (
     load_lm_dataset_cache,
     load_lm_dataset_cache_from_ledger,
 )
-from levanter.data.text.examples import (
-    GrugLmExample,
-    named_lm_example_from_grug,
-)
+from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.named_examples import named_lm_example_from_grug
 from levanter.data.text.formats import (
     ChatLmDatasetFormat,
     LmDatasetFormatBase,
@@ -1504,13 +1502,17 @@ class LmDataConfig:
                 sources[name] = comp.source
         return sources
 
-    def tagged_eval_sets(self, Pos: Axis) -> list[tuple[AsyncDataset[LmExample], list[str]]]:
-        eval_sets = self.validation_sets(Pos)
+    def raw_tagged_eval_sets(self, Pos: Axis) -> list[tuple[AsyncDataset[GrugLmExample], list[str]]]:
+        """Return validation examples with component tags and dataset names."""
+        eval_sets = self._validation_datasets_unwrapped(Pos)
         tagged = []
         for name, ds in eval_sets.items():
             tags = (self.components[name].tags or []) + [name]
             tagged.append((ds, tags))
         return tagged
+
+    def tagged_eval_sets(self, Pos: Axis) -> list[tuple[AsyncDataset[LmExample], list[str]]]:
+        return [(NamedLmDataset(ds, Pos), tags) for ds, tags in self.raw_tagged_eval_sets(Pos)]
 
 
 LMMixtureDatasetConfig: TypeAlias = LmDataConfig

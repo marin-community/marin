@@ -1,5 +1,4 @@
 # Copyright The Levanter Authors
-#
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
@@ -14,8 +13,9 @@ from typing import Callable, Literal, TypeAlias
 import jax
 import jax.numpy as jnp
 
-from haliax.jax_utils import GpuFamily, gpu_family
-from haliax.partitioning import ResourceAxis
+from levanter.kernels.device import GpuFamily, gpu_family
+
+_MODEL_AXIS = "model"
 
 logger = logging.getLogger(__name__)
 
@@ -902,7 +902,7 @@ def ragged_dot(
         raise RuntimeError("No ragged_dot implementation was selected")
 
     if ar:
-        out = jax.lax.psum(out, ResourceAxis.MODEL)
+        out = jax.lax.psum(out, _MODEL_AXIS)
 
     if hs_shape[0] % 512:
         out = out[: hs_shape[0]]
