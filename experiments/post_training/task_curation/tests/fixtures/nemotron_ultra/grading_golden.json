@@ -213,6 +213,13 @@
       "reward": 0.0,
       "source": "test_nemotron_ultra_grading.py::test_lean_grader_compiles_the_proof_and_rejects_invalid_or_incomplete_proofs",
       "status": "graded"
+    },
+    {
+      "component": "ultra_sft_step3200_lean",
+      "reply": "```lean4\nby sorry\n```",
+      "reward": 0.0,
+      "source": "test_nemotron_ultra_grading.py::test_lean_grader_compiles_the_proof_and_rejects_invalid_or_incomplete_proofs",
+      "status": "graded"
     }
   ],
   "specs": [
