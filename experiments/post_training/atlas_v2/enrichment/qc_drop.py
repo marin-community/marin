@@ -137,10 +137,10 @@ def run_qc_drop(
     """Prune known-defective task rows from an Available source's tasks.parquet and hand off to atlas-improve.
 
     The pruned parquet replaces the Stage 4 dedup output: the old dedup receipt is revoked
-    (cascading through commit_db and demoting the source to Pending) and a fresh dedup
-    receipt pointing at the pruned output is recorded with full qc_drop provenance plus an
-    immutable audit event. The prior frozen load keeps serving; stages 5..9 are left due
-    for the next improve/worker pass over the source.
+    (cascading through commit_db and drifting the source, which keeps its previously
+    committed tasks) and a fresh dedup receipt pointing at the pruned output is recorded
+    with full qc_drop provenance plus an immutable audit event. The prior frozen load keeps
+    serving; stages 5..9 are left due for the next improve/worker pass over the source.
     """
     effective_run_id = run_id or uuid4()
 

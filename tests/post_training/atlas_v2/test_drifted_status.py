@@ -4,6 +4,7 @@
 """Atlas v2 Drifted status: entry, use while drifted, exit, and repeated drift."""
 
 from pathlib import Path
+from uuid import uuid4
 
 from experiments.post_training.atlas_v2.db import AtlasDb, LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -13,23 +14,22 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.projection import (
     project_api_load_meta,
-    project_api_sources,
     project_api_source_statuses,
+    project_api_sources,
     project_api_status,
 )
 from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.runner import run_batch_pipeline
-from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
     FakeRuntimeRunner,
     FakeTriageJudge,
+    infra_failure_runner,
     make_per_source_deps,
     make_source,
     write_jsonl_fixture,
 )
-from uuid import uuid4
 
 SOURCE_ID = "demo/drift"
 FIRST_COMMIT = "1" * 40
@@ -114,8 +114,8 @@ def test_available_source_drifts_and_keeps_serving_its_committed_release(
     drift = drift_of(drifted)
     assert drift.entry_stage == StageName.RUNTIME_CHECK
     assert drift.changed_components == ("grader",)
-    assert drift.old_digests["grader_digest"] == committed.grader_digest
-    assert drift.new_digests["grader_digest"] != committed.grader_digest
+    assert drift.old_digests is not None and drift.old_digests.grader_digest == committed.grader_digest
+    assert drift.new_digests is not None and drift.new_digests.grader_digest != committed.grader_digest
     assert drift.spec_commit_sha == DRIFT_COMMIT
 
     # The drifted source stays in the frozen load with its committed tasks and its caveat.
@@ -166,17 +166,7 @@ def test_pending_excluded_and_deprecated_sources_keep_todays_spec_sync_behavior(
     fixture_dir = write_jsonl_fixture(tmp_path / "upstream", TASKS)
 
     # An infra-blocked run leaves the source Pending; a changed declaration keeps it Pending.
-    reader_failure = FakeRuntimeRunner(
-        failures=[
-            ControlFailure(
-                task_id="t1",
-                control_kind="infra",
-                reward=None,
-                exit_code=137,
-                stderr="No space left on device",
-            )
-        ]
-    )
+    reader_failure = infra_failure_runner()
     pending_source = make_source(source_id="demo/pending", repo="demo/pending")
     pending_deps = make_per_source_deps(
         store=object_store,
@@ -253,7 +243,8 @@ def test_later_drift_only_moves_the_entry_stage_earlier(
     earlier_drift = drift_of(earlier)
     assert earlier_drift.entry_stage == StageName.CONVERT
     assert earlier_drift.changed_components == ("converter", "grader")
-    assert earlier_drift.old_digests["grader_digest"] == committed.grader_digest
+    assert earlier_drift.old_digests is not None
+    assert earlier_drift.old_digests.grader_digest == committed.grader_digest
     assert earlier_drift.spec_commit_sha == LATER_COMMIT
 
     # A later-stage change never moves the entry stage later.
@@ -270,7 +261,8 @@ def test_later_drift_only_moves_the_entry_stage_earlier(
     assert latest.status == SourceStatus.DRIFTED
     assert latest_drift.entry_stage == StageName.CONVERT
     assert latest_drift.changed_components == ("converter", "grader")
-    assert latest_drift.old_digests["grader_digest"] == committed.grader_digest
+    assert latest_drift.old_digests is not None
+    assert latest_drift.old_digests.grader_digest == committed.grader_digest
     assert latest_drift.spec_commit_sha == "4" * 40
 
 
@@ -356,17 +348,7 @@ def test_drifted_source_stays_drifted_on_an_infra_failure(
     _sync(atlas_db, source_v2)
     assert atlas_db.get_registry_row(SOURCE_ID).status == SourceStatus.DRIFTED
 
-    failing_runner = FakeRuntimeRunner(
-        failures=[
-            ControlFailure(
-                task_id="t1",
-                control_kind="infra",
-                reward=None,
-                exit_code=137,
-                stderr="sandbox host unreachable",
-            )
-        ]
-    )
+    failing_runner = infra_failure_runner(stderr="sandbox host unreachable")
     batch = _run(
         atlas_db,
         _deps(

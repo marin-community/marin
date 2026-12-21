@@ -96,9 +96,9 @@ def run_spec_sync(
     No-op fast path performs zero DB writes when stored digests match desired specs.
     A served (``Available``) source whose declaration changed becomes ``Drifted``: its last
     committed task release stays usable and the recorded drift names the entry stage its
-    re-run resumes from. When ``reconcile_removals`` is True (for full-catalog syncs like
-    ``snapshot_db``), non-derived registry rows absent from ``specs`` are marked ``Removed``
-    and revoked.
+    re-run resumes from. When ``reconcile_removals`` is True and ``specs`` is non-empty (for
+    full-catalog syncs like ``snapshot_db``), non-derived registry rows absent from ``specs``
+    are marked ``Removed`` and revoked.
     """
     desired = {source.source_id: source for source in specs}
     stored = db.get_registry_digests(list(desired))
@@ -119,8 +119,8 @@ def run_spec_sync(
         drift = SourceDrift(
             entry_stage=diff.entry_stage,
             changed_components=diff.components,
-            old_digests=old.to_dict(),
-            new_digests=new.to_dict(),
+            old_digests=old,
+            new_digests=new,
             spec_commit_sha=git_commit_sha,
             reason=revoked_reason,
             detected_at=datetime.now(UTC),

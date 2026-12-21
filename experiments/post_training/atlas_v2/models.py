@@ -441,6 +441,20 @@ class TaskFingerprint:
 
 
 @dataclass(frozen=True)
+class RegistryDigests:
+    spec_digest: str
+    upstream_digest: str
+    converter_digest: str
+    env_digest: str | None
+    grader_digest: str
+    modes_digest: str
+    modes: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class SourceDrift:
     """Why a served source left Available, and the stage its re-run resumes from.
 
@@ -452,8 +466,8 @@ class SourceDrift:
 
     entry_stage: StageName
     changed_components: tuple[str, ...]
-    old_digests: dict[str, Any]
-    new_digests: dict[str, Any]
+    old_digests: RegistryDigests | None
+    new_digests: RegistryDigests | None
     spec_commit_sha: str
     reason: str
     detected_at: datetime
@@ -462,8 +476,8 @@ class SourceDrift:
         return {
             "entry_stage": self.entry_stage.value,
             "changed_components": list(self.changed_components),
-            "old_digests": self.old_digests,
-            "new_digests": self.new_digests,
+            "old_digests": self.old_digests.to_dict() if self.old_digests is not None else None,
+            "new_digests": self.new_digests.to_dict() if self.new_digests is not None else None,
             "spec_commit_sha": self.spec_commit_sha,
             "reason": self.reason,
             "detected_at": self.detected_at.isoformat(),
@@ -475,8 +489,8 @@ class SourceDrift:
         return cls(
             entry_stage=StageName(payload["entry_stage"]),
             changed_components=tuple(str(component) for component in payload.get("changed_components") or ()),
-            old_digests=dict(payload.get("old_digests") or {}),
-            new_digests=dict(payload.get("new_digests") or {}),
+            old_digests=_digests_from(payload.get("old_digests")),
+            new_digests=_digests_from(payload.get("new_digests")),
             spec_commit_sha=str(payload.get("spec_commit_sha") or ""),
             reason=str(payload.get("reason") or ""),
             detected_at=detected_at if isinstance(detected_at, datetime) else datetime.fromisoformat(str(detected_at)),
@@ -500,18 +514,10 @@ class SourceDrift:
         )
 
 
-@dataclass(frozen=True)
-class RegistryDigests:
-    spec_digest: str
-    upstream_digest: str
-    converter_digest: str
-    env_digest: str | None
-    grader_digest: str
-    modes_digest: str
-    modes: dict[str, str] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+def _digests_from(payload: Mapping[str, Any] | None) -> "RegistryDigests | None":
+    if not payload:
+        return None
+    return RegistryDigests(**payload)
 
 
 @dataclass(frozen=True)

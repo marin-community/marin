@@ -319,9 +319,10 @@ def run_source_pipeline(
 ) -> SourceRunOutcome:
     """Run the unified single-loop pipeline for one source from its earliest missing valid stage.
 
-    A ``Drifted`` source enters this loop with every receipt from its recorded entry stage
-    onward revoked, so the first missing stage is that entry stage and the run resumes
-    there; a successful commit_db promotes it back to ``Available``.
+    A declaration change revokes every receipt from the source's recorded drift entry stage
+    onward, so the loop resumes no later than that stage even when a retained receipt
+    survives there; a successful commit_db promotes a ``Drifted`` source back to
+    ``Available``.
     """
     ctx = RunContext(
         run_id=run_id or uuid4(),

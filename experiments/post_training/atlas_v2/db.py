@@ -410,6 +410,19 @@ def _decode_action_item(row: RowMapping) -> InfraActionItem:
     )
 
 
+def _digest_columns(digests: RegistryDigests) -> dict[str, Any]:
+    """The registry columns one declaration's digests occupy."""
+    return {
+        "spec_digest": digests.spec_digest,
+        "upstream_digest": digests.upstream_digest,
+        "converter_digest": digests.converter_digest,
+        "env_digest": digests.env_digest,
+        "grader_digest": digests.grader_digest,
+        "modes_digest": digests.modes_digest,
+        "modes_json": _to_json(digests.modes),
+    }
+
+
 def _drift_for_revocation(
     *,
     entry_stage: StageName,
@@ -421,8 +434,8 @@ def _drift_for_revocation(
     return SourceDrift(
         entry_stage=entry_stage,
         changed_components=(),
-        old_digests={},
-        new_digests={},
+        old_digests=None,
+        new_digests=None,
         spec_commit_sha=spec_commit_sha,
         reason=reason,
         detected_at=detected_at,
@@ -848,17 +861,7 @@ class _SqlAtlasTx:
         if parent_source_id is not None:
             values["parent_source_id"] = parent_source_id
         if digests is not None:
-            values.update(
-                {
-                    "spec_digest": digests.spec_digest,
-                    "upstream_digest": digests.upstream_digest,
-                    "converter_digest": digests.converter_digest,
-                    "env_digest": digests.env_digest,
-                    "grader_digest": digests.grader_digest,
-                    "modes_digest": digests.modes_digest,
-                    "modes_json": _to_json(digests.modes),
-                }
-            )
+            values.update(_digest_columns(digests))
         if spec_commit_sha is not None:
             values["spec_commit_sha"] = spec_commit_sha
         if on_main is not None:
@@ -1021,17 +1024,7 @@ class _SqlAtlasTx:
         t = TABLES["registry"]
         values: dict[str, Any] = {"updated_at": _to_iso(self._now())}
         if digests is not None:
-            values.update(
-                {
-                    "spec_digest": digests.spec_digest,
-                    "upstream_digest": digests.upstream_digest,
-                    "converter_digest": digests.converter_digest,
-                    "env_digest": digests.env_digest,
-                    "grader_digest": digests.grader_digest,
-                    "modes_digest": digests.modes_digest,
-                    "modes_json": _to_json(digests.modes),
-                }
-            )
+            values.update(_digest_columns(digests))
         if upstream is not None:
             values["upstream_json"] = _to_json(upstream.to_dict())
         if spec_commit_sha is not None:
