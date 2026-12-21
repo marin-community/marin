@@ -51,6 +51,8 @@ class VllmCoordinatorActor:
         self._vllm_primary_address = vllm_primary_address
         self._state = _GangState.WAITING
         self._stopped_followers: set[int] = set()
+        self._logs_silence_requested = False
+        self._silenced_followers: set[int] = set()
         self._compilation_cache_shared = False
         self._compilation_cache_reference: str | None = None
         self._compilation_cache_restores: dict[int, bool] = {}
@@ -79,6 +81,22 @@ class VllmCoordinatorActor:
     def followers_stopped(self, task_indices: tuple[int, ...]) -> bool:
         with self._lock:
             return all(task_index in self._stopped_followers for task_index in task_indices)
+
+    def request_silence_logs(self) -> None:
+        with self._lock:
+            self._logs_silence_requested = True
+
+    def logs_silence_requested(self) -> bool:
+        with self._lock:
+            return self._logs_silence_requested
+
+    def follower_logs_silenced(self, task_index: int) -> None:
+        with self._lock:
+            self._silenced_followers.add(task_index)
+
+    def followers_logs_silenced(self, task_indices: tuple[int, ...]) -> bool:
+        with self._lock:
+            return all(task_index in self._silenced_followers for task_index in task_indices)
 
     def share_compilation_cache(self, reference_json: str | None) -> None:
         """Latch the leader's cache reference JSON; ``None`` tells followers to skip restore."""
@@ -281,6 +299,63 @@ def notify_iris_vllm_stopped(launch: IrisGangIdentity) -> None:
     _wait_until(
         acknowledge_stop,
         error_message="Timed out acknowledging that the vLLM follower stopped",
+    )
+
+
+def silence_iris_vllm_follower_logs(launch: IrisGangIdentity) -> None:
+    """Signal followers to stop log forwarding and wait for every follower to acknowledge."""
+    if launch.task_index != 0:
+        raise RuntimeError("Only the vLLM leader may request follower log silencing")
+    if launch.num_tasks == 1:
+        return
+    client = _coordinator_client(launch.coordinator_name)
+
+    def request_silence() -> bool:
+        client.request_silence_logs()
+        return True
+
+    _wait_until(request_silence, error_message="Timed out requesting vLLM follower log silencing")
+    follower_indices = tuple(range(1, launch.num_tasks))
+    _wait_until(
+        lambda: client.followers_logs_silenced(follower_indices),
+        error_message="Timed out waiting for vLLM followers to silence logs",
+    )
+
+
+def wait_for_iris_vllm_silence_logs(
+    launch: IrisGangIdentity,
+    check_alive: Callable[[], None],
+    silence: Callable[[], None],
+    *,
+    maximum_poll_seconds: float = _POLL_SECONDS,
+) -> None:
+    """Wait until the leader signals ready (or shutdown), then silence follower logs and acknowledge."""
+    if launch.task_index == 0:
+        raise RuntimeError("The vLLM leader does not wait for follower log silencing")
+
+    def silence_or_stopping(read: tuple[bool, _GangState]) -> bool:
+        silenced, state = read
+        return silenced or state is _GangState.STOPPING
+
+    should_silence, _ = _poll_coordinator(
+        launch,
+        lambda client: (client.logs_silence_requested(), client.state()),
+        silence_or_stopping,
+        check_alive=check_alive,
+        maximum_poll_seconds=maximum_poll_seconds,
+    )
+    if not should_silence:
+        return
+    silence()
+    client = _coordinator_client(launch.coordinator_name)
+
+    def acknowledge_silenced() -> bool:
+        client.follower_logs_silenced(launch.task_index)
+        return True
+
+    _wait_until(
+        acknowledge_silenced,
+        error_message="Timed out acknowledging that vLLM follower logs were silenced",
     )
 
 

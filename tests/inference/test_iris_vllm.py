@@ -230,3 +230,51 @@ def test_follower_skips_cache_restore_when_leader_stops_first(monkeypatch):
     monkeypatch.setattr(iris_vllm, "_coordinator_client", lambda _: coordinator)
     assert iris_vllm.restore_iris_vllm_compilation_cache(follower, lambda: None) is None
     assert coordinator.compilation_cache_restores() == {}
+
+
+def test_leader_waits_for_all_followers_to_silence_logs_before_returning(monkeypatch):
+    coordinator = iris_vllm.VllmCoordinatorActor("10.0.0.1")
+    leader = iris_vllm.IrisGangCoordinator("vllm", task_index=0, num_tasks=3)
+    monkeypatch.setattr(iris_vllm, "_coordinator_client", lambda _: coordinator)
+    monkeypatch.setattr(iris_vllm, "_POLL_SECONDS", 0.001)
+    silenced: list[int] = []
+    lock = threading.Lock()
+
+    def follow(task_index: int) -> None:
+        def record_silence() -> None:
+            with lock:
+                silenced.append(task_index)
+
+        iris_vllm.wait_for_iris_vllm_silence_logs(
+            replace(leader, task_index=task_index),
+            lambda: None,
+            record_silence,
+            maximum_poll_seconds=0.001,
+        )
+
+    followers = [threading.Thread(target=follow, args=(task_index,)) for task_index in (1, 2)]
+    for follower in followers:
+        follower.start()
+
+    iris_vllm.silence_iris_vllm_follower_logs(leader)
+    # Leader returns only after every follower called silence() and acknowledged.
+    assert sorted(silenced) == [1, 2]
+    assert coordinator.followers_logs_silenced((1, 2))
+    for follower in followers:
+        follower.join(timeout=10)
+
+
+def test_follower_skips_log_silencing_when_leader_stops_first(monkeypatch):
+    coordinator = iris_vllm.VllmCoordinatorActor("10.0.0.1")
+    coordinator.request_shutdown()
+    follower = iris_vllm.IrisGangCoordinator("vllm", task_index=1, num_tasks=2)
+    monkeypatch.setattr(iris_vllm, "_coordinator_client", lambda _: coordinator)
+    called = False
+
+    def unexpected_silence() -> None:
+        nonlocal called
+        called = True
+
+    iris_vllm.wait_for_iris_vllm_silence_logs(follower, lambda: None, unexpected_silence)
+    assert not called
+    assert not coordinator.followers_logs_silenced((1,))
