@@ -14,8 +14,8 @@ from marin.inference.openai_chat import OpenAIChatClient
 from taskcompendium.pipeline.assessment_review import (
     ASSESSMENT_RUBRIC,
     AssessmentModel,
-    assessment_records,
-    assessment_request,
+    _records as assessment_records,
+    _request as assessment_request,
 )
 from taskcompendium.pipeline.chat_requests import ChatClient, chat_output
 
