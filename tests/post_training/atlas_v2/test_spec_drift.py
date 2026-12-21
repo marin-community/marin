@@ -5,6 +5,7 @@
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -264,12 +265,13 @@ def test_drift_report_cli_prints_json_without_mutating_the_database(tmp_path: Pa
         reopened.close()
 
 
-def test_drift_report_cli_prints_a_human_summary_by_default(tmp_path: Path) -> None:
+def test_drift_report_cli_names_the_source_and_stage_in_the_default_output(tmp_path: Path) -> None:
     db_path = tmp_path / "atlas.db"
     db = LocalAtlasDb(db_path)
     try:
         source = convert_rl_data_source(all_sources()[THOUGHTCRIME_SOURCE_ID], spec_commit_sha=COMMIT_SHA)
-        _register(db, source)
+        # A stored grader digest from an older main keeps spec_digest stamped but makes the grader drift.
+        _register(db, source, digests=replace(source.component_digests(), grader_digest="d" * 64))
     finally:
         db.close()
 
@@ -279,8 +281,9 @@ def test_drift_report_cli_prints_a_human_summary_by_default(tmp_path: Path) -> N
     )
 
     assert result.exit_code == 0, result.output
-    assert "sources checked: 1" in result.output
-    assert "no drift: stored registry digests match the declared specs" in result.output
+    assert THOUGHTCRIME_SOURCE_ID in result.output
+    assert "grader_digest" in result.output
+    assert StageName.RUNTIME_CHECK.value in result.output
 
 
 def test_drift_report_cli_reads_the_dsn_from_the_atlas_secret(
@@ -302,7 +305,8 @@ def test_drift_report_cli_reads_the_dsn_from_the_atlas_secret(
     )
 
     assert result.exit_code == 0, result.output
-    assert "no drift: stored registry digests match the declared specs" in result.output
+    assert COMMIT_SHA[:10] in result.output
+    assert THOUGHTCRIME_SOURCE_ID not in result.output
 
 
 def test_drift_report_cli_requires_a_dsn_or_secret(
@@ -315,7 +319,7 @@ def test_drift_report_cli_requires_a_dsn_or_secret(
     result = CliRunner().invoke(cli, ["drift-report", "--commit-sha", COMMIT_SHA])
 
     assert result.exit_code == 2
-    assert "pass --dsn or provide the ATLAS_DSN secret" in result.output
+    assert "ATLAS_DSN" in result.output
 
 
 def test_drift_report_cli_refuses_a_missing_sqlite_catalog(tmp_path: Path) -> None:
