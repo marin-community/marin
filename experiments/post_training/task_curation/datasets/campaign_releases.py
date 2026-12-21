@@ -721,6 +721,36 @@ def sources() -> list[RlDataSource]:
                     "converted",
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:SWE-Gym__SWE-Gym",
+                    dataset_id="open-athena/tasktrove-swe-gym-qc-drop-20261207-v1",
+                    revision="5ee0ad172c5fd208247ee10dcc887676cfc861d7",
+                    resolved_at="2026-12-21T22:02:44+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/SWE-Gym/SWE-Gym/resolve/bb94ed9e39bbeb96a7fcbfb533b80f25a7fd59cb/README.md",
+                            kind="dataset_card",
+                            sha256="d6fc7d653a1b65c486b0a273bedf14b6a9c892c201bb85776bc0132d29639c31",
+                            license_ids=["mit"],
+                            quoted_lines=["L37: license: mit"],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=True,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="SWE-Gym/SWE-Gym",
+                        revision="bb94ed9e39bbeb96a7fcbfb533b80f25a7fd59cb",
+                        url="https://huggingface.co/datasets/SWE-Gym/SWE-Gym/tree/bb94ed9e39bbeb96a7fcbfb533b80f25a7fd59cb",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/tasktrove-swe-gym-qc-drop-20261207-v1/resolve/5ee0ad172c5fd208247ee10dcc887676cfc861d7/README.md",
+                            kind="wrapper_source",
+                            sha256="316380c821ec45bb0addd525e55b9841d1daf09f9c075b646dde62d2d0408176",
+                            license_ids=[],
+                            quoted_lines=["L10: - Marin PR: `#12996`"],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
