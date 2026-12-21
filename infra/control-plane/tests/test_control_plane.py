@@ -716,7 +716,8 @@ def test_cloudflare_access_gating_and_policy_isolation(
             account_id="acct-456",
             traefik_target="control-plane.208261-marin-gpu.coreweave.app",
             iris_allowed_email_domain="openathena.ai",
-            iris_allowed_emails=("contractor@example.org",),
+            iris_allowed_emails=("contractor@example.org", "iris-only@example.org"),
+            marina_allowed_emails=("contractor@example.org",),
             iris_allowed_idps=("idp-1", "idp-2"),
             enable_dns_cutover=enable_dns_cutover,
             enable_grafana_cutover=enable_grafana_cutover,
@@ -792,19 +793,32 @@ def test_cloudflare_access_gating_and_policy_isolation(
         for public_host in expected_marina_public_only_hosts:
             assert public_host not in apps
 
-        # Iris permits openathena.ai + explicit email (secret) + only Iris service tokens (never Marina tokens).
+        # Iris attaches, in order, a domain-only policy, an external-collaborator policy
+        # (secret emails), and a policy with only Iris service tokens (never Marina tokens).
         assert apps["iris.oa.dev"]["sessionDuration"] == "24h"
-        iris_raw_policies = apps["iris.oa.dev"]["policies"]
-        assert is_rpc_secret(iris_raw_policies)
-        iris_policies = {p["name"]: p for p in unwrap_rpc_secret(iris_raw_policies)}
-        iris_includes = iris_policies["Iris Human SSO"]["includes"]
-        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in iris_includes)
-        assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
-        iris_token_ids = {
-            inc.get("serviceToken", inc.get("service_token", {})).get("tokenId")
-            or inc.get("serviceToken", inc.get("service_token", {})).get("token_id")
-            for inc in iris_policies["Iris Service Tokens"]["includes"]
+        reusable_policies = {
+            r.name: r.inputs
+            for r in mocks.resources
+            if r.typ == "cloudflare:index/zeroTrustAccessPolicy:ZeroTrustAccessPolicy"
         }
+        assert [(p["id"], p["precedence"]) for p in apps["iris.oa.dev"]["policies"]] == [
+            ("access-policy-iris-humans-id", 1),
+            ("access-policy-iris-external-id", 2),
+            ("access-policy-iris-service-id", 3),
+        ]
+        humans_policy = reusable_policies["access-policy-iris-humans"]
+        assert humans_policy["name"] == "iris - Allow humans (openathena.ai)"
+        assert humans_policy["includes"] == [{"emailDomain": {"domain": "openathena.ai"}}]
+        external_policy = reusable_policies["access-policy-iris-external"]
+        assert external_policy["decision"] == "allow"
+        assert is_rpc_secret(external_policy["includes"])
+        assert {inc["email"]["email"] for inc in unwrap_rpc_secret(external_policy["includes"])} == {
+            "contractor@example.org",
+            "iris-only@example.org",
+        }
+        service_policy = reusable_policies["access-policy-iris-service"]
+        assert service_policy["decision"] == "non_identity"
+        iris_token_ids = {inc["serviceToken"]["tokenId"] for inc in service_policy["includes"]}
         assert iris_token_ids == {
             "service-token-iris-grafana-id",
             "service-token-iris-marina-id",
@@ -835,7 +849,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
             inc.get("emailDomain", inc.get("email_domain", {})).get("domain") == "openathena.ai"
             for inc in marina_human_includes
         )
-        assert any(inc.get("email", {}).get("email") == "contractor@example.org" for inc in marina_human_includes)
+        assert {inc["email"]["email"] for inc in marina_human_includes if "email" in inc} == {"contractor@example.org"}
         assert marina_policies["Marina Service Tokens"]["decision"] == "non_identity"
         marina_token_ids = {
             inc.get("serviceToken", inc.get("service_token", {})).get("tokenId")

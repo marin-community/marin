@@ -1,17 +1,17 @@
 # Copyright The Levanter Authors
-#
 # SPDX-License-Identifier: Apache-2.0
 
 import jax
 import jax.random as jrandom
 from jax import numpy as jnp
 import numpy as np
+import pytest
 from jax.sharding import Mesh
 
 import haliax as hax
-from haliax.nn import MoELinear
+from levanter.layers.moe_linear import MoELinear
 from haliax.partitioning import ResourceAxis, axis_mapping
-from haliax.testing import skip_if_not_enough_devices
+from levanter.testing.devices import use_test_devices
 
 
 def _expected_moe_linear_output(moe: MoELinear, x: hax.NamedArray, group_sizes: hax.NamedArray):
@@ -79,26 +79,27 @@ def test_moe_linear_gmm_matches_ragged_dot_general():
     assert jnp.allclose(actual.array, expected.array, rtol=1e-5, atol=1e-5)
 
 
-@skip_if_not_enough_devices(2)
+@pytest.mark.multidevice
 def test_moe_linear_gmm_traces_with_sharded_token_axis():
-    data_shards = len(jax.devices())
-    local_tokens = 512
+    with use_test_devices(2) as devices:
+        data_shards = len(devices)
+        local_tokens = 512
 
-    TokenRepeat = hax.Axis("token_repeat", local_tokens * data_shards)
-    In = hax.Axis("in", 4)
-    Out = hax.Axis("out", 5)
-    Experts = hax.Axis("experts", 2)
+        TokenRepeat = hax.Axis("token_repeat", local_tokens * data_shards)
+        In = hax.Axis("in", 4)
+        Out = hax.Axis("out", 5)
+        Experts = hax.Axis("experts", 2)
 
-    moe = MoELinear.init(Experts, In, Out, key=jrandom.PRNGKey(0), use_gmm=True)
+        moe = MoELinear.init(Experts, In, Out, key=jrandom.PRNGKey(0), use_gmm=True)
 
-    x = hax.random.normal(jrandom.PRNGKey(1), (TokenRepeat, In))
-    group_sizes = hax.named(
-        jnp.array([local_tokens // 2, local_tokens - local_tokens // 2], dtype=jnp.int32), (Experts,)
-    )
+        x = hax.random.normal(jrandom.PRNGKey(1), (TokenRepeat, In))
+        group_sizes = hax.named(
+            jnp.array([local_tokens // 2, local_tokens - local_tokens // 2], dtype=jnp.int32), (Experts,)
+        )
 
-    mesh = Mesh(np.array(jax.devices()), (ResourceAxis.DATA,))
-    with hax.partitioning.set_mesh(mesh), axis_mapping({TokenRepeat.name: ResourceAxis.DATA}):
-        out = hax.named_jit(moe)(x, group_sizes)
+        mesh = Mesh(np.array(devices), (ResourceAxis.DATA,))
+        with hax.partitioning.set_mesh(mesh), axis_mapping({TokenRepeat.name: ResourceAxis.DATA}):
+            out = hax.named_jit(moe)(x, group_sizes)
 
-    assert out.axes == (TokenRepeat, Out)
-    assert out.array.shape == (TokenRepeat.size, Out.size)
+        assert out.axes == (TokenRepeat, Out)
+        assert out.array.shape == (TokenRepeat.size, Out.size)
