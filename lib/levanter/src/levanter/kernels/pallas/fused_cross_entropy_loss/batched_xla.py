@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
-from functools import cache, partial
+from functools import partial
 from typing import NamedTuple, Optional
 
 import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Float, Int
+
+from levanter.kernels.device import device_kind
 
 from .config import BlockSizes, max_weight_tile_bytes_for_device
 from .reference import linear_softmax_cross_entropy_loss_reference
@@ -46,9 +48,8 @@ def _is_power_of_two(n: int) -> bool:
     return n > 0 and (n & (n - 1)) == 0
 
 
-@cache
 def _device_kind() -> str:
-    return jax.devices()[0].device_kind.lower()
+    return device_kind().lower()
 
 
 def _max_h_tiles_for_device(device_kind: str) -> Optional[int]:
