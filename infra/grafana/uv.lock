@@ -763,6 +763,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "jmespath" },
     { name = "pytest" },
     { name = "pyyaml" },
 ]
@@ -781,6 +782,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "jmespath", specifier = ">=1.0" },
     { name = "pytest", specifier = ">=8.4" },
     { name = "pyyaml", specifier = ">=6" },
 ]

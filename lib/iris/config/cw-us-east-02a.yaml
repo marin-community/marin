@@ -57,7 +57,7 @@ provisioning:
       target: iris-cw-us-east-02a.208261-marin-gpu.coreweave.app
     rbac: { service_account: iris-controller }
     grafana_observer_rbac:
-      usernames: [cwtoken-uhBSRqWXRtyV7WWciRtYr-readonly-ops-token]
+      usernames: [cwtoken-uZbfixHPkuYKb8ForkULq-grafana-k8s-read]
 
 platform:
   label_prefix: cw-use02a
@@ -91,6 +91,9 @@ auth:
       MCowBQYDK2VwAyEAtxK2VafNsjpvY76peE9VQa5Wfg3IzmtJrsq0EMzKHUc=
       -----END PUBLIC KEY-----
   allowed_submitters:
+    - principal:human-080
+    - principal:human-088
+    - principal:human-089
     - "*@openathena.ai"
     - morrisy@stanford.edu
     - wg0420@princeton.edu

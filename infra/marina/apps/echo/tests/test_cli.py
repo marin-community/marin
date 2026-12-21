@@ -4,9 +4,7 @@
 """Behavior tests for Echo CLI federation."""
 
 import io
-import logging
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import requests
@@ -193,23 +191,23 @@ def test_search_without_file_domain_works_outside_git(monkeypatch, tmp_path):
     assert calls == [("GET", "/federated-search", {"params": {"q": "scheduler", "domain": ["wiki"], "limit": 10}})]
 
 
-def test_bearer_token_quiets_only_the_known_missing_email_scope_warning(monkeypatch, caplog):
-    class Provider:
-        def get_token(self):
-            logger = logging.getLogger("google.oauth2.credentials")
-            logger.warning(cli.MISSING_EMAIL_SCOPE_WARNING)
-            logger.warning("token endpoint is degraded")
-            return "token"
+def test_echo_request_uses_marina_cf_access_service_token_headers(monkeypatch):
+    observed = []
 
-    monkeypatch.setattr(cli, "cached_login_provider", lambda: Provider())
+    def fake_request(method, url, **kwargs):
+        observed.append((method, url, kwargs))
+        return json_response([])
 
-    with caplog.at_level(logging.WARNING):
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            futures = [pool.submit(cli.bearer_token) for _ in range(4)]
-            tokens = [future.result() for future in futures]
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "echo-id.access")
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "echo-secret")
+    monkeypatch.setattr(cli.requests, "request", fake_request)
 
-    assert tokens == ["token"] * 4
-    assert [record.getMessage() for record in caplog.records] == ["token endpoint is degraded"] * 4
+    assert cli.request("GET", "/wiki/search") == []
+    headers = observed[0][2]["headers"]
+    assert headers == {
+        "cf-access-client-id": "echo-id.access",
+        "cf-access-client-secret": "echo-secret",
+    }
 
 
 def test_get_fetches_full_detail_by_search_result_id(monkeypatch):
@@ -366,8 +364,8 @@ def work_log_add_args():
 
 
 def test_refused_work_log_add_warns_without_failing(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "bearer_token", lambda: "token")
-    monkeypatch.setattr(cli.requests, "request", lambda *_, **__: http_response(403, {"detail": "no IAP access"}))
+    monkeypatch.setattr(cli, "auth_headers", lambda: {"cf-access-token": "token"})
+    monkeypatch.setattr(cli.requests, "request", lambda *_, **__: http_response(403, {"detail": "access denied"}))
     args = work_log_add_args()
 
     args.func(args)
@@ -378,7 +376,7 @@ def test_refused_work_log_add_warns_without_failing(monkeypatch, capsys):
 
 
 def test_work_log_add_server_error_fails(monkeypatch):
-    monkeypatch.setattr(cli, "bearer_token", lambda: "token")
+    monkeypatch.setattr(cli, "auth_headers", lambda: {"cf-access-token": "token"})
     monkeypatch.setattr(cli.requests, "request", lambda *_, **__: http_response(500, {"detail": "database unavailable"}))
     args = work_log_add_args()
 

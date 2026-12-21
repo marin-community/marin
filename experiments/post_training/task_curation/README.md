@@ -174,28 +174,23 @@ After publication, run the Atlas loader to refresh Postgres; no inference is rep
 
 ### Harbor compatibility view
 
-```bash
-uv run --with-editable './lib/taskcompendium[pipeline]' python \
-  -m experiments.post_training.task_curation.tasktrove.export \
-  --input-root /tmp/task-curation-pass-1/tasktrove-calendar \
-  --output-root /tmp/curation-harbor/calendar \
-  --grader-image '<registry/image>@sha256:<digest>'
-```
+The published TaskTrove Harbor datasets were lowered from normalized curation
+artifacts by the exporter in [`tasktrove/harbor_export.py`](tasktrove/harbor_export.py);
+`tasktrove/compare.py` reuses its payload assembly to compare releases against
+the pinned source. Lowering writes the legacy 12-column `tasks.parquet` and
+`manifest.json`, preserving source, original archive path, task ID and
+rejection accounting. Hidden tests stay private; oracles go in
+`solution_binary`. Unsupported contracts and reference leaks become explicit
+lowering rejections.
 
-The exporter writes the legacy 12-column `tasks.parquet` and `manifest.json`,
-preserving source, original archive path, task ID and rejection accounting.
-Hidden tests stay private; oracles go in `solution_binary`. Unsupported contracts
-and reference leaks become explicit lowering rejections.
+TaskTrove tasks retain the actor's shared Harbor environment and need no
+separate verifier image; other supported tasks use one. The lowering restores
+source actor recipes and bundles Verifyit.
 
-TaskTrove tasks retain the actor's shared Harbor environment and can omit
-`--grader-image`. Other supported tasks use a separate verifier image.
-Export restores source actor recipes and bundles current Verifyit; use
-`--verifyit-package-root` to select its source package.
-
-Export builds no images and runs no graders. Comparisons cover the emitted
+Lowering builds no images and runs no graders. Comparisons cover the emitted
 recipes, files and execution settings; image tags and build-time downloads
 retain the source's reproducibility limits.
-The exporter does not install Harbor or validate every generated `task.toml`
+The lowering does not install Harbor or validate every generated `task.toml`
 against Harbor's schema. The manifest records this limit. After extracting a
 `task.toml` from `task_binary`, check it with the vendored Harbor runtime:
 
@@ -203,9 +198,6 @@ against Harbor's schema. The manifest records this limit. After extracting a
 uv run --project vendor/harbor --extra runtime --frozen python -c \
   'from pathlib import Path; from harbor_config.models.task.config import TaskConfig; TaskConfig.model_validate_toml(Path("task.toml").read_text())'
 ```
-
-[`harbor_export_step`](tasktrove/export.py) binds this export to a normalized
-artifact. It records a hash of verifier files and configuration in `manifest.json`.
 
 Artifact reuse follows explicit versions. Bump the source recipe version when
 conversion or bundled grader code changes, the affected pipeline stage revision

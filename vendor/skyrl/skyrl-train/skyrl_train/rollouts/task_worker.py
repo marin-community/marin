@@ -1,12 +1,14 @@
 """TaskCompendium execution and projection into SkyRL training batches."""
 
 import asyncio
+
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY
 import math
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
@@ -87,6 +89,7 @@ from skyrl_train.trajectory_runners.model_clients import (
     ModelClient,
     ModelServerError,
 )
+from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
@@ -173,6 +176,7 @@ async def _model_turn(
             else:
                 model_input = InferenceEngineInput(
                     prompts=[list(request.messages)],
+                    submission_schemas=[request.submission_schema],
                     chat_completion_params=[options],
                     chat_continuations=[continuation],
                     session_ids=[session_id],
@@ -195,14 +199,21 @@ async def _model_turn(
     )
     return ModelTurn(
         message=message,
-        prompt_token_ids=request.prompt_token_ids
-        if request.prompt_token_ids is not None
-        else tuple(output["prompt_ids"][0]),
+        prompt_token_ids=(
+            request.prompt_token_ids
+            if request.prompt_token_ids is not None
+            else tuple(output["prompt_ids"][0])
+        ),
         response_token_ids=tuple(output["response_ids"][0]),
         logprobs=None if logprobs is None else tuple(logprobs[0]),
         stop_reason=output["stop_reasons"][0],
         text=output.get("responses", [message.get("content") or ""])[0],
         metadata={
+            **(
+                {"submission_schema": request.submission_schema}
+                if request.submission_schema is not None
+                else {}
+            ),
             **{
                 name: output[name][0]
                 for name in (
@@ -210,11 +221,16 @@ async def _model_turn(
                     "behavior_topk_logprobs",
                     ROUTED_EXPERTS_KEY,
                     RESPONSE_POLICY_STEPS_KEY,
+                    CLOSURE_VIOLATIONS_KEY,
                 )
                 if output.get(name) is not None
             },
-            "generation_token_budget": (output.get("generation_token_budgets") or [None])[0],
-            REASONING_VIOLATION_TOKEN_METADATA_KEY: (output.get(REASONING_VIOLATION_TOKENS_KEY) or [None])[0],
+            "generation_token_budget": (
+                output.get("generation_token_budgets") or [None]
+            )[0],
+            REASONING_VIOLATION_TOKEN_METADATA_KEY: (
+                output.get(REASONING_VIOLATION_TOKENS_KEY) or [None]
+            )[0],
         },
         reasoning_violation=(output.get(REASONING_VIOLATIONS_KEY) or [None])[0],
     )
@@ -475,7 +491,7 @@ class TaskRolloutWorker:
         self.judge_connection = judge_connection
         self.training_machines = machines
         self.evaluation_machines = machines if evaluation_machines is None else evaluation_machines
-        self.activity = ResponseActivity()
+        self.activity = ResponseActivity(machine_limit=concurrent_training_machine_tasks, task_limit=concurrent_tasks)
         self.active_requests: set[asyncio.Task] = set()
         self.closing = False
         self.shutdown_timeout = shutdown_timeout
@@ -487,12 +503,6 @@ class TaskRolloutWorker:
         self.retry_wait = retry_wait
         self.retry = retry
         self.group_graders = group_graders
-        self.task_slots = asyncio.Semaphore(concurrent_tasks) if concurrent_tasks is not None else nullcontext()
-        self.training_machine_slots = (
-            asyncio.Semaphore(concurrent_training_machine_tasks)
-            if concurrent_training_machine_tasks is not None
-            else nullcontext()
-        )
         self.error_handling = ErrorHandlingConfig.from_mapping(trajectory_runner_cfg.get("error_handling", {}))
         self.projection = replace(projection, error_handling=self.error_handling)
         loop_judge_config = LoopJudgeConfig.from_mapping(trajectory_runner_cfg.get("loop_judge", {}))
@@ -597,14 +607,17 @@ class TaskRolloutWorker:
 
             engine = engines[index]
             retries = 0
-            machine_slots = (
-                self.training_machine_slots if phase == "train" and lowered.task_machine is not None else nullcontext()
-            )
+            needs_machine = phase == "train" and lowered.task_machine is not None
+
             async def run_attempt(retry_index: int) -> TrainingRollout:
                 rollout_id = uuid4().hex
                 result = None
+                machine_wait = task_wait = None
                 try:
-                    async with machine_slots, self.task_slots:
+                    async with (
+                        self.activity.machines.hold(required=needs_machine) as machine_wait,
+                        self.activity.tasks.hold() as task_wait,
+                    ):
                         try:
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
                         except RolloutContractError as error:
@@ -639,6 +652,8 @@ class TaskRolloutWorker:
                             group_ids[trajectory.instance_id],
                             retry_index,
                             time.time_ns() // 1_000_000,
+                            machine_wait=machine_wait,
+                            task_wait=task_wait,
                         )
                 return result
 
@@ -872,7 +887,17 @@ class TaskRolloutWorkerSpec:
             )
         client_config = OmegaConf.merge(self.config, {"generator": {"enable_http_endpoint": False}})
         inference = InferenceEngineClient(self.engines, tokenizer, client_config)
-        client = DirectModelClient(inference)
+        shaping = runner_config.get("trajectory_reward_shaping") or {}
+        client = DirectModelClient(
+            inference,
+            (
+                ClosureCompilerConfig.from_section(
+                    shaping.get("closure_compiler") or {}
+                )
+                if shaping.get("enabled")
+                else ClosureCompilerConfig()
+            ),
+        )
         agents = None
         if configured_agents := task_sessions.get("agent_harnesses"):
             agents = TaskAgentHarnesses(
