@@ -33,6 +33,7 @@ from skyrl_train.trajectory_runners.types import (
 
 
 SHAPING_METRIC_PREFIX = "generate/reward_shaping"
+CLOSURE_COMPILER_METRIC_PREFIX = f"{SHAPING_METRIC_PREFIX}/closure_compiler"
 REWARD_SHAPING_ROW_KEYS = (
     "reward_shaping_components",
     "reward_shaping_loop_spans",
@@ -316,14 +317,14 @@ def refresh_trajectory_reward_shaping_metrics(output: TrajectoryBatch) -> None:
     if closure_errors is not None:
         for failure_class in FailureClass:
             refreshed_metrics[
-                f"{SHAPING_METRIC_PREFIX}/closure_compiler/class_{failure_class.value}"
+                f"{CLOSURE_COMPILER_METRIC_PREFIX}/class_{failure_class.value}"
             ] = sum(
                 error.reporting_class == failure_class
                 for row in closure_errors
                 for error in row
             )
     if closure_advantages is not None:
-        refreshed_metrics[f"{SHAPING_METRIC_PREFIX}/closure_compiler/penalty_mean"] = (
+        refreshed_metrics[f"{CLOSURE_COMPILER_METRIC_PREFIX}/penalty_mean"] = (
             -sum(map(sum, closure_advantages)) / max(1, len(groups))
         )
     metrics = output.get("rollout_metrics") or {}
