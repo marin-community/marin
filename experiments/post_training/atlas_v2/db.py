@@ -722,6 +722,8 @@ class AtlasDb(Protocol):
 
     def list_source_audit_events(self, source_id: str | None = None) -> list[dict[str, Any]]: ...
 
+    def set_worker_branch(self, branch: str | None) -> None: ...
+
 
 # ---------------------------------------------------------------------------
 # Single Unified SQLAlchemy Core Implementation (SQLite & PostgreSQL)
@@ -729,9 +731,15 @@ class AtlasDb(Protocol):
 
 
 class _SqlAtlasTx:
-    def __init__(self, conn: Connection, now_fn: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        conn: Connection,
+        now_fn: Callable[[], datetime],
+        worker_branch: str | None = None,
+    ) -> None:
         self._conn = conn
         self._now = now_fn
+        self._worker_branch = worker_branch
 
     def insert_stage_receipt(
         self,
@@ -746,6 +754,10 @@ class _SqlAtlasTx:
         receipt_id = uuid4()
         now = self._now()
         t = TABLES["stage_receipts"]
+        stored_output = dict(output_ref)
+        stored_output.setdefault("worker_commit_sha", stage_commit_sha)
+        if self._worker_branch is not None:
+            stored_output.setdefault("worker_branch", self._worker_branch)
         try:
             self._conn.execute(
                 insert(t).values(
@@ -755,7 +767,7 @@ class _SqlAtlasTx:
                     status=status.value,
                     stage_commit_sha=stage_commit_sha,
                     input_pin=_to_json(dict(input_pin)),
-                    output_ref=_to_json(dict(output_ref)),
+                    output_ref=_to_json(stored_output),
                     created_at=_to_iso(now),
                 )
             )
@@ -768,7 +780,7 @@ class _SqlAtlasTx:
             status=status,
             stage_commit_sha=stage_commit_sha,
             input_pin=dict(input_pin),
-            output_ref=dict(output_ref),
+            output_ref=stored_output,
             created_at=now,
         )
 
@@ -1614,6 +1626,7 @@ class SqlAtlasDb:
     ) -> None:
         self._dsn = dsn
         self._now = now_fn
+        self._worker_branch: str | None = None
         self._mutex = threading.RLock()
         kwargs = dict(engine_kwargs or {})
         self._engine: Engine = create_engine(dsn, future=True, **kwargs)
@@ -1630,11 +1643,15 @@ class SqlAtlasDb:
     def ensure_schema(self) -> None:
         METADATA.create_all(self._engine)
 
+    def set_worker_branch(self, branch: str | None) -> None:
+        with self._mutex:
+            self._worker_branch = branch
+
     @contextmanager
     def transaction(self) -> Iterator[AtlasTx]:
         with self._mutex:
             with self._engine.begin() as conn:
-                yield _SqlAtlasTx(conn, self._now)
+                yield _SqlAtlasTx(conn, self._now, self._worker_branch)
 
     def acquire_source_lock(
         self,
