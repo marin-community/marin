@@ -82,6 +82,20 @@ def _lm_head_case(mesh):
     return loss, (lm_head,)
 
 
+def test_fully_masked_fused_mean_has_zero_parameter_gradients():
+    labels = jnp.arange(4)
+    hidden = jnp.ones((4, 8))
+    head = jnp.arange(128, dtype=jnp.float32).reshape(8, 16) / 100
+
+    def loss(x, w):
+        return fused_linear_softmax_cross_entropy_loss(x, w, labels, weight=jnp.zeros(4))
+
+    value, (dx, dw) = jax.value_and_grad(loss, argnums=(0, 1))(hidden, head)
+    np.testing.assert_array_equal(value, 0)
+    np.testing.assert_array_equal(dx, 0)
+    np.testing.assert_array_equal(dw, 0)
+
+
 @pytest.mark.multidevice
 def test_fused_loss_accepts_single_device_lm_head_with_mesh():
     with use_test_devices(8) as devices:
