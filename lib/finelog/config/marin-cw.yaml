@@ -73,5 +73,11 @@ auth:
               -----BEGIN PUBLIC KEY-----
               MCowBQYDK2VwAyEAEAnDCEXckQ3QStyqesUqSXyLv1pkovHqSm1HnYY00HE=
               -----END PUBLIC KEY-----
+      - cluster: marina
+        public_keys:
+          - |
+              -----BEGIN PUBLIC KEY-----
+              MCowBQYDK2VwAyEA9L6GOxQb3qiMXDQPbhUHLWbKCy7AgNjC4mIlSCG7cRU=
+              -----END PUBLIC KEY-----
   - type: cidr
     cidrs: [127.0.0.1/32, "::1/128"]
