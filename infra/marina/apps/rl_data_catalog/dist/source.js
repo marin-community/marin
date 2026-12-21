@@ -138,9 +138,6 @@ function render(data, sourceId, auxiliary) {
   if (data.sample_pin_stale) {
     $('labels').append(node('span', 'SAMPLE pin-stale', 'chip quality-unassessed'));
   }
-  if (curation?.drift) {
-    $('labels').append(driftChip(curation.drift));
-  }
   const sections = [];
   if (contentWithheld(data)) {
     $('sections').replaceChildren(card('Content withheld', [], contentWithheldMessage(data)));

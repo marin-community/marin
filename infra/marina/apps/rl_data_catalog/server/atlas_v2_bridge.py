@@ -228,15 +228,16 @@ _USABLE_STATUS_VALUES: frozenset[str] = frozenset(status.value for status in USA
 
 
 def _drift_metadata(v2: dict[str, Any]) -> dict[str, Any] | None:
-    """The served caveat of a Drifted source: the entry stage and the components that changed."""
+    """Typed drift metadata for /api/source-statuses: enums, digests, and commit only."""
     drift = _parse_json_obj(v2.get("drift_json"))
     if not drift:
         return None
     return {
         "entry_stage": str(drift.get("entry_stage") or ""),
         "changed_components": [str(component) for component in drift.get("changed_components") or []],
+        "old_digests": drift.get("old_digests"),
+        "new_digests": drift.get("new_digests"),
         "spec_commit_sha": str(drift.get("spec_commit_sha") or ""),
-        "reason": str(drift.get("reason") or ""),
         "detected_at": str(drift.get("detected_at") or ""),
     }
 
@@ -666,7 +667,6 @@ def v2_source_response(
             "status": str(v2.get("status") or "Available"),
             "task_count": int(v2.get("final_task_count") or 0),
             "final_tasks_uri": v2.get("final_tasks_uri"),
-            "drift": _drift_metadata(v2),
         },
         "assessment": assessment,
         "cohort_summaries": {},
@@ -815,6 +815,25 @@ def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[
             "clears": "Fix the underlying runner/sandbox/grader infra block and re-run Stage 6.",
         },
     )
+    for stage_key, stage_label in (
+        ("license_check", "License check"),
+        ("archive", "Archive"),
+        ("convert", "Convert"),
+        ("dedup", "Dedup"),
+        ("build_env", "Build env"),
+        ("runtime_check", "Runtime check"),
+        ("qc_review", "QC review"),
+        ("decontaminate", "Decontaminate"),
+        ("commit_db", "Commit DB"),
+    ):
+        stages.setdefault(
+            stage_key,
+            {
+                "label": stage_label,
+                "meaning": f"Atlas v2 pipeline stage ({stage_key}).",
+                "clears": f"Complete {stage_label} and downstream stages through commit.",
+            },
+        )
     reasons = dict(tables.get("reason") or {})
     pending_reasons = dict(tables.get("pending-reason") or {})
     v2_defaults = {
@@ -1035,8 +1054,6 @@ def overlay_v2_sources_payload(
             "final_tasks_uri": v2["final_tasks_uri"],
             "final_tasks_sha256": v2["final_tasks_sha256"],
         }
-        if new_status == "Drifted":
-            patched["drift"] = _drift_metadata(v2)
         if v2["final_task_count"] is not None and int(v2["final_task_count"]) > 0:
             patched["task_count"] = int(v2["final_task_count"])
         lifecycle = patched.get("lifecycle")
@@ -1057,8 +1074,6 @@ def overlay_v2_sources_payload(
         row = _synthesize_usable_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
         if sid in dup_groups:
             row["duplicate_group"] = dup_groups[sid]
-        if drift := _drift_metadata(v2):
-            row["drift"] = drift
         patched_sources.append(row)
 
     for row in patched_sources:

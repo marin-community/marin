@@ -39,12 +39,9 @@ function statusText(row) {
   return statusLabels[row.status]?.label ?? `Unknown status "${row.status}"`;
 }
 function statusChip(row) {
-  const holder = node('span');
   const chip = node('span', statusText(row), 'chip');
   chip.title = statusLabels[row.status]?.meaning || '';
-  holder.append(chip);
-  if (row.drift) holder.append(' ', driftChip(row.drift));
-  return holder;
+  return chip;
 }
 function shownByDefault(row) {
   return row.quality !== 'QUICK' && row.result !== 'BAD' && row.status !== 'Excluded' && row.status !== 'Pending';
@@ -172,7 +169,6 @@ function sourceRow(row, others, canonical) {
     const name = node('td'), open = node('button', row.display_name, 'source-name');
     open.title = row.display_name; open.addEventListener('click', () => details(row));
     name.append(open);
-    if (row.drift) name.append(driftChip(row.drift));
     if (others.length) {
       const groupId = row.duplicate_group.group_id, expanded = expandedGroups.has(groupId);
       const toggle = node('button', expanded ? '▾' : '▸', 'text-button duplicate-toggle');

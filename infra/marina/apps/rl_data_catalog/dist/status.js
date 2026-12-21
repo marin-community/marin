@@ -172,7 +172,17 @@ function row(item) {
     status.append(flag);
   }
   if (item.stage) status.append(chipRow(item.stage, 'stage'));
-  if (item.drift) status.append(driftChip(item.drift));
+  if (item.drift) {
+    if (item.drift.entry_stage) {
+      status.append(node('span', label('stage', item.drift.entry_stage), 'chip'));
+    }
+    for (const component of item.drift.changed_components || []) {
+      status.append(chipRow(component, 'drift-component'));
+    }
+    if (item.drift.spec_commit_sha) {
+      status.append(node('code', String(item.drift.spec_commit_sha).slice(0, 10)));
+    }
+  }
   if (item.replacement_source_id) status.append(replacementLink(item));
   if (item.status === 'Excluded') {
     const routes = (item.reasons || []).map(claim => entry('reason', claim.reason)).sort((a, b) => a.pipeline_order - b.pipeline_order);

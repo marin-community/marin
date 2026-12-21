@@ -167,7 +167,7 @@ def test_taxonomy_types_drifted_as_its_own_status(seeded: Engine) -> None:
     assert entry["meaning"] and entry["clears"]
 
 
-def test_source_statuses_marks_drifted_rows_with_their_caveat(seeded: Engine) -> None:
+def test_source_statuses_marks_drifted_rows_with_typed_drift(seeded: Engine) -> None:
     client = TestClient(create_api(_Services(seeded)))
     payload = client.get("/source-statuses").json()
     assert payload["counts"]["Drifted"] == 1
@@ -176,13 +176,17 @@ def test_source_statuses_marks_drifted_rows_with_their_caveat(seeded: Engine) ->
     assert drifted["status"] == "Drifted"
     assert drifted["drift"]["entry_stage"] == "runtime_check"
     assert drifted["drift"]["changed_components"] == ["grader"]
+    assert drifted["drift"]["old_digests"] == {"grader_digest": "1" * 64}
+    assert drifted["drift"]["new_digests"] == {"grader_digest": "2" * 64}
+    assert drifted["drift"]["spec_commit_sha"] == MAIN_COMMIT
+    assert "reason" not in drifted["drift"]
     assert drifted["stage"] is None
     assert drifted["exclusion_claims"] == []
     assert rows[AVAILABLE_SOURCE]["status"] == "Available"
     assert rows[PENDING_SOURCE]["status"] == "Pending"
 
 
-def test_sources_payload_serves_the_drifted_release_with_its_caveat(seeded: Engine) -> None:
+def test_sources_payload_serves_the_drifted_release_without_drift_prose(seeded: Engine) -> None:
     with seeded.connect() as connection:
         added = (
             connection.execute(text("SELECT l.* FROM atlas_v2_loads l WHERE load_id = :load_id"), {"load_id": LOAD_ID})
@@ -195,13 +199,13 @@ def test_sources_payload_serves_the_drifted_release_with_its_caveat(seeded: Engi
     assert drifted["status"] == "Drifted"
     assert drifted["task_count"] == 200
     assert drifted["filtration"]["admitted_count"] == 200
-    assert drifted["drift"]["entry_stage"] == "runtime_check"
+    assert "drift" not in drifted
     assert payload["counts"]["Drifted"] == 1
 
 
-def test_source_page_describes_the_drifted_row(seeded: Engine) -> None:
+def test_source_page_describes_the_drifted_status_without_drift_prose(seeded: Engine) -> None:
     client = TestClient(create_api(_Services(seeded)))
     payload = client.get("/source", params={"source_id": DRIFTED_SOURCE}).json()
     assert payload["curation"]["status"] == "Drifted"
-    assert payload["curation"]["drift"]["changed_components"] == ["grader"]
+    assert "drift" not in payload["curation"]
     assert payload["curation"]["task_count"] == 200

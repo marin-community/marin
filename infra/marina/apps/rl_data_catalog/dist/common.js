@@ -6,24 +6,6 @@ function node(tag, value, className) {
   if (className) item.className = className;
   return item;
 }
-// A Drifted source keeps serving the task release it last committed. Its caveat
-// names the changed components and the pipeline stage a re-run resumes from;
-// stage names are pipeline stages, not catalog taxonomy entries, so they render
-// as words.
-function driftText(drift) {
-  const stage = String(drift.entry_stage || '').replaceAll('_', ' ');
-  const components = (drift.changed_components || []).join(', ');
-  return components ? `${components} changed; resumes at ${stage}` : `resumes at ${stage}`;
-}
-
-function driftChip(drift) {
-  const chip = node('span', `Drifted: ${driftText(drift)}`, 'chip');
-  chip.title = drift.reason
-    ? `Serving the last committed task release. ${drift.reason}`
-    : 'Serving the last committed task release; the pipeline resumes from the stage above.';
-  return chip;
-}
-
 async function json(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Request failed (${response.status})`);
