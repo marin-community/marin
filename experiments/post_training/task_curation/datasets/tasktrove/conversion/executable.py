@@ -29,10 +29,10 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.models import (
     ImportRejection,
-    NormalizationChange,
     NormalizedTask,
     OracleCommand,
     RawRow,
+    field_change,
 )
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import PytestSpec
@@ -102,20 +102,6 @@ def converted_workspace_task(
     )
 
 
-def _converter_changes(row: RawRow, converted: ConvertedTask) -> tuple[NormalizationChange, ...]:
-    original = row.data["instruction"]
-    if converted.instruction == original:
-        return ()
-    return (
-        NormalizationChange(
-            field="instruction",
-            reason="The source converter corrected delivery boilerplate",
-            original=original,
-            replacement=converted.instruction,
-        ),
-    )
-
-
 def tasktrove_archive_task(
     row: RawRow,
     *,
@@ -136,7 +122,13 @@ def tasktrove_archive_task(
         grader_environment=grader_environment,
         output_paths=output_paths,
     )
-    return NormalizedTask(task, _converter_changes(row, converted))
+    changes = field_change(
+        "instruction",
+        reason="The source converter corrected delivery boilerplate",
+        original=row.data["instruction"],
+        replacement=converted.instruction,
+    )
+    return NormalizedTask(task, changes)
 
 
 def solve_script(task: TaskSpec) -> OracleCommand | None:
