@@ -61,11 +61,13 @@ export function shortSha(sha: string | null | undefined): string {
   return sha.length > 10 ? sha.slice(0, 10) : sha
 }
 
-// A browsable Cloud Console URL for a gs:// object path, or null for anything else (local dev paths,
-// or s3:// CoreWeave paths whose console is not public). Used to linkify results/weight locations.
+const FILER_URL = 'https://filer.marina.oa.dev/#'
+
+// Link CoreWeave s3:// paths through Filer (matching ReportDetailPage.vue); other values
+// such as HuggingFace model IDs or retired gs:// paths remain plain text.
 export function objectStoreUrl(path: string | null | undefined): string | null {
-  if (!path || !path.startsWith('gs://')) return null
-  return `https://console.cloud.google.com/storage/browser/${path.slice('gs://'.length)}`
+  if (!path || !path.startsWith('s3://') || path.length <= 's3://'.length) return null
+  return FILER_URL + encodeURIComponent(path)
 }
 
 // The GitHub commit page for a marin git SHA, or null when absent.

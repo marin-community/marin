@@ -416,7 +416,7 @@ function cancellationsInRange(series, range) {
 
 export function InspectorCard({
   id, edge, model, availableCards, range, origin, hover, setHover, cursor, point, onPoint, onInspect,
-  onPin, onClose, onMove, onFocusSpan, detail, metricsProgress, onLoadDetail, onRetryMetrics, onSelectUnit,
+  onPin, onClose, onMove, onFocusSpan, onBuffer, detail, metricsProgress, onLoadDetail, onRetryMetrics, onSelectUnit,
   pinned, pinIndex, pinCount, active, register,
 }) {
   const definition = cards[id];
@@ -554,6 +554,9 @@ export function InspectorCard({
       <button key={link.id} type="button" className="related-card"
         onClick={() => { if (fullscreen) setFullscreen(false); onInspect(link.id); }}>{link.label}</button>
     )}</div>}
+    {definition.batchWaitZoom && <button type="button" className="related-card" onClick={onBuffer}>
+      Replay rollout buffer →
+    </button>}
     {waits.length > 0 && <div className="wait-buttons" role="group" aria-label="Zoom to a recorded batch wait">
       {waits.map((span) => <button type="button" key={span.id} onClick={() => onFocusSpan(span)}
         data-step={span.step} data-duration={span.duration} data-start={span.start} data-end={span.end}
