@@ -78,8 +78,8 @@ from experiments.grug.moe_hero_ep.harrier_long_context_mix import (
     harrier_long_context_data_config,
 )
 from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import (
-    HARRIER_MIX_2026_08_18_STORE,
     HARRIER_MIX_2026_08_18_TAG,
+    HARRIER_STORES,
     SIMULATED_EPOCHING_MAX_FLOPS,
     HarrierContextPhase,
     harrier_mix_2026_08_18_data_config,
@@ -257,6 +257,7 @@ def build_ladder_run(
     batch_size: int | None = None,
     max_grad_norm: float | None = None,
     output_path: str | None = None,
+    data_store: str = "2026.08.18",
 ) -> ArtifactStep[HeroThroughputResult]:
     """One scaling-ladder rung at width ``size`` on ``LADDER_RACKS[size]`` GB200 racks.
 
@@ -296,6 +297,7 @@ def build_ladder_run(
     (default ``LADDER_RACKS[size]``), ``batch_size`` the global batch in sequences (default 1024 per rack at 4K), and
     ``max_grad_norm`` clips the global gradient norm (default: no clipping; the d6144 hero always clips at
     ``HERO_MAX_GRAD_NORM``). ``output_path`` pins the run's output root instead of deriving it from the name.
+    ``data_store`` names the Harrier cell store in ``HARRIER_STORES`` that the pretraining mix reads.
     """
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
@@ -305,6 +307,11 @@ def build_ladder_run(
     hero = size == "d6144"
     if hero and any(v is not None for v in (num_layers, num_experts, racks, batch_size, max_grad_norm)):
         raise ValueError("d6144 keeps the hero's shape, racks, batch and gradient clip")
+    if data_store not in HARRIER_STORES:
+        raise ValueError(f"data_store must be one of {sorted(HARRIER_STORES)}, got {data_store!r}")
+    if hero and data_store != "2026.08.18":
+        raise ValueError("d6144 reads the 2026.08.18 store")
+    store = HARRIER_STORES[data_store]
     if context_phases is None:
         if flops_baseline_total is not None:
             raise ValueError("flops_baseline_total requires an explicit context_phases")
@@ -496,6 +503,7 @@ def build_ladder_run(
                     enable_simulated_epoching=run_flops <= SIMULATED_EPOCHING_MAX_FLOPS,
                     validation=validation,
                     prior_context_phases=context_phases,
+                    store=store,
                 )
             ),
             resources=ctx.runtime_arg("train_resources"),
@@ -529,7 +537,7 @@ def build_ladder_run(
         run=run_grug,
         build_config=build_config,
         deps=(
-            HARRIER_MIX_2026_08_18_STORE,
+            store,
             *validation,
             *((length_statistics,) if length_statistics is not None else ()),
         ),
@@ -605,6 +613,13 @@ def build_ladder_run(
     help="Narrow rungs: clip the global gradient norm (default: no clipping).",
 )
 @click.option("--output-path", default=None, help="Pin the run's output root (e.g. s3://.../grug/<run-id>).")
+@click.option(
+    "--data-store",
+    type=click.Choice(sorted(HARRIER_STORES)),
+    default="2026.08.18",
+    show_default=True,
+    help="Harrier cell store the pretraining mix reads.",
+)
 @build_options
 def main(
     run_id: str,
@@ -622,6 +637,7 @@ def main(
     batch_size: int | None,
     max_grad_norm: float | None,
     output_path: str | None,
+    data_store: str,
 ) -> ArtifactStep[HeroThroughputResult]:
     return build_ladder_run(
         run_id=run_id,
@@ -639,6 +655,7 @@ def main(
         batch_size=batch_size,
         max_grad_norm=max_grad_norm,
         output_path=output_path,
+        data_store=data_store,
     )
 
 

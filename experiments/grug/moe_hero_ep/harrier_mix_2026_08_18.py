@@ -48,6 +48,19 @@ HARRIER_MIX_2026_08_18_STORE = ArtifactStep.adopt(
     "2026.08.18",
     source="s3://marin-us-east-02a/marin/datakit/store_4d2e363d",
 )
+# The 2026.08.16 build of the same 200 cells (``harrier_mix_2026_08_17_1``'s store), kept in US-EAST-06A.
+# It applies fuzzy dedup to the 16 sources the 2026.08.18 rebuild exempts, yet every cell holds at
+# least as many tokens. Used when ``store_4d2e363d`` is unreachable (marin-community/marin#13705).
+HARRIER_2026_08_16_STORE_US_EAST_06A = ArtifactStep.adopt(
+    "datakit/store/harrier-all-sources-k40-q5-us-east-06a",
+    "2026.08.16",
+    source="s3://marin-us-east-06a/marin/datakit/store_0381a974",
+    read_only=True,
+)
+HARRIER_STORES = {
+    "2026.08.18": HARRIER_MIX_2026_08_18_STORE,
+    "2026.08.16-us-east-06a": HARRIER_2026_08_16_STORE_US_EAST_06A,
+}
 
 
 @dataclass(frozen=True)
@@ -149,11 +162,13 @@ def harrier_mix_2026_08_18_data_config(
     validation: Sequence[ArtifactStep[TokenizedCache]],
     prior_context_phases: Sequence[HarrierContextPhase] = (),
     mixture_switch_fraction: float = _MIXTURE_SWITCH_FRACTION,
+    store: ArtifactStep = HARRIER_MIX_2026_08_18_STORE,
 ) -> LmDataConfig:
     """Start on Harrier, switch to the selected September mixture at 108000/390251 of training.
 
     Both transitions align to mixture blocks; the selected cooldown still starts around 80%.
     ``mixture_switch_fraction`` moves the switch; the Mix25 H100 ladder switches at 0.25 of training.
+    ``store`` is the cell store to read, one of ``HARRIER_STORES``; the phase weights are the same for each.
 
     ``enable_simulated_epoching`` shrinks each component to its share of the run's token budget.
     Disable it to retain the full component datasets.
@@ -167,7 +182,7 @@ def harrier_mix_2026_08_18_data_config(
         cell: DatasetComponent(
             source=None,
             cache_dir=prefix_join(
-                ctx.artifact_path(HARRIER_MIX_2026_08_18_STORE),
+                ctx.artifact_path(store),
                 f"cluster={int(cell[1:3])}/quality={int(cell[4])}",
             ),
             format=TextLmDatasetFormat(),
