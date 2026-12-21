@@ -3,7 +3,6 @@ import json
 import platform
 import signal
 import socket
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -43,19 +42,6 @@ def test_rendezvous_publishes_head_runtime_identity(tmp_path):
     assert payload["head_node"] == socket.gethostname()
     assert payload["python_version"] == platform.python_version()
     assert payload["ray_version"] == ray.__version__
-
-
-def test_matching_rendezvous_runtime_is_accepted():
-    head = _head_payload()
-
-    validated = validate_rendezvous_runtime(
-        head,
-        worker_node="worker-node",
-        python_version="3.12.13",
-        ray_version="2.51.1",
-    )
-
-    assert validated == head
 
 
 @pytest.mark.parametrize(
@@ -110,20 +96,8 @@ def test_head_result_object_store_error_keeps_worker_parked(monkeypatch):
     assert not head_succeeded("s3://bucket/rendezvous", "gang-epoch")
 
 
-class _FakeRayLogSyncSession:
-    def __init__(self, *_args):
-        pass
-
-    def start_periodic(self, _rendezvous_dir):
-        return threading.Event()
-
-    def sync_bounded(self, _reason):
-        return None
-
-
 def _worker_args(tmp_path):
     return SimpleNamespace(
-        ray_log_dir=None,
         rendezvous_dir=str(tmp_path),
         rendezvous_timeout=1,
         ray_spill_backend=task_runtime.RaySpillBackend.LOCAL,
@@ -148,14 +122,12 @@ def _isolate_worker_runtime(tmp_path, monkeypatch, payload):
     monkeypatch.setattr(task_runtime, "ray_start_worker", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(task_runtime, "wait_for_nodes", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(task_runtime, "ray_stop", lambda: None)
-    monkeypatch.setattr(task_runtime, "RayLogSyncSession", _FakeRayLogSyncSession)
     monkeypatch.setattr(
         task_runtime,
         "ray_metrics_telemetry",
         lambda *_args: contextlib.nullcontext(),
     )
-    monkeypatch.setattr(task_runtime, "capture_termination_artifacts", lambda *_args: None)
-    monkeypatch.setattr(task_runtime, "sync_debug_artifacts", lambda *_args: None)
+    monkeypatch.setattr(task_runtime, "log_failure_diagnostics", lambda *_args: None)
     monkeypatch.setattr(signal, "signal", lambda signum, handler: handlers.setdefault(signum, handler))
     return handlers
 
@@ -165,7 +137,7 @@ def test_worker_exits_zero_after_current_head_succeeds(tmp_path, monkeypatch, ir
     _isolate_worker_runtime(tmp_path, monkeypatch, payload)
     write_head_result(str(tmp_path), payload.gang_epoch)
 
-    assert task_runtime.run_worker(_worker_args(tmp_path)) == 0
+    assert task_runtime.run_worker(_worker_args(tmp_path), ports=iris_ray_ports) == 0
 
 
 def test_worker_termination_without_current_head_success_is_nonzero(tmp_path, monkeypatch, iris_ray_ports):
@@ -179,4 +151,4 @@ def test_worker_termination_without_current_head_success_is_nonzero(tmp_path, mo
         lambda _duration: handlers[signal.SIGTERM](signal.SIGTERM, None),
     )
 
-    assert task_runtime.run_worker(_worker_args(tmp_path)) == 128 + signal.SIGTERM
+    assert task_runtime.run_worker(_worker_args(tmp_path), ports=iris_ray_ports) == 128 + signal.SIGTERM

@@ -14,11 +14,12 @@ import reasoning_gym
 from reasoning_gym.factory import DATASETS
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.grader import grader_config
-from taskcompendium.models import TaskSpec, TextMessage, verifyit_spec
+from taskcompendium.models import TaskSpec, TextMessage, grader_environment, verifyit_spec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.grade import Status, grade
+from verifyit.modes.grade_reasoning_gym import score_reasoning_gym_answer
 
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
 from experiments.post_training.task_curation.datasets.reasoning_gym import generate
@@ -95,7 +96,16 @@ def test_tasktrove_rejects_rows_without_an_entry_or_grader(row, kind, reason):
 
 @pytest.mark.parametrize(
     "task_name",
-    ["coin_flip", "complex_arithmetic", "game_of_life_halting", "propositional_logic", "puzzle24"],
+    [
+        "coin_flip",
+        "complex_arithmetic",
+        "game_of_life_halting",
+        "intermediate_integration",
+        "polynomial_multiplication",
+        "propositional_logic",
+        "puzzle24",
+        "simple_integration",
+    ],
 )
 def test_tasktrove_keeps_tasks_with_repaired_scorers(task_name):
     entry = reasoning_gym.create_dataset(task_name, size=1, seed=42)[0]
@@ -141,13 +151,25 @@ def test_generated_row_whose_scorer_pays_the_recorded_wrong_answer_is_rejected()
     assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "wrong_answer_scores_full")
 
 
+def test_generated_row_whose_reference_is_blank_is_rejected():
+    # Every token of ab entry 660 cancels, so the reference answer is empty.
+    row = generated_row("ab", 660)
+    assert row["entry"]["answer"] == ""
+    result = convert_row(RECIPES["reasoning_gym_generated"], row)
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "invalid_entry")
+
+
 @pytest.mark.parametrize(
     "task_name",
     [
         "coin_flip",
         "complex_arithmetic",
+        "intermediate_integration",
+        "polynomial_multiplication",
         "propositional_logic",
         "puzzle24",
+        "simple_integration",
     ],
 )
 def test_generated_row_with_repaired_scorer_is_kept(task_name):
@@ -157,6 +179,45 @@ def test_generated_row_with_repaired_scorer_is_kept(task_name):
     assert controls["negative"]["reward"] == 0.0
     result = convert_row(RECIPES["reasoning_gym_generated"], row)
     assert isinstance(result, TaskSpec)
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+def test_row_whose_reference_is_an_unevaluated_integral_is_rejected(recipe):
+    # The generator builds this entry's sin factor as an undefined function, so SymPy leaves its integral unevaluated.
+    row = generated_row("intermediate_integration", 11)
+    entry = row["entry"]
+    assert entry["answer"] == "-Integral(x**2*sin(2*x), x) + C"
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "task_solving_reference")
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(
+    ("task_name", "comment"), [("intermediate_integration", "  # Integral"), ("polynomial_multiplication", "  # Poly")]
+)
+def test_reference_naming_the_class_only_in_a_comment_is_kept(recipe, task_name, comment):
+    row = generated_row(task_name, 0)
+    row["entry"]["answer"] += comment
+    entry = row["entry"]
+    assert score_reasoning_gym_answer(task_name, entry, entry["answer"]) == 1.0
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, TaskSpec | NormalizedTask)
+
+
+def test_tasktrove_reference_naming_integral_above_its_answer_section_is_kept(tmp_path):
+    entry = reasoning_gym.create_dataset("simple_integration", size=1, seed=42)[0]
+    entry["answer"] = f"I evaluated the Integral term by term.\n\n## Answer\n{entry['answer']}"
+    task = converted_task(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(entry=entry))
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for resource in task.resources.verifier:
+        (tests / resource.path).write_bytes(resource_bytes(resource))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text(entry["answer"])
+    verdict = grade(verifyit_spec(task.grader), tests, workspace)
+    assert (verdict.status, verdict.reward) == (Status.SCORED, 1.0)
 
 
 def test_generator_transport_keeps_symbolic_integers_exact():
@@ -381,7 +442,7 @@ def test_tasktrove_reasoning_gym_preserves_fractional_reward(tmp_path):
     assert TASKTROVE_ENTRY["question"] in prompt
     assert "/app/answer.txt" not in prompt
     assert converted.changes[0].original == TASKTROVE_INSTRUCTION
-    assert task.grader.environment == fixture_context(pipeline).grader_environment
+    assert grader_environment(task.grader) == fixture_context(pipeline).grader_environment
     tests = tmp_path / "tests"
     tests.mkdir()
     for resource in task.resources.verifier:
@@ -406,7 +467,11 @@ def test_tasktrove_unrecognized_delivery_keeps_instruction_and_discloses_capture
 def test_tasktrove_reasoning_gym_exports_its_source_environment():
     task = converted_task(
         RECIPES["tasktrove-reasoning-gym"],
-        tasktrove_archive(**{"environment/Dockerfile": b"FROM python:3.11-slim\nWORKDIR /app\n"}),
+        tasktrove_archive(
+            "Compute the next Game of Life grid.",
+            entry={"answer": "[[0,1],[1,0]]", "metadata": {"source_dataset": "game_of_life"}},
+            **{"environment/Dockerfile": b"FROM python:3.11-slim\nWORKDIR /app\n"},
+        ),
     )
     payload = harbor_payload(
         {
@@ -423,6 +488,7 @@ def test_tasktrove_reasoning_gym_exports_its_source_environment():
     assert config["verifier"]["environment_mode"] == "shared"
     assert payload.files["environment/Dockerfile"].startswith(b"FROM python:3.11-slim\nWORKDIR /app\n")
     assert "tests/Dockerfile" not in payload.files
+    assert b"JSON array of rows" in payload.files["instruction.md"]
 
 
 @pytest.mark.parametrize("dataset", ["arc_agi", "rearc"])

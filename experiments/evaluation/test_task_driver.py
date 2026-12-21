@@ -6,6 +6,8 @@
 import json
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
+from inspect import signature
 from types import SimpleNamespace
 
 import httpx
@@ -17,11 +19,14 @@ from finestore.reader import ReadView
 from fray.local_backend import LocalClient
 from iris.client.client import IrisClient, IrisContext, Job, iris_ctx_scope
 from iris.cluster.client import remote_client
-from iris.cluster.types import ResourceSpec
+from iris.cluster.types import Entrypoint, ResourceSpec
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation import task_worker
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
 from rolloutengine.models import RolloutLimits
+from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
@@ -101,10 +106,16 @@ def recovery_corpora(tmp_path):
                     metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
                     primary_metric="accuracy",
                     summary=SummaryKind.MEAN,
-                    expected_population=2,
                 )
                 output = tmp_path / (name + "-published")
-                publish_evaluation_corpus(recipe, protocol, chat_item, context, str(source), str(output))
+                publish_evaluation_corpus(
+                    recipe,
+                    protocol,
+                    partial(chat_item, response_selection="final_only"),
+                    context,
+                    str(source),
+                    str(output),
+                )
                 roots.append(str(output))
         return tuple(roots)
     finally:
@@ -115,6 +126,7 @@ def recovery_corpora(tmp_path):
 class RecoveryEndpoint:
     failures_remaining: int
     status: int = 503
+    error_message: str = "temporary fixture failure"
     requests: list[dict] = field(default_factory=list)
 
     def handle(self, request):
@@ -123,7 +135,10 @@ class RecoveryEndpoint:
         question = payload["messages"][-1]["content"]
         if question == "colors/0" and payload["seed"] == 7 and self.failures_remaining:
             self.failures_remaining -= 1
-            return httpx.Response(self.status, json={"error": {"message": "temporary fixture failure"}})
+            # The client retries a transient failure after the endpoint's requested delay.
+            return httpx.Response(
+                self.status, json={"error": {"message": self.error_message}}, headers={"retry-after-ms": "1"}
+            )
         content = "blue" if question == "paints/1" else "red"
         return httpx.Response(
             200,
@@ -140,7 +155,8 @@ class RecoveryEndpoint:
 
 @pytest.fixture
 def recovery_endpoint(monkeypatch):
-    endpoint = RecoveryEndpoint(failures_remaining=1)
+    # One logical request fails: the client's first request and each of its retries.
+    endpoint = RecoveryEndpoint(failures_remaining=task_worker.MODEL_REQUEST_RETRIES + 1)
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({"[BOS]": 0, "[UNK]": 1}, unk_token="[UNK]")),
         bos_token="[BOS]",
@@ -186,13 +202,30 @@ def test_retry_drains_later_corpora_and_resumes_only_failed_attempt_with_same_se
 def test_retry_exhaustion_preserves_all_failed_physical_attempts_and_later_grades(
     tmp_path, recovery_corpora, recovery_endpoint, driver_config
 ):
-    recovery_endpoint.failures_remaining = 10
+    recovery_endpoint.failures_remaining = task_worker.DEFAULT_MAX_ATTEMPTS * (task_worker.MODEL_REQUEST_RETRIES + 1)
     output = str(tmp_path / "results")
     with pytest.raises(EvaluationInfrastructureError):
         execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert sorted(row["retry"] for row in terminal if row["outcome"] == "infra_error") == [0, 1, 2]
+    assert sorted(row["retry"] for row in terminal if row["outcome"] == "infra_error") == list(
+        range(task_worker.DEFAULT_MAX_ATTEMPTS)
+    )
     assert len([row for row in terminal if row["outcome"] == "graded"]) == 7
+
+
+def test_in_process_graded_runs_without_bubblewrap(
+    tmp_path, recovery_corpora, recovery_endpoint, driver_config, monkeypatch
+):
+    recovery_endpoint.failures_remaining = 0
+
+    monkeypatch.setattr(
+        "shellbox.deployment.LocalMachineFactory",
+        lambda cgroup_parent=None: LocalMachineFactory(bwrap=tmp_path / "missing-bwrap", cgroup_parent=cgroup_parent),
+    )
+    output = str(tmp_path / "results")
+    execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
+    terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [row["outcome"] for row in terminal] == ["graded"] * 8
 
 
 @pytest.mark.parametrize(
@@ -211,8 +244,31 @@ def test_permanent_endpoint_errors_propagate_without_retry(
     assert [(row["retry"], row["outcome"]) for row in terminal] == [(0, "infra_error")]
 
 
+def test_vllm_serialization_error_is_retried_even_when_the_endpoint_returns_400(
+    tmp_path, recovery_corpora, recovery_endpoint, driver_config
+):
+    recovery_endpoint.failures_remaining = 1
+    recovery_endpoint.status = 400
+    recovery_endpoint.error_message = "cannot pickle 'pydantic_core._pydantic_core.ValidatorIterator' object"
+    output = str(tmp_path / "results")
+
+    execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
+
+    reader = ReadView(output)
+    failed = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "infra_error"]
+    [attempt] = failed
+    raw = json.loads(reader.read_blob(attempt["result_blob"]))
+    assert raw["grade"]["reward"] is None
+    assert raw["failure_evidence"]["provider_error"]["message"] == recovery_endpoint.error_message
+    assert [row["outcome"] for row in reader.iter_rows(ATTEMPTS_TABLE) if row["retry"] == 1 and row["outcome"]] == [
+        "graded"
+    ]
+
+
 @pytest.fixture
 def iris_submission(monkeypatch):
+    # Standalone root task_driver passes per-run SOLVER_ENDPOINT/SOLVER_API_KEY via EnvironmentSpec.secrets.
+    monkeypatch.setenv("IRIS_ENABLE_INSECURE_SECRET", "1")
     requests = []
 
     def launch(request, **_kwargs):
@@ -228,14 +284,24 @@ def iris_submission(monkeypatch):
         yield client, requests
 
 
-def test_submission_serializes_iris_timeout_and_separates_connection_secrets(iris_submission, driver_config):
+@pytest.mark.parametrize(
+    ("order", "expected_profile"),
+    [
+        ((Backend.LOCAL,), job_pb2.CONTAINER_PROFILE_USERNS),
+        ((Backend.IRIS,), job_pb2.CONTAINER_PROFILE_UNSPECIFIED),
+    ],
+)
+def test_submission_serializes_iris_timeout_and_separates_connection_secrets(
+    iris_submission, driver_config, order, expected_profile
+):
     client, requests = iris_submission
     connections = {SOLVER_ENDPOINT: "https://solver.invalid/scoped/secret-token", SOLVER_API_KEY: "secret-solver-key"}
+    config = driver_config.model_copy(update={"deployment": ShellboxConfig(order=order)})
     job = submit_evaluation(
         client,
         ("s3://fixture/corpus",),
         "s3://fixture/results",
-        driver_config,
+        config,
         name="evaluation",
         resources=ResourceSpec(cpu=2, memory="4g", disk="8g"),
         timeout=73,
@@ -244,11 +310,102 @@ def test_submission_serializes_iris_timeout_and_separates_connection_secrets(iri
     (request,) = requests
     assert job.job_id.to_wire() == request.name
     assert request.timeout.milliseconds == 73_000
-    assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    assert request.container_profile == expected_profile
+    assert request.tags == job_pb2.JobTags(category="evaluation")
     assert not request.resources.HasField("device")
     for name, value in connections.items():
         assert request.environment.secrets[name] == value
         assert value.encode() not in request.entrypoint.SerializeToString()
+
+
+def test_worker_regrades_a_responses_root_without_asking_the_endpoint_again(
+    tmp_path, recovery_corpora, recovery_endpoint, driver_config, monkeypatch
+):
+    recovery_endpoint.failures_remaining = 0
+    source, output = str(tmp_path / "results"), str(tmp_path / "regraded")
+    execute_with_retries(recovery_corpora, source, driver_config, "http://fixture.test/v1", "unused", None)
+    asked = len(recovery_endpoint.requests)
+    monkeypatch.setenv(SOLVER_ENDPOINT, "http://fixture.test/v1")
+    monkeypatch.setenv(SOLVER_API_KEY, "unused")
+
+    task_worker.run_worker(recovery_corpora, output, driver_config, 1, source)
+
+    assert len(recovery_endpoint.requests) == asked == 8
+    terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [(row["outcome"], row["completion_tokens"]) for row in terminal] == [("graded", 1)] * 8
+    assert sum(dict(row["metrics"]).get("accuracy", 0) for row in ReadView(output).iter_rows("samples")) == 6
+
+
+def test_cli_sends_the_responses_root_to_the_iris_worker(tmp_path, iris_submission, driver_config, monkeypatch):
+    client, requests = iris_submission
+    config_path = tmp_path / "run.json"
+    config_path.write_text(driver_config.model_dump_json())
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-solver-key")
+    monkeypatch.setattr(task_driver, "open_iris_client", lambda **_kwargs: nullcontext(client))
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "task_driver",
+            "--config",
+            str(config_path),
+            "--endpoint",
+            "https://solver.invalid/v1",
+            "--dataset",
+            "s3://fixture/corpus",
+            "--output",
+            "s3://fixture/regraded",
+            "--responses-from",
+            "s3://fixture/results",
+            "--no-wait",
+        ],
+    )
+
+    task_driver.main()
+
+    (request,) = requests
+    worker, arguments, options = Entrypoint.from_proto(request.entrypoint).resolve()
+    assert worker is task_worker.run_worker
+    assert signature(worker).bind(*arguments, **options).arguments["responses_from"] == "s3://fixture/results"
+
+
+@pytest.mark.parametrize("credential", ["EVAL_KEY", None])
+def test_cli_uses_only_the_declared_daytona_account(tmp_path, iris_submission, driver_config, monkeypatch, credential):
+    client, requests = iris_submission
+    deployment = ShellboxConfig(
+        order=(Backend.DAYTONA,),
+        options={Backend.DAYTONA: {"api_key_env": credential}} if credential is not None else {},
+    )
+    config_path = tmp_path / "run.json"
+    config_path.write_text(driver_config.model_copy(update={"deployment": deployment}).model_dump_json())
+    monkeypatch.setenv("DAYTONA_API_KEY", "generic-account-key")
+    monkeypatch.setenv("EVAL_KEY", "eval-account-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "solver-key")
+    monkeypatch.setattr(task_driver, "open_iris_client", lambda **_kwargs: nullcontext(client))
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "task_driver",
+            "--config",
+            str(config_path),
+            "--endpoint",
+            "https://solver.invalid/v1",
+            "--dataset",
+            "s3://fixture/corpus",
+            "--output",
+            "s3://fixture/results",
+            "--no-wait",
+        ],
+    )
+
+    if credential is None:
+        with pytest.raises(ValueError, match="api_key_env"):
+            task_driver.main()
+        assert not requests
+    else:
+        task_driver.main()
+        (request,) = requests
+        assert request.environment.secrets["EVAL_KEY"] == "eval-account-key"
+        assert "DAYTONA_API_KEY" not in request.environment.secrets
 
 
 def test_served_cli_submits_through_task_client_with_private_judge_connection(
@@ -293,6 +450,7 @@ def test_served_cli_submits_through_task_client_with_private_judge_connection(
         task_driver.JUDGE_ENDPOINT: "http://judge.invalid/private-token",
         task_driver.JUDGE_API_KEY: "private-judge-key",
     }
+    assert {rule.domain for rule in request.egress_allow} == {"solver.invalid", "judge.invalid"}
     for name, secret in expected_secrets.items():
         assert request.environment.secrets[name] == secret
         assert secret.encode() not in request.entrypoint.SerializeToString()

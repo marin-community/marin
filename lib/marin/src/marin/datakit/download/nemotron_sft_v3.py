@@ -10,13 +10,16 @@ from types import MappingProxyType
 
 import msgspec
 import pyarrow as pa
+import pyarrow.parquet as pq
 from fray.types import ResourceConfig
 from openai_harmony import Message
+from rigging.filesystem.factory import open_url
 from rigging.filesystem.storage_path import prefix_join
 from zephyr import counters
 from zephyr.context import ZephyrContext
-from zephyr.dataset import Dataset
+from zephyr.dataset import Dataset, ShardInfo
 from zephyr.readers import open_file
+from zephyr.worker_context import zephyr_worker_ctx
 
 from marin.datakit.chat_normalize import (
     CHAT_SCHEMA,
@@ -24,18 +27,48 @@ from marin.datakit.chat_normalize import (
     validate_chat_messages,
     validate_tool_definitions,
 )
+from marin.datakit.chat_render import TRAIN_MESSAGES_COLUMN
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
+from marin.datakit.download.nemotron_lean_upgrade import LeanUpgrade, upgrade_messages
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
+from marin.datakit.multilingual_math import MULTILINGUAL_V2_LANGUAGES, multilingual_math_defect
 from marin.execution.step_spec import StepSpec
 
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
+MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
+TRAIN_MESSAGES_VERSION = "2026.12.05"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
 _SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
 _RESTORED_CHAT_PARTITION = "chat"
+_OPENCODE_FAMILY = "opencode_v1"
+_OPENCODE_PARTITIONS = (
+    "bash_only_tool_skills",
+    "bash_only_tool",
+    "general",
+    "question_tool",
+    "agent_skills",
+    "agent_skills_question_tool",
+)
+# A conversion fix made after TRANSFORM_VERSION adds a repair version to the step hash of the partitions it changes,
+# so every other partition keeps its cache.
+_UNQUOTED_PROMPT_VERSION = "2026.11.11.unquoted-prompt"
+_NO_EMPTY_SYSTEM_VERSION = "2026.11.11.no-empty-system"
+_PARTITION_REPAIR_VERSIONS = MappingProxyType(
+    {
+        **{(_OPENCODE_FAMILY, partition): _UNQUOTED_PROMPT_VERSION for partition in _OPENCODE_PARTITIONS},
+        ("agentic_v1", "tool_calling"): _NO_EMPTY_SYSTEM_VERSION,
+        ("finance_v1", "train"): _NO_EMPTY_SYSTEM_VERSION,
+        ("instruction_following_chat_v2", "reasoning_off"): _NO_EMPTY_SYSTEM_VERSION,
+        ("instruction_following_chat_v2", "reasoning_on"): _NO_EMPTY_SYSTEM_VERSION,
+    }
+)
 _SWE_V2_FAMILY = "swe_v2"
 _SWE_V2_AGENTLESS_PARTITION = "agentless"
+_UUID_FIELD = "uuid"
+_EXCLUDED_UUIDS_KEY = "excluded_uuids"
+_LEAN_UPGRADE_KEY = "lean_upgrade"
 # The source response uses separate reasoning_content, so this wire-format request conflicts with Marin's template.
 _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
     "\n\nOutput format requirement: Please put your reasoning tokens in a separate code block, starting with <think> "
@@ -44,7 +77,7 @@ _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
 )
 
 _MULTILINGUAL_V1_LANGUAGES = ("de", "es", "fr", "it", "ja", "zh")
-_MULTILINGUAL_V2_LANGUAGES = ("hi", "ja", "ko", "pt")
+_MULTILINGUAL_V2_FAMILY = "multilingual_v2"
 _ARC_AGI_CONFIGS = (
     "small_reasoning_and_tools",
     "small_reasoning_no_tools",
@@ -75,20 +108,10 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
                     "tool_calling": "data/tool_calling.jsonl",
                 },
             ),
-            "opencode_v1": (
+            _OPENCODE_FAMILY: (
                 "nvidia/Nemotron-SFT-OpenCode-v1",
                 "556d5237acff203f3e1a0be49428634c3606cda2",
-                {
-                    split: f"{split}/data.jsonl"
-                    for split in (
-                        "bash_only_tool_skills",
-                        "bash_only_tool",
-                        "general",
-                        "question_tool",
-                        "agent_skills",
-                        "agent_skills_question_tool",
-                    )
-                },
+                {partition: f"{partition}/data.jsonl" for partition in _OPENCODE_PARTITIONS},
             ),
             _SWE_V2_FAMILY: (
                 "nvidia/Nemotron-SFT-SWE-v2",
@@ -173,7 +196,7 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
                         f"ultra-v3_{domain}_{language}_translated{('_postedit' if domain == 'stem' else '')}_final.jsonl"
                     )
                     for domain in ("code", "math", "stem")
-                    for language in _MULTILINGUAL_V2_LANGUAGES
+                    for language in MULTILINGUAL_V2_LANGUAGES
                 },
             ),
             "safety_v2": (
@@ -207,6 +230,44 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
 
 
 SOURCE_CHAT_SCHEMA = pa.schema([*CHAT_SCHEMA, pa.field("source_train_turns", pa.list_(pa.bool_()))])
+INSTRUCTION_FOLLOWING_CHAT_SCHEMA = SOURCE_CHAT_SCHEMA.append(pa.field(TRAIN_MESSAGES_COLUMN, pa.list_(pa.bool_())))
+
+
+def _assistant_runs(roles: list[str]) -> list[list[int]]:
+    """Indices of each maximal run of consecutive assistant messages."""
+    runs: list[list[int]] = []
+    for index, role in enumerate(roles):
+        if role != "assistant":
+            continue
+        if runs and runs[-1][-1] == index - 1:
+            runs[-1].append(index)
+        else:
+            runs.append([index])
+    return runs
+
+
+def train_messages_from_source(
+    source_roles: list[str], source_train_turns: list[bool], output_roles: list[str]
+) -> list[bool]:
+    """Map per-source-message training flags onto the normalized output messages.
+
+    Normalization can split one source assistant message (reasoning plus answer) into several output
+    messages, so flags are carried per run of consecutive assistant messages: the n-th source run maps to
+    the n-th output run. A run must be uniformly trained or untrained. Non-assistant messages are never
+    trained, so their flag is False.
+    """
+    source_runs = _assistant_runs(source_roles)
+    output_runs = _assistant_runs(output_roles)
+    if len(source_runs) != len(output_runs):
+        raise ValueError("Source and normalized conversations have different assistant turns")
+    flags = [False] * len(output_roles)
+    for source_run, output_run in zip(source_runs, output_runs, strict=True):
+        trained = source_train_turns[source_run[0]]
+        if any(source_train_turns[index] != trained for index in source_run):
+            raise ValueError("Source train_turns differ within one assistant turn")
+        for index in output_run:
+            flags[index] = trained
+    return flags
 
 
 def _canonical_json(value: object) -> str:
@@ -263,6 +324,53 @@ def _parse_messages(value: object) -> list[dict]:
     return messages
 
 
+def _opencode_prompt(content: str, question: str) -> str:
+    """Return an OpenCode user prompt without the literal quotes that its generator added.
+
+    A top-level prompt is `"` + the row's question with `"` escaped + its `<note>` blocks + `"`.
+    Sub-agent prompts have no wrapper and differ from the question, so they are returned unchanged.
+    """
+    quoted_question = '"' + question.replace('"', '\\"')
+    if len(content) > len(quoted_question) and content.startswith(quoted_question) and content.endswith('"'):
+        return question + content[len(quoted_question) : -1]
+    return content
+
+
+def _repair_user_prompts(messages: list[dict], row: dict, *, family: str, partition_name: str, counter: str) -> None:
+    """Remove export artifacts from the user prompts of OpenCode and SWE v2 agentless rows, in place."""
+    if family == _OPENCODE_FAMILY:
+        question = row.get("question")
+        for message in messages:
+            content = message.get("content")
+            if message.get("role") == "user" and isinstance(content, str) and isinstance(question, str):
+                message["content"] = _opencode_prompt(content, question)
+                if message["content"] != content:
+                    counters.pipeline.update_counter(f"{counter}/prompt_quotes_removed", 1)
+    if family == _SWE_V2_FAMILY and partition_name == _SWE_V2_AGENTLESS_PARTITION:
+        for message in messages:
+            content = message.get("content")
+            if (
+                message.get("role") == "user"
+                and isinstance(content, str)
+                and content.endswith(_SWE_V2_AGENTLESS_FORMAT_SUFFIX)
+            ):
+                message["content"] = content.removesuffix(_SWE_V2_AGENTLESS_FORMAT_SUFFIX)
+                counters.pipeline.update_counter(f"{counter}/format_suffix_removed", 1)
+
+
+def _source_train_turns(row: dict, message_count: int) -> list[bool] | None:
+    """Return the source's per-message training flags, which must cover every source message."""
+    metadata = row.get("metadata")
+    train_turns = metadata.get("train_turns") if isinstance(metadata, Mapping) else None
+    if train_turns is not None and (
+        not isinstance(train_turns, list)
+        or len(train_turns) != message_count
+        or any(not isinstance(value, bool) for value in train_turns)
+    ):
+        raise ValueError("Source train_turns must contain one boolean per source message")
+    return train_turns
+
+
 def _tool_definitions(value: object) -> list[dict]:
     if value is None:
         return []
@@ -309,6 +417,10 @@ def _template_kwargs(row: dict) -> dict:
     return kwargs
 
 
+def _is_multilingual_math(family: str, partition_name: str) -> bool:
+    return family == _MULTILINGUAL_V2_FAMILY and partition_name.startswith("math_")
+
+
 def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict]:
     """Convert a self-contained source row to validated Harmony chat."""
     hf_dataset_id, _, _ = NEMOTRON_SFT_V3_REPOSITORIES[family]
@@ -318,16 +430,14 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         if not messages:
             counters.pipeline.update_counter(f"{counter}/empty_messages_filtered", 1)
             return []
-        if family == _SWE_V2_FAMILY and partition_name == _SWE_V2_AGENTLESS_PARTITION:
-            for message in messages:
-                content = message.get("content")
-                if (
-                    message.get("role") == "user"
-                    and isinstance(content, str)
-                    and content.endswith(_SWE_V2_AGENTLESS_FORMAT_SUFFIX)
-                ):
-                    message["content"] = content.removesuffix(_SWE_V2_AGENTLESS_FORMAT_SUFFIX)
-                    counters.pipeline.update_counter(f"{counter}/format_suffix_removed", 1)
+        source_train_turns = _source_train_turns(row, len(messages))
+        # The source writes a missing system prompt as an empty first message, which would render as an empty turn.
+        if messages[0].get("role") == "system" and messages[0].get("content") == "":
+            messages = messages[1:]
+            if source_train_turns is not None:
+                source_train_turns = source_train_turns[1:]
+            counters.pipeline.update_counter(f"{counter}/empty_system_message_removed", 1)
+        _repair_user_prompts(messages, row, family=family, partition_name=partition_name, counter=counter)
         if family == _RESTORED_CHAT_FAMILY and partition_name == _RESTORED_CHAT_PARTITION:
             first_user = next((message for message in messages if message.get("role") == "user"), None)
             if first_user is None or not first_user.get("content"):
@@ -342,6 +452,12 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         if _has_pathological_line_repetition(source_text):
             counters.pipeline.update_counter(f"{counter}/pathological_repetition_filtered", 1)
             return []
+        if _is_multilingual_math(family, partition_name):
+            reply = next((m.get("content") for m in reversed(messages) if m.get("role") == "assistant"), None)
+            defect = multilingual_math_defect(reply or "", partition_name.removeprefix("math_"))
+            if defect is not None:
+                counters.pipeline.update_counter(f"{counter}/{defect}_filtered", 1)
+                return []
         kwargs = _template_kwargs(row)
         document = openai_chat_document(
             messages,
@@ -352,15 +468,13 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         normalized_messages = [Message.from_dict(message) for message in document["messages"]]
         validate_chat_messages(normalized_messages)
         validate_tool_definitions(kwargs.get("tools", []), normalized_messages)
-        metadata = row.get("metadata")
-        source_train_turns = metadata.get("train_turns") if isinstance(metadata, Mapping) else None
-        if source_train_turns is not None and (
-            not isinstance(source_train_turns, list)
-            or len(source_train_turns) != len(messages)
-            or any(not isinstance(value, bool) for value in source_train_turns)
-        ):
-            raise ValueError("Source train_turns must contain one boolean per source message")
         document["source_train_turns"] = source_train_turns
+        if family == _RESTORED_CHAT_FAMILY and source_train_turns is not None:
+            document[TRAIN_MESSAGES_COLUMN] = train_messages_from_source(
+                [message["role"] for message in messages],
+                source_train_turns,
+                [message["role"] for message in document["messages"]],
+            )
     except (UnicodeError, ValueError) as error:
         counters.pipeline.update_counter(f"{counter}/quarantined/{type(error).__name__}", 1)
         return []
@@ -398,7 +512,62 @@ def download_nemotron_sft_v3_step(family: str) -> StepSpec:
     )
 
 
-def _transform_chat(input_path: str, output_path: str, *, family: str, partition_name: str) -> None:
+def load_excluded_uuids(exclusion_path: str, exclusion_file: str) -> frozenset[str]:
+    """Load the `uuid` column of a parquet row list under a downloaded exclusion artifact."""
+    with open_url(prefix_join(exclusion_path, exclusion_file), "rb") as source:
+        return frozenset(pq.read_table(source, columns=[_UUID_FIELD]).column(_UUID_FIELD).to_pylist())
+
+
+def _drop_excluded_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
+    """Drop the rows whose uuid is in the excluded set held in Zephyr shared data."""
+    excluded_uuids: frozenset[str] = zephyr_worker_ctx().get_shared(_EXCLUDED_UUIDS_KEY)
+    for row in rows:
+        if row[_UUID_FIELD] in excluded_uuids:
+            counters.pipeline.update_counter("nemotron_sft_v3/excluded_uuid", 1)
+            continue
+        yield row
+
+
+def _upgrade_lean_rows(rows: Iterator[dict], _: ShardInfo) -> Iterator[dict]:
+    """Keep the Lean rows whose own proof passes on Lean v4.34.1, with the upgrade's renames.
+
+    The upgrade held in Zephyr shared data lists the rows to keep. Rows it leaves out, or whose renames do not carry
+    over into the conversation, are dropped.
+    """
+    upgrade: LeanUpgrade = zephyr_worker_ctx().get_shared(_LEAN_UPGRADE_KEY)
+    counter = "nemotron_sft_v3/lean_upgrade"
+    for row in rows:
+        uuid = row[_UUID_FIELD]
+        if uuid in upgrade.unchanged:
+            counters.pipeline.update_counter(f"{counter}/unchanged", 1)
+            yield row
+            continue
+        proof = upgrade.renamed.get(uuid)
+        if proof is None:
+            counters.pipeline.update_counter(f"{counter}/not_kept", 1)
+            continue
+        messages = upgrade_messages(_parse_messages(row.get("messages")), proof)
+        if messages is None:
+            counters.pipeline.update_counter(f"{counter}/renames_not_carried", 1)
+            continue
+        counters.pipeline.update_counter(f"{counter}/renamed", 1)
+        yield {**row, "messages": messages}
+
+
+def transform_chat(
+    input_path: str,
+    output_path: str,
+    *,
+    family: str,
+    partition_name: str,
+    excluded_uuids: frozenset[str] = frozenset(),
+    lean_upgrade: LeanUpgrade | None = None,
+) -> None:
+    """Convert one pinned partition to chat documents.
+
+    Rows whose `uuid` is in `excluded_uuids` are dropped. With `lean_upgrade`, only the rows it keeps remain, with its
+    renames carried into the conversation.
+    """
     _, _, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
     file_glob = partitions[partition_name]
     files = Dataset.from_files(prefix_join(input_path, file_glob))
@@ -409,26 +578,46 @@ def _transform_chat(input_path: str, output_path: str, *, family: str, partition
     else:
         rows = files.load_jsonl()
 
+    context = ZephyrContext(
+        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
+    )
+    if excluded_uuids:
+        context.put(_EXCLUDED_UUIDS_KEY, excluded_uuids)
+        rows = rows.map_shard(_drop_excluded_rows)
+    if lean_upgrade is not None:
+        # The upgrade holds about 280 MB of renamed proofs, so it goes to shared data rather than into the plan.
+        context.put(_LEAN_UPGRADE_KEY, lean_upgrade)
+        rows = rows.map_shard(_upgrade_lean_rows)
     pipeline = rows.flat_map(
         lambda row: row_to_chat_doc(row, family=family, partition_name=partition_name)
     ).write_parquet(
         prefix_join(output_path, "data-{shard:05d}-of-{total:05d}.parquet"),
-        schema=SOURCE_CHAT_SCHEMA,
+        schema=_source_chat_schema(family),
         skip_existing=True,
     )
-    ZephyrContext(
-        name=f"nemotron-sft-chat-{family}-{partition_name}", resources=ResourceConfig(cpu=1, ram="16g")
-    ).execute(pipeline)
+    context.execute(pipeline)
+
+
+def _source_chat_schema(family: str) -> pa.Schema:
+    return INSTRUCTION_FOLLOWING_CHAT_SCHEMA if family == _RESTORED_CHAT_FAMILY else SOURCE_CHAT_SCHEMA
 
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:
+    hash_attrs = {"family": family, "partition": partition_name, "version": TRANSFORM_VERSION}
+    if repair_version := _PARTITION_REPAIR_VERSIONS.get((family, partition_name)):
+        hash_attrs["repair_version"] = repair_version
+    if _is_multilingual_math(family, partition_name):
+        hash_attrs["math_reply_filter"] = MULTILINGUAL_MATH_FILTER_VERSION
+    # Re-key only the family whose rows carry train_turns, so its outputs gain train_messages.
+    if family == _RESTORED_CHAT_FAMILY:
+        hash_attrs[TRAIN_MESSAGES_COLUMN] = TRAIN_MESSAGES_VERSION
     return StepSpec(
         name=f"processed-chat/nemotron_sft_v3/{family}/{partition_name}",
         deps=[download],
-        fn=lambda output_path: _transform_chat(
+        fn=lambda output_path: transform_chat(
             download.output_path, output_path, family=family, partition_name=partition_name
         ),
-        hash_attrs={"family": family, "partition": partition_name, "version": TRANSFORM_VERSION},
+        hash_attrs=hash_attrs,
     )
 
 
@@ -455,7 +644,7 @@ def nemotron_sft_v3_chat_normalize_steps() -> dict[str, tuple[StepSpec, ...]]:
             normalized = normalize_chat_step(
                 name=f"normalized-chat/nemotron_sft_v3/{family}/{partition_name}",
                 download=processed,
-                output_schema=SOURCE_CHAT_SCHEMA,
+                output_schema=_source_chat_schema(family),
             )
             steps[f"nemotron_sft_v3/{family}/{partition_name}"] = *inputs, processed, normalized
     return steps

@@ -37,9 +37,11 @@ from skyrl_train.inference_engines.utils import (
 from skyrl_train.models.grug_moe import GRUG_MOE_ARCHITECTURE, GRUG_MOE_MODEL_TYPE
 from skyrl_train.env_vars import (
     DEFAULT_RUNAI_STREAMER_LOG_TO_STDERR,
+    DEFAULT_RUNAI_STREAMER_NO_BOTO3_SESSION,
     DEFAULT_RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS,
     EnvVarScope,
     RUNAI_STREAMER_LOG_TO_STDERR_ENV,
+    RUNAI_STREAMER_NO_BOTO3_SESSION_ENV,
     RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS_ENV,
     NCCL_BUFFER_SIZE_ENV_VAR,
     VLLM_USE_V2_MODEL_RUNNER_ENV,
@@ -188,17 +190,21 @@ def _reserve_engine_rendezvous(
     placement_group,
     bundle_index: int,
     data_parallel_size: int,
-    allocated_ports: set[int],
+    allocated_ports: dict[str, set[int]],
 ) -> ReservedRendezvousPorts | None:
     if data_parallel_size == 1:
         return None
+    (address,) = get_pg_bundle_node_ips(placement_group, [bundle_index])
+    node_ports = allocated_ports.setdefault(address, set())
     rendezvous = reserve_rendezvous_ports(
         placement_group,
         bundle_index,
         port_count=1 + VLLM_DATA_PARALLEL_MASTER_PORT_COUNT,
-        excluded_ports=allocated_ports,
+        excluded_ports=node_ports,
     )
-    allocated_ports.update(rendezvous.ports)
+    assert rendezvous.address == address, "Rendezvous reservation moved away from its placement-group node"
+    node_ports.update(rendezvous.ports)
+    logger.info("Reserved vLLM DP rendezvous on {}: {}", address, rendezvous.ports)
     return rendezvous
 
 
@@ -248,9 +254,9 @@ def _build_inference_engine_runtime_env(
     """Forward managed inference settings into each vLLM engine actor.
 
     This covers NCCL diagnostics, the policy's weight-sync buffer size, and batch
-    invariance. Selected-ID scoring also forces the V1 model runner. RunAI-backed engines receive conservative
-    S3 stall tolerance and stderr diagnostics. Returns ``None`` when no managed
-    or derived settings apply.
+    invariance. Selected-ID scoring also forces the V1 model runner. RunAI
+    engines default to boto3 credentials, a longer S3 timeout and stderr
+    diagnostics. Returns ``None`` when no managed or derived settings apply.
     """
     passthrough = set(_NCCL_FR_ENV_PASSTHROUGH) | set(managed_environment_names(EnvVarScope.INFERENCE_WORKER))
     env_vars = {key: os.environ[key] for key in passthrough if key in os.environ}
@@ -261,6 +267,9 @@ def _build_inference_engine_runtime_env(
         # Set this before actor import so the EngineCore and TP workers agree.
         env_vars[VLLM_USE_V2_MODEL_RUNNER_ENV] = "0"
     if runai_streamer_enabled:
+        # Iris supplies S3 credentials via credential_process, which RunAI's
+        # native credential chain skips. The boto3 session resolves the profile.
+        env_vars.setdefault(RUNAI_STREAMER_NO_BOTO3_SESSION_ENV, DEFAULT_RUNAI_STREAMER_NO_BOTO3_SESSION)
         # RunAI 0.16.x defaults the S3 low-throughput interval to one second;
         # the bundled AWS CRT raises that to only three seconds. A ten-second
         # interval tolerates brief object-store stalls while leaving the whole-
@@ -363,10 +372,10 @@ class RayWrappedInferenceEngine(InferenceEngineInterface):
         return await self.inference_engine_actor.sleep.remote(*args, **kwargs)
 
     async def init_weight_update_communicator(
-        self, master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing: bool = False
+        self, master_addr, master_port, rank_offset, world_size, group_name, backend
     ):
         return await self.inference_engine_actor.init_weight_update_communicator.remote(
-            master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing
+            master_addr, master_port, rank_offset, world_size, group_name, backend
         )
 
     async def update_named_weights(self, request: NamedWeightsUpdateRequest):
@@ -470,10 +479,10 @@ def create_ray_wrapped_inference_engines_with_retry(
 ) -> List[InferenceEngineInterface]:
     """Retry a failed remote vLLM actor gang within one startup deadline.
 
-    RunAI's S3 streamer reports a transient object-store read failure only after
-    the EngineCore processes have exited, so the parent sees an ``ActorDiedError``
-    without the underlying status code. A data-parallel pool must restart as a
-    gang: retrying one rank would leave it on a different coordinator generation.
+    An EngineCore rendezvous collision or transient S3 read failure can reach
+    the parent as an ``ActorDiedError`` after the subprocess has exited. A
+    data-parallel pool must restart as a gang: retrying one rank would leave it
+    on a different coordinator generation.
     """
     started = time.monotonic()
 
@@ -781,7 +790,7 @@ def create_ray_wrapped_inference_engines(
             _release_node_local_gang([], per_engine_pgs)
             raise
 
-    allocated_rendezvous_ports: set[int] = set()
+    allocated_rendezvous_ports: dict[str, set[int]] = {}
     for i in range(num_inference_engines):
         if placement_mode is EnginePlacementMode.PER_ENGINE:
             engine_pg = per_engine_pgs[i]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,15 +14,18 @@ import pytest
 import yaml
 from finestore.rl.run_records import read_attempt
 from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.distributed_lock import create_lock
 from iris.cluster.client.job_info import JobInfo, get_job_info, set_job_info
 from iris.cluster.types import JobName
 from omegaconf import OmegaConf
 from safetensors.numpy import save
 
+from skyrl_train.hf_export_schema import ExportFailed
+
 from cloud.iris import export_hf_checkpoint, hf_model_cache, launch, task_runtime
 from cloud.iris.artifacts import CHECKPOINT_MARKER_FILENAME
 from cloud.iris.task_runtime import prepare_draft_model
-from marinskyrl.speculative_decoding import SpeculatorModelConfig
+from marinskyrl.speculative_decoding import DraftModelConfig
 from cloud.iris.hf_model_cache import HuggingFaceSnapshot, load_model_manifest
 from cloud.iris.launch import LaunchOutcome, LaunchState, execute_launch
 from cloud.iris.launch_config import load_launch_config
@@ -32,9 +36,9 @@ from iris.resources.state import JobState
 from rigging.timing import Timestamp
 from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, HF_EXPORT_REQUEST_FILENAME, policy_export_path
 from skyrl_train.trainer import RayPPOTrainer
-from skyrl_train.checkpoint_listing import ROLLOUT_STATE_FILENAME
-from skyrl_train.hf_export import write_hf_export_request
-from skyrl_train.hf_export_schema import HFExportRequest, TRAINER_STATE_FILENAME
+from skyrl_train.checkpoint_listing import ROLLOUT_STATE_FILENAME, cleanup_old_checkpoints
+from skyrl_train.hf_export import score_export_lease_path, write_hf_export_request
+from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus, TRAINER_STATE_FILENAME
 
 
 @dataclass
@@ -146,6 +150,7 @@ class LocalLaunchBackend:
     outcome: LaunchOutcome = LaunchOutcome("/user/training", "succeeded", 0)
     checkpoint_marker: str | None = "3\n"
     export_step: int = 3
+    export_fails: bool = False
 
     def validate(self, _config_path: Path) -> None:
         raise AssertionError("this lifecycle test submits training")
@@ -162,12 +167,17 @@ class LocalLaunchBackend:
             (checkpoint_root / CHECKPOINT_MARKER_FILENAME).write_text(self.checkpoint_marker)
         status = SimpleNamespace(
             state=JobState(self.outcome.job_state),
+            tasks=(),
+            error_message="",
+            exit_code=self.outcome.exit_code,
             started_at=Timestamp.from_seconds(datetime(2026, 11, 7, 1, tzinfo=timezone.utc).timestamp()),
             finished_at=Timestamp.from_seconds(datetime(2026, 11, 7, 2, tzinfo=timezone.utc).timestamp()),
         )
         return supervise_iris_job(SimpleNamespace(job_id=self.outcome.job_id, wait=lambda **_kwargs: status))
 
     def export_terminal_policy(self, config_path: Path) -> None:
+        if self.export_fails:
+            raise ExportFailed("Hub job did not finish")
         config = yaml.safe_load(config_path.read_text())
         checkpoint_root = config["artifacts"]["checkpoint_root"]
         assert (Path(checkpoint_root) / CHECKPOINT_MARKER_FILENAME).read_text().strip() == "3"
@@ -180,17 +190,18 @@ class LocalLaunchBackend:
 
 
 @pytest.mark.parametrize(
-    "export_hf,outcome,own_tokenizer",
+    "export_hf,outcome,own_tokenizer,export_fails",
     [
-        (None, LaunchOutcome("/user/training", "succeeded", 0), False),
-        (True, LaunchOutcome("/user/training", "succeeded", 0), False),
-        (True, LaunchOutcome("/user/training", "succeeded", 0), True),
-        (None, LaunchOutcome("/user/training", "failed", 1), False),
+        (None, LaunchOutcome("/user/training", "succeeded", 0), False, False),
+        (True, LaunchOutcome("/user/training", "succeeded", 0), False, False),
+        (True, LaunchOutcome("/user/training", "succeeded", 0), True, False),
+        (None, LaunchOutcome("/user/training", "failed", 1), False, False),
+        (True, LaunchOutcome("/user/training", "succeeded", 0), False, True),
     ],
-    ids=["default-native", "explicit-hf", "embedded-tokenizer-hf", "failed-native"],
+    ids=["default-native", "explicit-hf", "embedded-tokenizer-hf", "failed-native", "failed-hub"],
 )
 def test_launch_persists_attempt_result_and_exports_only_on_opt_in(
-    tmp_path: Path, export_hf: bool | None, outcome, own_tokenizer: bool
+    tmp_path: Path, export_hf: bool | None, outcome, own_tokenizer: bool, export_fails: bool
 ):
     path = _config_path(tmp_path)
     config = yaml.safe_load(path.read_text())
@@ -202,7 +213,7 @@ def test_launch_persists_attempt_result_and_exports_only_on_opt_in(
         config["inputs"]["model"].update(tokenizer_uri=None, tokenizer_revision=None)
     config["skyrl"]["trainer"].update(max_steps=3, eval_interval=3, ckpt_interval=3)
     path.write_text(yaml.safe_dump(config))
-    backend = LocalLaunchBackend(outcome=outcome)
+    backend = LocalLaunchBackend(outcome=outcome, export_fails=export_fails)
 
     result = execute_launch(path, backend=backend)
     saved = read_attempt(str(tmp_path / "exports"), "attempt-1")
@@ -218,6 +229,11 @@ def test_launch_persists_attempt_result_and_exports_only_on_opt_in(
         assert attempt["result"]["failure"] == "Iris job reached failed"
         assert not (tmp_path / "terminal.json").exists()
         assert backend.export_jobs == []
+        return
+    if export_fails:
+        assert result.state is LaunchState.FAILED and attempt["result"]["state"] == "failed"
+        assert attempt["result"]["failure"] == "Terminal policy export failed: Hub job did not finish"
+        assert not (tmp_path / "terminal.json").exists()
         return
     assert result.state is LaunchState.SUCCEEDED
     terminal = json.loads((tmp_path / "terminal.json").read_text())
@@ -264,21 +280,24 @@ class RetentionCase:
     marker: str | None = "3"
     expected_marker: str | None = "3"
     pending_exports: tuple[int, ...] = ()
+    scoring_leases: bool = False
     inventory_error: bool = False
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param(RetentionCase((1,), export_hf=True, expected_marker="1"), id="best-after-export"),
-    pytest.param(RetentionCase((1, 2), keep_every=2, expected_marker="2"), id="periodic-newer-than-best"),
-    pytest.param(RetentionCase((1, 3), keep_every=1, missing_rollout_step=2), id="missing-rollout"),
-    pytest.param(RetentionCase((2,), keep_every=2, best_format="hf", expected_marker="2"), id="hf-with-periodic"),
-    pytest.param(RetentionCase((3,), best_format=None), id="no-winner"),
-    pytest.param(RetentionCase((2, 3), retention="latest", keep_every=2, best_format=None), id="latest"),
+    pytest.param(RetentionCase((1, 4), export_hf=True, expected_marker="1"), id="best-after-export"),
+    pytest.param(RetentionCase((1, 2, 4), keep_every=2, expected_marker="2"), id="periodic-newer-than-best"),
+    pytest.param(RetentionCase((1, 3, 4), keep_every=1, missing_rollout_step=2), id="missing-rollout"),
+    pytest.param(RetentionCase((2, 4), keep_every=2, best_format="hf", expected_marker="2"), id="hf-with-periodic"),
+    pytest.param(RetentionCase((3, 4), best_format=None), id="no-winner"),
+    pytest.param(RetentionCase((2, 3, 4), retention="latest", keep_every=2, best_format=None), id="latest"),
     pytest.param(RetentionCase((1, 2, 3, 4), retention=None), id="legacy-config"),
     pytest.param(RetentionCase((1, 2, 3, 4), job_state="failed"), id="failed"),
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker=None, expected_marker=None), id="no-marker"),
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker="invalid", expected_marker="invalid"), id="unreadable-marker"),
     pytest.param(RetentionCase((1, 2, 4), pending_exports=(2, 4), expected_marker="2"), id="pending-exports"),
+    pytest.param(RetentionCase((1, 2), pending_exports=(1,), marker="4", expected_marker="2", scoring_leases=True),
+                 id="scoring-leases"),
     pytest.param(
         RetentionCase((1, 2, 3, 4), keep_every=2, best_format="hf", inventory_error=True),
         id="checkpoint-storage-error",
@@ -309,11 +328,20 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
             write_hf_export_request(HFExportRequest.from_trainer(
                 training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=training.artifacts.export_root
             ))
+        if case.scoring_leases:
+            (root / "global_step_3" / "score_export.json").write_text('{"worker_id":"abandoned","timestamp":0}')
+            legacy_output = root.parent / "checkpoint-scores" / "old-attempt" / "exports"
+            legacy = HFExportRequest.from_trainer(
+                training.skyrl.trainer, step=3, checkpoint_root=str(root), export_root=str(legacy_output)
+            ).with_status(HFExportStatus.IN_PROGRESS, timeout=120)
+            os.utime(write_hf_export_request(legacy), (0, 0))
+            lease = create_lock(score_export_lease_path(str(root / "global_step_2")))
+            assert lease.try_acquire()
     if case.inventory_error:
         listing = launch.checkpoint_io.list_dir
 
         def fail_first_listing(checkpoint_path):
-            if checkpoint_path == str(root):
+            if checkpoint_path == str(root) and Path(config["artifacts"]["terminal_manifest_uri"]).exists():
                 monkeypatch.setattr(launch.checkpoint_io, "list_dir", listing)
                 raise OSError("checkpoint storage unavailable")
             return listing(checkpoint_path)
@@ -336,6 +364,13 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
     assert (marker.read_text().strip() if marker.exists() else None) == case.expected_marker
     if case.export_hf:
         assert result.model is not None and result.model.global_step == 1
+    if case.scoring_leases:
+        # The cleanup snapshot can precede acquisition of the scoring lease.
+        cleanup_old_checkpoints(str(root), 0, {1}, latest_step=2)
+        assert (root / "global_step_2").exists()
+        lease.release()
+        launch.main(["iris", "retain-checkpoints", "--config", str(path)])
+        assert {path.name for path in root.glob("global_step_*")} == {"global_step_1"}
 
 
 def test_checkpoint_export_launch_preserves_training_checkpoints(completed_run_checkpoints, tmp_path):
@@ -410,7 +445,7 @@ def test_launch_publishes_the_selected_best_policy(completed_run_checkpoints, tm
         assert result.model is not None and result.model.global_step == 0
         assert (terminal_model["global_step"], terminal_model["policy_export_uri"]) == (0, initializer_uri)
         assert terminal_model["tokenizer_uri"] == config["inputs"]["model"]["tokenizer_uri"]
-        assert not list(checkpoint_root.glob("global_step_*"))
+        assert {path.name for path in checkpoint_root.glob("global_step_*")} == {"global_step_4"}
         assert not (checkpoint_root / CHECKPOINT_MARKER_FILENAME).exists()
     else:
         assert terminal_model is result.model is None
@@ -606,7 +641,7 @@ def test_hub_draft_is_mirrored_and_rewritten_before_gpu_submission(tmp_path, mon
     class DraftBackend(RecordingBackend):
         def launch(self, config_path):
             resolved = yaml.safe_load(config_path.read_text())
-            draft = SpeculatorModelConfig.from_mapping(
+            draft = DraftModelConfig.from_mapping(
                 resolved["skyrl"]["generator"]["speculative_decoding"]["model"], context="draft"
             )
             manifest = load_model_manifest(draft.source_uri)

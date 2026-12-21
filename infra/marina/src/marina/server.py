@@ -18,6 +18,7 @@ admits only GET and HEAD routes for applets whose stored mode is public, includi
 the named hosts it is configured to resolve.
 """
 
+import gzip
 import html
 import mimetypes
 import os
@@ -27,9 +28,11 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from email.utils import format_datetime
 from enum import StrEnum
 from typing import Literal
 from urllib.parse import urlencode, urlparse
+from xml.etree import ElementTree as ET
 
 import httpx
 import sqlalchemy
@@ -61,30 +64,47 @@ from marina.applets import (
     AppletMode,
     AppletNotFound,
     AppletPackage,
+    AppletRelease,
     AppletRuntime,
     AppletStore,
     IndexFallback,
     InvalidQuery,
     PublishResult,
     QueryLimitExceeded,
+    applet_revision_path,
     read_applet_package,
     validate_backend_import,
 )
-from marina.auth import build_policy, identity_for
+from marina.auth import (
+    CF_ACCESS_SERVICE_TOKENS_ENV,
+    CfAccessConfig,
+    build_policy,
+    identity_for,
+    parse_cf_access_service_tokens,
+)
 from marina.db import DatabaseSpec, database_from_env
 from marina.host_bindings import normalize_hostname
+from marina.http_encoding import API_GZIP_MIN_BYTES, accepts_encoding
 from marina.mcp import marina_mcp
 from marina.runtime import RuntimeConfig, load_runtime_config
 
 INDEX_FILE = "index.html"
 DIRECTORY_PAGE_SIZE = 50
 DIRECTORY_CACHE_CONTROL = "private, no-store"
+RSS_PATH = "/rss.xml"
+RSS_MEDIA_TYPE = "application/rss+xml"
+RSS_RELEASE_LIMIT = 50
+RSS_TITLE = "Marina app releases"
+# TOML string escapes can produce characters that XML 1.0 cannot represent.
+INVALID_XML_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 # A file committed as `x.gz` is served at `x` with a Content-Encoding header, so a large
 # static asset can live in the repository compressed.
 PRECOMPRESSED_SUFFIX = ".gz"
-CLOUD_RUN_SERVICE_ENV = "K_SERVICE"
 DATA_ROOT_ENV = "MARINA_DATA_ROOT"
-IAP_AUDIENCE_ENV = "MARINA_IAP_AUDIENCE"
+CF_ACCESS_TEAM_DOMAIN_ENV = "MARINA_CF_ACCESS_TEAM_DOMAIN"
+CF_ACCESS_AUDIENCE_ENV = "MARINA_CF_ACCESS_AUDIENCE"
+CF_ACCESS_ALLOWED_DOMAINS_ENV = "MARINA_CF_ACCESS_ALLOWED_DOMAINS"
+REQUIRE_REGISTERED_APPS_ENV = "MARINA_REQUIRE_REGISTERED_APPS"
 # `host=app,host=app`: a vanity host that used to be one app's own origin (echo.oa.dev).
 # Legacy API paths keep serving that app; pages redirect into its canonical prefix.
 HOST_APPS_ENV = "MARINA_HOST_APPS"
@@ -122,19 +142,47 @@ class MarinaSurface(StrEnum):
     PUBLIC_APPLETS = "public_applets"
 
 
+def _parse_bool_env(raw: str, env_name: str) -> bool:
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes"}:
+        return True
+    if normalized in {"0", "false", "no"}:
+        return False
+    raise ValueError(f"{env_name} must be a boolean (true/false), got {raw!r}")
+
+
+def _cf_access_from_env() -> CfAccessConfig | None:
+    team_domain = (os.environ.get(CF_ACCESS_TEAM_DOMAIN_ENV) or "").strip()
+    audience = (os.environ.get(CF_ACCESS_AUDIENCE_ENV) or "").strip()
+    raw_domains = (os.environ.get(CF_ACCESS_ALLOWED_DOMAINS_ENV) or "").strip()
+    raw_tokens = (os.environ.get(CF_ACCESS_SERVICE_TOKENS_ENV) or "").strip()
+    if not any((team_domain, audience, raw_domains, raw_tokens)):
+        return None
+    if not team_domain or not audience:
+        raise ValueError(f"{CF_ACCESS_TEAM_DOMAIN_ENV} and {CF_ACCESS_AUDIENCE_ENV} must both be set")
+    allowed_domains = frozenset(item.strip().lower().lstrip("@") for item in raw_domains.split(",") if item.strip())
+    service_tokens = parse_cf_access_service_tokens(raw_tokens, CF_ACCESS_SERVICE_TOKENS_ENV)
+    return CfAccessConfig(
+        team_domain=team_domain,
+        audience=audience,
+        allowed_domains=allowed_domains,
+        service_tokens=service_tokens,
+    )
+
+
 @dataclass(frozen=True)
 class MarinaConfig:
-    # An fsspec URL (gs://bucket/prefix or a local directory) holding one directory per app.
+    # An fsspec URL (s3://bucket/prefix or a local directory) holding one directory per app.
     data_root: str
-    # The IAP JWT audience for this service; None admits loopback callers only.
-    iap_audience: str | None
+    # Cloudflare Access JWT verification settings; None for loopback-only local development.
+    cf_access: CfAccessConfig | None = None
     # Without a database, only kernel routes are available.
     database: DatabaseSpec | None = None
     # Legacy hosts assigned to one app, by host name.
     host_apps: dict[str, str] = field(default_factory=dict)
     # Scheme and host the aliased hosts redirect to, e.g. https://marina.oa.dev.
     canonical_origin: str | None = None
-    # A separate IAP-gated origin that exposes only /a/* applet routes.
+    # A separate authenticated origin that exposes only /a/* applet routes.
     applet_origin: str | None = None
     # An unauthenticated origin that exposes GET/HEAD routes for public applets only.
     public_applet_origin: str | None = None
@@ -146,9 +194,13 @@ class MarinaConfig:
     require_registered_apps: bool = False
     local_publisher: str | None = None
 
+    @property
+    def has_edge_auth(self) -> bool:
+        return self.cf_access is not None
+
     @classmethod
     def from_env(cls) -> "MarinaConfig":
-        """Resolve process configuration and require IAP on the authenticated Cloud Run surface."""
+        """Resolve process configuration from the environment."""
         data_root = os.environ.get(DATA_ROOT_ENV)
         if not data_root:
             raise ValueError(f"{DATA_ROOT_ENV} is not set")
@@ -156,13 +208,16 @@ class MarinaConfig:
             surface = MarinaSurface(os.environ.get(MARINA_SURFACE_ENV, MarinaSurface.AUTHENTICATED))
         except ValueError as error:
             raise ValueError(f"{MARINA_SURFACE_ENV} must be authenticated or public_applets") from error
-        audience = os.environ.get(IAP_AUDIENCE_ENV) or None
-        if os.environ.get(CLOUD_RUN_SERVICE_ENV) and not audience and surface is MarinaSurface.AUTHENTICATED:
-            raise ValueError(f"{IAP_AUDIENCE_ENV} must be set when running on Cloud Run")
+        cf_access = _cf_access_from_env()
+        raw_require_registered = os.environ.get(REQUIRE_REGISTERED_APPS_ENV)
+        if raw_require_registered is not None and raw_require_registered.strip():
+            require_registered_apps = _parse_bool_env(raw_require_registered, REQUIRE_REGISTERED_APPS_ENV)
+        else:
+            require_registered_apps = False
         return cls(
             data_root=data_root,
-            iap_audience=audience,
-            database=database_from_env(os.environ),
+            cf_access=cf_access,
+            database=database_from_env(),
             host_apps=parse_host_mapping(os.environ.get(HOST_APPS_ENV, ""), HOST_APPS_ENV),
             canonical_origin=(os.environ.get(CANONICAL_ORIGIN_ENV) or "").rstrip("/") or None,
             applet_origin=(os.environ.get(APPLET_ORIGIN_ENV) or "").rstrip("/") or None,
@@ -182,8 +237,7 @@ class MarinaConfig:
                 else None
             ),
             runtime=load_runtime_config(),
-            require_registered_apps=bool(os.environ.get(CLOUD_RUN_SERVICE_ENV))
-            and surface is MarinaSurface.AUTHENTICATED,
+            require_registered_apps=require_registered_apps,
         )
 
 
@@ -258,7 +312,7 @@ def public_applet_surface(app: ASGIApp) -> ASGIApp:
     return serve
 
 
-def validate_agent_panel(service: AgentPanelService | None, iap_audience: str | None) -> None:
+def validate_agent_panel(service: AgentPanelService | None, edge_auth: bool) -> None:
     """Reject origins that cannot safely receive credentialed browser requests."""
     if service is None:
         return
@@ -277,7 +331,7 @@ def validate_agent_panel(service: AgentPanelService | None, iap_audience: str | 
         raise ValueError(f"{AGENT_ORIGIN_ENV} must be an absolute HTTP origin without a path")
     if parsed.scheme == "https":
         return
-    if iap_audience is not None or parsed.hostname not in {"127.0.0.1", "::1"}:
+    if edge_auth or parsed.hostname not in {"127.0.0.1", "::1"}:
         raise ValueError(f"{AGENT_ORIGIN_ENV} must use HTTPS outside a loopback development kernel")
 
 
@@ -351,22 +405,6 @@ def applet_directory(
     ]
 
 
-def accepts_encoding(header: str, encoding: str) -> bool:
-    """Whether an HTTP Accept-Encoding value permits one named encoding."""
-    qualities: dict[str, float] = {}
-    for item in header.split(","):
-        name, *parameters = item.split(";")
-        name = name.strip().lower()
-        if name not in {encoding.lower(), "*"}:
-            continue
-        quality = next((value for value in parameters if value.strip().lower().startswith("q=")), "q=1")
-        try:
-            qualities[name] = float(quality.split("=", 1)[1])
-        except ValueError:
-            qualities[name] = 0
-    return qualities.get(encoding.lower(), qualities.get("*", 0)) > 0
-
-
 def index_fallback(accept: str) -> IndexFallback:
     accepted = {item.split(";", 1)[0].strip().lower() for item in accept.split(",")}
     if "text/html" in accepted:
@@ -395,6 +433,28 @@ def directory_url(sort: str, order: str, page: int = 1) -> str:
     return "/?" + html.escape(urlencode({"sort": sort, "order": order, "page": page}))
 
 
+def release_feed(releases: list[AppletRelease], origin: str, applet_origin: str) -> bytes:
+    rss = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(rss, "channel")
+    ET.SubElement(channel, "title").text = RSS_TITLE
+    ET.SubElement(channel, "link").text = f"{origin}/"
+    ET.SubElement(channel, "description").text = "Recent app releases on Marina."
+    for release in releases:
+        link = (
+            f"{origin}/{release.name}/"
+            if release.name
+            else applet_origin + applet_revision_path(release.applet_id, release.version)
+        )
+        item = ET.SubElement(channel, "item")
+        title = INVALID_XML_CHARACTERS.sub("", release.title)
+        ET.SubElement(item, "title").text = f"{title} (v{release.version})"
+        ET.SubElement(item, "link").text = link
+        ET.SubElement(item, "guid", isPermaLink="false").text = f"marina:{release.applet_id}:{release.version}"
+        ET.SubElement(item, "pubDate").text = format_datetime(release.published_at.astimezone(UTC), usegmt=True)
+        ET.SubElement(item, "description").text = html.escape(INVALID_XML_CHARACTERS.sub("", release.description))
+    return ET.tostring(rss, encoding="utf-8", xml_declaration=True)
+
+
 def landing_page(
     entries: list[dict[str, object]],
     sort: Literal["name", "released"] = "released",
@@ -416,12 +476,12 @@ def landing_page(
         released = datetime.fromisoformat(str(app["published_at"])).astimezone(UTC)
         rows.append(
             f'<tr><td><a class="app-name" href="{html.escape(str(app["path"]))}">'
-            f'{html.escape(str(app["title"]))}</a>'
+            f"{html.escape(str(app['title']))}</a>"
             f'<p class="description">{html.escape(str(app["description"]))}</p></td>'
             f'<td class="released"><time datetime="{released.isoformat()}">'
-            f'{released.strftime("%Y-%m-%d %H:%M")}</time></td>'
+            f"{released.strftime('%Y-%m-%d %H:%M')}</time></td>"
             f'<td class="version">v{app["version"]}</td>'
-            f'<td>{html.escape(str(app["mode"]))}</td>'
+            f"<td>{html.escape(str(app['mode']))}</td>"
             f'<td class="publisher">{html.escape(str(app["published_by"]))}</td></tr>'
         )
     headings = []
@@ -462,10 +522,12 @@ def landing_page(
     )
     count = f"Showing {start + 1}&ndash;{min(start + DIRECTORY_PAGE_SIZE, total)} of {total} apps" if total else "0 apps"
     return (
-        """<!doctype html>
+        f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Marina — Apps</title>
-<style>
+<link rel="alternate" type="{RSS_MEDIA_TYPE}" title="{RSS_TITLE}" href="{RSS_PATH}">
+"""
+        """<style>
 :root { color-scheme: light dark; --ink:#17181c; --paper:#fcfbf8; --panel:#fff;
   --edge:#e2ded2; --muted:#6d6a60; --mark:#1f5c4a; }
 * { box-sizing:border-box; }
@@ -506,7 +568,7 @@ td:first-child { width:52%; min-width:16rem; }
 </style></head><body><header><a class="wordmark" href="/">Marina</a></header>
 <main><div class="list-heading"><h1>All apps</h1><span class="count">"""
         + count
-        + '</span></div><p class="intro">Your team&#39;s tools, together in Marina.</p>'
+        + f'</span></div><p class="intro"><a href="{RSS_PATH}">RSS feed for app releases</a></p>'
         + directory
         + pagination
         + "</main></body></html>"
@@ -613,20 +675,36 @@ async def call_applet_api(app: ASGIApp, request: Request, path: str) -> Response
         for name, value in request.headers.items()
         if name.lower() not in {"content-length", "host", "transfer-encoding"}
     }
+    headers.setdefault("accept-encoding", "identity")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://applet") as client:
-        response = await client.request(
+        async with client.stream(
             request.method,
             f"/{path}",
             params=request.query_params,
             headers=headers,
             content=await request.body(),
-        )
+        ) as response:
+            body = b"".join([chunk async for chunk in response.aiter_raw()])
     forwarded = {
         name: value
         for name, value in response.headers.items()
-        if name.lower() not in {"content-length", "content-encoding", "transfer-encoding", "connection"}
+        if name not in {"content-length", "transfer-encoding", "connection"}
     }
-    return Response(response.content, status_code=response.status_code, headers=forwarded)
+    cache_directives = {value.strip().lower() for value in forwarded.get("cache-control", "").split(",")}
+    can_transform = (
+        response.status_code != 206
+        and not {"content-range", "content-encoding", "content-digest", "repr-digest", "content-md5"} & forwarded.keys()
+        and ("etag" not in forwarded or forwarded["etag"].startswith("W/"))
+        and "no-transform" not in cache_directives
+    )
+    if can_transform and (len(body) > API_GZIP_MIN_BYTES or response.status_code == 304):
+        vary = forwarded.get("vary", "")
+        if not {"accept-encoding", "*"}.intersection(value.strip().lower() for value in vary.split(",")):
+            forwarded["vary"] = ", ".join(filter(None, (vary, "Accept-Encoding")))
+        if len(body) > API_GZIP_MIN_BYTES and accepts_encoding(headers["accept-encoding"], "gzip"):
+            body = await run_in_threadpool(gzip.compress, body, compresslevel=6, mtime=0)
+            forwarded["content-encoding"] = "gzip"
+    return Response(body, status_code=response.status_code, headers=forwarded)
 
 
 async def uploaded_applet_package(request: Request) -> AppletPackage:
@@ -707,18 +785,26 @@ def validate_applet_origin(origin: str | None, environment_name: str) -> None:
 
 
 def create_app(config: MarinaConfig) -> ASGIApp:
-    validate_agent_panel(config.agent_panel, config.iap_audience)
+    validate_agent_panel(config.agent_panel, config.has_edge_auth)
     validate_applet_origin(config.applet_origin, APPLET_ORIGIN_ENV)
     validate_applet_origin(config.public_applet_origin, PUBLIC_APPLET_ORIGIN_ENV)
     applet_store = AppletStore(config.database) if config.database is not None else None
-    applet_runtime = AppletRuntime(applet_store, config.data_root) if applet_store is not None else None
+    applet_runtime = (
+        AppletRuntime(
+            applet_store,
+            config.data_root,
+            assume_applet_role=config.surface is not MarinaSurface.PUBLIC_APPLETS,
+        )
+        if applet_store is not None
+        else None
+    )
     if config.require_registered_apps:
         if applet_store is None:
             raise ValueError("Runtime cutover requires the application registry")
         config.runtime.require_registrations({app.name: app.id for app in applet_store.active_applets() if app.name})
-    if config.local_publisher is not None and config.iap_audience is not None:
+    if config.local_publisher is not None and config.has_edge_auth:
         raise ValueError("A local publisher is available only to a loopback operator kernel")
-    policy = build_policy(config.iap_audience)
+    policy = build_policy(config.cf_access)
     providers = (
         []
         if applet_store is None or applet_runtime is None
@@ -899,6 +985,18 @@ def create_app(config: MarinaConfig) -> ASGIApp:
             headers={"Cache-Control": DIRECTORY_CACHE_CONTROL},
         )
 
+    @api.get(RSS_PATH, include_in_schema=False)
+    @requires_auth
+    def app_release_feed(request: Request) -> Response:
+        origin = (config.canonical_origin or str(request.base_url)).rstrip("/")
+        applet_origin = (config.applet_origin or origin).rstrip("/")
+        releases = applet_store.recent_releases(RSS_RELEASE_LIMIT) if applet_store is not None else []
+        return Response(
+            release_feed(releases, origin, applet_origin),
+            media_type=RSS_MEDIA_TYPE,
+            headers={"Cache-Control": DIRECTORY_CACHE_CONTROL},
+        )
+
     @api.post("/api/marina/applets")
     @requires_auth
     async def publish_applet(request: Request, mode: AppletMode = AppletMode.PRIVATE) -> JSONResponse:
@@ -931,7 +1029,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
         try:
             publisher = config.local_publisher or identity_for(request, policy).user_id
             validate_release(package, applet_id)
-            operators = config.applet_operators | ({publisher} if config.iap_audience is None else set())
+            operators = config.applet_operators | ({publisher} if not config.has_edge_auth else set())
             published = await run_in_threadpool(
                 applet_store.publish,
                 package,
@@ -1092,7 +1190,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
         except AppletNotFound as error:
             raise HTTPException(status_code=404, detail="applet not found") from error
         return RedirectResponse(
-            f"/a/{applet_id}/v/{version}/",
+            applet_revision_path(applet_id, version),
             status_code=307,
             headers={"Cache-Control": "no-cache"},
         )

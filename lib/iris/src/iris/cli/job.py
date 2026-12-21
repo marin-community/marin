@@ -5,7 +5,7 @@
 
 Usage:
     iris --config cluster.yaml job run -- python train.py --epochs 10
-    iris --config cluster.yaml job run --tpu v5litepod-16 -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    iris --config cluster.yaml job run --tpu v5litepod-16 -- python train.py
 """
 
 import difflib
@@ -27,9 +27,10 @@ from rigging.secrets import SecretBehavior, resolve_secret_spec
 from rigging.timing import Duration, Timestamp
 from tabulate import tabulate
 
-from iris.cli.connect import iris_client_for_ctx, require_controller_url
+from iris.cli.connect import format_cluster_flag, iris_client_for_ctx, require_controller_url
 from iris.cli.logs import echo_workload_logs, workload_log_options
 from iris.cli.targets import collect_resource_ids
+from iris.cli.tracking import description_option, tracking_options
 from iris.client.client import IrisClient, JobFailedError
 from iris.client.workload import JobStatus, TaskStatus
 from iris.cluster.constraints import (
@@ -48,6 +49,12 @@ from iris.cluster.constraints import (
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_level
 from iris.cluster.redaction import redact_submit_argv
+from iris.cluster.secrets import (
+    IRIS_ENABLE_INSECURE_SECRET_ENV,
+    InsecureSecretError,
+    format_insecure_secret_error,
+    insecure_secret_enabled,
+)
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
     CoschedulingConfig,
@@ -58,6 +65,7 @@ from iris.cluster.types import (
     gpu_device,
     tpu_device,
 )
+from iris.preemption import MAX_RPC_TERMINATION_GRACE, MAX_TERMINATION_GRACE
 from iris.resources.state import TERMINAL_TASK_STATES, JobState
 from iris.rpc import job_pb2
 from iris.rpc.errors import format_connect_error
@@ -605,6 +613,9 @@ def run_iris_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    secret_refs: Sequence[str] = (),
+    tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Core job submission logic.
 
@@ -712,6 +723,7 @@ def run_iris_job(
         env_vars=env_vars,
         secrets=secrets,
         secret_behavior=secret_behavior,
+        secret_refs=secret_refs,
         replicas=replicas,
         max_retries=max_retries,
         timeout=timeout,
@@ -734,6 +746,8 @@ def run_iris_job(
         task_image=task_image,
         bundle_exclude=bundle_exclude,
         extra_bundle_includes=extra_bundle_includes,
+        tags=tags,
+        description=description,
     )
 
 
@@ -767,6 +781,9 @@ def _submit_and_wait_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    secret_refs: Sequence[str] = (),
+    tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Submit job and optionally wait for completion.
 
@@ -790,6 +807,7 @@ def _submit_and_wait_job(
             env_vars=env_vars,
             secrets=dict(secrets or {}),
             secret_behavior=secret_behavior,
+            secret_refs=tuple(secret_refs),
             extras=extras or [],
             setup_scripts=setup_scripts,
             sync_packages=sync_packages or [],
@@ -808,6 +826,8 @@ def _submit_and_wait_job(
         egress_allow=egress_allow,
         submit_argv=submit_argv,
         task_image=task_image,
+        tags=tags,
+        description=description,
     )
 
     logger.info(f"Job submitted: {job.job_id}")
@@ -875,9 +895,9 @@ Examples:
   iris --config cluster.yaml job run -- python script.py
 
   \b
-  # TPU job with environment variables
+  # TPU job with a W&B project override
   iris --config cluster.yaml job run --tpu v5litepod-16 \\
-    -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    -e WANDB_PROJECT my-project -- python train.py
 
   \b
   # Submit and detach
@@ -891,7 +911,8 @@ Examples:
     multiple=True,
     type=(str, str),
     help=(
-        "Set environment variables for the job (KEY VALUE). Can be repeated. " "Use --secret for secret file delivery."
+        "Set environment variables for the job (KEY VALUE). Can be repeated. "
+        "Use --secret-ref (preferred) for secret file delivery."
     ),
 )
 @click.option(
@@ -899,7 +920,10 @@ Examples:
     "secret_sources",
     multiple=True,
     type=(str, str),
-    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY env:SERVICE_KEY. Can be repeated.",
+    help=(
+        "Legacy plaintext secret file delivery (NAME SOURCE), e.g. --secret SERVICE_KEY file:/path/to/key. "
+        f"Requires {IRIS_ENABLE_INSECURE_SECRET_ENV}=1; prefer `iris secret put` with --secret-ref."
+    ),
 )
 @click.option(
     "--secret-behavior",
@@ -907,6 +931,15 @@ Examples:
     default="inherit",
     show_default=True,
     help="Forward the current secrets bundle or use only explicit secrets. Sandboxes always isolate.",
+)
+@click.option(
+    "--secret-ref",
+    "secret_refs",
+    multiple=True,
+    help=(
+        "OpenBao KV v2 secret reference to fetch at task startup "
+        "(e.g. --secret-ref secret/tasks/users/me/hf or secret/tasks/teams/research/wandb). Repeatable."
+    ),
 )
 @click.option(
     "--tpu",
@@ -950,7 +983,10 @@ Examples:
     "--termination-grace",
     type=int,
     default=None,
-    help="Graceful SIGTERM shutdown budget in seconds (1-110; default: controller setting).",
+    help=(
+        f"Graceful SIGTERM shutdown budget in seconds (Kubernetes: 1-{MAX_TERMINATION_GRACE.to_seconds():g}, "
+        f"RPC workers: 1-{MAX_RPC_TERMINATION_GRACE.to_seconds():g}; default: controller setting)."
+    ),
 )
 @click.option("--region", multiple=True, help="Restrict to region(s) (e.g., --region us-central2). Can be repeated.")
 @click.option("--zone", type=str, help="Restrict to zone (e.g., --zone us-central2-b).")
@@ -994,7 +1030,7 @@ Examples:
     "--priority",
     type=click.Choice(PRIORITY_BAND_NAMES, case_sensitive=False),
     default=None,
-    help="Priority band for scheduling (default: interactive).",
+    help="Priority band for scheduling (default: interactive, or your max band if it is lower).",
 )
 @click.option(
     "--system-reason",
@@ -1027,8 +1063,10 @@ Examples:
     default=None,
     help=(
         "Container security profile (default: CONTAINER_PROFILE_DEFAULT). RESTRICTED hardens "
-        "the container; SANDBOX runs under the cluster's sandbox runtime with only the job's -e variables and no "
-        "workspace bundle; DOCKER_ACCESS and PRIVILEGED are elevated and require admin."
+        "the container; USERNS isolates the pod in an unprivileged Kubernetes user namespace for nested "
+        "bubblewrap sandboxes (CPU-only, Kubernetes-only); SANDBOX runs under the cluster's sandbox "
+        "runtime with only the job's -e variables and no workspace bundle; DOCKER_ACCESS and PRIVILEGED "
+        "are elevated and require admin."
     ),
 )
 @click.option(
@@ -1057,6 +1095,8 @@ Examples:
         "EGRESS_POLICY_ALLOWLIST, by default or by --egress-policy."
     ),
 )
+@tracking_options
+@description_option
 @click.option(
     "--cancel-on-exit/--no-cancel-on-exit",
     default=True,
@@ -1088,6 +1128,7 @@ def run(
     env_vars: tuple[tuple[str, str], ...],
     secret_sources: tuple[tuple[str, str], ...],
     secret_behavior: str,
+    secret_refs: tuple[str, ...],
     tpu: str | None,
     gpu: str | None,
     cpu: float,
@@ -1115,6 +1156,9 @@ def run(
     container_profile: str | None,
     egress_policy: str | None,
     egress_allow: tuple[str, ...],
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
+    description: str | None,
     cancel_on_exit: bool,
     include: tuple[str, ...],
     exclude: tuple[str, ...],
@@ -1148,6 +1192,14 @@ def run(
         )
 
     env_vars_dict = load_env_vars(env_vars)
+    cluster_flag = format_cluster_flag(ctx.obj.get("cluster_name") if ctx.obj else None)
+    if secret_sources and not insecure_secret_enabled():
+        raise click.ClickException(
+            format_insecure_secret_error(
+                secret_names=[name for name, _ in secret_sources],
+                cluster_flag=cluster_flag,
+            )
+        )
     secrets = {name: resolve_secret_spec(source).value for name, source in secret_sources}
     bundle_exclude = re.compile("|".join(f"(?:{pattern})" for pattern in exclude)) if exclude else None
 
@@ -1157,6 +1209,7 @@ def run(
             env_vars=env_vars_dict,
             secrets=secrets,
             secret_behavior=SecretBehavior[secret_behavior.upper()],
+            secret_refs=secret_refs,
             controller_url=controller_url,
             tpu=tpu,
             gpu=gpu,
@@ -1189,7 +1242,17 @@ def run(
             dashboard_url=dashboard_url or None,
             bundle_exclude=bundle_exclude,
             extra_bundle_includes=include,
+            tags=(
+                job_pb2.JobTags(category=tracking_category, gh_issue=tracking_gh_issue)
+                if tracking_category or tracking_gh_issue
+                else None
+            ),
+            description=description,
         )
+    except InsecureSecretError as exc:
+        raise click.ClickException(
+            format_insecure_secret_error(secret_names=exc.secret_names, cluster_flag=cluster_flag)
+        ) from None
     except Exception:
         bundle = ctx.obj.get("provider_bundle")
         if bundle is not None:
