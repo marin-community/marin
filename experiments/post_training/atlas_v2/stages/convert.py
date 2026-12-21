@@ -290,7 +290,7 @@ def run_convert(
             / "converted"
             / slug(source.source_id)
             / str(arch.output_ref["resolved_revision"])
-            / source.converter.digest()[:12]
+            / f"{source.converter.digest()[:12]}-{stage_commit_sha[:12]}"
         )
         converted_uri, converted_sha256 = store.write_parquet_immutable(
             prefix_join(out_prefix, "converted.parquet"),
