@@ -41,6 +41,7 @@ serve:
   tool_call_parser: hermes
   reasoning_parser: grug
   vllm_use_nccl_symm_mem: true
+  vllm_session_router: true
   auto_overrides: false
   vllm_extra_args:
   - --enable-expert-parallel

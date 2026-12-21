@@ -471,7 +471,7 @@ def _register_dashboard(
     backend_name: str,
     streaming: bool,
     chat_template_content: str | None,
-    worker_metrics_url: str | None = None,
+    worker_base_url: str | None = None,
 ) -> Iterator[None]:
     job_info = get_job_info()
     if job_info is None:
@@ -494,7 +494,7 @@ def _register_dashboard(
         model_id=model.endpoint.model,
         info=info,
         request_timeout_seconds=service.controller_proxy_timeout_seconds,
-        worker_metrics_url=worker_metrics_url,
+        worker_base_url=worker_base_url,
         web_search=parallel_web_search_from_secret(),
         feedback_prefix=model_feedback_prefix(),
     )
@@ -558,7 +558,9 @@ def run_iris_service(service: IrisServiceConfig) -> None:
                 backend_name=local_session.backend_name,
                 streaming=True,
                 chat_template_content=local_session.chat_template_content,
-                worker_metrics_url=local_session.metrics_url,
+                worker_base_url=(
+                    local_session.metrics_url.removesuffix("/metrics") if local_session.metrics_url else None
+                ),
             ):
                 _block_until_timeout(local_session.check_alive, service.timeout_hours)
         return
@@ -613,7 +615,7 @@ def _ready_vllm_dashboard(service, model, environment, *, tensor_parallel_size, 
         backend_name=backend_name,
         streaming=True,
         chat_template_content=_model_tool_chat_template(model),
-        worker_metrics_url=environment.metrics_url,
+        worker_base_url=environment.metrics_url.removesuffix("/metrics") if environment.metrics_url else None,
     ):
         yield
 

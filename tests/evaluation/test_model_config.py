@@ -19,8 +19,8 @@ from marin.evaluation.model_config import (
     scan_model_config_entries,
     serve_config_vllm_args,
 )
-from marin.evaluation.serving_config import _serve_host_memory, inference_config_for_model
-from marin.inference.config import BrokerConfig, LevanterEngineConfig, VllmEngineConfig, VllmSource
+from marin.evaluation.serving_config import _serve_host_memory, inference_build_spec, inference_config_for_model
+from marin.inference.config import BrokerConfig, LevanterEngineConfig, VllmEngineConfig, VllmRouterConfig, VllmSource
 from marin.inference.vllm_backend import vllm_launcher
 from transformers.utils.chat_template_utils import render_jinja_template
 
@@ -636,3 +636,35 @@ def test_explicit_multihost_tpu_uses_direct_gang_serving():
     assert config.broker is None
     assert config.iris.worker_resources.replicas == 4
     assert config.model.tensor_parallel_size == 16
+
+
+def test_session_router_disables_broker_scales_timeout_and_isolates_build_spec():
+    base_serve = ServeConfig(tensor_parallel_size=1, data_parallel_size=4, auto_overrides=False)
+    routed_serve = replace(base_serve, vllm_session_router=True)
+    model = ModelConfig(
+        name="routed-dp",
+        location="s3://models/model",
+        tokenizer="org/tokenizer",
+        resource_hint=ResourceHint(gpu={"H100": 4}, memory="128g"),
+        serve=routed_serve,
+        evaluation_request_timeout=21600,
+    )
+    choice = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
+    config = inference_config_for_model(model, choice, env_vars={}, priority=0)
+
+    assert config.broker is None
+    assert isinstance(config.engine, VllmEngineConfig)
+    assert config.engine.router == VllmRouterConfig(request_timeout_seconds=21600)
+    assert "vllm_router_version" not in inference_build_spec(base_serve, Platform.GPU)
+    assert "vllm_router_version" in inference_build_spec(routed_serve, Platform.GPU)
+
+
+def test_mochi_multinode_session_router_lowers_cleanly():
+    mochi = models()["mochi-sft-step400407"]
+    choice = MARIN_EVAL_HARDWARE.select(mochi, Platform.GPU, override=None)
+    config = inference_config_for_model(mochi, choice, env_vars={}, priority=0)
+
+    assert config.broker is None
+    assert config.iris.worker_resources.replicas == 4
+    assert isinstance(config.engine, VllmEngineConfig)
+    assert config.engine.router == VllmRouterConfig()

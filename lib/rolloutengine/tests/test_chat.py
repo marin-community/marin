@@ -65,9 +65,11 @@ class ChatServer:
 
     responses: list[dict[str, Any]]
     requests: list[dict[str, Any]] = field(default_factory=list)
+    headers: list[httpx.Headers] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(json.loads(request.content))
+        self.headers.append(request.headers)
         return httpx.Response(200, json=self.responses[len(self.requests) - 1])
 
     def model(self, **extra_body: Any) -> ChatModel:
@@ -338,3 +340,60 @@ async def test_exact_chat_preserves_source_conversation_without_appending_submis
     ]
     assert result.grade.status is Outcome.GRADED
     assert result.grade.reward == 1
+
+
+async def test_rollout_sends_one_stable_session_id_per_attempt_across_turns():
+    tool_call = {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": '{"key": "a"}'}}
+    server = ChatServer(
+        [
+            completion({"content": None, "tool_calls": [tool_call]}, finish_reason="tool_calls"),
+            completion({"content": "12"}),
+            completion({"content": None, "tool_calls": [tool_call]}, finish_reason="tool_calls"),
+            completion({"content": "12"}),
+        ]
+    )
+    task = arithmetic_task(
+        environment_requirements=EnvironmentRequirements(
+            tool_providers={"values": ProviderRequirement(action_interface=LOOKUP_INTERFACE, initial_state=None)}
+        ),
+        grader=NoGrader(reason="Inspect session headers"),
+    )
+    engine = RolloutEngine(
+        ShellboxContext(), {"agent": ShellHarness(command_timeout=None, tools={LOOKUP_INTERFACE: Lookup({"a": "12"})})}
+    )
+    spec = rollout_spec(task, harness="agent", trace=TraceMode.MESSAGES, max_total_tokens=100)
+    model = server.model()
+    try:
+        first = await engine.run_task(spec, model)
+        second = await engine.run_task(spec, model)
+    finally:
+        await model.client.close()
+
+    session_ids = [headers.get("x-session-id") for headers in server.headers]
+    assert session_ids == [
+        first.rollout.rollout_id,
+        first.rollout.rollout_id,
+        second.rollout.rollout_id,
+        second.rollout.rollout_id,
+    ]
+    assert first.rollout.rollout_id != second.rollout.rollout_id
+
+
+async def test_chat_model_omits_session_header_when_unset_and_preserves_explicit_header():
+    server = ChatServer([completion({"content": "a"}), completion({"content": "b"})])
+    model = server.model()
+    try:
+        await model(ModelRequest(({"role": "user", "content": "one"},), {}))
+        await model(
+            ModelRequest(
+                ({"role": "user", "content": "two"},),
+                {"extra_headers": {"x-session-id": "caller-owned", "X-Other": "1"}},
+                session_id="attempt-id",
+            )
+        )
+    finally:
+        await model.client.close()
+
+    assert "x-session-id" not in server.headers[0]
+    assert server.headers[1].get("x-session-id") == "caller-owned"
+    assert server.headers[1].get("x-other") == "1"

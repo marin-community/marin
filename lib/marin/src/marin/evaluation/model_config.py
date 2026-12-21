@@ -22,7 +22,6 @@ from marin.inference.config import (
     UpstreamVllmNightly,
     VllmSource,
     resolve_tokenizer_revision,
-    uses_native_vllm_group,
     validate_serving_geometry_args,
 )
 
@@ -119,6 +118,7 @@ class ServeConfig:
     object_store_load_mode: ObjectStoreLoadMode = ObjectStoreLoadMode.STREAM
     vllm_extra_args: tuple[str, ...] = ()
     speculative: SpeculativeServingConfig | None = None
+    vllm_session_router: bool = field(default=False, metadata={"fingerprint_omit_value": False})
     chat_template: str | None = None
     auto_overrides: bool = True
 
@@ -174,6 +174,11 @@ class ServeConfig:
                 raise ValueError("runai_streamer_concurrency must be positive")
             if self.backend is not ServeBackend.VLLM:
                 raise ValueError("runai_streamer_concurrency requires the vLLM backend")
+        if self.vllm_session_router:
+            if self.backend is not ServeBackend.VLLM:
+                raise ValueError("vllm_session_router requires the vLLM backend")
+            if self.instances > 1:
+                raise ValueError("vllm_session_router requires instances=1")
 
 
 @dataclass(frozen=True)
@@ -258,9 +263,9 @@ def has_vllm_option(args: tuple[str, ...], option: str) -> bool:
 def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | None) -> tuple[str, ...]:
     """Render a :class:`ServeConfig`'s typed serve knobs into ``vllm serve`` flags.
 
-    Explicit ``vllm_extra_args`` take precedence over derived flags. For a server spanning Iris
-    tasks, the task group supplies the data-parallel size. The native server enables
-    ``--trust-remote-code`` for every evaluated model.
+    Explicit ``vllm_extra_args`` take precedence over derived flags. When ``geometry`` is present,
+    it supplies the data-parallel size. The native server enables ``--trust-remote-code`` for every
+    evaluated model.
     """
     explicit = tuple(serve.vllm_extra_args)
     derived: list[str] = []
@@ -269,7 +274,7 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
         if not has_vllm_option(explicit, option):
             derived.extend((option, *values))
 
-    if serve.data_parallel_size is not None and not uses_native_vllm_group(geometry):
+    if serve.data_parallel_size is not None and geometry is None:
         add("--data-parallel-size", str(serve.data_parallel_size))
     if serve.gpu_memory_utilization is not None:
         add("--gpu-memory-utilization", str(serve.gpu_memory_utilization))

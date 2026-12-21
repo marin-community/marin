@@ -90,8 +90,9 @@ NO_EVENTS: EventSink = _NoEvents()
 class _Conversation:
     """One conversation as it grows: its chat through the last response, its token trace, and its steps."""
 
-    def __init__(self, prompt: Prompt, mode: TraceMode):
+    def __init__(self, prompt: Prompt, mode: TraceMode, *, session_id: str | None = None):
         self.mode = mode
+        self.session_id = session_id
         self.messages: list[dict[str, Any]] = list(prompt.messages)
         self.options = prompt.options
         self.prompt_token_ids = prompt.token_ids
@@ -109,11 +110,13 @@ class _Conversation:
     def request(self, observations: tuple[dict[str, Any], ...], token_ids: tuple[int, ...] | None) -> ModelRequest:
         messages = (*self.messages, *observations)
         if token_ids is not None:
-            return ModelRequest(messages, self.options, prompt_token_ids=token_ids)
+            return ModelRequest(messages, self.options, prompt_token_ids=token_ids, session_id=self.session_id)
         # A chat endpoint re-tokenizes every request, so a messages trace never continues served tokens.
         if self.assistant_index is None or self.mode == TraceMode.MESSAGES:
-            return ModelRequest(messages, self.options)
-        return ModelRequest(messages, self.options, Continuation(self.trace.prefix, self.assistant_index))
+            return ModelRequest(messages, self.options, session_id=self.session_id)
+        return ModelRequest(
+            messages, self.options, Continuation(self.trace.prefix, self.assistant_index), session_id=self.session_id
+        )
 
     def add_turn(self, turn: ModelTurn, request_options: dict[str, Any]) -> None:
         # The last step's transition holds the observations and the pinned tokens of the request that this turn answers.
@@ -213,12 +216,14 @@ class _Recorder:
         events: EventSink,
         *,
         context_recovery: ContextRecovery,
+        session_id: str | None = None,
     ):
         self.model = model
         self.limits = limits
         self.mode = mode
         self.events = events
         self.context_recovery = context_recovery
+        self.session_id = session_id
         self.tool_stall = None if limits.repeat_stall_copies is None else ToolStallWindow(limits.repeat_stall_copies)
         self.earlier: list[ConversationRecord] = []
         self.conversation: _Conversation | None = None
@@ -261,7 +266,7 @@ class _Recorder:
             self._stop_at_limit(self.step_observations, None)
         if current is None:
             self.begin_turn_budget()
-        conversation = _Conversation(prompt, self.mode)
+        conversation = _Conversation(prompt, self.mode, session_id=self.session_id)
         request = _Request(self.step_observations, None, conversation, self._waited())
         return await self._send(request, conversation.request((), prompt.token_ids))
 
@@ -658,7 +663,7 @@ async def harness_rollout(
     """
     harness.check(task, limits)
     rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
-    recorder = _Recorder(model, limits, trace, events, context_recovery=harness.context_recovery)
+    recorder = _Recorder(model, limits, trace, events, context_recovery=harness.context_recovery, session_id=rollout_id)
     cleanup = _Cleanup(limits.cleanup_timeout)
     async with AsyncExitStack() as released, AsyncExitStack() as stopped:
         context = HarnessContext(

@@ -558,6 +558,13 @@ async def _saved_model_turn(_request: ModelRequest, turn: ModelTurn) -> ModelTur
     return turn
 
 
+def _recorded_request(request: ModelRequest) -> dict[str, Any]:
+    """Request fields that identify a model response for reuse, excluding per-attempt routing."""
+    recorded = dataclasses.asdict(request)
+    recorded.pop("session_id", None)
+    return recorded
+
+
 async def _stored_or_model_turn(
     request: ModelRequest, *, stored: ModelTurn, source: dict[str, str], model: Model
 ) -> ModelTurn:
@@ -567,7 +574,7 @@ async def _stored_or_model_turn(
     recorded = metadata.pop("evaluation_request", None)
     if raw_message is None or recorded is None:
         return await model(request)
-    if canonical_sha256(recorded) != canonical_sha256(dataclasses.asdict(request)):
+    if canonical_sha256(recorded) != canonical_sha256(_recorded_request(request)):
         return await model(request)
     if metadata.get("reasoning"):
         # Restore the transport's message: generation_turn copied metadata["reasoning"] into the raw message.
@@ -615,7 +622,7 @@ async def generation_turn(
         metadata={
             **turn.metadata,
             "evaluation_raw_message": raw_message,
-            "evaluation_request": dataclasses.asdict(request),
+            "evaluation_request": _recorded_request(request),
         },
     )
 

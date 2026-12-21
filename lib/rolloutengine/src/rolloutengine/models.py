@@ -65,6 +65,8 @@ class ModelRequest:
     """Tokens to keep unchanged. Tokenize only the messages after them."""
     prompt_token_ids: tuple[int, ...] | None = None
     """A full prompt that the harness pinned. Serve it unchanged."""
+    session_id: str | None = None
+    """Routing key shared by all requests of one rollout attempt."""
 
 
 @dataclass(frozen=True)

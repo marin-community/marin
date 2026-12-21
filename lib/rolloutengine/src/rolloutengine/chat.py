@@ -12,6 +12,7 @@ from openai.types.chat import ChatCompletion
 
 from rolloutengine.models import ContextRejected, ModelRequest, ModelResponseError, ModelTurn, TokenUsage
 
+SESSION_ID_HEADER = "X-Session-ID"
 RESERVED_OPTIONS = frozenset({"model", "messages", "stream", "n"})
 """Request fields that the adapter sets itself. A prompt option or ``extra_body`` key with one of these names fails."""
 
@@ -67,6 +68,11 @@ class ChatModel:
             "messages": list(request.messages),
             "extra_body": extra_body,
         }
+        if request.session_id is not None:
+            extra_headers = dict(options.get("extra_headers") or {})
+            if not any(key.lower() == SESSION_ID_HEADER.lower() for key in extra_headers):
+                extra_headers[SESSION_ID_HEADER] = request.session_id
+            arguments["extra_headers"] = extra_headers
         try:
             response = await self.client.chat.completions.create(stream=False, **arguments)
         except openai.BadRequestError as error:

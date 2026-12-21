@@ -34,9 +34,11 @@ from marin.inference.config import (
     ServedModelConfig,
     VllmEngineConfig,
     VllmLauncherType,
+    VllmRouterConfig,
     VllmSource,
 )
 from marin.inference.vllm_backend import vllm_launcher
+from marin.inference.vllm_router import VLLM_ROUTER_VERSION
 from marin.inference.vllm_server import IsolatedCudaVllm, IsolatedTpuVllm, VllmType
 
 logger = logging.getLogger(__name__)
@@ -200,9 +202,8 @@ def inference_build_spec(serve: ServeConfig, platform: Platform) -> dict[str, An
         else:
             spec["version"] = launcher.version
             spec["nightly"] = asdict(launcher.nightly) if launcher.nightly is not None else None
-        return spec
-    if isinstance(launcher, IsolatedTpuVllm):
-        return {
+    elif isinstance(launcher, IsolatedTpuVllm):
+        spec = {
             "backend": serve.backend.value,
             "launcher": "tpu",
             "vllm_ref": launcher.vllm_ref,
@@ -210,7 +211,11 @@ def inference_build_spec(serve: ServeConfig, platform: Platform) -> dict[str, An
             "python_version": launcher.python_version,
             "torch_backend": launcher.torch_backend,
         }
-    return {"backend": serve.backend.value, "launcher": type(launcher).__name__}
+    else:
+        spec = {"backend": serve.backend.value, "launcher": type(launcher).__name__}
+    if serve.vllm_session_router:
+        spec["vllm_router_version"] = VLLM_ROUTER_VERSION
+    return spec
 
 
 @cache
@@ -264,12 +269,24 @@ def _vllm_engine_config(
     serve: ServeConfig,
     platform: Platform,
     extra_args: tuple[str, ...],
+    *,
+    request_timeout_seconds: float | None = None,
 ) -> VllmEngineConfig:
     """Build the evaluation engine settings shared by GPU and TPU workers."""
     launcher = VllmLauncherType.CUDA if platform is Platform.GPU else VllmLauncherType.TPU
     if platform is Platform.TPU and (serve.vllm_source is not None or serve.vllm_plugin_requirements):
         raise ValueError("model-specific vLLM source and plugins require GPU serving")
     source = serve.vllm_source or (VllmSource.MARIN_FORK if platform is Platform.GPU else VllmSource.UPSTREAM)
+    router = (
+        VllmRouterConfig(
+            request_timeout_seconds=max(
+                VllmRouterConfig.request_timeout_seconds,
+                math.ceil(request_timeout_seconds) if request_timeout_seconds is not None else 0,
+            )
+        )
+        if serve.vllm_session_router
+        else None
+    )
     return VllmEngineConfig(
         launcher=launcher,
         source=source,
@@ -286,6 +303,7 @@ def _vllm_engine_config(
         extra_args=(*extra_args, *_QUIET_VLLM_ARGS),
         extra_metric_families=_SPECULATIVE_METRIC_FAMILIES if serve.speculative is not None else frozenset(),
         speculative=serve.speculative,
+        router=router,
     )
 
 
@@ -344,7 +362,12 @@ def inference_config_for_model(
     # while a broker worker runs one single-task server. Serve those directly; a failed
     # host stops the whole server, and the evaluator's retries are the recovery.
     multihost_tpu = accelerator.tpu_type is not None and get_tpu_topology(accelerator.tpu_type).vm_count > 1
-    if broker is None and not multihost_tpu and (geometry is None or geometry.task_count == 1):
+    if (
+        broker is None
+        and not multihost_tpu
+        and not serve.vllm_session_router
+        and (geometry is None or geometry.task_count == 1)
+    ):
         # Keep downstream deadlines beyond the evaluator budget, with time to relay the response.
         broker = BrokerConfig(
             worker=InferenceWorkerConfig(
@@ -387,7 +410,7 @@ def inference_config_for_model(
         )
         if serve.backend is ServeBackend.VLLM:
             engine: VllmEngineConfig | LevanterEngineConfig = _vllm_engine_config(
-                serve, accelerator.platform, extra_args
+                serve, accelerator.platform, extra_args, request_timeout_seconds=request_timeout_seconds
             )
             environment = create_environment(
                 setup_scripts=[default_setup_script(packages=["marin-core"])],
@@ -408,7 +431,9 @@ def inference_config_for_model(
             regions=regions,
         )
         if serve.backend is ServeBackend.VLLM:
-            engine = _vllm_engine_config(serve, accelerator.platform, extra_args)
+            engine = _vllm_engine_config(
+                serve, accelerator.platform, extra_args, request_timeout_seconds=request_timeout_seconds
+            )
             environment = create_environment(extras=["tpu"], env_vars=worker_env, secret_refs=list(secret_refs))
         else:
             engine = LevanterEngineConfig()

@@ -1670,6 +1670,90 @@ def test_dashboard_tokenization_preserves_backend_payload_and_errors(topology):
         assert rejected.json() == {"error": {"type": "NotFoundError"}}
 
 
+def test_dashboard_routes_chat_to_router_and_metrics_and_tokenize_to_worker():
+    router_headers: list[dict[str, str]] = []
+    router_paths: list[str] = []
+    worker_paths: list[str] = []
+
+    async def router_chat(request):
+        router_paths.append(request.url.path)
+        router_headers.append(dict(request.headers))
+        return JSONResponse({"id": "routed"})
+
+    async def router_tokenize(_request):
+        router_paths.append("/tokenize")
+        return JSONResponse({"error": "router does not serve tokenize"}, status_code=404)
+
+    router_app = Starlette(
+        routes=[
+            Route("/v1/chat/completions", router_chat, methods=["POST"]),
+            Route("/tokenize", router_tokenize, methods=["POST"]),
+        ]
+    )
+
+    async def worker_metrics(_request):
+        worker_paths.append("/metrics")
+        return PlainTextResponse("vllm:prefix_cache_hits 100\n")
+
+    async def worker_tokenize(request):
+        worker_paths.append("/tokenize")
+        payload = await request.json()
+        return JSONResponse({"tokens": [1, 2], "count": 2, "model": payload["model"]})
+
+    worker_app = Starlette(
+        routes=[
+            Route("/metrics", worker_metrics),
+            Route("/tokenize", worker_tokenize, methods=["POST"]),
+        ]
+    )
+
+    router_sock = bind_serving_socket("127.0.0.1", 0)
+    worker_sock = bind_serving_socket("127.0.0.1", 0)
+    dashboard_sock = bind_serving_socket("127.0.0.1", 0)
+    info = ServingInfo(
+        model="fake-model",
+        backend="vllm",
+        tensor_parallel_size=1,
+        max_model_len=4096,
+        dtype="bfloat16",
+        has_chat_template=True,
+        endpoint="/serve/fake",
+    )
+    with (
+        serve_app_background(router_app, router_sock),
+        serve_app_background(worker_app, worker_sock),
+    ):
+        app = build_dashboard_app(
+            upstream_base_url=f"http://127.0.0.1:{router_sock.getsockname()[1]}",
+            worker_base_url=f"http://127.0.0.1:{worker_sock.getsockname()[1]}",
+            model_id="fake-model",
+            info=info,
+        )
+        with serve_app_background(app, dashboard_sock):
+            base = f"http://127.0.0.1:{dashboard_sock.getsockname()[1]}"
+            chat = requests.post(
+                f"{base}/v1/chat/completions",
+                json={"model": "fake-model", "messages": [{"role": "user", "content": "hi"}]},
+                headers={"X-Session-ID": "attempt-42"},
+                timeout=10,
+            )
+            assert chat.status_code == 200
+            assert chat.json() == {"id": "routed"}
+            assert len(router_headers) == 1
+            assert router_headers[0].get("x-session-id") == "attempt-42"
+
+            metrics = requests.get(f"{base}/metrics", timeout=10)
+            assert metrics.status_code == 200
+            assert "vllm:prefix_cache_hits 100" in metrics.text
+
+            tokenized = requests.post(f"{base}/tokenize", json={"model": "fake-model", "prompt": "hi"}, timeout=10)
+            assert tokenized.status_code == 200
+            assert tokenized.json() == {"tokens": [1, 2], "count": 2, "model": "fake-model"}
+
+    assert router_paths == ["/v1/chat/completions"]
+    assert worker_paths == ["/metrics", "/tokenize"]
+
+
 def test_dashboard_health_reports_loading_when_upstream_down():
     dashboard_sock = bind_serving_socket("127.0.0.1", 0)
     dashboard_port = dashboard_sock.getsockname()[1]
