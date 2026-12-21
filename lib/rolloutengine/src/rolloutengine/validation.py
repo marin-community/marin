@@ -70,6 +70,11 @@ def machine_requests(
 ) -> tuple[MachineSpec, ...]:
     """Build requests for the actor and any separately provisioned verifier."""
     task = spec.task
+    environment = _verifier_environment(task)
+    if environment is None and spec.verifier_machine is not None:
+        raise ValueError("The task's grader does not use a verifier machine")
+    if environment is not None and spec.verifier_machine is None:
+        raise ValueError("A grader with an environment requires a verifier machine")
     requests = []
     if spec.task_machine is not None:
         requests.append(
@@ -80,12 +85,7 @@ def machine_requests(
                 resources=task.resources.all + task.resources.worker,
             )
         )
-    environment = _verifier_environment(task)
-    if environment is None and spec.verifier_machine is not None:
-        raise ValueError("The task's grader does not use a verifier machine")
-    if environment is not None:
-        if spec.verifier_machine is None:
-            raise ValueError("A grader with an environment requires a verifier machine")
+    if environment is not None and spec.verifier_machine is not None:
         requests.append(
             machine_spec(environment, spec.verifier_machine, required_capabilities=required_verifier_capabilities(task))
         )
