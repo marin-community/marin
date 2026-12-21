@@ -23,6 +23,14 @@ from harbor.models.trial.result import AgentInfo, TrialResult
 from harbor.trial.trial import Trial
 
 
+@pytest.fixture
+def short_environment_stop_timeout(monkeypatch):
+    def apply():
+        monkeypatch.setattr("harbor.trial.trial.ENVIRONMENT_STOP_TIMEOUT_SEC", 0.01)
+
+    return apply
+
+
 def _single_step_task_with_separate_verifier(tmp: Path) -> Path:
     task_dir = tmp / "task"
     task_dir.mkdir()
@@ -234,7 +242,7 @@ class TestSingleStepSeparateVerifierLifecycle:
     @pytest.mark.parametrize("environment", ["agent", "verifier"])
     @pytest.mark.parametrize("stop_fails", ["raises", "times_out"])
     async def test_completed_grade_survives_environment_stop_failure(
-        self, tmp_path, monkeypatch, environment, stop_fails
+        self, tmp_path, short_environment_stop_timeout, environment, stop_fails
     ):
         task_dir = _single_step_task_with_separate_verifier(tmp_path)
         trials_dir = tmp_path / "trials"
@@ -251,7 +259,7 @@ class TestSingleStepSeparateVerifierLifecycle:
 
         failed_env.stop.side_effect = stop
         if stop_fails == "times_out":
-            monkeypatch.setattr("harbor.trial.trial.ENVIRONMENT_STOP_TIMEOUT_SEC", 0.01)
+            short_environment_stop_timeout()
         fake_create, _ = _make_factory_recorder(agent_env, [verifier_env])
         trial = None
         try:
@@ -518,7 +526,7 @@ class TestMultiStepMixedVerifierLifecycle:
 
 
 @pytest.mark.asyncio
-async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, monkeypatch):
+async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, short_environment_stop_timeout):
     task = _multi_step_task_all_separate(tmp_path)
     recipe = task / "task.toml"
     recipe.write_text(recipe.read_text().replace('name = "build"', 'name = "build"\nmin_reward = 1.0'))
@@ -530,7 +538,7 @@ async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, monkeypatc
         await release.wait()
 
     first.stop.side_effect = stop
-    monkeypatch.setattr("harbor.trial.trial.ENVIRONMENT_STOP_TIMEOUT_SEC", 0.01)
+    short_environment_stop_timeout()
     factory, calls = _make_factory_recorder(agent, [first, second])
     trial = await _run_trial(task, trials, factory)
     try:
