@@ -51,6 +51,7 @@ from skyrl_train.timing_observability import PhaseBreakdown
 from marinskyrl.runtime_options import PolicyLossType
 from skyrl_train.training_batch import (
     TrainingBatchIterator,
+    TrainingInputBatch,
     TrainingOutputBatch,
     gradient_accumulation_steps,
 )
@@ -445,6 +446,12 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
         self.profiler: Profiler | None = None
         self._warned_exact_unit_policy_ratio = False
         self._consecutive_nonfinite_steps = 0
+
+    def ppo_train(self, train_data: TrainingInputBatch) -> TrainingOutputBatch:
+        output = super().ppo_train(train_data)
+        if self.cfg.trainer.policy.megatron_config.trim_pinned_host_cache_after_update:
+            self._memory.trim_pinned_host_cache(int(train_data.metadata["global_step"]))
+        return output
 
     def forward(self, data, *, probe_micro_batch_size: int | None = None):
         with self._memory.span("forward", step=data.metadata.get("global_step")):
