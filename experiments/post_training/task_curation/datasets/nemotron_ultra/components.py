@@ -24,6 +24,7 @@ from functools import lru_cache, partial
 from typing import Any
 
 import pyarrow as pa
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt, LicenseSourcePin
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.nemotron_ultra import PLACEHOLDER_FIELD, blend_component
@@ -947,6 +948,40 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            license_receipt=LicenseReceipt(
+                source_id="Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym",
+                dataset_id="open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1",
+                revision="e30b2811d1e6f0a3a1a83bce45476d485f802612",
+                resolved_at="2026-12-21T22:02:43+00:00",
+                resolver_version=LICENSE_RESOLVER_VERSION,
+                evidence=[
+                    LicenseEvidence(
+                        url="https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/resolve/482392c14c6418e26804ea2e5d10359df9877df4/README.md",
+                        kind="dataset_card",
+                        sha256="2b9bb8c4c104444d7f7940a6535d63a3833c8261fda4d86130b6a16b550ec72e",
+                        license_ids=["cc-by-4.0"],
+                        quoted_lines=["L4: license: cc-by-4.0"],
+                    ),
+                ],
+                bundled_third_party=False,
+                model_generated_outputs=True,
+                resolved_source=LicenseSourcePin(
+                    dataset_id="nvidia/Nemotron-RL-Ultra-Training-Blends",
+                    revision="482392c14c6418e26804ea2e5d10359df9877df4",
+                    url="https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4",
+                    declaration=LicenseEvidence(
+                        url="https://huggingface.co/datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1/resolve/e30b2811d1e6f0a3a1a83bce45476d485f802612/README.md",
+                        kind="wrapper_source",
+                        sha256="a00b9517bd7d3edcfe1c2e6fc2e03df0b7d0f198417bfba1861f7c3c681058d3",
+                        license_ids=[],
+                        quoted_lines=[
+                            "L3: Republished from "
+                            "`open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261204-v1"
+                            "@6642249ad2ed0a92cb9c328ee9091361624148d7`",
+                        ],
+                    ),
+                ),
+            ),
             notes=(
                 "The 2026-12-04 canonical release is minted by "
                 "experiments/post_training/task_curation/scripts/release_mint.py @ "
