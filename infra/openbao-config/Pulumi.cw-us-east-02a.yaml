@@ -7,6 +7,8 @@ config:
     - russell.power@openathena.ai
     - rafal.wojdyla@openathena.ai
     - louisa.huang@openathena.ai
+    - david.hall@openathena.ai
+    - matt.wittmann@openathena.ai
   marin-openbao-config:spokes:
     - name: cw-rno2a
       oidcIssuer: https://oidc.cks.coreweave.com/id/0d83cf44-d5ab-45f9-b5a8-7f28d62dd5c8

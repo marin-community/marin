@@ -56,10 +56,17 @@ CoreWeave Object Storage (`https://cwobject.com`) via `plugin-barman-cloud`.
    namespace, `NetworkPolicy` manifests, `pki_int/sign/postgres-server`,
    `pki_pg_client/sign/postgres-replication`, `cert-manager-pg-postgres`,
    `secret/shared/internal-ca`, and the dedicated `marin-postgres-backups` bucket exist.
-2. Build and push the PostgreSQL 16 + `pgvector` image (amd64) and digest-pin
-   `marin-postgres:postgresImage` in `Pulumi.cw-us-east-02a.yaml`:
+2. Build, secret-scan, and push the PostgreSQL 16 + `pgvector` image (`linux/amd64`) via the
+   `postgres-pgvector-image` job in `.github/workflows/ops-docker-images.yaml` (runs automatically
+   on pushes to `main` touching `infra/postgres/Dockerfile`, or via `workflow_dispatch`), then
+   digest-pin `marin-postgres:postgresImage` in `Pulumi.cw-us-east-02a.yaml` to the published
+   `ghcr.io/marin-community/postgres-pgvector:16@sha256:...` reference from the job summary:
 
 ```bash
+# Inspect the pinned ref from the latest successful main push run:
+gh run list --workflow ops-docker-images.yaml --branch main --status success --limit 1
+
+# Or build and push manually (requires a GHCR token with write:packages):
 docker build --platform linux/amd64 \
   -t ghcr.io/marin-community/postgres-pgvector:16 \
   -f infra/postgres/Dockerfile infra/postgres
