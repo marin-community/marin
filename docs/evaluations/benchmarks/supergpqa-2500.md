@@ -8,8 +8,8 @@ code_anchors:
 # SuperGPQA-2500
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,13 @@ SuperGPQA-2500 is a fixed uniform 2,500-question sample (smallest SHA-256 of `uu
 
 ## Scoring & Protocol
 
-Follows the authors' zero-shot prompt, greedy decoding (`temperature=0.0`), and letter extraction to report `accuracy`.
+Marin keeps the [authors’ zero-shot prompt, greedy decoding and letter extraction](https://github.com/SuperGPQA/SuperGPQA/tree/e31e8bf3e7089aef808be5ddecafd4538dee6e41). `accuracy` is the fraction correct on the fixed sample. The sample does not enforce equal representation across disciplines.
+
+## Known Limitations
+
+- Unlike the upstream runner's 4,096-token cap, `marin-2026-12-10` allows up to 131,072 output tokens (clamped to the served window) so reasoning models are not truncated before emitting a final choice ([`supergpqa.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/supergpqa.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:supergpqa-2500 -->
 ### Pinned Sources
@@ -41,7 +47,3 @@ Follows the authors' zero-shot prompt, greedy decoding (`temperature=0.0`), and 
 | Converter | [`supergpqa.py#L38-L54`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/supergpqa.py#L38-L54) |
 | Item builder | [`supergpqa.py#L57-L61`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/supergpqa.py#L57-L61) |
 <!-- END GENERATED: benchmark:supergpqa-2500 -->
-
-## Known Limitations
-
-- Unlike the upstream runner's 4,096-token cap, `marin-2026-12-10` allows up to 131,072 output tokens (clamped to the served window) so reasoning models are not truncated before emitting a final choice ([`supergpqa.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/supergpqa.py)).

@@ -8,17 +8,24 @@ code_anchors:
 # ARC-AGI-2
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
 
-ARC-AGI-2 evaluates abstract visual-grid reasoning on the 120 tasks (167 test inputs) in `data/evaluation` of [`arcprize/ARC-AGI-2`](https://github.com/arcprize/ARC-AGI-2) (Apache 2.0). Prompting and grid extraction follow ARC Prize's [`arc-agi-benchmarking`](https://github.com/arcprize/arc-agi-benchmarking) runner (MIT) using each model's default sampling parameters.
+ARC-AGI-2 evaluates abstract visual-grid reasoning on the 120 tasks (167 test inputs) in `data/evaluation` of [`arcprize/ARC-AGI-2`](https://github.com/arcprize/ARC-AGI-2) (Apache 2.0). The prompt follows ARC Prize's [`arc-agi-benchmarking`](https://github.com/arcprize/arc-agi-benchmarking) runner (MIT) using each model's default sampling parameters.
 
 ## Scoring & Protocol
 
-Each test input is weighted by `1 / num_test_inputs` for its parent task, and `accuracy` takes the best of two sampled attempts (`pass@2`), matching ARC Prize's headline metric.
+Marin takes the better of two guesses per test input. Either guess earns full credit for an exact grid match. The [aggregator](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/rollout_results.py) drops the input if either trial lacks a score, even when the other guess is correct. Each input carries the reciprocal of its task’s input count, so tasks have equal weight when coverage is complete.
+
+## Known Limitations
+
+- Marin scores the public evaluation split. ARC Prize leaderboard scores use held-out tasks ([`arc_agi.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/arc_agi.py)).
+- Marin uses ARC Prize’s deterministic [grid parser](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/arc_agi.py) and skips the runner’s fallback LLM extraction. A guess scores zero if the parser cannot recover a grid.
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:arc-agi-2 -->
 ### Pinned Sources
@@ -41,7 +48,3 @@ Each test input is weighted by `1 / num_test_inputs` for its parent task, and `a
 | Converter | [`arc_agi.py#L82-L97`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/arc_agi.py#L82-L97) |
 | Item builder | [`arc_agi.py#L100-L101`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/arc_agi.py#L100-L101) |
 <!-- END GENERATED: benchmark:arc-agi-2 -->
-
-## Known Limitations
-
-- Uses the public evaluation split rather than the hidden semi-private/private ARC Prize splits ([`arc_agi.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/arc_agi.py)).

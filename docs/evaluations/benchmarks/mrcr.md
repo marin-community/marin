@@ -8,8 +8,8 @@ code_anchors:
 # MRCR
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,15 @@ OpenAI's Multi-Round Coreference Resolution ([`openai/mrcr`](https://huggingface
 
 ## Scoring & Protocol
 
-Deterministic grading measures sequence-similarity `accuracy` (primary) and `prefix_hit_rate` under a 73,728-token protocol context window, 4,096-token reply cap, and thinking-off chat template settings. Responses that omit the required nonce prefix score `0.0` accuracy regardless of trailing text similarity. Although the cohort policy declares 24 `(bin, needles)` groups up to 1M tokens, the 73,728-token protocol window admits only length bins through 65,536 tokens.
+[OpenAI’s example scorer](https://huggingface.co/datasets/openai/mrcr/blob/main/README.md) checks the required random prefix at the start of the response. [Marin](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/long_context.py) first strips leading whitespace. A missing prefix scores zero. Otherwise `accuracy` is the character sequence similarity after removing the prefix. `prefix_hit_rate` measures the prefix check alone.
+
+The policy requests thinking off and allows 4,096 reply tokens. Its 73,728-token window admits only the first four of eight length bins, through 65,536 tokens. [Bin lengths](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/long_context.py) count message content plus the reference answer in `o200k_base` tokens. The overall mean pools eligible 2-, 4- and 8-needle examples. It cannot measure retrieval at 128K to 1M tokens.
+
+## Known Limitations
+
+- Baselines whose templates cannot fully disable reasoning run at their lowest supported reasoning effort (`low` or `minimal`) on thinking-off evaluations; check each model card's effective thinking-off request before comparing scores ([`models/index.md`](../models/index.md)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:mrcr -->
 ### Pinned Sources
@@ -43,7 +51,3 @@ Deterministic grading measures sequence-similarity `accuracy` (primary) and `pre
 | Converter | [`long_context.py#L55-L79`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/long_context.py#L55-L79) |
 | Item builder | [`long_context.py#L82-L89`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/long_context.py#L82-L89) |
 <!-- END GENERATED: benchmark:mrcr -->
-
-## Known Limitations
-
-- Baselines whose templates cannot fully disable reasoning run at their lowest supported reasoning effort (`low` or `minimal`) on thinking-off evaluations; check each model card's effective thinking-off request before comparing scores ([`models/index.md`](../models/index.md)).

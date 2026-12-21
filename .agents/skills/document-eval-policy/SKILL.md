@@ -5,7 +5,7 @@ description: Create or update public code-backed evaluation policy documentation
 
 # Document an evaluation policy
 
-Own public documentation under `docs/evaluations/` for Marin evaluation policies, baseline models, and benchmark families. Docs on `main` track the snapshot recorded under `policy_snapshot` in `docs/evaluations/index.md` (either unreleased `main` or the latest released `eval-policy-<version>`) rather than changing on every mid-cycle code PR. Docs CI runs `experiments.evaluation.policy.doc_lint` on every docs PR to check public-link hygiene, frozen-ref integrity, and caveat citations; `policy release` verifies full generated-block, anchor, and coverage sync before tagging a release.
+Own public documentation under `docs/evaluations/` for Marin evaluation policies, baseline models, and benchmark families. Docs on `main` track the snapshot recorded under `policy_snapshot` in `docs/evaluations/index.md`. A draft tracks `main` without a named policy. For a named policy pending release, use `policy docs --policy <version> --ref main --write` to keep code links on `main`. At release, omit `--ref main` to freeze links to `eval-policy-<version>`. Docs CI runs `experiments.evaluation.policy.doc_lint` on every docs PR to check public-link hygiene, frozen-ref integrity, and caveat citations; `policy release` verifies full generated-block, anchor, and coverage sync before tagging a release.
 
 ## Evidence rules for caveats and limitations
 

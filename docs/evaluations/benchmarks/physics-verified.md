@@ -8,8 +8,8 @@ code_anchors:
 # PHYSICS-Verified
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,13 @@ PHYSICS-Verified ([arXiv:2503.21821](https://arxiv.org/abs/2503.21821)) evaluate
 
 ## Scoring & Protocol
 
-Models respond in an Explanation/Answers/Confidence format; a single LLM judge call grades every labelled sub-answer, awarding `accuracy=1` only when all sub-answers are correct (also recording `partial_credit` in grading details).
+Marin follows the authors’ Explanation/Answers/Confidence format on the text-only subset. One judge call grades all labelled answers. A problem earns `accuracy=1` only if every answer is correct. The per-problem `partial_credit` records the fraction correct and does not affect headline accuracy.
+
+## Known Limitations
+
+- The benchmark authors' reference judge is GLM-5.3-Flash, whereas `marin-2026-12-10` runs its shared OpenRouter `deepseek/deepseek-v4.1-flash-1017` judge across this policy's judged benchmarks ([`evaluations.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/versions/marin_2026_12_10/evaluations.yaml)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:physics-verified -->
 ### Pinned Sources
@@ -41,7 +47,3 @@ Models respond in an Explanation/Answers/Confidence format; a single LLM judge c
 | Converter | [`physics_verified.py#L59-L69`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/physics_verified.py#L59-L69) |
 | Item builder | [`physics_verified.py#L72-L76`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/physics_verified.py#L72-L76) |
 <!-- END GENERATED: benchmark:physics-verified -->
-
-## Known Limitations
-
-- The benchmark authors' reference judge is GLM-5.3-Flash, whereas `marin-2026-12-10` runs its shared OpenRouter `deepseek/deepseek-v4.1-flash-1017` judge across this policy's judged benchmarks ([`evaluations.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/versions/marin_2026_12_10/evaluations.yaml)).

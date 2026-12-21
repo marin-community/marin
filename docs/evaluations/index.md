@@ -6,8 +6,8 @@ policy_snapshot:
 # Evaluation Policies
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 Marin's evaluation policies define canonical benchmark suites, baseline model cohorts, and execution rules so model scores remain comparable and independently reproducible. For the release manifest, patch carry-over, and EvalDash cohort admission architecture, see [Eval policy](../explanations/eval-policy.md).
@@ -24,7 +24,7 @@ Every policy is defined in code under `experiments/evaluation/policy/` and pinne
 
 ## Policies
 
-| Policy | Scope | Status |
-| --- | --- | --- |
-| [`marin-2026-12-10`](policies/marin-2026-12-10.md) | December 2026 full post-training policy (23 benchmarks × 14 baselines) | Pending release |
-| [Marin Eval Policy (2026-10-16)](https://github.com/marin-community/marin/issues/10197) | October 2026 Snowball release policy (legacy GitHub issue record) | Superseded |
+| Policy | Scope |
+| --- | --- |
+| [`marin-2026-12-10`](policies/marin-2026-12-10.md) | December 2026 full post-training policy (23 benchmarks × 14 baselines) |
+| [Marin Eval Policy (2026-10-16)](https://github.com/marin-community/marin/issues/10197) | October 2026 Snowball release policy (superseded) |

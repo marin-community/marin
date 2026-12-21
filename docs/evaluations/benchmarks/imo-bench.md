@@ -9,8 +9,8 @@ code_anchors:
 # IMO-Bench
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -19,7 +19,15 @@ code_anchors:
 
 ## Scoring & Protocol
 
-Both benchmarks use the paper's autograder prompts with the policy's configured LLM judge, reporting mean `accuracy` on `imo-answerbench` (with an added "Hedged Answers" rule marking multi-candidate final answers incorrect) and continuous rubric `score` (points out of 7) on `imo-proofbench`.
+AnswerBench reports mean `accuracy`. Marin adds a rule that rejects final answers hedging across multiple candidates.
+
+ProofBench judges award 0, 1, 6 or 7 points. The [Marin scorer](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/imobench.py) divides each award by 7 before averaging. The reported `score` ranges from 0 to 1. Multiply by 7 to recover mean points.
+
+## Known Limitations
+
+- The upstream paper graded with Gemini 2.5 Pro; Marin runs the policy's single configured judge, so scores are comparable only under the same judge ([`imobench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/imobench.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:imo-bench -->
 ### Pinned Sources
@@ -46,8 +54,3 @@ Both benchmarks use the paper's autograder prompts with the policy's configured 
 | Converter | [`imobench.py#L199-L204`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/imobench.py#L199-L204) |
 | Item builder | [`imobench.py#L219-L224`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/imobench.py#L219-L224) |
 <!-- END GENERATED: benchmark:imo-bench -->
-
-## Known Limitations
-
-- The upstream paper graded with Gemini 2.5 Pro; Marin runs the policy's single configured judge, so scores are comparable only under the same judge ([`imobench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/imobench.py)).
-- `imo-proofbench` verdict parsing was updated to handle tag mentions and blank lines in judge outputs ([PR #13474](https://github.com/marin-community/marin/pull/13474)).

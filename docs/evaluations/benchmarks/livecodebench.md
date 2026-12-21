@@ -8,8 +8,8 @@ code_anchors:
 # LiveCodeBench
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,14 @@ LiveCodeBench (`release_v6`) evaluates competitive code generation using the off
 
 ## Scoring & Protocol
 
-Each generated solution is executed against both public and private test cases together in an isolated grader (`accuracy`).
+The grader executes each solution against public and private tests together. With one generation per problem, `accuracy` is the fraction passing all tests (pass@1). Compare results on the same `release_v6` problem set and date range. The policy uses the full release, including problems outside recent contest windows.
+
+## Known Limitations
+
+- Total grading time per reply is capped at 480 s (with a 6 s per-test timeout) so the scorer's deadline fires before Marin's 600 s outer grading timeout; replies whose tests collectively exceed 480 s on problems with more than 67 tests fail rather than running longer as in the official harness ([`livecodebench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/livecodebench.py)).
+- Single-trial (`trials=1`) evaluation with model-default sampling; no fixed request seed is imposed ([`livecodebench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/livecodebench.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:livecodebench -->
 ### Pinned Sources
@@ -41,8 +48,3 @@ Each generated solution is executed against both public and private test cases t
 | Converter | [`livecodebench.py#L136-L167`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/livecodebench.py#L136-L167) |
 | Item builder | [`livecodebench.py#L170-L174`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/livecodebench.py#L170-L174) |
 <!-- END GENERATED: benchmark:livecodebench -->
-
-## Known Limitations
-
-- Total grading time per reply is capped at 480 s (with a 6 s per-test timeout) so the scorer's deadline fires before Marin's 600 s outer grading timeout; replies whose tests collectively exceed 480 s on problems with more than 67 tests fail rather than running longer as in the official harness ([`livecodebench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/livecodebench.py)).
-- Single-trial (`trials=1`) evaluation with model-default sampling; no fixed request seed is imposed ([`livecodebench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/livecodebench.py)).

@@ -10,8 +10,8 @@ code_anchors:
 # GenomeQA
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -20,7 +20,16 @@ GenomeQA evaluates genomics reasoning across its pinned binary and multiple-choi
 
 ## Scoring & Protocol
 
-Deterministic programmatic grading reports `genomeqa_macro` (weighted mean across task groups, primary), `accuracy`, and `unanswered`.
+Marin uses the [authors’ system prompt and option parser](https://github.com/ai4nucleome/GenomeQA/blob/7ccc230e734fc11a365fd1963b593b5fd11e834d/run.py) with one response per question and model-default sampling. Several upstream model adapters set temperature to 0.7.
+
+`genomeqa_macro` gives equal weight to each combination of subtask and question format. Each motif question therefore [counts five times](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/genomeqa.py) as much as another question (100 versus 500 questions per group). `accuracy` weights questions equally. Unparsed answers count as incorrect and contribute to `unanswered`.
+
+## Known Limitations
+
+- Because GenomeQA declares `OutputFit.REQUIRE`, `marin-2026-12-10` caps replies at `65,536` tokens so prompts fit inside 131K-window baselines ([`evaluations.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/versions/marin_2026_12_10/evaluations.yaml)).
+- Scores are not directly comparable to runs prior to [PR #13299](https://github.com/marin-community/marin/pull/13299), which ported upstream `extract_final_option` from [`ai4nucleome/GenomeQA`](https://github.com/ai4nucleome/GenomeQA/blob/7ccc230e734fc11a365fd1963b593b5fd11e834d/run.py) (`<answer>` extraction, case-insensitive `Answer:` matching, and standalone `A`–`D` fallback after `### Answer`).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:genomeqa -->
 ### Pinned Sources
@@ -43,8 +52,3 @@ Deterministic programmatic grading reports `genomeqa_macro` (weighted mean acros
 | Converter | [`genomeqa.py#L61-L82`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/genomeqa.py#L61-L82) |
 | Item builder | [`genomeqa.py#L85-L96`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/genomeqa.py#L85-L96) |
 <!-- END GENERATED: benchmark:genomeqa -->
-
-## Known Limitations
-
-- Because GenomeQA declares `OutputFit.REQUIRE`, `marin-2026-12-10` caps replies at `65,536` tokens so prompts fit inside 131K-window baselines ([`evaluations.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/versions/marin_2026_12_10/evaluations.yaml)).
-- Scores are not directly comparable to runs prior to [PR #13299](https://github.com/marin-community/marin/pull/13299), which ported upstream `extract_final_option` from [`ai4nucleome/GenomeQA`](https://github.com/ai4nucleome/GenomeQA/blob/7ccc230e734fc11a365fd1963b593b5fd11e834d/run.py) (`<answer>` extraction, case-insensitive `Answer:` matching, and standalone `A`–`D` fallback after `### Answer`).

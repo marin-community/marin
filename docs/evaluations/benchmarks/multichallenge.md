@@ -8,8 +8,8 @@ code_anchors:
 # MultiChallenge
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,13 @@ Scale AI's MultiChallenge ([arXiv:2501.17399](https://arxiv.org/abs/2501.17399))
 
 ## Scoring & Protocol
 
-Each conversation is replayed up to the target turn and graded YES/NO by the configured LLM judge (`accuracy`, overall item mean, with each of the four axes reported as a group).
+Marin replays the supplied conversation through the last user turn. The judge grades the generated reply YES or NO. Each item contributes equally to overall `accuracy`, so axes with more items have more influence.
+
+## Known Limitations
+
+- Because the upstream runner's judge prompt carries no license, Marin uses its own judge prompt written from the paper's description and evaluates with the policy's judge rather than `gpt-4o-2024-08-06`. The upstream runner weights the four axis accuracies equally ([`multichallenge.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/multichallenge.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:multichallenge -->
 ### Pinned Sources
@@ -41,7 +47,3 @@ Each conversation is replayed up to the target turn and graded YES/NO by the con
 | Converter | [`multichallenge.py#L69-L83`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/multichallenge.py#L69-L83) |
 | Item builder | [`multichallenge.py#L86-L90`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/multichallenge.py#L86-L90) |
 <!-- END GENERATED: benchmark:multichallenge -->
-
-## Known Limitations
-
-- Because the upstream runner's judge prompt carries no license, Marin uses its own judge prompt written from the paper's description and evaluates with the policy's judge rather than `gpt-4o-2024-08-06`; headline `accuracy` is the item mean rather than the unweighted mean of the four axis accuracies ([`multichallenge.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/multichallenge.py)).

@@ -8,8 +8,8 @@ code_anchors:
 # SWE-bench Science
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,13 @@ SWE-bench Science evaluates scientific-software engineering tasks from [`OpenMOS
 
 ## Scoring & Protocol
 
-Both solver and verifier run strictly offline on digest-pinned Linux images; the solver exports `/logs/artifacts/model.patch`, which a separate verifier container grades (`reward`).
+The [authors’ comparison](https://github.com/OpenMOSS/SWE-bench-Science#readme) uses 91 tasks. Marin takes the 119-task release and excludes `task_019`, leaving 118 tasks. Each gets one attempt. The solver sends its patch to a separate verifier that runs the task’s checks. Both run offline on digest-pinned Linux images.
+
+## Known Limitations
+
+- `task_019` is excluded from the corpus because pycisTopic's license (clause 10(i)) requires permission to modify the software ([`swebench_science.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/swebench_science.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:swebench-science -->
 ### Pinned Sources
@@ -42,8 +48,3 @@ Both solver and verifier run strictly offline on digest-pinned Linux images; the
 | Converter | [`swebench_science.py#L171-L175`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/swebench_science.py#L171-L175) |
 | Item builder | [`harbor.py#L191-L194`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L191-L194) |
 <!-- END GENERATED: benchmark:swebench-science -->
-
-## Known Limitations
-
-- `task_019` is excluded from the corpus because pycisTopic's license (clause 10(i)) requires permission to modify the software ([`swebench_science.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/swebench_science.py)).
-- Solver storage is sized to 10 GiB per container to fit validation workspace limits ([#12108](https://github.com/marin-community/marin/issues/12108)).

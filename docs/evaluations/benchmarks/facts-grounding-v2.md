@@ -8,8 +8,8 @@ code_anchors:
 # FACTS Grounding v2
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,13 @@ FACTS Grounding v2 ([arXiv:2512.10791](https://arxiv.org/abs/2512.10791), Sectio
 
 ## Scoring & Protocol
 
-Grading follows the v2 starter notebook workflow: the configured LLM judge drafts a reference answer, checks instruction following for eligibility, and labels every sentence of eligible responses as grounded or unsupported. `factuality` is binary per response: ineligible responses score `0`, and eligible responses pass (`1`) only when they satisfy the grounding verdict.
+One judge drafts a reference answer and checks instruction following. Ineligible responses score zero on `factuality`. For eligible responses, the [scorer](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/facts_grounding.py) requires at least one parsed sentence verdict. The response scores one only if every parsed label is one of `supported`, `no_rad` (no factual claim) or `unknown` (including a missing label).
+
+## Known Limitations
+
+- The upstream Kaggle leaderboard averages Gemini 2.5 Flash and GPT-5 verdicts and includes a private split; Marin uses the policy's single configured judge on the 856 public rows, so scores are comparable only within the same judge and split ([`facts_grounding.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/facts_grounding.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:facts-grounding-v2 -->
 ### Pinned Sources
@@ -41,7 +47,3 @@ Grading follows the v2 starter notebook workflow: the configured LLM judge draft
 | Converter | [`facts_grounding.py#L51-L78`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/facts_grounding.py#L51-L78) |
 | Item builder | [`facts_grounding.py#L81-L85`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/facts_grounding.py#L81-L85) |
 <!-- END GENERATED: benchmark:facts-grounding-v2 -->
-
-## Known Limitations
-
-- The upstream Kaggle leaderboard averages Gemini 2.5 Flash and GPT-5 verdicts and includes a private split; Marin uses the policy's single configured judge on the 856 public rows, so scores are comparable only within the same judge and split ([`facts_grounding.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/facts_grounding.py)).

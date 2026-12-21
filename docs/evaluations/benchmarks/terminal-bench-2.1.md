@@ -8,8 +8,8 @@ code_anchors:
 # Terminal-Bench 2.1
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,15 @@ Terminal-Bench 2.1 evaluates end-to-end command-line engineering, debugging, and
 
 ## Scoring & Protocol
 
-Each task runs its container verifier script to produce a `reward` score, averaged across the 3 trials. Attempt backstop timeouts are extended to 8 hours to accommodate long-running builds such as `build-pov-ray`.
+The [Terminal-Bench 2.1 leaderboard instructions](https://github.com/harbor-framework/terminal-bench-2-1#submitting-to-the-leaderboard) specify at least five trials per task. Marin schedules three trials per task and averages the verifier’s `reward` across scored trials. This measures the performance of the model with Marin’s [Terminus 2 implementation](../runtime.md). Compare runs with matching agent, trial count and time limits.
+
+The `full-context` protocol keeps each package’s agent and verifier time limits. The eight-hour limit applies to the whole attempt. It accommodates tasks such as `build-pov-ray`, which allows 12,000 seconds each for solving and verification.
+
+## Known Limitations
+
+- The `full-context` protocol sets `max_input_tokens` to each model's served context window (131K or 262K) with a 32,768-token per-turn reply cap, differing from the older fixed-65K campaign protocol ([`agentic.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/agentic.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:terminal-bench-2.1 -->
 ### Pinned Sources
@@ -45,7 +53,3 @@ Each task runs its container verifier script to produce a `reward` score, averag
 | Item builder | [`harbor.py#L191-L194`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L191-L194) |
 | Harbor grading rule | [`harbor.py#L152-L154`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L152-L154) |
 <!-- END GENERATED: benchmark:terminal-bench-2.1 -->
-
-## Known Limitations
-
-- The `full-context` protocol sets `max_input_tokens` to each model's served context window (131K or 262K) with a 32,768-token per-turn reply cap, differing from the older fixed-65K campaign protocol ([`agentic.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/agentic.py)).

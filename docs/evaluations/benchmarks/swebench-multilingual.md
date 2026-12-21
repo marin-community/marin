@@ -8,8 +8,8 @@ code_anchors:
 # SWE-bench Multilingual
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,14 @@ SWE-bench Multilingual evaluates repository-level bug fixing across multiple pro
 
 ## Scoring & Protocol
 
-Under `marin-2026-12-10`, tasks run with `mini-swe-agent` under the `mini-swe-agent-full-context` protocol (32,768-token per-turn reply cap). The agent works offline; its workspace patch is collected and replayed in a separate network-enabled verifier container to run the repository test suite (`reward`).
+Marin [samples 100 of the 300 tasks](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/agentic.py) at random within each language, in proportion to its share of the full set. The policy runs `mini-swe-agent` once per task with a 32,768-token reply cap per turn. Mean `reward` covers only those 100 tasks.
+
+## Known Limitations
+
+- Scores are not directly comparable to earlier Terminus 2 policies or `mini_2026_11_30` because `marin-2026-12-10` switches the harness to `mini-swe-agent` ([`marin_2026_12_10/README.md`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/versions/marin_2026_12_10/README.md)).
+- Marin disables agent internet access and replays the workspace patch in a fresh verifier container with network access ([`agentic.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/agentic.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:swebench-multilingual -->
 ### Pinned Sources
@@ -47,8 +54,3 @@ Under `marin-2026-12-10`, tasks run with `mini-swe-agent` under the `mini-swe-ag
 | Harbor package edits (`swebench-multilingual-100/full-context`) | 4 edits (`environment/Dockerfile`, `task.toml`, `tests/Dockerfile`, `tests/test.sh`) |
 | Harbor package edits (`swebench-multilingual-100/mini-swe-agent-full-context`) | 4 edits (`environment/Dockerfile`, `task.toml`, `tests/Dockerfile`, `tests/test.sh`) |
 <!-- END GENERATED: benchmark:swebench-multilingual -->
-
-## Known Limitations
-
-- Scores are not directly comparable to earlier Terminus 2 policies or `mini_2026_11_30` because `marin-2026-12-10` switches the harness to `mini-swe-agent` ([`marin_2026_12_10/README.md`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/versions/marin_2026_12_10/README.md)).
-- Marin edits the upstream Harbor packages to disable agent internet access and split test execution into a clean separate verifier container ([`agentic.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/agentic.py)).

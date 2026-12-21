@@ -9,8 +9,8 @@ code_anchors:
 # FrontierScience
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -19,7 +19,16 @@ FrontierScience evaluates expert-level scientific reasoning from [`openai/fronti
 
 ## Scoring & Protocol
 
-Both tracks are LLM-judged: `frontierscience-olympiad` reports binary `accuracy`, while `frontierscience-research` reports rubric `pass_rate` (primary; passing requires at least 7 of 10 itemized rubric points) alongside continuous `rubric_points`.
+Olympiad reports binary `accuracy` against a short reference answer. Research reports mean `rubric_points` and the fraction earning at least 7 of 10 points (`pass_rate`, primary).
+
+The [paper](https://cdn.openai.com/pdf/2fcd284c-b468-4c21-8ee0-7a783933efcc/frontierscience-paper.pdf#page=6) asks for a single Research total. Marin also requests itemized points. If the total disagrees with their sum, the [scorer](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/frontierscience.py) uses the sum, which can change whether an answer passes.
+
+## Known Limitations
+
+- [OpenAI](https://openai.com/index/frontierscience/) used GPT-5 at high reasoning effort for both tracks. Marin uses `deepseek/deepseek-v4.1-flash-1017` at low effort ([`evaluations.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/versions/marin_2026_12_10/evaluations.yaml)).
+- For Olympiad, [PR #13609](https://github.com/marin-community/marin/pull/13609) raised the judge’s completion limit from 8,192 to 32,768 tokens. Earlier runs could lose scores when the judge ran out of tokens before returning a verdict.
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:frontierscience -->
 ### Pinned Sources
@@ -44,8 +53,3 @@ Both tracks are LLM-judged: `frontierscience-olympiad` reports binary `accuracy`
 | Converter | [`frontierscience.py#L46-L62`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/frontierscience.py#L46-L62) |
 | Item builder | [`frontierscience.py#L96-L100`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/frontierscience.py#L96-L100) |
 <!-- END GENERATED: benchmark:frontierscience -->
-
-## Known Limitations
-
-- Under `marin-2026-12-10`, the shared OpenRouter `deepseek/deepseek-v4.1-flash-1017` judge explicitly overrides FrontierScience's default `high` judge reasoning effort to `low` ([`evaluations.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/versions/marin_2026_12_10/evaluations.yaml)).
-- Scores are comparable only under the same judge model and completion token budget ([PR #13609](https://github.com/marin-community/marin/pull/13609)).

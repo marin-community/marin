@@ -8,8 +8,8 @@ code_anchors:
 # SimpleQA Verified
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,13 @@ Google DeepMind's SimpleQA Verified ([arXiv:2509.07968](https://arxiv.org/abs/25
 
 ## Scoring & Protocol
 
-The LLM judge grades only the final answer into Correct / Incorrect / Not Attempted; Marin records classification metrics with `accuracy` as primary (alongside `f1`, the leaderboard headline).
+The judge classifies each final answer as correct, incorrect or not attempted. Marin’s primary metric is `accuracy`, the fraction correct across all questions. The leaderboard uses `f1`, which also accounts for precision among attempted answers. Marin computes `f1` in the [aggregate classification summary](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/rollout_results.py) from the per-item metrics listed below.
+
+## Known Limitations
+
+- The upstream leaderboard judges with `gpt-4.1-2025-04-14`; Marin uses the policy's configured judge and keeps a 16,384-token reply cap with `enable_thinking=False` so models that only support `low` or `minimal` effort still have room to finish ([`simpleqa.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/simpleqa.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:simpleqa-verified -->
 ### Pinned Sources
@@ -41,7 +47,3 @@ The LLM judge grades only the final answer into Correct / Incorrect / Not Attemp
 | Converter | [`simpleqa.py#L67-L68`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/simpleqa.py#L67-L68) |
 | Item builder | [`simpleqa.py#L87-L91`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/evalchemy/simpleqa.py#L87-L91) |
 <!-- END GENERATED: benchmark:simpleqa-verified -->
-
-## Known Limitations
-
-- The upstream leaderboard judges with `gpt-4.1-2025-04-14`; Marin uses the policy's configured judge and keeps a 16,384-token reply cap with `enable_thinking=False` so models that only support `low` or `minimal` effort still have room to finish ([`simpleqa.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/simpleqa.py)).

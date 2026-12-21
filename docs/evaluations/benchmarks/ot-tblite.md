@@ -8,8 +8,8 @@ code_anchors:
 # OpenThoughts-TBLite
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,13 @@ OpenThoughts-TBLite evaluates terminal-based software engineering and systems ta
 
 ## Scoring & Protocol
 
-Each task's Harbor verifier runs inside the task container and emits a `reward` score, averaged across all 3 trials.
+Marin schedules three trials for each of the 100 [OpenThoughts tasks](https://huggingface.co/datasets/open-thoughts/OpenThoughts-TBLite) with a 32,768-token reply cap per turn. The [mean reward](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/rollout_results.py) pools scored trials. A task with one unresolved infrastructure error contributes two observations instead of three.
+
+## Known Limitations
+
+- Marin patches the `sympy-bug-fix` Dockerfile to pin the SymPy clone to the release-date commit `5a4a2cff21b7` because upstream SymPy later migrated to `setuptools-scm`, breaking builds after `.git` removal ([`agentic.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/agentic.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:ot-tblite -->
 ### Pinned Sources
@@ -50,7 +56,3 @@ Each task's Harbor verifier runs inside the task container and emits a `reward` 
 | Harbor package edits (`ot-tblite/package-timeouts`) | 1 edits (`environment/Dockerfile`) |
 | Harbor package edits (`ot-tblite/full-context`) | 1 edits (`environment/Dockerfile`) |
 <!-- END GENERATED: benchmark:ot-tblite -->
-
-## Known Limitations
-
-- Marin patches the `sympy-bug-fix` Dockerfile to pin the SymPy clone to the release-date commit `5a4a2cff21b7` because upstream SymPy later migrated to `setuptools-scm`, breaking builds after `.git` removal ([`agentic.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/agentic.py)).

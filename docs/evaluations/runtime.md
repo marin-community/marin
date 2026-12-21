@@ -40,8 +40,8 @@ code_anchors:
 # Runtime & Error Semantics
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 This page documents how Marin executes evaluations, classifies termination conditions into scores or retries, allocates judge deadlines, runs agent harnesses, resolves context windows and thinking switches, and checks run compliance. Numeric tables and entrypoint links are generated from code; human-authored explanations are anchored to their implementations via `code_anchors` and verified at policy release time.
@@ -88,7 +88,7 @@ Every finished evaluation attempt records a structured `Outcome` (`graded`, `sub
 | Agent episode default reply cap (non-Pi / Pi) | 8,192 / 16,384 tokens | [`harbor.py#L81`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L81), [`harbor.py#L83`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L83) |
 <!-- END GENERATED: runtime:retries-and-errors -->
 
-- **Two-layer retries:** Individual model requests retry transient HTTP `429`, `5xx`, and connection errors inside the OpenAI client up to `MODEL_REQUEST_RETRIES` (`8`) times (bounded by `model_turn_timeout`). For agent episodes, the 600 s protocol default acts as a floor (`max(600 s, request_timeout)`), so baseline models configured with `request_timeout: 7,200 s` run with a 2-hour per-turn cap. Any trial that still ends in `INFRA_ERROR` is resumed on a later worker pass against the same FineStore archive, up to `DEFAULT_MAX_ATTEMPTS` (`5`) passes. Between passes, the worker waits `RETRY_WAIT` (`60 s`) normally, or `OUTAGE_WAIT` (`15 min`) when more than half of the pass's attempts failed transiently (provider outage).
+- **Two-layer retries:** Individual model requests retry transient HTTP `429`, `5xx`, and connection errors inside the OpenAI client up to `MODEL_REQUEST_RETRIES` (`8`) times (bounded by `model_turn_timeout`). For agent episodes, the 600 s protocol default acts as a floor (`max(600 s, evaluation_request_timeout)`), so baseline models configured with `evaluation_request_timeout: 7200` run with a 2-hour per-turn cap. Any trial that still ends in `INFRA_ERROR` is resumed on a later worker pass against the same FineStore archive, up to `DEFAULT_MAX_ATTEMPTS` (`5`) passes. Between passes, the worker waits `RETRY_WAIT` (`60 s`) normally, or `OUTAGE_WAIT` (`15 min`) when more than half of the pass's attempts failed transiently (provider outage).
 - **Saved-response reuse across grading retries:** On single-turn generation benchmarks, if the model produced a complete reply and only grading or LLM judging failed with `INFRA_ERROR`, the next retry pass reuses the saved model response instead of re-querying the model.
 - **Cross-run regrading (`reuse_from`):** When regrading an existing archive with identical model identity, execution revision, and request payload, `run_evaluation` can reuse saved single-turn model responses and record their provenance in `response_sources`.
 
@@ -162,7 +162,9 @@ When a benchmark protocol sets `enable_thinking=false` in `chat_template_kwargs`
 
 ## Compliance, Run Identity, and Code Entrypoints
 
-### Warning and Compliance Thresholds
+### Default Warning and Compliance Thresholds
+
+The table lists schema defaults. For the limits applied to December runs, see the [`marin-2026-12-10` policy summary](policies/marin-2026-12-10.md#summary).
 
 <!-- BEGIN GENERATED: runtime:thresholds -->
 | Threshold | Default | When it fires | Source |
@@ -174,8 +176,6 @@ When a benchmark protocol sets `enable_thinking=false` in `chat_template_kwargs`
 | Agent infra-error limit | `> 0%` | Fails agent compliance (and prevents partial sealing) when more than 0% of attempted trials remain in `infra_error` after final retries; any accepted partial run carries a coverage warning. | [`schema.py#L24-L50`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L50) |
 | Repeated unexpected errors | `8` attempts | Stops a worker pass early when its first 8 attempts (or all attempts of a smaller pass of at least 2) repeat the same unexpected exception in the same operation. | [`evaluation.py#L194`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L194) |
 <!-- END GENERATED: runtime:thresholds -->
-
-The table above reports schema defaults; individual policies may declare stricter or looser overrides (for example, [`marin-2026-12-10`](policies/marin-2026-12-10.md) sets chat and agent infra-error limits to `<= 2%`).
 
 - **Run identity:** Every policy run ID has the form `policy-<version>-<model>-<evaluation>-<inputs_digest>-<commit>[-dirty<tree>]-a<attempt>`. `inputs_digest` is independent of the policy version so patch releases (`base="<released-version>"`) can carry forward unchanged baseline runs. See [Eval policy](../explanations/eval-policy.md).
 - **Compliance (`policy verify`):** A run complies only if it launched from a clean checkout, succeeded with its step cache marker, wrote its archive in its own directory, matches the policy's model, evaluation, runtime, and served window, finished every selected trial within the policy's chat/agent `infra_error` limits, and (for full runs) decided every item.

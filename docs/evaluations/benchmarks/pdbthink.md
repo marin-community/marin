@@ -8,8 +8,8 @@ code_anchors:
 # PDBThink
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,13 @@ PDBThink evaluates protein-structure coordinate reasoning over a pinned, checksu
 
 ## Scoring & Protocol
 
-Deterministic grading reports `macro_accuracy` (weighted mean across task groups, primary), `micro_accuracy`, and continuous `score`.
+The upstream report described in [Marin’s PDBThink guide](../../explanations/pdbthink.md) uses one completion for each of 88 questions. This policy averages three completions per question with the published prompts and scorer. `macro_accuracy` gives each of the 19 families equal weight, while `micro_accuracy` weights questions equally. Both require fully correct answers. The separate `score` preserves partial credit.
+
+## Known Limitations
+
+- Enforces `overflow='error'` with a 64-token context reserve so prompts exceeding a model's context window fail loudly instead of silently truncating ([`pdbthink.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/pdbthink.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:pdbthink -->
 ### Pinned Sources
@@ -42,7 +48,3 @@ Deterministic grading reports `macro_accuracy` (weighted mean across task groups
 | Converter | [`pdbthink.py#L47-L68`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/pdbthink.py#L47-L68) |
 | Item builder | [`pdbthink.py#L71-L81`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/pdbthink.py#L71-L81) |
 <!-- END GENERATED: benchmark:pdbthink -->
-
-## Known Limitations
-
-- Enforces `overflow='error'` with a 64-token context reserve so prompts exceeding a model's context window fail loudly instead of silently truncating ([`pdbthink.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/pdbthink.py)).

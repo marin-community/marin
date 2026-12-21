@@ -8,8 +8,8 @@ code_anchors:
 # SWE-bench Pro HARD
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,15 @@ SWE-bench Pro HARD (`HARD-51`) is the 51-task hard subset of Scale AI's [`SWE-be
 
 ## Scoring & Protocol
 
-The agent works offline on sanitized task images containing only the starting commit; its changes are collected as a patch and graded in a fresh separate verifier container that resets test files and applies the gold test patch (`reward`).
+[Scale’s V2 release](https://github.com/scaleapi/SWE-bench_Pro-os/blob/main/v2/README.md) contains 642 tasks. Marin reports mean `reward` from one attempt on each HARD-51 task. This selection concentrates failures of the models used to define it, so its score cannot estimate the full V2 resolution rate.
+
+Scale’s [locked mini-swe-agent runner](https://github.com/scaleapi/SWE-bench_Pro-os/blob/main/v2/README.md) uses `mini_toolcall.yaml`. Marin uses its [adaptation of Harbor’s mini-swe-agent](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/mini_swe/agent.py) with the `mini.yaml` prompts and retains Scale’s patch replay procedure. The agent works offline with only the starting commit. A fresh verifier applies its patch, resets test files and applies the gold test patch.
+
+## Known Limitations
+
+- Marin edits Scale's upstream task definitions to run verification in a separate container so the solving agent remains offline while tests retain the network access they require ([`swebench_pro.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/swebench_pro.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:swebench-pro-hard -->
 ### Pinned Sources
@@ -45,7 +53,3 @@ The agent works offline on sanitized task images containing only the starting co
 | Harbor package edits (`swebench-pro-hard/mini-swe-agent`) | 3 edits (`task.toml`, `tests/test.sh`) |
 | Harbor package edits (`swebench-pro-hard/full-context`) | 3 edits (`task.toml`, `tests/test.sh`) |
 <!-- END GENERATED: benchmark:swebench-pro-hard -->
-
-## Known Limitations
-
-- Marin edits Scale's upstream task definitions to run verification in a separate container so the solving agent remains offline while tests retain the network access they require ([`swebench_pro.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/swebench_pro.py)).

@@ -148,7 +148,11 @@ def test_two_successive_releases_preserve_prior_policy_page_and_record_snapshot(
         encoding="utf-8",
     )
     v1_ref = f"eval-policy-{v1.version}"
+    write_docs(tmp_path, policy=v1, root=ROOT, ref="main")
+    assert f"tree/{v1_ref}" not in index_doc.read_text(encoding="utf-8")
+
     write_docs(tmp_path, policy=v1, root=ROOT, ref=v1_ref)
+    assert f"tree/{v1_ref}" in index_doc.read_text(encoding="utf-8")
     v1_frozen = v1_doc.read_text(encoding="utf-8")
     assert f"Policy snapshot: `{v1.version}`" in v1_frozen
     assert f"blob/{v1_ref}/" in v1_frozen

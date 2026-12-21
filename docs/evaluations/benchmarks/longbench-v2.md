@@ -8,8 +8,8 @@ code_anchors:
 # LongBench v2
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! info "Policy snapshot: `marin-2026-12-10`"
-    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md) (git tag [`eval-policy-marin-2026-12-10`](https://github.com/marin-community/marin/tree/eval-policy-marin-2026-12-10)). Code links point to `main`; development on `main` may differ until the next policy release.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -18,7 +18,16 @@ LongBench v2 evaluates long-context multiple-choice comprehension on [`zai-org/L
 
 ## Scoring & Protocol
 
-Under `marin-2026-12-10`, LongBench v2 runs the `thinking` protocol (`temperature=1.0`, `top_p=0.95`, `top_k=20`, `seed=42`, `max_tokens=32,768`, `enable_thinking=True`) and reports deterministic `accuracy`.
+The [upstream zero-shot runner](https://github.com/THUDM/LongBench/blob/2e00731f8d0bff23dc4325161044d0ed8af94c1e/pred.py) uses temperature 0.1 and 128 output tokens. Marin keeps the zero-shot prompt and choice parser but enables thinking in a single call with 32,768 output tokens, temperature 1.0, `top_p=0.95`, `top_k=20` and seed 42. Upstream’s optional chain-of-thought mode uses two calls.
+
+Upstream truncates at runtime with the model’s tokenizer. Marin [prepares several lengths](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/longbench_v2.py) using `o200k_base`, retaining the beginning and end. Each model receives the longest version that fits. `accuracy` measures exact choice matches.
+
+## Known Limitations
+
+- The available context depends on the tokenizer and served window, so 262K-window baselines can retain more source text on ultra-long documents than 131K-window models ([`longbench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/longbench.py)).
+- The `thinking` preset follows Qwen3.5’s recommended sampling settings except that it leaves the presence penalty unspecified ([`longbench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/longbench.py)).
+
+## Implementation
 
 <!-- BEGIN GENERATED: benchmark:longbench-v2 -->
 ### Pinned Sources
@@ -42,8 +51,3 @@ Under `marin-2026-12-10`, LongBench v2 runs the `thinking` protocol (`temperatur
 | Converter | [`longbench_v2.py#L69-L91`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/longbench_v2.py#L69-L91) |
 | Item builder | [`longbench_v2.py#L94-L127`](https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/importers/longbench_v2.py#L94-L127) |
 <!-- END GENERATED: benchmark:longbench-v2 -->
-
-## Known Limitations
-
-- Middle truncation adapts to each model's served context window, so 262K-window baselines retain more source text on ultra-long documents than 131K-window models ([`longbench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/longbench.py)).
-- The `thinking` sampling preset omits `presence_penalty` because `Sampling` does not express it ([`longbench.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/longbench.py)).
