@@ -918,6 +918,36 @@ def sources() -> list[RlDataSource]:
                 family="math-answer",
                 tags=("agentic", "multi-turn", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:laion__nemotron-gym-math-advanced-calculations-v4",
+                    dataset_id="open-athena/tasktrove-nemotron-math-adv-calc-v4-qc-drop-20261207-v1",
+                    revision="50f60372d9a391c07866adbfb28005ec7bee3753",
+                    resolved_at="2026-12-21T22:02:44+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md",
+                            kind="dataset_card",
+                            sha256="a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+                            license_ids=["apache-2.0"],
+                            quoted_lines=["L4: license: apache-2.0"],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=True,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="open-thoughts/TaskTrove",
+                        revision="02923004846e4e73862c20962f823a6d05100e7a",
+                        url="https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a",
+                        declaration=LicenseEvidence(
+                            url="https://huggingface.co/datasets/open-athena/tasktrove-nemotron-math-adv-calc-v4-qc-drop-20261207-v1/resolve/50f60372d9a391c07866adbfb28005ec7bee3753/README.md",
+                            kind="wrapper_source",
+                            sha256="7aae823cdb5fd40e8183da2528f7f1379d4ee3dfcba110b07819ce40d270e7ec",
+                            license_ids=[],
+                            quoted_lines=["L10: - Marin PR: `#13003`"],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
