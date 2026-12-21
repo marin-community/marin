@@ -1752,6 +1752,54 @@ def sources() -> list[RlDataSource]:
                 family="swe",
                 tags=("agentic", "multi-turn", "license:other", "language:unknown", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="TaskTrove:GAIR__OpenSWE__openswe_oss",
+                    dataset_id="open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1",
+                    revision="f63e303750661a9172c1bbf9921c3fefab24ab78",
+                    resolved_at="2026-12-21T23:12:00+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="s3://marin-us-east-02a/marin/rl-data/atlas/openswe-license-sweep/2026.11.18.1/openswe-task-partition.json",
+                            kind="permissive_partition_audit",
+                            sha256="fda841a6efaf5f60ddd15c3cfebbc1d67c786fd8ac50127ab043dda9ec901769",
+                            license_ids=[
+                                "apache-2.0",
+                                "bsd-2-clause",
+                                "bsd-2-clause-patent",
+                                "bsd-3-clause",
+                                "cc-by-2.5",
+                                "cc-by-3.0",
+                                "cc-by-4.0",
+                                "cc-by-sa-3.0",
+                                "cc-by-sa-4.0",
+                                "cc0-1.0",
+                                "mit",
+                            ],
+                            quoted_lines=[
+                                "keep=26799 rows (all repo_verdict=PASS, repo_rule=P1); "
+                                "repaired base-only revision in PR #13484 inherits ingest-time permissive set",
+                            ],
+                        ),
+                    ],
+                    bundled_third_party=True,
+                    model_generated_outputs=False,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="GAIR/OpenSWE",
+                        revision="a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+                        url="https://huggingface.co/datasets/GAIR/OpenSWE/tree/a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+                        declaration=LicenseEvidence(
+                            url="https://github.com/marin-community/marin/pull/13484",
+                            kind="wrapper_source",
+                            sha256="d488ca24d5545056b79586228e320a7663e61b0c9b37ae32c81c781a66a5d5ab",
+                            license_ids=[],
+                            quoted_lines=[
+                                "PR #13484 pins open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1@f63e3037 "
+                                "(36,715 rows, base-only repair of GAIR__OpenSWE__openswe_oss)",
+                            ],
+                        ),
+                    ),
+                ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.GOOD,
                     method=(
