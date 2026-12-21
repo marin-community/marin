@@ -16,7 +16,6 @@ import pytest
 from marin.rl.native_shutdown import artifact_handoff as handoff
 from marin.rl.native_shutdown.stack_safety import identity as process_identity
 from marin.rl.native_shutdown.stack_safety import proc_status
-from omegaconf import OmegaConf
 
 requires_linux_process_api = pytest.mark.skipif(
     sys.platform != "linux",
@@ -485,7 +484,7 @@ def test_runtime_route_uses_physical_identity_and_default_off_does_nothing(tmp_p
     runtime = pytest.importorskip("cloud.iris.task_runtime")
 
     root = tmp_path.resolve()
-    config = OmegaConf.create(
+    config = runtime.OmegaConf.create(
         {"skyrl": {"trainer": {"policy": {"levanter_config": {"diagnostic_shutdown_observer": False}}}}}
     )
     runtime.initialize_observer_handoff(config, "s3://owned/route")
@@ -505,5 +504,5 @@ def test_runtime_route_uses_physical_identity_and_default_off_does_nothing(tmp_p
 def test_runtime_without_native_config_keeps_existing_no_route_behavior(tmp_path):
     runtime = pytest.importorskip("cloud.iris.task_runtime")
 
-    runtime.initialize_observer_handoff(OmegaConf.create({"skyrl": {}}), "s3://unused")
+    runtime.initialize_observer_handoff(runtime.OmegaConf.create({"skyrl": {}}), "s3://unused")
     assert list(tmp_path.iterdir()) == []
