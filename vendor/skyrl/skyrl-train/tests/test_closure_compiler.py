@@ -20,6 +20,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
 )
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import (
+    closure_schema_metrics_by_family,
     refresh_trajectory_reward_shaping_metrics,
     shape_trajectory_rewards,
 )
@@ -66,6 +67,25 @@ def test_failed_multiturn_trajectory_shares_one_cap_and_preserves_task_rewards()
     refresh_trajectory_reward_shaping_metrics(batch)
     assert batch["loop_advantages"] == [[0, pytest.approx(-0.3)], [0, pytest.approx(-0.3)], [0, 0]]
     assert batch["rollout_metrics"]["generate/reward_shaping/loop_advantage_mean"] == 0.0
+
+
+def test_schema_counts_use_reporting_class_and_accumulate_admitted_groups_by_family():
+    schema = StructuralViolation(FailureClass.SCHEMA, Layer.SCHEMA, "type", 0, token_index=0)
+    raw_json = StructuralViolation(FailureClass.SCHEMA, Layer.SCHEMA, "type", 0, raw_json=True, token_index=0)
+    batches = []
+    for family, violations in [("calibforge", [schema, raw_json]), ("taskforge", [raw_json]), ("calibforge", [schema])]:
+        batch = {
+            "response_ids": [[7]],
+            "loss_masks": [[1]],
+            "rewards": [0.0],
+            "closure_violations": [violations],
+        }
+        shape_trajectory_rewards(batch, {"enabled": True, "closure_compiler": {"enabled": True}})
+        batches.append((family, batch))
+    assert closure_schema_metrics_by_family(batches) == {
+        "generate/reward_shaping/closure_compiler/class_3_by_family/calibforge": 2,
+        "generate/reward_shaping/closure_compiler/class_3_by_family/taskforge": 0,
+    }
 
 
 def test_projection_offsets_each_turn_and_batch_concatenation_preserves_evidence():

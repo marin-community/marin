@@ -1,4 +1,5 @@
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import re
 from typing import Any
@@ -333,6 +334,21 @@ def refresh_trajectory_reward_shaping_metrics(output: TrajectoryBatch) -> None:
         del metrics[key]
     metrics.update(refreshed_metrics)
     output["rollout_metrics"] = metrics
+
+
+def closure_schema_metrics_by_family(batches: Iterable[tuple[str, TrajectoryBatch]]) -> dict[str, int]:
+    """Count reported schema violations by family in admitted rollout batches."""
+    counts: Counter[str] = Counter()
+    for family, batch in batches:
+        if "closure_advantages" not in batch:
+            continue
+        counts[family] += sum(
+            violation.reporting_class == FailureClass.SCHEMA
+            for row in batch.get(CLOSURE_VIOLATIONS_KEY, ())
+            for violation in row
+        )
+    prefix = f"{CLOSURE_COMPILER_METRIC_PREFIX}/class_{FailureClass.SCHEMA.value}_by_family"
+    return {f"{prefix}/{family}": count for family, count in counts.items()}
 
 
 def reward_shaping_metrics(

@@ -23,7 +23,7 @@ from ray.util.placement_group import PlacementGroup, placement_group
 from skyrl_train.utils.progress import tqdm
 from transformers import AutoTokenizer
 from skyrl_train.config.utils import model_expert_count
-from collections import Counter, deque
+from collections import deque
 
 import numpy as np
 from skyrl_train.dataset import PromptDataset
@@ -164,10 +164,9 @@ from skyrl_train.hf_export_schema import (
     TRAINER_STATE_FILENAME,
 )
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import (
-    CLOSURE_COMPILER_METRIC_PREFIX,
+    closure_schema_metrics_by_family,
     refresh_trajectory_reward_shaping_metrics,
 )
-from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, FailureClass
 from marinskyrl.runtime_options import BatchBuilder
 from skyrl_train.batch_assembly import BatchPlan, assemble_slice, forward_input, plan_worker_batch
 from skyrl_train.batch_metrics import (
@@ -1893,19 +1892,12 @@ class RayPPOTrainer:
                 refresh_trajectory_reward_shaping_metrics(trajectory_batch)
             self.all_metrics.update(trajectory_batch["rollout_metrics"])
             self.all_metrics.update(staleness_metrics)
-            if "closure_advantages" in trajectory_batch:
-                schema_counts: Counter[str] = Counter()
-                for group in groups:
-                    family = group.prompt.get(FAMILY_COLUMN) or "_unknown"
-                    schema_counts[family] += sum(
-                        violation.reporting_class == FailureClass.SCHEMA
-                        for row in group.trajectory_batch.get(CLOSURE_VIOLATIONS_KEY, ())
-                        for violation in row
-                    )
-                self.all_metrics.update(
-                    {f"{CLOSURE_COMPILER_METRIC_PREFIX}/class_3_by_family/{family}": count
-                     for family, count in schema_counts.items()}
+            self.all_metrics.update(
+                closure_schema_metrics_by_family(
+                    (group.prompt.get(FAMILY_COLUMN) or "_unknown", group.trajectory_batch)
+                    for group in groups
                 )
+            )
 
         with Timer("postprocess_trajectory_batch", self.all_timings):
             trajectory_batch = self.postprocess_trajectory_batch(trajectory_batch, uids, facts=facts)
