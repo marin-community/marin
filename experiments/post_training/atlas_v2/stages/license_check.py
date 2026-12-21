@@ -245,7 +245,9 @@ def run_license_check(
                     "rule_id": verdict.rule_id,
                 },
             )
-            if verdict.disposition != LicenseDisposition.PERMIT:
+            if verdict.disposition == LicenseDisposition.BAN or (
+                verdict.disposition != LicenseDisposition.PERMIT and (row is None or row.status != SourceStatus.DRIFTED)
+            ):
                 exclusion = (
                     ExclusionReason.LICENSE_BAN
                     if verdict.disposition == LicenseDisposition.BAN

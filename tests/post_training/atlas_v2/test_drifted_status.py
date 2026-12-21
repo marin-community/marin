@@ -380,6 +380,36 @@ def test_drifted_source_stays_drifted_on_an_infra_failure(
     assert [item.signature for item in batch.action_list] == ["sandbox_host_unreachable"]
 
 
+def test_drifted_source_stays_drifted_when_license_receipt_is_missing(
+    tmp_path: Path,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    fixture_dir = write_jsonl_fixture(tmp_path / "upstream", TASKS)
+    source_v1 = make_source(source_id=SOURCE_ID, repo=SOURCE_ID, revision="a" * 40)
+    _run(atlas_db, _deps(object_store, fixture_dir), source_v1)
+    committed = atlas_db.get_registry_row(SOURCE_ID)
+    assert committed is not None
+
+    source_v2 = make_source(source_id=SOURCE_ID, repo=SOURCE_ID, revision="b" * 40)
+    _sync(atlas_db, source_v2)
+    assert atlas_db.get_registry_row(SOURCE_ID).status == SourceStatus.DRIFTED
+
+    # Empty SPDX / unresolved receipt is not a terminal ban verdict: Drifted stays Drifted.
+    outcome = _run(
+        atlas_db,
+        _deps(object_store, fixture_dir, licenses=()),
+        source_v2,
+        stage_commit_sha=DRIFT_COMMIT,
+    ).outcomes[0]
+
+    assert outcome.executed_stages == [StageName.LICENSE_CHECK]
+    assert outcome.final_status == SourceStatus.DRIFTED
+    row = atlas_db.get_registry_row(SOURCE_ID)
+    assert row is not None and row.status == SourceStatus.DRIFTED
+    assert row.final_tasks_uri == committed.final_tasks_uri
+
+
 def drift_of(row):
     assert row.source_drift is not None
     return row.source_drift
