@@ -3,7 +3,7 @@
 
 """Stage 0: spec_sync front-boundary reconciler and report-only drift detection."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -27,6 +27,13 @@ _COMPONENT_STAGES: dict[str, tuple[StageName, ...]] = {
     "grader_digest": (StageName.RUNTIME_CHECK,),
 }
 
+_COMPONENT_REASONS: dict[str, str] = {
+    "upstream_digest": "upstream pin changed",
+    "converter_digest": "converter changed",
+    "env_digest": "env_spec changed",
+    "grader_digest": "grader changed",
+}
+
 _COMPONENT_DIGESTS: tuple[str, ...] = (*_COMPONENT_STAGES, "modes_digest")
 
 # `env_spec` is optional, so a NULL stored env digest is a declared value rather than a missing stamp.
@@ -39,6 +46,13 @@ _MODE_STAGES: tuple[tuple[str, StageName], ...] = (
     ("qc_tier", StageName.QC_REVIEW),
     ("decontam_mode", StageName.DECONTAMINATE),
 )
+
+_MODE_REASONS: dict[StageName, str] = {
+    StageName.BUILD_ENV: "build_mode changed",
+    StageName.RUNTIME_CHECK: "runtime_mode changed",
+    StageName.QC_REVIEW: "qc_mode/qc_tier changed",
+    StageName.DECONTAMINATE: "decontam_mode changed",
+}
 
 _SHORT_DIGEST_CHARS = 12
 
@@ -138,13 +152,21 @@ def _short(digest: str | None) -> str:
     return "unset" if digest is None else digest[:_SHORT_DIGEST_CHARS]
 
 
+def _changed_mode_stages(old_modes: dict[str, str], new_modes: dict[str, str]) -> tuple[tuple[StageName, str], ...]:
+    """Return the mode-gated stages whose mode keys changed, with the reason to record."""
+    changed: dict[StageName, str] = {}
+    for key, stage in _MODE_STAGES:
+        if old_modes.get(key) != new_modes.get(key):
+            changed.setdefault(stage, _MODE_REASONS[stage])
+    return tuple(changed.items())
+
+
 def _modes_affected_stages(old_modes: dict[str, str], new_modes: dict[str, str]) -> tuple[StageName, ...]:
-    """Map a modes digest difference to the stages whose mode keys changed, in pipeline order."""
-    changed = {stage for key, stage in _MODE_STAGES if old_modes.get(key) != new_modes.get(key)}
+    """Map a modes digest difference to the stages it touches, in pipeline order."""
+    changed = {stage for stage, _ in _changed_mode_stages(old_modes, new_modes)}
     if not changed:
-        # A digest mismatch with no recognizable mode keys means unstamped or unrecognized modes:
-        # every mode-gated stage needs re-running.
-        changed = {stage for _, stage in _MODE_STAGES}
+        # The stored row carries no recognizable mode keys, so every mode-gated stage is a candidate.
+        changed = set(_MODE_REASONS)
     return tuple(stage for stage in PER_SOURCE_STAGES if stage in changed)
 
 
@@ -183,6 +205,11 @@ def _source_drift(source: RLSource, row: RegistryRow) -> SourceDrift | None:
     )
 
 
+def _is_removal_candidate(row: RegistryRow, desired: Mapping[str, RLSource]) -> bool:
+    """A registered row is a removal candidate when main no longer declares it."""
+    return row.source_id not in desired and row.parent_source_id is None and row.status != SourceStatus.REMOVED
+
+
 def detect_spec_drift(
     db: AtlasDb,
     specs: Sequence[RLSource],
@@ -190,14 +217,14 @@ def detect_spec_drift(
     *,
     detected_at: datetime | None = None,
 ) -> SpecDriftReport:
-    """Report how main's declared specs differ from the digests stored in ``atlas_v2_source_registry``.
+    """Return how main's declared specs differ from the component digests stored in the registry.
 
-    Reads the registry through ``list_registry_rows``: ``get_registry_digests`` drops rows whose
-    ``spec_digest`` is NULL and stringifies NULL component digests, which would hide the pre-stamp
-    backfill rows this report must distinguish from real drift. No write transaction is opened, and
-    neither ``revoke_stages``, ``update_registry_digests``, nor ``register_pending_source`` is called.
+    The comparison only reads: it opens no write transaction and leaves digests, receipts,
+    statuses, and audit events unchanged.
     """
     desired = {spec.source_id: spec for spec in specs}
+    # get_registry_digests would drop spec_digest IS NULL rows and stringify NULL component
+    # digests, hiding the backfilled rows this report distinguishes from real drift.
     stored = {row.source_id: row for row in db.list_registry_rows()}
 
     source_drifts: list[SourceDrift] = []
@@ -209,15 +236,7 @@ def detect_spec_drift(
         if drift is not None:
             source_drifts.append(drift)
     new_sources = tuple(sorted(source_id for source_id in desired if source_id not in stored))
-    # Derived rows and rows already marked Removed are not removal candidates; full-catalog
-    # spec_sync reconciliation skips the same rows.
-    removed_sources = tuple(
-        sorted(
-            source_id
-            for source_id, row in stored.items()
-            if source_id not in desired and row.parent_source_id is None and row.status != SourceStatus.REMOVED
-        )
-    )
+    removed_sources = tuple(sorted(row.source_id for row in stored.values() if _is_removal_candidate(row, desired)))
     return SpecDriftReport(
         git_commit_sha=git_commit_sha,
         detected_at=detected_at if detected_at is not None else datetime.now(UTC),
@@ -285,35 +304,16 @@ def run_spec_sync(
         stages_to_revoke: set[StageName] = set()
         reasons: list[str] = []
 
-        if old.upstream_digest != new.upstream_digest:
-            stages_to_revoke.add(StageName.LICENSE_CHECK)
-            reasons.append("upstream pin changed")
-        if old.converter_digest != new.converter_digest:
-            stages_to_revoke.add(StageName.CONVERT)
-            reasons.append("converter changed")
-        if old.env_digest != new.env_digest:
-            stages_to_revoke.add(StageName.BUILD_ENV)
-            reasons.append("env_spec changed")
-        if old.grader_digest != new.grader_digest:
-            stages_to_revoke.add(StageName.RUNTIME_CHECK)
-            reasons.append("grader changed")
+        for component, stages in _COMPONENT_STAGES.items():
+            if getattr(old, component) != getattr(new, component):
+                stages_to_revoke.update(stages)
+                reasons.append(_COMPONENT_REASONS[component])
         if old.modes_digest != new.modes_digest:
-            old_modes = old.modes
-            new_modes = new.modes
-            if old_modes.get("build_mode") != new_modes.get("build_mode"):
-                stages_to_revoke.add(StageName.BUILD_ENV)
-                reasons.append("build_mode changed")
-            if old_modes.get("runtime_mode") != new_modes.get("runtime_mode"):
-                stages_to_revoke.add(StageName.RUNTIME_CHECK)
-                reasons.append("runtime_mode changed")
-            if old_modes.get("qc_mode") != new_modes.get("qc_mode") or old_modes.get("qc_tier") != new_modes.get(
-                "qc_tier"
-            ):
-                stages_to_revoke.add(StageName.QC_REVIEW)
-                reasons.append("qc_mode/qc_tier changed")
-            if old_modes.get("decontam_mode") != new_modes.get("decontam_mode"):
-                stages_to_revoke.add(StageName.DECONTAMINATE)
-                reasons.append("decontam_mode changed")
+            # Only recognizable mode keys revoke here; a row stored without modes has no
+            # baseline for the stages its modes gate, and the drift report shows that gap.
+            for stage, reason in _changed_mode_stages(old.modes, new.modes):
+                stages_to_revoke.add(stage)
+                reasons.append(reason)
 
         with db.transaction() as tx:
             if stages_to_revoke:
@@ -336,7 +336,7 @@ def run_spec_sync(
 
     if reconcile_removals and desired:
         for row in db.list_registry_rows():
-            if row.source_id in desired or row.status == SourceStatus.REMOVED or row.parent_source_id is not None:
+            if not _is_removal_candidate(row, desired):
                 continue
             with db.transaction() as tx:
                 event = tx.revoke_stages(

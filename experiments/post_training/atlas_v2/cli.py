@@ -25,7 +25,7 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
     HeadlessPlaywrightSmokeRunner,
     HttpApiProber,
 )
-from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore, open_object_store
+from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
     current_git_sha,
@@ -523,7 +523,7 @@ def _write_report_json(output_uri: str, payload: dict[str, Any]) -> str:
             "requires an s3://, gs://, or r2:// URI",
             param_hint="--output-uri",
         )
-    store = S3ObjectStore.for_coreweave() if output_uri.startswith("s3://") else S3ObjectStore()
+    store = open_object_store(output_uri)
     written_uri, _sha256 = store.write_bytes_immutable(
         output_uri,
         json.dumps(payload, indent=2, sort_keys=True).encode("utf-8"),
