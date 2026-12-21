@@ -15,6 +15,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from datasets import Dataset
 from loguru import logger
+from omegaconf import DictConfig, OmegaConf
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.harness.shell import task_prompt as marin_task_prompt
@@ -372,6 +373,34 @@ def cache_tasks(records: Iterable[TaskRolloutSpec], cache_dir: Path) -> Path:
 
 class SourceTaskDataset(TaskDataset):
     """Prepare source rows as prompts and private lowered tasks."""
+
+    @classmethod
+    def from_config(
+        cls,
+        config: DictConfig,
+        data_files: Sequence[str],
+        tokenizer: PreTrainedTokenizerBase,
+        *,
+        num_workers: int = 8,
+    ) -> "SourceTaskDataset":
+        """Create the dataset with the run's task settings and prompt filter."""
+        runtime = config.get("runtime", {})
+        prepared_cache = runtime.get("prepared_task_cache")
+        task_sessions = OmegaConf.to_container(config.environment.task_sessions, resolve=True)
+        assert isinstance(task_sessions, dict)
+        task_sessions.get("task_spec", {}).pop("by_dataset", None)
+        return cls(
+            datasets=data_files,
+            environment_configs=task_sessions,
+            tokenizer=tokenizer,
+            max_prompt_length=config.trainer.max_prompt_length,
+            num_workers=num_workers,
+            chat_template_kwargs=dict(config.generator.chat_template_kwargs),
+            prepared_cache=None if prepared_cache is None else PreparedTaskCacheSource(**prepared_cache),
+            input_artifacts={
+                path: (uri, identity) for path, (uri, identity) in runtime.get("input_artifacts", {}).items()
+            },
+        )
 
     def __init__(
         self,

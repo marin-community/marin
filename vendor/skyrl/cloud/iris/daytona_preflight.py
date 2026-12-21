@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from argparse import Namespace
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any, Never
 
 from omegaconf import DictConfig, OmegaConf
@@ -93,14 +93,13 @@ def _agent_harnesses(config: DictConfig, sessions: Mapping[str, Any]) -> dict[st
     )
 
 
-def _uses_daytona_snapshots(
-    rows: Sequence,
+def _has_primary_daytona_route(
+    rows: Iterable[tuple[list[dict[str, Any]], str | None, Mapping[str, Any], str]],
     deployment: ShellboxConfig,
     harnesses: Mapping[str, Harness],
 ) -> bool:
     context = deployment.context()
-    for index in range(len(rows)):
-        _, _, extras, _ = rows[index]
+    for _, _, extras, _ in rows:
         spec = TaskRolloutSpec.from_artifact(extras[TASK_ROLLOUT_COLUMN])
         harness = harnesses.get(spec.harness)
         capabilities = MachineCapability.NONE if harness is None else harness.required_machine_capabilities
@@ -118,7 +117,6 @@ def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
     settings = OmegaConf.select(config, "skyrl.environment.task_sessions")
     sessions = {} if settings is None else OmegaConf.to_container(settings, resolve=True)
     assert isinstance(sessions, dict)
-    sessions.get("task_spec", {}).pop("by_dataset", None)
     training, evaluation = shellbox_configs(sessions)
     generation = config.runtime.entrypoint == RL_ENTRYPOINTS[RLEntrypoint.GENERATE]
     training_key = None if generation else training.daytona_snapshot_credential()
@@ -156,20 +154,13 @@ def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
     for files, deployment, credential, is_eval in sources:
         if credential in routed:
             continue
-        dataset = SourceTaskDataset(
-            files,
-            tokenizer,
-            skyrl.trainer.max_prompt_length,
-            environment_configs=sessions,
-            num_workers=1,
-            chat_template_kwargs=dict(skyrl.generator.chat_template_kwargs),
-        )
+        dataset = SourceTaskDataset.from_config(skyrl, files, tokenizer, num_workers=1)
         rows = (
             select_evaluation_dataset(dataset, skyrl.trainer.eval_num_prompts, skyrl.trainer.seed)
             if is_eval
             else dataset
         )
-        if _uses_daytona_snapshots(rows, deployment, harnesses):
+        if _has_primary_daytona_route((rows[index] for index in range(len(rows))), deployment, harnesses):
             routed.add(credential)
             yield credential
 

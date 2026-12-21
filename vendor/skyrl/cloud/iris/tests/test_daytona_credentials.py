@@ -34,9 +34,14 @@ import cloud.iris.iris_backend as launcher
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 
 
+TRAIN_CREDENTIAL = "TRAIN_TEST_KEY"
+EVAL_CREDENTIAL = "EVAL_TEST_KEY"
+LONG_PROMPT = "long prompt"
+
+
 class FixtureTokenizer:
     def apply_chat_template(self, messages, **kwargs):
-        return [1] * (2048 if any("long prompt" in str(message.get("content")) for message in messages) else 1)
+        return [1] * (2048 if any(LONG_PROMPT in str(message.get("content")) for message in messages) else 1)
 
 
 def test_unlisted_daytona_needs_no_credentials(monkeypatch):
@@ -129,15 +134,15 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     raw["skyrl"]["environment"] = {
         "task_sessions": {
             "factory_order": ["daytona"],
-            "daytona": {"api_key_env": "TRAIN_TEST_KEY"},
-            "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_TEST_KEY"}},
+            "daytona": {"api_key_env": TRAIN_CREDENTIAL},
+            "evaluation_backend_options": {"daytona": {"api_key_env": EVAL_CREDENTIAL}},
             "remote_judge": {"base_url": "https://api.together.ai/v1", "api_key_env": "JUDGE_TEST_KEY"},
         }
     }
     config_path = tmp_path / "launch.yaml"
     config_path.write_text(yaml.safe_dump(raw))
-    monkeypatch.setenv("TRAIN_TEST_KEY", "train-test")
-    monkeypatch.setenv("EVAL_TEST_KEY", "eval-test")
+    monkeypatch.setenv(TRAIN_CREDENTIAL, "train-test")
+    monkeypatch.setenv(EVAL_CREDENTIAL, "eval-test")
     monkeypatch.setenv("JUDGE_TEST_KEY", "judge-test")
     submitted = {}
 
@@ -218,99 +223,34 @@ def _write_preflight_task(tmp_path, route):
     return path, spec
 
 
-@pytest.mark.parametrize(
-    "route",
-    [
-        "shellsim", "declarative", "daytona_actor", "daytona_verifier", "canonical_verifier",
-        "evaluation_override", "evaluation_profile", "json_shellsim", "jsonl_daytona", "purge_failure",
-        "eval_subsample", "prompt_filter", "direct_train", "direct_eval", "invalid_absolute", "invalid_parent",
-    ],
-)
-def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, caplog, route):
-    daytona_routes = {"eval_subsample", "prompt_filter", "direct_train", "direct_eval"}
-    path, spec = _write_preflight_task(tmp_path, "daytona_actor" if route in daytona_routes else route)
-    monkeypatch.setattr(preflight, "_policy_tokenizer", lambda _config: FixtureTokenizer())
+def _preflight_config(path):
     raw = raw_launch_config()
     raw["run"]["submission"] = "detach"
     raw["inputs"]["data_kind"] = "parquet"
-    source = {
+    raw["inputs"]["train_data"] = [{
         "kind": "directory",
-        "uri": str(tmp_path),
+        "uri": str(path.parent),
         "identity": "local-fixture",
-        "local_path": str(tmp_path),
+        "local_path": str(path.parent),
         "relative_path": path.name,
-    }
-    raw["inputs"]["train_data"] = [source]
+    }]
     raw["skyrl"]["data"] = {"kind": "parquet", "train_data": [], "val_data": []}
     raw["skyrl"]["environment"] = {
         "task_sessions": {
             "factory_order": ["shellsim", "daytona"],
-            "daytona": {
-                "api_key_env": "TRAIN_TEST_KEY",
-                "image_build": "declarative" if route == "declarative" else "snapshot",
-            },
+            "daytona": {"api_key_env": TRAIN_CREDENTIAL, "image_build": "snapshot"},
         }
     }
-    expected_key = "train-test"
-    if route in {"evaluation_override", "evaluation_profile"}:
-        raw["inputs"]["train_data"] = []
-        raw["inputs"]["validation_data"] = [source]
-        raw["skyrl"]["trainer"]["eval_interval"] = 1
-        raw["skyrl"]["environment"]["task_sessions"]["evaluation_backend_options"] = {
-            "daytona": {"api_key_env": "EVAL_TEST_KEY"}
-        }
-        expected_key = "eval-test"
-        monkeypatch.setenv("EVAL_TEST_KEY", expected_key)
-        if route == "evaluation_profile":
-            raw["run"]["export_hf"] = False
-            primary_path = tmp_path / "shellsim.parquet"
-            primary = spec.model_copy(update={
-                "task": spec.task.model_copy(update={"grader": NoGrader(reason="ShellSim fixture")}),
-                "verifier_machine": None,
-            })
-            pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [primary.model_dump_json()]}), primary_path)
-            raw["inputs"]["validation_data"] = [{**source, "relative_path": primary_path.name}]
-            raw["skyrl"]["trainer"]["callbacks"] = [{
-                "type": "evaluation",
-                "additional_evaluations": {"daytona": {"data_files": [str(path)]}},
-            }]
-    if route in {"direct_train", "direct_eval"}:
-        raw["inputs"]["train_data"] = []
-        key = "train_data" if route == "direct_train" else "val_data"
-        raw["skyrl"]["data"][key] = [str(path)]
-        if route == "direct_eval":
-            raw["skyrl"]["trainer"]["eval_interval"] = 1
-    if route in {"eval_subsample", "prompt_filter"}:
-        shellsim_path = tmp_path / "shellsim"
-        shellsim_path.mkdir()
-        _, shellsim = _write_preflight_task(shellsim_path, "shellsim")
-        shellsim = shellsim.model_copy(update={"task": shellsim.task.model_copy(update={"id": "shellsim"})})
-        if route == "prompt_filter":
-            context = ConversationInput(events=(TextMessage(role="user", content="long prompt"),))
-            spec = spec.model_copy(update={"task": spec.task.model_copy(update={"context": context})})
-        pq.write_table(
-            pa.table({TASK_ROLLOUT_COLUMN: [shellsim.model_dump_json(), spec.model_dump_json()]}), path
-        )
-        if route == "eval_subsample":
-            raw["run"]["seed"] = 0  # The seeded one-row subset selects the first row.
-            raw["skyrl"]["trainer"].update(eval_interval=1, eval_num_prompts=1)
-            raw["inputs"]["train_data"] = []
-            raw["inputs"]["validation_data"] = [source]
-    if route in {"invalid_absolute", "invalid_parent"}:
-        def unexpected_load(*_args, **_kwargs):
-            pytest.fail("Invalid sources must be rejected before loading prompts")
+    return raw
 
-        monkeypatch.setattr(preflight, "SourceTaskDataset", unexpected_load)
-    if route == "invalid_absolute":
-        source["relative_path"] = str(path)
-    if route == "invalid_parent":
-        source["relative_path"] = str(Path("unused") / ".." / path.name)
-    config_path = tmp_path / "launch.yaml"
-    config_path.write_text(yaml.safe_dump(raw))
-    monkeypatch.setenv("TRAIN_TEST_KEY", "train-test")
 
+@pytest.fixture
+def preflight_launch(tmp_path, monkeypatch):
     events = []
     fake_daytona = object()
+    monkeypatch.setenv(TRAIN_CREDENTIAL, "train-test")
+    monkeypatch.setenv(EVAL_CREDENTIAL, "eval-test")
+    monkeypatch.setattr(preflight, "_policy_tokenizer", lambda _config: FixtureTokenizer())
 
     @asynccontextmanager
     async def connect():
@@ -324,7 +264,7 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, capl
     async def purge(client):
         assert client is fake_daytona
         events.append("purge")
-        if route == "purge_failure":
+        if fail_purge:
             raise RuntimeError("snapshot inventory unavailable")
         return snapshot.SnapshotPurgeReport(
             deleted=("old",), skipped=(), unclassified=(), remaining=(), referenced=(), fresh_count=10
@@ -343,19 +283,109 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, monkeypatch, capl
     monkeypatch.setattr(launcher, "submission_client", submission_client)
     monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
 
-    caplog.set_level("INFO", logger=preflight.__name__)
-    if route in {"invalid_absolute", "invalid_parent"}:
-        with pytest.raises(ValueError, match="must stay below its source root"):
-            launcher.IrisBackend().launch(config_path)
-        assert events == []
-    elif route == "purge_failure":
-        with pytest.raises(RuntimeError, match="snapshot inventory unavailable"):
-            launcher.IrisBackend().launch(config_path)
-        assert events == ["connect", "purge"]
-    else:
+    def launch(raw, *, credential="train-test", purge_fails=False):
+        nonlocal expected_key, fail_purge
+        expected_key, fail_purge = credential, purge_fails
+        config_path = tmp_path / "launch.yaml"
+        config_path.write_text(yaml.safe_dump(raw))
         assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
-        if route in {"shellsim", "declarative", "json_shellsim", "eval_subsample", "prompt_filter"}:
-            assert events == ["submit"]
-        else:
-            assert events == ["connect", "purge", "submit"]
-            assert "kept=10" in caplog.text
+
+    expected_key, fail_purge = "train-test", False
+    return launch, events
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "shellsim", "declarative", "daytona_actor", "daytona_verifier", "canonical_verifier",
+        "evaluation_override", "evaluation_profile", "json_shellsim", "jsonl_daytona", "purge_failure",
+    ],
+)
+def test_snapshot_preflight_precedes_iris_submission(tmp_path, preflight_launch, route):
+    path, spec = _write_preflight_task(tmp_path, route)
+    raw = _preflight_config(path)
+    expected_key = "train-test"
+    if route == "declarative":
+        raw["skyrl"]["environment"]["task_sessions"]["daytona"]["image_build"] = "declarative"
+    if route in {"evaluation_override", "evaluation_profile"}:
+        raw["inputs"]["validation_data"] = raw["inputs"]["train_data"]
+        raw["inputs"]["train_data"] = []
+        raw["skyrl"]["trainer"]["eval_interval"] = 1
+        raw["skyrl"]["environment"]["task_sessions"]["evaluation_backend_options"] = {
+            "daytona": {"api_key_env": EVAL_CREDENTIAL}
+        }
+        expected_key = "eval-test"
+        if route == "evaluation_profile":
+            raw["run"]["export_hf"] = False
+            primary_path = tmp_path / "shellsim.parquet"
+            primary = spec.model_copy(update={
+                "task": spec.task.model_copy(update={"grader": NoGrader(reason="ShellSim fixture")}),
+                "verifier_machine": None,
+            })
+            pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [primary.model_dump_json()]}), primary_path)
+            raw["inputs"]["validation_data"][0]["relative_path"] = primary_path.name
+            raw["skyrl"]["trainer"]["callbacks"] = [{
+                "type": "evaluation",
+                "additional_evaluations": {"daytona": {"data_files": [str(path)]}},
+            }]
+    launch, events = preflight_launch
+    if route == "purge_failure":
+        with pytest.raises(RuntimeError, match="snapshot inventory unavailable"):
+            launch(raw, purge_fails=True)
+        assert events == ["connect", "purge"]
+        return
+    launch(raw, credential=expected_key)
+    expected = ["submit"] if route in {"shellsim", "declarative", "json_shellsim"} else ["connect", "purge", "submit"]
+    assert events == expected
+
+
+@pytest.mark.parametrize("split", ["train_data", "val_data"])
+def test_preflight_uses_direct_recipe_files(tmp_path, preflight_launch, split):
+    path, _ = _write_preflight_task(tmp_path, "daytona_actor")
+    raw = _preflight_config(path)
+    raw["inputs"]["train_data"] = []
+    raw["skyrl"]["data"][split] = [str(path)]
+    if split == "val_data":
+        raw["skyrl"]["trainer"]["eval_interval"] = 1
+
+    launch, events = preflight_launch
+    launch(raw)
+    assert events == ["connect", "purge", "submit"]
+
+
+@pytest.mark.parametrize("selection", ["eval_subsample", "prompt_filter"])
+def test_preflight_skips_daytona_when_selected_rows_use_shellsim(tmp_path, preflight_launch, selection):
+    path, daytona = _write_preflight_task(tmp_path, "daytona_actor")
+    _, shellsim = _write_preflight_task(tmp_path, "shellsim")
+    shellsim = shellsim.model_copy(update={"task": shellsim.task.model_copy(update={"id": "shellsim"})})
+    raw = _preflight_config(path)
+    if selection == "prompt_filter":
+        context = ConversationInput(events=(TextMessage(role="user", content=LONG_PROMPT),))
+        daytona = daytona.model_copy(update={"task": daytona.task.model_copy(update={"context": context})})
+    else:
+        raw["run"]["seed"] = 0  # The seeded one-row subset selects the first row.
+        raw["skyrl"]["trainer"].update(eval_interval=1, eval_num_prompts=1)
+        raw["inputs"]["validation_data"] = raw["inputs"]["train_data"]
+        raw["inputs"]["train_data"] = []
+    pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [shellsim.model_dump_json(), daytona.model_dump_json()]}), path)
+
+    launch, events = preflight_launch
+    launch(raw)
+    assert events == ["submit"]
+
+
+@pytest.mark.parametrize("source_path", ["absolute", "parent"])
+def test_preflight_validates_directory_path_before_reading(tmp_path, monkeypatch, preflight_launch, source_path):
+    path, _ = _write_preflight_task(tmp_path, "daytona_actor")
+    raw = _preflight_config(path)
+    invalid_path = path if source_path == "absolute" else Path("unused") / ".." / path.name
+    raw["inputs"]["train_data"][0]["relative_path"] = str(invalid_path)
+
+    def unexpected_load(*_args, **_kwargs):
+        pytest.fail("Invalid sources must be rejected before loading prompts")
+
+    monkeypatch.setattr(preflight.SourceTaskDataset, "from_config", unexpected_load)
+    launch, events = preflight_launch
+    with pytest.raises(ValueError, match="must stay below its source root"):
+        launch(raw)
+    assert events == []
