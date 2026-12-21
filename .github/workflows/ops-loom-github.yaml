@@ -136,7 +136,7 @@ jobs:
           github-issue: ${{ github.event.pull_request.number }}
 
   deslop:
-    # A posted holistic review packet on an agent-generated pull request, or a
+    # A security-cleared holistic review packet on an agent-generated pull request, or a
     # maintainer review containing "deslop", launches one session that applies
     # the packet's mechanical items and the simplify-code skill as a single commit.
     if: >-
@@ -144,6 +144,9 @@ jobs:
        github.event.issue.pull_request != null &&
        github.event.comment.user.login == 'loom-oa-dev[bot]' &&
        contains(github.event.comment.body, '<!-- marin-holistic-review:') &&
+       contains(github.event.comment.body, '<!-- marin-security-verdict:clear -->') &&
+       !contains(github.event.comment.body, '<!-- marin-security-verdict:blocked -->') &&
+       !contains(github.event.comment.body, '<!-- marin-security-verdict:incomplete -->') &&
        !contains(github.event.comment.body, '<!-- marin-holistic-verdict:needs-rework -->') &&
        contains(github.event.issue.labels.*.name, 'agent-generated')) ||
       (github.event_name == 'pull_request_review' &&

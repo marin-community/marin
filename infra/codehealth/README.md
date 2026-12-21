@@ -5,9 +5,13 @@ weekly agent can inspect gaps in the lint catalog.
 
 ## Production lint telemetry
 
-`log_stats.py` records every `pre-commit.py --review`, `/code-review`,
-`review-pr` correctness and holistic mode invocation (recorded as
-`review-pr` and `review-pr-holistic`) in Finelog. The two primary
+`log_stats.py` records lint and review activity in Finelog. The
+[reviewer](../../.agents/skills/review-pr/references/reporting.md#telemetry)
+emits `review-pr-security` and `review-pr` for the independent security and
+correctness passes. It emits `review-pr-holistic` for fresh or delta design
+analysis. Use the security event's `variant` to distinguish `blocked`,
+`incomplete`, and `clear`. Zero findings alone cannot establish clearance.
+The two primary
 namespaces are `codehealth.autolint.invocations` and
 `codehealth.autolint.findings`, joined by
 `invocation_id`. A successful run that emitted no finding still has an

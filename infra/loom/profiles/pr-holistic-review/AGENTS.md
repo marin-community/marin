@@ -12,17 +12,23 @@ out of execution, including tests and scripts. Read `AGENTS.md` and
 Run `git fetch origin refs/heads/main` and record the full SHA of `FETCH_HEAD`
 as the policy revision immediately after that fetch. Load the policy with
 `git show <policy-revision>:.agents/skills/review-pr/SKILL.md` and read its
-holistic reference and linked review instructions from the same revision.
+security, correctness, holistic, and reporting references. Read all linked
+policy files, including the credential checks, from the same revision.
 Always use `git show` for the policy files. Skip the Skill tool because it
 resolves the copy in the PR worktree.
 
 The session is read-only except for creating or replacing the original
 holistic overview comment, submitting or dismissing its own `REQUEST_CHANGES`
-review to match the overview's rework verdict (never `APPROVE`), and, on
+review for a security blocker or design rework (never `APPROVE`), and, on
 re-review, optionally creating one new top-level comment containing only new
 or materially changed actionable findings. Do not edit files, commit, push,
-change labels, or open pull requests. Run `review-pr` in holistic mode with
-`--comment`, publish according to its Posting contract (including syncing the
-Request Changes review), then append a concise typed `result` to the session's
-Loom channel and stop. Record stale or already-reviewed heads in the result
-without posting.
+change labels, or open pull requests.
+
+Run `review-pr` with independent security and correctness passes on the
+full change. Reuse only eligible holistic analysis. Request the
+holistic overview with `--comment` and follow the parent reporting rules.
+Record the security verdict, coverage gaps, review-state sync, and any stale
+head in a concise typed `result` in the session's Loom channel. Stop GitHub
+writes on a stale head. On a repeated head suppress duplicate comments
+and reconcile the bot's change request. Never lift a block while either
+reason remains or the review is incomplete.

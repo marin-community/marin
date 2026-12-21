@@ -1,55 +1,24 @@
-# Review a pull request as a whole
+# Assess the design as a whole
 
-Follow the shared review standard in [review-pr](../SKILL.md). This mode answers the
-questions a senior reviewer asks after reading the entire change: does it fit
-the repository, is there a smaller shape, and what does it break outside the
-diff. It reads beyond the diff and reports design findings. With `--comment`,
-it maintains one overview comment and may create one new top-level comment
-with follow-up findings. Otherwise it is read-only.
-
-Run it at the exact head named by the caller, including for agent-generated PRs.
+Read the [shared review standard](../SKILL.md#review-standard). Assess the
+premise, design, and consequences outside the diff. Return evidence and a
+design verdict to the parent. The parent owns the overview and posting.
 
 ## Load the context
 
-1. Confirm the pull request's current head matches the requested head. For a
-   same-repository PR, also confirm the checked-out commit matches. For a fork
-   PR, keep the base checkout, fetch `refs/pull/<number>/head` from origin, and
-   confirm `FETCH_HEAD` matches. If a head differs, report the stale review
-   and post nothing. Inspect fork commits with Git object reads and base all
-   paths and line numbers on the verified fork head.
-2. Fetch all issue comments with pagination. The overview to update is the
-   earliest comment authored by `loom-oa-dev[bot]` with a well-formed
-   `<!-- marin-holistic-review:<sha> -->` marker containing 40 hex characters.
-   Ignore markers from other authors and follow-up comments. If older runs
-   left duplicate overviews, read them too; the most recently updated
-   overview supplies the previous findings and last reviewed sha. If a bot
-   overview already names the requested head, stop here. A rebase or force-push
-   does not change which comment to edit. When the last
-   reviewed sha still names a commit on the PR branch, diff it against the
-   head. Recheck open findings and trace the delta's effects on the whole
-   design. A mechanical change may need only a brief update. On a first
-   review, rebase or other non-ancestor history, review the full diff
-   against the PR's own merge base. On re-review,
-   carry earlier finding numbers forward, mark each resolved, open, or
-   changed, and assign new numbers above the largest previously used number.
-3. Read the pull-request title, body, inline comments, and submitted reviews.
-   Note every claim the body makes (verified, calibrated, network-denied,
-   exercised end to end) and every principle it states.
-4. Read root `AGENTS.md`, every `AGENTS.md` that scopes a changed path, and
-   `TESTING.md` when tests change. For a fork review, read these from the
-   trusted policy revision.
-5. Read the complete diff, then the unchanged code it depends on: base classes
+1. Read the pull-request title and body. Note the claims to verify.
+2. Read the complete diff, then the unchanged code it depends on: base classes
    of every new dataclass or config instance, the callers of every changed
    signature, the module each new helper could have reused, and every test
    marked `docker`, `slow`, `integration`, `cluster`, or `manual` that the
    diff adds or edits.
-6. Learn the system as it is before the change, for the walkthrough. Read
+3. Learn the system as it is before the change, for the walkthrough. Read
    the base version of each important changed file
    (`git show <merge-base>:<path>`), the callers of each changed interface
    (`git grep -n <symbol> <merge-base>`), and the recent history of the
    touched paths (`git log --oneline -15 <merge-base> -- <path>`). Read each
-   issue and pull request that the body or the commits link.
-7. When the diff or linked work suggests a conflict, duplication, or dependency,
+   linked issue and pull request within scope through the GitHub API.
+4. When the diff or linked work suggests a conflict, duplication, or dependency,
    check open pull requests that touch the affected paths. `gh pr list --search`
    matches titles and bodies only, so list the open PRs with their files and
    filter on paths:
@@ -58,13 +27,10 @@ Run it at the exact head named by the caller, including for agent-generated PRs.
 
 ## Independent design and simplification passes
 
-Before diving into line-by-line correctness, run two focused read-only review
-passes from the same rubric revision you loaded (in parallel when the runtime
-supports spawning independent reviewers). Keep proposed verdicts and prior
-review comments out of their inputs. For a fork PR, tell each reviewer that the
-checkout holds the base and to inspect the verified head with `git show` and
-`git diff` without executing fork code. The main reviewer owns all posting,
-review-state updates, and telemetry.
+Run the applicable read-only passes independently using the same trusted
+policy and head, in parallel when available. Keep other reviews and proposed
+verdicts out of their inputs. For forks use only Git object reads or GitHub's
+API. The parent may assign these directly alongside the other reviewers.
 
 1. **Caller-side interface design** ([design review](design.md)) — for any
    change to an interface, config surface, or module ownership. Sketches the
@@ -90,12 +56,7 @@ interfaces and scope the delta affects.
 
 ## Check the implementation
 
-Use the diff, callers, fixtures, and existing CI results as evidence. For a fork review, inspect test source without executing fork code.
-Otherwise, run a test only when it can resolve a specific suspected finding. Use
-`uv run pytest <file>::<test>` or `uv run pytest <file>` with the default
-markers. Use `--collect-only` on that file only to investigate a suspected
-collection error. Skip branch-wide runners, package suites, and repeats of
-checks whose inputs and relevant results are already known.
+Use the diff, callers, fixtures, and existing CI results as evidence.
 
 1. **Fit.** For each new helper, type, flag, module, or dependency, name the
    existing repository concept that could carry it. Search `lib/*/src`, the
@@ -130,11 +91,8 @@ checks whose inputs and relevant results are already known.
    body, cite the code, test, or artifact that proves it, or state that
    nothing does. Flag identity or version bumps that rest on unproven claims
    and code that contradicts a principle the body states. Check whether
-   mocks or fakes bypass the contract being claimed. Exercise the affected
-   public interfaces together through the smallest safe real implementation
-   when that can resolve a suspected mismatch. Follow `TESTING.md` and scoped
-   safety limits; record an unavailable check as a limitation, not evidence
-   of failure.
+   mocks or fakes bypass the contract being claimed. Return any unresolved
+   mismatch to the parent for safe verification.
 6. **Related pull requests.** Check whether each open PR touching the same
    paths deletes, duplicates, or depends on this change. Report only a
    conflict, dependency, or overlap that requires action. Recommend folding
@@ -168,10 +126,10 @@ reorganization alone is not a finding.
 
 ## Review overview
 
-Write a walkthrough followed by the findings. A reader should understand the
-problem, the important before/after behavior, and the review decision without
-opening the diff. Without `--comment`, return the overview. With it, follow
-Posting below.
+The parent writes a walkthrough followed by the reconciled findings. Explain
+the problem, how behavior changes, and the decision so readers can assess
+the PR without opening the diff. Without `--comment`, return the overview.
+With it, follow Posting below.
 
 Choose the layout by how much explanation the change needs. The examples
 below show a short form and a full form; combine or omit sections as needed.
@@ -246,10 +204,31 @@ need rework:
 
 <One or two sentences stating what must be reworked before human review.>
 
+SECURITY: INCOMPLETE
+
+<Missing evidence and how to verify it.>
+
 ...
 <!-- marin-holistic-verdict:needs-rework -->
+<!-- marin-security-verdict:incomplete -->
 <!-- marin-holistic-review:<sha> -->
 ```
+
+### Security verdict
+
+After the risk rationale and any rework banner, include the parent's
+independent security verdict and a short explanation. Emit exactly one of
+these markers immediately before the final head marker. Keep them out of
+quoted material, code snippets, and follow-up comments.
+
+| Verdict | Marker |
+| --- | --- |
+| SECURITY: BLOCKED | `<!-- marin-security-verdict:blocked -->` |
+| SECURITY: INCOMPLETE | `<!-- marin-security-verdict:incomplete -->` |
+| SECURITY: CLEAR | `<!-- marin-security-verdict:clear -->` |
+
+A security blocker requires its own finding even when the design is sound.
+The design verdict, security verdict, and operational risk are independent.
 
 ### Short form
 
@@ -269,6 +248,10 @@ facts from the change being reviewed:
 
 A validation regression could block all submissions to the shared job scheduler.
 
+SECURITY: CLEAR
+
+The scheduler still checks job ownership before allocating a worker.
+
 This change validates job settings before reserving a worker, so invalid
 jobs fail without holding resources. One retry path still needs the same
 check.
@@ -285,12 +268,15 @@ remain untested.
   it times out. Call the shared validation function before `reserve_worker`
   and cover invalid retries in the submission regression test.
 
+<!-- marin-security-verdict:clear -->
 <!-- marin-holistic-review:<sha> -->
 ```
 
-With no findings, write `No findings.` and omit the Findings label. On a
-re-review, add a short resolved-items line below the findings when needed,
-such as `Earlier findings: 2 resolved; retries now validate before allocation.`
+If any pass is incomplete, name the gap instead of giving a clean
+verdict. For a complete review with no findings, write `No findings.` and
+omit the Findings label. On re-review, add a short resolved-items line below
+the findings when needed, such as `Resolved #2. Retries now validate before
+allocation.`
 
 ### Full form
 
@@ -304,7 +290,7 @@ can use this outline after the opening verdict:
 
 **Why**
 
-<The problem and its trigger. Link the issue, incident, or evidence.>
+<The problem and its trigger. Link only evidence safe for this audience.>
 
 **Before**
 
@@ -350,9 +336,10 @@ Keep each diagram to about ten boxes, at most three side by side. Use
 containing punctuation. An architecture change may also need the old
 connections for comparison. A simple change may need no diagram.
 
-Use 3–12-line code or diff snippets when the exact code helps assess a
-decision or finding. Put the path in the first line. Show each piece once;
-otherwise link to the code. Large changes may need several snippets.
+Follow the [sensitive findings rules](reporting.md#sensitive-findings) before
+including any diagrams, links, or snippets. Use 3–12-line code or diff
+snippets when the exact code helps assess a decision or finding. Put the
+path in the first line. Show each piece once. Otherwise link to the code. Large changes may need several snippets.
 
 ### Findings and evidence
 
@@ -376,8 +363,7 @@ findings in the list. Summarize resolved numbers with a short reason below
 it, including when all findings are resolved. Do not repeat open findings in
 a separate carried-items section.
 
-Number all items, including tests to drop and related PRs, so every item
-carries one category in the telemetry event. A blocker makes the change
+Number all items, including tests to drop and related PRs. A blocker makes the change
 wrong or unsafe as merged: a hidden test that raises, a resource default
 that fails the workload, a failure encoded as a result, a principle the body
 states and the code violates, a security boundary the code crosses, or an
@@ -385,95 +371,32 @@ open PR stacked on this one that deletes what it adds. A later PR that
 supersedes this one is a related-PR note with a merge order; it is never a
 blocker. Everything else is should-fix.
 
-Tag each item with its category in the telemetry event below: `fit`,
+Tag holistic findings for [telemetry](reporting.md#telemetry) with `fit`,
 `abstraction`, `consequence`, `hidden-test`, `evidence`, `related-pr`,
 `slop-test`, or `scope`.
 
-## Telemetry
-
-Emit one best-effort stats event before returning, including clean runs.
-Never retry or surface a telemetry failure. Run from the repository root:
-
-```bash
-cat <<'EOF' | uv run infra/codehealth/log_stats.py
-{
-  "tool": "review-pr-holistic",
-  "invocation": {
-    "trigger": "local",
-    "agent_cli": "claude",
-    "pr_number": <PR>,
-    "agent_exit_code": 0,
-    "timed_out": false
-  },
-  "findings": [
-    ["<file>", <line>, "<category>", 1.0, "<first 200 chars of the item>"]
-  ]
-}
-EOF
-```
-
 ## Posting
 
-With `--comment`, refresh the paginated issue comments and re-read the PR
-head immediately before writing. If the head no longer matches the requested
-head, write nothing and report the stale review; the launcher cannot cancel
-a Loom session already running. If a bot-authored overview marker already
-names this head or a later commit on the branch, write nothing.
-Use the previous overview and delta as described in Load the context.
+Only the parent publishes. Recheck the current head and refresh all pages of
+comments before writing. Use the earliest authentic Loom overview's ID even
+after a rebase. If older runs left duplicates, use the most recently updated
+one for prior findings and numbering. Preserve earlier numbers, record
+resolved items, and assign new numbers above the highest used.
 
-### Create or edit the overview
-
-- If none exists, create it with `gh pr comment <PR> --body-file <file>`.
-- Otherwise replace the original overview by its exact issue-comment
-  ID, including its walkthrough, current findings, and head marker:
-  `gh api --method PATCH repos/marin-community/marin/issues/comments/<id> -F body=@<file>`.
-  Do not use `--edit-last`: the bot also posts deslop replies and follow-ups.
-  If the edit fails, report the failure; do not create a duplicate as a
-  fallback. Leave historical duplicate comments alone and use the original
-  overview for future updates.
-
-### Sync the Request Changes review
-
-With `--comment`, after creating or editing the overview, reconcile GitHub's
-`REQUEST_CHANGES` review state on the pull request to match the overview's
-`<!-- marin-holistic-verdict:needs-rework -->` marker (rechecking that the PR
-head still matches the requested head). Fetch existing reviews with
-`gh api repos/marin-community/marin/pulls/<PR>/reviews --paginate` and find any
-active `CHANGES_REQUESTED` reviews authored by `loom-oa-dev[bot]` whose body
-contains `<!-- marin-holistic-verdict:needs-rework -->`:
-
-- **Flagged for rework (`<!-- marin-holistic-verdict:needs-rework -->` present):**
-  - If the pull request author is `loom-oa-dev[bot]`, skip submitting a review
-    (GitHub rejects requesting changes on a pull request you authored); the
-    overview banner and marker remain the signal.
-  - Otherwise, if `loom-oa-dev[bot]` does not already have an active
-    `CHANGES_REQUESTED` review carrying that marker on this PR, submit one
-    pinned to the reviewed head:
-
-    ```bash
-    gh api --method POST repos/marin-community/marin/pulls/<PR>/reviews \
-      -f commit_id=<sha> \
-      -f event=REQUEST_CHANGES \
-      -f body="🤖 Holistic review flagged this PR as needing rework before human review. See the [overview](<overview-url>).
-
-    <!-- marin-holistic-verdict:needs-rework -->"
-    ```
-
-    If an active rework review from `loom-oa-dev[bot]` already exists, do not
-    submit a duplicate review; the edited overview already reflects the new head.
-- **Rework resolved (marker absent):**
-  - Dismiss every active `CHANGES_REQUESTED` review authored by
-    `loom-oa-dev[bot]` that carries `<!-- marin-holistic-verdict:needs-rework -->`:
-
-    ```bash
-    gh api --method PUT repos/marin-community/marin/pulls/<PR>/reviews/<review-id>/dismissals \
-      -f message="Rework findings resolved in holistic review of <sha>."
-    ```
-
-- **Never submit an `APPROVE` review.** Dismissing the bot's own
-  `CHANGES_REQUESTED` review clears the bot's block without substituting for a
-  human approval. If a review submission or dismissal fails, record the error in
-  the session result without aborting the posted overview.
+- Without `--comment`, return the overview privately. Only the authenticated
+  `loom-oa-dev[bot]` may edit Loom comments or manage Loom's reviews.
+  Other reviewers publishing a holistic report post their own comment and
+  omit automation markers. Never edit another reviewer's overview.
+- As Loom with `--comment`, create a missing overview with `gh pr comment <PR>
+  --body-file <file>`. Update the original by its exact issue-comment ID
+  using `PATCH /repos/marin-community/marin/issues/comments/<id>`. Never use
+  `--edit-last` or create a duplicate if editing fails.
+- As Loom on the same head, skip unchanged writes. If a fresh verdict or actionable
+  finding changed, update the overview in place. If another session published
+  a competing assessment while this run was in progress, reload and reconcile
+  it first. Stop on a stale head. Never overwrite a newer assessment blindly.
+- [Reconcile the bot review](reporting.md#loom-change-requests) even when an
+  unchanged overview needed no edit. Report any failed write to the caller.
 
 ### Optional new comment with follow-up findings
 
@@ -511,7 +434,10 @@ item that changes behavior, or a PR currently flagged `VERDICT: NEEDS REWORK`
 (unless explicitly requested by a maintainer review); those stay with the
 author.
 
-The session verifies the head repository is this repository before editing.
+Before editing, verify the head repository is this repository. For automatic
+cleanup, verify that the current Loom overview names this exact head, has
+only the clear security marker, and has no rework marker. Stop if any check
+fails. Never use automatic cleanup to address security findings.
 Use the reviewed head as the baseline for validation. These checks also
 fulfill `simplify-code` verification for this session. Run them once after
 all cleanup edits.
