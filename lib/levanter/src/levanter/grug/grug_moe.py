@@ -22,7 +22,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
-from haliax.jax_utils import is_amd_instinct, named_call, tree_checkpoint_name
+from levanter.kernels.device import is_amd_instinct
+from levanter.layers.stacked import tree_checkpoint_name
 from jax import shard_map
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
@@ -79,6 +80,7 @@ from levanter.grug.sharding import (
 )
 from levanter.kernels.pallas.radix_select import radix_select
 from levanter.utils.activation import ActivationFunctionEnum
+from levanter.utils.profiling import named_call
 
 MOE_DROPPED_ASSIGNMENTS_METRIC = "moe/dropped_assignments"
 MOE_SENDER_DROPPED_ASSIGNMENTS_METRIC = "moe/sender_dropped_assignments"

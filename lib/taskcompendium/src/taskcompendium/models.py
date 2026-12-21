@@ -723,6 +723,11 @@ def _text_answer(response: ConversationEvent) -> str:
     return response.content
 
 
+def _whole_message_submission(attempt: GradingAttempt) -> TextSubmission:
+    """The nonempty text of the final assistant message, verbatim."""
+    return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+
+
 class BaseAnswerFormat(BaseModel, ABC):
     """How the final answer is requested from the model and extracted from its conversation."""
 
@@ -747,7 +752,7 @@ class PlainText(BaseAnswerFormat):
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
-        return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+        return _whole_message_submission(attempt)
 
 
 class Boxed(BaseAnswerFormat):
@@ -760,6 +765,21 @@ class Boxed(BaseAnswerFormat):
         text = _text_answer(attempt.conversation.events[-1])
         boxed = extract_boxed(text)
         return TextSubmission(text if boxed is None else boxed)
+
+
+class StatedFormat(BaseAnswerFormat):
+    r"""The whole final assistant message, with no appended answer-format instruction.
+
+    For conversations whose own text already states the answer contract, such as a boxed
+    requirement, an option-letter marker, a JSON schema, or a fenced code block. The
+    solver follows the source's stated contract; the grader reads the whole message.
+    """
+
+    kind: Literal["stated_format"] = "stated_format"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        return _whole_message_submission(attempt)
 
 
 ANSWER_CALL_NAME = "submit_answer"
@@ -834,7 +854,7 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
 ]
 
 
@@ -883,7 +903,8 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    Field(discriminator="kind"),
 ]
 
 
