@@ -50,7 +50,7 @@ def _prepare_cache(
 ) -> VllmCompilationCache:
     return VllmCompilationCache.prepare(
         launcher_identity=launcher_identity,
-        compile_identity=VllmCompileIdentity(
+        compile_identity=VllmCompileIdentity.from_vllm_args(
             model_name_or_path=model,
             extra_cli_args=extra_cli_args,
         ),
@@ -218,6 +218,32 @@ def test_cache_isolated_by_launcher_and_compile_identity(local_marin_prefix: Pat
     other_args = _prepare_cache(extra_cli_args=("--dtype", "float16"))
     assert not (Path(other_args.environment()["VLLM_CACHE_ROOT"]) / "marker").exists()
     other_args.close()
+
+
+def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(local_marin_prefix: Path) -> None:
+    def prepare(rank: int, address_args: tuple[str, ...]) -> VllmCompilationCache:
+        return _prepare_cache(
+            extra_cli_args=(*address_args, "--node-rank", str(rank), "--pipeline-parallel-size", "2"),
+        )
+
+    entry_name = "graph.bin"
+    for rank in range(2):
+        cache = prepare(rank, ("--master-addr", "10.0.0.1", "--data-parallel-address=10.0.0.1"))
+        try:
+            graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / entry_name
+            graph.parent.mkdir(parents=True, exist_ok=True)
+            graph.write_text(f"stage {rank}")
+            cache.publish()
+        finally:
+            cache.close()
+
+    for rank in range(2):
+        cache = prepare(rank, ("--master_addr", "10.0.0.2", "-dpa=10.0.0.2"))
+        try:
+            graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / entry_name
+            assert graph.read_text() == f"stage {rank}"
+        finally:
+            cache.close()
 
 
 def test_chat_template_cache_identity_uses_content(

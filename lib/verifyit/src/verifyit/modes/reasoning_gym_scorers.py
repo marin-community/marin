@@ -1,10 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Repairs for Reasoning Gym 0.1.25 scorers that pay incorrect fixed replies or run the reply as code."""
+"""Targeted repairs for Reasoning Gym 0.1.25 scorers."""
 
 import ast
 import builtins
+import json
 import keyword
 import math
 import re
@@ -18,6 +19,7 @@ import sympy
 from verifyit.grade import InvalidTask
 
 MAX_EXPRESSION_LENGTH = 256
+GAME_OF_LIFE = "game_of_life"
 # A coin_flip reply within this fraction of the reference probability is correct: the question asks for no precision,
 # and a reply rounded to four significant figures is within it.
 COIN_FLIP_RELATIVE_DENOMINATOR = 1_000
@@ -63,6 +65,15 @@ def _parse_expr_non_math_names() -> frozenset[str]:
 
 
 PARSE_EXPR_NON_MATH_NAMES = _parse_expr_non_math_names()
+# A reply that wraps the question in one of these classes earns full reward without solving it: the integration
+# scorers differentiate the reply, which turns an unevaluated ``Integral`` back into the integrand, and ``Poly``
+# expands the product it wraps.
+UNEVALUATED_INTEGRAL = re.compile(r"\bIntegral\b")
+TASK_SOLVING_CLASSES = {
+    "intermediate_integration": UNEVALUATED_INTEGRAL,
+    "polynomial_multiplication": re.compile(r"\b(?:Pure)?Poly\b"),
+    "simple_integration": UNEVALUATED_INTEGRAL,
+}
 
 
 def _puzzle24_value(node: ast.expr) -> tuple[Fraction, list[int]]:
@@ -119,6 +130,69 @@ def _score_coin_flip(answer: str, entry: dict) -> float:
     return float(abs(candidate - expected) <= abs(expected) / COIN_FLIP_RELATIVE_DENOMINATOR)
 
 
+def _sentence_content(answer: str) -> str:
+    return answer.strip().rstrip(".!?").rstrip()
+
+
+def _score_caesar_cipher(answer: str, entry: dict) -> float:
+    expected = _sentence_content(entry["answer"]).split()
+    words = _sentence_content(answer).split()
+    # A single decoded text has the same word count as the ciphertext.
+    if len(words) != len(expected) or not words or not all(word.isalpha() for word in words):
+        return 0.0
+    return sum(word == reference for word, reference in zip(words, expected, strict=True)) / len(expected)
+
+
+def _score_word_sorting(answer: str, entry: dict) -> float:
+    expected = entry["metadata"]["sorted_words"]
+    words = [word.strip() for word in _sentence_content(answer).split(",")]
+    if len(words) > len(expected) or not all(words):
+        return 0.0
+    return sum(word == reference for word, reference in zip(words, expected, strict=False)) / len(expected)
+
+
+def _score_game_of_life(answer: str, entry: dict) -> float:
+    expected = json.loads(entry["answer"])
+    try:
+        grid = json.loads(answer)
+    except ValueError:
+        return 0.0
+    # Reasoning Gym also accepts a flat reference grid.
+    if expected and not isinstance(expected[0], list):
+        expected = [expected]
+        grid = [grid]
+    # The pinned scorer ignores extra rows and cells, and bools compare equal to ints in Python.
+    if not isinstance(grid, list) or len(grid) != len(expected):
+        return 0.0
+    if any(
+        not isinstance(row, list)
+        or len(row) != len(expected_row)
+        or any(isinstance(cell, bool) or not isinstance(cell, int) or cell not in (0, 1) for cell in row)
+        for row, expected_row in zip(grid, expected, strict=True)
+    ):
+        return 0.0
+    cells = sum(map(len, expected))
+    if not cells:
+        return 0.0
+    matches = sum(
+        cell == reference
+        for row, expected_row in zip(grid, expected, strict=True)
+        for cell, reference in zip(row, expected_row, strict=True)
+    )
+    return matches / cells
+
+
+REPAIRED_SCORERS = types.MappingProxyType(
+    {
+        "caesar_cipher": _score_caesar_cipher,
+        "coin_flip": _score_coin_flip,
+        GAME_OF_LIFE: _score_game_of_life,
+        "puzzle24": _score_puzzle24,
+        "word_sorting": _score_word_sorting,
+    }
+)
+
+
 def _formula_text(formula: str) -> str:
     """Ignore spaces and redundant outer parentheses, preserving operator and operand order."""
     formula = re.sub(r"\s+", "", formula)
@@ -167,8 +241,11 @@ def _evaluates_only_data(dataset: str, answer: str) -> bool:
 def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: Callable[[str, dict], float]) -> float:
     """Score with targeted fixes while retaining unaffected upstream scorers.
 
-    An upstream scorer that evaluates text as code receives a reply only when evaluating it cannot run code.
+    An upstream scorer that evaluates text as code receives a reply only when evaluating it cannot run code. A reply
+    that wraps the question in ``Integral`` or ``Poly`` scores 0.
     """
+    if scorer := REPAIRED_SCORERS.get(dataset):
+        return scorer(answer, entry)
     if dataset == "complex_arithmetic":
         # The pinned scorer's min(1, exp(-distance)) turns NaN distance into full reward.
         normalized = answer.replace(" ", "").lower().replace("i", "j").replace("+j", "+1j").replace("-j", "-1j")
@@ -180,8 +257,6 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
             return 0.0
         score = upstream(answer, entry)
         return score if math.isfinite(score) else 0.0
-    if dataset == "coin_flip":
-        return _score_coin_flip(answer, entry)
     if dataset == "game_of_life_halting":
         reference = entry["answer"]
         if not isinstance(reference, str) or reference.strip().casefold() not in {"true", "false"}:
@@ -196,8 +271,6 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         if len(answer) > MAX_EXPRESSION_LENGTH:
             return 0.0
         return float(bool(answer.strip()) and _formula_text(answer) == _formula_text(expected))
-    if dataset == "puzzle24":
-        return _score_puzzle24(answer, entry)
     if dataset in EXPRESSION_TASKS:
         # ``sympy.parse_expr`` skips comments, so the gate and the scorer see the reply without them.
         answer = PYTHON_COMMENT.sub("", answer)
@@ -205,4 +278,6 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         # Scored as the empty reply, which none of these scorers parses: 0.0, or the 0.01 that countdown gives any
         # reply it cannot parse.
         answer = ""
+    if dataset in TASK_SOLVING_CLASSES and TASK_SOLVING_CLASSES[dataset].search(answer):
+        return 0.0
     return upstream(answer, entry)

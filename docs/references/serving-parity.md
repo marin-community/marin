@@ -8,12 +8,12 @@ All measurements in this page compare training against served vLLM (or vLLM agai
 
 ### Levanter Snowball SFT and distillation
 
-Select `--preset vllm-parity-32k-4node` with the [Snowball SFT launcher](../tutorials/run-snowball-sft-on-h100.md), or import `VLLM_PARITY_SPEC` from `experiments.post_training.snowball_sft`. It sets expert capacity to 8 and enables FP32 router scoring, router bias, activations, and expert combine (`router_combine_fp32=True`). When adapting it to another mesh, set the capacity to that mesh's expert-axis size.
+Select `--preset vllm-parity-32k-4node` with the [Snowball SFT launcher](../tutorials/run-snowball-sft-on-h100.md), or import `VLLM_PARITY_SPEC` from `experiments.post_training.snowball_sft`. It sets expert capacity to 8 and enables FP32 router scoring, router bias, activations, and expert combine (`router_combine_fp32=True`). When adapting it to another mesh, use `moe_capacity_factor=None` for dropless dispatch.
 
 For recipes that use `ConvertedCheckpointModel`, such as [curriculum SFT](https://github.com/marin-community/marin/blob/main/experiments/post_training/curriculum_sft/trial.py), configure parity at each step.
 
 1. Pass `compute_dtype=None` to `hf_to_levanter` to preserve the stored `router_bias` precision.
-2. Use `dataclasses.replace` on `conversion.model` to set `moe_capacity_factor` to the recipe's expert-axis size and enable `router_dot_fp32`, `fp32_activations`, and `router_combine_fp32`. Set that config on the conversion with `replace(conversion, model=...)`, then pass the updated conversion to `ConvertedCheckpointModel`. The model config resolved from the HF checkpoint uses defaults for these settings.
+2. Pass `model_overrides={"moe_capacity_factor": None, "router_dot_fp32": True, "fp32_activations": True, "router_combine_fp32": True}` to `hf_to_levanter`, then use the result with `ConvertedCheckpointModel`. FP32 combine under expert parallelism requires a ring backend.
 3. Set `SFTSpec.field_dtype_overrides={"router_bias": "float32"}` to keep the bias in FP32 during training.
 
 For direct `TrainLmConfig` launches, set the model fields on `config.model` and the bias override on `config.trainer.field_dtype_overrides`.
@@ -47,7 +47,7 @@ Set `vllm_batch_invariant=True` on `ServeConfig` (exports `VLLM_BATCH_INVARIANT=
 
 | Knob | Use when | Measured effect | Cost / limits |
 |---|---|---|---|
-| `SnowballConfig.moe_capacity_factor` (default `1.0`) | Any expert-parallel Snowball run; set to the `expert` mesh axis size (e.g. `8.0`) for dropless routing. | Raised Snowball v0.1 top-1 agreement with vLLM from 88.6% to 99.4% ([issue 10695](https://github.com/marin-community/marin/issues/10695), [issue 10698](https://github.com/marin-community/marin/issues/10698)); removing drops and FP32 combine cut p99 log-prob gap from 3.96 to 0.60 nats ([issue 11561](https://github.com/marin-community/marin/issues/11561)). | Larger per-shard dispatch buffers and compute on imbalanced batches. |
+| `SnowballConfig.moe_capacity_factor` (default `None`) | The default chooses dropless capacity at dispatch from the active mesh and backend. Set a numeric factor to cap the dispatch buffers. | Raised Snowball v0.1 top-1 agreement with vLLM from 88.6% to 99.4% ([issue 10695](https://github.com/marin-community/marin/issues/10695), [issue 10698](https://github.com/marin-community/marin/issues/10698)); removing drops and FP32 combine cut p99 log-prob gap from 3.96 to 0.60 nats ([issue 11561](https://github.com/marin-community/marin/issues/11561)). | Dropless ring uses larger per-shard buffers and can substantially increase step time. |
 | `SnowballConfig.router_dot_fp32` + `field_dtype_overrides={"router_bias": "float32"}` (default `False` / `{}`) | Levanter Snowball parity (matches vLLM, which always runs router dot + logits in FP32). | Part of the Snowball v0.1 8K gate pass (`p99 <= 0.70`, `max <= 3.5` nats; [issue 10698](https://github.com/marin-community/marin/issues/10698)). Not isolated alone. | Negligible compute/HBM; exports `router_bias` as FP32. `train_lm` rejects `router_dot_fp32=True` without FP32 `router_bias`. |
 | `SnowballConfig.fp32_activations` (default `False`) | Levanter Snowball parity (FP32 SiLU/sigmoid before casting once). | Single-op BF16 diff vs torch dropped 30–36% to 0%; route agreement vs vLLM rose 0.8984 to 0.9123 (`10` to `22/26` layers passing; [issue 10698](https://github.com/marin-community/marin/issues/10698)). | Rejects `moe_implementation="sonic_cute"`. Peak HBM unchanged at 8K gate shapes (50.5 GiB on H100x8); throughput delta unmeasured. |
 | `SnowballConfig.router_combine_fp32` (default `False`) | Keep routed expert weighting and summation in FP32. | Cut the maximum log-prob gap from 4.28 to 2.18 nats. [FP32 MoE combine](https://github.com/marin-community/marin/pull/10686) | Supports expert-parallel `ring` and `ring_gather_combine` and local `scatter`. Incompatible with `sonic` and `sonic_cute`. |
@@ -63,7 +63,7 @@ Use `attention_implementation="torch_order"` for diagnostics. It stores an FP32 
 ## When parity matters
 
 - On-policy RL and on-policy KL distillation directly compare learner and vLLM log-probabilities; enable router replay and batch invariance in SkyRL.
-- Fixed-text SFT and offline distillation do not compare learner and vLLM log-probabilities directly, though exported checkpoints are served on vLLM. Default `moe_capacity_factor=1.0` can still silently drop routed tokens in any expert-parallel run, SFT included.
+- Fixed-text SFT and offline distillation score target tokens during training, then may serve the exported checkpoints on vLLM. The existing OpenThoughts, mixture, and curriculum SFT recipes pin `moe_capacity_factor=1.0` and can still drop real-token assignments under expert parallelism. Padding marked by negative segment IDs uses no expert capacity and is excluded from the drop metric.
 
 ## Coverage limits
 

@@ -13,12 +13,12 @@ import jax
 import jax.numpy as jnp
 from equinox import filter_eval_shape
 from haliax import AxisSelection, AxisSpec, ds
-from haliax.jax_utils import named_call
 from haliax.types import PrecisionLike
 from jaxtyping import PRNGKeyArray
 
 from levanter.layers.attention import dot_product_attention
 from levanter.layers.attention_mask import AttentionMask, materialize_mask
+from levanter.utils.profiling import named_call
 
 BLOCK_SIZE = 1024
 

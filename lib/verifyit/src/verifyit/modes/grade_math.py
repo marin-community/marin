@@ -3,12 +3,12 @@
 
 r"""Grade mathematical answers, either symbolically or as a number with tolerance.
 
-The default anchored profile takes the last ``\boxed{}`` expression, or the last non-empty line when the output has
-none. References parse as whole LaTeX expressions. For a single labelled choice, the
-grader parses the value and falls back to text comparison when it has no defined symbolic parse.
-Candidates first use anchored LaTeX (``$...$``), then math-verify's own anchors (``the answer is ...``)
-if that yields nothing. Other profiles retain raw source extraction or require a boxed expression; their
-parser options remain task-controlled.
+The default anchored profile takes the last ``\boxed{}`` expression or reads a final answer from
+the last non-empty line. References and unboxed final answers parse as whole LaTeX expressions.
+Boxed answers and already-extracted candidates use math-verify's anchored parser. Other profiles
+use task-controlled extraction and parser options.
+A single labelled choice accepts its letter or value. If its value cannot be parsed,
+the grader compares the value as text.
 
 ``math_type`` selects the comparison. Set and interval answers allow math-verify's set/relation
 comparison, so an expected ``(2, \infty)`` accepts a candidate ``x > 2``. A list is an ordered
@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from verifyit.compat import StrEnum
+from verifyit.execution.fork_server import DeadlineExceeded, ForkFailure, call_forked
 from verifyit.grade import (
     GradingInfraError,
     InvalidTask,
@@ -38,14 +39,25 @@ from verifyit.grade import (
     read_output,
     scored,
 )
-from verifyit.modes.extract import BOXED, extract_boxed, last_line, strip_math_delimiters
-from verifyit.numeric import NumericCandidateError, extract_numeric_candidate, numeric_literal
+from verifyit.modes.extract import (
+    BOXED,
+    CLAIM_QUALIFIERS,
+    extract_boxed,
+    final_math_claim,
+    last_line,
+    strip_math_delimiters,
+    strip_trailing_sentence_punctuation,
+)
+from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
 from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
 
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
 
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
-SIZE_COMMANDS = ("\\left", "\\right", "\\big", "\\Big", "\\bigg", "\\Bigg")
+STRETCH_COMMANDS = ("\\left", "\\right")
+DELIMITER_SIZE = re.compile(r"\\(?:big|Big|bigg|Bigg)[lrm]?(?![A-Za-z])")
+"""A fixed delimiter size such as ``\\Big(`` or ``\\bigl[``. The size is presentation only, and the
+LaTeX parser rejects it, so a parse removes it first. Operators such as ``\\bigcup`` keep their name."""
 MATH_VERIFIER_DEADLINE = "math_verifier_deadline"
 MATH_DEADLINE_REFERENCE_PARSE = "reference_parse"
 MATH_DEADLINE_CANDIDATE_PARSE = "candidate_parse"
@@ -54,7 +66,13 @@ MATH_DEADLINE_COMPARISON = "comparison"
 candidate parse and the comparison follow the reply."""
 TIMEOUT = 5
 """Seconds math-verify may spend parsing or comparing one expression. Its timeout arms
-``signal.alarm``, which only the main thread may do, so a worker thread runs without it."""
+``signal.alarm``, which only the main thread may do, so a worker thread grades math answers
+in a child process."""
+GRADE_PROCESS_TIMEOUT = 30.0
+"""Wall time for one math grade requested from a worker thread. The grade runs in a child
+process whose math-verify timeouts bound each parse and comparison; this deadline also
+covers SymPy work those timeouts cannot interrupt, such as one huge integer power. A kill
+at this deadline does not say which step ran long, so it is an infrastructure error."""
 
 
 def _timeout() -> int:
@@ -62,9 +80,18 @@ def _timeout() -> int:
 
 
 _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|times))\s*$")
+UNBRACED_LOG_INTEGER = re.compile(
+    r"(\\log\s*_\s*\{\s*\d+\s*\})\s*(\d{2,})"
+    r"(?=\s*(?:[=+\-*/^),;\]]|\\(?:cdot|times|div|pm|mp|right|leq?|geq?|neq?)\b|$))"
+)
+BRACED_LOG_INTEGER = r"\1{\2}"
+PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
+CURRENCY_AMOUNT = re.compile(rf"\$\s*({LITERAL.pattern})")
+PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)")
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
-REFERENCE_TEXT_GROUP = re.compile(TEXT_GROUP_COMMAND + r"\{(?!" + TEXT_CONNECTOR_CONTENT + r"\})")
+TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
+NON_CONNECTOR_TEXT_GROUP = re.compile(TEXT_GROUP_COMMAND + r"\{(?!" + TEXT_CONNECTOR_CONTENT + r"\})")
 LEADING_LIST_CONNECTOR = re.compile(r"^\\text\{" + TEXT_CONNECTOR_CONTENT + r"\}\s*")
 # Unit normalization strips terminal text groups and their powers.
 TERMINAL_UNIT_POWER = r"\^(?:[+-]?[0-9]|\{\s*[+-]?[0-9]+\s*\})"
@@ -93,7 +120,7 @@ _CHOICE_REFERENCE = re.compile(
 _CHOICE_CANDIDATE = re.compile(
     rf"{_CHOICE_FORMATTED_MARKER}|{_CHOICE_FORMATTED_LETTER}|{_CHOICE_MARKER}|{_CHOICE_LETTER}(?={_CHOICE_GAP}|$)"
 )
-_CHOICE_ANSWER_PREFIX = re.compile(r"^(?:the\s+)?(?:final\s+)?answer(?:\s+is\b|\s*:)\s*", re.IGNORECASE)
+_CHOICE_ANSWER_PREFIX = re.compile(rf"^{CLAIM_QUALIFIERS}answer(?:\s+is\b|\s*:)\s*", re.IGNORECASE)
 _CHOICE_CONNECTOR = rf"(?:{_CHOICE_COMMAND}\s*\{{{TEXT_CONNECTOR_CONTENT}\}}|\b(?:and|or)\b)"
 _CHOICE_LIST_SEPARATOR = re.compile(rf"(?:,(?:{_CHOICE_GAP}*{_CHOICE_CONNECTOR})?|{_CHOICE_CONNECTOR}){_CHOICE_GAP}*")
 _CHOICE_VARIABLE = re.compile(rf"{_CHOICE_LETTER}|\(\s*{_CHOICE_LETTER}\s*\)")
@@ -113,8 +140,17 @@ def _split_choice(text: str, label_pattern: re.Pattern[str]) -> tuple[str, str] 
     return letter[0], value
 
 
+def _unwrap_math_delimiters(text: str, punctuation: str = ".,") -> str:
+    """Strip outer math delimiters and at most one surrounding sentence mark."""
+    stripped = strip_trailing_sentence_punctuation(text, punctuation)
+    inner = strip_math_delimiters(stripped)
+    if inner != stripped:
+        return strip_trailing_sentence_punctuation(inner, punctuation)
+    return inner
+
+
 def _unwrap_choice_text(text: str) -> str:
-    return strip_math_delimiters(text.strip().removesuffix(".")).removesuffix(".")
+    return _unwrap_math_delimiters(text, ".")
 
 
 def _choice_value_text(text: str) -> str:
@@ -154,7 +190,13 @@ def _math_verify_parse(text: str, extraction_config: Sequence[object] | None = N
     return parse(text, extraction_config=unitless, **kwargs)
 
 
-def _parse(text: str, *, strip_units: bool = True) -> list:
+def _prepare_math_latex(text: str) -> str:
+    # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
+    value = DELIMITER_SIZE.sub("", _unwrap_math_delimiters(text))
+    return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value)
+
+
+def _parse(text: str, strip_units: bool) -> list:
     """Parse a candidate as anchored LaTeX, else as written."""
     from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig  # noqa: PLC0415
 
@@ -163,34 +205,58 @@ def _parse(text: str, *, strip_units: bool = True) -> list:
     if not strip_units:
         latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
     extraction_config = [latex, ExprExtractionConfig()]
+    value = _prepare_math_latex(text)
     return _math_verify_parse(
-        f"${strip_math_delimiters(text)}$",
+        f"${value}$",
         extraction_config=extraction_config,
         parsing_timeout=timeout,
         raise_on_error=True,
-    ) or _math_verify_parse(text, extraction_config=extraction_config, parsing_timeout=timeout, raise_on_error=True)
+    ) or _math_verify_parse(
+        DELIMITER_SIZE.sub("", text),
+        extraction_config=extraction_config,
+        parsing_timeout=timeout,
+        raise_on_error=True,
+    )
 
 
-def _parse_reference(text: str) -> tuple[list, bool]:
-    """Parse a whole reference and return whether candidates should strip units."""
-    from latex2sympy2_extended import latex2sympy, normalize_latex  # noqa: PLC0415
-    from math_verify.grader import should_treat_as_complex  # noqa: PLC0415
-    from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
+def _parse_whole_expression(text: str, *, strip_units: bool = True) -> tuple[list, bool]:
+    """Return a whole LaTeX parse and the unit-stripping policy for matching candidates."""
     from math_verify.utils import timeout  # noqa: PLC0415
 
+    return timeout(_timeout())(_parse_normalized_expression)(text, strip_units=strip_units)
+
+
+def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list, bool]:
+    from latex2sympy2_extended import latex2sympy  # noqa: PLC0415
+    from math_verify.grader import should_treat_as_complex  # noqa: PLC0415
+
+    result = _normalize_whole_expression(text, strip_units=strip_units)
+    if result is None:
+        return [], False
+    normalized, use_stripped = result
+    # Parse directly so math-verify cannot recover an inner fragment or the last equation.
+    parsed = latex2sympy(
+        normalized, is_real=not should_treat_as_complex(normalized), convert_degrees=False, normalization_config=None
+    )
+    return ([parsed] if parsed is not None else []), use_stripped
+
+
+def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, bool] | None:
+    from latex2sympy2_extended import normalize_latex  # noqa: PLC0415
+    from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
+
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
-    value = ORDINAL_SUFFIX.sub(r"\1", strip_math_delimiters(text))
-    text_groups = list(REFERENCE_TEXT_GROUP.finditer(value))
-    strip_units = bool(text_groups)
+    value = ORDINAL_SUFFIX.sub(r"\1", _prepare_math_latex(text))
+    text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
     symbolic_text_group = False
     if re.search(r"(?<!\\)\$", value) or any(delimiter in value for delimiter in (r"\(", r"\)", r"\[", r"\]")):
-        return [], strip_units
+        return None
     for text_group in text_groups:
         # Unit normalization removes a terminal text-group suffix. It can
         # also swallow any intervening expression up to the final closing brace.
         _, first_close = _scan_brackets(value[text_group.end() - 1 :])
         if first_close is None:
-            return [], strip_units
+            return None
         group_contents = value[text_group.end() : text_group.end() + first_close - 1]
         suffix = value[text_group.end() + first_close :].strip()
         terminal_unit_suffix = TERMINAL_UNIT_SUFFIX.fullmatch(suffix)
@@ -200,7 +266,7 @@ def _parse_reference(text: str) -> tuple[list, bool]:
             and not re.fullmatch(TERMINAL_UNIT_POWER, suffix)
             and not UNIT_GROUP_CONTENT.fullmatch(group_contents)
         ):
-            return [], strip_units
+            return None
         if suffix and not terminal_unit_suffix:
             prefix = value[: text_group.start()].rstrip()
             upright_symbol = text_group.group() == r"\mathrm{" and len(group_contents) == 1 and group_contents.isalpha()
@@ -208,42 +274,64 @@ def _parse_reference(text: str) -> tuple[list, bool]:
             if not re.fullmatch(r"[^\s~]+", group_contents) or (
                 prefix and prefix[-1] not in "([{=+-*/^" and not upright_symbol and not no_gap_before_group
             ):
-                return [], strip_units
+                return None
             # A text symbol starting a term or adjacent to one is part of the expression.
             symbolic_text_group = True
-            strip_units = False
         if text_group.start() == 0 and len(group_contents.split()) > 4:
-            return [], strip_units
+            return None
     latex = LatexExtractionConfig(boxed_match_priority=-1)
 
-    # math-verify can match an inner math fragment or retry only the last equation.
-    @timeout(_timeout())
-    def parse_whole() -> tuple[object, bool]:
-        normalized = normalize_latex(value, config=latex.normalization_config)
-        candidate_strip_units = not symbolic_text_group and (strip_units or normalized == value)
-        if strip_units and _DANGLING_OPERATOR.search(normalized):
-            # A terminal text symbol can be the operand that unit normalization removed.
-            candidate_strip_units = False
-        if not candidate_strip_units:
-            # Other normalization changes, such as \dfrac -> \frac, do not imply a stripped unit.
-            unitless = normalize_latex(value, config=replace(latex.normalization_config, units=False))
-            candidate_strip_units = not symbolic_text_group and normalized == unitless
-            if not candidate_strip_units:
-                normalized = unitless
-        parsed = latex2sympy(
-            normalized,
-            is_real=not should_treat_as_complex(normalized),
-            convert_degrees=False,
-            normalization_config=None,
-        )
-        return parsed, candidate_strip_units
+    normalized = normalize_latex(value, config=latex.normalization_config)
+    use_stripped = strip_units and not symbolic_text_group and (bool(text_groups) or normalized == value)
+    if text_groups and _DANGLING_OPERATOR.search(normalized):
+        # A terminal text symbol can be the operand that unit normalization removed.
+        use_stripped = False
+    if not use_stripped:
+        # Other normalization changes, such as \dfrac -> \frac, do not imply a stripped unit.
+        with_units = normalize_latex(value, config=replace(latex.normalization_config, units=False))
+        use_stripped = strip_units and not symbolic_text_group and normalized == with_units
+        normalized = with_units
+    return normalized, use_stripped
+
+
+def _parse_reference(text: str) -> tuple[list, bool]:
+    """Parse a reference and return whether to strip units from its candidates."""
+    try:
+        return _parse_whole_expression(text)
+    except Exception as error:
+        raise InvalidTask(f"math-verify cannot parse expected {text!r}") from error
+
+
+def _parse_unboxed_candidate(text: str, strip_units: bool) -> list:
+    from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
-        parsed, strip_units = parse_whole()
-    except Exception as error:
-        # latex2sympy reports syntax errors as bare Exception.
-        raise InvalidTask(f"math-verify cannot parse expected {text!r}") from error
-    return ([parsed] if parsed is not None else []), strip_units
+        return _parse_final_expression(text, strip_units)
+    except (Exception, TimeoutException):
+        # A failed candidate parse, including a deadline, scores as an unreadable reply.
+        return []
+
+
+def _parse_final_expression(text: str, strip_units: bool) -> list:
+    value = _unwrap_math_delimiters(text)
+    if not value or TEXT_ALTERNATIVE.search(value, 1):
+        return []
+    if currency := CURRENCY_AMOUNT.fullmatch(value):
+        value = currency[1]
+    if strip_units and (quantity := PLAIN_QUANTITY.fullmatch(value)):
+        value = quantity[1]
+    # Preserve whole numeric percentages across the supported ANTLR versions.
+    if suffix := PERCENT_SUFFIX.search(value):
+        try:
+            percentage = numeric_literal(value[: suffix.start()])
+        except ValueError:
+            pass
+        else:
+            from sympy import Rational  # noqa: PLC0415
+
+            return [Rational(percentage.numerator, percentage.denominator * 100)]
+    parsed, _ = _parse_whole_expression(value, strip_units=strip_units)
+    return parsed
 
 
 def _as_list(value: Any) -> list:
@@ -277,12 +365,96 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
     )
 
 
+def _scalar_equation_residuals_match(sides: tuple[object, object, object, object]) -> bool:
+    from sympy import Add, Dummy, Expr, Float, Limit, Rational, acos, pi, simplify  # noqa: PLC0415
+
+    def normalize_scalar_sides(expressions: tuple[Expr, ...]) -> tuple[Expr, ...]:
+        # Keep distinct limits opaque and convert finite decimals before removing rational content.
+        atoms = {atom for expression in expressions for atom in expression.atoms(Limit, Float)}
+        replacements = {}
+        for atom in atoms:
+            if isinstance(atom, Limit):
+                replacements[atom] = Dummy()
+            elif isinstance(atom, Float) and atom.is_finite:
+                value = numeric_literal(str(atom))
+                replacements[atom] = Rational(value.numerator, value.denominator)
+        return tuple(expression.xreplace(replacements) for expression in expressions) if replacements else expressions
+
+    def same_residual(gold_gap: Expr, target_gap: Expr) -> bool:
+        for difference in (Add(gold_gap, -target_gap), Add(gold_gap, target_gap)):
+            reduced = simplify(difference, doit=False)
+            if reduced.is_zero is True:
+                return True
+            # Principal arccos reflects across pi/2 on its real domain [-1, 1].
+            reflections = {
+                term: pi - acos(-argument)
+                for term in reduced.atoms(acos)
+                if isinstance(argument := term.args[0], Rational)
+                and argument.is_negative
+                and Add(argument, 1).is_nonnegative
+            }
+            if reflections and simplify(reduced.xreplace(reflections), doit=False).is_zero is True:
+                return True
+        return False
+
+    match sides:
+        case (Expr() as reference_left, Expr() as reference_right, Expr() as candidate_left, Expr() as candidate_right):
+            normalized = normalize_scalar_sides((reference_left, reference_right, candidate_left, candidate_right))
+        case _:
+            return False
+    if not all(side.is_commutative for side in normalized):
+        return False
+    gold_left, gold_right, target_left, target_right = normalized
+    gold_gap = Add(gold_left, -gold_right)
+    target_gap = Add(target_left, -target_right)
+    if gold_gap.free_symbols and target_gap.free_symbols:
+        gold_content, gold_primitive = gold_gap.as_content_primitive()
+        target_content, target_primitive = target_gap.as_content_primitive()
+        if gold_content == target_content:
+            return same_residual(gold_primitive, target_primitive)
+        # Parsing can retain unevaluated terms such as 0*b. A constant residual keeps its magnitude.
+        if (
+            gold_primitive.free_symbols
+            and target_primitive.free_symbols
+            and same_residual(gold_primitive, target_primitive)
+            and simplify(gold_primitive, doit=False).free_symbols
+        ):
+            return True
+    return same_residual(gold_gap, target_gap)
+
+
+def _compare_equations(gold: object, target: object) -> bool | None:
+    """Compare a pair of equations, returning None for other pairs."""
+    from math_verify.utils import timeout  # noqa: PLC0415
+    from sympy import Eq, MatrixBase  # noqa: PLC0415
+
+    if not isinstance(gold, Eq) or not isinstance(target, Eq):
+        return None
+    if gold == target or gold == target.reversed:
+        return True
+
+    @timeout(_timeout())
+    def compare() -> bool:
+        sides = (gold.lhs, gold.rhs, target.lhs, target.rhs)
+        if all(isinstance(side, MatrixBase) for side in sides):
+            if len({side.shape for side in sides}) != 1:
+                return False
+            return all(_scalar_equation_residuals_match(entries) for entries in zip(*sides, strict=True))
+        return _scalar_equation_residuals_match(sides)
+
+    return compare()
+
+
 def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
     from math_verify import verify  # noqa: PLC0415
-    from sympy import Eq, Ne  # noqa: PLC0415
+    from sympy import Eq, Ne, Set  # noqa: PLC0415
 
-    if (_is_relation_chain(gold) or _is_relation_chain(target)) and (
-        not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target)
+    # A set reply is compared with the whole chain: math-verify turns a reference relation
+    # into a set when the reply is a set, so [1, 2] matches 1 <= x <= 2.
+    if (
+        (_is_relation_chain(gold) or _is_relation_chain(target))
+        and not isinstance(target, Set)
+        and (not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target))
     ):
         # A chain a < b < c parses as a conjunction of relations, which SymPy
         # deduplicates (m < -n < n < -m keeps two: n < -m is m < -n) and orders.
@@ -306,6 +478,10 @@ def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
         # cannot equal it.
         return False
     try:
+        # An empty solution list from math-verify does not establish equivalence.
+        equation_match = _compare_equations(gold, target)
+        if equation_match is not None:
+            return equation_match
         return verify(
             gold,
             target,
@@ -357,8 +533,8 @@ def _split_members(text: str) -> list[str]:
     character: ``[1, 2], [3, 4]`` keeps both bracketed members, and ``(1,2),(3,4)`` keeps both
     parenthesized pairs.
     """
-    value = strip_math_delimiters(text)
-    for command in SIZE_COMMANDS:
+    value = DELIMITER_SIZE.sub("", _unwrap_math_delimiters(text, "."))
+    for command in STRETCH_COMMANDS:
         value = value.replace(command, "")
     value = value.strip()
     spans, first_close = _scan_brackets(value)
@@ -477,8 +653,14 @@ def _additive_constant_match(expected: list, candidate: list) -> bool:
 def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tuple[str, ...]) -> bool:
     """Prove scalar equality after applying only the contract's positive assumptions."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Expr, Symbol, simplify  # noqa: PLC0415
+    from sympy import Eq, Expr, Symbol, simplify  # noqa: PLC0415
     from sympy.matrices.expressions import MatrixExpr  # noqa: PLC0415
+
+    def value_of(target, gold):
+        # A single equation can label the scalar result with a symbol absent from the reference.
+        if isinstance(target, Eq) and isinstance(target.lhs, Symbol) and target.lhs not in gold.free_symbols:
+            return target.rhs
+        return target
 
     @timeout(_timeout())
     def equal_under_assumptions(gold, target) -> bool:
@@ -492,14 +674,14 @@ def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tu
     return any(
         equal_under_assumptions(gold, target)
         for gold in expected
-        for target in candidate
         if isinstance(gold, Expr)
-        and isinstance(target, Expr)
         and not isinstance(gold, MatrixExpr)
-        and not isinstance(target, MatrixExpr)
         and gold.is_commutative
-        and target.is_commutative
         and not _is_undefined(gold)
+        for target in (value_of(reply, gold) for reply in candidate)
+        if isinstance(target, Expr)
+        and not isinstance(target, MatrixExpr)
+        and target.is_commutative
         and not _is_undefined(target)
     )
 
@@ -525,12 +707,31 @@ def validate_math(spec: MathSpec) -> None:
 
 
 def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
-    """Score extracted math content; backend deadlines become infrastructure failures."""
+    """Score extracted math content under the task's parsing profile."""
+    return _grade_extracted_math(spec, candidate, _parse)
+
+
+def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
     validate_math(spec)
+    if threading.current_thread() is threading.main_thread():
+        return _grade_with_deadlines(spec, candidate, parse_candidate)
+    return _grade_in_child(spec, candidate, parse_candidate)
+
+
+def _grade_with_deadlines(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
-        return _grade_math_candidate(spec, candidate)
+        return _grade_math_candidate(spec, candidate, parse_candidate)
+    except _ComparisonDeadline:
+        # A reply SymPy cannot compare in time is not shown equal to the reference.
+        return scored(
+            0.0,
+            reason=MATH_VERIFIER_DEADLINE,
+            phase=MATH_DEADLINE_COMPARISON,
+            extracted=candidate,
+            expected=spec.expected,
+        )
     except TimeoutException as error:
         # This backend exception inherits BaseException, unlike Python's TimeoutError.
         # Phase-tagged deadlines are raised by _deadline_phase below; this catch is the
@@ -538,22 +739,51 @@ def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE) from error
 
 
+def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+    """Grade in a forked child, whose main thread arms math-verify's timeouts.
+
+    A thread running SymPy cannot be stopped, so a child that misses
+    ``GRADE_PROCESS_TIMEOUT`` is killed. The kill does not say whether the reference,
+    the reply or the host ran long, so it raises ``GradingInfraError``.
+    """
+    try:
+        return call_forked(
+            _grade_with_deadlines,
+            spec,
+            candidate,
+            parse_candidate,
+            timeout=GRADE_PROCESS_TIMEOUT,
+            preload=(__name__, "math_verify"),
+        )
+    except DeadlineExceeded as error:
+        raise GradingInfraError("math grading process missed its deadline", code=MATH_VERIFIER_DEADLINE) from error
+    except ForkFailure as error:
+        raise GradingInfraError("math grading process ended without a result") from error
+
+
+class _ComparisonDeadline(Exception):
+    """math-verify ran out of time comparing a parsed reply with the reference."""
+
+
 @contextmanager
 def _deadline_phase(phase: str):
     """Re-raise a math-verify deadline from one grading step with its phase tagged.
 
     The reference parse is a property of the task; the candidate parse and the
-    comparison follow the reply.
+    comparison follow the reply. A comparison deadline scores the reply 0.
     """
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         yield
     except TimeoutException as error:
+        if phase == MATH_DEADLINE_COMPARISON:
+            raise _ComparisonDeadline from error
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE, phase=phase) from error
 
 
 def _grade_raw_math(spec: MathSpec, candidate: str) -> Reward:
+    from math_verify.errors import TimeoutException  # noqa: PLC0415
     from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig  # noqa: PLC0415
     from math_verify.utils import timeout  # noqa: PLC0415
 
@@ -586,12 +816,16 @@ def _grade_raw_math(spec: MathSpec, candidate: str) -> Reward:
             match = _positive_symbol_match(expected, parsed, spec.positive_symbols)
         chosen = None
         if parsed:
-            gold_strings = strings_of(expected)
-            prediction_strings = strings_of(parsed)
-            chosen = next(
-                (value for value in prediction_strings if any(_verify(gold, value) for gold in gold_strings)),
-                prediction_strings[0],
-            )
+            try:
+                gold_strings = strings_of(expected)
+                prediction_strings = strings_of(parsed)
+                chosen = next(
+                    (value for value in prediction_strings if any(_verify(gold, value) for gold in gold_strings)),
+                    prediction_strings[0],
+                )
+            except TimeoutException:
+                # parsed_candidate is a diagnostic; running out of time on it leaves the verdict as is.
+                chosen = None
         if not match and spec.allow_additive_constant:
             latex_prediction = _math_verify_parse(
                 candidate, extraction_config=[LatexExtractionConfig()], parsing_timeout=_timeout(), raise_on_error=True
@@ -604,7 +838,7 @@ def _grade_raw_math(spec: MathSpec, candidate: str) -> Reward:
     return scored(float(match), extracted=candidate, expected=spec.expected, parsed_candidate=chosen)
 
 
-def _grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
+def _grade_math_candidate(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
     if spec.profile is MathProfile.RAW:
         return _grade_raw_math(spec, candidate)
     if spec.profile is MathProfile.BOXED:
@@ -630,9 +864,9 @@ def _grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
         return scored(float(match), extracted=candidate, expected=spec.expected)
     choice = math_reference_choice(spec.expected)
     if choice is not None:
-        return _grade_math_choice(spec, candidate, choice)
+        return _grade_math_choice(spec, candidate, choice, parse_candidate)
     references = _parse_anchored_reference(spec, spec.expected)
-    return _grade_parsed_math(spec, candidate, references, extracted=candidate)
+    return _grade_parsed_math(spec, candidate, references, parse_candidate, extracted=candidate)
 
 
 def _parse_anchored_reference(spec: MathSpec, reference: str) -> list[tuple[list, bool]]:
@@ -651,7 +885,9 @@ def _parse_anchored_reference(spec: MathSpec, reference: str) -> list[tuple[list
     return references
 
 
-def _grade_math_choice(spec: MathSpec, candidate: str, choice: tuple[str, str]) -> Reward:
+def _grade_math_choice(
+    spec: MathSpec, candidate: str, choice: tuple[str, str], parse_candidate: Callable[[str, bool], list]
+) -> Reward:
     label, reference = choice
     try:
         references = _parse_anchored_reference(spec, reference)
@@ -670,10 +906,17 @@ def _grade_math_choice(spec: MathSpec, candidate: str, choice: tuple[str, str]) 
         text = _choice_value_text(answer)
         match = bool(text) and text == _choice_value_text(reference)
         return scored(float(match), extracted=candidate, expected=spec.expected)
-    return _grade_parsed_math(spec, answer, references, extracted=candidate)
+    return _grade_parsed_math(spec, answer, references, parse_candidate, extracted=candidate)
 
 
-def _grade_parsed_math(spec: MathSpec, answer: str, references: list[tuple[list, bool]], *, extracted: str) -> Reward:
+def _grade_parsed_math(
+    spec: MathSpec,
+    answer: str,
+    references: list[tuple[list, bool]],
+    parse_candidate: Callable[[str, bool], list],
+    *,
+    extracted: str,
+) -> Reward:
     expected = [parsed for parsed, _ in references]
     is_list = spec.math_type is MathType.LIST
     candidate_members = _split_members(answer) if is_list else [answer]
@@ -682,7 +925,7 @@ def _grade_parsed_math(spec: MathSpec, answer: str, references: list[tuple[list,
     with _deadline_phase(MATH_DEADLINE_CANDIDATE_PARSE):
         parsed = _candidate_parse(
             lambda: [
-                _parse(member, strip_units=strip_units)
+                parse_candidate(member, strip_units)
                 for member, (_, strip_units) in zip(candidate_members, references, strict=True)
             ]
         )
@@ -701,15 +944,6 @@ def _grade_parsed_math(spec: MathSpec, answer: str, references: list[tuple[list,
     return scored(float(bool(match)), extracted=extracted, expected=spec.expected)
 
 
-def math_answer(spec: MathSpec, text: str) -> str:
-    """Keep raw responses whole; extract the last box or line for other profiles."""
-    if spec.profile is MathProfile.RAW:
-        return text
-    if BOXED in text:
-        return extract_boxed(text) or ""
-    return last_line(text) or ""
-
-
 def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
     text = read_output(spec, workspace)
     if text is None:
@@ -721,7 +955,15 @@ def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
 
 def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
-    return grade_math_candidate(spec, math_answer(spec, text))
+    if spec.profile is MathProfile.RAW:
+        return grade_math_candidate(spec, text)
+    if BOXED in text:
+        return grade_math_candidate(spec, extract_boxed(text) or "")
+    line = last_line(text) or ""
+    if spec.profile is not MathProfile.ANCHORED:
+        return grade_math_candidate(spec, line)
+
+    return _grade_extracted_math(spec, final_math_claim(line), _parse_unboxed_candidate)
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:

@@ -10,6 +10,7 @@ import jaxtyping
 from haliax import NamedArray
 from haliax import haxtyping as ht
 from jax import numpy as jnp
+from jax.sharding import PartitionSpec
 
 from levanter.inference.page_table import PageBatchInfo, PageTable
 from levanter.inference.utils import (
@@ -554,7 +555,7 @@ class DecodeState(eqx.Module):
     # Page table for KV page allocation and per-sequence lengths/usage
     page_table: PageTable
 
-    pad_token_id: int
+    pad_token_id: int = eqx.field(static=True)
 
     # Per sequence sampling parameters
     max_num_tokens: ht.i32[NamedArray, "seq"]
@@ -604,6 +605,10 @@ class DecodeState(eqx.Module):
 
         sequence_table = SequenceTable.init(max_seqs, pages_per_seq, page_size)
 
+        key = jax.random.PRNGKey(0)
+        # Explicitly replicate the key buffer so a jitted reset retains the same
+        # argument sharding as sequence assignment and sampling.
+        key_sharding = None if jax.sharding.get_abstract_mesh().empty else PartitionSpec(None, None)
         return DecodeState(
             sequences=sequence_table,
             page_size=page_size,
@@ -623,7 +628,7 @@ class DecodeState(eqx.Module):
             ),
             temperature=hax.ones({"seq": max_seqs}, dtype=jnp.float32),
             top_p=hax.ones({"seq": max_seqs}, dtype=jnp.float32),
-            prng_keys=jax.vmap(jax.random.PRNGKey, axis_size=max_seqs, in_axes=None)(0),
+            prng_keys=jnp.broadcast_to(key, (max_seqs, *key.shape), out_sharding=key_sharding),
             tqueue=TokenQueue.init(max_queued_tokens),
             finished=hax.zeros({"seq": max_seqs}, dtype=bool),
         )

@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from itertools import zip_longest
+from itertools import chain, zip_longest
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 import httpx
@@ -31,12 +31,17 @@ DISCOVERY_OVERLAP = timedelta(minutes=1)
 RETRY_SECONDS = 60
 REVIEW_SUBMISSION = "reviewed"
 READ_SNAPSHOT = text("SELECT * FROM queue_snapshot")
-READ_METADATA = text("SELECT number, updated_at, lines, reviews, activity FROM review_metadata")
+READ_METADATA = text("SELECT number, updated_at, head_sha, lines, reviews, activity FROM review_metadata")
 logger = logging.getLogger(__name__)
 
 
 class ReviewerRef(TypedDict):
     login: str
+
+
+class ReviewedReviewer(ReviewerRef):
+    submitted_at: str
+    changes_since_review: bool | None
 
 
 class GitHubUser(ReviewerRef):
@@ -63,6 +68,7 @@ class PullSummary(TypedDict):
     html_url: str
     created_at: str
     updated_at: str
+    head_sha: NotRequired[str]
     draft: bool
     requested_reviewers: list[ReviewerRef]
     requested_teams: list[TeamRef]
@@ -72,6 +78,7 @@ class PullSummary(TypedDict):
 class ReviewFact(TypedDict):
     login: str
     submitted_at: str
+    commit_id: NotRequired[str | None]
     response_hours: float | None
     response_at: str | None
 
@@ -82,6 +89,7 @@ ReviewActivity = dict[str, Literal["approved", "feedback"]]
 class PullMetadata(TypedDict):
     number: int
     updated_at: str
+    head_sha: str
     lines: int
     reviews: list[ReviewFact]
     activity: ReviewActivity
@@ -114,7 +122,7 @@ class SyncResult(TypedDict):
 
 class OpenPull(PullSummary):
     lines: int | None
-    reviewed_reviewers: list[ReviewerRef]
+    reviewed_reviewers: list[ReviewedReviewer]
     activity: ReviewActivity | None
 
 
@@ -174,6 +182,7 @@ def migrate(connection: Connection) -> None:
         )
     )
     connection.execute(text("ALTER TABLE review_metadata ADD COLUMN IF NOT EXISTS activity jsonb"))
+    connection.execute(text("ALTER TABLE review_metadata ADD COLUMN IF NOT EXISTS head_sha text"))
 
 
 def pr_summary(pr: dict) -> PullSummary:
@@ -184,6 +193,7 @@ def pr_summary(pr: dict) -> PullSummary:
         "html_url": pr["html_url"],
         "created_at": pr["created_at"],
         "updated_at": pr["updated_at"],
+        "head_sha": pr["head"]["sha"],
         "draft": pr["draft"],
         "author": pr["user"]["login"] if pr.get("user") else None,
         "requested_reviewers": [{"login": user["login"]} for user in pr["requested_reviewers"]],
@@ -225,6 +235,7 @@ def review_facts(timeline: list[dict], author: str | None) -> list[ReviewFact]:
             reviews[login] = {
                 "login": login,
                 "submitted_at": submitted.isoformat(),
+                "commit_id": event.get("commit_id"),
                 "response_hours": response_hours,
                 "response_at": matched_submission_at,
             }
@@ -301,6 +312,7 @@ async def pr_metadata(client: httpx.AsyncClient, number: int) -> PullMetadata:
     return {
         "number": number,
         "updated_at": detail["updated_at"],
+        "head_sha": detail["head"]["sha"],
         "lines": detail["additions"] + detail["deletions"],
         "reviews": review_facts(timeline, author),
         "activity": review_activity(timeline, author),
@@ -316,15 +328,36 @@ def prs_needing_metadata(snapshot: Row, metadata: dict[int, Row]) -> list[int]:
         if pr["requested_reviewers"] or (pr["number"] in metadata and metadata[pr["number"]].reviews)
     }
     assigned = [pr for pr in opened if pr["number"] in individual or pr["requested_teams"]]
-    # Interleave active queues with recently updated PRs before checking older open PRs.
+    rerequested = (
+        pr
+        for pr in assigned
+        if (record := metadata.get(pr["number"])) is not None
+        and {user["login"].lower() for user in pr["requested_reviewers"]}.intersection(
+            review["login"] for review in record.reviews
+        )
+    )
+    open_by_number = {pr["number"]: pr for pr in opened}
+    # Fill re-review badges first, then interleave active queues with recently updated PRs.
     prioritized = (pr for pair in zip_longest(assigned, snapshot.history_prs) for pr in pair if pr is not None)
     numbers = {}
-    for pr in (*prioritized, *opened):
+    for pr in chain(rerequested, prioritized, opened):
         if pr["draft"]:
             continue
         number = pr["number"]
         cached = metadata.get(number)
-        if cached is None or cached.updated_at < pr["updated_at"] or (number in individual and cached.activity is None):
+        open_pr = open_by_number.get(number)
+        if (
+            cached is None
+            or cached.updated_at < pr["updated_at"]
+            or (number in individual and cached.activity is None)
+            or (
+                open_pr is not None
+                and cached.reviews
+                and cached.updated_at <= open_pr["updated_at"]
+                and (head := open_pr.get("head_sha")) is not None
+                and (head != cached.head_sha or any("commit_id" not in review for review in cached.reviews))
+            )
+        ):
             numbers[number] = None
     return list(numbers)
 
@@ -366,7 +399,11 @@ async def refresh_snapshot(connection: Connection, client: httpx.AsyncClient, sn
 async def sync_prs(connection: Connection, client: httpx.AsyncClient, snapshot: Row) -> int:
     """Fetch the next batch and return the retry delay in seconds."""
     cutoff = datetime.now(UTC) - HISTORY_WINDOW
-    if snapshot.history_since is None or not cutoff - DISCOVERY_INTERVAL < snapshot.history_since <= cutoff:
+    if (
+        snapshot.history_since is None
+        or not cutoff - DISCOVERY_INTERVAL < snapshot.history_since <= cutoff
+        or any("head_sha" not in pr for pr in snapshot.open_prs)
+    ):
         snapshot = await refresh_snapshot(connection, client, snapshot)
     metadata = {row.number: row for row in connection.execute(READ_METADATA)}
     missing = prs_needing_metadata(snapshot, metadata)
@@ -383,10 +420,11 @@ def save_metadata(connection: Connection, record: PullMetadata) -> None:
     connection.execute(
         text(
             """
-            INSERT INTO review_metadata (number, updated_at, lines, reviews, activity)
-            VALUES (:number, :updated_at, :lines, :reviews, :activity)
+            INSERT INTO review_metadata (number, updated_at, head_sha, lines, reviews, activity)
+            VALUES (:number, :updated_at, :head_sha, :lines, :reviews, :activity)
             ON CONFLICT (number) DO UPDATE SET updated_at = EXCLUDED.updated_at,
-                lines = EXCLUDED.lines, reviews = EXCLUDED.reviews, activity = EXCLUDED.activity, fetched_at = now()
+                head_sha = EXCLUDED.head_sha, lines = EXCLUDED.lines, reviews = EXCLUDED.reviews,
+                activity = EXCLUDED.activity, fetched_at = now()
         """
         ).bindparams(bindparam("reviews", type_=JSONB), bindparam("activity", type_=JSONB)),
         dict(record),
@@ -424,6 +462,16 @@ async def sync_batch(connection: Connection) -> int:
     return delay
 
 
+def reviewed_reviewer(review: ReviewFact, head: str | None) -> ReviewedReviewer:
+    """Return a null change status when either commit is missing."""
+    commit = review.get("commit_id")
+    return {
+        "login": review["login"],
+        "submitted_at": review["submitted_at"],
+        "changes_since_review": commit != head if commit and head else None,
+    }
+
+
 def enriched_open_prs(prs: list[PullSummary], metadata: dict[int, Row]) -> list[OpenPull]:
     opened: list[OpenPull] = []
     for pr in prs:
@@ -432,13 +480,15 @@ def enriched_open_prs(prs: list[PullSummary], metadata: dict[int, Row]) -> list[
         cached = metadata.get(pr["number"])
         author = (pr.get("author") or "").lower()
         fresh = cached is not None and cached.updated_at >= pr["updated_at"]
+        # Details can come from a newer GitHub head than the open PR snapshot.
+        head = cached.head_sha if fresh and cached.head_sha == pr.get("head_sha") else None
         opened.append(
             {
                 **pr,
                 "lines": cached.lines if fresh else None,
                 "activity": cached.activity if fresh else None,
                 "reviewed_reviewers": (
-                    [{"login": review["login"]} for review in cached.reviews if review["login"] != author]
+                    [reviewed_reviewer(review, head) for review in cached.reviews if review["login"] != author]
                     if cached
                     else []
                 ),

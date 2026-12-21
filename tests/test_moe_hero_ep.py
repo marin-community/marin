@@ -23,7 +23,6 @@ import numpy as np
 import optax
 import pytest
 from fray.cluster import ResourceConfig
-from haliax.jax_utils import device_kind, gpu_family
 from jax.sharding import AbstractMesh, AxisType, Mesh, NamedSharding, set_mesh, use_abstract_mesh
 from jax.sharding import PartitionSpec as P
 from levanter.callbacks.state_adapter import StateCallbackRunner
@@ -40,6 +39,7 @@ from levanter.grug.grug_moe import (
     MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC,
     MOE_VALID_ASSIGNMENTS_METRIC,
 )
+from levanter.kernels.device import device_kind, gpu_family
 from levanter.testing.devices import use_test_devices
 from levanter.tracker.json_logger import JsonLoggerConfig
 from levanter.trainer import TrainerConfig
@@ -57,9 +57,47 @@ from experiments.grug.moe_hero_ep.grugmuon_hero import (
     _zeropower_via_newtonschulz_local,
     _zeropower_via_newtonschulz_replicated,
 )
-from experiments.grug.moe_hero_ep.optimizer import ExpertNormalization, GrugMoeMuonHConfig, ScheduleExtension
+from experiments.grug.moe_hero_ep.optimizer import (
+    BankOptimizer,
+    ExpertNormalization,
+    GrugMoeMuonHConfig,
+    ScheduleExtension,
+)
 
 GPU_EXTRA_PYPROJECT = Path(__file__).resolve().parents[1] / "lib/marin/pyproject.toml"
+
+
+@pytest.mark.parametrize(
+    ("config", "bank_group"),
+    [(GrugMoeMuonHConfig(), "muonh"), (GrugMoeMuonHConfig(bank_optimizer=BankOptimizer.ADAM), "adam")],
+    ids=["default", "adam"],
+)
+def test_bank_optimizer_routes_only_scanned_experts(config, bank_group):
+    matrix = jnp.ones((4, 8))
+    bank = jnp.ones((2, 3, 4, 8))
+    params = {
+        "block": {
+            "expert_mlp": {"w_gate": bank, "w_up": bank, "w_down": bank},
+            "dense": matrix,
+            "gated_norm": {"weight": jnp.ones(4)},
+            "router": matrix,
+        },
+        "pipeline_block": {"expert_mlp": {"w_up": bank[0]}},
+        "output_proj": matrix,
+        "token_embed": matrix,
+    }
+
+    assert config.create_mask(params) == {
+        "block": {
+            "expert_mlp": {"w_gate": bank_group, "w_up": bank_group, "w_down": bank_group},
+            "dense": "muonh",
+            "gated_norm": {"weight": "muonh"},
+            "router": "adam",
+        },
+        "pipeline_block": {"expert_mlp": {"w_up": "muonh"}},
+        "output_proj": "adamh",
+        "token_embed": "adam",
+    }
 
 
 @pytest.mark.parametrize("normalization", tuple(ExpertNormalization))
@@ -488,6 +526,7 @@ def _runtime_env_config(
         processes_per_task=processes_per_task,
         max_retries_failure=0,
         max_task_failures=10,
+        termination_grace_seconds=60,
     )
 
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from evalrecords.records import RECORD_FILE, EvalRunRecord
-from evalrecords.rollout_results import SUMMARY_REVISION, score_curated_record
+from evalrecords.rollout_results import SCORE_REVISION, SUMMARY_REVISION, score_curated_record
 from rigging.filesystem.conditional_object import conditional_object
 from rigging.filesystem.step_status import STATUS_FAILED, STATUS_RUNNING, read_step_status
 from rigging.filesystem.storage_path import StoragePath
@@ -69,6 +69,7 @@ def _raw_version(root: str) -> dict:
         "root": root,
         "version": conditional_object(str(StoragePath(root) / "HEAD")).version(),
         "summary": SUMMARY_REVISION,
+        "score": SCORE_REVISION,
     }
 
 
@@ -150,6 +151,7 @@ def _read_changed_record(
         kind=ObservationKind.CHANGED,
         run_id=record.run_id,
         record=record.model_copy(update={"step_status": step_status}),
+        record_sha256=hashlib.sha256(found.data).hexdigest(),
     )
 
 
@@ -158,7 +160,7 @@ def _inspect_record(
     state: SourceState | None,
     schedule: VerificationSchedule,
 ) -> RecordObservation:
-    if state is None or state.error is not None:
+    if state is None or state.error is not None or state.record_sha256 is None:
         return _read_changed_record(path, schedule, initial=state is None)
     try:
         version = conditional_object(path).version()
@@ -197,7 +199,9 @@ def inspect_record_paths(
     due = [
         path
         for path in paths
-        if (state := states.get(path)) is None or _utc(state.next_verify_at) <= schedule.checked_at
+        if (state := states.get(path)) is None
+        or state.record_sha256 is None
+        or _utc(state.next_verify_at) <= schedule.checked_at
     ]
 
     def inspect(path: str) -> RecordObservation:
