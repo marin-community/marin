@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from haliax.nn.ragged_dot import ragged_dot
+from levanter.kernels.ragged_dot import ragged_dot
 from jax._src import config as jax_config
 from jax.extend import core as jax_core
 from jax.extend.backend import get_backend
