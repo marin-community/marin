@@ -441,7 +441,16 @@ Build the [registered environments][environment-guide] using the same
 Control machines deny network access. Shellbox tries ShellSim, an optional
 image backend, and Local in that order. Use `--image-backend iris` or
 `--image-backend daytona` for image-backed graders. Iris uses the enclosing
-job's controller or an explicit `--controller-url`. Daytona needs its API credential.
+job's controller or an explicit `--controller-url`. For Daytona, install
+`./lib/shellbox[daytona]` and provide `DAYTONA_API_KEY` where the controls run.
+
+Image-backed controls can request memory and disk space through
+`Controls.memory_mb` and `Controls.storage_mb`, both in MiB. Explicit resource
+requirements in the task or grader environment take precedence. Size the disk
+to accommodate the unpacked image and working files. Daytona rounds memory
+and disk up to whole GiB and uses a distinct snapshot for each image and
+machine size. Check your [snapshot quota][snapshot-quota] before launching.
+
 Package locks run in local bubblewrap. Iris workers default to
 `CONTAINER_PROFILE_PRIVILEGED` for in-pod grading. CPU and memory limits on
 Local depend on cgroup delegation.
@@ -552,6 +561,7 @@ image for its grader.
 [config]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/config.py
 [datasets]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/README.md
 [daytona]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe
+[snapshot-quota]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#snapshot-preflight-and-reclamation
 [driver]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/driver.py
 [embedding]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/embedding.py
 [environment-guide]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/images/README.md#building

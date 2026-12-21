@@ -10,18 +10,13 @@ import json
 import re
 import shlex
 import tarfile
-from collections import Counter
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import tomlkit
-from finestore.schema import arrow_schema
-from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import CommandSemantics
 from shellbox.requirements import DOCKER_IMAGE_PATTERN
 from taskcompendium.convert.script_grader import GRADE_ARGV
@@ -34,6 +29,7 @@ from taskcompendium.models import (
     MissingArtifactPolicy,
     PlainText,
     ScriptGrader,
+    StatedFormat,
     StdoutReward,
     TaskSpec,
     TextMessage,
@@ -77,39 +73,6 @@ class VerifierEnvironmentMode(StrEnum):
     SEPARATE = "separate"
 
 
-TASKS_FILENAME = "tasks.parquet"
-MANIFEST_FILENAME = "manifest.json"
-
-
-@dataclass(frozen=True)
-class HarborSourceMetadata:
-    name: str
-    source_id: str
-    family: str
-
-
-@dataclass
-class VerifierPayloadIdentity:
-    """Identify emitted verifier files, recipes and dispatch configuration without building them."""
-
-    _payloads: set[str] = field(default_factory=set, init=False)
-
-    def add(self, task_binary: bytes) -> None:
-        files = []
-        with tarfile.open(fileobj=io.BytesIO(task_binary), mode="r:*") as archive:
-            for member in archive:
-                if not member.isfile() or not (member.name.startswith("tests/") or member.name == "task.toml"):
-                    continue
-                content = archive.extractfile(member)
-                assert content is not None
-                files.append((member.name, member.mode, hashlib.sha256(content.read()).hexdigest()))
-        self._payloads.add(hashlib.sha256(json.dumps(sorted(files)).encode()).hexdigest())
-
-    @property
-    def ref(self) -> str:
-        return "sha256:" + hashlib.sha256(json.dumps(sorted(self._payloads)).encode()).hexdigest()
-
-
 class UnsupportedHarborTask(ValueError):
     """A task contract this exporter cannot preserve."""
 
@@ -143,7 +106,6 @@ class HarborPayload:
     solution_modes: dict[str, str]
 
 
-TASKS_SCHEMA = arrow_schema(HarborRecord)
 IN_PROCESS_FILE_MODES = frozenset({"exact", "math", "json-schema", "mcq", "ifeval", "xml-elements", "csv-columns"})
 VERIFIER_SPEC_PATH = "tests/taskcompendium-verifier.toml"
 VERIFIER_RESOURCES_PATH = "tests/taskcompendium-resources.json"
@@ -253,7 +215,7 @@ def _validate_harbor_task(task: TaskSpec, environment_mode: VerifierEnvironmentM
         raise UnsupportedHarborTask("Only a single public text instruction is supported")
     if task.answer_type not in (AnswerType.TEXT, AnswerType.FILE, AnswerType.WORKSPACE_STATE):
         raise UnsupportedHarborTask(f"Unsupported answer type: {task.answer_type}")
-    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, PlainText):
+    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, PlainText | StatedFormat):
         raise UnsupportedHarborTask("Text extraction beyond plain text requires dedicated Harbor lowering")
     if task.final_tools:
         raise UnsupportedHarborTask("Final tool calls require dedicated Harbor lowering")
@@ -601,78 +563,3 @@ def harbor_record(
         task_binary=archive_bytes(payload.files, payload.modes),
         solution_binary=archive_bytes(payload.solution, payload.solution_modes) if payload.solution else None,
     )
-
-
-def export_harbor(
-    input_root: StoragePath,
-    output_root: StoragePath,
-    *,
-    grader_image: str | None,
-    source: HarborSourceMetadata,
-    fallback_actor_image: str,
-    verifyit_package_root: Path,
-) -> dict[str, Any]:
-    """Write the legacy parquet view and account for normalization and lowering failures."""
-    manifest = json.loads((input_root / MANIFEST_FILENAME).read_text())
-    if manifest["source"] != source.name:
-        raise ValueError(f"Normalized source {manifest['source']!r} does not match bound export source {source.name!r}")
-    for filename in (TASKS_FILENAME, MANIFEST_FILENAME):
-        if (output_root / filename).exists():
-            raise FileExistsError(f"Harbor export already exists: {output_root / filename}")
-    # The artifact runner creates this directory for its status and provenance files.
-    output_root.mkdirs()
-    rejected = []
-    input_count, exported_count = 0, 0
-    counts: Counter[str] = Counter()
-    verifier_identity = VerifierPayloadIdentity()
-    paths = sorted((input_root / "normalize/*.parquet").glob(), key=str)
-    if not paths:
-        raise ValueError(f"No normalized parquet shards under {input_root}")
-    with (output_root / TASKS_FILENAME).open("wb") as output_file, pq.ParquetWriter(output_file, TASKS_SCHEMA) as writer:
-        for path in paths:
-            with path.open("rb") as input_file:
-                for batch in pq.ParquetFile(input_file).iter_batches(batch_size=64):
-                    converted = []
-                    for row in batch.to_pylist():
-                        input_count += 1
-                        counts.setdefault(row["source_row"].split("/", 1)[0], 0)
-                        reason = row["normalization_reason"] if row["task_json"] is None else None
-                        if row["task_json"] is not None:
-                            try:
-                                record = harbor_record(
-                                    row,
-                                    grader_image=grader_image,
-                                    family=source.family,
-                                    fallback_actor_image=fallback_actor_image,
-                                    verifyit_package_root=verifyit_package_root,
-                                )
-                            except UnsupportedHarborTask as error:
-                                reason = str(error)
-                            else:
-                                converted.append(asdict(record))
-                                verifier_identity.add(record.task_binary)
-                                counts[record.source] += 1
-                                exported_count += 1
-                        if reason is not None:
-                            rejected.append({"task_id": row["task_id"], "path": row["original_path"], "reason": reason})
-                    writer.write_table(pa.Table.from_pylist(converted, schema=TASKS_SCHEMA))
-    manifest = {
-        "input_rows": input_count,
-        "exported_rows": exported_count,
-        "rejected_rows": len(rejected),
-        "by_source": dict(counts),
-        "rejections": rejected,
-        "grader_base_image": grader_image,
-        "verifyit_package_root": str(verifyit_package_root),
-        "verify_tool_ref": verifier_identity.ref,
-        "environment_build_required": True,
-        "source": source.name,
-        "source_id": source.source_id,
-        "runtime_verified": False,
-        "limitation": (
-            "Harbor schema, builds, and execution are unverified; "
-            "base-image dependencies and source recipes have not been checked."
-        ),
-    }
-    (output_root / MANIFEST_FILENAME).write_text(json.dumps(manifest, indent=2) + "\n")
-    return manifest
