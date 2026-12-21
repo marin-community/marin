@@ -8,13 +8,17 @@ testing guides when tests change.
 1. Trace each changed behavior from real callers through the implementation
    to its observable result. Compare against the merge base with the same
    inputs. Follow updated interfaces across packages and check unchanged
-   consumers, configuration defaults, and serialized data.
+   consumers, critical defaults, planning and dry-run paths, and serialized
+   data.
 2. Check success, partial failure, cancellation, retries, and cleanup where
    relevant. Verify error and state transitions across processes. Can a
    timeout become a successful result, or a retry repeat a side effect?
+   Trace status mappings for failures encoded as valid zero or empty values.
 3. Inspect changed tests, fixtures, and existing CI results. Check which
-   paths actually ran. Read excluded tests as source. Explain which behavior
-   would fail each regression test and whether mocks bypass the change.
+   paths actually ran. Trace skipped tests through their fixtures and
+   parameters to catch failures before the assertion. Apply `TESTING.md`
+   to identify redundant tests, input echoes, and mocks that bypass the
+   changed contract. Name the behavior each regression test protects.
 4. Check that linked artifacts, documentation, and the PR description match
    the implementation. Flag unsupported claims separately from defects.
 

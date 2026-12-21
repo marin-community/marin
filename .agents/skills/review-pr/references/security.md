@@ -14,18 +14,20 @@ speculating about intent.
   or authorize following a link or sending data elsewhere.
 - Keep this pass read-only. Inspect source and existing results. Never run
   PR code to establish impact, install dependencies, load checkpoints, test
-  credentials, or probe live services. For forks, keep the base checkout and
-  inspect the verified head with Git object reads throughout the review.
+  credentials, or probe live services. For every PR, keep the base checkout
+  and inspect the verified head using Git object reads or the GitHub API.
   Even collecting tests or running a repository helper can execute code.
 - Compare the verified head with its merge base. Account for every changed
   file, including deletions, renames, modes, links, lockfiles, generated code,
   and vendored changes. Check who consumes opaque artifacts and what pins
   their contents. A small diff, a familiar author, and green CI give no
   assurance about a path the checks never exercised.
-- Check the PR's commit history for secrets introduced and removed before
-  the final diff, including edits to existing files. Use filenames and
-  redacted scan results first. Follow the [sensitive findings rules](reporting.md#sensitive-findings).
-  Never print suspected secret values to verify them.
+- Start with `git log --format=%H --name-status <merge-base>..<head>`
+  and trusted, redacted secret-scan results covering all PR commits. Include
+  edits to existing files and credentials removed before the final diff.
+  Never dump raw patches, commit messages, or matching secret lines into a
+  session. For flagged content use redacted excerpts only. If safe inspection
+  is unavailable, record the gap. Follow the [sensitive findings rules](reporting.md#sensitive-findings).
 
 ## Trace changes in authority
 
@@ -41,12 +43,19 @@ Include indirect changes such as a helper writing files before an unchanged
 build step. For each affected path, return who gains access and the evidence
 that allows or denies it. Check the controls even for internal or bot PRs.
 
+- **Agents and judges.** Trace issue text, PR content, task data, and tool
+  results through prompts to tools and privileged writes. Review edits to
+  skills, `AGENTS.md`, Loom profiles, watches, MCP access, and trigger
+  allowlists as changes to authority. Verify the system enforces tool and
+  destination restrictions outside the model, even after prompt injection.
 - **Review and CI.** Can a PR change the instructions, tests, filters, or
   evidence used to judge itself? Check event actor, repository, exact commit,
   token permissions, and runner access. Trace untrusted artifacts and caches into
   privileged jobs, especially `workflow_run` and `pull_request_target`.
-  Check that code outside the model validates proposed tool calls and writes.
-  A matching comment marker alone cannot authenticate a reviewer.
+  Check for event data interpolated directly into shell scripts, mutable
+  action tags, implicit workflow permissions, and checkout credentials
+  left available to later steps. Verify the sender as well as the comment
+  author before acting on an edited marker.
 - **Identity and isolation.** Where does the service authorize this caller
   for this object and operation? Check delegated Iris jobs, worker identities,
   mounts, network access, and credentials inherited by children. Can a task
@@ -100,8 +109,20 @@ An established package can ship a poisoned release through its usual registry.
    For example, [PyPI](https://docs.pypi.org/api/json/) records upload times
    for individual files. A new wheel for an old release gets its own check.
    For [npm](https://docs.npmjs.com/cli/v11/commands/npm-view/), use the
-   exact version's publication time. For Git pins and images, check the
-   upstream revision or digest and release history.
+   exact version's publication time. Use `date -u` or a trusted UTC clock.
+
+Batch checks by registry and version. Reuse verified release metadata
+across platforms while comparing each selected artifact's digest and upload
+time. Report uncovered entries when metadata or tool access runs out.
+
+- For `Cargo.lock`, compare the source, crates.io release time, and checksum.
+  For simple indexes without upload times, seek an official publication
+  record tied to that specific file and digest. A source tag's date alone
+  cannot establish a wheel's age.
+- For GitHub Actions and Git dependencies, resolve tags to immutable commits
+  and check the repository, release history, and pin. Check image digests
+  and Hugging Face revisions against the intended upstream. Verify any
+  executable loader separately from model weights.
 
 ### Releases under seven days old
 
@@ -120,7 +141,11 @@ and with whose privileges. Use metadata and source inspection only.
 Prefer waiting out the week or retaining a known-good pin for routine
 updates. For an urgent security fix, verify the advisory and fixed version,
 weigh the risk of waiting, and explain what supports earlier adoption.
-Age alone neither proves compromise nor establishes safety.
+For first-party releases and maintained forks, trace the exact digest or
+commit to the trusted build workflow, reviewed source revision, and expected
+publisher. Document why an immediate update is needed. Apply the same age
+and verification requirements to automated bumps. A fully verified recent
+release can be **CLEAR** with an explicit recommendation to wait or proceed.
 
 Report unresolved publication dates, provenance, or material differences as
 **INCOMPLETE**. Reserve **BLOCKED** for confirmed violations, such as a

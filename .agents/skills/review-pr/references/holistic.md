@@ -9,9 +9,7 @@ design verdict to the parent. The parent owns the overview and posting.
 1. Read the pull-request title and body. Note the claims to verify.
 2. Read the complete diff, then the unchanged code it depends on: base classes
    of every new dataclass or config instance, the callers of every changed
-   signature, the module each new helper could have reused, and every test
-   marked `docker`, `slow`, `integration`, `cluster`, or `manual` that the
-   diff adds or edits.
+   signature, and modules the new helpers could have reused.
 3. Learn the system as it is before the change, for the walkthrough. Read
    the base version of each important changed file
    (`git show <merge-base>:<path>`), the callers of each changed interface
@@ -27,10 +25,9 @@ design verdict to the parent. The parent owns the overview and posting.
 
 ## Independent design and simplification passes
 
-Run the applicable read-only passes independently using the same trusted
-policy and head, in parallel when available. Keep other reviews and proposed
-verdicts out of their inputs. For forks use only Git object reads or GitHub's
-API. The parent may assign these directly alongside the other reviewers.
+The parent assigns these questions directly to independent reviewers when
+applicable. For a minor update, limit each question to affected interfaces
+and callers. Keep previous verdicts out of the reviewers' inputs.
 
 1. **Caller-side interface design** ([design review](design.md)) — for any
    change to an interface, config surface, or module ownership. Sketches the
@@ -44,19 +41,11 @@ API. The parent may assign these directly alongside the other reviewers.
    model hygiene, test falsifiability, and documentation bloat, and returns an
    independent `NEEDS REWORK` / `NO REWORK` assessment.
 
-If the runtime cannot start independent sub-reviewers, work through both
-`design.md` and `simplification.md` explicitly before the implementation audit
-and record the missing independent pass under evidence and limits.
+The parent verifies each recommendation against the code and callers.
+If workers are unavailable, apply the relevant rubrics separately and
+disclose the loss of independence.
 
-Verify the returned claims against the code and callers, reconcile them with
-the implementation findings, and lead with the decision that most needs the
-author's attention. Do not soften or drop a verified simplification finding
-merely because the implementation passes its tests. Scale a follow-up to the
-interfaces and scope the delta affects.
-
-## Check the implementation
-
-Use the diff, callers, fixtures, and existing CI results as evidence.
+## Check system boundaries
 
 1. **Fit.** For each new helper, type, flag, module, or dependency, name the
    existing repository concept that could carry it. Search `lib/*/src`, the
@@ -69,43 +58,17 @@ Use the diff, callers, fixtures, and existing CI results as evidence.
    when they force callers to understand or coordinate those details.
 2. **Better abstraction.** Check the design review's alternative against the
    implementation. Cite the sites that establish the tradeoff.
-3. **Consequences outside the diff.** For every new config or dataclass
-   instance, read the base defaults and ask whether a critical parameter
-   (memory, timeout, user, network, version, region) is satisfied by a silent
-   default whose assumption this instance violates. For every status, error,
-   or result mapping, enumerate the source states and check that no failure
-   is encoded as a legitimate value (zero reward, empty result, `None`, a
-   default) that a caller cannot distinguish from a real outcome. For every
-   new environment read, check whether planning or dry-run paths reach it.
-   Check that producers and consumers agree on the meaning of shared data
-   and that each fact has one authoritative definition. Flag semantics
-   inferred from names or re-derived independently when they can disagree.
-   Trace hidden preparation and side effects across boundaries: does a
-   component take on work or policy that belongs to its caller or another
-   stage, changing what callers must know or control?
-4. **Hidden tests.** For every test under a skipped marker, decide whether it
-   would pass. Read its parametrization, fixtures, and the code it calls.
-   Report tests that raise before asserting. Use existing CI evidence and
-   keep the marker exclusions in force for local probes.
-5. **Claims versus evidence.** For each claim and principle noted from the
-   body, cite the code, test, or artifact that proves it, or state that
-   nothing does. Flag identity or version bumps that rest on unproven claims
-   and code that contradicts a principle the body states. Check whether
-   mocks or fakes bypass the contract being claimed. Return any unresolved
-   mismatch to the parent for safe verification.
-6. **Related pull requests.** Check whether each open PR touching the same
+3. **Consequences outside the diff.** Check who owns each cross-system
+   decision and which consumers have to change. Look for independently
+   derived facts that can diverge and hidden preparation or side effects
+   that move policy into the wrong layer. Leave behavioral checks, test
+   coverage, and claim verification to the correctness pass.
+4. **Related pull requests.** Check whether each open PR touching the same
    paths deletes, duplicates, or depends on this change. Report only a
    conflict, dependency, or overlap that requires action. Recommend folding
    when one deletes what the other adds, and name the merge order. Omit
    independent PRs and notes that either merge order works.
-7. **Test value.** Apply the TESTING.md gate to every added or changed test:
-   "this test fails when ___ behavior is wrong". List tests to drop with the
-   reason: projection of a fixture, input-echoing stub across a boundary, guard
-   mirroring, static type check (`pyrefly` already proves it), third-party
-   framework mechanics, prose assertion, private state, unnecessary separate
-   test file, or implementation copied into the expectation. Name redundant
-   matrices that one parametrized test replaces.
-8. **Scope and doc hygiene.** Separate what the title promises from what the
+5. **Scope and doc hygiene.** Separate what the title promises from what the
    diff does. Flag conflated unrelated changes that should be split into
    separate PRs, evidence files nothing reads, scripts inside library packages,
    one-shot machinery in reusable code, and unrelated changes or dead-experiment
@@ -116,9 +79,7 @@ Use the diff, callers, fixtures, and existing CI results as evidence.
    code does not do instead of what it does.
 
 Validate every finding against the code. Do not report style preferences,
-speculative failures, or pre-existing problems the PR did not touch. A finding
-already reported on this head can be cited briefly. Include material issues
-you verified even when another review lane could have found them.
+speculative failures, or pre-existing problems the PR did not touch.
 A structural or simplification finding must cite the affected code, explain the
 avoidable complexity, ambiguity, or maintenance cost it introduces, and name a
 concrete simpler replacement or existing repository concept. A purely cosmetic
@@ -137,7 +98,7 @@ The review questions apply to both.
 
 ### Risk rating
 
-Immediately after the opening line, add exactly one of `🔴 RISK: HIGH`,
+After the opening line and security verdict, add exactly one of `🔴 RISK: HIGH`,
 `🟡 RISK: MED`, or `🟢 RISK: LOW` on its own line. Follow it with a one-sentence
 rationale. Include a rating even when the review has no findings. Reassess it
 against the full change on each re-review.
@@ -189,46 +150,42 @@ mechanical test/doc cleanups when the overall scope and architecture are sound.
 Leave those as normal `Blocker`, `Should fix`, or `Drop test` findings without
 the `NEEDS REWORK` verdict.
 
-When flagged, display `🔁 VERDICT: NEEDS REWORK` immediately below the risk
-rationale and emit the HTML marker `<!-- marin-holistic-verdict:needs-rework -->`
-beside `<!-- marin-holistic-review:<sha> -->` (automation matches this marker,
-not free-form prose). Omit both the banner and the marker when the PR does not
-need rework:
-
-```markdown
-🟡 RISK: MED
-
-<One-sentence operational risk rationale.>
-
-🔁 VERDICT: NEEDS REWORK
-
-<One or two sentences stating what must be reworked before human review.>
-
-SECURITY: INCOMPLETE
-
-<Missing evidence and how to verify it.>
-
-...
-<!-- marin-holistic-verdict:needs-rework -->
-<!-- marin-security-verdict:incomplete -->
-<!-- marin-holistic-review:<sha> -->
-```
-
 ### Security verdict
 
-After the risk rationale and any rework banner, include the parent's
-independent security verdict and a short explanation. Emit exactly one of
-these markers immediately before the final head marker. Keep them out of
-quoted material, code snippets, and follow-up comments.
+Directly under the opening line, show the independent security verdict
+and a short explanation. Label confirmed security defects `Blocker (security)`
+even when the design is sound. When a location would disclose sensitive
+evidence, use a safe summary such as
+`Blocker (security). Private maintainer review required.`
 
-| Verdict | Marker |
+| Verdict | Loom footer marker |
 | --- | --- |
-| SECURITY: BLOCKED | `<!-- marin-security-verdict:blocked -->` |
+| 🛑 SECURITY: BLOCKED | `<!-- marin-security-verdict:blocked -->` |
 | SECURITY: INCOMPLETE | `<!-- marin-security-verdict:incomplete -->` |
 | SECURITY: CLEAR | `<!-- marin-security-verdict:clear -->` |
 
-A security blocker requires its own finding even when the design is sound.
-The design verdict, security verdict, and operational risk are independent.
+### Overall result
+
+Loom writes exactly one result marker for the combined review. Use the
+first applicable row. Keep the independent security verdict even when a
+different pass failed.
+
+| Condition | Loom footer marker |
+| --- | --- |
+| Any required assessment or material verification is incomplete | `<!-- marin-review-result:incomplete -->` |
+| Complete with open findings or required rework | `<!-- marin-review-result:findings -->` |
+| Complete, security clear, no findings or rework | `<!-- marin-review-result:clean -->` |
+
+Emit the rework marker only for `NEEDS REWORK`, then the result and security markers,
+then the verified head. Keep markers out of quoted text and follow-ups.
+For example, design can require rework while correctness remains incomplete.
+
+```markdown
+<!-- marin-holistic-verdict:needs-rework -->
+<!-- marin-review-result:incomplete -->
+<!-- marin-security-verdict:clear -->
+<!-- marin-holistic-review:<sha> -->
+```
 
 ### Short form
 
@@ -244,13 +201,13 @@ facts from the change being reviewed:
 ```markdown
 🤖 Holistic review of <sha>.
 
-🔴 RISK: HIGH
-
-A validation regression could block all submissions to the shared job scheduler.
-
 SECURITY: CLEAR
 
 The scheduler still checks job ownership before allocating a worker.
+
+🔴 RISK: HIGH
+
+A validation regression could block all submissions to the shared job scheduler.
 
 This change validates job settings before reserving a worker, so invalid
 jobs fail without holding resources. One retry path still needs the same
@@ -268,6 +225,7 @@ remain untested.
   it times out. Call the shared validation function before `reserve_worker`
   and cover invalid retries in the submission regression test.
 
+<!-- marin-review-result:findings -->
 <!-- marin-security-verdict:clear -->
 <!-- marin-holistic-review:<sha> -->
 ```
@@ -392,7 +350,7 @@ resolved items, and assign new numbers above the highest used.
   using `PATCH /repos/marin-community/marin/issues/comments/<id>`. Never use
   `--edit-last` or create a duplicate if editing fails.
 - As Loom on the same head, skip unchanged writes. If a fresh verdict or actionable
-  finding changed, update the overview in place. If another session published
+  finding or coverage changed, update the overview in place. If another session published
   a competing assessment while this run was in progress, reload and reconcile
   it first. Stop on a stale head. Never overwrite a newer assessment blindly.
 - [Reconcile the bot review](reporting.md#loom-change-requests) even when an
@@ -434,10 +392,12 @@ item that changes behavior, or a PR currently flagged `VERDICT: NEEDS REWORK`
 (unless explicitly requested by a maintainer review); those stay with the
 author.
 
-Before editing, verify the head repository is this repository. For automatic
-cleanup, verify that the current Loom overview names this exact head, has
-only the clear security marker, and has no rework marker. Stop if any check
-fails. Never use automatic cleanup to address security findings.
+For both automatic and maintainer-requested cleanup, verify before checkout
+and again before pushing that the head belongs to this repository and the
+current authentic Loom overview names this exact head. Require one complete
+result (`clean` or `findings`) and one clear security verdict. Stop on missing,
+conflicting, stale, incomplete, or blocked evidence. A maintainer may override
+design rework only. Never use cleanup to address security findings.
 Use the reviewed head as the baseline for validation. These checks also
 fulfill `simplify-code` verification for this session. Run them once after
 all cleanup edits.

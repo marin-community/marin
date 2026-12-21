@@ -43,7 +43,7 @@ the trusted default branch. Independent security and correctness passes
 cover the full change on every review. Only the holistic pass can reuse
 Loom's prior analysis. Small updates get a focused design review. Rebases,
 uncertain changes, and changes to trust boundaries get a full review.
-Fork reviews never execute PR code.
+Review sessions inspect every PR statically from a trusted checkout.
 
 The bot maintains one numbered overview with an operational risk rating,
 a [security verdict](../../.agents/skills/review-pr/references/holistic.md#security-verdict),
@@ -59,9 +59,12 @@ complete. It never approves. GitHub disallows a change request on the
 bot's own PR.
 
 The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
-session when a security-cleared packet without rework is posted on a pull
-request carrying `agent-generated`, or when a maintainer review contains
-`deslop`. The session applies only the packet's mechanical items and runs
+session when Loom creates or edits a complete, security-cleared overview
+without rework on an `agent-generated` PR. A maintainer review containing
+`deslop` can override the design verdict. Both paths require a complete
+[review result](../../.agents/skills/review-pr/references/holistic.md#overall-result)
+and explicit security clearance at the current head before checkout.
+The session applies only the packet's mechanical items and runs
 `simplify-code`.
 It validates the cleanup under
 [Deslop follow-through](../../.agents/skills/review-pr/references/holistic.md#deslop-follow-through).

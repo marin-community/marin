@@ -50,6 +50,10 @@ other. Use source, policy, and redacted test evidence only.
   protected ref or gated environment, and approved workflow revision.
   Check that an unprotected branch cannot select the same identity by
   changing its workflow. Require evidence of denial as well as success.
+- Inspect Pulumi stack values and outputs for plaintext secrets, unintended
+  declassification, and changes to OpenBao access. Check effective bucket
+  ACLs, NetworkPolicy egress, and ingress routes and allowlists including
+  Traefik defaults.
 - Check new endpoints, relays, and registry access from outside and inside
   the network. Verify authentication on each route, including direct access
   that bypasses a gateway. Check which destinations can receive private

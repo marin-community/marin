@@ -3,11 +3,9 @@
 Only the parent reviewer performs these steps. Apart from the initial Loom
 metadata lookup, read discussion and prior findings after the independent
 assessments. Validate each finding against the applicable rubric, including
-security concerns raised by other reviewers. For a disputed correctness
-claim on a same-repository PR, the parent may run a targeted test under the
-repository testing rules only in isolation from credentials, cloud metadata,
-privileged services, and shared writable caches. If isolation is uncertain,
-use static evidence and report the limit. Never run fork code.
+security concerns raised by other reviewers. Use static source and existing
+CI evidence only. Never execute PR code in any pass, including parent
+reconciliation or same-repository reviews.
 
 Return the reviewed SHA, security verdict and rationale, actionable findings,
 coverage limits, and any reused design analysis. Include evidence and a fix
@@ -52,15 +50,16 @@ or an unchanged trusted base checkout. Skip it if the PR controls the helper,
 its imports, dependency resolution, configuration, or execution environment.
 Send one best-effort JSON event per pass performed, even when clean or
 posting is suppressed. Never retry on failure. Set the
-actual PR number, trigger, CLI, and full reviewed head explicitly, since the
-checkout may contain the base. Record each safe finding once under its
+actual PR number, CLI, trigger (`local` or `loom`), `head_sha`,
+`merge_base_sha`, and PR head `git_branch` explicitly. The trusted checkout
+can point to a different revision. Record each safe finding once under its
 owning pass, giving security precedence.
 
 | Pass | `tool` | `invocation.variant` | Finding code |
 | --- | --- | --- | --- |
 | Security | `review-pr-security` | `blocked`, `incomplete`, or `clear` | `security` |
-| Correctness | `review-pr` | Omit | Correctness category |
-| Holistic | `review-pr-holistic` | `full` or `delta` | Holistic category |
+| Correctness | `review-pr` | `complete` or `incomplete` | Correctness category |
+| Holistic | `review-pr-holistic` | `full`, `delta`, or `incomplete` | Holistic category |
 
 Pure reuse emits no holistic event. Use an empty findings array for zero
 confirmed defects. The security variant records the verdict independently
@@ -75,6 +74,8 @@ sends this payload with placeholders replaced and values JSON-encoded.
     "agent_cli": "codex",
     "pr_number": 123,
     "head_sha": "<reviewed head>",
+    "merge_base_sha": "<merge base>",
+    "git_branch": "<PR head branch>",
     "variant": "blocked",
     "agent_exit_code": 0,
     "timed_out": false
@@ -130,8 +131,12 @@ report the blocker in the overview and session result without requesting changes
 | Anything else, including INCOMPLETE | Preserve existing requests, surface the gap, and withhold a clean verdict. |
 
 Keep one active request while **either** reason remains, even if the reason
-changes. Link to the maintained overview for the current reasons. Never
-dismiss and resubmit just to change reasons. When a request is required
+changes. Link to the maintained overview for current reasons. When an old
+rework-only message becomes inaccurate, update the bot's own review body
+in place via `PUT /repos/marin-community/marin/pulls/<PR>/reviews/<review-id>`
+with the neutral message and footer below. If editing fails, retain the
+block and report the failure. Never dismiss and resubmit to change reasons.
+When a request is required
 and none is active, submit it at the verified head. If posting the overview
 failed, still request changes with a safe summary and omit the link. Never
 dismiss after an overview write failure.

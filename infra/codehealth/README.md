@@ -11,8 +11,10 @@ emits `review-pr-security` and `review-pr` for the independent security and
 correctness passes. It emits `review-pr-holistic` for fresh or delta design
 analysis. Use the security event's `variant` to distinguish `blocked`,
 `incomplete`, and `clear`. Zero findings alone cannot establish clearance.
-The two primary
-namespaces are `codehealth.autolint.invocations` and
+Earlier holistic events included correctness defects. For comparisons
+across this change, include all three tools and distinguish incomplete
+assessments from completed ones. Each pass has its own invocation ID.
+The two primary namespaces are `codehealth.autolint.invocations` and
 `codehealth.autolint.findings`, joined by
 `invocation_id`. A successful run that emitted no finding still has an
 invocation row with `finding_count = 0`; omitting it would bias firing rates.
