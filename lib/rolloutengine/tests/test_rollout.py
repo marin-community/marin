@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 import taskcompendium.runtime.grading as grading_runtime
+from rigging.task_errors import ErrorIdentity
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -30,6 +31,7 @@ from shellbox.machine import (
     DockerImage,
     ExitReason,
     Machine,
+    MachineOperationFailed,
     MachineSpec,
     PackageSpec,
     Result,
@@ -105,6 +107,7 @@ from rolloutengine.models import (
     MachineReady,
     ModelTurn,
     ModelTurnCompleted,
+    OverlappingModelRequest,
     Prompt,
     RolloutContractError,
     RolloutEnded,
@@ -1167,7 +1170,8 @@ async def test_docker_builds_the_task_context_and_grades_in_the_built_machine():
         capabilities=("shell", "filesystem"),
         docker_build=DockerBuildContext(
             files=(
-                inline_resource("Dockerfile", b"FROM ubuntu:22.04\nWORKDIR /srv\nCOPY payload /srv/payload\n"),
+                # CI pre-pulls this base from mirror.gcr.io; an image it does not pre-pull is fetched from Docker Hub.
+                inline_resource("Dockerfile", b"FROM ubuntu:24.04\nWORKDIR /srv\nCOPY payload /srv/payload\n"),
                 inline_resource("payload", b"built"),
             )
         ),
@@ -3367,7 +3371,10 @@ async def test_an_agent_with_two_open_requests_ends_only_its_own_attempt():
         await engine(model, harnesses={"agent": AgentHarness(agent)}).run_task(
             rollout_spec(arithmetic_task(), harness="agent")
         )
-    assert (interrupted.value.operation, type(interrupted.value.__cause__)) == (RolloutOperation.ADVANCE, RuntimeError)
+    assert (interrupted.value.operation, type(interrupted.value.__cause__)) == (
+        RolloutOperation.ADVANCE,
+        OverlappingModelRequest,
+    )
     assert len(model.requests) == 2
 
 
@@ -4584,6 +4591,30 @@ async def test_a_grading_failure_after_a_model_failure_keeps_the_model_failure()
     assert failure_record.exception_type == "ConnectionError"
     assert failure_record.operation == "model"
     assert failure_record.diagnostics["notes"] == [note]
+
+
+async def test_a_stored_failure_keeps_the_producer_diagnostics_but_not_the_provider_message():
+    producer = ErrorIdentity(exception_type="MachineOperationFailed", diagnostics={"provider_sdk_call": "sdk.create"})
+
+    class FailingModel(ReplayModel):
+        async def complete(self, request):
+            if self.requests:
+                try:
+                    raise RuntimeError("Sandbox creation failed: https://user:secret@provider.example/")
+                except RuntimeError as error:
+                    raise MachineOperationFailed("Machine provider operation failed", failure=producer) from error
+            return await super().complete(request)
+
+    spec = rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
+    with pytest.raises(GradedRolloutInterrupted) as caught:
+        await engine(FailingModel([shell_call("echo 1")]), {"local": RecordingShellSimFactory()}).run_task(spec)
+    failure_record = caught.value.rollout.failure
+    assert failure_record is not None
+    assert (failure_record.exception_type, failure_record.operation) == ("MachineOperationFailed", "model")
+    assert failure_record.diagnostics == {
+        "provider_sdk_call": "sdk.create",
+        "error": "Machine provider operation failed",
+    }
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["generation-limit", "transport-rejection"])

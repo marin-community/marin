@@ -1,10 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Snowball chat SFT presets for four-node OpenThoughts and the 32-node mixtures."""
+"""Snowball chat SFT presets for four-node OpenThoughts, the 32-node mixtures, and the packed 16-node run."""
 
 import hashlib
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,22 +14,42 @@ from fray.types import ResourceConfig
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig
 from levanter.utils.mesh import MeshConfig
-from marin.execution.lazy import OUT, apply
+from marin.execution.artifact import Artifact
+from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
+from experiments.grug.moe.optimizer import GrugMoeMuonHConfig, ParameterGrouping
 from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER, V10_1, V10_1_SEQUENCES
-from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, SFTPreset, SFTSpec, main
+from experiments.sft.launcher import (
+    LLAMA3_CHAT_EOS_TOKEN_IDS,
+    DatasetSpec,
+    HFModel,
+    PreparedData,
+    SFTPreset,
+    SFTSpec,
+    main,
+)
 
 HF_MODEL = "open-athena/snowball-67b-a2b-base-262k-qk175-skew8"
 HF_REVISION = "058ecaf27b9e4f37219df221a51e7d490d58ec3d"
 DATASET_REVISION = "45fb28fcc38d352133cb28a1c8a43a2f14fea97b"
 OPENTHOUGHTS_NODES = 4
+# One H100 per device, eight per node; the local-expert mesh keeps its context axis inside a node.
+DEVICES_PER_NODE = 8
 
 
 def snowball_resources(nodes: int) -> ResourceConfig:
     """Allocate eight H100s per Snowball training node."""
-    return ResourceConfig.with_gpu("H100", count=8, cpu=32, ram="512g", disk="256g", replicas=nodes, preemptible=False)
+    return ResourceConfig.with_gpu(
+        "H100",
+        count=DEVICES_PER_NODE,
+        cpu=32,
+        ram="512g",
+        disk="256g",
+        replicas=nodes,
+        preemptible=False,
+    )
 
 
 def snowball_mesh(nodes: int) -> MeshConfig:
@@ -36,6 +57,15 @@ def snowball_mesh(nodes: int) -> MeshConfig:
     return MeshConfig(
         axes={"data": 1, "replica": 1, "model": 1, "expert": -1},
         dcn_axes={"context": nodes},
+        compute_mapping={"batch": ["replica_dcn", "data", "expert"], "position": "context", "vocab": "model"},
+    )
+
+
+def snowball_local_expert_mesh(nodes: int) -> MeshConfig:
+    """Keep experts local (strictly dropless) with intra-node context on every device and data across nodes."""
+    return MeshConfig(
+        axes={"context": DEVICES_PER_NODE, "replica": 1, "model": 1, "expert": 1},
+        dcn_axes={"data": nodes},
         compute_mapping={"batch": ["replica_dcn", "data", "expert"], "position": "context", "vocab": "model"},
     )
 
@@ -171,7 +201,94 @@ VLLM_PARITY_SPEC = replace(
     field_dtype_overrides={"router_bias": "float32"},
 )
 VLLM_PARITY_32K_4NODE = SFTPreset("vllm-parity-32k-4node", VLLM_PARITY_SPEC, OPENTHOUGHTS_32K_4NODE.resources)
-SNOWBALL_SFT = (OPENTHOUGHTS_32K_4NODE, MIXTURE_262K_32NODE, V10_1_262K_32NODE, VLLM_PARITY_32K_4NODE)
+
+# Packed Snowball (CC BY-NC 4.0 non-commercial): 655 updates x 256 x 262,144 = 44.0B positions
+# initialized from the 10/05 Snowball SFT (open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05) with
+# Exp1 GrugMoeMuonHConfig on 128 H100 (16 nodes), 80/10/10 mix, no LM-head reseeding.
+PACKED_SNOWBALL_NODES = 16
+PACKED_SNOWBALL_RESOURCES = replace(
+    snowball_resources(PACKED_SNOWBALL_NODES),
+    cpu=64,
+    ram="1500GB",
+    disk="500GB",
+)
+_SNOWBALL_1005_MODEL = HFModel(
+    model_ref="open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05@ac60d9401820953943f5a56e06f36e13c86b12d6",
+    model=SnowballConfig(moe_implementation="sonic", moe_capacity_factor=None),
+    tokenizer_path=SFT_MIX_TOKENIZER,
+    eos_token_ids=LLAMA3_CHAT_EOS_TOKEN_IDS,
+)
+# Built by experiments/sft_new_mix/build_packed_snowball_manifest.py in the marin-community/marin-logbooks
+# repository at commit 698d61ca13. The builder stays in that research repository because it reads the
+# research run's phase-3 decontamination ledger and its 1005 store manifests.
+_PACKED_SNOWBALL_DATA = ArtifactStep.adopt(
+    "documents/snowball/packed-snowball-v1",
+    "2026.12.16.2",
+    "s3://marin-rno2a/marin/experiments/sftscale134/packed-snowball-v1/manifest-v2",
+    kind=Artifact,
+    read_only=True,
+)
+# The chat control tokens of the SFT tokenizer (role, message, think, answer, tool, end, eot).
+_EXP1_SPECIAL_TOKEN_IDS = (128006, 128007, 128002, 128003, 128005, 128011, 128009)
+_EXP1_MUONH = GrugMoeMuonHConfig(
+    learning_rate=5e-5,
+    adam_lr=5e-5,
+    momentum=0.95,
+    nesterov=True,
+    backend_steps=5,
+    beta1=0.9062,
+    beta2=0.95,
+    epsilon=3.8339433005718795e-15,
+    muon_epsilon=1e-8,
+    weight_decay=0.0,
+    max_grad_norm=None,
+    coefficient_type="quintic",
+    use_syrk=False,
+    lr_schedule="constant",
+    warmup=0.0,
+    min_lr_ratio=1.0,
+    special_token_ids=_EXP1_SPECIAL_TOKEN_IDS,
+    special_token_lr_multiplier=math.sqrt(32),
+    parameter_grouping=ParameterGrouping.EXP1_HISTORICAL,
+)
+_PACKED_PROD_XLA_FLAGS = (
+    "--xla_gpu_shard_autotuning=true",
+    "--xla_gpu_enable_command_buffer=",
+    "--xla_gpu_executable_terminate_timeout=300",
+    "--xla_gpu_enable_latency_hiding_scheduler=true",
+    "--xla_gpu_experimental_parallel_collective_overlap_limit=4",
+    "--xla_gpu_memory_limit_slop_factor=85",
+)
+_PACKED_PROD_ENV_VARS = (
+    ("NCCL_ALGO", "NVLS,Ring"),
+    ("NCCL_NVLS_ENABLE", "1"),
+)
+PACKED_SNOWBALL_SPEC = replace(
+    MIXTURE_SPEC,
+    name="checkpoints/snowball/packed-snowball-262k-16node",
+    version="2026.12.17.2",
+    model=_SNOWBALL_1005_MODEL,
+    optimizer=_EXP1_MUONH,
+    prepared_data=PreparedData(_PACKED_SNOWBALL_DATA, "data.json", SFT_MIX_TOKENIZER),
+    mesh=snowball_local_expert_mesh(PACKED_SNOWBALL_NODES),
+    num_train_steps=655,
+    mp="p=bfloat16,c=bfloat16,o=bfloat16",
+    hf_save_dtype="bfloat16",
+    per_device_parallelism=2,
+    z_loss_weight=1e-4,
+    token_weighted_accumulation=True,
+    env_vars=_PACKED_PROD_ENV_VARS,
+    xla_flags=_PACKED_PROD_XLA_FLAGS,
+    wandb_project="snowball-sft-scaling",
+)
+PACKED_SNOWBALL_262K_16NODE = SFTPreset("packed-snowball-262k-16node", PACKED_SNOWBALL_SPEC, PACKED_SNOWBALL_RESOURCES)
+SNOWBALL_SFT = (
+    OPENTHOUGHTS_32K_4NODE,
+    MIXTURE_262K_32NODE,
+    V10_1_262K_32NODE,
+    VLLM_PARITY_32K_4NODE,
+    PACKED_SNOWBALL_262K_16NODE,
+)
 
 
 if __name__ == "__main__":
