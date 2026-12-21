@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Protocol
 from uuid import UUID
 
+from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.db import AtlasDb
@@ -18,7 +19,6 @@ from experiments.post_training.atlas_v2.models import (
     PrerequisiteMissingError,
     ReleaseReceipt,
     ReleaseStageName,
-    SourceStatus,
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
@@ -142,7 +142,7 @@ def run_compat_probe(
 
         live_counts = db.get_current_live_counts()
         expected_available_ids = {
-            rec.source_id for rec in db.list_load_sources(load_id) if rec.status == SourceStatus.AVAILABLE
+            rec.source_id for rec in db.list_load_sources(load_id) if rec.status in USABLE_SOURCE_STATUSES
         }
         with server_factory.start(pinned_load_id=load_id) as base_url:
             api_report = api_prober.probe(base_url=base_url, live_counts=live_counts)

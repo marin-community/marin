@@ -182,10 +182,10 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
     output = object_store.read_parquet_verified(child_row.final_tasks_uri, child_row.final_tasks_sha256)
     assert [task["task_id"] for task in output] == ["t1"]
 
-    # Revoking the parent's license cascades automatically to the derived child and demotes it!
+    # Revoking the parent's license cascades automatically to the derived child and drifts it!
     revoke_source(atlas_db, source_id=parent.source_id, stage=StageName.LICENSE_CHECK, reason="parent license banned")
     child_row_after = atlas_db.get_registry_row(child.source_id)
-    assert child_row_after is not None and child_row_after.status == SourceStatus.PENDING
+    assert child_row_after is not None and child_row_after.status == SourceStatus.DRIFTED
     assert StageName.LICENSE_CHECK not in atlas_db.get_valid_receipts(child.source_id)
     assert StageName.COMMIT_DB not in atlas_db.get_valid_receipts(child.source_id)
 
@@ -344,7 +344,7 @@ def test_projection_roundtrips_multi_status_clean_room_snapshot_and_cli(tmp_path
     ]
     summary = recreate_catalog_clean_room(db=db, snapshots=snapshots)
     status_api = project_api_status(db, summary.load_id)
-    assert status_api["status_counts"] == {"Available": 1, "Deprecated": 1, "Excluded": 1, "Pending": 1}
+    assert status_api["status_counts"] == {"Available": 1, "Deprecated": 1, "Drifted": 0, "Excluded": 1, "Pending": 1}
     assert status_api["excluded_by_reason"] == {"license-ban": 1}
     assert len(status_api["open_action_list"]) == 1
     db.close()

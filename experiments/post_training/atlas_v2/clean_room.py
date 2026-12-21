@@ -570,7 +570,7 @@ def _replay_one_source(
                         evidence_uri=evidence_uri,
                         evidence_sha256=evidence_sha,
                     )
-                    tx.set_source_status(source.source_id, SourceStatus.PENDING)
+                    tx.admit_registry_pending(source_id=source.source_id)
             return None, stage
 
         _commit_clean_room_stage_receipt(
@@ -746,6 +746,7 @@ def _audit_snapshot_counts(
         (SourceStatus.PENDING, "pending_sources"),
         (SourceStatus.EXCLUDED, "excluded_sources"),
         (SourceStatus.DEPRECATED, "deprecated_sources"),
+        (SourceStatus.DRIFTED, "drifted_sources"),
     ):
         if int(out.get(key, -1)) != rec_counts[status_enum.value]:
             errors.append(f"snapshot_db {key}={out.get(key)} != registry count={rec_counts[status_enum.value]}")

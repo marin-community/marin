@@ -261,9 +261,8 @@ def run_license_check(
                     on_main=on_main,
                 )
             else:
-                tx.upsert_registry_status(
+                tx.admit_registry_pending(
                     source_id=source.source_id,
-                    status=SourceStatus.PENDING,
                     exclusion_reason=None,
                     upstream=source.upstream,
                     digests=digests,

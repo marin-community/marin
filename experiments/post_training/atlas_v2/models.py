@@ -441,6 +441,66 @@ class TaskFingerprint:
 
 
 @dataclass(frozen=True)
+class SourceDrift:
+    """Why a served source left Available, and the stage its re-run resumes from.
+
+    ``entry_stage`` is the earliest invalidated stage and only ever moves
+    earlier while the source stays drifted. ``old_digests`` is the declaration
+    the last committed task release was produced from; ``new_digests`` is the
+    declaration that invalidated it.
+    """
+
+    entry_stage: StageName
+    changed_components: tuple[str, ...]
+    old_digests: dict[str, Any]
+    new_digests: dict[str, Any]
+    spec_commit_sha: str
+    reason: str
+    detected_at: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "entry_stage": self.entry_stage.value,
+            "changed_components": list(self.changed_components),
+            "old_digests": self.old_digests,
+            "new_digests": self.new_digests,
+            "spec_commit_sha": self.spec_commit_sha,
+            "reason": self.reason,
+            "detected_at": self.detected_at.isoformat(),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "SourceDrift":
+        detected_at = payload["detected_at"]
+        return cls(
+            entry_stage=StageName(payload["entry_stage"]),
+            changed_components=tuple(str(component) for component in payload.get("changed_components") or ()),
+            old_digests=dict(payload.get("old_digests") or {}),
+            new_digests=dict(payload.get("new_digests") or {}),
+            spec_commit_sha=str(payload.get("spec_commit_sha") or ""),
+            reason=str(payload.get("reason") or ""),
+            detected_at=detected_at if isinstance(detected_at, datetime) else datetime.fromisoformat(str(detected_at)),
+        )
+
+    def merged_with(self, later: "SourceDrift") -> "SourceDrift":
+        """Fold a later detection into this record, never moving the entry stage later."""
+        entry_stage = (
+            later.entry_stage
+            if PER_SOURCE_STAGES.index(later.entry_stage) < PER_SOURCE_STAGES.index(self.entry_stage)
+            else self.entry_stage
+        )
+        return SourceDrift(
+            entry_stage=entry_stage,
+            changed_components=tuple(sorted(set(self.changed_components) | set(later.changed_components))),
+            old_digests=self.old_digests or later.old_digests,
+            new_digests=later.new_digests,
+            spec_commit_sha=later.spec_commit_sha,
+            reason=later.reason,
+            detected_at=later.detected_at,
+        )
+
+
+@dataclass(frozen=True)
 class RegistryDigests:
     spec_digest: str
     upstream_digest: str
@@ -475,6 +535,7 @@ class RegistryRow:
     final_tasks_sha256: str | None = None
     final_task_count: int | None = None
     commit_receipt_id: UUID | None = None
+    source_drift: SourceDrift | None = None
 
 
 CANONICAL_QC_RESULTS: frozenset[str] = frozenset({"GOOD", "SOME_ISSUES", "BAD"})
@@ -507,7 +568,7 @@ class SnapshotSourceInput:
     final_tasks_sha256: str | None
     final_task_count: int | None
     commit_receipt_id: str | None
-    valid_receipts: dict[str, str]
+    pinned_receipts: dict[str, str]
     duplicate_group_id: str | None = None
     parent_source_id: str | None = None
     overlap_fraction: float | None = None
@@ -519,6 +580,7 @@ class SnapshotSourceInput:
     qc_issue_rate: float | None = None
     qc_panel_uri: str | None = None
     qc_panel_sha256: str | None = None
+    source_drift: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -580,6 +642,7 @@ class RevocationEvent:
     revoked_stages: list[StageName]
     reasons: list[str]
     demoted_from_available: bool = False
+    entry_stage: StageName | None = None
 
 
 @dataclass(frozen=True)
@@ -654,6 +717,7 @@ class LoadMetadata:
     total_tasks: int
     open_action_items: list[InfraActionItem]
     created_at: datetime
+    drifted_sources: int = 0
 
 
 @dataclass(frozen=True)
@@ -679,3 +743,4 @@ class LoadSourceRecord:
     qc_issue_rate: float | None = None
     qc_panel_uri: str | None = None
     qc_panel_sha256: str | None = None
+    source_drift: SourceDrift | None = None

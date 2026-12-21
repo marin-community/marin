@@ -112,7 +112,7 @@ def test_source_lock_exclusivity_and_ttl_expiry_takeover(
     atlas_db.release_source_lock(lock_2)
 
 
-def test_spec_sync_targeted_cascade_and_revoke_demotes_available(
+def test_spec_sync_targeted_cascade_drifts_available_source(
     tmp_path: Path,
     atlas_db: LocalAtlasDb,
     object_store: LocalObjectStore,
@@ -147,9 +147,14 @@ def test_spec_sync_targeted_cascade_and_revoke_demotes_available(
     rerun_stages = [StageName.RUNTIME_CHECK, StageName.QC_REVIEW, StageName.DECONTAMINATE, StageName.COMMIT_DB]
     assert set(events[0].revoked_stages) == set(rerun_stages)
     assert events[0].demoted_from_available is True
+    assert events[0].entry_stage == StageName.RUNTIME_CHECK
 
     row_mid = atlas_db.get_registry_row("demo/sync")
-    assert row_mid is not None and row_mid.status == SourceStatus.PENDING
+    assert row_mid is not None and row_mid.status == SourceStatus.DRIFTED
+    assert row_mid.source_drift is not None
+    assert row_mid.source_drift.entry_stage == StageName.RUNTIME_CHECK
+    assert row_mid.source_drift.changed_components == ("grader",)
+    assert row_mid.final_tasks_uri == row_before.final_tasks_uri
     valid_mid = atlas_db.get_valid_receipts("demo/sync")
     assert StageName.BUILD_ENV in valid_mid
     assert not set(rerun_stages).intersection(valid_mid)

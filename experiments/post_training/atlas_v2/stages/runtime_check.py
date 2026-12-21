@@ -19,7 +19,6 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     SourceInfraBlock,
     SourceLock,
-    SourceStatus,
     StageName,
     StageReceipt,
     TaskSpec,
@@ -163,7 +162,7 @@ def _commit_runtime_outcome(
                 evidence_uri=report_uri,
                 evidence_sha256=report_sha256,
             )
-            tx.set_source_status(source.source_id, SourceStatus.PENDING)
+            tx.admit_registry_pending(source_id=source.source_id)
             tx.release_source_lock(lock)
         return SourceInfraBlock(
             source_id=source.source_id,

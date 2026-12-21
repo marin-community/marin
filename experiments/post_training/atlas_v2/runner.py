@@ -17,6 +17,7 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     RunContext,
     RunVerb,
+    SourceDrift,
     SourceInfraBlock,
     SourceStatus,
     StageName,
@@ -103,6 +104,7 @@ class SourceRunOutcome:
     executed_stages: list[StageName]
     receipts: dict[StageName, StageReceipt]
     infra_block: SourceInfraBlock | None = None
+    source_drift: SourceDrift | None = None
 
 
 @dataclass(frozen=True)
@@ -315,7 +317,12 @@ def run_source_pipeline(
     on_main: bool = True,
     stop_after: StageName = StageName.COMMIT_DB,
 ) -> SourceRunOutcome:
-    """Run the unified single-loop pipeline for one source from its earliest missing valid stage."""
+    """Run the unified single-loop pipeline for one source from its earliest missing valid stage.
+
+    A ``Drifted`` source enters this loop with every receipt from its recorded entry stage
+    onward revoked, so the first missing stage is that entry stage and the run resumes
+    there; a successful commit_db promotes it back to ``Available``.
+    """
     ctx = RunContext(
         run_id=run_id or uuid4(),
         iris_job_id=iris_job_id,
@@ -362,6 +369,7 @@ def run_source_pipeline(
         executed_stages=executed,
         receipts=db.get_valid_receipts(source.source_id),
         infra_block=infra_block,
+        source_drift=reg.source_drift if reg is not None else None,
     )
 
 

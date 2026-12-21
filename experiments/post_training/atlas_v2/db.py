@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
-from finestore.rl.status_taxonomy import ExclusionReason
+from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES, ExclusionReason
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -67,6 +67,7 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     SnapshotInputs,
     SnapshotSourceInput,
+    SourceDrift,
     SourceLock,
     SourceStatus,
     StageName,
@@ -99,7 +100,7 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column(
             "status",
             Text,
-            CheckConstraint("status IN ('Pending', 'Available', 'Excluded', 'Deprecated', 'Removed')"),
+            CheckConstraint("status IN ('Pending', 'Available', 'Drifted', 'Excluded', 'Deprecated', 'Removed')"),
             nullable=False,
         ),
         Column("exclusion_reason", Text),
@@ -119,6 +120,7 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("final_tasks_sha256", Text),
         Column("final_task_count", Integer),
         Column("commit_receipt_id", String(36)),
+        Column("drift_json", Text),
         Column("updated_at", Text, nullable=False),
     )
 
@@ -204,6 +206,7 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("pending_sources", Integer, nullable=False),
         Column("excluded_sources", Integer, nullable=False),
         Column("deprecated_sources", Integer, nullable=False, default=0),
+        Column("drifted_sources", Integer, nullable=False, default=0),
         Column("total_tasks", Integer, nullable=False),
         Column("open_action_items_json", Text, nullable=False, default="[]"),
         Column("created_at", Text, nullable=False),
@@ -233,6 +236,7 @@ def _build_metadata() -> tuple[MetaData, dict[str, Table]]:
         Column("qc_issue_rate", Float),
         Column("qc_panel_uri", Text),
         Column("qc_panel_sha256", Text),
+        Column("drift_json", Text),
     )
 
     release_receipts = Table(
@@ -390,6 +394,7 @@ def _decode_registry_row(row: RowMapping) -> RegistryRow:
         final_tasks_sha256=row["final_tasks_sha256"],
         final_task_count=row["final_task_count"],
         commit_receipt_id=UUID(str(row["commit_receipt_id"])) if row["commit_receipt_id"] else None,
+        source_drift=SourceDrift.from_dict(_from_json(row["drift_json"])) if row["drift_json"] else None,
     )
 
 
@@ -402,6 +407,25 @@ def _decode_action_item(row: RowMapping) -> InfraActionItem:
         stage=str(row["stage"]),
         evidence_uri=str(row["evidence_uri"]),
         evidence_sha256=str(row["evidence_sha256"]),
+    )
+
+
+def _drift_for_revocation(
+    *,
+    entry_stage: StageName,
+    spec_commit_sha: str,
+    reason: str,
+    detected_at: datetime,
+) -> SourceDrift:
+    """Drift record for a revocation that carries no declaration diff (an authorized revoke)."""
+    return SourceDrift(
+        entry_stage=entry_stage,
+        changed_components=(),
+        old_digests={},
+        new_digests={},
+        spec_commit_sha=spec_commit_sha,
+        reason=reason,
+        detected_at=detected_at,
     )
 
 
@@ -456,6 +480,18 @@ class AtlasTx(Protocol):
         digests: RegistryDigests | None = None,
         spec_commit_sha: str | None = None,
         on_main: bool | None = None,
+        drift: SourceDrift | None = None,
+    ) -> None: ...
+
+    def admit_registry_pending(
+        self,
+        *,
+        source_id: str,
+        exclusion_reason: str | None = None,
+        upstream: UpstreamPin | None = None,
+        digests: RegistryDigests | None = None,
+        spec_commit_sha: str | None = None,
+        on_main: bool | None = None,
     ) -> None: ...
 
     def set_source_status(
@@ -464,6 +500,7 @@ class AtlasTx(Protocol):
         status: SourceStatus,
         exclusion_reason: str | None = None,
         replacement_source_id: str | None = None,
+        drift: SourceDrift | None = None,
     ) -> None: ...
 
     def deprecate_source(
@@ -511,6 +548,7 @@ class AtlasTx(Protocol):
         stages: Sequence[StageName],
         revoked_by_stage: str,
         revoked_reason: str,
+        drift: SourceDrift | None = None,
     ) -> RevocationEvent: ...
 
     def revoke_downstream_if_output_changed(
@@ -769,9 +807,11 @@ class _SqlAtlasTx:
         digests: RegistryDigests | None = None,
         spec_commit_sha: str | None = None,
         on_main: bool | None = None,
+        drift: SourceDrift | None = None,
     ) -> None:
         t = TABLES["registry"]
         now_iso = _to_iso(self._now())
+        drift_json = _to_json(drift.to_dict()) if drift is not None else None
         existing = self._conn.execute(select(t.c.source_id).where(t.c.source_id == source_id)).first()
         if existing is None:
             self._conn.execute(
@@ -791,6 +831,7 @@ class _SqlAtlasTx:
                     spec_commit_sha=spec_commit_sha,
                     on_main=bool(on_main) if on_main is not None else False,
                     upstream_json=_to_json(upstream.to_dict()) if upstream else None,
+                    drift_json=drift_json,
                     updated_at=now_iso,
                 )
             )
@@ -799,6 +840,7 @@ class _SqlAtlasTx:
         values: dict[str, Any] = {
             "status": status.value,
             "exclusion_reason": exclusion_reason,
+            "drift_json": drift_json,
             "updated_at": now_iso,
         }
         if replacement_source_id is not None:
@@ -825,18 +867,58 @@ class _SqlAtlasTx:
             values["upstream_json"] = _to_json(upstream.to_dict())
         self._conn.execute(update(t).where(t.c.source_id == source_id).values(**values))
 
+    def admit_registry_pending(
+        self,
+        *,
+        source_id: str,
+        exclusion_reason: str | None = None,
+        upstream: UpstreamPin | None = None,
+        digests: RegistryDigests | None = None,
+        spec_commit_sha: str | None = None,
+        on_main: bool | None = None,
+    ) -> None:
+        """Record an unfinished stage run, keeping a Drifted source Drifted.
+
+        A drifted source still serves the task release it committed, so a stage
+        that is merely not done yet must not drop it back to Pending and lose
+        that release.
+        """
+        row = self._conn.execute(
+            select(TABLES["registry"].c.status).where(TABLES["registry"].c.source_id == source_id)
+        ).first()
+        if row is not None and SourceStatus(row[0]) == SourceStatus.DRIFTED:
+            self._update_registry_digests(
+                source_id=source_id,
+                upstream=upstream,
+                digests=digests,
+                spec_commit_sha=spec_commit_sha,
+                on_main=on_main,
+            )
+            return
+        self.upsert_registry_status(
+            source_id=source_id,
+            status=SourceStatus.PENDING,
+            exclusion_reason=exclusion_reason,
+            upstream=upstream,
+            digests=digests,
+            spec_commit_sha=spec_commit_sha,
+            on_main=on_main,
+        )
+
     def set_source_status(
         self,
         source_id: str,
         status: SourceStatus,
         exclusion_reason: str | None = None,
         replacement_source_id: str | None = None,
+        drift: SourceDrift | None = None,
     ) -> None:
         self.upsert_registry_status(
             source_id=source_id,
             status=status,
             exclusion_reason=exclusion_reason,
             replacement_source_id=replacement_source_id,
+            drift=drift,
         )
 
     def deprecate_source(
@@ -927,6 +1009,37 @@ class _SqlAtlasTx:
             )
         )
 
+    def _update_registry_digests(
+        self,
+        *,
+        source_id: str,
+        upstream: UpstreamPin | None,
+        digests: RegistryDigests | None,
+        spec_commit_sha: str | None,
+        on_main: bool | None,
+    ) -> None:
+        t = TABLES["registry"]
+        values: dict[str, Any] = {"updated_at": _to_iso(self._now())}
+        if digests is not None:
+            values.update(
+                {
+                    "spec_digest": digests.spec_digest,
+                    "upstream_digest": digests.upstream_digest,
+                    "converter_digest": digests.converter_digest,
+                    "env_digest": digests.env_digest,
+                    "grader_digest": digests.grader_digest,
+                    "modes_digest": digests.modes_digest,
+                    "modes_json": _to_json(digests.modes),
+                }
+            )
+        if upstream is not None:
+            values["upstream_json"] = _to_json(upstream.to_dict())
+        if spec_commit_sha is not None:
+            values["spec_commit_sha"] = spec_commit_sha
+        if on_main is not None:
+            values["on_main"] = on_main
+        self._conn.execute(update(t).where(t.c.source_id == source_id).values(**values))
+
     def update_registry_digests(
         self,
         *,
@@ -936,23 +1049,12 @@ class _SqlAtlasTx:
         spec_commit_sha: str,
         on_main: bool,
     ) -> None:
-        t = TABLES["registry"]
-        self._conn.execute(
-            update(t)
-            .where(t.c.source_id == source_id)
-            .values(
-                spec_digest=digests.spec_digest,
-                upstream_digest=digests.upstream_digest,
-                upstream_json=_to_json(upstream.to_dict()),
-                converter_digest=digests.converter_digest,
-                env_digest=digests.env_digest,
-                grader_digest=digests.grader_digest,
-                modes_digest=digests.modes_digest,
-                modes_json=_to_json(digests.modes),
-                spec_commit_sha=spec_commit_sha,
-                on_main=on_main,
-                updated_at=_to_iso(self._now()),
-            )
+        self._update_registry_digests(
+            source_id=source_id,
+            upstream=upstream,
+            digests=digests,
+            spec_commit_sha=spec_commit_sha,
+            on_main=on_main,
         )
 
     def promote_registry_available(
@@ -975,6 +1077,7 @@ class _SqlAtlasTx:
                 final_tasks_sha256=final_tasks_sha256,
                 final_task_count=final_task_count,
                 commit_receipt_id=str(commit_receipt_id),
+                drift_json=None,
                 updated_at=_to_iso(self._now()),
             )
         )
@@ -988,8 +1091,10 @@ class _SqlAtlasTx:
         expanded: list[StageName],
         revoked_by_stage: str,
         revoked_reason: str,
+        drift: SourceDrift | None = None,
     ) -> RevocationEvent:
-        now_iso = _to_iso(self._now())
+        now = self._now()
+        now_iso = _to_iso(now)
         tr = TABLES["stage_receipts"]
         reg_t = TABLES["registry"]
         stage_vals = [s.value for s in expanded]
@@ -1015,22 +1120,47 @@ class _SqlAtlasTx:
             )
 
         demoted = False
-        reg = self._conn.execute(select(reg_t.c.status).where(reg_t.c.source_id == source_id)).first()
+        entry_stage: StageName | None = None
+        reg = self._conn.execute(
+            select(reg_t.c.status, reg_t.c.drift_json, reg_t.c.spec_commit_sha).where(reg_t.c.source_id == source_id)
+        ).first()
         if reg is not None:
             current_status = SourceStatus(reg[0])
             touches_prereq = any(s != StageName.COMMIT_DB for s in expanded)
-            if current_status == SourceStatus.AVAILABLE and (touches_prereq or StageName.COMMIT_DB in expanded):
-                demoted = True
+            enters_drift = current_status == SourceStatus.AVAILABLE and (
+                touches_prereq or StageName.COMMIT_DB in expanded
+            )
+            if enters_drift or current_status == SourceStatus.DRIFTED:
+                existing_drift = SourceDrift.from_dict(_from_json(reg[1])) if reg[1] else None
+                detected = drift or _drift_for_revocation(
+                    entry_stage=expanded[0],
+                    spec_commit_sha=str(reg[2] or ""),
+                    reason=revoked_reason,
+                    detected_at=now,
+                )
+                merged = existing_drift.merged_with(detected) if existing_drift is not None else detected
+                demoted = enters_drift
+                entry_stage = merged.entry_stage
                 self._conn.execute(
                     update(reg_t)
                     .where(reg_t.c.source_id == source_id)
-                    .values(status=SourceStatus.PENDING.value, exclusion_reason=None, updated_at=now_iso)
+                    .values(
+                        status=SourceStatus.DRIFTED.value,
+                        exclusion_reason=None,
+                        drift_json=_to_json(merged.to_dict()),
+                        updated_at=now_iso,
+                    )
                 )
             elif current_status == SourceStatus.EXCLUDED and actually_revoked:
                 self._conn.execute(
                     update(reg_t)
                     .where(reg_t.c.source_id == source_id)
-                    .values(status=SourceStatus.PENDING.value, exclusion_reason=None, updated_at=now_iso)
+                    .values(
+                        status=SourceStatus.PENDING.value,
+                        exclusion_reason=None,
+                        drift_json=None,
+                        updated_at=now_iso,
+                    )
                 )
 
         return RevocationEvent(
@@ -1038,6 +1168,7 @@ class _SqlAtlasTx:
             revoked_stages=actually_revoked,
             reasons=[revoked_reason],
             demoted_from_available=demoted,
+            entry_stage=entry_stage,
         )
 
     def revoke_stages(
@@ -1047,6 +1178,7 @@ class _SqlAtlasTx:
         stages: Sequence[StageName],
         revoked_by_stage: str,
         revoked_reason: str,
+        drift: SourceDrift | None = None,
     ) -> RevocationEvent:
         expanded = expand_cascade(list(stages))
         if not expanded:
@@ -1057,6 +1189,7 @@ class _SqlAtlasTx:
             expanded=expanded,
             revoked_by_stage=revoked_by_stage,
             revoked_reason=revoked_reason,
+            drift=drift,
         )
 
         # Cascade revocations of inherited stages to any derived env_condense children.
@@ -1197,6 +1330,24 @@ class _SqlAtlasTx:
         qc_panel_sha256 = str(raw_sha) if isinstance(raw_sha, str) and raw_sha.strip() else None
         return qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256
 
+    def _last_committed_load_source(self, source_id: str, final_tasks_sha256: str | None) -> RowMapping | None:
+        """The newest frozen load row pinning this exact committed release, if any."""
+        if final_tasks_sha256 is None:
+            return None
+        ls = TABLES["load_sources"]
+        loads = TABLES["loads"]
+        return (
+            self._conn.execute(
+                select(ls)
+                .join(loads, loads.c.load_id == ls.c.load_id)
+                .where(and_(ls.c.source_id == source_id, ls.c.final_tasks_sha256 == final_tasks_sha256))
+                .order_by(loads.c.created_at.desc(), loads.c.load_id.desc())
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+
     def query_snapshot_inputs(self) -> SnapshotInputs:
         reg_t = TABLES["registry"]
         dup_t = TABLES["dup_groups"]
@@ -1220,6 +1371,22 @@ class _SqlAtlasTx:
             receipts = self.get_valid_receipts(sid)
             grader_type, shared_vs_separate, grading_env = self._extract_grading(receipts)
             qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256 = self._extract_qc_review(receipts)
+            pinned_receipts = {
+                s.value: str(r.receipt_id) for s, r in sorted(receipts.items(), key=lambda kv: kv[0].value)
+            }
+            if SourceStatus(row["status"]) == SourceStatus.DRIFTED:
+                # A drifted source still serves the release it committed, so its frozen load row
+                # pins that release's receipts and assessment rather than the revoked live ones.
+                pinned = self._last_committed_load_source(sid, row["final_tasks_sha256"])
+                if pinned is not None:
+                    pinned_receipts = _from_json(pinned["receipts_json"]) or pinned_receipts
+                    grader_type = pinned["grader_type"] or grader_type
+                    shared_vs_separate = pinned["shared_vs_separate_grader"] or shared_vs_separate
+                    grading_env = _from_json(pinned["grading_environment_json"]) or grading_env
+                    qc_result = pinned["qc_result"] or qc_result
+                    qc_issue_rate = pinned["qc_issue_rate"] if pinned["qc_issue_rate"] is not None else qc_issue_rate
+                    qc_panel_uri = pinned["qc_panel_uri"] or qc_panel_uri
+                    qc_panel_sha256 = pinned["qc_panel_sha256"] or qc_panel_sha256
             inputs.append(
                 SnapshotSourceInput(
                     source_id=sid,
@@ -1234,9 +1401,7 @@ class _SqlAtlasTx:
                     final_tasks_sha256=row["final_tasks_sha256"],
                     final_task_count=row["final_task_count"],
                     commit_receipt_id=str(row["commit_receipt_id"]) if row["commit_receipt_id"] else None,
-                    valid_receipts={
-                        s.value: str(r.receipt_id) for s, r in sorted(receipts.items(), key=lambda kv: kv[0].value)
-                    },
+                    pinned_receipts=pinned_receipts,
                     grader_type=grader_type,
                     shared_vs_separate_grader=shared_vs_separate,
                     grading_environment=grading_env,
@@ -1244,6 +1409,7 @@ class _SqlAtlasTx:
                     qc_issue_rate=qc_issue_rate,
                     qc_panel_uri=qc_panel_uri,
                     qc_panel_sha256=qc_panel_sha256,
+                    source_drift=_from_json(row["drift_json"]) if row["drift_json"] else None,
                 )
             )
         return SnapshotInputs(tuple(inputs), tuple(_open_action_items(self._conn)))
@@ -1262,8 +1428,9 @@ class _SqlAtlasTx:
             "pending_sources": sum(source.status == SourceStatus.PENDING for source in sources),
             "excluded_sources": sum(source.status == SourceStatus.EXCLUDED for source in sources),
             "deprecated_sources": sum(source.status == SourceStatus.DEPRECATED for source in sources),
+            "drifted_sources": sum(source.status == SourceStatus.DRIFTED for source in sources),
             "total_tasks": sum(
-                source.final_task_count or 0 for source in sources if source.status == SourceStatus.AVAILABLE
+                source.final_task_count or 0 for source in sources if source.status in USABLE_SOURCE_STATUSES
             ),
         }
         self._conn.execute(
@@ -1299,10 +1466,21 @@ class _SqlAtlasTx:
                         f"(got qc_result={source.qc_result!r}, qc_issue_rate={source.qc_issue_rate!r}, "
                         f"qc_panel_uri={source.qc_panel_uri!r})"
                     )
+            elif source.status == SourceStatus.DRIFTED:
+                if (
+                    source.final_tasks_uri is None
+                    or source.final_tasks_sha256 is None
+                    or source.final_task_count is None
+                ):
+                    raise PrerequisiteMissingError(
+                        f"Drifted source {source.source_id!r} has no committed task release to keep serving"
+                    )
             row = source.to_dict()
-            row["receipts_json"] = _to_json(row.pop("valid_receipts"))
+            row["receipts_json"] = _to_json(row.pop("pinned_receipts"))
             grading_environment = row.pop("grading_environment")
             row["grading_environment_json"] = _to_json(grading_environment) if grading_environment is not None else None
+            source_drift = row.pop("source_drift")
+            row["drift_json"] = _to_json(source_drift) if source_drift is not None else None
             self._conn.execute(insert(load_sources).values(load_id=load_id, **row))
         return counts
 
@@ -1746,14 +1924,27 @@ class SqlAtlasDb:
     def get_current_live_counts(self) -> dict[str, int]:
         current = self.get_atlas_current()
         if current is None:
-            return {"available_sources": 0, "pending_sources": 0, "excluded_sources": 0, "total_tasks": 0}
+            return {
+                "available_sources": 0,
+                "pending_sources": 0,
+                "excluded_sources": 0,
+                "drifted_sources": 0,
+                "total_tasks": 0,
+            }
         meta = self.get_load_metadata(current.load_id)
         if meta is None:
-            return {"available_sources": 0, "pending_sources": 0, "excluded_sources": 0, "total_tasks": 0}
+            return {
+                "available_sources": 0,
+                "pending_sources": 0,
+                "excluded_sources": 0,
+                "drifted_sources": 0,
+                "total_tasks": 0,
+            }
         return {
             "available_sources": meta.available_sources,
             "pending_sources": meta.pending_sources,
             "excluded_sources": meta.excluded_sources,
+            "drifted_sources": meta.drifted_sources,
             "total_tasks": meta.total_tasks,
         }
 
@@ -1793,6 +1984,7 @@ class SqlAtlasDb:
                         InfraActionItem(**item) for item in _from_json(row["open_action_items_json"] or "[]")
                     ],
                     created_at=_from_iso(row["created_at"]),
+                    drifted_sources=int(row["drifted_sources"]),
                 )
 
     def list_load_sources(self, load_id: str) -> list[LoadSourceRecord]:
@@ -1827,6 +2019,7 @@ class SqlAtlasDb:
                         qc_issue_rate=float(r["qc_issue_rate"]) if r["qc_issue_rate"] is not None else None,
                         qc_panel_uri=r["qc_panel_uri"],
                         qc_panel_sha256=r["qc_panel_sha256"],
+                        source_drift=SourceDrift.from_dict(_from_json(r["drift_json"])) if r["drift_json"] else None,
                     )
                     for r in rows
                 ]
