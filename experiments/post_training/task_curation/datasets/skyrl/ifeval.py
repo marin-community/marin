@@ -15,7 +15,7 @@ from shellbox.image import TaskResource
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import BaseAnswerFormat, ConversationInput, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.adapters.open_instruct_ifeval import constraints_from_descriptors, normalize_ground_truth
@@ -118,6 +118,7 @@ def scripted_task(
     grade: tuple[TaskResource, ...],
     constraints: list[Any],
     evidence: Mapping[str, Any],
+    answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
     package = script_package(
         grade,
@@ -126,7 +127,7 @@ def scripted_task(
         timeout=GRADER_TIMEOUT,
         answer_path=DEFAULT_OUTPUT,
     )
-    return conversation_task(row, events=events, package=package, evidence=evidence)
+    return conversation_task(row, events=events, package=package, evidence=evidence, answer_format=answer_format)
 
 
 def ifeval_task(
@@ -143,7 +144,10 @@ def ifeval_task(
         return unsupported("unsupported_ifeval_constraint", str(error))
     if any(constraint.name == "language:response_language" for constraint in converted):
         return unsupported("unsupported_ifeval_constraint", "Response language requires a detector")
-    return scripted_task(row, context, events, IFEVAL_GRADE, [asdict(constraint) for constraint in converted], evidence)
+    config = [asdict(constraint) for constraint in converted]
+    # The prompt states the constraint the grader checks, such as a JSON wrapper or Markdown
+    # bullets, so StatedFormat appends no plain-text instruction beside it.
+    return scripted_task(row, context, events, IFEVAL_GRADE, config, evidence, answer_format=StatedFormat())
 
 
 def convert_nemotron_if(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -228,7 +232,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_rlvr_ifeval,
-                version="4",
+                version="5",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=CONTROLS,
