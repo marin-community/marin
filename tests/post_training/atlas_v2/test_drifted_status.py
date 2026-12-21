@@ -279,10 +279,10 @@ def test_drifted_source_resumes_from_its_entry_stage_and_commit_promotes_it(
     committed = atlas_db.get_registry_row(SOURCE_ID)
     assert committed is not None and committed.status == SourceStatus.AVAILABLE
 
-    # An upstream pin change drifts the source from the first stage.
+    # An upstream pin change drifts the source from archive (carrying forward ingest-time license_check).
     source_v2 = make_source(source_id=SOURCE_ID, repo=SOURCE_ID, revision="b" * 40)
     events = _sync(atlas_db, source_v2)
-    assert events[0].entry_stage == StageName.LICENSE_CHECK
+    assert events[0].entry_stage == StageName.ARCHIVE
     assert atlas_db.get_registry_row(SOURCE_ID).status == SourceStatus.DRIFTED
 
     resume = _run(
@@ -292,7 +292,7 @@ def test_drifted_source_resumes_from_its_entry_stage_and_commit_promotes_it(
         stage_commit_sha=DRIFT_COMMIT,
     )
     outcome = resume.outcomes[0]
-    assert outcome.executed_stages[0] == StageName.LICENSE_CHECK
+    assert outcome.executed_stages[0] == StageName.ARCHIVE
     assert outcome.final_status == SourceStatus.AVAILABLE
     assert outcome.source_drift is None
     recommitted = atlas_db.get_registry_row(SOURCE_ID)
@@ -313,10 +313,17 @@ def test_drifted_source_moves_to_excluded_on_a_terminal_license_ban(
     _run(atlas_db, _deps(object_store, fixture_dir), source_v1)
     assert atlas_db.get_registry_row(SOURCE_ID).status == SourceStatus.AVAILABLE
 
-    # The new pin carries a noncommercial license: the drift re-run ends in a terminal ban.
+    # Explicit license re-check on a drifted source ends in a terminal ban when license is noncommercial.
     source_v2 = make_source(source_id=SOURCE_ID, repo=SOURCE_ID, revision="b" * 40)
     events = _sync(atlas_db, source_v2)
-    assert events[0].entry_stage == StageName.LICENSE_CHECK
+    assert events[0].entry_stage == StageName.ARCHIVE
+    with atlas_db.transaction() as tx:
+        tx.revoke_stages(
+            source_id=SOURCE_ID,
+            stages=[StageName.LICENSE_CHECK],
+            revoked_by_stage="manual",
+            revoked_reason="explicit license re-check",
+        )
     assert atlas_db.get_registry_row(SOURCE_ID).status == SourceStatus.DRIFTED
 
     batch = _run(
@@ -380,6 +387,29 @@ def test_drifted_source_stays_drifted_on_an_infra_failure(
     assert [item.signature for item in batch.action_list] == ["sandbox_host_unreachable"]
 
 
+def test_upstream_revision_inherits_ingest_license_and_enters_at_archive(
+    tmp_path: Path,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    fixture_dir = write_jsonl_fixture(tmp_path / "upstream", TASKS)
+    source_v1 = make_source(source_id=SOURCE_ID, repo=SOURCE_ID, revision="a" * 40)
+    _run(atlas_db, _deps(object_store, fixture_dir), source_v1)
+    original_license = atlas_db.get_valid_receipt(SOURCE_ID, StageName.LICENSE_CHECK)
+    assert original_license is not None
+
+    source_v2 = make_source(source_id=SOURCE_ID, repo=SOURCE_ID, revision="b" * 40)
+    events = _sync(atlas_db, source_v2)
+
+    assert events[0].entry_stage == StageName.ARCHIVE
+    row = atlas_db.get_registry_row(SOURCE_ID)
+    assert row is not None and row.status == SourceStatus.DRIFTED
+    assert drift_of(row).entry_stage == StageName.ARCHIVE
+    preserved_license = atlas_db.get_valid_receipt(SOURCE_ID, StageName.LICENSE_CHECK)
+    assert preserved_license is not None
+    assert preserved_license.receipt_id == original_license.receipt_id
+
+
 def test_drifted_source_stays_drifted_when_license_receipt_is_missing(
     tmp_path: Path,
     atlas_db: LocalAtlasDb,
@@ -393,6 +423,13 @@ def test_drifted_source_stays_drifted_when_license_receipt_is_missing(
 
     source_v2 = make_source(source_id=SOURCE_ID, repo=SOURCE_ID, revision="b" * 40)
     _sync(atlas_db, source_v2)
+    with atlas_db.transaction() as tx:
+        tx.revoke_stages(
+            source_id=SOURCE_ID,
+            stages=[StageName.LICENSE_CHECK],
+            revoked_by_stage="manual",
+            revoked_reason="explicit license re-check",
+        )
     assert atlas_db.get_registry_row(SOURCE_ID).status == SourceStatus.DRIFTED
 
     # Empty SPDX / unresolved receipt is not a terminal ban verdict: Drifted stays Drifted.

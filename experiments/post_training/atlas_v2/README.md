@@ -6,9 +6,15 @@ upstream pin, converter, or grader can invalidate dependent stages.
 
 ## Ingestion
 
-The pipeline checks the source license, archives pinned input files, converts
+The pipeline checks the source license (Stage 1), archives pinned input files, converts
 and deduplicates tasks, validates execution environments, and runs grader
-controls. It reviews retained tasks for quality and runs Datakit's benchmark
+controls. Per the 2026-11-27 user ruling, license provenance is established at
+ingest time for each `source_id` and carried forward across revisions of that
+same source (for mixed per-item sources repaired at ingest to permissive-only
+items, such as OpenSWE, the permissive license set is the ingest record carried
+forward). Updating an existing source's upstream pin therefore re-enters at
+`archive` while preserving its valid `license_check` receipt; only a genuinely
+new `source_id` runs a fresh `license_check`. It reviews retained tasks for quality and runs Datakit's benchmark
 key scan followed by mmBERT encoder scoring. A successful commit records the final task
 artifact and marks the source Available. Production workers require the
 checkout commit to be on the locally tracked `origin/main`.
