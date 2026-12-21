@@ -64,7 +64,7 @@ def _widen_status_check(connection: Connection) -> None:
         connection.execute(text(f'ALTER TABLE {REGISTRY} DROP CONSTRAINT "{name}"'))
         connection.execute(
             text(
-                f"ALTER TABLE {REGISTRY} ADD CONSTRAINT \"{name}\" CHECK (status IN "
+                f'ALTER TABLE {REGISTRY} ADD CONSTRAINT "{name}" CHECK (status IN '
                 "('Pending', 'Available', 'Drifted', 'Excluded', 'Deprecated', 'Removed'))"
             )
         )

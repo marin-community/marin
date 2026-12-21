@@ -38,17 +38,6 @@ function statusText(row) {
   // out-of-enum values, so a miss here is a client/server contract break.
   return statusLabels[row.status]?.label ?? `Unknown status "${row.status}"`;
 }
-function driftText(drift) {
-  // Pipeline stage names, not catalog Pending stages: render them as words.
-  const stage = String(drift.entry_stage || '').replaceAll('_', ' ');
-  const components = (drift.changed_components || []).join(', ');
-  return components ? `${components} changed; resumes at ${stage}` : `resumes at ${stage}`;
-}
-function driftChip(drift) {
-  const chip = node('span', `Drifted: ${driftText(drift)}`, 'chip');
-  chip.title = `Serving the last committed task release. ${driftText(drift)}${drift.spec_commit_sha ? ` at commit ${drift.spec_commit_sha}` : ''}.`;
-  return chip;
-}
 function statusChip(row) {
   const holder = node('span');
   const chip = node('span', statusText(row), 'chip');

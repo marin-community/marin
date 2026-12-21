@@ -632,7 +632,7 @@ def v2_source_response(
         return None
     receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
     dup_groups = _v2_duplicate_groups(connection)
-    synth = _synthesize_available_v2_source(
+    synth = _synthesize_usable_v2_source(
         source_id,
         v2,
         v2_load,
@@ -684,14 +684,18 @@ def v2_source_response(
     }
 
 
-def _synthesize_available_v2_source(
+def _synthesize_usable_v2_source(
     source_id: str,
     v2: dict[str, Any],
     v2_load: dict[str, Any],
     lifecycle_row: dict[str, Any] | None,
     stage_receipts: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Synthesize a main-view /sources row for a source newly promoted to Available by Atlas v2."""
+    """Synthesize a main-view /sources row for a usable Atlas v2 source the legacy catalog lacks.
+
+    ``Available`` rows are served in full; a ``Drifted`` row keeps the task
+    release it last committed and reports its own status and caveat.
+    """
     lc = lifecycle_row or {}
     origin, _, upstream = source_id.partition(":")
     upstream = upstream or source_id
@@ -1050,7 +1054,7 @@ def overlay_v2_sources_payload(
     for sid, v2 in by_id.items():
         if sid in seen_ids or str(v2["status"]) not in _USABLE_STATUS_VALUES:
             continue
-        row = _synthesize_available_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
+        row = _synthesize_usable_v2_source(sid, v2, v2_load, lc_map.get(sid), stage_receipts_by_source.get(sid))
         if sid in dup_groups:
             row["duplicate_group"] = dup_groups[sid]
         if drift := _drift_metadata(v2):

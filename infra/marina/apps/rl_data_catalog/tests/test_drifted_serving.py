@@ -6,7 +6,6 @@
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -71,7 +70,9 @@ def seeded(drifted_engine: Engine) -> Iterator[Engine]:
             ),
             {"load_id": BASELINE_LOAD_ID, "snapshot_id": "snapshot-fixture"},
         )
-        connection.execute(text("UPDATE atlas_current SET load_id = :load_id WHERE name = 'latest'"), {"load_id": BASELINE_LOAD_ID})
+        connection.execute(
+            text("UPDATE atlas_current SET load_id = :load_id WHERE name = 'latest'"), {"load_id": BASELINE_LOAD_ID}
+        )
         connection.execute(
             text(
                 """
@@ -161,8 +162,9 @@ def test_load_meta_reports_drifted_sources(seeded: Engine) -> None:
 def test_taxonomy_types_drifted_as_its_own_status(seeded: Engine) -> None:
     client = TestClient(create_api(_Services(seeded)))
     statuses = client.get("/taxonomy").json()["status"]
-    assert statuses["Drifted"]["label"] == "Drifted"
-    assert "entry stage" in statuses["Drifted"]["meaning"]
+    entry = statuses["Drifted"]
+    assert entry["label"] == "Drifted"
+    assert entry["meaning"] and entry["clears"]
 
 
 def test_source_statuses_marks_drifted_rows_with_their_caveat(seeded: Engine) -> None:
@@ -182,9 +184,11 @@ def test_source_statuses_marks_drifted_rows_with_their_caveat(seeded: Engine) ->
 
 def test_sources_payload_serves_the_drifted_release_with_its_caveat(seeded: Engine) -> None:
     with seeded.connect() as connection:
-        added = connection.execute(
-            text("SELECT l.* FROM atlas_v2_loads l WHERE load_id = :load_id"), {"load_id": LOAD_ID}
-        ).mappings().one()
+        added = (
+            connection.execute(text("SELECT l.* FROM atlas_v2_loads l WHERE load_id = :load_id"), {"load_id": LOAD_ID})
+            .mappings()
+            .one()
+        )
         payload = overlay_v2_sources_payload(connection, dict(added), {"sources": []})
     rows = {row["id"]: row for row in payload["sources"]}
     drifted = rows[DRIFTED_SOURCE]

@@ -139,11 +139,7 @@ function render(data, sourceId, auxiliary) {
     $('labels').append(node('span', 'SAMPLE pin-stale', 'chip quality-unassessed'));
   }
   if (curation?.drift) {
-    const stage = String(curation.drift.entry_stage || '').replaceAll('_', ' ');
-    const components = (curation.drift.changed_components || []).join(', ');
-    const caveat = node('span', `Drifted: ${components ? `${components} changed; ` : ''}resumes at ${stage}`, 'chip quality-unassessed');
-    caveat.title = 'This source still serves the task release it last committed; the caveat names what changed and where the pipeline resumes.';
-    $('labels').append(caveat);
+    $('labels').append(driftChip(curation.drift));
   }
   const sections = [];
   if (contentWithheld(data)) {

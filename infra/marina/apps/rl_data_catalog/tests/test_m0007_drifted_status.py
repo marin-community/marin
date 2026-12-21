@@ -47,9 +47,7 @@ def installed_engine(database_url: str) -> Iterator[Engine]:
     with engine.begin() as connection:
         connection.execute(text(INSTALLED_REGISTRY_DDL))
         connection.execute(
-            text(
-                "INSERT INTO atlas_v2_source_registry (source_id, status) VALUES ('Marin:served', 'Available')"
-            )
+            text("INSERT INTO atlas_v2_source_registry (source_id, status) VALUES ('Marin:served', 'Available')")
         )
         apply_migrations(connection)
     yield engine

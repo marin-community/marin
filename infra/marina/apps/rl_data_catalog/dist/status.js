@@ -36,21 +36,6 @@ function label(kind, value) {
   return item.label;
 }
 
-// A Drifted row keeps serving the task release it last committed; the caveat
-// names what changed and the pipeline stage a re-run resumes from. Stage names
-// are pipeline stages, so they are not catalog taxonomy entries.
-function driftText(drift) {
-  const stage = String(drift.entry_stage || '').replaceAll('_', ' ');
-  const components = (drift.changed_components || []).join(', ');
-  return components ? `${components} changed; resumes at ${stage}` : `resumes at ${stage}`;
-}
-
-function driftCaveat(drift) {
-  const caveat = node('div', `Drifted: ${driftText(drift)}`, 'muted');
-  caveat.title = drift.reason || 'The declaration changed after this release was committed.';
-  return caveat;
-}
-
 function chipRow(value, kind) {
   const holder = node('div', undefined, 'status-chips');
   const details = node('details');
@@ -187,7 +172,7 @@ function row(item) {
     status.append(flag);
   }
   if (item.stage) status.append(chipRow(item.stage, 'stage'));
-  if (item.drift) status.append(driftCaveat(item.drift));
+  if (item.drift) status.append(driftChip(item.drift));
   if (item.replacement_source_id) status.append(replacementLink(item));
   if (item.status === 'Excluded') {
     const routes = (item.reasons || []).map(claim => entry('reason', claim.reason)).sort((a, b) => a.pipeline_order - b.pipeline_order);
