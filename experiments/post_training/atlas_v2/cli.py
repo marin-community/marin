@@ -14,6 +14,7 @@ from typing import Any
 from uuid import uuid4
 
 import click
+from rigging.secrets import SecretResolutionError, require_secret
 
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
@@ -24,7 +25,7 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
     HeadlessPlaywrightSmokeRunner,
     HttpApiProber,
 )
-from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
+from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore, open_object_store
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
     current_git_sha,
@@ -88,7 +89,11 @@ from experiments.post_training.atlas_v2.stages.commit_db import git_is_ancestor
 from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlRunResult
-from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
+from experiments.post_training.atlas_v2.stages.spec_sync import (
+    detect_spec_drift,
+    format_drift_summary,
+    run_spec_sync,
+)
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
@@ -487,6 +492,87 @@ def spec_sync_cmd(dsn: str, source_ids: tuple[str, ...], on_main: bool) -> None:
             sort_keys=True,
         )
     )
+
+
+def _open_existing_db(dsn: str) -> AtlasDb:
+    """Open the Atlas DB read target, refusing to create a new SQLite catalog."""
+    local_path = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
+    if not dsn.startswith(POSTGRES_DSN_PREFIXES) and local_path != ":memory:" and not Path(local_path).exists():
+        raise click.BadParameter(f"no Atlas database at {local_path}", param_hint="--dsn")
+    return _open_db(dsn)
+
+
+DRIFT_REPORT_URI_PREFIXES: tuple[str, ...] = ("s3://", "gs://", "r2://")
+ATLAS_DSN_SECRET = "ATLAS_DSN"
+
+
+def _drift_report_dsn(dsn: str | None) -> str:
+    """Resolve the Atlas DSN from the flag or the ATLAS_DSN secret so job commands never carry it."""
+    if dsn is not None:
+        return dsn
+    try:
+        return require_secret(ATLAS_DSN_SECRET)
+    except SecretResolutionError as error:
+        raise click.UsageError(f"pass --dsn or provide the {ATLAS_DSN_SECRET} secret: {error}") from error
+
+
+def _write_report_json(output_uri: str, payload: dict[str, Any]) -> str:
+    """Write one immutable JSON report object and return its URI."""
+    if not output_uri.startswith(DRIFT_REPORT_URI_PREFIXES):
+        raise click.BadParameter(
+            "requires an s3://, gs://, or r2:// URI",
+            param_hint="--output-uri",
+        )
+    store = S3ObjectStore.for_coreweave() if output_uri.startswith("s3://") else S3ObjectStore()
+    written_uri, _sha256 = store.write_bytes_immutable(
+        output_uri,
+        json.dumps(payload, indent=2, sort_keys=True).encode("utf-8"),
+    )
+    return written_uri
+
+
+def _drift_report_commit_sha(commit_sha: str | None) -> str:
+    if commit_sha is not None:
+        return commit_sha
+    return _spec_checkout_sha(on_main=True)
+
+
+@cli.command(name="drift-report")
+@click.option(
+    "--dsn",
+    default=None,
+    help=f"Atlas DB (SQLite path or Postgres DSN); defaults to the {ATLAS_DSN_SECRET} secret.",
+)
+@click.option(
+    "--commit-sha",
+    default=None,
+    help="origin/main commit SHA that the declared specs belong to (required in checkouts without origin/main).",
+)
+@click.option("--source", "source_ids", multiple=True, help="Optional source IDs to check (defaults to all).")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Print the whole drift report as JSON.")
+@click.option("--output-uri", default=None, help="Optional s3://, gs://, or r2:// URI for the JSON report.")
+def drift_report_cmd(
+    dsn: str | None,
+    commit_sha: str | None,
+    source_ids: tuple[str, ...],
+    as_json: bool,
+    output_uri: str | None,
+) -> None:
+    """Report spec drift against stored registry digests without revoking stages or writing rows."""
+    git_sha = _drift_report_commit_sha(commit_sha)
+    specs = load_checkout_sources(spec_commit_sha=git_sha, source_ids=source_ids or None)
+    db = _open_existing_db(_drift_report_dsn(dsn))
+    report = detect_spec_drift(db=db, specs=specs, git_commit_sha=git_sha)
+    payload = report.to_dict()
+    report_uri = _write_report_json(output_uri, payload) if output_uri is not None else None
+    if report_uri is not None:
+        payload["report_uri"] = report_uri
+    if as_json:
+        click.echo(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    click.echo(format_drift_summary(report))
+    if report_uri is not None:
+        click.echo(f"report: {report_uri}")
 
 
 @cli.command(name="plan")
