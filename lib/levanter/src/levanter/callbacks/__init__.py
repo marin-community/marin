@@ -45,7 +45,7 @@ from levanter.data.mixture import MixtureDataset
 from levanter.schedule import BatchSchedule
 from levanter.metrics import LossFunctionWithMetrics, unwrap_metrics
 from levanter.metrics import fold as fold_metric
-from levanter.utils.jax_utils import barrier_sync
+from levanter.utils.multihost import barrier_sync
 
 
 def eval_loss_loop(

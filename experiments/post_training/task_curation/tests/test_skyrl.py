@@ -11,6 +11,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.harness.shell import task_prompt
 from taskcompendium.convert.answers import EVIDENCE_PATH, source_evidence
 from taskcompendium.grader import grader_config
 from taskcompendium.models import (
@@ -26,7 +27,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     grader_environment,
 )
-from taskcompendium.pipeline.answer_contract import ANSWER_CONTRACT_CHECK_NAME
+from taskcompendium.pipeline.answer_contract import ANSWER_CONTRACT_CHECK_NAME, answer_contract_check
 from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection
 from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
 from taskcompendium.pipeline.verification import verify_task
@@ -362,6 +363,26 @@ def test_rlvr_ifeval_task_gives_verifyit_normalized_constraints():
     assert isinstance(task.grader, ScriptGrader)
     assert grader_environment(task.grader) == fixture_context(RECIPES["rlvr_ifeval"]).grader_environment
     assert grader_config(task)["constraints"] == [{"name": "punctuation:no_comma", "params": {}}]
+
+
+def test_rlvr_ifeval_sends_a_json_prompt_without_a_plain_text_instruction():
+    """The row's own text asks for a JSON object; the grader still reads the whole reply."""
+    prompt = (
+        "Read the claim and return a JSON object with two fields, verdict and evidence.\n\n"
+        "Claim: Cellular clocks are associated with mitosis timing. Entire output should be wrapped in JSON format."
+    )
+    row = {
+        **ROWS["rlvr_ifeval"],
+        "messages": [{"role": "user", "content": prompt}],
+        "ground_truth": json.dumps({"func_name": "validate_json_format"}),
+    }
+    task = converted_task(RECIPES["rlvr_ifeval"], row)
+    assert task_prompt(task, None, ()).messages == ({"role": "user", "content": prompt},)
+    assert answer_contract_check(task).status is CheckStatus.PASS
+    reply = '```json\n{"verdict": "SUPPORT", "evidence": [1]}\n```'
+    answer = TextMessage(role="assistant", content=reply)
+    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, answer)))
+    assert task.answer_format.extract(attempt, task.answer_type).value == reply
 
 
 @pytest.mark.parametrize("as_list", [False, True])
