@@ -16,8 +16,7 @@ from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 
-ROOT = Path(os.environ.get("OPENRESEARCHER_ROOT", "/opt/openresearcher"))
-"""The image's retrieval root; a verification job points it at a downloaded copy of the same index."""
+ROOT = Path("/opt/openresearcher")
 
 
 @contextmanager
