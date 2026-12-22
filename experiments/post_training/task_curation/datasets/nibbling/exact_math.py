@@ -21,7 +21,7 @@ from taskcompendium.importers.harbor.sources import directory_resources
 from taskcompendium.models import GraderMachine, ScriptGrader, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
-from taskcompendium.pipeline.models import Controls, IntendedUse, RawRow, Reply
+from taskcompendium.pipeline.models import Controls, RawRow, Reply
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.spec import DEFAULT_OUTPUT
 

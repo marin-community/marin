@@ -19,7 +19,7 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import FunctionDefinition, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets.harbor_cohorts import lower_directory
 from experiments.post_training.task_curation.datasets.nibbling.packages import (
