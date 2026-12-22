@@ -8,6 +8,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REPO, TASKTROVE_REVISION
 from experiments.post_training.task_curation.source import (
+    DEPRECATED_TAG,
     EXCLUDED_TAG,
     RlDataSource,
     SourceInfo,
@@ -65,7 +66,7 @@ def sources() -> list[RlDataSource]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
-                tags=("agentic", "multi-turn", "license:cc-by-4.0", "deprecated"),
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", DEPRECATED_TAG),
                 notes=(
                     "Native Harbor tasks retained with original graders; snapshot-unsafe dependencies "
                     "explicitly accepted. Deprecated: TaskTrove:smartie-calibforge-rebuilt-v1 rebuilds "

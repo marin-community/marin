@@ -58,6 +58,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.python_tests imp
 )
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
+    DEPRECATED_TAG,
     EXCLUDED_TAG,
     RlDataSource,
     SourceInfo,
@@ -245,7 +246,7 @@ def sources() -> list[RlDataSource]:
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
-                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "deprecated"),
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", DEPRECATED_TAG),
                 daytona_snapshot_count=2205,
                 daytona_count_basis=(
                     "production snapshot_identity over the pinned payloads; each task names its own "
@@ -1102,7 +1103,7 @@ def sources() -> list[RlDataSource]:
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
-                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "deprecated"),
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", DEPRECATED_TAG),
                 daytona_snapshot_count=23,
                 daytona_count_basis=(
                     "campaign provisioning record snapshot-capacity-check.json (the public lowered "
@@ -1168,7 +1169,7 @@ def sources() -> list[RlDataSource]:
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
                 family="swe-repo",
-                tags=("agentic", "multi-turn", "campaign-release", "deprecated"),
+                tags=("agentic", "multi-turn", "campaign-release", DEPRECATED_TAG),
                 notes=(
                     "1,683 setup-branch parents from qualified repositories, retained as 1,699 staged "
                     "variants. Stage 1 tests repository and workspace readiness, not issue repair. The "
@@ -1199,7 +1200,7 @@ def sources() -> list[RlDataSource]:
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
                 family="swe-repo",
-                tags=("agentic", "multi-turn", "campaign-release", "deprecated"),
+                tags=("agentic", "multi-turn", "campaign-release", DEPRECATED_TAG),
                 notes=(
                     "778 repair handoffs from 600 parents: 600 complete and 178 partial, retained as "
                     "762 train / 16 validation. Complete handoffs start from repaired code that passed "
