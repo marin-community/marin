@@ -18,6 +18,7 @@ the default network. ``network_mode: none`` denies the agent network access.
 
 import re
 import shlex
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,7 +36,8 @@ from taskcompendium.importers.harbor.sources import (
     Pin,
     lower_source,
 )
-from taskcompendium.models import ProviderRequirement
+from taskcompendium.models import FunctionDefinition, ProviderRequirement
+from taskcompendium.stdio_mcp import StdioMcpServer, stdio_mcp_requirement
 
 COMPOSE_FILENAMES = ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")
 MAIN_SERVICE = "main"
@@ -303,16 +305,24 @@ def lower_sidecars(group: ComposeGroup, pin: Pin) -> tuple[ServiceRequirement, .
 
 
 def mcp_providers(
-    servers: tuple[McpServer, ...], services: tuple[ServiceRequirement, ...]
+    servers: tuple[McpServer, ...],
+    services: tuple[ServiceRequirement, ...],
+    stdio_tools: Mapping[str, tuple[FunctionDefinition, ...]],
 ) -> dict[str, ProviderRequirement]:
-    """Each MCP server as a tool provider. Every server must be served over HTTP by a sidecar endpoint."""
+    """Each MCP server as a tool provider: a stdio program in the agent's machine, or an HTTP sidecar endpoint."""
     reachable = {(service.name, endpoint.port) for service in services for endpoint in service.endpoints}
     providers = {}
     for server in servers:
+        if server.transport == McpTransport.STDIO:
+            if server.command is None or server.name not in stdio_tools:
+                raise UnsupportedHarborFeature(f"stdio MCP server {server.name!r} without a command and known tools")
+            providers[server.name] = stdio_mcp_requirement(
+                StdioMcpServer(command=(server.command, *server.args), tools=stdio_tools[server.name])
+            )
+            continue
         endpoint = urlsplit(server.url or "")
         if (
-            server.transport == McpTransport.STDIO
-            or endpoint.scheme != "http"
+            endpoint.scheme != "http"
             or endpoint.username
             or endpoint.password
             or (endpoint.hostname, endpoint.port or 80) not in reachable

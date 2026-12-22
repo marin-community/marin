@@ -18,6 +18,7 @@ A conversion job therefore needs egress to ``REGISTRY_HOSTS``, which the declara
 """
 
 import json
+from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,8 +28,14 @@ import tomlkit
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digest
-from taskcompendium.importers.harbor.package import JobSettings, PackageTests, image_references, lower_package
-from taskcompendium.models import TaskSpec
+from taskcompendium.importers.harbor.package import (
+    NO_STDIO_TOOLS,
+    JobSettings,
+    PackageTests,
+    image_references,
+    lower_package,
+)
+from taskcompendium.models import FunctionDefinition, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
@@ -172,7 +179,12 @@ def archived_package(row: dict[str, Any], _context: ConversionContext) -> dict[s
     return {"name": row["path"], "archive": row["task_binary"]}
 
 
-def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings()) -> TaskSpec | ImportRejection:
+def lower_directory(
+    directory: Path,
+    row: RawRow,
+    job: JobSettings = JobSettings(),
+    stdio_tools: Mapping[str, tuple[FunctionDefinition, ...]] = NO_STDIO_TOOLS,
+) -> TaskSpec | ImportRejection:
     """Lower the package at ``directory`` as an equivalent Harbor job runs it, graded by its own tests."""
     try:
         return lower_package(
@@ -182,6 +194,7 @@ def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings
             rule=PackageTests(),
             image_digests={reference: image_digest(reference) for reference in image_references(directory)},
             job=job,
+            stdio_tools=stdio_tools,
         ).task
     except UnsupportedHarborFeature as error:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
