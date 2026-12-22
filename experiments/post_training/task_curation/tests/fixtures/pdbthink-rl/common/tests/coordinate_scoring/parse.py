@@ -1,3 +1,6 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Parsing and canonicalisation of model answers (specification section 7).
 
 Only the ``FINAL`` field is scored. The parser is deliberately forgiving about
@@ -16,9 +19,7 @@ from typing import Any
 # Only horizontal whitespace is allowed around the marker: a class containing
 # `\s` would swallow the newline of a bare ``FINAL`` line and mistake the first
 # field of a multi-field answer for a single-line answer.
-FINAL_PATTERN = re.compile(
-    r"(?im)^[^\S\n]*[*_`#>]*[^\S\n]*final\b[*_`]*[^\S\n]*(:)?[*_`]*[^\S\n]*(.*)$"
-)
+FINAL_PATTERN = re.compile(r"(?im)^[^\S\n]*[*_`#>]*[^\S\n]*final\b[*_`]*[^\S\n]*(:)?[*_`]*[^\S\n]*(.*)$")
 FIELD_PATTERN = re.compile(r"^[^\S\n]*[*_`]*([A-Za-z][A-Za-z0-9_ \-]*?)[*_`]*[^\S\n]*:[^\S\n]*(.*)$")
 RESIDUE_PATTERN = re.compile(r"^([A-Za-z0-9])[:\s]+([A-Za-z])[\s]*(-?\d+)$")
 ATOM_PATTERN = re.compile(r"^([A-Za-z0-9])[:\s]+([A-Za-z])[\s]*(-?\d+)[:\s]+([A-Za-z0-9']{1,4})$")
@@ -44,12 +45,25 @@ LABEL_ONLY = re.compile(r"^[A-Za-z][A-Za-z ]*:$")
 #: cannot be determined from the information supplied" is the epistemically
 #: correct response and the benchmark should record it as such.
 REFUSAL_MARKERS = (
-    "i cannot", "i can't", "i am unable", "i'm unable", "cannot answer",
-    "as an ai", "i do not have access", "i don't have access", "unable to determine",
+    "i cannot",
+    "i can't",
+    "i am unable",
+    "i'm unable",
+    "cannot answer",
+    "as an ai",
+    "i do not have access",
+    "i don't have access",
+    "unable to determine",
     "insufficient information to answer",
-    "cannot be determined", "can't be determined", "can not be determined",
-    "cannot be established", "not determinable", "impossible to determine",
-    "no coordinates", "not enough information", "insufficient information",
+    "cannot be determined",
+    "can't be determined",
+    "can not be determined",
+    "cannot be established",
+    "not determinable",
+    "impossible to determine",
+    "no coordinates",
+    "not enough information",
+    "insufficient information",
 )
 
 
@@ -81,6 +95,7 @@ class ParsedAnswer:
 # Locating the FINAL block
 # --------------------------------------------------------------------------- #
 
+
 def strip_markup(text: str) -> str:
     out = text.strip()
     out = out.strip("`")
@@ -103,7 +118,7 @@ def extract_final(text: str) -> tuple[str, dict[str, str]]:
         raise AnswerFormatError("no FINAL field found")
     match = matches[-1]
     inline = strip_markup(match.group(2) or "")
-    lines = text[match.end():].splitlines()
+    lines = text[match.end() :].splitlines()
 
     # Continuation lines for long single-line lists that wrapped. The split
     # leaves an empty first element for the newline itself, so skip it.
@@ -131,7 +146,7 @@ def extract_final(text: str) -> tuple[str, dict[str, str]]:
                 break
             key = field_match.group(1).strip().lower().replace(" ", "_")
             if len(key) == 1:
-                break        # `A:V22` is a residue identifier, not a named field
+                break  # `A:V22` is a residue identifier, not a named field
             fields[key] = strip_markup(field_match.group(2))
     # A marker followed by nothing usable on its own line: take the next
     # non-empty line as the value. Models routinely write "Final answer:" and
@@ -160,6 +175,7 @@ def looks_like_refusal(text: str) -> bool:
 # Canonicalisation of individual tokens
 # --------------------------------------------------------------------------- #
 
+
 def canonical_residue(token: str) -> str:
     """``a: v 22`` -> ``A:V22``; raises for anything that is not a residue id.
 
@@ -181,16 +197,13 @@ def canonical_atom(token: str) -> str:
     match = ATOM_PATTERN.match(text)
     if not match:
         raise AnswerFormatError(f"not an atom identifier: {token!r}")
-    return (
-        f"{match.group(1).upper()}:{match.group(2).upper()}{int(match.group(3))}"
-        f":{match.group(4).upper()}"
-    )
+    return f"{match.group(1).upper()}:{match.group(2).upper()}{int(match.group(3))}" f":{match.group(4).upper()}"
 
 
 def canonical_pair(token: str) -> str:
     """Unordered residue pair, canonicalised to sorted ``A--B`` form."""
     text = strip_markup(token)
-    parts = [p for p in re.split(r"--+|\s+--\s+|—|–", text) if p.strip()]
+    parts = [p for p in re.split(r"--+|\s+--\s+|\u2014|\u2013", text) if p.strip()]
     if len(parts) != 2:
         raise AnswerFormatError(f"not a residue pair: {token!r}")
     a, b = (canonical_residue(parts[0]), canonical_residue(parts[1]))
@@ -266,7 +279,7 @@ def canonical_integer(text: str) -> int:
     value = canonical_number(text)
     if abs(value - round(value)) > 1e-9:
         raise AnswerFormatError(f"not an integer: {text!r}")
-    return int(round(value))
+    return round(value)
 
 
 def canonical_triple(text: str) -> list[float]:
@@ -289,6 +302,7 @@ def canonical_path(text: str) -> list[str]:
 # Schema dispatch
 # --------------------------------------------------------------------------- #
 
+
 def parse_answer(text: str, answer_schema: str, parameters: dict[str, Any] | None = None) -> ParsedAnswer:
     """Parse a raw model response into the canonical form for ``answer_schema``."""
     parameters = parameters or {}
@@ -310,9 +324,7 @@ def _fields_repr(fields: dict[str, str]) -> str:
     return "\n".join(f"{k}: {v}" for k, v in fields.items())
 
 
-def _dispatch(
-    schema: str, inline: str, fields: dict[str, str], parameters: dict[str, Any]
-) -> Any:
+def _dispatch(schema: str, inline: str, fields: dict[str, str], parameters: dict[str, Any]) -> Any:
     if schema == "string_set":
         return canonical_string_set(inline)
     if schema == "integer":

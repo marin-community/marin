@@ -15,13 +15,14 @@ S06 and T01 are the shortest examples of their families in their respective spli
 Their coordinate blocks are needed to retain real source prompts.
 
 `rows.json` records the published task IDs, prompt hashes and archive hashes.
-Each example directory contains its differing files; `common/` holds files whose
-bytes are identical across all three examples, including the original verifier.
-The prompts, reference answers, gold contracts and verifier files are unchanged.
+Each example directory contains its differing files; `common/` holds files shared
+by all three examples, including the original verifier. The fixtures use the
+repository's normal formatting. Reference answers and gold values are unchanged.
 The upstream Apache-2.0 licence applies to these files.
 
 The test loader reconstructs `prompt.json` and `instruction.md` from the separate
-system and user text, then repacks task and solution archives with the shared archive
-fixture helper. Repacking changes the archive bytes, so the loader computes each
-test archive's checksum. The published archive hashes remain in `rows.json` as
-provenance; the published prompt hashes still verify the exact displayed text.
+system and user text, removing the system text file's final newline to match the
+published message. It repacks task and solution archives with the shared archive
+fixture helper and computes each test archive's checksum. The published archive
+hashes remain in `rows.json` as provenance; the published prompt hashes still verify
+the exact displayed text.

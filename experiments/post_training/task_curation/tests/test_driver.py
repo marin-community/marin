@@ -38,7 +38,7 @@ from experiments.post_training.task_curation.pipeline import (
     environment_requirements,
     process_rows,
 )
-from experiments.post_training.task_curation.source import CurationSelection, RlDataSource, SourceInfo, SourceOrigin
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 from experiments.post_training.task_curation.tests.image_builds import (
     DATA_PATH,
     REPOSITORY,
@@ -61,7 +61,6 @@ def catalog(monkeypatch, tmp_path):
         lambda: {
             **{
                 name: RlDataSource(
-                    selection=CurationSelection.EXPLICIT if name == "third" else CurationSelection.DEFAULT,
                     pipeline=process_rows,
                     info=SourceInfo(
                         data_restriction=DataRestriction.OPEN,
@@ -102,10 +101,8 @@ def test_source_option_selects_catalog_order_without_changing_identity(tmp_path,
     assert full.exit_code == 0, full.output
     assert subset.exit_code == 0, subset.output
     planned = json.loads(full.stdout)["sources"]
-    assert len(planned) == 3 and planned[-1]["name"] == "data/rl/numbers"
-    explicit = runner.invoke(main, [*arguments(tmp_path), "--source", "third"])
-    assert explicit.exit_code == 0, explicit.output
-    assert json.loads(subset.stdout)["sources"] == [planned[0], *json.loads(explicit.stdout)["sources"]]
+    assert len(planned) == 4 and planned[-1]["name"] == "data/rl/numbers"
+    assert json.loads(subset.stdout)["sources"] == [planned[0], planned[2]]
 
     unknown = runner.invoke(main, [*arguments(tmp_path), "--source", "unknown", "--run"])
     assert unknown.exit_code == 2

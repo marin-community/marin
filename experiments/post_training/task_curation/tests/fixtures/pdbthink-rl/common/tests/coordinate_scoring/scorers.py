@@ -1,3 +1,6 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Deterministic scorers (specification section 12).
 
 No scorer consults a language model. Every scorer returns a dictionary with a
@@ -12,8 +15,8 @@ from typing import Any
 
 from .parse import ParsedAnswer, canonical_pair, canonical_residue
 
-DEFAULT_DISTANCE_TOLERANCE = 0.02      # A.4
-DEFAULT_COORDINATE_TOLERANCE = 0.001   # section 8, P03
+DEFAULT_DISTANCE_TOLERANCE = 0.02  # A.4
+DEFAULT_COORDINATE_TOLERANCE = 0.001  # section 8, P03
 SCORING_VERSION = "1.1.0"
 
 
@@ -96,7 +99,7 @@ def score_answer(
     if answer_schema == "numeric_triple":
         tolerance = float(parameters.get("tolerance", DEFAULT_COORDINATE_TOLERANCE))
         expected = [float(v) for v in gold["value"]]
-        errors = [numeric_error(float(p), e) for p, e in zip(predicted, expected)]
+        errors = [numeric_error(float(p), e) for p, e in zip(predicted, expected, strict=False)]
         within = [e <= Fraction(str(tolerance)) for e in errors]
         correct = all(within)
         return {
@@ -123,9 +126,7 @@ def score_answer(
     if answer_schema == "ordered_path":
         expected = [canonical_residue(v) for v in gold["value"]]
         exact = list(predicted) == expected
-        positions = sum(
-            1 for a, b in zip(predicted, expected) if a == b
-        ) / max(len(expected), 1)
+        positions = sum(1 for a, b in zip(predicted, expected, strict=False) if a == b) / max(len(expected), 1)
         return {
             "score": float(exact),
             "correct": exact,
@@ -152,9 +153,7 @@ def score_answer(
     raise ValueError(f"no scorer for answer schema {answer_schema!r}")
 
 
-def _score_multi_field(
-    gold: dict[str, Any], predicted: dict[str, Any], parameters: dict[str, Any]
-) -> dict[str, Any]:
+def _score_multi_field(gold: dict[str, Any], predicted: dict[str, Any], parameters: dict[str, Any]) -> dict[str, Any]:
     fields = gold.get("fields") or {}
     per_field: dict[str, Any] = {}
     for name, spec in fields.items():
@@ -162,9 +161,7 @@ def _score_multi_field(
         sub_gold = {k: v for k, v in spec.items() if k != "schema"}
         value = predicted.get(name)
         sub_parsed = ParsedAnswer(value=value, format_error=value is None)
-        per_field[name] = score_answer(
-            sub_schema, sub_gold, sub_parsed, parameters.get(name, {})
-        )
+        per_field[name] = score_answer(sub_schema, sub_gold, sub_parsed, parameters.get(name, {}))
     scores = [v["score"] for v in per_field.values()]
     return {
         "score": sum(scores) / len(scores) if scores else 0.0,

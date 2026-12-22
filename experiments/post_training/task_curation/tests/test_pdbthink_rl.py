@@ -44,6 +44,8 @@ def fixture_rows():
             **{str(p.relative_to(directory)): p.read_bytes() for p in directory.rglob("*") if p.is_file()},
         }
         prompt = {key: files.pop(f"{key}.txt").decode() for key in ("system_prompt", "user_prompt")}
+        # The published system message omits the text file's final newline.
+        prompt["system_prompt"] = prompt["system_prompt"].removesuffix("\n")
         files["prompt.json"] = json.dumps(prompt).encode()
         files["instruction.md"] = (prompt["system_prompt"] + "\n\n" + prompt["user_prompt"]).encode()
         task = tasktrove_row({k: v for k, v in files.items() if not k.startswith("solution/")}, path=row["path"])

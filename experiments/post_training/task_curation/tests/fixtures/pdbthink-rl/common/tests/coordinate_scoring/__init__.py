@@ -1,3 +1,6 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Deterministic answer parsing and scoring."""
 
 from __future__ import annotations
@@ -56,9 +59,7 @@ def score_response(
     """
     parameters = parameters or {}
     parsed = parse_answer(raw_response, answer_schema, parameters)
-    refusal = provider_refusal or (
-        parsed.format_error and looks_like_refusal(raw_response)
-    )
+    refusal = provider_refusal or (parsed.format_error and looks_like_refusal(raw_response))
     result = score_answer(answer_schema, gold_answer, parsed, parameters)
     if truncated or provider_refusal:
         result = {**result, "score": 0.0, "correct": False}

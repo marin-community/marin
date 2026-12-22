@@ -26,8 +26,9 @@ the Mochi-SFT sequential screening run, informally called the "30% threshold":
 https://github.com/marin-community/marin/pull/13611#issuecomment-7872763497
 This preset freezes that run's pass decisions. They apply to step 400407, at most
 16 rollouts per task and a 16,384-token output budget.
-Both combined training sources require an explicit `--source` selection. A curation
-run without `--source` processes the 19 individual training sources once each.
+Select a combined source or individual groups explicitly with `--source`. An unnamed
+curation sweep includes all 21 training sources, so their overlapping rows are processed
+more than once.
 
 Print a conversion plan with:
 
@@ -71,13 +72,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
     unpack_task_binary,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.source import (
-    CurationSelection,
-    RlDataSource,
-    SourceInfo,
-    SourceOrigin,
-    TaskFormat,
-)
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 DATASET = "pdbthink-rl"
 REPO = f"timodonnell/{DATASET}"
@@ -221,9 +216,9 @@ def original_solution(task: TaskSpec) -> Reply:
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
-        _source("train", IntendedUse.TRAIN, group=None, families=FAMILIES, selection=CurationSelection.EXPLICIT),
+        _source("train", IntendedUse.TRAIN, group=None, families=FAMILIES),
         *(
-            _source(split, use, group=family, families=(family,), selection=CurationSelection.DEFAULT)
+            _source(split, use, group=family, families=(family,))
             for split, use in (
                 ("train", IntendedUse.TRAIN),
                 ("validation", IntendedUse.EVAL),
@@ -231,21 +226,14 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             )
             for family in FAMILIES
         ),
-        _source(
-            "train",
-            IntendedUse.TRAIN,
-            group="mochi-sft-screened",
-            families=MOCHI_SFT_SCREENED_FAMILIES,
-            selection=CurationSelection.EXPLICIT,
-        ),
+        _source("train", IntendedUse.TRAIN, group="mochi-sft-screened", families=MOCHI_SFT_SCREENED_FAMILIES),
     ]
 
 
 def _source(
-    split: str, use: IntendedUse, *, group: str | None, families: tuple[str, ...], selection: CurationSelection
+    split: str, use: IntendedUse, *, group: str | None, families: tuple[str, ...]
 ) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
-        selection=selection,
         pipeline=process_rows,
         config=CurationRecipe(
             name=f"{DATASET}-{split}-{group.lower()}" if group else DATASET,

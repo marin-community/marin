@@ -211,13 +211,6 @@ class SourceInfo:
         return source_title(self.upstream_name, self.subset, self.variant)
 
 
-class CurationSelection(StrEnum):
-    """Whether an available training source participates in unnamed curation sweeps."""
-
-    DEFAULT = "default"
-    EXPLICIT = "explicit"
-
-
 @dataclass(frozen=True)
 class RlDataSource[ConfigT: CatalogConfig]:
     """One source population, its dataset-owned configuration and callable.
@@ -231,8 +224,6 @@ class RlDataSource[ConfigT: CatalogConfig]:
     info: SourceInfo
     config: ConfigT | None = None
     pipeline: "CurationPipeline[ConfigT] | None" = None
-    selection: CurationSelection = CurationSelection.DEFAULT
-    """Overlapping combined populations can require an explicit --source selection."""
 
     def require_license(self) -> None:
         """Require stage-0 permission at the current pin before constructing any work."""
