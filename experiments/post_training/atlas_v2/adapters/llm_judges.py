@@ -48,6 +48,15 @@ TRUNCATION_RUBRIC_ADDENDUM = (
     "inside an omitted span, you MUST return verdict='unknown' (never 'bad' or 'some_issues')."
 )
 
+GRADER_SCOPE_RUBRIC_ADDENDUM = (
+    "\n\nGrader-scope rule: ALWAYS judge each task against what its `grader_config` actually "
+    "measures. When `grader_config` specifies a format- or markup-only mode (for example, "
+    "`verifyit` `reasoning_markup`), judge ONLY whether the prompt elicits that format/markup "
+    "behavior and whether the grader checks it correctly; references to unavailable workspace "
+    "files, tools, or external data in mined prompt prefixes are NOT defects for a format-only "
+    "grader."
+)
+
 
 def _compact_grader_config(grader_config: Mapping[str, Any]) -> dict[str, Any]:
     """Return grader_config preserving verifyit grader spec and answer_format within budget."""
@@ -273,9 +282,11 @@ class QcPanelJudge:
             model = AssessmentModel(model=model_id, revision=model_id)
         self._chat_client = chat_client
         self._model = model
-        self._rubric = (
-            rubric if "Evidence-packet truncation rule:" in rubric else f"{rubric}{TRUNCATION_RUBRIC_ADDENDUM}"
-        )
+        self._rubric = rubric
+        if "Evidence-packet truncation rule:" not in self._rubric:
+            self._rubric = f"{self._rubric}{TRUNCATION_RUBRIC_ADDENDUM}"
+        if "Grader-scope rule:" not in self._rubric:
+            self._rubric = f"{self._rubric}{GRADER_SCOPE_RUBRIC_ADDENDUM}"
         self._max_concurrent = max_concurrent
         self._max_prompt_chars = max_prompt_chars
 

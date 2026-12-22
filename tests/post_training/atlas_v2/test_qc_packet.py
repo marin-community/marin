@@ -109,3 +109,59 @@ def test_qc_panel_judge_truncation_records_omissions_and_instructs_unknown_never
     by_id = {row["task_id"]: row for row in result.rows}
     assert by_id["mrcr-1"]["verdict"] == Verdict.UNKNOWN.value
     assert result.defective_task_ids == []
+
+
+def test_qc_panel_judge_includes_grader_scope_rule_for_format_only_graders() -> None:
+    captured_bodies: list[Mapping[str, Any]] = []
+
+    class _CaptureChatClient:
+        priority = "bulk"
+
+        def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+            captured_bodies.append(body)
+            user_msg = json.loads(body["messages"][1]["content"])
+            return {
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": TOOL_NAME,
+                                        "arguments": json.dumps(
+                                            {
+                                                "task_id": user_msg["task_id"],
+                                                "verdict": Verdict.GOOD.value,
+                                                "explanation": "Format-only reasoning_markup grader is valid.",
+                                                "evidence_ids": ["task"],
+                                            }
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+
+    task = _make_task(
+        task_id="thoughtcrime-1",
+        prompt="Analyze data files in /workspace/ to compute hypermethylation ratio.",
+        grader_config={
+            "recipe_name": "thoughtcrime",
+            "taskcompendium_spec": {"grader": {"kind": "verifyit", "mode": "reasoning_markup"}},
+        },
+    )
+    judge = QcPanelJudge(_CaptureChatClient(), model_id="Qwen/Qwen3.6-35B-A3B")
+    result = judge.review_panel([task])
+
+    assert len(captured_bodies) == 1
+    system_prompt = captured_bodies[0]["messages"][0]["content"]
+    assert "Grader-scope rule:" in system_prompt
+    assert "reasoning_markup" in system_prompt
+    assert "NOT defects for a format-only grader" in system_prompt
+    assert result.defective_task_ids == []
