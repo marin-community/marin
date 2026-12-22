@@ -227,6 +227,22 @@ class ExclusionReason(StrEnum):
     ARCHIVE_INTEGRITY_FAILED = "archive-integrity-failed"
     """The pinned upstream archive failed verification before conversion."""
 
+    # The v1 catalog recorded these reasons, and the atlas_v2 stages still write the
+    # stage-failure ones, so the served taxonomy carries both vocabularies.
+    EVAL_ONLY_BENCHMARK = "eval-only-benchmark"
+    SUPERSEDED_BY_REPLACEMENT = "superseded-by-replacement"
+    SNAPSHOT_BUDGET_EXCEEDED = "snapshot-budget-exceeded"
+    CONVERSION_FAILED = "conversion-failed"
+    CONVERTER_FORMAT_MISMATCH = "converter-format-mismatch"
+    ALL_ROWS_REJECTED = "all-rows-rejected"
+    EMPTY_SOURCE = "empty-source"
+    SHELLBOX_ADMISSION_FAILED = "shellbox-admission-failed"
+    ENVIRONMENT_BUILD_FAILED = "environment-build-failed"
+    ENVIRONMENT_TIMEOUT_UNDERSIZED = "environment-timeout-undersized"
+    BACKEND_START_FAILED = "backend-start-failed"
+    GRADER_BROKEN = "grader-broken"
+    POSITIVE_CONTROL_FAILED = "positive-control-failed"
+
 
 TERMINAL_EXCLUSION_REASONS: frozenset["ExclusionReason"] = frozenset(
     {
@@ -374,6 +390,45 @@ REASON_ROUTES: dict[ExclusionReason, ReasonRoute] = {
     ),
     ExclusionReason.ARCHIVE_INTEGRITY_FAILED: ReasonRoute(
         owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.CONVERSION_FAILED: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.CONVERTER_FORMAT_MISMATCH: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.ALL_ROWS_REJECTED: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.EMPTY_SOURCE: ReasonRoute(
+        owner=RemediationOwner.TASKSPEC, pipeline_order=RemediationStage.CONVERSION
+    ),
+    ExclusionReason.SNAPSHOT_BUDGET_EXCEEDED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.SHELLBOX_ADMISSION_FAILED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.ENVIRONMENT_BUILD_FAILED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.ENVIRONMENT_TIMEOUT_UNDERSIZED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.BACKEND_START_FAILED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.ENVIRONMENT
+    ),
+    ExclusionReason.GRADER_BROKEN: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.POSITIVE_CONTROL_FAILED: ReasonRoute(
+        owner=RemediationOwner.ENV_GRADER_LEXICAL, pipeline_order=RemediationStage.GRADER
+    ),
+    ExclusionReason.EVAL_ONLY_BENCHMARK: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
+    ),
+    ExclusionReason.SUPERSEDED_BY_REPLACEMENT: ReasonRoute(
+        owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
     ),
     ExclusionReason.UNSPECIFIED_LEGACY: ReasonRoute(
         owner=RemediationOwner.NONE, pipeline_order=RemediationStage.TERMINAL
@@ -563,6 +618,71 @@ REASON_EXPLANATIONS: dict[ExclusionReason, ReasonExplanation] = {
         label="Archive integrity failed",
         meaning="A file failed verification against the pinned upstream manifest.",
         clears="A verified archive of the complete pinned source.",
+    ),
+    ExclusionReason.EVAL_ONLY_BENCHMARK: ReasonExplanation(
+        label="Eval only",
+        meaning="The source is admitted for evaluation only; its training use is excluded by a recorded benchmark rule.",
+        clears="A user ruling that admits training use, recorded with the benchmark evidence.",
+    ),
+    ExclusionReason.SUPERSEDED_BY_REPLACEMENT: ReasonExplanation(
+        label="Superseded",
+        meaning="A repaired or re-pinned cohort replaces this source's population.",
+        clears="Retiring the replacement claim, or restoring this pin as the current cohort.",
+    ),
+    ExclusionReason.SNAPSHOT_BUDGET_EXCEEDED: ReasonExplanation(
+        label="Snapshot budget exceeded",
+        meaning="Provisioning the cohort needs more machine-snapshot variants than the budget allows.",
+        clears="A rebuilt payload whose provisioning fits the budget, with a snapshot-capacity-check receipt.",
+    ),
+    ExclusionReason.CONVERSION_FAILED: ReasonExplanation(
+        label="Conversion failed",
+        meaning="The archived input could not be read or converted.",
+        clears="A successful conversion at the current source pin.",
+    ),
+    ExclusionReason.CONVERTER_FORMAT_MISMATCH: ReasonExplanation(
+        label="Converter format mismatch",
+        meaning="The archive contains no files in the converter's configured format.",
+        clears="A converter configured for the format of the pinned archive.",
+    ),
+    ExclusionReason.ALL_ROWS_REJECTED: ReasonExplanation(
+        label="All rows rejected",
+        meaning="The converter rejected every input row.",
+        clears="A repaired conversion that retains eligible tasks.",
+    ),
+    ExclusionReason.EMPTY_SOURCE: ReasonExplanation(
+        label="Empty source",
+        meaning="The configured archive yielded no input rows.",
+        clears="A nonempty selection at a pinned upstream revision.",
+    ),
+    ExclusionReason.SHELLBOX_ADMISSION_FAILED: ReasonExplanation(
+        label="Shellbox admission failed",
+        meaning="A task's declared machine contract failed Atlas admission.",
+        clears="A qualifying machine contract for the retained tasks.",
+    ),
+    ExclusionReason.ENVIRONMENT_BUILD_FAILED: ReasonExplanation(
+        label="Environment build failed",
+        meaning="A required task image failed static validation or construction.",
+        clears="An image build that succeeds for the retained task population.",
+    ),
+    ExclusionReason.ENVIRONMENT_TIMEOUT_UNDERSIZED: ReasonExplanation(
+        label="Startup timeout undersized",
+        meaning="The declared startup timeout cannot accommodate the measured environment startup.",
+        clears="A successful startup probe with an adequate timeout.",
+    ),
+    ExclusionReason.BACKEND_START_FAILED: ReasonExplanation(
+        label="Backend start failed",
+        meaning="An admitted backend failed to start the required environment or complete its setup.",
+        clears="A successful backend startup and setup probe.",
+    ),
+    ExclusionReason.GRADER_BROKEN: ReasonExplanation(
+        label="Grader control failed",
+        meaning="Deterministic runtime controls found a source-caused grading failure.",
+        clears="Passing runtime controls for the repaired or pruned population.",
+    ),
+    ExclusionReason.POSITIVE_CONTROL_FAILED: ReasonExplanation(
+        label="Positive control failed",
+        meaning="The grader failed an oracle submission with a known expected reward.",
+        clears="A repaired population whose oracle controls earn their expected reward.",
     ),
 }
 
