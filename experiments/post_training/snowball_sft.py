@@ -338,7 +338,7 @@ LCE_ARCH = SnowballArchOverride(qk_mult=1.75, max_seq_len=LCE_SEQ_LEN)
 LCE_START_EXPORT = "s3://marin-rno2a/marin/models/snowball-67b-a2b-base-262k-qk175-step156000-export"
 _LCE_START_MODEL = PreparedModel(
     step=ArtifactStep.adopt("models/snowball-lce-step156000", "2026.12.22", LCE_START_EXPORT, read_only=True),
-    model=SnowballConfig(moe_implementation="sonic", moe_capacity_factor=None),
+    model=SnowballConfig(moe_implementation="sonic", moe_capacity_factor=None, hf_arch_override=LCE_ARCH),
     eos_token_ids=LLAMA3_CHAT_EOS_TOKEN_IDS,
 )
 # The long-context mixture at a fixed 262,144 tokens: its four-stage band curriculum collapsed into
@@ -363,7 +363,6 @@ def snowball_lce_spec(
         name=name,
         version=version,
         model=replace(start_model, tokenizer_path=prepared_data.tokenizer),
-        snowball_arch_override=LCE_ARCH,
         chat_template=MARIN_CHAT_TEMPLATE,
         datasets=(),
         prepared_data=prepared_data,

@@ -86,7 +86,6 @@ from levanter.data.text.formats import ChatLmDatasetFormat
 from levanter.main.train_lm import TrainLmConfig
 from levanter.models.lm_model import LmConfig
 from levanter.models.qwen import Qwen3Config
-from levanter.models.snowball import SnowballArchOverride
 from levanter.optim.config import OptimizerConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import DEFAULT_JAX_CONFIG, TrainerConfig
@@ -227,7 +226,6 @@ def _levanter_train_config(
             use_explicit_mesh_axes=model_config.requires_explicit_mesh_axes,
         ),
         train_seq_len=spec.seq_len,
-        snowball_arch_override=spec.snowball_arch_override,
         initialize_from_hf=initialize_from_hf,
         initialize_model_from_checkpoint_path=initialize_model_from_checkpoint_path,
         use_hf_model_config=use_hf_model_config,
@@ -625,13 +623,6 @@ class SFTSpec:
     field_dtype_overrides: Mapping[str, str] = field(default_factory=dict)
     wandb_project: str = "marin-sft-launcher"
     prepared_data: PreparedData | None = None
-    snowball_arch_override: SnowballArchOverride | None = field(default=None, metadata={"fingerprint_omit_value": None})
-    """Architecture a Snowball long-context extension changes when it resumes from a checkpoint.
-
-    An HF init otherwise takes its architecture from the checkpoint, which caps the training
-    sequence length at the length that checkpoint was trained at. Recipes that leave it unset
-    fingerprint as they did before the field existed.
-    """
     per_device_parallelism: int = -1
     xla_flags: tuple[str, ...] = ()
     env_vars: tuple[tuple[str, str], ...] = field(default=(), metadata={"fingerprint_omit_value": ()})

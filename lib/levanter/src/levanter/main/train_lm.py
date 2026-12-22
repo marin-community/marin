@@ -40,7 +40,7 @@ from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from jax.sharding import PartitionSpec as P
 from levanter.models.lm_model import ArrayLmLoss, LmConfig, LmExample, LmHeadModel, ModelPlacement, split_activations
 from levanter.models.loss import next_token_loss_weight
-from levanter.models.snowball import SnowballArchOverride, SnowballConfig
+from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
@@ -63,10 +63,6 @@ class TrainLmConfig:
     initialize_from_hf: bool | str = False
     """if provided, this will override the model config in the config. if true, use the default hf checkpoint for this model class"""
     use_hf_model_config: bool = False  # if true, replace the model config with the hf config from the checkpoint
-    snowball_arch_override: SnowballArchOverride | None = field(
-        default=None, metadata={"fingerprint_omit_value": None}
-    )
-    """Architecture a Snowball long-context extension changes on resume; ignored without an HF init."""
     pad_tokenizer_to_match_model: bool = False
     """If True, pad the tokenizer's vocab to match the model's vocab size by adding dummy tokens.
     Useful when the model checkpoint has a larger vocab than the tokenizer (e.g., Qwen models
@@ -140,6 +136,7 @@ def preserve_hf_runtime_settings(reloaded: LmConfig, requested: LmConfig) -> LmC
         raise ValueError("HF reload changed the Snowball model type")
     return replace(
         reloaded,
+        hf_arch_override=requested.hf_arch_override,
         router_dot_fp32=requested.router_dot_fp32,
         router_combine_fp32=requested.router_combine_fp32,
         attention_implementation=requested.attention_implementation,
@@ -296,10 +293,6 @@ def main(config: TrainLmConfig):
                 converter.config_from_hf_config(converter.default_hf_config),
                 config.model,
             )
-        if config.snowball_arch_override is not None:
-            if not isinstance(config.model, SnowballConfig):
-                raise ValueError("snowball_arch_override requires a Snowball checkpoint")
-            config.model = config.snowball_arch_override.apply(config.model)
     elif isinstance(config.model, HFCompatConfig):
         converter = config.model.hf_checkpoint_converter()
         converter = converter.replaced(tokenizer=tokenizer)
@@ -307,6 +300,9 @@ def main(config: TrainLmConfig):
             converter = converter.with_tokenizer_padded_to_match_model()
     else:
         converter = None
+
+    if isinstance(config.model, SnowballConfig) and config.model.hf_arch_override is not None:
+        config.model = config.model.hf_arch_override.apply(config.model)
 
     levanter.trainer.initialize(config)
     placement = ModelPlacement(

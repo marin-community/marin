@@ -250,6 +250,13 @@ class SnowballConfig(HFCompatConfig):
     moe_implementation: Optional[MoeImplementation] = None
     router_dot_fp32: bool = False
     """Upcast compute-view router operands before the dot; does not change storage or HF metadata."""
+    hf_arch_override: SnowballArchOverride | None = dataclasses.field(
+        default=None, metadata={"fingerprint_omit_value": None}
+    )
+    """Architecture a long-context extension retrains at, instead of the checkpoint's own.
+
+    Applied when the architecture is reloaded from a Hugging Face checkpoint. This is a runtime
+    setting omitted from HF metadata."""
     moe_capacity_factor: Optional[float] = None
     """Expert-parallel capacity. ``None`` (the default) resolves to a dropless factor for the
     active mesh and dispatch backend. A numeric factor uses that backend's capacity rule.

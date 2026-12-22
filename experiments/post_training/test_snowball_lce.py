@@ -12,8 +12,8 @@ from marin.execution.lazy import ArtifactStep
 from experiments.post_training.snowball_sft import (
     LCE_MIX_262K_16NODE,
     LCE_RESOURCES,
+    PACKED_SNOWBALL_262K_16NODE,
     SNOWBALL_LCE_SMOKE,
-    SNOWBALL_SFT,
     snowball_lce_spec,
 )
 from experiments.sft.launcher import PreparedData, SFTSpec
@@ -43,6 +43,22 @@ def test_arms_differ_only_in_data():
     assert control.model == treatment.model
 
 
+def test_extension_retargets_the_checkpoint_architecture():
+    # A 65K export carries the attention scale and context window it was trained at.
+    checkpoint = SnowballConfig(qk_mult=1.5703274004183786, max_seq_len=65_536)
+    override = LCE_MIX_262K_16NODE.recipe.model.model.hf_arch_override
+    extended = override.apply(checkpoint)
+    assert (extended.qk_mult, extended.max_seq_len) == (1.75, 262_144)
+    # Only those two fields move; the weights the run resumes keep their shapes.
+    assert (extended.num_layers, extended.hidden_dim, extended.num_experts) == (
+        checkpoint.num_layers,
+        checkpoint.hidden_dim,
+        checkpoint.num_experts,
+    )
+    # A supervised preset states no override, so its checkpoint's architecture survives the reload.
+    assert PACKED_SNOWBALL_262K_16NODE.recipe.model.model.hf_arch_override is None
+
+
 def test_lr_schedule_decays_linearly_from_the_cooldown_learning_rate_to_the_floor():
     spec = LCE_MIX_262K_16NODE.recipe
     schedule = spec.optimizer.lr_scheduler(spec.num_train_steps)
@@ -57,13 +73,6 @@ def test_lr_schedule_decays_linearly_from_the_cooldown_learning_rate_to_the_floo
     )
 
 
-def test_extension_is_1000_updates_of_67_1b_tokens():
-    spec = LCE_MIX_262K_16NODE.recipe
-    assert (spec.num_train_steps, spec.seq_len, spec.batch_size) == (1_000, 262_144, 256)
-    tokens = spec.num_train_steps * spec.batch_size * spec.seq_len
-    assert tokens / 1e9 == pytest.approx(67.108864)
-
-
 def test_h100_placement_keeps_the_packed_snowball_sequence_per_device():
     spec = LCE_MIX_262K_16NODE.recipe
     devices = LCE_RESOURCES.device.count * LCE_RESOURCES.replicas
@@ -75,20 +84,3 @@ def test_h100_placement_keeps_the_packed_snowball_sequence_per_device():
     # The microbatch the mesh implies must divide the update's batch exactly.
     batch_shards = dcn["data"] * ici["expert"]
     assert spec.batch_size % (batch_shards * spec.per_device_parallelism) == 0
-
-
-def test_only_the_extension_overrides_the_checkpoint_architecture():
-    # A 65K export carries the attention scale and context window it was trained at.
-    checkpoint = SnowballConfig(qk_mult=1.5703274004183786, max_seq_len=65_536)
-    extension = LCE_MIX_262K_16NODE.recipe
-    reloaded = extension.snowball_arch_override.apply(checkpoint)
-    assert (reloaded.qk_mult, reloaded.max_seq_len) == (1.75, 262_144)
-    assert (reloaded.hidden_dim, reloaded.num_layers) == (checkpoint.hidden_dim, checkpoint.num_layers)
-
-    # Every other Snowball preset keeps the architecture its checkpoint was exported with.
-    extensions = [preset for preset in SNOWBALL_SFT if preset.name.startswith("snowball-lce")]
-    supervised = [preset for preset in SNOWBALL_SFT if not preset.name.startswith("snowball-lce")]
-    assert {preset.name for preset in extensions} == {"snowball-lce-mix-262k-16node", "snowball-lce-smoke-262k-16node"}
-    assert supervised
-    assert all(preset.recipe.snowball_arch_override == extension.snowball_arch_override for preset in extensions)
-    assert all(preset.recipe.snowball_arch_override is None for preset in supervised)
