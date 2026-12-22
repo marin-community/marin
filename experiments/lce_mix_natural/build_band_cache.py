@@ -224,7 +224,8 @@ def plan_component(
 def run_plan(steps: list[dict], *, max_workers: int) -> list[dict]:
     results = []
     for step in steps:
-        shards = sorted(str(entry) for entry in StoragePath(prefix_join(step["source_dir"], "train", "*.parquet")).glob())
+        pattern = prefix_join(prefix_join(step["source_dir"], "train"), "*.parquet")
+        shards = sorted(str(entry) for entry in StoragePath(pattern).glob())
         if not shards:
             logger.warning("No shards for %s; skipping", step["source"])
             continue
