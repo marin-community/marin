@@ -51,6 +51,14 @@ SNOWBALL_RLVR_PATCH = RecipePatch(
             ),
         ),
     ),
+    environment=sections.Environment(
+        task_sessions={
+            "remote_judge": {
+                "base_url": "https://api.together.ai/v1",
+                "api_key_env": "TOGETHER_API_KEY",
+            },
+        },
+    ),
 )
 
 _RLVR_PILOT = replace(
