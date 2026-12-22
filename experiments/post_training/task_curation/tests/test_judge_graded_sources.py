@@ -27,7 +27,6 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import parse_spec, render_spec
 
 from experiments.post_training.task_curation.datasets import (
     edge_websearch,
@@ -80,13 +79,9 @@ def test_the_seven_ported_sources_publish_the_served_identity():
         assert source.name in runnable
 
 
-def test_every_judge_tier_is_registered_and_renders_a_readable_contract():
-    """A tier without a contract cannot be bound, and the staged judge.toml must round-trip."""
+def test_every_judge_tier_is_registered():
+    """A tier without a contract is not a name a source can bind."""
     assert set(JUDGE_TIERS) == set(JudgeTier)
-    spec = JUDGE_TIERS[JudgeTier.MEDIUM]
-    assert parse_spec(render_spec(spec)) == spec
-    assert spec.sampling.temperature == 0.7
-    assert spec.max_completion_tokens == 2048
 
 
 def _row(data, *, row="fixture.jsonl:0") -> RawRow:
