@@ -34,7 +34,6 @@ REVISION = "936be10548688c6d417cd435dd906158f19ba14b"
 SOURCE_ID = "Tiger-lab:StructEval"
 VERSION = "structeval-path-validation-v1"
 FILES = ("data/train-00000-of-00001.parquet",)
-CONVERTIBLE = 950
 GRADER_TIMEOUT = 330.0
 COMPLETION_INSTRUCTION = (
     "\n\nIMPORTANT: Only output the required output format. You must start the format/code with "
