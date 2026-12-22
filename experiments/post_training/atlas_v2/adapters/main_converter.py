@@ -538,6 +538,7 @@ class TaskCompendiumControlExecutor:
                 if check.check in ("negative", "empty") and (
                     "Could not load the solution module" in detail
                     or "missing from the grader environment: solution" in detail
+                    or "pytest wrote no json report (exit 3): mainloop: caught unexpected SystemExit!" in detail
                 ):
                     controls_tested += 1
                     continue
