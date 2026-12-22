@@ -47,11 +47,9 @@ CoreWeave Object Storage (`https://cwobject.com`) via `plugin-barman-cloud`.
   `marina_human_ro` — no `SUPERUSER`, `CREATEROLE`, or `CREATEDB`), plus the `NOLOGIN` group role
   `marina_public_reader` (declared before `marina_public_ro` and inherited by `marina_public_ro`
   via `inRoles`, holding only public-applet registry and schema read grants rather than
-  cluster-wide read roles). `marina` also inherits the unmanaged `NOLOGIN` group role
-  `marina_applets` via `inRoles`; run Marina's administrator provisioning SQL
-  (`applet_provisioning_statements`, see `infra/marina/README.md`) before applying `infra/postgres`
-  so `marina_applets` exists when CNPG reconciles `inRoles`. Only `postgres-barman-s3` syncs from
-  OpenBao KV via VSO (see `cluster.py`).
+  cluster-wide read roles). `marina` also inherits the unmanaged `marina_applets` group (see
+  [Marina's administrator database provisioning](../marina/README.md#administrator-database-provisioning-cnpg-prerequisite)).
+  Only `postgres-barman-s3` syncs from OpenBao KV via VSO (see `cluster.py`).
 
 ## Prerequisites
 
