@@ -280,9 +280,9 @@ def home_restore_commands(
     """
     commands = archive_chunk_commands(archive, restore_root, chunk_bytes)
     staging = PurePosixPath(restore_root) / ".capture.tar.gz"
-    # Reproduce the source's RESTORE_GRADING_ARTIFACTS exactly (taskset.py at
-    # pinned b41d875): each archive member must be a plain relative filename and
-    # its destination is removed (rm -rf) before extraction, so a destination the
+    # Reproduce the source's RESTORE_GRADING_ARTIFACTS exactly: each archive
+    # member must be a plain relative filename and its destination is removed
+    # (rm -rf) before extraction, so a destination the
     # actor turned into a directory cannot survive; then extract and clean up.
     restore = "\n".join(
         (

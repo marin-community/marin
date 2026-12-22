@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The uniform task workspace (ruling 2026-11-20, the 10-snapshot consolidation)."""
+"""The uniform task workspace shared by the converted SWE sources."""
 
 import re
 

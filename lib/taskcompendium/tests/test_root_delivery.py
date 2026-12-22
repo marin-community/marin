@@ -221,11 +221,18 @@ def test_delivery_commands_recreate_and_run_the_original_verifier(tmp_path):
     shutil.rmtree(root)
 
 
-def test_delivery_output_path_redirects_the_entry_script_streams() -> None:
-    (delivery,) = delivery_commands(delivered(), output_path="/logs/verifier/test-output.txt", cwd="/app")
-    script = delivery.argv[-1]
-    assert "bash /tests/test.sh > /logs/verifier/test-output.txt 2>&1" in script
-    assert "mkdir -p /logs/verifier" in script
+def test_delivery_output_path_redirects_the_entry_script_streams(tmp_path, monkeypatch) -> None:
+    delivery_root = tmp_path / "tests"
+    output = tmp_path / "logs" / "verifier" / "test-output.txt"
+    monkeypatch.setattr(root_delivery, "DELIVERY_ROOT", str(delivery_root))
+    monkeypatch.setattr(root_delivery, "REWARD_PATH", str(tmp_path / "logs" / "verifier" / "reward.txt"))
+    verifier = DeliveredVerifier(
+        files={"test.sh": b"#!/bin/bash\nprintf 'out\\n'\nprintf 'err\\n' >&2\nexit 3\n"},
+    )
+    (delivery,) = delivery_commands(verifier, output_path=str(output), cwd="/app")
+    result = subprocess.run(delivery.argv, cwd="/", capture_output=True, text=True, timeout=120)
+    assert result.returncode == 3
+    assert output.read_text() == "out\nerr\n"
     assert delivery.cwd == "/app"
 
 

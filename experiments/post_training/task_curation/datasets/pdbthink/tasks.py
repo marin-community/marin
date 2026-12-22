@@ -4,9 +4,12 @@
 """PDBThink training tasks with their original tool-free protocol and verifier."""
 
 import base64
+import hashlib
 import json
 import tomllib
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import evidence_resource
@@ -27,7 +30,6 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, IntendedUse, OracleCommand, RawRow
-from taskcompendium.request_budget import tool_free_prompt_sha256
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import EmptyOutputPolicy
 
@@ -52,6 +54,15 @@ test remain held out. Check missing coordinates, ambiguous selection and inconsi
 question's requested answer format and the original verifier's accepted format without repairing the source.
 """
 WRAPPER = Path(__file__).with_name("grade.py")
+
+
+def tool_free_prompt_sha256(messages: Sequence[Mapping[str, Any]]) -> str:
+    """Identify the source's exact two-message, text-only completion envelope."""
+    if len(messages) != 2 or [message.get("role") for message in messages] != ["system", "user"]:
+        raise ValueError("Tool-free completion requires exactly one system and one user message")
+    if any(set(message) != {"role", "content"} or not isinstance(message["content"], str) for message in messages):
+        raise ValueError("Tool-free completion permits only the source's text content")
+    return hashlib.sha256((messages[0]["content"] + "\n" + messages[1]["content"]).encode()).hexdigest()
 
 
 def decode(row: dict, context: ConversionContext) -> dict:
