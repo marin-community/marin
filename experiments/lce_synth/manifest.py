@@ -69,7 +69,9 @@ def scan_columns(cells: Sequence[build.CellManifest]) -> CellMeasurements:
                 if sample_id in seen_ids:
                     duplicate_ids += 1
                 seen_ids.add(sample_id)
-                digest = hashlib.blake2b("\x00".join(build.duplicate_key(question, answer)).encode(), digest_size=16)
+                digest = hashlib.blake2b(
+                    "\x00".join(build.duplicate_key(question, answer)).encode(), digest_size=16
+                ).digest()
                 if digest in seen:
                     duplicates[cell.name] = duplicates.get(cell.name, 0) + 1
                 seen.add(digest)

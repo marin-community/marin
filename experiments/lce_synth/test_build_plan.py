@@ -14,7 +14,10 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
-from experiments.lce_synth import build, haystack
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from experiments.lce_synth import build, haystack, manifest
 from experiments.lce_synth.text import WhitespaceCounter, excerpt_chunks
 
 TOTAL_TOKENS = sum(tokens for _, tokens in build.BAND_TOKENS)
@@ -155,3 +158,51 @@ def test_a_cell_manifest_lists_every_chunk_and_survives_a_json_round_trip() -> N
 def _stored_stats(stats: build.ShardStats) -> dict:
     """The serialized form ``build.load_chunk`` reads back, without touching storage."""
     return json.loads(json.dumps(asdict(stats)))
+
+
+def test_aggregation_counts_repeated_question_and_answer_pairs(tmp_path) -> None:
+    table = pa.table(
+        {
+            "sample_id": ["a", "b", "c"],
+            "question": ["q1", "q1", "q1"],
+            "answer": ["yes", "yes", "no"],
+            "actual_tokens": [10, 10, 10],
+            "answer_tokens": [1, 1, 1],
+        }
+    )
+    path = tmp_path / "chunk.parquet"
+    pq.write_table(table, path)
+    cell = build.CellManifest(
+        family="doc_qa",
+        target_tokens=32_768,
+        split="train",
+        planned_tokens=3,
+        samples=3,
+        tokens=30,
+        answer_tokens_maximum=1,
+        subfamilies={},
+        out_of_band_rejects=0,
+        duplicate_rejects=0,
+        decon_manifests=[],
+        decon_hits=0,
+        decon_hits_by_eval={},
+        haystack_sources=[],
+        generator_git_sha="test",
+        vocab_version="v1",
+        chunks=[
+            build.ChunkRecord(
+                file=str(path),
+                chunk="doc_qa-32k-000",
+                index_offset=0,
+                samples=3,
+                tokens=30,
+                answer_tokens_maximum=1,
+                decon_hits=0,
+            )
+        ],
+    )
+
+    measurements = manifest.scan_columns([cell])
+
+    assert measurements.duplicates == {"doc_qa-32k": 1}
+    assert measurements.duplicate_ids == 0
