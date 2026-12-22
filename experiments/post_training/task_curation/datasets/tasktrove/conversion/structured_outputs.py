@@ -82,13 +82,14 @@ from pathlib import Path
 tests = Path(os.environ["VERIFYIT_TESTS_DIR"])
 workspace = Path(os.environ["VERIFYIT_WORKSPACE"])
 logs = Path(os.environ["VERIFYIT_LOGS_DIR"])
-verifyit_bin = str(Path(sys.executable).parent / "verifyit")
 
 
 def grade_component(name):
     output = logs / name
     subprocess.run([
-        verifyit_bin, str(tests / name / "verifier.toml"),
+        sys.executable, "-c",
+        "import sys; from verifyit.grade import main; sys.exit(main(sys.argv[1:]))",
+        str(tests / name / "verifier.toml"),
         "--workspace", str(workspace), "--logs-dir", str(output),
     ], check=True)
     return json.loads((output / "verdict.json").read_text())
