@@ -53,7 +53,13 @@ def _coerce(value: Any) -> Any:
 @click.command()
 @click.option("--app-id", default=DEFAULT_APP_ID, show_default=True)
 @click.option("--out", "out_path", required=True, type=click.Path(dir_okay=False))
-def main(app_id: str, out_path: str) -> None:
+@click.option(
+    "--include-revoked/--valid-only",
+    default=False,
+    show_default=True,
+    help="Carry revoked receipts too, so a wave can restore an ingest-time receipt it must honour.",
+)
+def main(app_id: str, out_path: str, include_revoked: bool) -> None:
     """Export the live app's Atlas v2 tables into ``--out``."""
     query = applet_query(DEFAULT_MARINA_URL, app_id)
 
@@ -65,6 +71,8 @@ def main(app_id: str, out_path: str) -> None:
     export: dict[str, list[dict[str, Any]]] = {}
     for table in _TABLES:
         where = _WHERE_CLAUSES.get(table)
+        if table == "atlas_v2_stage_receipts" and not include_revoked:
+            where = "revoked_at IS NULL"
         if table in ("atlas_v2_loads", "atlas_v2_load_sources"):
             where = f"load_id = '{load_id}'"
         clause = f" WHERE {where}" if where else ""

@@ -28,6 +28,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
 
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import BaseModel, ValidationError
 from rigging.filesystem.storage_path import StoragePath
@@ -81,6 +82,31 @@ GENERATOR_URL = (
     f"bb9f6d2f76424f8b516fe83f8026e52e466b0202341bb4ee7a9861e06277/{GENERATOR_ARCHIVE}"
 )
 GENERATOR_SHA256 = "7f17a3eddb13c015d7d4a755ed576a061df889faf9468bcc2cca334ebe9e0435"
+# The generator wheel's own PyPI metadata declares Apache-2.0 at exactly this version, so the
+# source carries its ingest-time license receipt rather than re-resolving it from a card.
+GENERATOR_LICENSE_RECEIPT = LicenseReceipt(
+    source_id="Reasoning Gym:reasoning_gym",
+    dataset_id=GENERATOR_URL,
+    revision=GENERATOR_SHA256,
+    resolved_at="2026-12-22T15:20:00+00:00",
+    resolver_version=LICENSE_RESOLVER_VERSION,
+    evidence=[
+        LicenseEvidence(
+            url=f"https://pypi.org/pypi/reasoning_gym/{GENERATOR_VERSION}/json",
+            kind="package_metadata",
+            sha256="6ae65002f674f8a25326a0f39721ac056e7a41cdc72f63528705fba6e3d041f5",
+            license_ids=["Apache-2.0"],
+            quoted_lines=[
+                'JSON /info/license_expression: "Apache-2.0"',
+                'JSON /info/classifiers: "License :: OSI Approved :: Apache Software License"',
+            ],
+            restrictive_terms=False,
+            unidentified_third_party_terms=False,
+        )
+    ],
+    bundled_third_party=False,
+    model_generated_outputs=False,
+)
 GENERATOR_ERROR_BYTES = 8192
 EXCLUDED_GENERATORS = (
     ("composite", "Orchestration constructor requires explicit component DatasetSpec configuration"),
@@ -397,6 +423,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.REASONING_GYM,
                 family="reasoning-gym",
+                license_receipt=GENERATOR_LICENSE_RECEIPT,
                 tags=("rlvr", "single-turn", "generator", "gym/reasoning_gym"),
             ),
             config=CurationRecipe(
