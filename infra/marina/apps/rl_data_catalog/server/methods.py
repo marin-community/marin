@@ -6,10 +6,10 @@
 import hashlib
 from typing import Any, Self
 
-from finestore.rl.status_taxonomy import SourceMethod
 from finestore.sft import DatasetVariantInput, SftEvidenceReference, SftPreparationReceipt, SftRecord, Sha256
 from pydantic import Field, model_validator
 
+from ._finestore_compat.status_taxonomy import SourceMethod
 from .source_identity import canonical_source_id
 
 

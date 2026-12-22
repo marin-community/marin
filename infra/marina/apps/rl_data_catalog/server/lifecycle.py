@@ -7,9 +7,10 @@ import logging
 from collections import Counter
 from typing import Any
 
-from finestore.rl.lifecycle import LifecycleRow
-from finestore.rl.status_taxonomy import DataRestriction, PendingStage, SourceStatus
 from pydantic import ValidationError
+
+from ._finestore_compat.lifecycle import LifecycleRow
+from ._finestore_compat.status_taxonomy import DataRestriction, PendingStage, SourceStatus
 
 LOGGER = logging.getLogger(__name__)
 

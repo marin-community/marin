@@ -20,8 +20,8 @@ import logging
 from enum import StrEnum
 from typing import Any, TypeVar
 
-from finestore.rl.curation import SourceUse
-from finestore.rl.status_taxonomy import (
+from ._finestore_compat.curation import SourceUse
+from ._finestore_compat.status_taxonomy import (
     ExclusionReason,
     PendingReason,
     PendingStage,

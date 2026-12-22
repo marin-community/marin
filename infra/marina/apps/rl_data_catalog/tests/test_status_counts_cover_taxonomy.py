@@ -9,7 +9,6 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from finestore.rl.status_taxonomy import SourceStatus
 from marina.db import UrlDatabase, engine_for
 from sqlalchemy import Engine, text
 
@@ -20,6 +19,7 @@ from infra.marina.apps.rl_data_catalog.server.atlas_v2_bridge import (
     overlay_v2_sources_payload,
     v2_status_counts,
 )
+from infra.marina.apps.rl_data_catalog.server.typed_status import SourceStatus
 
 APP = "status_counts_atlas"
 LOAD_ID = "load-status-counts"
@@ -27,6 +27,11 @@ BASELINE_LOAD_ID = "load-status-counts-baseline"
 MAIN_COMMIT = "c" * 40
 RUN_ID = str(uuid4())
 TAXONOMY_STATUSES = frozenset(status.value for status in SourceStatus)
+"""The status set the app counts, which is what these assertions cover.
+
+Read from the app's own taxonomy module: a runtime whose installed finestore
+predates this branch's status taxonomy still serves the complete status set.
+"""
 EXPECTED_COUNTS = {
     "Available": 2,
     "Drifted": 1,

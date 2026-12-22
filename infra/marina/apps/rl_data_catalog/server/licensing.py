@@ -7,9 +7,8 @@ import json
 from functools import cache
 from typing import Any
 
-from finestore.rl.licenses import LicenseBan, LicenseReceipt
-from finestore.rl.status_taxonomy import ExclusionClaim, ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
-
+from ._finestore_compat.licenses import LicenseBan, LicenseReceipt
+from ._finestore_compat.status_taxonomy import ExclusionClaim, ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
 from .license_registry import LICENSE_BANS
 from .publication_scope import PUBLICATION_SCOPE_VERSION, publication_scope_decision
 

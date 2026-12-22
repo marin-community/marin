@@ -6,11 +6,11 @@
 import hashlib
 from typing import Any
 
-from finestore.rl.licenses import LicenseDecisionKind, LicenseReceipt, require_license
-from finestore.rl.status_taxonomy import ExclusionReason
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from ._finestore_compat.licenses import LicenseDecisionKind, LicenseReceipt, require_license
+from ._finestore_compat.status_taxonomy import ExclusionReason
 from .licensing import declaration_license_ban
 from .restrictions import (
     declaration_restriction,

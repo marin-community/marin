@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any
 
-from finestore.rl.curation import (
+from ._finestore_compat.curation import (
     AssessmentItem,
     AssessmentPopulation,
     JudgmentStatus,

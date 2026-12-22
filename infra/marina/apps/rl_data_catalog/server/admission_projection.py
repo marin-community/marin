@@ -6,8 +6,10 @@
 from enum import StrEnum
 from typing import Annotated, Any
 
-from finestore.rl.curation import NoOracleStaticRetentionEvidence
-from finestore.rl.status_taxonomy import (
+from pydantic import BaseModel, Field, ValidationError
+
+from ._finestore_compat.curation import NoOracleStaticRetentionEvidence
+from ._finestore_compat.status_taxonomy import (
     ExclusionClaim,
     ExclusionEvidence,
     ExclusionEvidenceKind,
@@ -16,8 +18,6 @@ from finestore.rl.status_taxonomy import (
     PendingReason,
     PendingStage,
 )
-from pydantic import BaseModel, Field, ValidationError
-
 from .filtration import filtration
 from .source_counts import SourceCountEvidence
 

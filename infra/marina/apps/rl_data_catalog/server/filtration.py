@@ -5,7 +5,7 @@
 
 from typing import Any
 
-from finestore.rl.curation import (
+from ._finestore_compat.curation import (
     DatasetRelease,
     NoOracleExecutabilityPolicy,
     NoOracleStaticRetentionEvidence,
@@ -13,8 +13,7 @@ from finestore.rl.curation import (
     OraclePendingExclusionReason,
     OracleValidation,
 )
-from finestore.rl.curation import QualifiedSourceDeclaration as SourceDeclaration
-
+from ._finestore_compat.curation import QualifiedSourceDeclaration as SourceDeclaration
 from .admission import (
     require_content_result,
     require_lexical_qualification,

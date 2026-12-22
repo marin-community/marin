@@ -9,8 +9,6 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
-from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT, Confidence, Defect, ReferenceStatus, Verdict
-from finestore.rl.status_taxonomy import taxonomy_tables
 from marina.applets import AppletServices
 from shellbox.requirements import MachineRequirements
 from sqlalchemy import text
@@ -18,6 +16,8 @@ from sqlalchemy.engine import Connection
 from taskcompendium.source_fingerprints import DuplicateReview
 
 from ..migrate import apply_migrations  # noqa: TID252
+from ._finestore_compat.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT, Confidence, Defect, ReferenceStatus, Verdict
+from ._finestore_compat.status_taxonomy import taxonomy_tables
 from .admission_projection import available_filtration
 from .atlas_v2_bridge import (
     active_v2_load,

@@ -15,10 +15,10 @@ import json
 from functools import cache
 from typing import Any
 
-from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import BaseModel, ConfigDict
 
 from . import restriction_registry
+from ._finestore_compat.status_taxonomy import DataRestriction
 from .restriction_registry import restriction_registry_version
 
 PRIVATE_TEXT_MARKER = "Private data: content is not displayed."

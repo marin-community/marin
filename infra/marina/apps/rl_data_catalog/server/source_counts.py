@@ -5,8 +5,9 @@
 
 from typing import Literal
 
-from finestore.rl.curation import ActorCensusInput, ContentEvidenceReference, SourceUse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from ._finestore_compat.curation import ActorCensusInput, ContentEvidenceReference, SourceUse
 
 ACTORLESS_POLICY_SHA256 = "b02c3b3565e4baee24092fd6faa5c24da54c8712576f6a16e2b979e9e22da118"
 NO_ORACLE_POLICY_SHA256 = "028c7dfbc7800350eb6bf1ccb2be61b1810447f3d7fb76596318764c0e2f3953"

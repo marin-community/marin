@@ -13,10 +13,10 @@ from functools import partial
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
-from finestore.rl.status_taxonomy import DataRestriction
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
+from ._finestore_compat.status_taxonomy import DataRestriction
 from .catalog_text import display_catalog_value
 from .content_access import content_is_withheld, content_marker
 from .restrictions import (

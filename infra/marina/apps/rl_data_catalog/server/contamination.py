@@ -6,8 +6,7 @@
 from enum import StrEnum
 from typing import Any
 
-from finestore.rl.curation import DeconReceiptStatus, LexicalContaminationEvidence, SourceUse
-
+from ._finestore_compat.curation import DeconReceiptStatus, LexicalContaminationEvidence, SourceUse
 from .quality import intended_use
 
 

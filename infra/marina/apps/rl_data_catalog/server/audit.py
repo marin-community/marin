@@ -16,12 +16,12 @@ import math
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from finestore.rl.curation import Defect, Verdict
 from pydantic import BaseModel, Field
 from rigging.server_auth import VerifiedIdentity, get_verified_identity
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
+from ._finestore_compat.curation import Defect, Verdict
 from .content_access import content_is_withheld, current_source_declaration
 from .restrictions import (
     redact_text,

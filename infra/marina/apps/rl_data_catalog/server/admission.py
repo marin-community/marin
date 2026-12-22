@@ -10,7 +10,7 @@ backend survey shape by its string labels.
 
 from collections.abc import Mapping
 
-from finestore.rl.curation import (
+from ._finestore_compat.curation import (
     ActorCensusInput,
     CurationSummary,
     DeconReceiptStatus,
@@ -23,12 +23,11 @@ from finestore.rl.curation import (
     consumer_decision_status,
     require_decontamination,
 )
-from finestore.rl.curation import (
+from ._finestore_compat.curation import (
     QualifiedSourceDeclaration as SourceDeclaration,
 )
-from finestore.rl.licenses import require_license
-from finestore.rl.status_taxonomy import ExclusionReason
-
+from ._finestore_compat.licenses import require_license
+from ._finestore_compat.status_taxonomy import ExclusionReason
 from .consumer_evidence import CONSUMER_RUNTIME_COMMIT
 from .licensing import require_unbanned, source_license_ban
 

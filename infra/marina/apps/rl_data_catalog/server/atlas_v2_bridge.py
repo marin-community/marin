@@ -7,11 +7,11 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
-from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES, SourceStatus
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
+from ._finestore_compat.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from ._finestore_compat.status_taxonomy import USABLE_SOURCE_STATUSES, SourceStatus
 from .quality import SAMPLE_MAX_MISSING_FRACTION
 
 ATLAS_V2_SCHEMA_SQL = """
