@@ -188,6 +188,14 @@ def _classify_start_probe_error(message: str) -> str:
     return "start_error"
 
 
+def _probe_failure_text(error: BaseException) -> str:
+    """Provider message plus the Shellbox failure identity, so the cause survives into the receipt."""
+    failure = getattr(error, "failure", None)
+    if failure is None:
+        return str(error)
+    return f"{error}: {failure.model_dump_json()}"
+
+
 class DaytonaStartProber:
     """Measure the admitted Daytona machine through Shellbox and TaskCompendium setup."""
 
@@ -236,15 +244,16 @@ class DaytonaStartProber:
                 error=str(error) or "Daytona startup exceeded the declared timeout",
             )
         except (RuntimeError, UnsupportedMachineSpec) as error:
-            failure_class = _classify_start_probe_error(str(error))
+            detail = _probe_failure_text(error)
+            failure_class = _classify_start_probe_error(detail)
             if failure_class == "start_error" and not isinstance(error, UnsupportedMachineSpec):
-                raise
+                raise RuntimeError(detail) from error
             return replace(
                 result,
                 status="start_failed",
                 startup_seconds=self._clock() - started,
                 failure_class=failure_class,
-                error=str(error),
+                error=detail,
             )
         finally:
             if machine is not None:
