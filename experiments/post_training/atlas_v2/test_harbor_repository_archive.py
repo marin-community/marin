@@ -9,6 +9,7 @@ from uuid import uuid4
 import fsspec
 import pytest
 
+from experiments.post_training.atlas_v2.adapters.main_converter import _row_hooks, _unwrap_curation_recipe
 from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
 from experiments.post_training.atlas_v2.adapters.source_specs import convert_rl_data_source
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
@@ -17,6 +18,7 @@ from experiments.post_training.atlas_v2.stages import archive as archive_module
 from experiments.post_training.atlas_v2.stages.archive import run_archive
 from experiments.post_training.atlas_v2.stages.convert import _discover_matching_files
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher, run_license_check
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource
 from experiments.post_training.task_curation.sources import all_sources
 
 HARBOR_REPOSITORY_SOURCE = "Harbor:swebench-science-pi-xhigh"
@@ -119,3 +121,15 @@ def test_harbor_conversion_accepts_one_package_archive_per_task():
     discovered = _discover_matching_files(manifest, SourceFormat.HARBOR)
 
     assert [entry["relpath"] for entry in discovered] == ["tasks/task_001.tar.gz", "task.json"]
+
+
+def test_a_harbor_package_source_declares_no_row_select_or_decode_hooks():
+    """Its rows are packages, so the converter must not reach for the row-per-record hooks it lacks."""
+    package_recipe = _unwrap_curation_recipe(all_sources()[HARBOR_REPOSITORY_SOURCE].config)
+    assert isinstance(package_recipe, CurationRecipe)
+    assert isinstance(package_recipe.dataset, HarborRepoSource)
+    assert _row_hooks(package_recipe.dataset) == (None, None)
+
+    row_recipe = _unwrap_curation_recipe(all_sources()["lm-eval:gsm8k_cot"].config)
+    assert isinstance(row_recipe, CurationRecipe)
+    assert _row_hooks(row_recipe.dataset) == (row_recipe.dataset.select, row_recipe.dataset.decode)

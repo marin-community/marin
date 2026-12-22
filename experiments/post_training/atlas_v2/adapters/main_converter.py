@@ -68,6 +68,9 @@ from experiments.post_training.task_curation.images.build import compile_lock, r
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     Environment,
+    HarborArchiveSource,
+    HarborHubSource,
+    HarborRepoSource,
     HfSource,
     Placement,
     UrlSource,
@@ -114,9 +117,13 @@ def _ensure_lock_materialized(grader: Environment, lock_url: str) -> None:
 
 _PREBUILT_DOCKERFILE_IMAGES: dict[str, str] = {
     # nemotron_ultra/lean.Dockerfile (LEAN_TOOLCHAIN=leanprover/lean4:v4.12.0, built at edd4c3a560)
-    "3dfd0279e4d73a91": "ghcr.io/marin-community/rollout-images@sha256:e837693d946a154e2d8d31d450f1631c1c5b288428ed0b6efcb8406938a4c834",
+    "3dfd0279e4d73a91": (
+        "ghcr.io/marin-community/rollout-images@sha256:e837693d946a154e2d8d31d450f1631c1c5b288428ed0b6efcb8406938a4c834"
+    ),
     # lean/lean.Dockerfile (LEAN_TOOLCHAIN=leanprover/lean4:v4.34.1, built at ca147c474f)
-    "a3949bb04754fe61": "ghcr.io/marin-community/rollout-images@sha256:f6a9282ebf0b853e36a2509cc338126a6a8f843e8101eab28c4169033ff9badb",
+    "a3949bb04754fe61": (
+        "ghcr.io/marin-community/rollout-images@sha256:f6a9282ebf0b853e36a2509cc338126a6a8f843e8101eab28c4169033ff9badb"
+    ),
 }
 
 
@@ -187,6 +194,13 @@ def _materialize_recipe_inputs(recipe: CurationRecipe, base_dir: Path) -> dict[s
     return materialized
 
 
+def _row_hooks(recipe_source):
+    """The row select/decode hooks of a row-per-record source; a Harbor package source reads packages."""
+    if isinstance(recipe_source, (HarborRepoSource, HarborHubSource, HarborArchiveSource)):
+        return None, None
+    return recipe_source.select, recipe_source.decode
+
+
 def _convert_rows_with_context(
     *,
     source: RlDataSource[Any],
@@ -197,8 +211,7 @@ def _convert_rows_with_context(
     importer_revision: str,
 ) -> ConversionResult:
     dataset_name = recipe.dataset.name if recipe.dataset is not None else source.info.upstream_dataset
-    select_fn = recipe.dataset.select if recipe.dataset is not None else None
-    decode_fn = recipe.dataset.decode if recipe.dataset is not None else None
+    select_fn, decode_fn = _row_hooks(recipe.dataset) if recipe.dataset is not None else (None, None)
 
     tasks: list[TaskSpec] = []
     rejections: Counter[str] = Counter()
@@ -318,11 +331,19 @@ def _bake_calibforge_init_deps(tc_spec: TaskCompendiumSpec) -> tuple[TaskCompend
     baked_run = " && ".join(baked_cmds)
     new_df = f"{df_text}\nRUN mkdir -p /app && {baked_run}\n"
     df_files[df_idx] = df_res.model_copy(
-        update={"source": df_res.source.model_copy(update={"content_base64": base64.b64encode(new_df.encode("utf-8")).decode("ascii")})}
+        update={
+            "source": df_res.source.model_copy(
+                update={"content_base64": base64.b64encode(new_df.encode("utf-8")).decode("ascii")}
+            )
+        }
     )
     new_sh = "\n".join(kept_lines) + "\n"
     all_res[init_idx] = init_res.model_copy(
-        update={"source": init_res.source.model_copy(update={"content_base64": base64.b64encode(new_sh.encode("utf-8")).decode("ascii")})}
+        update={
+            "source": init_res.source.model_copy(
+                update={"content_base64": base64.b64encode(new_sh.encode("utf-8")).decode("ascii")}
+            )
+        }
     )
     new_spec = tc_spec.model_copy(
         update={
@@ -458,8 +479,12 @@ class MainRecipeRowConverter:
                 local_file.write_bytes(raw_bytes)
                 if has_parts and isinstance(recipe.source, UrlSource) and recipe.source.parts is not None:
                     parts = recipe.source.parts
-                    def _run_part(part_idx: int) -> list[tuple[int, Mapping[str, Any]]]:
-                        return list(parts(StoragePath(str(local_file)), ctx, part_idx, None))
+
+                    def _run_part(
+                        part_idx: int, _parts=parts, _local_file=local_file
+                    ) -> list[tuple[int, Mapping[str, Any]]]:
+                        return list(_parts(StoragePath(str(_local_file)), ctx, part_idx, None))
+
                     with ThreadPoolExecutor(max_workers=min(8, max(1, parts.count))) as pool:
                         indexed: list[tuple[int, Mapping[str, Any]]] = []
                         for chunk in pool.map(_run_part, range(parts.count)):
