@@ -487,9 +487,10 @@ class SourceDrift:
     def from_dict(cls, payload: Mapping[str, Any]) -> "SourceDrift":
         detected_at = payload["detected_at"]
         return cls(
-            entry_stage=StageName(payload["entry_stage"]),
+            entry_stage=_entry_stage(payload),
             changed_components=tuple(
-                DriftComponent(str(component)) for component in payload.get("changed_components") or ()
+                DriftComponent(str(component))
+                for component in payload.get("changed_components") or payload.get("components") or ()
             ),
             old_digests=_digests_from(payload.get("old_digests")),
             new_digests=_digests_from(payload.get("new_digests")),
@@ -514,6 +515,21 @@ class SourceDrift:
             spec_commit_sha=later.spec_commit_sha,
             detected_at=later.detected_at,
         )
+
+
+def _entry_stage(payload: Mapping[str, Any]) -> StageName:
+    """The recorded entry stage, or the earliest stage a drift record says it revoked.
+
+    Live catalogs carry both drift payloads: one names the entry stage directly, the other
+    lists the revoked stages, whose first per-source stage is that same entry stage.
+    """
+    entry_stage = payload.get("entry_stage")
+    if entry_stage:
+        return StageName(str(entry_stage))
+    revoked = payload.get("revoked_stages") or ()
+    if not revoked:
+        raise ValueError("A drift record names neither an entry stage nor revoked stages")
+    return min((StageName(str(stage)) for stage in revoked), key=PER_SOURCE_STAGES.index)
 
 
 def _digests_from(payload: Mapping[str, Any] | None) -> "RegistryDigests | None":
