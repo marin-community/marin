@@ -11,6 +11,7 @@ back to S3 after every source so the QC/Phase-2 job can pick the wave up.
 """
 
 import json
+import logging
 import os
 import time
 import traceback
@@ -98,6 +99,7 @@ class _CappedControlExecutor:
 @click.option("--worker-branch", required=True)
 @click.option("--max-sandboxes", default=8, show_default=True, type=int)
 @click.option("--stop-after", default="runtime_check", show_default=True)
+@click.option("--log-level", default="WARNING", show_default=True, help="Root logging level for stage diagnostics.")
 def main(
     batch_name: str,
     base_db_uri: str,
@@ -109,8 +111,10 @@ def main(
     worker_branch: str,
     max_sandboxes: int,
     stop_after: str,
+    log_level: str,
 ) -> None:
     """Ingest one wave's sources from the base DB up to ``--stop-after``."""
+    logging.basicConfig(level=log_level, format="%(levelname)s %(name)s %(message)s")
     configure_coreweave_s3()
     iris_job_id = os.environ.get("IRIS_JOB_ID")
     workdir = Path(f"/tmp/{batch_name}")
