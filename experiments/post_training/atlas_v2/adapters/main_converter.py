@@ -3,7 +3,9 @@
 
 """Bridge reusing CurationRecipe converters and taskcompendium/verifyit graders."""
 
+import base64
 import hashlib
+import re
 import shutil
 import urllib.request
 from collections import Counter
@@ -282,6 +284,57 @@ def convert_raw_rows_with_main_recipe(
         )
 
 
+_CALIBFORGE_NET_LINE_RE = re.compile(r"^\(cd\s+\S+\s+&&\s+.*(?:\b(?:apt-get|pip|pip3)\b|/var/lib/apt/lists)")
+
+
+def _bake_calibforge_init_deps(tc_spec: TaskCompendiumSpec) -> tuple[TaskCompendiumSpec, bool]:
+    """Move apt-get/pip network lines from calibforge-initialize.sh into docker_build Dockerfile."""
+    env = tc_spec.environment_requirements
+    if env is None or env.docker_build is None:
+        return tc_spec, False
+    all_res = list(tc_spec.resources.all or ())
+    init_idx = next((i for i, r in enumerate(all_res) if "calibforge-initialize.sh" in r.path), None)
+    if init_idx is None:
+        return tc_spec, False
+    init_res = all_res[init_idx]
+    sh_text = base64.b64decode(init_res.source.content_base64).decode("utf-8")
+    kept_lines: list[str] = []
+    baked_cmds: list[str] = []
+    for line in sh_text.splitlines():
+        stripped = line.strip()
+        if _CALIBFORGE_NET_LINE_RE.match(stripped):
+            baked_cmds.append(stripped)
+        else:
+            kept_lines.append(line)
+    if not baked_cmds:
+        return tc_spec, False
+
+    df_files = list(env.docker_build.files)
+    df_idx = next((i for i, f in enumerate(df_files) if f.path == "Dockerfile"), None)
+    if df_idx is None:
+        return tc_spec, False
+    df_res = df_files[df_idx]
+    df_text = base64.b64decode(df_res.source.content_base64).decode("utf-8").rstrip("\n")
+    baked_run = " && ".join(baked_cmds)
+    new_df = f"{df_text}\nRUN {baked_run}\n"
+    df_files[df_idx] = df_res.model_copy(
+        update={"source": df_res.source.model_copy(update={"content_base64": base64.b64encode(new_df.encode("utf-8")).decode("ascii")})}
+    )
+    new_sh = "\n".join(kept_lines) + "\n"
+    all_res[init_idx] = init_res.model_copy(
+        update={"source": init_res.source.model_copy(update={"content_base64": base64.b64encode(new_sh.encode("utf-8")).decode("ascii")})}
+    )
+    new_spec = tc_spec.model_copy(
+        update={
+            "environment_requirements": env.model_copy(
+                update={"docker_build": env.docker_build.model_copy(update={"files": tuple(df_files)})}
+            ),
+            "resources": tc_spec.resources.model_copy(update={"all": tuple(all_res)}),
+        }
+    )
+    return new_spec, True
+
+
 def convert_prebuilt_cohort_rows(
     *,
     source: RlDataSource[Any],
@@ -301,8 +354,17 @@ def convert_prebuilt_cohort_rows(
             tc_spec = TaskCompendiumSpec.model_validate(raw_spec)
         else:
             raise ValueError(f"PrebuiltCohort row missing {TASK_SPEC_COLUMN!r} for {source.info.id!r}")
+        rewritten_calibforge = False
+        if source.info.id == "TaskTrove:smartie-calibforge-rebuilt-v1":
+            tc_spec, rewritten_calibforge = _bake_calibforge_init_deps(tc_spec)
         grader_type = _classify_grader_type(tc_spec)
         golden = reference_reply(tc_spec)
+        task_meta: dict[str, Any] = {
+            "source_id": source.info.id,
+            "dataset": cohort.repo,
+        }
+        if rewritten_calibforge:
+            task_meta["env_rewrite"] = "baked_calibforge_initialize_network_deps_into_docker_build"
         tasks.append(
             TaskSpec(
                 task_id=tc_spec.id,
@@ -316,10 +378,7 @@ def convert_prebuilt_cohort_rows(
                 },
                 intended_use=intended_use,
                 has_golden_control=golden is not None,
-                metadata={
-                    "source_id": source.info.id,
-                    "dataset": cohort.repo,
-                },
+                metadata=task_meta,
             )
         )
     return ConversionResult(tasks=tasks, raw_rows=len(rows), rejection_reasons={})

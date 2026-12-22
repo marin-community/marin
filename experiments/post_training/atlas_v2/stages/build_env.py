@@ -8,6 +8,7 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Protocol
@@ -837,16 +838,22 @@ def _build_and_partition_envs(
     return _PartitionedEnvBuilds(all_results=all_results, ready=ready, failed=failed)
 
 
+MAX_START_PROBES = 32
+
+
 def _probe_admitted_targets(
     targets: Sequence[BackendStartTarget],
     *,
     prober: BackendStartProber,
 ) -> list[BackendStartProbeResult]:
-    results: list[BackendStartProbeResult] = []
-    for target in targets:
+    ordered = sorted(targets, key=lambda t: t.signature_digest)
+    to_probe = ordered[:MAX_START_PROBES]
+    skipped = ordered[MAX_START_PROBES:]
+
+    def _probe_one(target: BackendStartTarget) -> BackendStartProbeResult:
         res = prober.probe_start(target)
         if res.status == "ready" and res.declared_startup_timeout < res.startup_seconds * STARTUP_TIMEOUT_SAFETY_FACTOR:
-            res = BackendStartProbeResult(
+            return BackendStartProbeResult(
                 signature_digest=res.signature_digest,
                 image=res.image,
                 backend=res.backend,
@@ -861,7 +868,11 @@ def _probe_admitted_targets(
                     f"1.5x measured startup={res.startup_seconds}"
                 ),
             )
-        results.append(res)
+        return res
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(to_probe)))) as pool:
+        results = list(pool.map(_probe_one, to_probe))
+    results.extend(BackendStartProbeResult.unprobed(target) for target in skipped)
     return results
 
 
