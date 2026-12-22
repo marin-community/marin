@@ -49,7 +49,6 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.controls import (
     answer_reply,
-    control_machine_spec,
     controls_identity,
     reference_reply,
     run_controls,
@@ -80,6 +79,8 @@ class ImageMachine(ShellboxMachine):
     machine: Machine
     image: str
     storage_mb: int | None
+    network: NetworkPolicy
+    offline_after_setup: bool
     uploads: list[str] = field(default_factory=list)
 
     async def run(self, command: Command) -> Result:
@@ -102,14 +103,20 @@ class ImageMachine(ShellboxMachine):
 
 @dataclass
 class RecordingImages(DockerMachineFactory):
-    """Fresh ShellSim machines, each recording the image it stands in for."""
+    """Fresh ShellSim machines, each recording the image and network policy it stands in for."""
 
     backend = Backend.DOCKER
     created: list[ImageMachine] = field(default_factory=list)
 
     async def create(self, spec: MachineSpec) -> ImageMachine:
         assert isinstance(spec.source, DockerImage | RegistryImage)
-        machine = ImageMachine(await ShellSimImages().create(spec), spec.source.reference, spec.storage_mb)
+        machine = ImageMachine(
+            await ShellSimImages().create(spec),
+            spec.source.reference,
+            spec.storage_mb,
+            spec.network,
+            spec.offline_after_setup,
+        )
         self.created.append(machine)
         return machine
 
@@ -349,6 +356,7 @@ def _collecting_workspace_task(
     *,
     script: bytes = b'test "$(cat /collected/state.txt)" = solved\n',
     setup_commands: tuple[str, ...] = ("cp /data/initial.txt /workspace/state.txt",),
+    grader_network: NetworkPolicy = NetworkPolicy.DENY,
 ) -> TaskSpec:
     """A workspace task whose separate grader collects a state file generated on the agent machine."""
     agent_env = EnvironmentRequirements(
@@ -361,6 +369,7 @@ def _collecting_workspace_task(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=GRADER_IMAGE,
         working_directory="/app",
+        network=grader_network,
     )
     task = in_process_task("numeric").model_copy(
         update={
@@ -537,13 +546,14 @@ def test_task_machine_empty_control_reports_setup_failure_and_unavailable_machin
     }
 
 
-def test_controls_run_a_grader_that_declares_network_access_under_its_declared_policy():
-    image = {"docker_image": "fixture@sha256:" + "a" * 64, "command_semantics": CommandSemantics.LINUX_PROCESS}
-    online = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW)
+def test_a_control_runs_its_grader_on_a_machine_that_has_the_declared_network():
+    """A grader that declares network access is graded on a machine that has it, not merely a copied spec."""
+    online = RecordingImages()
+    task = _collecting_workspace_task(grader_network=NetworkPolicy.ALLOW)
+    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
 
-    spec = control_machine_spec(online, Controls())
+    assert checks(task, controls, ShellboxContext((online,))) == {"golden": PASS}
 
-    assert spec.network is NetworkPolicy.ALLOW and not spec.offline_after_setup
-    setup_only = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW, offline_after_setup=True)
-    spec = control_machine_spec(setup_only, Controls())
-    assert spec.offline_after_setup and spec.network is NetworkPolicy.ALLOW
+    by_image = {machine.image: machine.network for machine in online.created}
+    assert by_image[GRADER_IMAGE] is NetworkPolicy.ALLOW
+    assert by_image[AGENT_IMAGE] is NetworkPolicy.DENY

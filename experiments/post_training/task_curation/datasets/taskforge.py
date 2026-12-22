@@ -41,7 +41,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "4"
+CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
@@ -51,6 +51,26 @@ UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
 MISSING_GOLDEN = "missing_golden_control"
 JUDGE_GRADED = "judge_graded"
+UNPULLABLE_IMAGE = "unpullable_image"
+"""A task whose image lives on a registry the provider cannot pull. ``envreg.*.coreweave.app``
+images are authored inside a CoreWeave cluster; Daytona's builder has no route to them, so
+``build_env`` fails snapshot creation for the whole source. Only registries every provider can
+reach are admitted."""
+PUBLIC_REGISTRIES = frozenset(
+    {
+        "docker.io",
+        "index.docker.io",
+        "registry-1.docker.io",
+        "ghcr.io",
+        "quay.io",
+        "gcr.io",
+        "public.ecr.aws",
+        "cr.hf.co",
+        "mcr.microsoft.com",
+        "nvcr.io",
+        "registry.k8s.io",
+    }
+)
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
@@ -69,10 +89,28 @@ def _unbuildable_golden(task: TaskSpec) -> str | None:
     return None
 
 
+def _unpullable_image(task: TaskSpec) -> str | None:
+    """Why the task's declared image cannot be pulled by a provider builder, or ``None``."""
+    reference = task.environment_requirements.docker_image
+    if not reference:
+        return None
+    host, separator, _ = reference.partition("/")
+    if not separator or ("." not in host and ":" not in host and host != "localhost"):
+        return None
+    if host in PUBLIC_REGISTRIES:
+        return None
+    return f"image {reference!r} names registry {host!r}, which the provider's builder cannot pull"
+
+
 def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection:
     reason = missing_environment(task)
     if reason is not None:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=NO_ENVIRONMENT, detail=f"{task.id}: {reason}")
+    image_reason = _unpullable_image(task)
+    if image_reason is not None:
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED, reason=UNPULLABLE_IMAGE, detail=f"{task.id}: {image_reason}"
+        )
     if grades_with_judge(task.grader):
         return ImportRejection(
             kind=ImportFailureKind.UNSUPPORTED, reason=JUDGE_GRADED, detail=f"{task.id}: grading needs an LLM judge"

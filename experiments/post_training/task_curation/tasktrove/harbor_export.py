@@ -64,7 +64,9 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
     TASKTROVE_REPO,
     TEST_SH,
 )
-from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import VERIFYIT_CONTEXT
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import (
+    is_verifyit_context_path,
+)
 from experiments.post_training.task_curation.tasktrove.source_images import ARC_SOURCES, PYTEST_ENV, source_actor_build
 
 
@@ -405,7 +407,7 @@ def harbor_payload(
             if (
                 environment_mode == VerifierEnvironmentMode.SHARED
                 and resource.path != "Dockerfile"
-                and not resource.path.startswith(VERIFYIT_CONTEXT + "/")
+                and not is_verifyit_context_path(resource.path)
             ):
                 continue
             name = "environment/" + resource.path

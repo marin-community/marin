@@ -27,7 +27,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
     TaskFiles,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import (
-    VERIFYIT_CONTEXT,
+    is_verifyit_context_path,
     verifyit_build_context,
 )
 
@@ -52,7 +52,8 @@ def repository_build_task(
     """Keep the legacy actor recipe and declare a fresh workspace grading environment."""
     original_dockerfile = files.text(DOCKERFILE)
     if any(
-        resource.path.removeprefix("environment/").startswith((VERIFYIT_CONTEXT, PUBLIC_CONTEXT, REPOSITORY_SETUP))
+        is_verifyit_context_path(resource.path.removeprefix("environment/"))
+        or resource.path.removeprefix("environment/").startswith((PUBLIC_CONTEXT, REPOSITORY_SETUP))
         for resource in task.resources.oracle
         if resource.path.startswith("environment/")
     ):

@@ -24,6 +24,7 @@ from experiments.post_training.task_curation.datasets.taskforge import (
     MISSING_GOLDEN,
     NO_ENVIRONMENT,
     UNBUILDABLE_GOLDEN,
+    UNPULLABLE_IMAGE,
     sources,
 )
 from lib.taskcompendium.tests.pipeline_stages import ShellSimImages, script_graded
@@ -150,6 +151,29 @@ def test_a_task_without_a_buildable_golden_control_is_rejected(task, kind, reaso
 
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (kind, reason)
+
+
+@pytest.mark.parametrize(
+    ("image", "kept"),
+    [
+        ("python@sha256:" + "e" * 64, True),
+        ("docker.io/library/python@sha256:" + "b" * 64, True),
+        ("ghcr.io/org/task-image@sha256:" + "c" * 64, True),
+        ("envreg.208261-marin-gpu.coreweave.app/capability-infra/taskforge-authored@sha256:" + "d" * 64, False),
+    ],
+)
+def test_a_task_whose_image_is_on_an_unreachable_registry_is_rejected(image, kept):
+    task = file_task(solve=b"printf 7 > /app/solution.txt\n").model_copy(
+        update={"environment_requirements": AGENT_ENVIRONMENT.model_copy(update={"docker_image": image})}
+    )
+
+    result = converted(CANONICAL_RELEASE, task)
+
+    if kept:
+        assert not isinstance(result, ImportRejection)
+    else:
+        assert isinstance(result, ImportRejection)
+        assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, UNPULLABLE_IMAGE)
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
