@@ -43,6 +43,7 @@ from .content_access import (
 from .contract_selection import contract_registry_key
 from .curriculum import register_curriculum_routes, source_coverage
 from .daytona import daytona
+from .dedup import SourceDedupCounts, dedup_source_counts, dedup_status_fields
 from .derived_contract import contract_projection, contract_records
 from .difficulty import difficulty_records, difficulty_summary, table_difficulty
 from .difficulty_coverage import difficulty_coverage
@@ -447,6 +448,20 @@ def assessment_item_filters(
     return (f" AND {' AND '.join(clauses)}" if clauses else ""), parameters
 
 
+def _with_dedup_counts(payload: dict[str, Any], counts: dict[str, SourceDedupCounts]) -> dict[str, Any]:
+    """Add each source's unique and duplicate task counts, reporting an unsnapshotted source as unknown."""
+
+    def served(source: dict[str, Any]) -> dict[str, Any]:
+        row = counts.get(str(source.get("id")))
+        return {
+            **source,
+            "unique_task_count": row.unique_task_count if row is not None else None,
+            "duplicate_task_count": row.duplicate_task_count if row is not None else None,
+        }
+
+    return {**payload, "sources": [served(source) for source in payload.get("sources") or []]}
+
+
 def create_api(services: AppletServices) -> FastAPI:
     api = FastAPI()
     engine = services.engine()
@@ -670,7 +685,8 @@ def create_api(services: AppletServices) -> FastAPI:
                 "counts": lifecycle["counts"],
             }
             if v2_load is not None:
-                return overlay_v2_sources_payload(connection, v2_load, payload, lifecycle_rows=lifecycle_rows)
+                served = overlay_v2_sources_payload(connection, v2_load, payload, lifecycle_rows=lifecycle_rows)
+                return _with_dedup_counts(served, dedup_source_counts(connection, metadata["load_id"]))
         # A concurrent input change must not leave a cached mixture of versions.
         # Store at most one payload per projection; HTTP headers are never cached.
         if final_key == input_key:
@@ -1254,10 +1270,23 @@ def create_api(services: AppletServices) -> FastAPI:
                 raise HTTPException(404, "Atlas v2 status unavailable (legacy catalog active)")
             raw_actions = v2_load["open_action_items_json"]
             actions = json.loads(raw_actions) if isinstance(raw_actions, str) else list(raw_actions or [])
+            dedup = dedup_status_fields(connection, str(v2_load["load_id"]))
             return {
                 "load_id": v2_load["load_id"],
                 "status_counts": v2_status_counts(v2_load),
-                "total_tasks": v2_load["total_tasks"],
+                # A load with a dedup snapshot reports its unique task count as the total and
+                # keeps the raw count beside it; a load without one reports the raw count.
+                **(
+                    dedup.to_json()
+                    if dedup is not None
+                    else {
+                        "total_tasks": v2_load["total_tasks"],
+                        "raw_total_tasks": v2_load["total_tasks"],
+                        "duplicate_tasks_exact": None,
+                        "duplicate_tasks_subset": None,
+                        "dedup_map_uri": None,
+                    }
+                ),
                 "open_action_list": actions,
             }
 
