@@ -12,6 +12,7 @@ def test_decon_text_stream_normalizes_latex_nfkc_and_punctuation():
     assert decon_text_stream("**What is $\\frac{1}{3}$ of 12?**") == "whatis13of12"
     assert decon_text_stream("\uff31\uff11: \uff21") == "q1a"
     assert decon_text_stream("\u0391\u03a3") == "\u03b1\u03c2"
+    assert decon_text_stream("\u0391\u03a3.\u0391") == "\u03b1\u03c3\u03b1"
     assert decon_text_stream("\u0b47\u0b3e\u05b0") == ""
 
 
@@ -24,6 +25,14 @@ def test_decon_window_hashes_and_key_table_scan_readings():
 
     table = DeconKeyTable(pa.array([key_hash], type=pa.uint64()))
     assert table.found(hashes) == [0]
+    # Null slot whose underlying Arrow buffer still holds `key_hash` must not match.
+    null_masked = pa.Array.from_buffers(
+        pa.uint64(),
+        1,
+        [pa.py_buffer(bytes([0])), pa.array([key_hash], type=pa.uint64()).buffers()[1]],
+        null_count=1,
+    )
+    assert table.found(null_masked) == []
     assert table.scan_record(f"intro {question} outro", 20) == [0]
 
     once = json.dumps({"text": question.replace(" ", "\n")})
@@ -66,7 +75,8 @@ def test_decon_key_table_scan_batch_string_and_large_string():
 def test_decon_stream_with_offsets_matches_prefix_search():
     text = (
         "Intro: \\frac{1}{2} e\u0301 \u1100\u1161\u11a8 "
-        "\uff3c\uff46\uff52\uff41\uff43e\u0301 \ufb01x \u0391\u03a3 \u0130 plain 123!"
+        "\uff3c\uff46\uff52\uff41\uff43e\u0301 \\e\u0301\u0323x \u0391\u03a3.\u0391 "
+        "\ufb01x \u0391\u03a3 \u0130 plain 123!"
     )
     stream, offsets = decon_stream_with_offsets(text)
     assert stream == decon_text_stream(text)

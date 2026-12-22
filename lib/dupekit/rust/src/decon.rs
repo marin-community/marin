@@ -177,10 +177,13 @@ fn emit_unicode_slice<F: FnMut(u32)>(text: &str, scratch: &mut String, emit: &mu
 
 #[inline]
 fn is_ascii_boundary(b: u8) -> bool {
-    b < 0x80 && !b.is_ascii_alphanumeric() && b != b'\\'
+    // Exclude `\` (LaTeX commands) and Unicode Case_Ignorable ASCII punctuation
+    // (`'`, `.`, `:`, `^`, `` ` ``) so Greek final-sigma casing sees across them.
+    b < 0x80
+        && !b.is_ascii_alphanumeric()
+        && !matches!(b, b'\\' | b'\'' | b'.' | b':' | b'^' | b'`')
 }
 
-/// Stream every normalized character code point (`u32`) of `text` to `emit`:
 /// Emit normalized stream code points matching `marin.datakit.decon_keys.text_stream`
 /// (NFKC fold, strip LaTeX `\\[a-zA-Z]+`, lowercase, keep Unicode General Category `L*` and `N*`).
 #[inline]
@@ -293,6 +296,7 @@ fn canonical_reorder_and_compose(decomposed: &mut [(char, u32)], composed: &mut 
 
     composed.clear();
     let mut last_starter: Option<usize> = None;
+    let mut tex_ascii_starter: Option<char> = None;
     let mut last_ccc: u8 = 0;
     for &(ch, src_offset) in decomposed.iter() {
         let ccc = canonical_combining_class(ch);
@@ -300,19 +304,29 @@ fn canonical_reorder_and_compose(decomposed: &mut [(char, u32)], composed: &mut 
             if last_ccc == 0 || last_ccc < ccc {
                 if let Some(merged) = compose(composed[si].0, ch) {
                     // An ASCII letter after `\\[a-zA-Z]*` was swallowed by the LaTeX command until
-                    // composition turned it non-ASCII, so it first appears at `src_offset`.
-                    if composed[si].0.is_ascii_alphabetic()
-                        && preceded_by_tex_backslash(&composed[..si])
-                    {
-                        composed[si].1 = src_offset;
+                    // composition turned it non-ASCII. Track the earliest source prefix whose mark
+                    // would already compose with the original ASCII starter.
+                    if let Some(orig) = tex_ascii_starter {
+                        if composed[si].0 == orig {
+                            composed[si].1 = src_offset;
+                        } else if compose(orig, ch).is_some() {
+                            composed[si].1 = composed[si].1.min(src_offset);
+                        }
                     }
                     composed[si].0 = merged;
                     continue;
+                }
+                if let Some(orig) = tex_ascii_starter {
+                    if composed[si].0 != orig && compose(orig, ch).is_some() {
+                        composed[si].1 = composed[si].1.min(src_offset);
+                    }
                 }
             }
         }
         if ccc == 0 {
             last_starter = Some(composed.len());
+            tex_ascii_starter =
+                (ch.is_ascii_alphabetic() && preceded_by_tex_backslash(composed)).then_some(ch);
             last_ccc = 0;
         } else {
             last_ccc = ccc;
@@ -761,12 +775,17 @@ impl DeconKeyTable {
             .as_any()
             .downcast_ref::<UInt64Array>()
             .ok_or_else(|| PyValueError::new_err("hashes must be a UInt64Array"))?;
-        let values = u64_arr.values();
         Ok(py.detach(|| {
             let mut hits = Vec::new();
             if !self.unique.is_empty() {
-                for &h in values {
-                    self.probe(h, &mut hits);
+                if u64_arr.null_count() == 0 {
+                    for &h in u64_arr.values() {
+                        self.probe(h, &mut hits);
+                    }
+                } else {
+                    for h in u64_arr.iter().flatten() {
+                        self.probe(h, &mut hits);
+                    }
                 }
                 hits.sort_unstable();
                 hits.dedup();
@@ -893,8 +912,13 @@ mod tests {
         );
         // Double backslash before LaTeX command still strips `\alpha`.
         assert_eq!(decon_text_stream("x\\\\alpha y"), "xy");
-        // Greek final sigma matches Python `str.lower()`.
+        // Greek final sigma matches Python `str.lower()`, including across Case_Ignorable ASCII punctuation.
         assert_eq!(decon_text_stream("\u{0391}\u{03a3}"), "\u{03b1}\u{03c2}");
+        assert_eq!(
+            decon_text_stream("\u{0391}\u{03a3}.\u{0391}"),
+            "\u{03b1}\u{03c3}\u{03b1}"
+        );
+        assert_eq!(decon_text_stream("\u{0391}'.:\u{03a3}"), "\u{03b1}\u{03c2}");
         // Dotted capital I (`İ`) lowercases to `i` + combining dot; combining mark is stripped.
         assert_eq!(decon_text_stream("\u{0130}x"), "ix");
         // Other_Alphabetic marks (`Mn`/`Mc`) and symbols (`So`) are excluded like Python `\W`.
@@ -959,6 +983,11 @@ mod tests {
         let cases = [
             "word \\frac{1}{2} e\u{0301} \u{1100}\u{1161}\u{11a8} \u{0b47}\u{0b3e} \u{ff3c}\u{ff46}\u{ff52}\u{ff41}\u{ff43} \u{fb01}x \u{0391}\u{03a3} \u{0130} \\\\alpha \u{6570}\u{5b66}",
             "\u{ff3c}\u{ff46}\u{ff52}\u{ff41}\u{ff43}e\u{0301}\\alpha",
+            "\\e\u{0301}\u{0323}x",
+            "\\e\u{030b}\u{0323}x",
+            "\\e\u{030b}\u{0301}\u{0323}x",
+            "\\a\u{0302}\u{0323}x",
+            "\u{0391}\u{03a3}.\u{0391}",
             "\\aaaaaaaaa Which planet?",
             "\u{00a9} intro abcdefghij outro",
         ];
