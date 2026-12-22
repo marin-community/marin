@@ -316,7 +316,7 @@ def measure(root: Path, runtime: Path) -> tuple[bytes, list[RetrievalRecord], Co
     server = start_server(runtime, root)
     try:
         probes = [declaration.question_stem(contract.question) for _, _, _, contract in staged]
-        hits = probe_batches(probes, server)
+        hits = (hit_list for batch in probe_batches(probes, server) for hit_list in batch)
         records = [
             retrieval_record(task_id, row, digest, contract, hit_list)
             for (task_id, row, digest, contract), hit_list in zip(staged, hits, strict=True)
