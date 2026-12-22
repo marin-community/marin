@@ -87,6 +87,8 @@ def _extract_prompt_text(tc_spec: TaskCompendiumSpec) -> str:
 
 def _classify_grader_type(tc_spec: TaskCompendiumSpec) -> GraderType:
     if isinstance(tc_spec.grader, NoGrader):
+        if "harbor" in (tc_spec.grader.reason or "").lower():
+            return GraderType.UNIT_TEST
         return GraderType.NO_GRADER
     if grades_with_judge(tc_spec.grader):
         return GraderType.LLM_JUDGE
