@@ -72,8 +72,9 @@ Outputs under `<prefix>`:
   versus written tokens, samples, sub-families, chunk list with index offsets, decontamination
   result, haystack sources, generator commit.
 - `runs/<run name>/{summary.json,SUMMARY.md,PREVIEWS.md}` — one job's own record.
-- `MANIFEST.json` and `SUMMARY.md` at the prefix root, written by `aggregate`: exact token and answer
+- `SUMMARY.json` and `SUMMARY.md` at the prefix root, written by `aggregate`: exact token and answer
   distributions per cell, token parity against the plan, duplicate counts, and the decon manifest set.
+  The mix lane polls `SUMMARY.json` as the completion marker.
 
 ## Tests
 
