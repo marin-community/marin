@@ -10,6 +10,7 @@ from a Hugging Face repository, a repository archive and a Hub release share one
 import gzip
 import hashlib
 import io
+import shutil
 import tarfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -122,6 +123,48 @@ def write_package_archives(packages: list[Path], output: StoragePath) -> None:
 def package_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
     """One row per package archive: its name and archive bytes."""
     yield {"name": path.name.removesuffix(ARCHIVE_SUFFIX), "archive": path.read_bytes()}
+
+
+def package_archive_row(directory: Path) -> dict[str, Any] | None:
+    """The row ``package_rows`` yields for a staged package directory, or None when it holds no ``task.toml``."""
+    if not (directory / TASK_CONFIG).is_file():
+        return None
+    return {"name": directory.name, "archive": package_archive(directory)}
+
+
+def staged_tar_package_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
+    """One row per package directory inside one repository tar, in the shape ``package_rows`` yields.
+
+    A release that shards its packages keeps every package under the tar's single top-level directory too,
+    as a repository archive does, so each directory directly under it that holds ``task.toml`` is one
+    package. The tar is read as a stream and written to a scratch directory one package at a time.
+    """
+    with TemporaryDirectory(prefix="harbor-tar-packages-") as root:
+        scratch = Path(root)
+        staged: str | None = None
+        seen: set[str] = set()
+        with path.open("rb") as stream, tarfile.open(fileobj=stream, mode="r|*") as repository:
+            for member in repository:
+                _, _, relative = member.name.partition("/")
+                name, _, rest = relative.partition("/")
+                if not name or not rest:
+                    continue
+                if name != staged:
+                    if name in seen:
+                        raise ValueError(f"{path} splits package {name!r} across non-adjacent members")
+                    if staged is not None:
+                        row = package_archive_row(scratch / staged)
+                        shutil.rmtree(scratch / staged)
+                        if row is not None:
+                            yield row
+                    staged = name
+                    seen.add(name)
+                if member.isfile():
+                    repository.extract(member.replace(name=f"{name}/{rest}"), scratch, filter="data")
+            if staged is not None:
+                row = package_archive_row(scratch / staged)
+                if row is not None:
+                    yield row
 
 
 def extract_package(archive: bytes, destination: Path) -> None:
