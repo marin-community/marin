@@ -32,7 +32,7 @@ import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 
-from experiments.post_training.task_curation.datasets.openresearcher.retrieval import INDEX_DIRECTORY
+from experiments.post_training.task_curation.datasets.openresearcher.retrieval import INDEX_SUBDIRECTORY
 
 DEFAULT_INDEX_ROOT = "s3://marin-us-east-02a/marin/rl-data/openresearcher/bm25-index/2026.11.15.1"
 DEFAULT_DOCUMENTS = 14_878_084
@@ -131,7 +131,7 @@ def build(corpus_root: str, output: str, workdir: Path, expected_documents: int,
     for path in sorted(index.rglob("*")):
         if not path.is_file():
             continue
-        destination = target / INDEX_DIRECTORY / path.relative_to(index).as_posix()
+        destination = target / INDEX_SUBDIRECTORY / path.relative_to(index).as_posix()
         with path.open("rb") as reader, destination.open("wb", auto_mkdir=True) as writer:
             shutil.copyfileobj(reader, writer, length=8 * 1024 * 1024)
         if file_sha256(destination) != file_sha256(StoragePath(str(path))):

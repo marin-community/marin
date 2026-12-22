@@ -156,7 +156,7 @@ async def test_a_malformed_document_aborts_and_removes_the_machines_copy(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_the_provider_requires_the_declared_actor_machine(tmp_path):
+async def test_the_provider_requires_the_declared_actor_machine():
     with pytest.raises(ValueError, match="actor machine"):
         await OpenResearcherProvider(command_timeout=30).open(ToolContext(None, research_requirement()))
 

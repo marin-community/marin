@@ -49,6 +49,7 @@ from experiments.post_training.task_curation.datasets import nemotron_websearch_
 from experiments.post_training.task_curation.datasets.openresearcher import index as corpus_index
 from experiments.post_training.task_curation.datasets.openresearcher.retrieval import (
     INDEX_DIRECTORY,
+    INDEX_SUBDIRECTORY,
     TOKENIZER_DIRECTORY,
 )
 from experiments.post_training.task_curation.pipeline import source_recipe
@@ -57,8 +58,12 @@ PINNED_SOURCE_SHA256 = "a2709c01ca6ef854cb9ecc5a3c888758f6dd60e789ef2a65ae5b719d
 """SHA-256 of the pinned ``mcqa_search.jsonl`` bytes this snapshot is built from."""
 
 TOKENIZER_FILES = ("config.json", "merges.txt", "tokenizer.json", "tokenizer_config.json", "vocab.json")
-RUNTIME_REQUIREMENTS = ("pyserini==1.2.0", "torch==2.7.0+cpu", "transformers==4.53.2")
-"""The retrieval runtime the index was built with; the CPU index is the only torch build needed."""
+RUNTIME_REQUIREMENTS = ("pyserini==1.2.0", "torch==2.7.0+cpu", "transformers==4.53.2", "openai==1.97.0")
+"""The retrieval runtime the pinned image was built with.
+
+pyserini's Lucene searcher imports its OpenAI encoder module, which builds a client at import;
+that version tolerates an unset key, and this job never asks it for an embedding.
+"""
 CPU_WHEEL_INDEX = "https://download.pytorch.org/whl/cpu"
 JAVA_ARCHIVE = (
     "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.9%2B10/"
@@ -183,7 +188,7 @@ def download_index(manifest_uri: str, root: Path, workers: int) -> Path:
     target = root / INDEX_DIRECTORY
     manifest_url = manifest_uri.rsplit("/", 1)[0]
     manifest = json.loads(StoragePath(manifest_uri).read_bytes())
-    filesystem, listing = filesystem_for(f"{manifest_url}/{INDEX_DIRECTORY}/")
+    filesystem, listing = filesystem_for(str(StoragePath(manifest_url) / INDEX_SUBDIRECTORY))
     staged = {entry["path"]: entry for entry in manifest}
 
     def fetch(item: dict[str, Any]) -> Path | None:
@@ -210,14 +215,14 @@ def bootstrap(root: Path, workers: int, runtime: Path | None) -> None:
     (root / "state.json").write_text(json.dumps(declaration.RETRIEVAL.model_dump(mode="json"), indent=2) + "\n")
     tokenizer = root / TOKENIZER_DIRECTORY
     tokenizer.mkdir(exist_ok=True)
-    source = f"hf://Qwen/Qwen3-0.6B@{declaration.RETRIEVAL.tokenizer_revision}"
+    source = StoragePath(f"hf://Qwen/Qwen3-0.6B@{declaration.RETRIEVAL.tokenizer_revision}")
     for name in TOKENIZER_FILES:
         target = tokenizer / name
         if not target.is_file():
-            target.write_bytes(StoragePath(f"{source}/{name}").read_bytes())
+            target.write_bytes((source / name).read_bytes())
     print(f"staged tokenizer at {tokenizer}", flush=True)
     print(f"downloading index into {root / INDEX_DIRECTORY}", flush=True)
-    download_index(f"{corpus_index.DEFAULT_INDEX_ROOT}/{corpus_index.MANIFEST_NAME}", root, workers)
+    download_index(str(StoragePath(corpus_index.DEFAULT_INDEX_ROOT) / corpus_index.MANIFEST_NAME), root, workers)
     if runtime is not None:
         install_runtime(runtime)
 
@@ -240,16 +245,27 @@ def install_runtime(runtime: Path) -> None:
     archive.unlink()
 
 
+def ask(server: subprocess.Popen[str], request: dict[str, Any]) -> dict[str, Any]:
+    """One request and one answer over the retrieval server's line protocol."""
+    assert server.stdin is not None and server.stdout is not None
+    server.stdin.write(json.dumps({**request, "state": declaration.RETRIEVAL.model_dump(mode="json")}) + "\n")
+    server.stdin.flush()
+    return json.loads(server.stdout.readline())
+
+
 def probe_batches(probes: list[str], server: subprocess.Popen[str]) -> Iterable[list[dict[str, Any]]]:
     """Send the probes to the retrieval server and yield one hit list per probe."""
-    assert server.stdin is not None and server.stdout is not None
     for start in range(0, len(probes), QUERY_BATCH):
-        batch = probes[start : start + QUERY_BATCH]
-        request = {"state": declaration.RETRIEVAL.model_dump(mode="json"), "queries": batch}
-        server.stdin.write(json.dumps(request) + "\n")
-        server.stdin.flush()
-        answer = json.loads(server.stdout.readline())
-        yield answer["results"]
+        yield ask(server, {"queries": probes[start : start + QUERY_BATCH]})["results"]
+
+
+def read_document(server: subprocess.Popen[str], docid: str) -> dict[str, Any]:
+    """Read one complete document the way the browse tool does, which the snippets never exercise."""
+    found = ask(server, {"docid": docid})["document"]
+    if found is None:
+        return {"docid": docid, "found": False}
+    text = found["text"].encode()
+    return {"docid": docid, "found": True, "bytes": len(text), "sha256": file_sha256(text)}
 
 
 def start_server(runtime: Path, root: Path) -> subprocess.Popen[str]:
@@ -293,7 +309,7 @@ def rows(source: bytes) -> tuple[list[tuple[str, str, str, declaration.McqaContr
     return staged, rejected
 
 
-def measure(root: Path, runtime: Path) -> tuple[bytes, list[RetrievalRecord], Counter]:
+def measure(root: Path, runtime: Path) -> tuple[bytes, list[RetrievalRecord], Counter, dict[str, Any] | None]:
     """Probe the corpus once per converting row and record what each probe retrieved."""
     source = pinned_source(f"hf://datasets/{declaration.DATASET}@{declaration.REVISION}/{declaration.FILE}")
     staged, rejected = rows(source)
@@ -305,17 +321,23 @@ def measure(root: Path, runtime: Path) -> tuple[bytes, list[RetrievalRecord], Co
             retrieval_record(task_id, row, digest, contract, hit_list)
             for (task_id, row, digest, contract), hit_list in zip(staged, hits, strict=True)
         ]
+        retrieved = next((docid for record in records for docid in record.docids), None)
+        check = read_document(server, retrieved) if retrieved is not None else None
     finally:
         if server.stdin is not None:
             server.stdin.close()
         server.wait(timeout=120)
     if server.returncode != 0:
         raise RuntimeError(f"The retrieval server failed with {server.returncode}")
-    return source, records, rejected
+    return source, records, rejected, check
 
 
 def snapshot_files(
-    source: bytes, records: Sequence[RetrievalRecord], rejected: Counter, version: str
+    source: bytes,
+    records: Sequence[RetrievalRecord],
+    rejected: Counter,
+    version: str,
+    document_check: dict[str, Any] | None = None,
 ) -> tuple[dict[str, bytes], dict[str, Any]]:
     """The pinned rows, their retrieval records and the manifest, sealed over what is written."""
     measured = coverage(records)
@@ -353,6 +375,7 @@ def snapshot_files(
             "snippet_max_tokens": declaration.RETRIEVAL.snippet_max_tokens,
             "probe": "the question before its first option line, with no option text",
             "distinctive_term_length": DISTINCTIVE_TERM_LENGTH,
+            "document_check": document_check,
             **measured,
         },
     }
@@ -386,11 +409,11 @@ def main() -> None:
         bootstrap(args.root, args.workers, args.runtime)
         return
     digest = corpus_index.verify_files(
-        args.root / INDEX_DIRECTORY, f"{corpus_index.DEFAULT_INDEX_ROOT}/{corpus_index.MANIFEST_NAME}"
+        args.root / INDEX_DIRECTORY, str(StoragePath(corpus_index.DEFAULT_INDEX_ROOT) / corpus_index.MANIFEST_NAME)
     )
     print(f"index files match manifest {digest}", flush=True)
-    source, records, rejected = measure(args.root, args.runtime)
-    files, manifest = snapshot_files(source, records, rejected, args.version)
+    source, records, rejected, check = measure(args.root, args.runtime)
+    files, manifest = snapshot_files(source, records, rejected, args.version, check)
     manifest = {**manifest, "commit": args.commit, "iris_task_id": os.environ.get("IRIS_TASK_ID")}
     tasks, retrieval = manifest["tasks"], manifest["retrieval"]
     print(f"tasks {tasks['converted']} / {tasks['total']}, rejected {tasks['rejected']}", flush=True)
@@ -403,7 +426,7 @@ def main() -> None:
     print(f"mean keyed support {retrieval['mean_keyed_support']} vs distractor {retrieval['mean_distractor_support']}")
     for path, data in files.items():
         print(f"  {path}: {len(data)} bytes")
-    output = f"{declaration.CORPUS_ROOT}/{args.version}"
+    output = str(StoragePath(declaration.CORPUS_ROOT) / args.version)
     print(f"snapshot {output} corpus_sha256 {manifest['corpus_sha256']}", flush=True)
     if not args.write:
         return

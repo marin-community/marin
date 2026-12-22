@@ -266,7 +266,9 @@ def records_for(source: bytes, rejected: dict | None = None) -> tuple[list[corpu
 def test_the_snapshot_seals_every_convertible_task_and_its_measurement() -> None:
     source = fixture_bytes()
     records, rejected = records_for(source)
-    files, manifest = corpus.snapshot_files(source, records, rejected, "test")
+    check = {"docid": "d1", "found": True, "bytes": 4, "sha256": "0" * 64}
+    files, manifest = corpus.snapshot_files(source, records, rejected, "test", check)
+    assert manifest["retrieval"]["document_check"] == check
     tasks = manifest["tasks"]
     assert (tasks["converted"], tasks["total"]) == (len(ROWS), len(ROWS))
     assert tasks["option_counts"] == {"10": 1, "4": 1}
@@ -288,7 +290,9 @@ def test_an_unconvertible_row_is_reported_instead_of_counted_as_measured() -> No
     broken = {"responses_create_params": {"input": "No options here."}, "expected_answer": "A"}
     source = fixture_bytes(extra=json.dumps(broken).encode() + b"\n")
     records, rejected = records_for(source)
-    files, manifest = corpus.snapshot_files(source, records, rejected, "test")
+    check = {"docid": "d1", "found": True, "bytes": 4, "sha256": "0" * 64}
+    files, manifest = corpus.snapshot_files(source, records, rejected, "test", check)
+    assert manifest["retrieval"]["document_check"] == check
     tasks = manifest["tasks"]
     assert (tasks["converted"], tasks["total"]) == (len(ROWS), len(ROWS) + 1)
     assert tasks["rejected"] == {"unsupported_choice_contract": 1}

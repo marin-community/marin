@@ -1,17 +1,19 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Answer batches of retrieval queries from one open index.
+"""Answer batches of retrieval requests from one open index.
 
 A rollout cannot afford to open the JVM and the index per call, but an offline measurement job runs
 thousands of queries against an already downloaded copy. This entry point holds one searcher and one
 tokenizer open and answers one JSON request per line:
 
     {"state": {…}, "queries": ["…", "…"]}
+    {"state": {…}, "docid": "…"}
 
-Each answer is ``{"results": [[{"docid", "score", "snippet"}, …], …]}`` with one hit list per query.
-It imports ``openresearcher.retrieval`` the way the image does, so a job puts this directory on
-``PYTHONPATH`` and runs a runtime that provides Pyserini and the JVM:
+A query batch answers ``{"results": [[{"docid", "score", "snippet"}, …], …]}`` with one hit list per
+query; a ``docid`` request answers ``{"document": {"docid", "text"} | null}``. It imports
+``openresearcher.retrieval`` the way the image does, so a job puts this directory on ``PYTHONPATH``
+and runs a runtime that provides Pyserini and the JVM:
 
     PYTHONPATH=.../datasets python -m openresearcher.search_server --root /tmp/openresearcher
 """
@@ -21,7 +23,7 @@ import json
 import sys
 from pathlib import Path
 
-from openresearcher.retrieval import open_index, open_tokenizer, search
+from openresearcher.retrieval import document, open_index, open_tokenizer, search
 
 
 def main() -> None:
@@ -39,11 +41,16 @@ def main() -> None:
             request = json.loads(line)
             if request["state"] != state:
                 raise ValueError("Requested retrieval state differs from the served index")
-            results = [
-                search(index, tokenizer, query, state["top_k"], state["snippet_max_tokens"])
-                for query in request["queries"]
-            ]
-            sys.stdout.write(json.dumps({"results": results}, ensure_ascii=False) + "\n")
+            if "docid" in request:
+                answer = {"document": document(index, request["docid"])}
+            else:
+                answer = {
+                    "results": [
+                        search(index, tokenizer, query, state["top_k"], state["snippet_max_tokens"])
+                        for query in request["queries"]
+                    ]
+                }
+            sys.stdout.write(json.dumps(answer, ensure_ascii=False) + "\n")
             sys.stdout.flush()
     finally:
         index.close()

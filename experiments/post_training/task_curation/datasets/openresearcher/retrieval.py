@@ -13,7 +13,10 @@ import json
 from pathlib import Path
 from typing import Any, Protocol
 
-INDEX_DIRECTORY = "index/bm25"
+INDEX_SUBDIRECTORY = "bm25"
+"""The index's directory inside a published artifact root."""
+INDEX_DIRECTORY = f"index/{INDEX_SUBDIRECTORY}"
+"""The index's directory inside the actor image, which mounts the artifact under ``index/``."""
 TOKENIZER_DIRECTORY = "tokenizer"
 
 
@@ -46,8 +49,13 @@ def open_tokenizer(root: Path) -> Tokenizer:
     return AutoTokenizer.from_pretrained(root / TOKENIZER_DIRECTORY, local_files_only=True)
 
 
-def contents(document: Any) -> str:
-    """The stored corpus body of one Lucene document."""
+def hit_contents(hit: Any) -> str:
+    """The stored corpus body of one search hit, which carries its stored fields as a Java document."""
+    return json.loads(hit.lucene_document.get("raw"))["contents"]
+
+
+def document_contents(document: Any) -> str:
+    """The stored corpus body of one document fetched by docid."""
     return json.loads(document.raw())["contents"]
 
 
@@ -66,7 +74,7 @@ def search(
         {
             "docid": hit.docid,
             "score": hit.score,
-            "snippet": snippet(contents(hit.lucene_document), tokenizer, snippet_max_tokens),
+            "snippet": snippet(hit_contents(hit), tokenizer, snippet_max_tokens),
         }
         for hit in index.search(query, top_k)
     ]
@@ -76,7 +84,7 @@ def document(index: Searcher, docid: str) -> dict[str, Any] | None:
     stored = index.doc(docid)
     if stored is None:
         return None
-    return {"docid": docid, "text": contents(stored)}
+    return {"docid": docid, "text": document_contents(stored)}
 
 
 def retrieve(request: dict[str, Any], state: dict[str, Any], root: Path) -> list[dict[str, Any]] | dict[str, Any] | None:
