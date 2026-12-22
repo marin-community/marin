@@ -76,7 +76,6 @@ SOURCE_FAMILY_MAPS: tuple[tuple[str, dict[str, str]], ...] = (
             "polaris": "math",
             "stem_mcqa_rima": "science",
             "ifeval": "instruction",
-            "if_calendar": "instruction",
             "reasoning_gym": "reasoning",
         },
     ),

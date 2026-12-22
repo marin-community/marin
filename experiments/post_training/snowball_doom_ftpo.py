@@ -58,7 +58,7 @@ MINIMUM_LOOP_OCCURRENCES = 8
 
 _SMOKE_TASKS = task_set_ref("snowball-2k")
 _ARM_A_MATH_TASKS = "arm-a-doom-math@2026.12.22.1"
-_ARM_A_MIXED_TASKS = "arm-a-doom-mixed@2026.12.22.1"
+_ARM_A_MIXED_TASKS = "arm-a-doom-mixed@2026.12.22.2"
 _HELD_OUT = task_set_ref("eval-lite", "eval_lite")
 _ARM_A_BATCH_MIX = BatchMix(
     {
