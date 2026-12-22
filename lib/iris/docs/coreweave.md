@@ -966,8 +966,11 @@ endpoints, including the node-local LOTA cache. See
 allowlist, job overrides, and exceptions.
 
 On `cw-us-east-02a`, the load balancer for `openbao.oa.dev:443` sends requests
-to local Traefik pods on TCP 8443. The Cilium policy permits this destination
-for task secret references. If Traefik changes, compare the service selector
+to local Traefik pods on TCP 8443. The Cilium policy requires the TLS server
+name `openbao.oa.dev` on this route. Before you enable this rule, apply the
+[OpenBao TLS options](../../../infra/control-plane/README.md#what-this-stack-owns).
+
+If Traefik changes, compare the service selector
 and the `websecure` port in its EndpointSlices with `cilium.egress_endpoints`.
 The storage broker uses the internal OpenBao service. Before you activate the
 broker, make sure that `openbao-allow-control-plane` permits TCP 8200 from

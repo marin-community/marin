@@ -43,6 +43,9 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      `kubectl -n openbao port-forward svc/openbao-active 8200:8200`), `disable_mlock = true`,
      and an HTTPS-only Traefik `IngressRoute` (`openbao-api`) backed by a DNS-01 certificate
      (`letsencrypt-dns01-prod`) on `openbao.oa.dev` exposing only the allowlisted machine/CLI API.
+     Keep the `openbao-api-sni` TLS option exclusive to OpenBao. Iris restricts the TLS
+     server name on task connections. Traefik rejects an HTTP host that uses different TLS
+     options with HTTP 421. Attach this option before you enable task access to Traefik.
    - `vault-secrets-operator` Helm release (`1.6.2`) pinned to control-plane nodes with a
      default `VaultConnection` pointing to `http://openbao-active.openbao.svc.cluster.local:8200`.
    - `openbao-raft-snapshot` CronJob (`0 */6 * * *`) using a dedicated `openbao-backup`

@@ -129,7 +129,7 @@ def validate_egress_rule(rule: job_pb2.EgressRule) -> None:
     """Raise ValueError unless ``rule`` names one valid destination and valid ports."""
     which = rule.WhichOneof("destination")
     if which == "domain":
-        _validate_domain(rule.domain)
+        validate_egress_domain(rule.domain)
     elif which == "cidr":
         network = ipaddress.ip_network(rule.cidr, strict=True)
         if network.prefixlen == 0:
@@ -210,7 +210,8 @@ def _normalize_cidr(destination: str) -> str:
     return str(ipaddress.ip_network(ipaddress.ip_address(destination)))
 
 
-def _validate_domain(domain: str) -> None:
+def validate_egress_domain(domain: str) -> None:
+    """Validate a DNS name or wildcard pattern for an egress rule."""
     if domain != domain.lower() or domain.endswith("."):
         raise ValueError(f"Egress domain {domain!r} must be lowercase without a trailing dot")
     if len(domain) > _MAX_DOMAIN_LENGTH:

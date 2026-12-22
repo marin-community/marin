@@ -66,7 +66,8 @@ def allowlist_policy_manifest(
     for target in endpoints:
         labels = {_NAMESPACE_LABEL: target.namespace}
         labels.update({f"k8s:{key}": value for key, value in target.labels.items()})
-        egress.append(_with_ports({"toEndpoints": [{"matchLabels": labels}]}, target.tcp_ports))
+        section = {"toEndpoints": [{"matchLabels": labels}]}
+        egress.append(_with_ports(section, target.tcp_ports, target.tls_server_name))
     return _policy(ALLOWLIST_POLICY_NAME, namespace, {EGRESS_LABEL: TaskNetwork.ALLOWLIST.value}, egress)
 
 
@@ -130,7 +131,10 @@ def _destination_sections(rules: Iterable[job_pb2.EgressRule]) -> list[dict]:
     return sections
 
 
-def _with_ports(section: dict, ports: Sequence[int]) -> dict:
+def _with_ports(section: dict, ports: Sequence[int], tls_server_name: str | None = None) -> dict:
     if ports:
-        section["toPorts"] = [{"ports": [{"port": str(port), "protocol": "TCP"} for port in ports]}]
+        rule: dict = {"ports": [{"port": str(port), "protocol": "TCP"} for port in ports]}
+        if tls_server_name is not None:
+            rule["serverNames"] = [tls_server_name]
+        section["toPorts"] = [rule]
     return section
