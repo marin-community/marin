@@ -86,6 +86,68 @@ def test_generation_rejects_starting_checkpoint(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("metadata", "active_grader", "retired_grader", "judge_session", "error"),
+    [
+        ("counts", "remote_judge", "remote_judge", None, True),
+        ("manifest", "remote_judge", "package", None, True),
+        ("manifest", "package", "remote_judge", None, False),
+        (
+            "counts",
+            "remote_judge",
+            "remote_judge",
+            {"base_url": "https://judge.internal/v1", "api_key_env": "JUDGE_API_KEY"},
+            False,
+        ),
+    ],
+    ids=["declared-counts", "manifest-grader-kind", "retired-judge", "configured-session"],
+)
+def test_launch_requires_a_judge_session_for_judge_graded_tasks(
+    tmp_path: Path,
+    metadata: str,
+    active_grader: str,
+    retired_grader: str,
+    judge_session: dict | None,
+    error: bool,
+) -> None:
+    """A judged task mix without a judge endpoint fails before Iris allocates GPUs."""
+    selection = tmp_path / "selection"
+    selection.mkdir()
+    (selection / "train.parquet").write_bytes(b"")
+    summary = {"grader_kind_counts": {"train": {active_grader: 1}}} if metadata == "counts" else {}
+    (selection / "summary.json").write_text(json.dumps(summary))
+    pq.write_table(
+        pa.table(
+            {
+                "task_id": ["active", "retired"],
+                "state": ["active", "retired"],
+                "grader_kind": [active_grader, retired_grader],
+            }
+        ),
+        selection / "task_manifest.parquet",
+    )
+    raw = raw_launch_config()
+    raw["inputs"]["train_data"] = [
+        {
+            "kind": "directory",
+            "uri": str(selection),
+            "identity": "selection@2026.12.22.1",
+            "local_path": str(selection),
+            "relative_path": "train.parquet",
+        }
+    ]
+    if judge_session is not None:
+        raw["skyrl"]["environment"] = {"task_sessions": {"remote_judge": judge_session}}
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    if error:
+        with pytest.raises(ValueError, match=r"remote_judge \{base_url, api_key_env\}"):
+            load_launch_config(path)
+    else:
+        load_launch_config(path)
+
+
+@pytest.mark.parametrize(
     ("trainer_gpus", "rollout_gpus", "expected_nodes"),
     [
         (32, 16, 12),

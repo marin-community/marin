@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from finestore.rl.rl_progress import GRADER_REPORTS_DIR
+from finestore.rl.strata import read_selection_grader_kind_counts
 from omegaconf import MISSING, DictConfig, OmegaConf, open_dict
 from pyarrow import parquet
 
@@ -69,6 +70,9 @@ from marinskyrl.task_sources import DirectoryDataSource, data_source
 from marinskyrl.agent_harnesses import AgentHarnessSettings
 
 DEFAULT_DRAFT_MODEL_CACHE_TTL_DAYS = 14
+REMOTE_JUDGE_SESSION = "remote_judge"
+REMOTE_JUDGE_GRADER_KIND = "remote_judge"
+JUDGE_SESSION_FIELDS = "{base_url, api_key_env}"
 
 
 class RunMode(StrEnum):
@@ -422,6 +426,47 @@ def _validate_launch_family_pools(
     validate_family_pools(groups_per_family, counts, batches)
 
 
+def _judged_task_source(inputs: dict[str, Any]) -> str | None:
+    """Name the first declared task file whose graders need a judge endpoint."""
+    groups = [
+        ("inputs.train_data", inputs["train_data"]),
+        ("inputs.validation_data", inputs["validation_data"]),
+    ]
+    groups.extend(
+        (f"inputs.evaluation_data.{name}", sources) for name, sources in inputs.get("evaluation_data", {}).items()
+    )
+    for label, entries in groups:
+        for index, entry in enumerate(entries):
+            source = data_source(entry)
+            if not isinstance(source, DirectoryDataSource):
+                continue
+            counts = read_selection_grader_kind_counts(source.uri, source.relative_path)
+            if counts is not None and counts.get(REMOTE_JUDGE_GRADER_KIND):
+                return f"{label}[{index}] ({join_resource_path(source.uri, source.relative_path)})"
+    return None
+
+
+def _validate_judge_graded_tasks(raw: dict[str, Any]) -> None:
+    """Reject a judge-graded task mix without a judge endpoint before Iris allocates GPUs.
+
+    A judged task otherwise surfaces as a grading failure inside the first
+    rollout step, after the fleet is up. The mix's declared grader kinds come
+    from the selection metadata, so this reads no task rows.
+    """
+    if raw["run"]["mode"] == RunMode.CHECKPOINT_EXPORT:
+        return
+    task_sessions = raw["skyrl"].get("environment", {}).get("task_sessions") or {}
+    if task_sessions.get(REMOTE_JUDGE_SESSION) is not None:
+        return
+    judged = _judged_task_source(raw["inputs"])
+    if judged is None:
+        return
+    raise ValueError(
+        f"{judged} contains judge-graded tasks but environment.task_sessions.remote_judge is unset; "
+        f"set environment.task_sessions.remote_judge {JUDGE_SESSION_FIELDS} so rollout workers can grade it"
+    )
+
+
 def derive_launch_topology(config: dict[str, Any]) -> LaunchTopology:
     """Derive placement from one role plan and check the requested allocation."""
     skyrl = config["skyrl"]
@@ -476,6 +521,7 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
     if raw["iris"]["timeout"] < 0:
         raise ValueError("iris.timeout cannot be negative")
     _validate_inputs(raw["inputs"])
+    _validate_judge_graded_tasks(raw)
     backends = raw["skyrl"].get("trainer", {}).get("logger", ())
     if "records" in backends and raw["iris"]["max_retries"] != 0:
         raise ValueError("The records backend requires iris.max_retries=0 and a fresh attempt_id per execution")

@@ -687,3 +687,15 @@ failures, token counts, latency, and penalties; `timeouts_judged`,
 effect. `latency_total / calls` is the mean call latency. `max_concurrent`
 (default 4) bounds concurrent calls per worker; a group's admission waits for
 its verdicts.
+
+## Judge-graded task mix
+
+A task whose grader declares a judge mode grades through the same judge
+endpoint as rollout workers. Launch validation therefore refuses a launch whose
+task mix contains judge-graded tasks while
+`environment.task_sessions.remote_judge` is unset, and names the fix: set
+`environment.task_sessions.remote_judge` `{base_url, api_key_env}`. The check
+reads the selection's declared grader kinds (the summary's per-file counts, or
+the active `grader_kind` manifest column) and loads no task rows. Without the
+session, a judged task fails its first graded attempt inside the run instead of
+at submit time.

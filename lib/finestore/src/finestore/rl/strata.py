@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import PurePosixPath
 from typing import Literal
 
 import pyarrow.parquet as pq
@@ -173,6 +175,35 @@ def read_selection_definition(root: str) -> SelectionDefinition | None:
     if "selection_strata" not in summary:
         return None
     return SelectionDefinition.model_validate(summary["selection_strata"])
+
+
+def read_selection_grader_kind_counts(root: str, task_file: str) -> dict[str, int] | None:
+    """Count one task file's graders from a selection's declared metadata.
+
+    The selection summary declares counts for each task file it published. A
+    selection published without them, such as a seeded sample, falls back to the
+    active rows' ``grader_kind`` manifest column, which needs no task decoding.
+    Returns ``None`` when the directory declares neither.
+    """
+    directory = StoragePath(root)
+    summary_path = directory / SELECTION_SUMMARY_FILENAME
+    if not summary_path.exists():
+        return None
+    declared = json.loads(summary_path.read_text()).get("grader_kind_counts")
+    name = PurePosixPath(task_file).stem
+    if isinstance(declared, dict) and isinstance(counts := declared.get(name), dict):
+        return {str(kind): int(count) for kind, count in counts.items()}
+    manifest_path = directory / SELECTION_MANIFEST_FILENAME
+    if not manifest_path.exists():
+        return None
+    with manifest_path.open("rb") as source:
+        manifest = pq.read_table(source, columns=["grader_kind", "state"])
+    active = [
+        kind
+        for kind, state in zip(manifest["grader_kind"].to_pylist(), manifest["state"].to_pylist(), strict=True)
+        if state == MembershipState.ACTIVE and kind is not None
+    ]
+    return dict(Counter(active))
 
 
 def read_selection_manifest(root: str) -> SelectionManifest | None:

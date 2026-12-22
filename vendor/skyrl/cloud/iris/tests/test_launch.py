@@ -73,9 +73,9 @@ def _config_path(tmp_path: Path, *, submission: str = "wait") -> Path:
     )
     config["inputs"]["train_data"] = [
         {
-            "uri": "s3://data/gsm8k",
+            "uri": str(tmp_path / "selection"),
             "identity": "sha256:gsm8k",
-            "local_path": "/tmp/data/gsm8k",
+            "local_path": str(tmp_path / "selection"),
             "relative_path": "train.parquet",
             "kind": "directory",
         }
