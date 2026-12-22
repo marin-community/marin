@@ -345,7 +345,8 @@ def run_source_pipeline(
             break
         valid = db.get_valid_receipts(source.source_id)
         if StageName.DECONTAMINATE in target_stages and (decontam := valid.get(StageName.DECONTAMINATE)):
-            if not decontamination_is_current(decontam, deps.decontaminator, source.modes.decontam_mode):
+            decon = LocalSmokeDecontaminator() if source.intended_use == "eval" else deps.decontaminator
+            if not decontamination_is_current(decontam, decon, source.modes.decontam_mode):
                 del valid[StageName.DECONTAMINATE]
                 valid.pop(StageName.COMMIT_DB, None)
         if any(is_blocked_receipt(r) for r in valid.values()):
