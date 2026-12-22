@@ -71,7 +71,11 @@ def main() -> None:
     for family in FAMILIES:
         for bucket in BUCKETS:
             cell = prefix_join(prefix_join(prefix_join(SYNTH_ROOT, "data"), family), bucket)
-            files = [str(entry) for entry in StoragePath(prefix_join(cell, "*.parquet")).glob()] if StoragePath(cell).exists() else []
+            files = (
+                [str(entry) for entry in StoragePath(prefix_join(cell, "*.parquet")).glob()]
+                if StoragePath(cell).exists()
+                else []
+            )
             report["synth"][f"{family}/{bucket}"] = {"files": len(files)}
     summary = prefix_join(SYNTH_ROOT, "SUMMARY.json")
     report["synth"]["SUMMARY.json"] = "PRESENT" if StoragePath(summary).exists() else "absent"

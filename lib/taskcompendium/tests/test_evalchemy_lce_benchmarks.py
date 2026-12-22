@@ -10,6 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import CommandSemantics, PackageSpec
 from verifyit.grade import InvalidTask
 
 from taskcompendium.convert.answers import source_evidence
@@ -23,8 +24,6 @@ from taskcompendium.importers.aa_lcr import (
 )
 from taskcompendium.importers.evalchemy.scorers.long_context import grade_ruler
 from taskcompendium.importers.ruler import config_of, convert_ruler, read_ruler, ruler_prompt
-from shellbox.machine import CommandSemantics, PackageSpec
-
 from taskcompendium.models import EnvironmentRequirements, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
@@ -34,7 +33,12 @@ LLAMA_ASSISTANT = "<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
 
 
 def ruler_row(prompt: str, *, answers=("8090293",), index: int = 0) -> dict:
-    return {"index": index, "input": LLAMA_USER + prompt + LLAMA_ASSISTANT, "answers": list(answers), "length": len(prompt)}
+    return {
+        "index": index,
+        "input": LLAMA_USER + prompt + LLAMA_ASSISTANT,
+        "answers": list(answers),
+        "length": len(prompt),
+    }
 
 
 def write_parquet(path: Path, rows: list[dict]) -> None:

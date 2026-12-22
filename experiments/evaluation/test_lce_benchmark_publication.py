@@ -82,9 +82,7 @@ def test_ruler_publication_renders_ruler_prompt_bytes_and_binds_references(tmp_p
     assert case.item.groups == {"task": "niah_single_1", "length": "32768"}
     assert task.labels["ruler.length"] == "32768"
     [config] = [
-        json.loads(resource_bytes(resource))
-        for resource in task.resources.verifier
-        if resource.path == "config.json"
+        json.loads(resource_bytes(resource)) for resource in task.resources.verifier if resource.path == "config.json"
     ]
     assert config == {"expected": ["8090293"], "metric": "string_match_all"}
 

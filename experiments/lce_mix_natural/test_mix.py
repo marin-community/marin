@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from levanter.data.text.length_bucket import BucketLengthStats, DocumentLengthStats
 
+from experiments.lce_mix_natural import mix
 from experiments.lce_mix_natural.build_band_cache import documents_from_rows, plan_component
 from experiments.lce_mix_natural.build_caches import render_messages
 from experiments.lce_mix_natural.mix import (
@@ -199,3 +200,27 @@ def test_collapsed_weights_average_the_curriculum(tmp_path):
     # A fixed-length run spends exactly the 200B budget: each component keeps its total share.
     for component, targets in BAND_TARGETS_TOKENS.items():
         assert by_component[component] == pytest.approx(sum(targets) / sum(STAGE_TARGET_TOKENS))
+
+
+def test_data_config_encodes_four_stages_and_one_collapsed_vector(tmp_path, monkeypatch):
+    """Every cut becomes a banded component and both manifests encode, which is what publication writes."""
+    row = _row(1_000_000_000, {32768: 900_000_000, 65536: 800_000_000, 131072: 600_000_000, 262144: 300_000_000})
+    cut_list = _fixture_cuts()
+    stats = _stats({cut.key: row for cut in cut_list})
+    stats_path = tmp_path / "stats"
+    stats_path.mkdir()
+    (stats_path / "length_stats.json").write_text(stats.model_dump_json())
+    monkeypatch.setattr(mix, "cuts", lambda paths=None, **kwargs: cut_list)
+
+    config = mix.data_config(str(stats_path), stage_steps=(0, 100, 200, 300))
+    manifest = mix.manifest(str(stats_path), stage_steps=(0, 100, 200, 300))
+
+    assert [step for step, _weights in config.train_weights] == [0, 100, 200, 300]
+    assert set(config.components) == {cut.key for cut in cut_list}
+    for weights in (weights for _step, weights in config.train_weights):
+        assert sum(weights.values()) == pytest.approx(1.0)
+    four_stage = manifest["data.json"]
+    collapsed = manifest["data-262k.json"]
+    assert len(four_stage["train_weights"]) == 4
+    assert len(collapsed["train_weights"]) == 1
+    assert sum(collapsed["train_weights"][0][1].values()) == pytest.approx(1.0)

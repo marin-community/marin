@@ -94,9 +94,7 @@ def read_aa_lcr(path: StoragePath, context: ConversionContext) -> Iterator[dict]
 
 def render_aa_lcr_prompt(documents: list[tuple[str, str]], question: str) -> str:
     """Every document in the set, in the row's order, then the question."""
-    blocks = [
-        f'<document name="{name}">\n{text.strip()}\n</document>' for name, text in documents
-    ]
+    blocks = [f'<document name="{name}">\n{text.strip()}\n</document>' for name, text in documents]
     return "\n\n".join([*blocks, f"<question>\n{question}\n</question>", AA_LCR_INSTRUCTION])
 
 

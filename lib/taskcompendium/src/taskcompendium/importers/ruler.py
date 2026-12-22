@@ -53,8 +53,17 @@ _TEMPLATE_USER = re.compile(
 )
 _TEMPLATE_ASSISTANT = re.compile(r"<\|eot_id\|><\|start_header_id\|>assistant<\|end_header_id\|>\n*\Z")
 _TEMPLATE_RESIDUE = re.compile(r"<\|start_header_id\|>|<\|end_header_id\|>|<\|eot_id\|>")
-LENGTH_SUFFIX_TOKENS = {"4k": 4096, "8k": 8192, "16k": 16384, "32k": 32768, "64k": 65536, "128k": 131072,
-                         "256k": 262144, "512k": 524288, "1M": 1048576}
+LENGTH_SUFFIX_TOKENS = {
+    "4k": 4096,
+    "8k": 8192,
+    "16k": 16384,
+    "32k": 32768,
+    "64k": 65536,
+    "128k": 131072,
+    "256k": 262144,
+    "512k": 524288,
+    "1M": 1048576,
+}
 
 
 def ruler_prompt(rendered: str) -> str:
@@ -85,7 +94,7 @@ def read_ruler(path: StoragePath, _context: ConversionContext) -> Iterator[dict]
         # A 256k-token haystack is far past a curation worker's per-row budget in a batch of many.
         for batch in parquet.iter_batches(batch_size=1, columns=("index", "input", "answers", "length")):
             for row in batch.to_pylist():
-                answers = tuple(answer for answer in (row["answers"] or ()) if isinstance(answer, str) and answer)
+                answers = tuple(answer for answer in row["answers"] or () if isinstance(answer, str) and answer)
                 if not answers:
                     raise ValueError(f"RULER row {row['index']} in {task} has no reference answer")
                 yield {
@@ -113,7 +122,11 @@ def convert_ruler(row: RawRow, context: ConversionContext) -> TaskSpec:
     return task.model_copy(
         update={
             "tags": ("eval", "benchmark:RULER", "long-context", "synthetic"),
-            "labels": {"ruler.task": data["task"], "ruler.length": str(data["length"]), "ruler.source_index": str(data["source_index"])},
+            "labels": {
+                "ruler.task": data["task"],
+                "ruler.length": str(data["length"]),
+                "ruler.source_index": str(data["source_index"]),
+            },
         }
     )
 
