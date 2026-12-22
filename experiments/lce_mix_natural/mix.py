@@ -17,8 +17,8 @@ the target is divided across cuts in proportion to their measured supply, so eve
 read the same number of times and parity is a property of the config.
 
 Nothing here launches training. ``python -m experiments.lce_mix_natural.mix plan`` prints the
-stage weights from a measured ``length_stats.json``, and ``... stats`` measures exact
-per-band supply in-region and writes that artifact.
+stage weights from a measured ``length_stats.json``, ``... stats`` measures exact per-band supply
+in-region and writes that artifact, and ``... preflight`` checks that every cut cache exists.
 """
 
 from __future__ import annotations
@@ -551,7 +551,7 @@ def _write(directory: str, name: str, text: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("cases", "plan", "stats", "manifest", "collapse"))
+    parser.add_argument("mode", choices=("cases", "plan", "preflight", "stats", "manifest", "collapse"))
     parser.add_argument("--stats-path", default=DEFAULT_OUTPUT_PREFIX)
     parser.add_argument("--output-prefix", default=DEFAULT_OUTPUT_PREFIX)
     parser.add_argument("--stage-steps", default="0,600000,1200000,1800000")
@@ -562,6 +562,18 @@ def main() -> None:
         return
 
     configure_coreweave_s3()
+    if args.mode == "preflight":
+        cases = cache_cases()
+        missing = [
+            {"cache": key, "cache_dir": cache_dir}
+            for key, cache_dir in sorted(cases.items())
+            if not StoragePath(cache_dir).exists()
+        ]
+        print(json.dumps({"cuts": len(cases), "missing": missing}, indent=2))
+        if missing:
+            raise SystemExit(f"{len(missing)} of {len(cases)} cut caches are missing")
+        return
+
     if args.mode == "collapse":
         cut_list = cuts()
         collapsed = collapsed_stage_weights(load_stats(args.stats_path), cut_list)
