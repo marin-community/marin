@@ -3,7 +3,6 @@
 
 """Walk the source queue: two queues, priority edits, check-off, add and reorder."""
 
-import re
 from pathlib import Path
 
 from marina.applets import parse_applet_manifest

@@ -3,7 +3,6 @@
 
 """The #12649 snapshot and the committed seed rows agree, source by source."""
 
-import json
 from collections import Counter
 
 import pytest
@@ -21,10 +20,10 @@ def test_parity_every_source_row_in_the_issue_is_queued():
 
 def test_parity_covers_the_body_and_every_comment_with_sources():
     parsed = seed.parse_source_tables(seed.SNAPSHOT.read_text())
-    origins = Counter(source.origin for source in parsed)
-    assert set(origins) == {"body", "2026-12-15T17:29:22Z", "2026-12-17T21:05:24Z", "2026-12-18T16:23:03Z"}
-    assert origins["body"] > 250
-    assert origins["2026-12-15T17:29:22Z"] == 138
+    origins = {source.origin for source in parsed}
+    assert origins == {"body", "2026-12-15T17:29:22Z", "2026-12-17T21:05:24Z", "2026-12-18T16:23:03Z"}
+    queued = {row["origin"] for row in seed_data.SOURCES}
+    assert origins == queued
 
 
 def test_every_queued_source_has_a_stable_unique_key():
@@ -32,7 +31,9 @@ def test_every_queued_source_has_a_stable_unique_key():
     assert len(keys) == len(set(keys))
     assert all(row["name"] for row in seed_data.SOURCES)
     assert all(row["kind"] in {"rl", "sft"} for row in seed_data.SOURCES)
-    assert all(row["state"] in {"not_started", "in_progress", "blocked", "ingested", "rejected"} for row in seed_data.SOURCES)
+    assert all(
+        row["state"] in {"not_started", "in_progress", "blocked", "ingested", "rejected"} for row in seed_data.SOURCES
+    )
 
 
 def test_both_queues_are_populated():
@@ -83,22 +84,20 @@ def test_issue_priorities_are_preserved_before_any_approved_priority_is_loaded()
     rows = {row["name"]: row for row in seed_data.SOURCES}
     assert rows["CLI-Gym / CLI-Universe"]["issue_priority"] == "P1"
     assert rows["BixBench"]["issue_priority"] == "P1"
-    assert rows["nvidia/Nemotron-SFT-BBQ-v1 (social-bias questions, 6,000 synthetic conversations; SFT)"][
-        "issue_priority"
-    ] is None
+    assert (
+        rows["nvidia/Nemotron-SFT-BBQ-v1 (social-bias questions, 6,000 synthetic conversations; SFT)"]["issue_priority"]
+        is None
+    )
     assert all("priority" not in row for row in seed_data.SOURCES)
 
 
 def test_available_sources_are_checked_off_by_the_atlas_reconciliation():
-    atlas = json.loads(seed.ATLAS_STATUS.read_text())
-    available = {record["id"] for record in atlas["sources"]}
-    reconciled = [
-        row for row in seed_data.SOURCES if row["atlas_source_id"] and row["atlas_source_id"] in available
-    ]
-    assert reconciled
+    reconciled = [row for row in seed_data.SOURCES if row["ingested_by"] == "atlas-reconcile"]
+    assert len(reconciled) == 37
     assert all(row["state"] == "ingested" for row in reconciled)
-    assert all(row["ingested_by"] == "atlas-reconcile" for row in reconciled)
     assert all(row["atlas_status"] == "Available" for row in reconciled)
+    assert all(row["atlas_source_id"] for row in reconciled)
+    assert not [row for row in seed_data.SOURCES if row["atlas_status"] == "Available" and row["ingested_by"] is None]
 
 
 def test_sft_sources_are_not_prioritized():

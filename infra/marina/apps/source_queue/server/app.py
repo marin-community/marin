@@ -61,8 +61,6 @@ class Priority(StrEnum):
 
 OPEN_STATES = frozenset({State.NOT_STARTED, State.IN_PROGRESS, State.BLOCKED, State.REJECTED})
 
-_status_cache: dict[str, Any] = {"at": 0.0, "payload": None}
-
 
 class SourceEdit(BaseModel):
     """Fields a person may change on an existing source."""
@@ -234,9 +232,7 @@ def load_priorities(connection: Connection) -> None:
     if connection.execute(text("SELECT priorities_loaded_at FROM queue_meta")).scalar_one() is not None:
         return
     for entry in PRIORITIES:
-        row = connection.execute(
-            text("SELECT id, kind FROM sources WHERE key = :key"), {"key": entry["key"]}
-        ).first()
+        row = connection.execute(text("SELECT id, kind FROM sources WHERE key = :key"), {"key": entry.key}).first()
         if row is None or row.kind != Kind.RL:
             continue
         connection.execute(
@@ -246,21 +242,16 @@ def load_priorities(connection: Connection) -> None:
                     needs_review = :review, updated_at = now() WHERE id = :id
             """
             ),
-            {
-                "priority": entry["priority"],
-                "reason": entry["priority_reason"],
-                "review": entry["needs_review"],
-                "id": row.id,
-            },
+            {"priority": entry.priority, "reason": entry.priority_reason, "review": entry.needs_review, "id": row.id},
         )
         record_event(
             connection,
             source_id=row.id,
-            source_key=entry["key"],
+            source_key=entry.key,
             actor=PRIORITY_ACTOR,
             action="reprioritize",
             field="priority",
-            after={"priority": entry["priority"], "needs_review": entry["needs_review"]},
+            after={"priority": entry.priority, "needs_review": entry.needs_review},
             note="approved priority for Marin development",
         )
     connection.execute(text("UPDATE queue_meta SET priorities_loaded_at = now()"))
@@ -365,10 +356,7 @@ def queue_counts(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def board_payload(connection: Connection) -> dict[str, Any]:
-    rows = [
-        source_payload(row)
-        for row in connection.execute(text("SELECT * FROM sources ORDER BY kind, position, id"))
-    ]
+    rows = [source_payload(row) for row in connection.execute(text("SELECT * FROM sources ORDER BY kind, position, id"))]
     meta = connection.execute(text("SELECT * FROM queue_meta")).mappings().one()
     return {
         "sources": rows,
@@ -561,18 +549,18 @@ def reorder_queue(connection: Connection, kind: Kind, ids: list[int], actor: str
     return len(ordered)
 
 
-def atlas_counts() -> dict[str, Any] | None:
+def atlas_counts(cache: dict[str, Any]) -> dict[str, Any] | None:
     """Read Atlas's live status counts, caching them and tolerating an outage."""
-    if time.monotonic() - _status_cache["at"] < ATLAS_STATUS_SECONDS:
-        return _status_cache["payload"]
+    if time.monotonic() - cache["at"] < ATLAS_STATUS_SECONDS:
+        return cache["payload"]
     try:
         response = httpx.get(ATLAS_STATUS, timeout=5, follow_redirects=True)
         response.raise_for_status()
         payload = response.json()
     except (httpx.HTTPError, ValueError) as error:
         logger.warning("Atlas status unavailable: %s", type(error).__name__)
-        return _status_cache["payload"]
-    _status_cache.update({"at": time.monotonic(), "payload": payload})
+        return cache["payload"]
+    cache.update({"at": time.monotonic(), "payload": payload})
     return payload
 
 
@@ -651,12 +639,13 @@ def create_api(services: AppletServices) -> FastAPI:
     """Serve the queue board and its mutations."""
     api = FastAPI()
     engine = services.engine()
+    status_cache: dict[str, Any] = {"at": 0.0, "payload": None}
 
     @api.get("/board")
     def board() -> dict[str, Any]:
         with engine.connect() as connection:
             payload = board_payload(connection)
-        payload["atlas"]["live"] = atlas_counts()
+        payload["atlas"]["live"] = atlas_counts(status_cache)
         return payload
 
     @api.post("/reconcile")

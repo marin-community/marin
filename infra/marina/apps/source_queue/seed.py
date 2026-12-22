@@ -14,7 +14,11 @@ Run ``python seed.py --write`` to regenerate the seed data.
 """
 
 import argparse
+import hashlib
+import json
 import re
+import textwrap
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,8 +27,6 @@ from typing import Literal
 ROOT = Path(__file__).parent
 SNAPSHOT = ROOT / "tests" / "fixtures" / "issue-12649.md"
 SEED_DATA = ROOT / "server" / "seed_data.py"
-ATLAS_STATUS = ROOT / "atlas_status.json"
-ATLAS_SOURCES_KEY = "sources"
 
 COMMENT_MARKER = re.compile(r"^<!-- issue:12649:(body|comment):(?P<at>[^ ]+) by (?P<who>[^ ]+) -->$")
 HEADING = re.compile(r"^(#{2,3}) (?P<title>.+?)$")
@@ -163,6 +165,12 @@ def cell(header: list[str], row: list[str], name: str) -> str:
 
 def strip_marks(text: str) -> str:
     return text.replace("**", "").strip()
+
+
+def strip_links(text: str) -> str:
+    """Keep link labels and drop their targets, which the queue stores separately."""
+    without_links = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    return re.sub(r"https?://\S+", "", without_links).strip()
 
 
 def display_name(text: str) -> str:
@@ -318,37 +326,61 @@ def matching_open(text: str) -> int:
     return -1
 
 
+@dataclass(frozen=True)
+class RowCells:
+    """The values one issue table row states, before queue fields are derived."""
 
+    label: str
+    link: str | None
+    reason: str | None
+    claims: tuple[str, ...]
+    lane: str | None
+    step: str | None
+    priority: str | None
+    task_count: int | None
+    license_note: str | None
+    atlas_source_id: str | None
+
+
+def read_row(header: list[str], row: list[str]) -> RowCells:
+    """Read one table row's cells without interpreting them."""
+    name_cell = cell(header, row, "Source") or cell(header, row, "Candidate") or cell(header, row, "Dataset")
+    link = cell(header, row, "Link")
+    reason = cell(header, row, "Reason") or cell(header, row, "Status") or cell(header, row, "Description")
+    claims = cell(header, row, "Claims")
+    step = cell(header, row, "Next step") or cell(header, row, "Replaced by")
+    found = LINK_URL.search(link.strip())
+    claim_list = tuple(part.strip() for part in claims.split("·") if part.strip())
+    label = strip_marks(name_cell)
+    return RowCells(
+        label=label,
+        link=found.group(1) if found and found.group(1) else (found.group(0) if found else None),
+        reason=strip_marks(reason) or None,
+        claims=claim_list,
+        lane=lane_of(cell(header, row, "Last lane")),
+        step=strip_marks(step) or None,
+        priority=priority_of(cell(header, row, "Priority")),
+        task_count=task_count_of(cell(header, row, "Tasks")),
+        license_note=license_note(" ".join([label, reason, claims, step])),
+        atlas_source_id=atlas_id_of(name_cell),
+    )
+
+
+def row_notes(cells: RowCells, tail: str) -> list[str]:
+    """Collect what the row says about its blocker, in a stable order."""
+    notes = []
+    if cells.claims:
+        notes.append(f"claims: {' · '.join(cells.claims)}")
+    notes.extend(strip_links(part) for part in (cells.reason, cells.step, tail) if part)
+    return notes
 
 
 def parse_source_row(header: list[str], row: list[str], origin: str, section: str) -> list[IssueSource]:
     """Parse one row of a source table, expanding grouped labels."""
     spec = section_spec(section, origin)
-    name_cell = cell(header, row, "Source") or cell(header, row, "Candidate") or cell(header, row, "Dataset")
-    link = cell(header, row, "Link")
-    reason = cell(header, row, "Reason") or cell(header, row, "Status") or cell(header, row, "Description")
-    claims = cell(header, row, "Claims")
-    lane = cell(header, row, "Last lane")
-    step = cell(header, row, "Next step") or cell(header, row, "Replaced by")
-    priority_cell = cell(header, row, "Priority")
-    tasks = cell(header, row, "Tasks")
-
-    label = strip_marks(name_cell)
-    members, tail = split_members(label)
-    atlas_id = atlas_id_of(name_cell)
-    url = LINK_URL.search(link.strip())
-    url_value = url.group(1) if url and url.group(1) else (url.group(0) if url else None)
-    prose = " ".join([label, reason, claims, step])
-    claim_list = tuple(part.strip() for part in claims.split("·") if part.strip())
-    licence = license_note(prose)
-    priority = priority_of(priority_cell)
-    state = spec.state
-    if strip_marks(priority_cell) == "Rejected":
-        state = "rejected"
-    notes = []
-    if claim_list:
-        notes.append(f"claims: {' · '.join(claim_list)}")
-    notes.extend(part for part in (strip_marks(reason), strip_marks(step) if step else "", tail) if part)
+    cells = read_row(header, row)
+    members, tail = split_members(cells.label)
+    state = "rejected" if cells.priority is None and cells.label and _rejected_priority(header, row) else spec.state
 
     sources: list[IssueSource] = []
     for member in members:
@@ -356,25 +388,28 @@ def parse_source_row(header: list[str], row: list[str], origin: str, section: st
             IssueSource(
                 origin=origin,
                 section=clean_heading(section) or spec.category,
-                origin_label=label,
+                origin_label=cells.label,
                 name=display_name(member),
-                url=url_value,
-                atlas_source_id=atlas_id if member == label else None,
-                task_count=task_count_of(tasks),
-                claims=claim_list,
-                lane=lane_of(lane) or None,
-                next_step=next_step_text(step) if step else None,
-                reason=strip_marks(reason) or None,
-                license_note=licence,
-                issue_priority=priority,
-                kind=kind_for(member, " ".join([reason, claims, tail]), None),
+                url=cells.link,
+                atlas_source_id=cells.atlas_source_id if member == cells.label else None,
+                task_count=cells.task_count,
+                claims=cells.claims,
+                lane=cells.lane,
+                next_step=cells.step,
+                reason=cells.reason,
+                license_note=cells.license_note,
+                issue_priority=cells.priority,
+                kind=kind_for(member, " ".join([cells.reason or "", " ".join(cells.claims), tail]), None),
                 state=state,
                 category=spec.category,
-                notes=notes,
+                notes=row_notes(cells, tail),
             )
         )
     return sources
 
+
+def _rejected_priority(header: list[str], row: list[str]) -> bool:
+    return strip_marks(cell(header, row, "Priority")) == "Rejected"
 
 
 def parse_source_tables(text: str) -> list[IssueSource]:
@@ -394,6 +429,8 @@ def source_key(source: IssueSource) -> str:
     if source.atlas_source_id:
         return source.atlas_source_id
     slug = re.sub(r"[^a-z0-9]+", "-", source.name.lower()).strip("-")
+    if len(slug) > 72:
+        slug = f"{slug[:72].strip('-')}-{hashlib.sha1(source.name.encode()).hexdigest()[:6]}"
     return f"candidate:{slug}"
 
 
@@ -404,8 +441,6 @@ def seed_rows(sources: Iterable[IssueSource], atlas: dict[str, dict]) -> list[di
         key = source_key(source)
         atlas_record = atlas.get(source.atlas_source_id or "") if source.atlas_source_id else None
         if key in rows:
-            existing = rows[key]
-            existing["issue_sections"].append(source.section)
             continue
         kind = source.kind
         if atlas_record:
@@ -427,9 +462,7 @@ def seed_rows(sources: Iterable[IssueSource], atlas: dict[str, dict]) -> list[di
             "ingested_by": "atlas-reconcile" if state == "ingested" else None,
             "origin": source.origin,
             "origin_label": source.origin_label,
-            "issue_sections": [source.section],
             "task_count": source.task_count,
-            "claims": list(source.claims),
         }
     return list(rows.values())
 
@@ -438,57 +471,28 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="rewrite seed_data.py")
     parser.add_argument("--snapshot", type=Path, default=SNAPSHOT)
-    parser.add_argument("--atlas", type=Path, default=None, help="Atlas /api/sources JSON to reconcile against")
+    parser.add_argument(
+        "--atlas", type=Path, required=True, help="live https://atlas.oa.dev/api/sources payload to reconcile against"
+    )
     args = parser.parse_args()
 
     sources = parse_source_tables(args.snapshot.read_text())
-    atlas = load_atlas(args.atlas or ATLAS_STATUS)
-    rows = seed_rows(sources, atlas)
+    rows = seed_rows(sources, load_atlas(args.atlas))
     write_report(rows)
-    if args.atlas:
-        write_atlas_status(args.atlas)
     if args.write:
         write_seed_data(rows)
 
 
-def write_atlas_status(path: Path) -> None:
-    """Commit the reduced Atlas catalog the seed and the app reconcile against."""
-    import json
-
-    payload = json.loads(path.read_text())
-    records = [
-        {
-            "id": source["id"],
-            "status": source.get("status"),
-            "url": source.get("url"),
-            "type": source.get("type"),
-        }
-        for source in payload["sources"]
-    ]
-    document = {
-        "captured_at": payload.get("synced_at") or payload.get("created_at"),
-        "load_id": payload.get("load_id"),
-        "counts": payload.get("counts"),
-        ATLAS_SOURCES_KEY: records,
-    }
-    ATLAS_STATUS.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n")
-    print(f"wrote {ATLAS_STATUS} ({len(records)} available sources)")
-
-
 def load_atlas(path: Path) -> dict[str, dict]:
-    """Read the reduced Atlas catalog the queue reconciles against."""
-    import json
-
-    if not path.exists():
-        return {}
-    document = json.loads(path.read_text())
-    return {record["id"]: record for record in document[ATLAS_SOURCES_KEY]}
-
+    """Reduce an Atlas ``/api/sources`` payload to the fields the queue uses."""
+    payload = json.loads(path.read_text())
+    return {
+        source["id"]: {"status": source.get("status"), "url": source.get("url"), "type": source.get("type")}
+        for source in payload["sources"]
+    }
 
 
 def write_report(rows: list[dict]) -> None:
-    from collections import Counter
-
     print(f"rows: {len(rows)}")
     print("kind:", Counter(row["kind"] for row in rows))
     print("state:", Counter(row["state"] for row in rows))
@@ -500,16 +504,52 @@ def write_seed_data(rows: list[dict]) -> None:
     lines = [
         "# Copyright The Marin Authors",
         "# SPDX-License-Identifier: Apache-2.0",
+        "# ruff: noqa: RUF001",
         "",
         '"""Seed rows generated from marin-community/marin#12649 by seed.py."""',
         "",
         "SOURCES: list[dict] = [",
     ]
     for row in sorted(rows, key=lambda item: item["key"]):
-        lines.append(f"    {row!r},")
+        lines.extend([*literal(row, "    "), ","])
     lines.append("]")
     SEED_DATA.write_text("\n".join(lines) + "\n")
     print(f"wrote {SEED_DATA} ({len(rows)} rows)")
+
+
+LINE_WIDTH = 96
+
+
+def literal(value: object, indent: str) -> list[str]:
+    """Render ``value`` as Python source that stays inside the line limit."""
+    if isinstance(value, str) and len(value) + len(indent) > 100:
+        if " " in value:
+            chunks = textwrap.wrap(value, LINE_WIDTH, break_long_words=False, break_on_hyphens=False)
+            parts = [f"{chunk} " for chunk in chunks[:-1]] + [chunks[-1]]
+        else:
+            parts = [value[index : index + LINE_WIDTH] for index in range(0, len(value), LINE_WIDTH)]
+        return [f"{indent}("] + [f"{indent}    {part!r}" for part in parts] + [f"{indent})"]
+    if isinstance(value, dict):
+        rendered = [f"{indent}{{"]
+        for name, item in value.items():
+            lines = literal(item, f"{indent}    ")
+            rendered.append(f"{indent}    {name!r}: {lines[0].lstrip()}")
+            if len(lines) > 1:
+                rendered.extend(lines[1:-1])
+                rendered.append(lines[-1] + ",")
+            else:
+                rendered[-1] += ","
+        rendered.append(f"{indent}}}")
+        return rendered
+    if isinstance(value, list) and value:
+        rendered = [f"{indent}["]
+        for item in value:
+            lines = literal(item, f"{indent}    ")
+            rendered.extend(lines[:-1])
+            rendered.append(lines[-1] + ",")
+        rendered.append(f"{indent}]")
+        return rendered
+    return [f"{indent}{value!r}"]
 
 
 if __name__ == "__main__":

@@ -46,7 +46,9 @@ def test_migration_seeds_both_queues_once(connection: Connection) -> None:
         text("SELECT kind, position, count(*) FROM sources GROUP BY kind, position HAVING count(*) > 1")
     ).all()
     assert duplicates == []
-    assert connection.execute(text("SELECT count(*) FROM sources WHERE ingested_by = 'atlas-reconcile'")).scalar_one() > 0
+    assert (
+        connection.execute(text("SELECT count(*) FROM sources WHERE ingested_by = 'atlas-reconcile'")).scalar_one() > 0
+    )
 
 
 def test_the_migration_loads_the_approved_priorities_once(connection: Connection) -> None:
@@ -66,9 +68,10 @@ def test_a_reviewed_row_loses_its_flag_and_keeps_the_history(connection: Connect
         text("SELECT id FROM sources WHERE needs_review IS NOT NULL AND kind = 'rl' LIMIT 1")
     ).scalar_one()
     app.clear_review(connection, identifier, ACTOR)
-    assert connection.execute(
-        text("SELECT needs_review FROM sources WHERE id = :id"), {"id": identifier}
-    ).scalar_one() is None
+    assert (
+        connection.execute(text("SELECT needs_review FROM sources WHERE id = :id"), {"id": identifier}).scalar_one()
+        is None
+    )
     assert events(connection, identifier)[-1] == "review:needs_review"
 
     app.clear_review(connection, identifier, ACTOR)
@@ -76,12 +79,8 @@ def test_a_reviewed_row_loses_its_flag_and_keeps_the_history(connection: Connect
 
 
 def test_adding_a_source_appends_it_to_its_queue(connection: Connection) -> None:
-    before = connection.execute(
-        text("SELECT COALESCE(max(position), 0) FROM sources WHERE kind = 'sft'")
-    ).scalar_one()
-    row = app.add_source(
-        connection, app.NewSource(name="Example SFT traces", kind=app.Kind.SFT), ACTOR
-    )
+    before = connection.execute(text("SELECT COALESCE(max(position), 0) FROM sources WHERE kind = 'sft'")).scalar_one()
+    row = app.add_source(connection, app.NewSource(name="Example SFT traces", kind=app.Kind.SFT), ACTOR)
     assert row["position"] == before + 1
     assert row["state"] == app.State.NOT_STARTED
     assert events(connection, row["id"]) == ["add"]
@@ -100,9 +99,7 @@ def test_editing_records_each_changed_field_only(connection: Connection) -> None
 
 
 def test_sft_sources_cannot_be_prioritized(connection: Connection) -> None:
-    identifier = connection.execute(
-        text("SELECT id FROM sources WHERE kind = 'sft' ORDER BY id LIMIT 1")
-    ).scalar_one()
+    identifier = connection.execute(text("SELECT id FROM sources WHERE kind = 'sft' ORDER BY id LIMIT 1")).scalar_one()
     with pytest.raises(HTTPException) as rejected:
         app.edit_source(connection, identifier, {"priority": app.Priority.P1}, ACTOR)
     assert rejected.value.status_code == 400
@@ -133,19 +130,17 @@ def test_state_edits_cannot_fake_an_ingested_source(connection: Connection) -> N
 
 
 def test_reordering_rewrites_positions_and_rejects_foreign_ids(connection: Connection) -> None:
-    ids = [
-        row.id
-        for row in connection.execute(text("SELECT id FROM sources WHERE kind = 'sft' ORDER BY position, id"))
-    ]
+    ids = [row.id for row in connection.execute(text("SELECT id FROM sources WHERE kind = 'sft' ORDER BY position, id"))]
     app.reorder_queue(connection, app.Kind.SFT, list(reversed(ids)), ACTOR)
     positions = [
         row.position
         for row in connection.execute(text("SELECT position FROM sources WHERE kind = 'sft' ORDER BY position"))
     ]
     assert positions == list(range(1, len(ids) + 1))
-    assert connection.execute(
-        text("SELECT id FROM sources WHERE kind = 'sft' ORDER BY position LIMIT 1")
-    ).scalar_one() == ids[-1]
+    assert (
+        connection.execute(text("SELECT id FROM sources WHERE kind = 'sft' ORDER BY position LIMIT 1")).scalar_one()
+        == ids[-1]
+    )
 
     rl_id = connection.execute(text("SELECT id FROM sources WHERE kind = 'rl' LIMIT 1")).scalar_one()
     with pytest.raises(HTTPException) as rejected:

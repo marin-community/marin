@@ -33,8 +33,9 @@ rows) becomes one queue row per dataset. `tests/test_seed.py` fails when the
 snapshot names a source the queue does not hold.
 
 ```bash
-# regenerate the committed rows after refreshing the snapshot
-uv run --no-project python seed.py --write
+# refresh the snapshot and regenerate the committed rows against the live catalog
+curl -sSL https://atlas.oa.dev/api/sources -o /tmp/atlas-sources.json
+uv run --no-project python seed.py --atlas /tmp/atlas-sources.json --write
 ```
 
 The parsed state comes from the issue's own grouping: repair sections are `in
@@ -56,10 +57,9 @@ carry P3; their priority only matters if someone reopens the row.
 
 ## Atlas reconciliation
 
-`atlas_status.json` records the reduced `https://atlas.oa.dev/api/sources`
-catalog the queue reconciles against. The seed checks off every row whose Atlas
-source is `Available`, records `atlas-reconcile` as the actor, and keeps the
-Atlas status on the row. The released app repeats the reconciliation on demand
+The regeneration step reconciles against `https://atlas.oa.dev/api/sources`: it
+checks off every row whose Atlas source is `Available`, records `atlas-reconcile`
+as the actor, and keeps the Atlas status on the row. The released app repeats the reconciliation on demand
 from the browser ("Reconcile with Atlas"); it never demotes a row and never
 reverses a rejection, it only reports the conflict.
 
