@@ -630,7 +630,8 @@ def run_spec(
     config = config.merge(RecipePatch.from_document({"trainer": derived}))
     default, selection = task_selections(preset, tasks)
     summary = selection_summary(selection)
-    _refuse_judged(summary, "train")
+    if not preset.allow_remote_judge:
+        _refuse_judged(summary, "train")
     training_selection = _training_selection(selection, summary, authored)
     holdout = preset.training_holdout
     if holdout is not None:

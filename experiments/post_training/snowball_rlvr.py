@@ -13,18 +13,22 @@ from __future__ import annotations
 import sys
 from dataclasses import replace
 
+from marin.execution.lazy import run as run_artifacts
+from marin.rl.skyrl import ArtifactHfModel
 from skyrlrecipe import RecipePatch, sections
 
 from experiments.post_training import rl
+from experiments.post_training.rl_compose import selection_artifact
 from experiments.post_training.rl_presets import ModelPresets
 from experiments.post_training.snowball_doom_ftpo import adopt_snowball_checkpoint
 from experiments.post_training.snowball_rl import _TRAIN_LONG_AGENTIC, _TRAIN_MEDIUM_AGENTIC
+
+DEFAULT_RLVR_TASKS = "arm-a-rlvr@2026.12.22.1"
 
 # #115 structure-closure sidecar + approved Step 5 optimizations:
 # - reasoning_span.penalty=0.0: mandatory when closure_compiler owns unclosed spans (reward_shaping.py:199).
 # - output_projection_chunk_size=1024: cuts peak logit memory on 102k-window packed sequences (numerically identical).
 # - apply_overlong_filtering=True: avoids penalizing valid long trajectories on Pi context overflows (#12724).
-# - overlong soft penalty (l_max=16384, l_cache=4096, scale=0.1): discourages re-inducing long-CoT loops after Doom.
 SNOWBALL_RLVR_PATCH = RecipePatch(
     trainer=sections.Trainer(
         project_name="snowball-arm-a-rlvr",
@@ -52,6 +56,10 @@ SNOWBALL_RLVR_PATCH = RecipePatch(
 _RLVR_PILOT = replace(
     _TRAIN_MEDIUM_AGENTIC,
     name="rlvr-pilot",
+    tasks=DEFAULT_RLVR_TASKS,
+    tasks_input="optional",
+    accepts_init=True,
+    allow_remote_judge=True,
     recipe=replace(
         _TRAIN_MEDIUM_AGENTIC.recipe,
         config=_TRAIN_MEDIUM_AGENTIC.recipe.config.merge(SNOWBALL_RLVR_PATCH),
@@ -63,6 +71,10 @@ _RLVR_PILOT = replace(
 _RLVR_LONG = replace(
     _TRAIN_LONG_AGENTIC,
     name="rlvr-long",
+    tasks=DEFAULT_RLVR_TASKS,
+    tasks_input="optional",
+    accepts_init=True,
+    allow_remote_judge=True,
     recipe=replace(
         _TRAIN_LONG_AGENTIC.recipe,
         config=_TRAIN_LONG_AGENTIC.recipe.config.merge(SNOWBALL_RLVR_PATCH),
@@ -78,10 +90,11 @@ SNOWBALL_RLVR = ModelPresets(
 )
 
 
-def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, str, list[str]]:
+def _extract_args(argv: list[str]) -> tuple[str | None, str | None, str, bool, list[str]]:
     checkpoint_path: str | None = None
     checkpoint_name: str | None = None
     checkpoint_version = "2026.12.22"
+    in_iris = False
     remaining: list[str] = []
     index = 0
     while index < len(argv):
@@ -104,20 +117,57 @@ def _extract_checkpoint_args(argv: list[str]) -> tuple[str | None, str | None, s
         elif arg.startswith("--checkpoint-version="):
             checkpoint_version = arg.split("=", 1)[1]
             index += 1
+        elif arg == "--in-iris":
+            in_iris = True
+            index += 1
         else:
             remaining.append(arg)
             index += 1
-    return checkpoint_path, checkpoint_name, checkpoint_version, remaining
+    return checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining
+
+
+def _run_in_iris(
+    preset_name: str,
+    init: ArtifactHfModel | None,
+    *,
+    tasks_ref: str | None = None,
+    priority: str | None = None,
+) -> int:
+    preset = SNOWBALL_RLVR.by_name[preset_name]
+    if priority is not None:
+        preset = replace(preset, recipe=replace(preset.recipe, layout=replace(preset.recipe.layout, priority=priority)))
+    tasks = selection_artifact(tasks_ref) if tasks_ref is not None else None
+    built = rl.build_experiment(preset, table=SNOWBALL_RLVR, tasks=tasks, init=init, validate_plan=True)
+    run_artifacts(*built.runs)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    checkpoint_path, checkpoint_name, checkpoint_version, remaining = _extract_checkpoint_args(raw)
+    checkpoint_path, checkpoint_name, checkpoint_version, in_iris, remaining = _extract_args(raw)
     init = (
         adopt_snowball_checkpoint(checkpoint_path, name=checkpoint_name, version=checkpoint_version)
         if checkpoint_path is not None
         else None
     )
+    if in_iris:
+        preset_name = "rlvr-pilot"
+        tasks_ref: str | None = None
+        priority: str | None = None
+        for idx, token in enumerate(remaining):
+            if token == "--preset" and idx + 1 < len(remaining):
+                preset_name = remaining[idx + 1]
+            elif token.startswith("--preset="):
+                preset_name = token.split("=", 1)[1]
+            elif token == "--tasks" and idx + 1 < len(remaining):
+                tasks_ref = remaining[idx + 1]
+            elif token.startswith("--tasks="):
+                tasks_ref = token.split("=", 1)[1]
+            elif token == "--priority" and idx + 1 < len(remaining):
+                priority = remaining[idx + 1]
+            elif token.startswith("--priority="):
+                priority = token.split("=", 1)[1]
+        return _run_in_iris(preset_name, init, tasks_ref=tasks_ref, priority=priority)
     sys.argv = [sys.argv[0], *remaining]
     return rl.main(SNOWBALL_RLVR, init=init)
 

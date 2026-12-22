@@ -439,6 +439,7 @@ class Preset:
     retention: SkyRLRetentionPolicy
     temporary_output: bool = False
     export: CheckpointPolicy = "none"
+    allow_remote_judge: bool = False
     batch_mix: BatchMix | None = None
     held_out_tasks: str | None = None
     checkpoint_evaluation: tuple[CheckpointCohort, ...] = ()
