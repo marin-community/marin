@@ -52,7 +52,8 @@ _TEMPLATE_USER = re.compile(
     re.DOTALL,
 )
 _TEMPLATE_ASSISTANT = re.compile(r"<\|eot_id\|><\|start_header_id\|>assistant<\|end_header_id\|>\n*\Z")
-_TEMPLATE_RESIDUE = re.compile(r"<\|start_header_id\|>|<\|end_header_id\|>|<\|eot_id\|>")
+_TEMPLATE_TURN = re.compile(r"<\|start_header_id\|>\w+<\|end_header_id\|>|<\|eot_id\|>")
+_BLANK_RUN = re.compile(r"\n{3,}")
 LENGTH_SUFFIX_TOKENS = {
     "4k": 4096,
     "8k": 8192,
@@ -67,13 +68,20 @@ LENGTH_SUFFIX_TOKENS = {
 
 
 def ruler_prompt(rendered: str) -> str:
-    """Recover RULER's own prompt text from the rendered set's llama-3 wrapper."""
+    """Recover RULER's own prompt text from the rendered set's llama-3 wrapper.
+
+    Some rendered rows carry more than one turn: ``cwe`` and ``fwe`` hold a worked round before the
+    real task. RULER itself hands the model one block of plain text, so later turn markers become
+    paragraph breaks and the whole block stays in the prompt; nothing is dropped but the boilerplate
+    system message.
+    """
     match = _TEMPLATE_USER.match(rendered)
     if match is None:
         raise ValueError("RULER row does not carry the expected llama-3 user-turn wrapper")
     prompt = _TEMPLATE_ASSISTANT.sub("", rendered[match.end() :])
-    if _TEMPLATE_RESIDUE.search(prompt):
-        raise ValueError("RULER prompt still carries chat-template control tokens")
+    prompt = _BLANK_RUN.sub("\n\n", _TEMPLATE_TURN.sub("\n\n", prompt)).strip()
+    if not prompt:
+        raise ValueError("RULER prompt is empty after the chat wrapper is removed")
     return prompt
 
 

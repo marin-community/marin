@@ -15,6 +15,7 @@ equality-checker judge prompt (README, version 1.1).
 
 import csv
 import io
+import unicodedata
 import zipfile
 from collections.abc import Iterator
 
@@ -38,6 +39,11 @@ AA_LCR_INSTRUCTION = (
 MAX_EXPECTED_INPUT_TOKENS = 131_072
 
 
+def _name_key(name: str) -> str:
+    """Compare published names the way readers do: NFC, so ``ş`` matches ``s`` plus a cedilla."""
+    return unicodedata.normalize("NFC", name)
+
+
 def _transcoded_member(info: zipfile.ZipInfo) -> str:
     """Recover a UTF-8 member name that the archive stored as cp437 bytes."""
     try:
@@ -57,7 +63,9 @@ def documents_by_set(archive_path: StoragePath) -> dict[str, dict[str, str]]:
             parts = name.split("/")
             if len(parts) != 4 or not name.lower().endswith(".txt") or parts[0] != "lcr":
                 continue
-            by_set.setdefault(parts[2], {})[parts[3]] = archive.read(info).decode("utf-8", errors="replace")
+            by_set.setdefault(_name_key(parts[2]), {})[_name_key(parts[3])] = archive.read(info).decode(
+                "utf-8", errors="replace"
+            )
     if not by_set:
         raise ValueError(f"AA-LCR archive holds no lcr/<type>/<set>/<file>.txt documents: {archive_path}")
     return by_set
@@ -70,10 +78,10 @@ def read_aa_lcr(path: StoragePath, context: ConversionContext) -> Iterator[dict]
         for index, row in enumerate(csv.DictReader(stream)):
             set_id = row["document_set_id"].strip()
             filenames = [name.strip() for name in row["data_source_filenames"].split(";") if name.strip()]
-            available = documents.get(set_id)
+            available = documents.get(_name_key(set_id))
             if available is None:
                 raise ValueError(f"AA-LCR row {index} names an unknown document set: {set_id}")
-            missing = [name for name in filenames if name not in available]
+            missing = [name for name in filenames if _name_key(name) not in available]
             if missing:
                 raise ValueError(f"AA-LCR row {index} names documents absent from {set_id}: {missing}")
             input_tokens = int(row["input_tokens"])
@@ -89,7 +97,7 @@ def read_aa_lcr(path: StoragePath, context: ConversionContext) -> Iterator[dict]
                 "input_tokens": input_tokens,
                 "document_names": filenames,
                 # Texts stay out of row metadata: they become the prompt, not task resources.
-                "documents": [(name, available[name]) for name in filenames],
+                "documents": [(name, available[_name_key(name)]) for name in filenames],
             }
 
 

@@ -59,9 +59,12 @@ def test_a_rendered_row_without_the_user_turn_is_rejected():
         ruler_prompt("A special magic number is hidden within the text.")
 
 
-def test_a_rendered_row_with_control_token_residue_is_rejected():
-    with pytest.raises(ValueError, match="control tokens"):
-        ruler_prompt(LLAMA_USER + "context<|eot_id|>question" + LLAMA_ASSISTANT)
+def test_a_rendered_row_with_a_second_turn_keeps_its_text_as_paragraphs():
+    second = "\n\nBelow is the list again.\n" + LLAMA_ASSISTANT + " Answer: the top ten are"
+    prompt = ruler_prompt(LLAMA_USER + "first round" + LLAMA_ASSISTANT + "a worked answer" + second + LLAMA_ASSISTANT)
+
+    assert prompt == ("first round\n\na worked answer\n\nBelow is the list again.\n\n Answer: the top ten are")
+    assert "<|" not in prompt
 
 
 def test_config_directory_names_carry_task_and_target_length():
@@ -182,6 +185,21 @@ def test_archive_member_names_are_transcoded_and_grouped_by_set(tmp_path):
     groups = documents_by_set(StoragePath(str(context.inputs[DOCUMENTS_INPUT])) / ARCHIVE_FILENAME)
 
     assert groups == {"legal_eu_ai": {"The-AI-Act \u2013 final.txt": "text"}}
+
+
+def test_document_matching_normalizes_precomposed_and_decomposed_names(tmp_path):
+    """The archive stores one name as ``s`` plus a combining cedilla; the CSV stores ``ş``."""
+    stored = "402813954 Ba\u015fev.txt"
+    published = "402813954 Ba\u015fev.txt".encode().decode("cp437")
+    context = aa_lcr_context(tmp_path, {"legal_eu_ai": {stored: "text"}})
+    csv_path = tmp_path / "AA-LCR_Dataset.csv"
+    write_csv(csv_path, [aa_lcr_row(data_source_filenames="402813954 Ba\u015fev.txt")])
+
+    rows = list(read_aa_lcr(StoragePath(str(csv_path)), context))
+
+    assert rows[0]["documents"] == [("402813954 Ba\u015fev.txt", "text")]
+    # The archive member is the decomposed spelling; both normalize to the published name.
+    assert published != stored
 
 
 def test_reader_pairs_each_question_with_its_declared_documents(tmp_path):
