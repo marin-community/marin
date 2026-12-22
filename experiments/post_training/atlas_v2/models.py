@@ -74,6 +74,7 @@ class SourceFormat(StrEnum):
     PARQUET = "parquet"
     HARBOR = "harbor"
     CSV = "csv"
+    GENERATED = "generated"
 
 
 class GraderType(StrEnum):

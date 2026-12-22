@@ -5,6 +5,8 @@
 
 import fnmatch
 import re
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from functools import partial
@@ -72,6 +74,10 @@ def _open_hf_file(repo_id: str, filename: str, revision: str) -> AbstractContext
     return HfFileSystem().open(f"datasets/{repo_id}/{filename}", "rb", revision=revision, block_size=0)
 
 
+def _open_url_file(url: str) -> AbstractContextManager[BinaryIO]:
+    return urllib.request.urlopen(url, timeout=120)
+
+
 def _extract_lfs_sha256(lfs: HfLfsInfo | Mapping[str, object] | None) -> str | None:
     if lfs is None:
         return None
@@ -100,8 +106,25 @@ class HuggingFaceUpstreamFetcher:
     def resolve_and_list(
         self, upstream: UpstreamPin, *, files: Sequence[str] | None = None
     ) -> tuple[str, list[RemoteFile]]:
+        if upstream.host == UpstreamHost.URL:
+            url = upstream.repo
+            relpath = upstream.subpath or Path(urllib.parse.urlparse(url).path).name or "source.bin"
+            raw_rev = (upstream.revision or "").strip().lower()
+            expected_sha256 = raw_rev if re.fullmatch(r"[0-9a-f]{64}", raw_rev) else None
+            resolved_sha = raw_rev[:40]
+            if not _SHA40_RE.match(resolved_sha):
+                raise IntegrityError(
+                    f"URL upstream {url!r}@{upstream.revision!r} did not provide a valid SHA revision"
+                )
+            return resolved_sha, [
+                RemoteFile(
+                    relpath=relpath,
+                    open=partial(_open_url_file, url),
+                    expected_sha256=expected_sha256,
+                )
+            ]
         if upstream.host != UpstreamHost.HF:
-            raise ValueError(f"HuggingFaceUpstreamFetcher requires UpstreamHost.HF, got {upstream.host.value!r}")
+            raise ValueError(f"HuggingFaceUpstreamFetcher requires UpstreamHost.HF or URL, got {upstream.host.value!r}")
 
         revision = None if upstream.revision in ("", "unpinned") else upstream.revision
         info = self._api.dataset_info(repo_id=upstream.repo, revision=revision, files_metadata=True)

@@ -72,6 +72,8 @@ def _discover_matching_files(
         return [f for f in files if str(f["relpath"]).endswith("task.json")]
     if source_format == SourceFormat.CSV:
         return [f for f in files if str(f["relpath"]).endswith(".csv")]
+    if source_format == SourceFormat.GENERATED:
+        return files
     raise ValueError(f"Unsupported SourceFormat: {source_format}")
 
 

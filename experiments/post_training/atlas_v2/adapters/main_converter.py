@@ -328,7 +328,11 @@ class MainRecipeRowConverter:
         if raw_source is None:
             return None
         recipe = _unwrap_curation_recipe(raw_source.config)
-        if recipe is None or recipe.dataset is None or recipe.dataset.read is None:
+        if recipe is None:
+            return None
+        has_parts = isinstance(recipe.source, UrlSource) and recipe.source.parts is not None
+        has_reader = recipe.dataset is not None and recipe.dataset.read is not None
+        if not has_parts and not has_reader:
             return None
         grader_environment = _resolve_grader_environment(recipe.grader)
         with TemporaryDirectory(prefix="atlas-read-files-") as td:
@@ -341,7 +345,18 @@ class MainRecipeRowConverter:
                 local_file = archive_root / relpath
                 local_file.parent.mkdir(parents=True, exist_ok=True)
                 local_file.write_bytes(raw_bytes)
-                rows.extend(recipe.dataset.read(StoragePath(str(local_file)), ctx))
+                if has_parts and isinstance(recipe.source, UrlSource) and recipe.source.parts is not None:
+                    parts = recipe.source.parts
+                    def _run_part(part_idx: int) -> list[tuple[int, Mapping[str, Any]]]:
+                        return list(parts(StoragePath(str(local_file)), ctx, part_idx, None))
+                    with ThreadPoolExecutor(max_workers=min(8, max(1, parts.count))) as pool:
+                        indexed: list[tuple[int, Mapping[str, Any]]] = []
+                        for chunk in pool.map(_run_part, range(parts.count)):
+                            indexed.extend(chunk)
+                    indexed.sort(key=lambda pair: pair[0])
+                    rows.extend(row for _, row in indexed)
+                elif recipe.dataset is not None and recipe.dataset.read is not None:
+                    rows.extend(recipe.dataset.read(StoragePath(str(local_file)), ctx))
             return _convert_rows_with_context(
                 source=raw_source,
                 recipe=recipe,

@@ -76,6 +76,8 @@ def _infer_source_format(decl: dict[str, Any], task_format: str | None) -> Sourc
     pipeline = decl.get("pipeline")
     if isinstance(pipeline, dict):
         files = pipeline.get("files") or []
+        if any(str(f).endswith(".whl") for f in files):
+            return SourceFormat.GENERATED
         if any(str(f).endswith((".jsonl", ".json")) for f in files):
             return SourceFormat.JSONL
         if any(str(f).endswith(".csv") for f in files):
@@ -107,12 +109,21 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     revision = str(decl.get("dataset_revision") or pipeline.get("revision") or "unpinned")
     subpath = str(info.subset) if info.subset else None
 
-    upstream = UpstreamPin(
-        host=_infer_host(decl.get("url")),
-        repo=repo,
-        revision=revision,
-        subpath=subpath,
-    )
+    host = _infer_host(decl.get("url"))
+    if host == UpstreamHost.URL and decl.get("url"):
+        upstream = UpstreamPin(
+            host=host,
+            repo=str(decl["url"]),
+            revision=revision,
+            subpath=repo if repo != str(decl["url"]) else subpath,
+        )
+    else:
+        upstream = UpstreamPin(
+            host=host,
+            repo=repo,
+            revision=revision,
+            subpath=subpath,
+        )
 
     task_format = str(info.task_format.value) if info.task_format is not None else None
     converter_name = str(pipeline.get("name") or source.name or source_id)
