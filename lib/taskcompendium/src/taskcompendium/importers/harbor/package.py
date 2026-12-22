@@ -282,7 +282,7 @@ def _agent_environment(
     compose_environment = {} if sources.compose is None else sources.compose.main_environment
     compose_workdir = None if sources.compose is None else sources.compose.main_working_directory
     # Only a service group has a runtime that polls readiness; a single machine polls while it is set up.
-    polled_at_setup = environment.healthcheck is not None and sources.compose is None
+    polled_at_setup = environment.healthcheck if sources.compose is None else None
     allow_internet = config.agent_internet and (sources.compose is None or not sources.compose.main_network_disabled)
     return EnvironmentRequirements(
         capabilities=AGENT_CAPABILITIES,
@@ -292,7 +292,7 @@ def _agent_environment(
         working_directory=environment.workdir or compose_workdir or main.workdir,
         setup_commands=(
             LOG_DIRECTORIES,
-            *((_healthcheck_command(environment.healthcheck),) if polled_at_setup else ()),
+            *((_healthcheck_command(polled_at_setup),) if polled_at_setup else ()),
             *((environment.setup.command,) if environment.setup else ()),
         ),
         execution_user=None if config.agent.user is None else str(config.agent.user),
