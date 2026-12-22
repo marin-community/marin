@@ -6,7 +6,7 @@ import pytest
 
 from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.dynamic_sampling import GroupSelectionResult
-from skyrl_train.group_admission import AdmissionRejection
+from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionStalledError
 from skyrl_train.rollouts.buffer import (
     BatchPolicy,
     GroupRewards,
@@ -60,6 +60,9 @@ async def test_family_leases_fill_batches_reject_wrong_family_and_reopen_slots(r
         first, rejected, *later = [await buffer.acquire_lease() for _ in range(4)]
         pending = tasks.create_task(buffer.acquire_lease())
         assert (first.family, rejected.family) == ("agentic", "math")
+        assert [lease.batch_id for lease in (first, rejected, *later)] == [1, 1, 2, 2]
+        snapshot = await buffer.sample()
+        assert snapshot.families == {"agentic": (1, 2, []), "math": (1, 2, [])}
         if refill is Refill.COMPLETION:
             for lease in (first, rejected, *later):
                 for index in range(2):
@@ -184,6 +187,26 @@ async def test_resume_requires_space_for_saved_groups_and_their_full_batch_ids()
 
 
 @pytest.mark.asyncio
+async def test_empty_batch_reports_wait_once_before_admission_stalls():
+    buffer = RolloutBuffer(RolloutBufferConfig(1, 1, 0, BatchPolicy.FULL_BATCH, None, None))
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
+        await buffer.publish(1)
+        lease = await buffer.acquire_lease()
+        start = await buffer.admit(1, observe=True)
+        [wait] = start.readings
+        assert (wait.stage, wait.step) == ("wait", 1)
+        assert not start.admitted and start.selection is None
+
+        with pytest.raises(GroupAdmissionStalledError):
+            await buffer.admit(0.01, observe=True)
+
+        await commit(buffer, lease)
+        batch = await buffer.admit(1, observe=True)
+        assert batch.selection is not None
+        assert [reading.stage for reading in batch.readings] == ["take"]
+
+
+@pytest.mark.asyncio
 async def test_rolling_fills_each_family_in_commit_order():
     buffer = RolloutBuffer(RolloutBufferConfig(4, 4, 1, BatchPolicy.ROLLING, None, None, {"a": 2, "b": 2}))
     async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
@@ -193,14 +216,25 @@ async def test_rolling_fills_each_family_in_commit_order():
             await commit(buffer, lease)
         a3, b3, a4 = [await buffer.acquire_lease() for _ in range(3)]
         await commit(buffer, a3)
-        partial = await buffer.admit(1)
+        partial = await buffer.admit(1, observe=True)
+        [start] = partial.readings
+        assert (start.stage, start.step) == ("wait", 1)
+        assert start.families == {"a": (2, 1, [(1, 1, 2), (2, 1, 1)]), "b": (2, 2, [(1, 1, 1)])}
         assert partial.selection is None
         assert [group.uid for group in partial.admitted] == [a2.lease_id, b2.lease_id, a1.lease_id]
         assert partial.ready_count == 1
 
         b4 = await buffer.acquire_lease()
         await commit(buffer, b3)
-        assert (await buffer.admit(1)).selection is not None
+        admission = await buffer.admit(1, observe=True)
+        assert admission.selection is not None
+        [taken] = admission.readings
+        assert (taken.stage, taken.step) == ("take", 1)
+        assert taken.families["b"] == (2, 2, [(1, 1, 2)])
+        after = await buffer.sample()
+        assert after.epoch == start.epoch and start.ordinal < taken.ordinal < after.ordinal
+        assert after.step == 2
+        assert after.families == {"a": (2, 1, [(2, 1, 1)]), "b": (2, 2, [])}
         assert buffer.payload_refs(1, range(4)) == [a2.lease_id, b2.lease_id, a1.lease_id, b3.lease_id]
 
         await commit(buffer, slow_b)
@@ -249,6 +283,9 @@ async def test_rolling_expires_slow_group_when_its_family_fills_the_window(age, 
         assert batch.selection.metrics["async/rejected_count/stale"] == int(age == 1)
         stale = {k: v for k, v in batch.selection.metrics.items() if k.startswith("async/stale_count/")}
         assert stale == ({f"async/stale_count/a/{reason}": 1} if reason else {})
+        sample = await buffer.sample()
+        assert sample.stale == int(age == 1)
+        assert sample.families["a"].completed == ([] if age == 1 else [(3, 1, 1)])
         assert buffer.payload_refs(2, range(3)) == [b3.lease_id, a3.lease_id, b4.lease_id]
 
 

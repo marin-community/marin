@@ -167,7 +167,6 @@ def finelog(tmp_path_factory):
 @pytest.fixture()
 def api(finelog, monkeypatch):
     monkeypatch.setenv("ZEPHYR_FINELOG_URL", finelog)
-    monkeypatch.delenv("ZEPHYR_IAP_CLUSTER", raising=False)
     app = backend.create_api(SourceServices(name="zephyr", data_url="file:///tmp/zephyr", database=None))
     assert Path(zephyr.__file__).resolve() == APP.parents[3] / "lib/zephyr/src/zephyr/__init__.py"
     # Pin "now" one hour after the seeded rows so the listing window is stable.
@@ -188,7 +187,7 @@ def test_health_reports_source_and_namespaces(api, finelog):
 
 
 def test_finelog_read_retries_after_log_client_invalidates_its_transport():
-    finelog = backend._Finelog(url="http://finelog.invalid", iap_cluster=None)
+    finelog = backend._Finelog(url="http://finelog.invalid")
     attempts = 0
 
     def read(_client: LogClient) -> str:
@@ -217,7 +216,7 @@ def test_marina_mount_serves_zephyr_api(finelog, monkeypatch, tmp_path, database
     with isolated_database(database_url) as local_url:
         database = UrlDatabase(local_url)
         install_preview_sources(apps_dir, database)
-        config = MarinaConfig(data_root=str(tmp_path / "data"), iap_audience=None, database=database)
+        config = MarinaConfig(data_root=str(tmp_path / "data"), database=database)
         with TestClient(create_app(config), client=("127.0.0.1", 40000)) as client:
             assert client.get("/zephyr/api/health").json()["plan_records"] is True
             assert client.get("/api/marina/apps").json()["apps"][0]["path"] == "/zephyr/"

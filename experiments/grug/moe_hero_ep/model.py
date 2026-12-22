@@ -62,12 +62,14 @@ from levanter.grug.grug_moe import (
     MoEExpertMlp,
     MoEExpertMlpPspecs,
     MoeImplementation,
+    OverflowRounds,
     ShadowExperts,
     moe_routing_stats_local,
     qb_beta_topk_shard,
     qb_topk_physical_count,
     reduce_moe_routing_stats,
     validate_moe_implementation,
+    validate_ragged_transport_options,
 )
 from levanter.grug.loss import BlockSizes, fused_linear_softmax_cross_entropy_loss
 from levanter.grug.sharding import unshard
@@ -330,7 +332,8 @@ class GrugModelConfig:
     max_seq_len: int = 8192
     sliding_window: int = 2048
     global_every: int = 4
-    capacity_factor: float = 1.0
+    capacity_factor: float | None = 1.0
+    """For ragged all-to-all, None pools all local experts with dropless capacity from the mesh."""
     layer_norm_eps: float = 1e-5
     initializer_std: float = 0.02
     qk_mult: float = 1.3
@@ -358,6 +361,8 @@ class GrugModelConfig:
     num_expert_waves: int = 1
     shadow_experts: ShadowExperts | None = None
     """Compute each expert-parallel group's most-loaded experts outside the ragged transport (`ShadowExperts`)."""
+    overflow_rounds: OverflowRounds | None = dataclasses.field(default=None, metadata={"fingerprint_omit_value": None})
+    """Carry assignments above ragged receiver capacity in additional rounds."""
     report_capacity_overflow: bool = False
     remat_mode: RematMode = "recompute_all"
     """Per-block gradient checkpointing. "recompute_all" reruns the whole block in
@@ -415,12 +420,13 @@ class GrugModelConfig:
             )
         if self.shared_expert_intermediate_dim < 0:
             raise ValueError("shared_expert_intermediate_dim must be non-negative")
-        if self.capacity_factor <= 0:
+        if self.capacity_factor is not None and self.capacity_factor <= 0:
             raise ValueError("capacity_factor must be positive")
         if self.expert_chunks <= 0:
             raise ValueError("expert_chunks must be positive")
-        if self.shadow_experts is not None and self.moe_implementation != "ragged_all_to_all":
-            raise ValueError(f"shadow_experts requires ragged_all_to_all, got {self.moe_implementation!r}")
+        validate_ragged_transport_options(
+            self.moe_implementation, shadow_experts=self.shadow_experts, overflow_rounds=self.overflow_rounds
+        )
         if self.pooled_transport_capacity_factor is not None and self.pooled_transport_capacity_factor <= 0:
             raise ValueError("pooled_transport_capacity_factor must be positive")
         if (
@@ -929,6 +935,8 @@ def _summarize_router_metrics(router_metrics: dict[str, jax.Array]) -> dict[str,
         "train/router/margin_max": jnp.max(margin_max),
         "qb_beta_per_layer": qb_beta,
     }
+    if "overflow_rounds_per_layer" in router_metrics:
+        out["train/router/overflow_rounds_max"] = jnp.max(router_metrics["overflow_rounds_per_layer"])
     if qb_beta is not None:
         # Router bias applied to the logits is -qb_beta; log the extent of the per-expert bias.
         out["train/router/bias_min"] = -jnp.max(qb_beta)
@@ -1142,6 +1150,7 @@ class MoEMLP(eqx.Module):
                 expert_chunks=cfg.expert_chunks,
                 num_expert_waves=cfg.num_expert_waves,
                 shadow_experts=cfg.shadow_experts,
+                overflow_rounds=cfg.overflow_rounds,
                 pspecs=MoEExpertMlpPspecs(expert=_EXPERT_WEIGHT_AXES),
             ),
             cfg=cfg,
@@ -1261,6 +1270,8 @@ class MoEMLP(eqx.Module):
             sender_dropped_assignments = capacity_overflow.sender_dropped
             receiver_dropped_assignments = capacity_overflow.receiver_dropped
             skipped_assignments = capacity_overflow.padding_skipped
+            if capacity_overflow.overflow_round_count is not None:
+                router_stats["overflow_rounds"] = capacity_overflow.overflow_round_count
         else:
             routed_flat = moe_out
             dropped_assignments = _zero_dropped_assignments()
@@ -1600,6 +1611,8 @@ class Transformer(eqx.Module):
             "margin_min_per_layer": stacked_router_stats["margin_min"],
             "margin_max_per_layer": stacked_router_stats["margin_max"],
         }
+        if "overflow_rounds" in stacked_router_stats:
+            router_metrics["overflow_rounds_per_layer"] = stacked_router_stats["overflow_rounds"]
         hidden = self.final_gated_norm(self.final_norm(hidden))
         return hidden, router_metrics
 

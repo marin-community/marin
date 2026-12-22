@@ -3,7 +3,7 @@ from collections import defaultdict
 from math import fsum
 from enum import StrEnum
 import numpy as np
-from skyrl_train.group_admission import group_is_fully_excluded_from_training
+from skyrl_train.group_admission import ROLLOUT_LOGPROBS_AVAILABLE_KEY, group_is_fully_excluded_from_training
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
     TrajectoryBatch,
@@ -172,15 +172,19 @@ def get_trajectory_passes(trajectory_batch: TrajectoryBatch) -> List[bool]:
     return passes
 
 
-def _rollout_logprob_presence(trajectory_batches: List[TrajectoryBatch], *, required: bool) -> List[bool]:
-    """Validate missing logprobs and return their per-group presence mask."""
-    presence = [output.get("rollout_logprobs") is not None for output in trajectory_batches]
-    if not required:
-        return presence
-    for output, has_logprobs in zip(trajectory_batches, presence, strict=True):
-        if not has_logprobs and not group_is_fully_excluded_from_training(output):
-            raise ValueError("rollout_logprobs are required for every generated group")
-    return presence
+def _require_rollout_logprobs(trajectory_batches: Sequence[TrajectoryBatch]) -> None:
+    """Check sampled scores before padding, including rows from a previous concatenation."""
+    for output in trajectory_batches:
+        if output.get("rollout_logprobs") is None:
+            if group_is_fully_excluded_from_training(output):
+                continue
+        else:
+            available = output.get(ROLLOUT_LOGPROBS_AVAILABLE_KEY)
+            if available is None or all(
+                present or not any(mask) for present, mask in zip(available, output["loss_masks"], strict=True)
+            ):
+                continue
+        raise ValueError("rollout_logprobs are required for every generated group")
 
 
 def scalar_reward_token_credit(reward: float, response_ids: Sequence[int]) -> List[float]:
@@ -384,6 +388,15 @@ def normalize_trajectory_batches(
                 or [np.full(len(ids), UNSTAMPED_POLICY_STEP, dtype=np.int32) for ids in output["response_ids"]]
             )
         ]
+    if ROLLOUT_LOGPROBS_AVAILABLE_KEY in fields.present:
+        result[ROLLOUT_LOGPROBS_AVAILABLE_KEY] = [
+            available
+            for output in trajectory_batches
+            for available in output.get(
+                ROLLOUT_LOGPROBS_AVAILABLE_KEY,
+                [output.get("rollout_logprobs") is not None] * len(output["response_ids"]),
+            )
+        ]
     if selected_topk_concat is not None:
         result["student_topk_indices"] = selected_topk_concat
         result["behavior_topk_logprobs"] = behavior_topk_concat
@@ -411,6 +424,23 @@ def normalize_trajectory_batches(
         ]
     if response_span_tags_concat is not None:
         result["response_span_tags"] = response_span_tags_concat
+    if "closure_violations" in fields.present:
+        result["closure_violations"] = [
+            row
+            for batch in trajectory_batches
+            for row in (
+                batch.get("closure_violations") or [[] for _ in batch["response_ids"]]
+            )
+        ]
+    if "closure_advantages" in fields.present:
+        result["closure_advantages"] = [
+            row
+            for batch in trajectory_batches
+            for row in (
+                batch.get("closure_advantages")
+                or [[0.0] * len(ids) for ids in batch["response_ids"]]
+            )
+        ]
     if unshaped_rewards_concat is not None:
         result["unshaped_rewards"] = unshaped_rewards_concat
     if unshaped_reward_available_concat is not None:
@@ -447,7 +477,8 @@ def concatenate_trajectory_batches(
 ) -> TrajectoryBatch:
     """Concatenate and validate rollout rows using whole-batch channel presence."""
     assert trajectory_batches
-    _rollout_logprob_presence(trajectory_batches, required=require_rollout_logprobs)
+    if require_rollout_logprobs:
+        _require_rollout_logprobs(trajectory_batches)
     fields = BatchFields.from_groups([BatchFields.from_batch(batch) for batch in trajectory_batches])
     result = normalize_trajectory_batches(trajectory_batches, fields=fields)
 
@@ -602,6 +633,11 @@ def validate_trajectory_batch(num_prompts: int, trajectory_batch: TrajectoryBatc
         )
 
 
+def is_truncated_response(response_ids: Sequence[int], eos_token_id: int) -> bool:
+    """Return whether DAPO overlong filtering treats a response as truncated."""
+    return not response_ids or response_ids[-1] != eos_token_id
+
+
 def apply_overlong_filtering(
     loss_masks: List[List[int]],
     response_ids: List[List[int]],
@@ -616,7 +652,7 @@ def apply_overlong_filtering(
     """
     assert len(loss_masks) == len(response_ids), "loss_masks and response_ids must have the same length"
     return [
-        [0] * len(mask) if not response or response[-1] != eos_token_id else mask
+        [0] * len(mask) if is_truncated_response(response, eos_token_id) else mask
         for mask, response in zip(loss_masks, response_ids)
     ]
 

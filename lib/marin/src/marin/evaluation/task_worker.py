@@ -66,7 +66,7 @@ backs off between retries, and the session's model-turn timeout bounds them all.
 # revision when episode scoring changes, so runs get new identities instead of resuming older episodes; chat runs do
 # not carry them.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
-    {"shell": "2026.12.04.4", "terminus-2": "2026.12.14.1", PI_HARNESS: "2026.12.10.1", "mini-swe-agent": "2026.12.04.2"}
+    {"shell": "2026.12.04.4", "terminus-2": "2026.12.17.1", PI_HARNESS: "2026.12.10.1", "mini-swe-agent": "2026.12.04.2"}
 )
 
 logger = logging.getLogger(__name__)

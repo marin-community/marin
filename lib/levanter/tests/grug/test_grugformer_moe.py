@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from haliax.nn.ragged_dot import ragged_dot
+from levanter.kernels.ragged_dot import ragged_dot
 from jax._src import config as jax_config
 from jax.extend import core as jax_core
 from jax.extend.backend import get_backend
@@ -1881,18 +1881,21 @@ def _force_routing_weight_gradient(
 
 @pytest.mark.tpu
 @pytest.mark.parametrize(
-    ("implementation", "routing_weight_gradient"),
+    ("implementation", "routing_weight_gradient", "capacity_factor"),
     [
-        ("ring", _RoutingWeightGradient.EXACT),
-        ("ragged_all_to_all", _RoutingWeightGradient.EXACT),
-        ("ragged_all_to_all", _RoutingWeightGradient.EXPERT_SIDE),
+        ("ring", _RoutingWeightGradient.EXACT, 2.0),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXACT, 2.0),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXPERT_SIDE, 2.0),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXACT, None),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXPERT_SIDE, None),
     ],
-    ids=["ring", "ragged", "ragged_expert_side"],
+    ids=["ring", "ragged", "ragged_expert_side", "pooled", "pooled_expert_side"],
 )
 @pytest.mark.parametrize("padded", [False, True], ids=["all_valid", "padded"])
 def test_moe_mlp_ep_backends_match_dense_value_and_gradients_when_available(
     implementation: MoeImplementation,
     routing_weight_gradient: _RoutingWeightGradient,
+    capacity_factor: float | None,
     padded: bool,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1923,6 +1926,9 @@ def test_moe_mlp_ep_backends_match_dense_value_and_gradients_when_available(
         num_experts=num_experts,
         topk=topk,
     )
+    if capacity_factor is None:
+        # Replay the same pair on every sender so one receiver gets all valid assignments.
+        selected_experts = jnp.broadcast_to(jnp.arange(topk, dtype=jnp.int32), selected_experts.shape)
     dtype = jnp.bfloat16 if platform in {"gpu", "tpu"} else jnp.float32
     relative_tolerance = _BF16_MOE_RELATIVE_TOLERANCE if dtype == jnp.bfloat16 else _FP32_MOE_RELATIVE_TOLERANCE
     x = x.astype(dtype)
@@ -1993,7 +1999,7 @@ def test_moe_mlp_ep_backends_match_dense_value_and_gradients_when_available(
             implementation=implementation,
             mesh=mesh,
             report_capacity_overflow=True,
-            capacity_factor=2.0,
+            capacity_factor=capacity_factor,
         )
 
     with jax.set_mesh(mesh):
@@ -2035,14 +2041,21 @@ def test_moe_mlp_ep_backends_match_dense_value_and_gradients_when_available(
 
 
 @pytest.mark.parametrize(
-    ("routing_weight_gradient", "row_dot_transports"),
-    [(_RoutingWeightGradient.EXACT, 0), (_RoutingWeightGradient.EXPERT_SIDE, 2)],
+    ("routing_weight_gradient", "capacity_factor", "row_dot_transports"),
+    [
+        (_RoutingWeightGradient.EXACT, 2.0, 0),
+        (_RoutingWeightGradient.EXPERT_SIDE, 2.0, 2),
+        (_RoutingWeightGradient.EXPERT_SIDE, None, 1),
+    ],
 )
 def test_ragged_backward_takes_the_routing_weight_gradient_of_its_expert_mlp(
-    routing_weight_gradient: _RoutingWeightGradient, row_dot_transports: int, monkeypatch: pytest.MonkeyPatch
+    routing_weight_gradient: _RoutingWeightGradient,
+    capacity_factor: float | None,
+    row_dot_transports: int,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     # EXPERT_SIDE sends each expert row's <h, dh> back in a [rows, 1] float32 transport, one per expert
-    # chunk (two here); EXACT differentiates the combine over the kept expert outputs instead.
+    # chunk (one pooled receiver for dropless routing, two for capped routing).
     _force_routing_weight_gradient(monkeypatch, routing_weight_gradient)
     mesh = _make_abstract_moe_mesh(data=2, expert=2, model=1)
     tokens, hidden_dim, intermediate_dim, num_experts, topk = 16, 32, 64, 4, 2
@@ -2058,6 +2071,7 @@ def test_ragged_backward_takes_the_routing_weight_gradient_of_its_expert_mlp(
             w_up_gate,
             w_down,
             implementation="ragged_all_to_all",
+            capacity_factor=capacity_factor,
             mesh=mesh,
         )
         return jnp.sum(out)
@@ -2076,6 +2090,15 @@ def test_ragged_backward_takes_the_routing_weight_gradient_of_its_expert_mlp(
         return eqn.invars[0].aval.shape[-1:] == (1,) and eqn.invars[0].aval.dtype == jnp.float32
 
     assert _count_jaxpr_primitives(jaxpr, "ragged_all_to_all", is_row_dot) == row_dot_transports
+    if capacity_factor is None:
+        # All senders in one EP group may choose experts on the same receiver.
+        rows = tokens * topk // mesh.shape["data"]
+
+        def full_dispatch(eqn):
+            return eqn.outvars[0].aval.shape == (rows, hidden_dim)
+
+        # One dispatch each for activations and their output cotangents.
+        assert _count_jaxpr_primitives(jaxpr, "ragged_all_to_all", full_dispatch) == 2
 
 
 def _filled_transport_buffer(fill: float):
@@ -2690,3 +2713,52 @@ def test_save_moe_remat_backward_keeps_the_forward_expert_choice(implementation,
         np.testing.assert_allclose(
             actual, expected, rtol=tolerance, atol=tolerance * float(jnp.max(jnp.abs(expected)))
         )
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize("packed", [False, True])
+def test_small_ep_decode_routes_valid_tokens_and_zeros_padding(packed):
+    with use_test_devices(2) as devices, jax.set_mesh(Mesh(devices, ("expert",), axis_types=(AxisType.Explicit,))):
+        mesh = jax.sharding.get_abstract_mesh()
+        expert_spec = P("expert", None, None)
+        identity = jnp.eye(8, 16, dtype=jnp.bfloat16)
+        bank = jnp.broadcast_to(identity, (4, 8, 16))
+        scales = jnp.arange(1, 5, dtype=jnp.bfloat16)
+        w_gate = jax.sharding.reshard(scales[:, None, None] * bank, expert_spec)
+        w_up = jax.sharding.reshard(bank, expert_spec)
+        w_down = jax.sharding.reshard(bank.swapaxes(1, 2), expert_spec)
+        token_spec = P("expert", None)
+        rows = jnp.array([[1, -1, 2, 0, 0, 0, 0, 0], [1] * 8], dtype=jnp.bfloat16)
+        tokens = jax.sharding.reshard(rows, token_spec)
+        indices = jax.sharding.reshard(jnp.array([[0, 3], [2, 1]], dtype=jnp.int32), token_spec)
+        combine = jax.sharding.reshard(jnp.array([[0.25, 0.75], [0.5, 0.5]], dtype=jnp.bfloat16), token_spec)
+        valid = jax.sharding.reshard(jnp.array([True, False]), P("expert"))
+        gate_up = jnp.concatenate((w_gate, w_up), axis=-1) if packed else (w_gate, w_up)
+        run = jax.jit(
+            functools.partial(
+                grug_moe.moe_mlp,
+                activation=ActivationFunctionEnum.relu,
+                mesh=mesh,
+                capacity_factor=2.0,
+                implementation="selected_ep_decode",
+                report_capacity_overflow=True,
+            ),
+            static_argnames=("shadow_experts",),
+        )
+        args = (tokens, indices, combine, gate_up, w_down)
+        lowered = run.lower(*args, token_valid=valid)
+        # Grouped ring produces the same numbers without slicing one down-projection matrix per route.
+        assert any(
+            "stablehlo.dynamic_slice" in line and "tensor<1x16x8xbf16>" in line
+            for line in lowered.as_text().splitlines()
+        )
+        decoded, counts = run(*args, token_valid=valid)
+        with pytest.raises(ValueError, match="shadow_experts"):
+            run(*args, token_valid=valid, shadow_experts=grug_moe.ShadowExperts(count=1, rows_per_token=1.0))
+        assert int(counts.dropped) == 0
+        assert int(counts.padding_skipped) == 2
+
+    # Both dots and the weighted accumulation are exact in BF16 for these inputs.
+    # The valid row combines expert scales 1 and 4 into 3.25 * relu(x) * x.
+    expected = np.array([[3.25, 0, 13, 0, 0, 0, 0, 0], [0] * 8], dtype=np.float32)
+    np.testing.assert_array_equal(decoded, expected)

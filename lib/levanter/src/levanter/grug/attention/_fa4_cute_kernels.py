@@ -61,8 +61,10 @@ Nontrivial differences from upstream FA4/CuTe:
 """
 
 import importlib
+import importlib.util
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cache
 from types import SimpleNamespace
 from typing import Any, Callable
 
@@ -1081,7 +1083,7 @@ def segmented_flash_attention_backward_launcher(
         score_mod_bwd=None,
     )
 
-    zero_fill = _float32_zero_fill(modules, num_threads=postprocess_threads)
+    zero_fill = _zero_fill(modules, num_threads=postprocess_threads)
     _as_gmem_tensor = _native_gmem_tensor_view(modules)
 
     @cute.jit
@@ -1315,12 +1317,12 @@ def _native_segment_mask_mod(modules: Any) -> Any:
     return _grug_segment_mask_mod
 
 
-def _float32_zero_fill(modules: Any, *, num_threads: int) -> Any:
-    """Build a kernel that zeroes a float32 accumulator buffer before the backward launch."""
+def _zero_fill(modules: Any, *, num_threads: int) -> Any:
+    """Clear a contiguous accumulator or semaphore buffer before the backward launch."""
     deps = _import_cute_dependencies(modules)
     cutlass, cute, cuda = deps.cutlass, deps.cute, deps.cuda
 
-    class _Float32ZeroFill:
+    class _ZeroFill:
         def __init__(self, num_threads: int):
             self._num_threads = num_threads
 
@@ -1339,9 +1341,9 @@ def _float32_zero_fill(modules: Any, *, num_threads: int) -> Any:
             flat = cute.make_tensor(tensor.iterator, cute.make_layout(cute.size(tensor)))
             idx = cutlass.Int64(bidx) * self._num_threads + cutlass.Int64(tidx)
             if idx < cute.size(flat):
-                flat[idx] = cutlass.Float32(0.0)
+                flat[idx] = tensor.element_type(0)
 
-    return _Float32ZeroFill(num_threads)
+    return _ZeroFill(num_threads)
 
 
 def _native_gmem_tensor_view(modules: Any) -> Any:
@@ -1403,7 +1405,7 @@ def segmented_flash_attention_backward_sm90_launcher(
     _patch_jax_array_list_tvm_ffi_converter()
 
     _grug_segment_mask_mod = _native_segment_mask_mod(modules)
-    zero_fill = _float32_zero_fill(modules, num_threads=config.num_threads)
+    zero_fill = _zero_fill(modules, num_threads=config.num_threads)
     _as_gmem_tensor = _native_gmem_tensor_view(modules)
 
     tile_m, tile_n = config.tile
@@ -1511,6 +1513,57 @@ def _validate_sm100_backward_config(config: Flash4CuteSm100BackwardConfig) -> No
         raise NotImplementedError("Packed SM100 backward currently supports 128x128 tiles.")
 
 
+_MAX_INTERLEAVED_HISTORY = 32_768
+
+
+@cache
+def _deterministic_sm100_backward(cute: Any) -> Any:
+    """Build a private FA4 b28 launcher with a scheduler for static JAX shapes."""
+    # FA4 selects the scheduler by module global in its JIT entry point. Execute
+    # that module in a separate namespace so concurrent native calls retain
+    # their scheduler, including during CuTe tracing and recompilation.
+    spec = importlib.util.find_spec("flash_attn.cute.flash_bwd_sm100")
+    if spec is None or spec.loader is None:
+        raise ImportError("Missing flash_attn.cute.flash_bwd_sm100")
+    native_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(native_module)
+
+    # With static JAX shapes, params.total_blocks is a Python int. Assigning it
+    # to _tile_idx removes the block index from the loop's MLIR values. The
+    # scheduler launches (total_blocks, 1, 1), so gridDim.x is the same invalid
+    # sentinel with the same dynamic type as the initial blockIdx.x.
+    class _Sm100LptScheduler(native_module.SingleTileLPTBwdScheduler):
+        @staticmethod
+        def to_underlying_arguments(args, *, loc=None, ip=None):
+            params = _Sm100LptScheduler.Params.create(args, loc=loc, ip=ip)
+            # FA4 b28 swaps Q and K in the backward scheduler arguments.
+            # For a short halo, adjacent key blocks contend on the same dQ
+            # locks. Schedule one key block across all heads before advancing
+            # to the next. Both key order per head and GQA head order per
+            # key stay fixed. Retain the L2 heuristic for long global attention.
+            history = args.total_q // args.num_batch - args.seqlen_k
+            if not 0 < history <= _MAX_INTERLEAVED_HISTORY:
+                return params
+            return replace(
+                params,
+                l2_minor=native_module.Int32(args.num_head),
+                l2_minor_divmod=native_module.FastDivmodDivisor(args.num_head),
+                l2_major_divmod=native_module.FastDivmodDivisor(args.num_head * params.num_block),
+                num_hb_quotient=native_module.Int32(args.num_batch),
+            )
+
+        @staticmethod
+        def create(params, *, loc=None, ip=None):
+            return _Sm100LptScheduler(params, cute.arch.block_idx()[0], loc=loc, ip=ip)
+
+        def advance_to_next_work(self, *, loc=None, ip=None):
+            self._tile_idx = cute.arch.grid_dim()[0]
+            return self.get_current_work(loc=loc, ip=ip)
+
+    native_module.SingleTileLPTBwdScheduler = _Sm100LptScheduler
+    return native_module.FlashAttentionBackwardSm100
+
+
 @cute_launcher_factory
 def segmented_flash_attention_backward_sm100_launcher(
     modules: Any, *, head_dim: int, head_dim_v: int, qhead_per_kvhead: int, config: Flash4CuteSm100BackwardConfig
@@ -1519,16 +1572,19 @@ def segmented_flash_attention_backward_sm100_launcher(
     _validate_sm100_backward_config(config)
     deps = _import_cute_dependencies(modules)
     cutlass, cute, cuda = deps.cutlass, deps.cute, deps.cuda
-    native_module = importlib.import_module("flash_attn.cute.flash_bwd_sm100")
     sparsity_module = importlib.import_module("flash_attn.cute.block_sparsity")
     utils_module = importlib.import_module("flash_attn.cute.utils")
-    FlashAttentionBackwardSm100 = native_module.FlashAttentionBackwardSm100
+    FlashAttentionBackwardSm100 = (
+        _deterministic_sm100_backward(cute)
+        if config.deterministic
+        else importlib.import_module("flash_attn.cute.flash_bwd_sm100").FlashAttentionBackwardSm100
+    )
     BlockSparseTensors = sparsity_module.BlockSparseTensors
     _patch_jax_array_list_tvm_ffi_converter()
     AuxData = utils_module.AuxData
 
     _grug_segment_mask_mod = _native_segment_mask_mod(modules)
-    zero_fill = _float32_zero_fill(modules, num_threads=config.zero_fill_threads)
+    zero_fill = _zero_fill(modules, num_threads=config.zero_fill_threads)
     _as_gmem_tensor = _native_gmem_tensor_view(modules)
 
     backward = FlashAttentionBackwardSm100(
@@ -1541,7 +1597,8 @@ def segmented_flash_attention_backward_sm100_launcher(
         tile_n=config.tile[1],
         cluster_size=1,
         use_2cta_instrs=False,
-        deterministic=False,
+        deterministic=config.deterministic,
+        spt=False,  # The dQ lock ranks count contributors in ascending key order.
         mask_mod=_grug_segment_mask_mod,
         has_aux_tensors=True,
         kv_subtile_factor=1,
@@ -1570,12 +1627,28 @@ def segmented_flash_attention_backward_sm100_launcher(
         dv_accum: cute.Tensor,
         *,
         softmax_scale: cutlass.Float32,
+        dq_write_order: cute.Tensor | None = None,
+        dq_write_order_full: cute.Tensor | None = None,
+        dq_semaphore: cute.Tensor | None = None,
+        dk_semaphore: cute.Tensor | None = None,
+        dv_semaphore: cute.Tensor | None = None,
     ):
+        if cutlass.const_expr(dq_write_order is not None):
+            dq_write_order = _broadcast_heads(dq_write_order, q.shape[2])
+            dq_write_order_full = _broadcast_heads(dq_write_order_full, q.shape[2])
+            zero_fill(dq_semaphore, stream)
+            zero_fill(dk_semaphore, stream)
+            zero_fill(dv_semaphore, stream)
+            dq_semaphore = _as_gmem_tensor(dq_semaphore)
+            dk_semaphore = _as_gmem_tensor(dk_semaphore)
+            dv_semaphore = _as_gmem_tensor(dv_semaphore)
         blocksparse_tensors = BlockSparseTensors(
             _broadcast_heads(mask_block_cnt, q.shape[2]),
             _broadcast_heads(mask_block_idx, q.shape[2]),
             _broadcast_heads(full_block_cnt, q.shape[2]),
             _broadcast_heads(full_block_idx, q.shape[2]),
+            dq_write_order=dq_write_order,
+            dq_write_order_full=dq_write_order_full,
         )
         zero_fill(dq_accum, stream)
         if cutlass.const_expr(qhead_per_kvhead > 1):
@@ -1598,11 +1671,71 @@ def segmented_flash_attention_backward_sm100_launcher(
             dv_accum_gmem,
             softmax_scale,
             aux_data=AuxData(tensors=(lower_bounds, valid, q_offset)),
+            mdQ_semaphore=dq_semaphore,
+            mdK_semaphore=dk_semaphore,
+            mdV_semaphore=dv_semaphore,
             blocksparse_tensors=blocksparse_tensors,
             stream=stream,
         )
 
-    return _launch_native_sm100
+    if not config.deterministic:
+        return _launch_native_sm100
+
+    # cutlass_call places all inputs before writable output buffers.
+    @cute.jit
+    def _launch_ordered_sm100(
+        stream: cuda.CUstream,
+        q: cute.Tensor,
+        k: cute.Tensor,
+        v: cute.Tensor,
+        dout: cute.Tensor,
+        lse_log2: cute.Tensor,
+        dpsum: cute.Tensor,
+        lower_bounds: cute.Tensor,
+        valid: cute.Tensor,
+        q_offset: cute.Tensor,
+        mask_block_cnt: cute.Tensor,
+        mask_block_idx: cute.Tensor,
+        full_block_cnt: cute.Tensor,
+        full_block_idx: cute.Tensor,
+        dq_write_order: cute.Tensor,
+        dq_write_order_full: cute.Tensor,
+        dq_accum: cute.Tensor,
+        dk_accum: cute.Tensor,
+        dv_accum: cute.Tensor,
+        dq_semaphore: cute.Tensor,
+        dk_semaphore: cute.Tensor,
+        dv_semaphore: cute.Tensor,
+        *,
+        softmax_scale: cutlass.Float32,
+    ):
+        _launch_native_sm100(
+            stream,
+            q,
+            k,
+            v,
+            dout,
+            lse_log2,
+            dpsum,
+            lower_bounds,
+            valid,
+            q_offset,
+            mask_block_cnt,
+            mask_block_idx,
+            full_block_cnt,
+            full_block_idx,
+            dq_accum,
+            dk_accum,
+            dv_accum,
+            softmax_scale=softmax_scale,
+            dq_write_order=dq_write_order,
+            dq_write_order_full=dq_write_order_full,
+            dq_semaphore=dq_semaphore,
+            dk_semaphore=dk_semaphore,
+            dv_semaphore=dv_semaphore,
+        )
+
+    return _launch_ordered_sm100
 
 
 @cute_launcher_factory

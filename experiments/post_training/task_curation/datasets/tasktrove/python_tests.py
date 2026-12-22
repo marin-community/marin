@@ -224,10 +224,10 @@ SOURCES = {
             tags=("agentic", "multi-turn", "language:python"),
             notes=(
                 "Self-contained pytest tasks. In a 10-task sample, empty and trivial submissions "
-                "failed every task. Kept with the kata tag. The 2026-12-04 canonical release is "
-                "minted by experiments/post_training/task_curation/scripts/release_mint.py @ "
-                "71f91c2cd0a184350d1686f5ef4efd130ad60a5f on the atlas-env-audit branch from this "
-                "module's converter."
+                "failed every task. Kept with the kata tag. This source resolves to the QC release "
+                "open-athena/task-trove-curriculum-easy-qc-20261215-v1, whose build is recorded in "
+                "CURRICULUM_EASY_QC_RECIPE_REVISION and which repairs the 2026-11-16 retained "
+                "release; the 2026-12-04 canonical release belongs to the earlier curation run."
             ),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
@@ -417,17 +417,32 @@ SOURCES = {
 }
 
 
+CURRICULUM_EASY_QC_VERSION = "2026.12.15.1"
+CURRICULUM_EASY_QC_REPO = "open-athena/task-trove-curriculum-easy-qc-20261215-v1"
+CURRICULUM_EASY_QC_REVISION = "02b5efb80f2cb814a42a3d1cdb148d1d7ac0657f"
+CURRICULUM_EASY_QC_ROWS = 502
+"""The repaired curriculum_easy release: launch27 QC lane, private pending release."""
+
+CURRICULUM_EASY_QC_RECIPE_REVISION = (
+    "marin-community/marin-logbooks codex/12695-curriculum-easy-qc @ "
+    "643c97856c3b8a33eccdaadf520adea5e9667ae6 "
+    "logbooks/12695-curriculum-easy-qc/scripts/build_release.py"
+)
+"""The campaign scripts that rebuilt and published the release: they repair 22 task specs, exclude
+3, and move the verifier environment to the extended curriculum grader lock. The per-task repair
+records that the build reads, and the test and reference files themselves, stay in the private
+pending release, so this pin records the procedure and not its inputs."""
+
+CURRICULUM_EASY_QC_COHORT = PrebuiltCohort(
+    name="tasktrove-curriculum_easy",
+    version=CURRICULUM_EASY_QC_VERSION,
+    repo=CURRICULUM_EASY_QC_REPO,
+    revision=CURRICULUM_EASY_QC_REVISION,
+    expected_rows=CURRICULUM_EASY_QC_ROWS,
+)
+
 PREBUILT_COHORTS: dict[str, PrebuiltCohort] = {
-    "curriculum_easy": PrebuiltCohort(
-        name="tasktrove-curriculum_easy",
-        version="2026.12.04.1",
-        repo=(
-            "open-athena/task-trove-dcagent-exp-rpt-curriculum-4940c584-"
-            "retained-1614816729be6ecc3dc49e6e269d875ebbd5f628"
-        ),
-        revision="e8ca80f279b277e089a66ff274e2b927b8852bb8",
-        expected_rows=457,
-    ),
+    "curriculum_easy": CURRICULUM_EASY_QC_COHORT,
 }
 
 

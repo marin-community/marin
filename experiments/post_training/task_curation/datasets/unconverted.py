@@ -506,24 +506,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__exp_rpt_stack-php-large-v9",
-                upstream_name="laion/exp_rpt_stack-php-large-v9",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="unit-test-gen",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes="Fail-open exit paths, regex class discovery, 462 rows.",
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__exp_rpt_stack-pytest-large-v3",
                 upstream_name="laion/exp_rpt_stack-pytest-large-v3",
                 subset=None,
@@ -745,7 +727,9 @@ def sources() -> list[RlDataSource]:
                 tags=("agentic", "multi-turn", EXCLUDED_TAG),
                 notes=(
                     "Persona is NVIDIA's; judge-only. Rewrite with our identity and deterministic name/"
-                    "language checks, or skip."
+                    "language checks, or skip. The repaired release in "
+                    "datasets/tasktrove/identity_following.py (variant repaired-20261123, 21,660 tasks) "
+                    "replaces this population's NVIDIA persona and is the source to use instead."
                 ),
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=1,
@@ -878,28 +862,6 @@ def sources() -> list[RlDataSource]:
                 notes=(
                     "Instruction asks for ((answer)), verifier greps boxed or last number; SMILES tasks "
                     "with no RDKit. Fix format contract and install cheminformatics."
-                ),
-                dataset=TASKTROVE_INPUT,
-                daytona_snapshot_count=1,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned INPUT archive payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="laion__nemotron-gym-math-advanced-calculations-v4",
-                upstream_name="laion/nemotron-gym-math-advanced-calculations-v4",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="math-answer",
-                tags=("agentic", "multi-turn", EXCLUDED_TAG),
-                notes=(
-                    "Instruction refers to tools that do not exist and only the last number is graded. "
-                    "Ground-truth expression tree is present, so rewrite with a calculator tool and grade "
-                    "every subexpression."
                 ),
                 dataset=TASKTROVE_INPUT,
                 daytona_snapshot_count=1,
@@ -1119,27 +1081,6 @@ def sources() -> list[RlDataSource]:
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="SWE-Gym__SWE-Gym",
-                upstream_name="SWE-Gym/SWE-Gym",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="swe",
-                tags=("agentic", "multi-turn", "license:mit", "language:python"),
-                notes=(
-                    "Canonical SWE-Gym tasks with native test selection and grading; oracle patches " "remain separate."
-                ),
-                dataset=TASKTROVE_RELEASE,
-                daytona_snapshot_count=2163,
-                daytona_count_basis=(
-                    "production snapshot_identity over pinned shard contexts; one Dockerfile but "
-                    "2,163 distinct per-task setup_repo.sh payloads"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
                 upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__code",
                 upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__code",
                 subset=None,
@@ -1213,26 +1154,6 @@ def sources() -> list[RlDataSource]:
                 ),
                 dataset=TASKTROVE_RELEASE,
                 daytona_snapshot_count=989,
-                daytona_count_basis=(
-                    "production snapshot_identity over the pinned release payloads; task.toml environment config"
-                ),
-            )
-        ),
-        RlDataSource(
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="XiaomiMiMo__MiMo-V2.6-RL-oss__music",
-                upstream_name="XiaomiMiMo/MiMo-V2.6-RL-oss__music",
-                subset=None,
-                build_path="Task Trove",
-                origin=SourceOrigin.TASKTROVE,
-                family="music",
-                tags=("agentic", "multi-turn", "license:apache-2.0", "language:zh", "language:en"),
-                notes=(
-                    "Canonical prompts with the complete native ABC-to-MIDI continuous scorer; no shipped " "solutions."
-                ),
-                dataset=TASKTROVE_RELEASE,
-                daytona_snapshot_count=1000,
                 daytona_count_basis=(
                     "production snapshot_identity over the pinned release payloads; task.toml environment config"
                 ),
