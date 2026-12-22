@@ -35,6 +35,7 @@ class GenerateConfig:
     natural: NaturalPool | None
     decon_prefix: str | None
     eval_names: list[str]
+    git_sha: str
 
 
 class DeconCheckerProxy:
@@ -64,6 +65,7 @@ class WorkerState:
     counter: HFTokenCounter
     ctx: FamilyContext
     checker: DeconCheckerProxy | None
+    git_sha: str
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,7 @@ def worker_init(config: GenerateConfig) -> None:
             natural=config.natural,
         ),
         checker=DeconCheckerProxy(config) if config.decon_prefix else None,
+        git_sha=config.git_sha,
     )
 
 
@@ -109,11 +112,11 @@ def run_shard(task: build.ShardTask, output_prefix: str) -> ShardReport:
         ctx=state.ctx,
         counter=state.counter,
         checker=state.checker,
-        git_sha=build.generator_git_sha(),
+        git_sha=state.git_sha,
         generated_at=dt.datetime.now(dt.UTC).isoformat(),
     )
     if result.stats is None:
-        raise RuntimeError(f"shard {task.name} produced no statistics")
+        raise RuntimeError(f"shard {task.chunk_name} produced no statistics")
     path = build.write_shard(result, output_prefix)
     logger.info("wrote %s (%s samples, %s tokens)", path, len(result.rows), result.stats.tokens.total)
     return ShardReport(path=path, stats=result.stats, preview=build.preview_markdown(result))

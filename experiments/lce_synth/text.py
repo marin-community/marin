@@ -15,6 +15,7 @@ one is present.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -161,7 +162,11 @@ def excerpt_chunks(text: str, *, target_tokens: int, counter: TokenCounter) -> l
     """Split ``text`` into paragraph-aligned excerpts of roughly ``target_tokens``.
 
     Nothing is cut inside a line: a chunk boundary is always a blank-line
-    boundary, so no excerpt ends mid-sentence.
+    boundary, so no excerpt ends mid-sentence. Longmino documents occasionally
+    carry a single paragraph spanning far more than an excerpt; a paragraph above
+    ``target_tokens`` is broken at line boundaries, and a line that is still
+    oversized at sentence boundaries, so a haystack excerpt never becomes a whole
+    document by accident.
     """
     paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
     if not paragraphs:
@@ -171,6 +176,13 @@ def excerpt_chunks(text: str, *, target_tokens: int, counter: TokenCounter) -> l
     current_tokens = 0
     for paragraph in paragraphs:
         paragraph_tokens = counter.count(paragraph)
+        if paragraph_tokens > target_tokens:
+            if current:
+                chunks.append("\n\n".join(current))
+                current = []
+                current_tokens = 0
+            chunks.extend(_split_oversized(paragraph, target_tokens=target_tokens, counter=counter))
+            continue
         if current and current_tokens + paragraph_tokens > target_tokens:
             chunks.append("\n\n".join(current))
             current = []
@@ -180,3 +192,50 @@ def excerpt_chunks(text: str, *, target_tokens: int, counter: TokenCounter) -> l
     if current:
         chunks.append("\n\n".join(current))
     return chunks
+
+
+def _split_oversized(paragraph: str, *, target_tokens: int, counter: TokenCounter) -> list[str]:
+    """Break an over-long paragraph at line, then sentence, then whitespace bounds."""
+    pieces: list[str] = []
+    for line in paragraph.split("\n"):
+        if counter.count(line) <= target_tokens:
+            pieces.append(line)
+            continue
+        sentences = re.split(r"(?<=[.!?])\s+", line)
+        if len(sentences) == 1:
+            sentences = re.split(r"\s+", line)
+        current = ""
+        for sentence in sentences:
+            candidate = f"{current} {sentence}".strip() if current else sentence
+            if current and counter.count(candidate) > target_tokens:
+                pieces.append(current)
+                current = sentence
+            else:
+                current = candidate
+        if current:
+            pieces.append(current)
+    chunks: list[str] = []
+    current_lines: list[str] = []
+    current_tokens = 0
+    for piece in pieces:
+        for capped in _cap_piece(piece, target_tokens=target_tokens, counter=counter):
+            piece_tokens = counter.count(capped)
+            if current_lines and current_tokens + piece_tokens > target_tokens:
+                chunks.append("\n".join(current_lines))
+                current_lines = []
+                current_tokens = 0
+            current_lines.append(capped)
+            current_tokens += piece_tokens
+    if current_lines:
+        chunks.append("\n".join(current_lines))
+    return chunks
+
+
+def _cap_piece(piece: str, *, target_tokens: int, counter: TokenCounter) -> list[str]:
+    """Bisect a piece with no usable whitespace until it fits an excerpt."""
+    if counter.count(piece) <= target_tokens or len(piece) < 2:
+        return [piece]
+    midpoint = len(piece) // 2
+    return _cap_piece(piece[:midpoint], target_tokens=target_tokens, counter=counter) + _cap_piece(
+        piece[midpoint:], target_tokens=target_tokens, counter=counter
+    )

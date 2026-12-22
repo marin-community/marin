@@ -3,10 +3,14 @@
 
 """Shard builder: deterministic seeds in, verified samples and a manifest out.
 
-One shard is one ``(family, length bucket)`` cell. Every sample's seed is derived
-from the shard key and its index, so a rerun reproduces the same text and answer
-on any machine. The sample id hashes the plan manifest alone; run metadata such as
-the timestamp is added afterwards, so ids are stable across reruns.
+One shard is one chunk of one ``(family, length bucket)`` cell. A production cell
+carries tens of thousands of samples, so it is split into chunks that are built,
+written and verified independently; the sample seed depends on the *cell-wide*
+index, so chunk boundaries never change the text a rerun produces. Every sample's
+seed is derived from the cell key and its index, so a rerun reproduces the same
+text and answer on any machine. The sample id hashes the plan manifest alone; run
+metadata such as the timestamp is added afterwards, so ids are stable across
+reruns.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import random
 import subprocess
 from collections.abc import Sequence
@@ -46,24 +51,120 @@ BUCKET_PLAN: tuple[tuple[int, int], ...] = (
     (1_048_576, 50),
 )
 LENGTH_TOLERANCE = 0.07
-MAX_ATTEMPTS = 4
+# A 32k doc_qa sample lands outside the band on roughly a quarter of attempts
+# because its natural excerpts are ~2k tokens apiece. Ten attempts keeps the
+# probability of a cell failing on sampling noise negligible (0.25^10 ≈ 1e-6) at
+# no meaningful cost: retries only happen for the samples that miss.
+MAX_ATTEMPTS = 10
 PREVIEW_COUNT = 3
 # Two samples count as the same record when the question and this answer prefix match.
 DUPLICATE_ANSWER_PREFIX = 96
 
+# Component C of the LCE mix: 30B tokens at the family weights chosen in
+# MIX-PROPOSAL §5.3, split across the curriculum's four length bands (§3).
+# These are policy, not measurement: change them only with a recorded decision.
+FAMILY_WEIGHTS: dict[str, float] = {
+    "instance_recall": 0.40,
+    "state_tracking": 0.15,
+    "aggregation": 0.15,
+    "doc_qa": 0.15,
+    "structure_queries": 0.15,
+}
+BAND_TOKENS: tuple[tuple[int, float], ...] = (
+    (32_768, 5.0e9),
+    (65_536, 9.0e9),
+    (131_072, 10.0e9),
+    (262_144, 6.0e9),
+)
+# Realized mean length is within ~1% of the target per band (smoke run). A 1%
+# headroom delivers at least the planned token total; the component is consumed
+# at a fixed token budget, so a small overshoot is wasted supply, not a defect.
+PLAN_HEADROOM = 1.01
+# Tokens of rendered text per written chunk. Small enough that a worker's rows and
+# parquet table fit in a few hundred MB, large enough to amortize a parquet file.
+CHUNK_TOKENS = 32_000_000
+STATS_SUFFIX = ".stats.json"
+
 
 @dataclass(frozen=True)
 class ShardTask:
-    """One ``(family, target length)`` cell: the unit a worker builds and writes."""
+    """One chunk of a ``(family, target length)`` cell: what a worker builds and writes."""
 
     family: str
     target_tokens: int
     count: int
     seed: int = DEFAULT_SEED
+    index_offset: int = 0
+    chunk: int = 0
 
     @property
     def name(self) -> str:
         return f"{self.family}-{self.target_tokens // 1024}k"
+
+    @property
+    def chunk_name(self) -> str:
+        return f"{self.name}-{self.chunk:03d}"
+
+
+@dataclass(frozen=True)
+class CellPlan:
+    """The planned work for one ``(family, length band)`` cell of component C."""
+
+    family: str
+    target_tokens: int
+    count: int
+
+    @property
+    def name(self) -> str:
+        return f"{self.family}-{self.target_tokens // 1024}k"
+
+    @property
+    def planned_tokens(self) -> int:
+        return self.count * self.target_tokens
+
+
+def component_plan(
+    *,
+    families: Sequence[str] | None = None,
+    buckets: Sequence[int] | None = None,
+    headroom: float = PLAN_HEADROOM,
+) -> list[CellPlan]:
+    """The component-C cells: family weights times band token budgets.
+
+    Counts are derived from the *target* length, which the smoke run showed to be
+    within ~1% of the realized mean on every band. ``headroom`` covers that drift.
+    """
+    chosen = tuple(sorted(families or FAMILY_WEIGHTS))
+    unknown = set(chosen) - set(FAMILY_WEIGHTS)
+    if unknown:
+        raise ValueError(f"no component-C weight for families {sorted(unknown)}")
+    wanted = None if buckets is None else set(buckets)
+    cells: list[CellPlan] = []
+    for target_tokens, band_tokens in BAND_TOKENS:
+        if wanted is not None and target_tokens not in wanted:
+            continue
+        for family in chosen:
+            planned = band_tokens * FAMILY_WEIGHTS[family] * headroom
+            cells.append(CellPlan(family=family, target_tokens=target_tokens, count=math.ceil(planned / target_tokens)))
+    return cells
+
+
+def chunk_tasks(cell: CellPlan, *, chunk_tokens: int = CHUNK_TOKENS, seed: int = DEFAULT_SEED) -> list[ShardTask]:
+    """Split a cell into chunk tasks whose sample indexes tile the whole cell."""
+    if chunk_tokens <= 0:
+        raise ValueError("chunk_tokens must be positive")
+    per_chunk = max(1, chunk_tokens // cell.target_tokens)
+    return [
+        ShardTask(
+            family=cell.family,
+            target_tokens=cell.target_tokens,
+            count=min(per_chunk, cell.count - offset),
+            seed=seed,
+            index_offset=offset,
+            chunk=chunk,
+        )
+        for chunk, offset in enumerate(range(0, cell.count, per_chunk))
+    ]
 
 
 @dataclass(frozen=True)
@@ -108,11 +209,13 @@ class AnswerPercentiles:
 
 @dataclass(frozen=True)
 class ShardStats:
-    """What one shard reports to the run summary."""
+    """What one chunk reports to the run summary."""
 
-    shard: str
+    chunk: str
+    cell: str
     family: str
     target_tokens: int
+    index_offset: int
     split: str
     samples: int
     tokens: TokenPercentiles
@@ -231,8 +334,9 @@ def build_shard(
     result = ShardResult(task=task, split=ctx.split)
     tally = ShardTally()
 
-    for index in range(task.count):
+    for local_index in range(task.count):
         for attempt in range(MAX_ATTEMPTS):
+            index = task.index_offset + local_index
             seed = sample_seed(task, split=ctx.split, index=index, attempt=attempt)
             plan = build_sample(
                 family=task.family,
@@ -254,7 +358,7 @@ def build_shard(
             tally.record(plan, hits)
             break
         else:
-            raise RuntimeError(f"{task.name}: sample {index} failed to land in band after {MAX_ATTEMPTS} attempts")
+            raise RuntimeError(f"{task.chunk_name}: sample {index} failed to land in band after {MAX_ATTEMPTS} attempts")
 
     result.stats = _stats(
         task,
@@ -332,9 +436,11 @@ def _stats(
     else:
         correlation = 0.0
     return ShardStats(
-        shard=task.name,
+        chunk=task.chunk_name,
+        cell=task.name,
         family=task.family,
         target_tokens=task.target_tokens,
+        index_offset=task.index_offset,
         split=ctx.split,
         samples=len(rows),
         tokens=TokenPercentiles(
@@ -363,23 +469,66 @@ def _stats(
     )
 
 
+def shard_directory(output_prefix: str, task: ShardTask) -> str:
+    """The cell directory a chunk writes into."""
+    return prefix_join(output_prefix, f"data/{task.family}/{task.target_tokens // 1024}k")
+
+
+def shard_path(output_prefix: str, task: ShardTask, split: str) -> str:
+    return prefix_join(shard_directory(output_prefix, task), f"{split}-{task.chunk_name}.parquet")
+
+
+def stats_path(output_prefix: str, task: ShardTask, split: str) -> str:
+    """The commit marker for a chunk: written only after its parquet is complete."""
+    return prefix_join(shard_directory(output_prefix, task), f"{split}-{task.chunk_name}{STATS_SUFFIX}")
+
+
 def write_shard(result: ShardResult, output_prefix: str) -> str:
-    """Write the shard's parquet under ``<prefix>/data/<family>/<bucket>/``."""
+    """Write one chunk's parquet, then its stats sidecar, under ``data/<family>/<bucket>/``."""
     task = result.task
-    directory = prefix_join(output_prefix, f"data/{task.family}/{task.target_tokens // 1024}k")
-    target = prefix_join(directory, f"{result.split}-{task.name}.parquet")
+    if result.stats is None:
+        raise RuntimeError(f"shard {task.chunk_name} produced no statistics")
+    target = shard_path(output_prefix, task, result.split)
     table = pa.Table.from_pylist([asdict(row) for row in result.rows])
     with StoragePath(target).open("wb") as handle:
         pq.write_table(table, handle, compression="zstd")
+    StoragePath(stats_path(output_prefix, task, result.split)).write_text(
+        json.dumps(
+            {"stats": asdict(result.stats), "preview": preview_markdown(result), "file": target},
+            indent=2,
+            sort_keys=True,
+        )
+    )
     return target
+
+
+def load_stats(output_prefix: str, task: ShardTask, split: str) -> tuple[ShardStats, str, str] | None:
+    """The stored stats, preview and parquet path for a finished chunk, if any."""
+    marker = stats_path(output_prefix, task, split)
+    if not StoragePath(marker).exists():
+        return None
+    stored = json.loads(StoragePath(marker).read_text())
+    parquet = stored["file"]
+    if not StoragePath(parquet).exists():
+        return None
+    return _stats_from_dict(stored["stats"]), stored["preview"], parquet
+
+
+def _stats_from_dict(stored: dict[str, Any]) -> ShardStats:
+    tokens = stored["tokens"]
+    answers = stored["answer_tokens"]
+    fields = dict(stored)
+    fields["tokens"] = TokenPercentiles(**tokens)
+    fields["answer_tokens"] = AnswerPercentiles(**answers)
+    return ShardStats(**fields)
 
 
 def preview_markdown(result: ShardResult, limit: int = PREVIEW_COUNT) -> str:
     """A few readable previews: question, answer, and where the needle sits."""
     if not result.rows:
-        return f"### {result.task.name}\n\n(no samples)\n"
+        return f"### {result.task.chunk_name}\n\n(no samples)\n"
     step = max(1, len(result.rows) // limit)
-    lines = [f"### {result.task.name}", ""]
+    lines = [f"### {result.task.chunk_name}", ""]
     for row in result.rows[::step][:limit]:
         manifest = json.loads(row.manifest)
         messages = json.loads(row.messages)
@@ -402,7 +551,109 @@ def preview_markdown(result: ShardResult, limit: int = PREVIEW_COUNT) -> str:
 
 
 def summary_json(stats: Sequence[ShardStats], *, extra: dict[str, Any] | None = None) -> str:
-    return json.dumps({"shards": [asdict(entry) for entry in stats], **(extra or {})}, indent=2, sort_keys=True)
+    return json.dumps({"chunks": [asdict(entry) for entry in stats], **(extra or {})}, indent=2, sort_keys=True)
+
+
+@dataclass(frozen=True)
+class ChunkRecord:
+    """One written chunk, as its cell manifest lists it."""
+
+    file: str
+    chunk: str
+    index_offset: int
+    samples: int
+    tokens: int
+    answer_tokens_maximum: int
+    decon_hits: int
+
+
+@dataclass(frozen=True)
+class CellManifest:
+    """The durable manifest of one ``(family, length band)`` cell.
+
+    Percentiles live in the run manifest, where they are computed exactly from the
+    written columns; the cell manifest carries exact totals and the chunk list.
+    """
+
+    family: str
+    target_tokens: int
+    split: str
+    planned_tokens: int
+    samples: int
+    tokens: int
+    answer_tokens_maximum: int
+    subfamilies: dict[str, int]
+    out_of_band_rejects: int
+    duplicate_rejects: int
+    decon_manifests: list[str]
+    decon_hits: int
+    decon_hits_by_eval: dict[str, int]
+    haystack_sources: list[str]
+    generator_git_sha: str
+    vocab_version: str
+    chunks: list[ChunkRecord]
+
+    @property
+    def name(self) -> str:
+        return f"{self.family}-{self.target_tokens // 1024}k"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), indent=2, sort_keys=True)
+
+
+def cell_manifests(
+    stats: Sequence[ShardStats],
+    files: dict[str, str],
+    *,
+    planned_tokens: dict[tuple[str, int], int],
+    git_sha: str,
+) -> list[CellManifest]:
+    """Aggregate chunk statistics into one manifest per cell."""
+    groups: dict[tuple[str, int], list[ShardStats]] = {}
+    for entry in stats:
+        groups.setdefault((entry.family, entry.target_tokens), []).append(entry)
+    manifests: list[CellManifest] = []
+    for (family, target_tokens), group in sorted(groups.items()):
+        subfamilies: dict[str, int] = {}
+        hits_by_eval: dict[str, int] = {}
+        for entry in group:
+            for name, count in entry.subfamilies.items():
+                subfamilies[name] = subfamilies.get(name, 0) + count
+            for name, count in entry.decon_hits_by_eval.items():
+                hits_by_eval[name] = hits_by_eval.get(name, 0) + count
+        manifests.append(
+            CellManifest(
+                family=family,
+                target_tokens=target_tokens,
+                split=group[0].split,
+                planned_tokens=planned_tokens.get((family, target_tokens), 0),
+                samples=sum(entry.samples for entry in group),
+                tokens=sum(entry.tokens.total for entry in group),
+                answer_tokens_maximum=max(entry.answer_tokens.maximum for entry in group),
+                subfamilies=subfamilies,
+                out_of_band_rejects=sum(entry.out_of_band_rejects for entry in group),
+                duplicate_rejects=sum(entry.duplicate_rejects for entry in group),
+                decon_manifests=group[0].decon_manifests,
+                decon_hits=sum(entry.decon_hits for entry in group),
+                decon_hits_by_eval=hits_by_eval,
+                haystack_sources=sorted({entry.natural_pool_source for entry in group if entry.natural_pool_source}),
+                generator_git_sha=git_sha,
+                vocab_version=group[0].vocab_version,
+                chunks=[
+                    ChunkRecord(
+                        file=files[entry.chunk],
+                        chunk=entry.chunk,
+                        index_offset=entry.index_offset,
+                        samples=entry.samples,
+                        tokens=entry.tokens.total,
+                        answer_tokens_maximum=entry.answer_tokens.maximum,
+                        decon_hits=entry.decon_hits,
+                    )
+                    for entry in sorted(group, key=lambda item: item.index_offset)
+                ],
+            )
+        )
+    return manifests
 
 
 def write_text(output_prefix: str, relative: str, text: str) -> str:
