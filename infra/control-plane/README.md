@@ -219,18 +219,14 @@ After verifying operator OIDC login (`bao login -method=oidc`), revoke the initi
 bao token revoke -self
 ```
 
-### 4. Provision the R2 backup credential Secret
+### 4. Smoke-test Raft snapshot backups (CoreWeave OIDC WIF)
 
-Create the narrow Kubernetes Secret in namespace `openbao` (or sync it via a VSO
-`VaultStaticSecret` backed by an R2 token restricted solely to `marin-na/openbao-snapshots/*`):
+`openbao-raft-snapshot` authenticates to OpenBao via `auth/kubernetes/login` (`snapshot-backup`
+role), mints a short-lived `cw-openbao-backup` OIDC JWT, and exchanges it at
+`https://api.coreweave.com/v1/cwobject/temporary-credentials/oidc` for temporary CoreWeave S3
+credentials—no static Kubernetes Secret is required.
 
-```bash
-kubectl --context marin-gpu_US-EAST-02A -n openbao create secret generic openbao-r2-backup-creds \
-  --from-literal=access_key_id="<r2-backup-access-key-id>" \
-  --from-literal=secret_access_key="<r2-backup-secret-access-key>"
-```
-
-Trigger a test backup and confirm a `.snap` archive lands in R2:
+Trigger a test backup and confirm a `.snap` archive lands in `s3://marin-us-east-02a/openbao-snapshots/`:
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n openbao create job \
