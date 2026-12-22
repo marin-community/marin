@@ -93,9 +93,11 @@ class KueueProvisioningSpec(BaseModel):
         return value
 
 
-# CoreWeave control-plane public egress CIDRs for the Iris hub that federates into
-# remote CoreWeave spoke clusters. Clusters co-located with the hub (e.g. cw-us-east-02a)
-# override `IngressSpec.federation_allow_sources` to also admit cluster-internal `10.0.0.0/8`.
+# CoreWeave control-plane public egress CIDRs for the `marin` Iris hub controller
+# that federates into remote CoreWeave spoke clusters. Clusters co-located with the
+# hub (e.g. cw-us-east-02a) override `IngressSpec.federation_allow_sources` to also
+# admit cluster-internal `10.0.0.0/8`. Mirrors `FEDERATION_ALLOW_SOURCES` in
+# `lib/iris/scripts/install_cw_network.py`.
 MARIN_FEDERATION_EGRESS_SOURCES = ["192.112.160.0/20", "166.19.0.0/16"]
 CLOUDFLARE_OA_DEV_ZONE_ID = "169959d6aafcbfd77764b8efafa3a509"
 
