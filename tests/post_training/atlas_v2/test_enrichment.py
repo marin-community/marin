@@ -104,6 +104,7 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
         grader_config={"answer": "patch_a"},
         dockerfile=shared_dockerfile,
         declared_startup_timeout=30.0,
+        intended_use="train",
     )
     with pytest.raises(IntegrityError):
         run_env_condense(
@@ -129,6 +130,7 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
         grader_config={"answer": "patch_a"},
         dockerfile=shared_dockerfile,
         declared_startup_timeout=30.0,
+        intended_use="train",
     )
     failed_child_task = TaskSpec(
         task_id="t2",
@@ -137,6 +139,7 @@ def test_env_condense_subset_integrity_and_derived_fork_workflow(
         grader_config={"answer": "patch_b"},
         dockerfile="FROM python:3.12-slim\nRUN false",
         declared_startup_timeout=30.0,
+        intended_use="train",
     )
     assert failed_child_task.env_digest is not None
     result = run_env_condense(
@@ -327,8 +330,16 @@ def test_projection_roundtrips_multi_status_clean_room_snapshot_and_cli(tmp_path
     db = LocalAtlasDb(db_file)
     snapshots = [
         recorded_available_source(source_id="src/avail", task_count=100),
-        LiveSourceSnapshot(source_id="src/excl", status=SourceStatus.EXCLUDED, primary_exclusion_reason="license-ban"),
         LiveSourceSnapshot(
+            source_id="src/excl",
+            status=SourceStatus.EXCLUDED,
+            primary_exclusion_reason="license-ban",
+            intended_use="train",
+            declared_tags=("rlvr",),
+        ),
+        LiveSourceSnapshot(
+            intended_use="train",
+            declared_tags=("rlvr",),
             source_id="src/pend",
             status=SourceStatus.PENDING,
             stage_label="Measurements pending",
@@ -336,6 +347,8 @@ def test_projection_roundtrips_multi_status_clean_room_snapshot_and_cli(tmp_path
             task_count=50,
         ),
         LiveSourceSnapshot(
+            intended_use="train",
+            declared_tags=("rlvr",),
             source_id="src/depr",
             status=SourceStatus.DEPRECATED,
             replacement_source_id="src/avail",

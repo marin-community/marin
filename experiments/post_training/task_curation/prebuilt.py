@@ -31,7 +31,7 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
-from taskcompendium.pipeline.models import SourceStatus
+from taskcompendium.pipeline.models import IntendedUse, SourceStatus
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
@@ -44,13 +44,18 @@ from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataS
 
 @dataclass(frozen=True)
 class PrebuiltCohort:
-    """Where a published cohort lives and how much of it this source expects."""
+    """Where a published cohort lives and how much of it this source expects.
+
+    A locator states no use of its own: the cohort inherits its use from the source
+    declaration unless the cohort itself records one.
+    """
 
     name: str
     version: str
     repo: str
     revision: str
     expected_rows: int
+    intended_use: IntendedUse | None = None
 
     @property
     def dataset(self) -> SourceReference:
