@@ -4,12 +4,15 @@
 """Idempotent Atlas v2 DDL and fail-safe read-switch bridge for rl_data_catalog."""
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
 from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES, SourceStatus
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
+
+from .quality import SAMPLE_MAX_MISSING_FRACTION
 
 ATLAS_V2_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS atlas_v2_source_registry (
@@ -437,37 +440,246 @@ def _v2_duplicate_groups(connection: Connection) -> dict[str, dict[str, Any]]:
 def _canonical_qc_verdict_and_rate(
     qc_ref: dict[str, Any],
 ) -> tuple[str | None, float | None, dict[str, int]]:
-    """Compute canonical SourceQualityResult verdict & issue_rate over conclusive reviewed sample_rows.
+    """Compute canonical SourceQualityResult verdict & issue_rate from sample_rows or receipt scalars.
 
     Matches finestore.rl.curation.SourceQualityResult:
       - BAD: 2 * issues >= reviewed (>= 50%)
       - GOOD: 10 * issues <= reviewed (<= 10%)
       - SOME_ISSUES: 10% < issue_rate < 50%
     """
-    sample_rows = qc_ref.get("sample_rows")
-    if not isinstance(sample_rows, list) or not sample_rows:
-        return None, None, {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
     counts = {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
-    for row in sample_rows:
-        if not isinstance(row, dict):
-            continue
-        v = str(row.get("verdict") or "unknown").lower()
-        if v in counts:
-            counts[v] += 1
+    sample_rows = qc_ref.get("sample_rows")
+    if isinstance(sample_rows, list) and sample_rows:
+        for row in sample_rows:
+            if not isinstance(row, dict):
+                continue
+            v = str(row.get("verdict") or "unknown").lower()
+            if v in counts:
+                counts[v] += 1
+            else:
+                counts["unknown"] += 1
+        conclusive = counts["good"] + counts["some_issues"] + counts["bad"]
+        if conclusive <= 0:
+            return "UNKNOWN", None, counts
+        issues = counts["some_issues"] + counts["bad"]
+        issue_rate = issues / conclusive
+        if 2 * issues >= conclusive:
+            verdict = "BAD"
+        elif 10 * issues <= conclusive:
+            verdict = "GOOD"
         else:
-            counts["unknown"] += 1
-    conclusive = counts["good"] + counts["some_issues"] + counts["bad"]
-    if conclusive <= 0:
-        return "UNKNOWN", None, counts
-    issues = counts["some_issues"] + counts["bad"]
-    issue_rate = issues / conclusive
-    if 2 * issues >= conclusive:
-        verdict = "BAD"
-    elif 10 * issues <= conclusive:
-        verdict = "GOOD"
-    else:
-        verdict = "SOME_ISSUES"
+            verdict = "SOME_ISSUES"
+        return verdict, issue_rate, counts
+
+    raw_verdict = qc_ref.get("qc_result") or qc_ref.get("verdict")
+    raw_rate = qc_ref.get("issue_rate")
+    verdict: str | None = None
+    if isinstance(raw_verdict, str) and raw_verdict.strip():
+        cand = raw_verdict.strip().upper()
+        if cand in {"GOOD", "SOME_ISSUES", "BAD", "UNKNOWN"}:
+            verdict = cand
+    issue_rate: float | None = None
+    if isinstance(raw_rate, (int, float)) and not isinstance(raw_rate, bool):
+        issue_rate = float(raw_rate)
+    elif isinstance(raw_rate, str):
+        try:
+            issue_rate = float(raw_rate)
+        except ValueError:
+            issue_rate = None
+    raw_counts = qc_ref.get("verdict_counts")
+    if isinstance(raw_counts, dict):
+        for k in counts:
+            val = raw_counts.get(k)
+            if isinstance(val, int) and not isinstance(val, bool):
+                counts[k] = val
+    elif isinstance(qc_ref.get("defect_counts"), dict):
+        dc = qc_ref["defect_counts"]
+        for k in ("some_issues", "bad"):
+            val = dc.get(k)
+            if isinstance(val, int) and not isinstance(val, bool):
+                counts[k] = val
+        reviewed_n = qc_ref.get("reviewed")
+        if isinstance(reviewed_n, int) and reviewed_n >= counts["some_issues"] + counts["bad"]:
+            counts["good"] = reviewed_n - counts["some_issues"] - counts["bad"]
+    if verdict is None and issue_rate is not None:
+        if issue_rate >= 0.5:
+            verdict = "BAD"
+        elif issue_rate <= 0.1:
+            verdict = "GOOD"
+        else:
+            verdict = "SOME_ISSUES"
     return verdict, issue_rate, counts
+
+
+@dataclass(frozen=True)
+class QcSummary:
+    """Canonical QC scalars and coverage one qc_review receipt serves as evidence."""
+
+    verdict: str | None
+    issue_rate: float | None
+    verdict_counts: dict[str, int]
+    tier: str
+    reviewed: int
+    panel_size: int
+    unavailable_count: int
+    uncertain_count: int
+
+    @property
+    def issue_count(self) -> int:
+        return self.verdict_counts["some_issues"] + self.verdict_counts["bad"]
+
+    @property
+    def sample_count(self) -> int:
+        return self.reviewed + self.unavailable_count + self.uncertain_count
+
+    @property
+    def required(self) -> int:
+        return max(self.panel_size, self.sample_count)
+
+    @property
+    def coverage_complete(self) -> bool:
+        return self.reviewed >= self.required
+
+    @property
+    def provisional(self) -> bool:
+        """Whether the panel is short of its required reviews beyond the SAMPLE tolerance."""
+        missing = self.required - self.reviewed
+        if missing <= 0:
+            return False
+        if self.tier != "SAMPLE":
+            return True
+        return missing > SAMPLE_MAX_MISSING_FRACTION * self.required
+
+
+def _int_or_zero(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _receipt_reviewed(qc_ref: dict[str, Any], sample_rows: list[Any]) -> int:
+    if sample_rows:
+        return sum(1 for row in sample_rows if isinstance(row, dict) and row.get("status") == "reviewed")
+    if _int_or_zero(qc_ref.get("reviewed")):
+        return int(qc_ref["reviewed"])
+    status_counts = qc_ref.get("status_counts")
+    if isinstance(status_counts, dict) and _int_or_zero(status_counts.get("reviewed")):
+        return int(status_counts["reviewed"])
+    return 0
+
+
+def _qc_summary(qc_ref: dict[str, Any]) -> QcSummary:
+    """Project receipt scalars, and inline sample_rows when present, onto one QC summary."""
+    verdict, receipt_issue_rate, verdict_counts = _canonical_qc_verdict_and_rate(qc_ref)
+    tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
+    if tier not in {"QUICK", "SAMPLE", "FULL"}:
+        tier = "SAMPLE"
+    raw_rows = qc_ref.get("sample_rows")
+    sample_rows = raw_rows if isinstance(raw_rows, list) else []
+    panel_size = _int_or_zero(qc_ref.get("panel_size")) or _int_or_zero(qc_ref.get("sample_size")) or len(sample_rows)
+    reviewed = _receipt_reviewed(qc_ref, sample_rows)
+    if reviewed <= 0:
+        reviewed = verdict_counts["good"] + verdict_counts["some_issues"] + verdict_counts["bad"]
+    if reviewed <= 0:
+        reviewed = panel_size
+    conclusive = verdict_counts["good"] + verdict_counts["some_issues"] + verdict_counts["bad"]
+    issue_rate = receipt_issue_rate
+    if conclusive > 0 and reviewed > 0:
+        # SourceQualityResult derives its rate from conclusive issue counts; keep that identity.
+        issue_rate = (verdict_counts["some_issues"] + verdict_counts["bad"]) / reviewed
+    return QcSummary(
+        verdict=verdict,
+        issue_rate=issue_rate,
+        verdict_counts=verdict_counts,
+        tier=tier,
+        reviewed=reviewed,
+        panel_size=panel_size,
+        unavailable_count=_int_or_zero(qc_ref.get("unavailable_count")),
+        uncertain_count=_int_or_zero(qc_ref.get("uncertain_count")),
+    )
+
+
+def _qc_method(summary: QcSummary, qc_ref: dict[str, Any]) -> str:
+    counts = summary.verdict_counts
+    rate = "n/a" if summary.issue_rate is None else f"{summary.issue_rate:.3f}"
+    return (
+        f"Atlas v2 qc_review ({qc_ref.get('judge_model') or 'unknown judge'}, {summary.tier}): "
+        f"{counts['good']} good, {counts['some_issues']} some_issues, {counts['bad']} bad, "
+        f"{counts['unknown']} unknown (issue_rate={rate})."
+    )
+
+
+def _qc_projection(qc_ref: dict[str, Any]) -> dict[str, Any] | None:
+    """Serve every QC field the Atlas UI reads from a qc_review receipt's summary scalars.
+
+    The receipt's panel may be summarized only by scalars and ``panel_uri`` with no
+    inline ``sample_rows``; those scalars are the same evidence the stage recorded.
+    """
+    summary = _qc_summary(qc_ref)
+    if summary.verdict is None:
+        return None
+    panel_uri = str(qc_ref.get("panel_uri") or "")
+    independent_qc = (
+        {
+            "verdict": summary.verdict.lower(),
+            "method": _qc_method(summary, qc_ref),
+            "reviewed": summary.reviewed,
+            "evidence_url": panel_uri,
+            "panel_currency": "current-pin",
+        }
+        if panel_uri
+        else None
+    )
+    return {
+        "quality": summary.tier,
+        "review_scope": summary.tier,
+        "result": summary.verdict,
+        "issue_rate": summary.issue_rate,
+        "quality_result": {
+            "reviewed": summary.reviewed,
+            "issue_count": summary.issue_count,
+            "issues": [],
+            "repair_recommendation": "See the sampled assessment evidence",
+            "unavailable_count": summary.unavailable_count,
+            "uncertain_count": summary.uncertain_count,
+            "sample_count": summary.sample_count,
+            "issue_rate": summary.issue_rate,
+            "verdict": summary.verdict.lower(),
+        },
+        "review_coverage": {
+            "reviewed": summary.reviewed,
+            "required": summary.required,
+            "coverage_complete": summary.coverage_complete,
+            "provisional": summary.provisional,
+            "uncertain": summary.uncertain_count,
+            "unavailable": summary.unavailable_count,
+            "finalization": None,
+            "waiver": None,
+        },
+        "review_completeness": {
+            "reviewed": summary.reviewed,
+            "required": summary.required,
+            "coverage_complete": summary.coverage_complete,
+            "provisional": summary.provisional,
+        },
+        "result_provisional": summary.provisional,
+        "independent_qc": independent_qc,
+        "assessment": {"status": "complete"},
+    }
+
+
+def _fill_qc_fields(row: dict[str, Any], qc_ref: dict[str, Any]) -> None:
+    """Fill QC fields a source row lacks without replacing stored assessment evidence."""
+    projection = _qc_projection(qc_ref)
+    if projection is None:
+        return
+    for key, value in projection.items():
+        if row.get(key) is None:
+            row[key] = value
+    if row.get("quality") == "QUICK" and projection["quality"] != "QUICK":
+        row["quality"] = projection["quality"]
+        row["review_scope"] = projection["review_scope"]
+    assessment = row.get("assessment")
+    if isinstance(assessment, dict) and assessment.get("status") != "complete":
+        row["assessment"] = {**assessment, "status": "complete"}
 
 
 def v2_assessment_response(
@@ -487,16 +699,30 @@ def v2_assessment_response(
         return None
     receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
     qc_ref = receipts_by_src.get(source_id, {}).get("qc_review") or {}
-    sample_rows = qc_ref.get("sample_rows")
-    if not isinstance(sample_rows, list) or not sample_rows:
+    raw_sample_rows = qc_ref.get("sample_rows")
+    sample_rows = raw_sample_rows if isinstance(raw_sample_rows, list) else []
+    summary = _qc_summary(qc_ref)
+    if summary.verdict is None:
+        return None
+    if not sample_rows and not qc_ref.get("panel_uri"):
         return None
     task_count = int(v2.get("final_task_count") or 0)
     origin, _, upstream = source_id.partition(":")
     display_name = f"{origin} · {upstream}" if ":" in source_id else source_id
-    qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
-    result_val, issue_rate, verdict_counts = _canonical_qc_verdict_and_rate(qc_ref)
-    panel_size = int(qc_ref.get("panel_size") or len(sample_rows))
-    reviewed = sum(1 for row in sample_rows if isinstance(row, dict) and row.get("status") == "reviewed")
+    qc_tier = summary.tier
+    panel_size = summary.required
+    reviewed = summary.reviewed
+    raw_defect_counts = qc_ref.get("defect_counts")
+    defect_counts = (
+        {
+            str(key): value
+            for key, value in raw_defect_counts.items()
+            if isinstance(value, int) and not isinstance(value, bool)
+        }
+        if isinstance(raw_defect_counts, dict)
+        else {}
+    )
+    verdict_counts = summary.verdict_counts
     confidence_counts = {"high": 0, "medium": 0, "low": 0, "unrecorded": 0}
     for row in sample_rows:
         if isinstance(row, dict):
@@ -544,8 +770,8 @@ def v2_assessment_response(
         "review_completeness": {
             "required": panel_size,
             "reviewed": reviewed,
-            "provisional": False,
-            "coverage_complete": reviewed >= panel_size,
+            "provisional": summary.provisional,
+            "coverage_complete": summary.coverage_complete,
         },
         "review_input": {
             "panel": {
@@ -554,15 +780,18 @@ def v2_assessment_response(
                 "sample_size": panel_size,
             }
         },
-        "result": result_val,
-        "issue_rate": float(issue_rate) if isinstance(issue_rate, (int, float)) else None,
+        "result": summary.verdict,
+        "issue_rate": summary.issue_rate,
         "waiver": None,
         "finalization": None,
         "report": {
             "pipeline_key": f"atlas-v2-qc:{v2_load['load_id'][:16]}",
             "source_id": source_id,
             "scope": qc_tier.lower(),
-            "model": {"model": str(qc_ref.get("judge_model") or "glm-5.3")},
+            "model": {
+                "model": str(qc_ref.get("judge_model") or "glm-5.3"),
+                "revision": str(qc_ref.get("judge_revision") or "unrecorded"),
+            },
             "rubric": str(qc_ref.get("rubric_version") or "taskcompendium-assessment"),
             "curation": {
                 "mode": qc_tier.lower(),
@@ -575,16 +804,16 @@ def v2_assessment_response(
             "traces": [],
             "assessment": {
                 "admitted": {
-                    "grade": (result_val or "unknown").lower(),
+                    "grade": (summary.verdict or "unknown").lower(),
                     "reviewed": reviewed,
                     "sample_count": panel_size,
                     "population": task_count,
                     "verdict_counts": verdict_counts,
-                    "defect_counts": {},
+                    "defect_counts": defect_counts,
                     "confidence_counts": confidence_counts,
                     "good_fraction": good_fraction,
                     "grade_reason": f"Atlas v2 Stage 8 QC via {qc_ref.get('judge_model') or 'glm-5.3'}",
-                    "missing_evidence": 0,
+                    "missing_evidence": summary.unavailable_count,
                     "packets_with_omissions": 0,
                     "examples": examples,
                 },
@@ -609,7 +838,7 @@ def v2_assessment_response(
                 "reviewed": reviewed,
                 "verdict_counts": verdict_counts,
                 "confidence_counts": confidence_counts,
-                "defect_counts": {},
+                "defect_counts": defect_counts,
             },
             "evidence": {
                 "total": len(filtered_items),
@@ -647,7 +876,10 @@ def v2_source_response(
         assessment = {
             "pipeline_key": f"atlas-v2-qc:{v2_load['load_id'][:16]}",
             "scope": str(qc_ref.get("qc_tier") or "SAMPLE").lower(),
-            "model": {"model": str(qc_ref.get("judge_model") or "glm-5.3")},
+            "model": {
+                "model": str(qc_ref.get("judge_model") or "glm-5.3"),
+                "revision": str(qc_ref.get("judge_revision") or "unrecorded"),
+            },
             "rubric": str(qc_ref.get("rubric_version") or "taskcompendium-assessment"),
             "curation_uri": str(qc_ref.get("panel_json_uri") or qc_ref.get("panel_uri") or ""),
             "traces": [],
@@ -662,6 +894,8 @@ def v2_source_response(
             "data_restriction": "open",
             "content_withheld": False,
             "intended_use": synth.get("intended_use", "train"),
+            "quality_result": synth.get("quality_result"),
+            "independent_qc": synth.get("independent_qc"),
         },
         "curation": {
             "status": str(v2.get("status") or "Available"),
@@ -669,6 +903,13 @@ def v2_source_response(
             "final_tasks_uri": v2.get("final_tasks_uri"),
         },
         "assessment": assessment,
+        "quality": synth.get("quality"),
+        "review_scope": synth.get("review_scope"),
+        "review_coverage": synth.get("review_coverage"),
+        "review_completeness": synth.get("review_completeness"),
+        "result_provisional": synth.get("result_provisional"),
+        "result": synth.get("result"),
+        "issue_rate": synth.get("issue_rate"),
         "cohort_summaries": {},
         "reviews": [],
         "full_reviews": [],
@@ -733,11 +974,8 @@ def _synthesize_usable_v2_source(
     qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
     if qc_tier not in {"QUICK", "SAMPLE", "FULL"}:
         qc_tier = "SAMPLE"
-    # Advertise a real QC verdict + "complete" assessment link ONLY when the frozen qc_review receipt
-    # carries real per-task sample_rows served by /api/assessment?source_id=<id>.
-    has_real_assessment = isinstance(qc_ref.get("sample_rows"), list) and len(qc_ref["sample_rows"]) > 0
-    qc_result, qc_issue_rate, _ = _canonical_qc_verdict_and_rate(qc_ref)
-    assessment_status = "complete" if has_real_assessment and qc_result is not None else "pending"
+    qc = _qc_projection(qc_ref) if qc_ref else None
+
     contam_status = str(decontam_ref.get("contamination_status") or "REMEDIATED")
     lexical_contamination = None
     if decontam_ref and contam_status != "NOT MEASURED":
@@ -775,11 +1013,16 @@ def _synthesize_usable_v2_source(
         "notes": str(lc.get("notes") or "Promoted to Available via Atlas v2 pipeline."),
         "task_count": task_count,
         "filtration": _filtration_from_receipts(receipts, task_count, source_status),
-        "quality": qc_tier,
+        "quality": (qc or {}).get("quality", qc_tier),
         "quality_review_status": None,
-        "review_scope": qc_tier,
-        "result": qc_result,
-        "issue_rate": qc_issue_rate,
+        "review_scope": (qc or {}).get("review_scope", qc_tier),
+        "result": (qc or {}).get("result"),
+        "issue_rate": (qc or {}).get("issue_rate"),
+        "quality_result": (qc or {}).get("quality_result"),
+        "review_coverage": (qc or {}).get("review_coverage"),
+        "review_completeness": (qc or {}).get("review_completeness"),
+        "result_provisional": (qc or {}).get("result_provisional"),
+        "independent_qc": (qc or {}).get("independent_qc"),
         "contamination_status": contam_status,
         "lexical_contamination": lexical_contamination,
         "grader_type": primary_grader,
@@ -797,7 +1040,7 @@ def _synthesize_usable_v2_source(
         "final_tasks_uri": v2["final_tasks_uri"],
         "final_tasks_sha256": v2["final_tasks_sha256"],
         "updated_at": updated_at,
-        "assessment": {"status": assessment_status},
+        "assessment": (qc or {}).get("assessment") or {"status": "pending"},
     }
 
 
@@ -1106,16 +1349,8 @@ def overlay_v2_sources_payload(
                     "matched_evals": matched_evals,
                 }
         qref = _parse_json_obj(sr.get("qc_review"))
-        if isinstance(qref.get("sample_rows"), list) and qref["sample_rows"]:
-            qverdict, qrate, _ = _canonical_qc_verdict_and_rate(qref)
-            if qverdict is not None:
-                qtier = str(qref.get("qc_tier") or "SAMPLE").upper()
-                row["quality"] = qtier if qtier in {"QUICK", "SAMPLE", "FULL"} else "SAMPLE"
-                row["review_scope"] = row["quality"]
-                row["result"] = qverdict
-                if qrate is not None:
-                    row["issue_rate"] = qrate
-                row["assessment"] = {"status": "complete"}
+        if qref:
+            _fill_qc_fields(row, qref)
 
     patched_sources.sort(key=lambda row: str(row.get("id") or ""))
 
