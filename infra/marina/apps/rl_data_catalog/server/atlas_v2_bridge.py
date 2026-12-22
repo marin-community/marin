@@ -395,6 +395,26 @@ def _v2_frozen_stage_receipts_by_source(
     return out
 
 
+def duplicate_group_counts(connection: Connection) -> dict[str, int]:
+    """Count the sources the catalog folds and the groups that hold them."""
+    if not _table_exists(connection, "atlas_v2_duplicate_groups"):
+        return {"collapsed_sources": 0, "duplicate_groups": 0}
+    row = (
+        connection.execute(
+            text(
+                """
+        SELECT SUM(CASE WHEN parent_source_id IS NOT NULL THEN 1 ELSE 0 END) AS collapsed,
+               COUNT(DISTINCT group_id) AS groups
+        FROM atlas_v2_duplicate_groups
+    """
+            )
+        )
+        .mappings()
+        .one()
+    )
+    return {"collapsed_sources": int(row["collapsed"] or 0), "duplicate_groups": int(row["groups"] or 0)}
+
+
 def _v2_duplicate_groups(connection: Connection) -> dict[str, dict[str, Any]]:
     """Build UI-compatible duplicate_group objects from atlas_v2_duplicate_groups."""
     if not _table_exists(connection, "atlas_v2_duplicate_groups"):

@@ -22,6 +22,7 @@ from .admission_projection import available_filtration
 from .atlas_v2_bridge import (
     active_v2_load,
     apply_atlas_v2_schema,
+    duplicate_group_counts,
     overlay_v2_source_statuses,
     overlay_v2_sources_payload,
     overlay_v2_taxonomy,
@@ -1287,6 +1288,7 @@ def create_api(services: AppletServices) -> FastAPI:
                         "dedup_map_uri": None,
                     }
                 ),
+                **duplicate_group_counts(connection),
                 "open_action_list": actions,
             }
 

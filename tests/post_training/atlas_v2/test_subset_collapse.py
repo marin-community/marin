@@ -12,6 +12,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
+from sqlalchemy import create_engine
+from taskcompendium.source_fingerprints import CollapsedSource, CollapseRule
 
 from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb, top_level_source_counts
@@ -27,7 +29,7 @@ from experiments.post_training.atlas_v2.models import (
     SnapshotSourceInput,
     SourceStatus,
 )
-from taskcompendium.source_fingerprints import CollapseRule, CollapsedSource
+from infra.marina.apps.rl_data_catalog.server.atlas_v2_bridge import duplicate_group_counts
 
 MAP_DIGEST = "0903fc704cf3349ca9b36e4a51d0be49794240fd50c5fe880955cbc49da46132"
 
@@ -94,22 +96,35 @@ def test_the_reader_refuses_a_map_whose_bytes_or_manifest_disagree_with_the_dige
 def test_a_folded_source_leaves_its_measured_group_and_the_other_groups_survive() -> None:
     existing = [
         DuplicateGroupMember(
-            group_id="overlap:measured", source_id="measured", parent_source_id=None,
-            overlap_fraction=1.0, relation="canonical_parent",
+            group_id="overlap:measured",
+            source_id="measured",
+            parent_source_id=None,
+            overlap_fraction=1.0,
+            relation="canonical_parent",
         ),
         DuplicateGroupMember(
-            group_id="overlap:measured", source_id="shared-source", parent_source_id="measured",
-            overlap_fraction=0.6, relation="cross_source_overlap",
+            group_id="overlap:measured",
+            source_id="shared-source",
+            parent_source_id="measured",
+            overlap_fraction=0.6,
+            relation="cross_source_overlap",
         ),
         DuplicateGroupMember(
-            group_id="overlap:measured", source_id="subset", parent_source_id="measured",
-            overlap_fraction=0.8, relation="cross_source_overlap",
+            group_id="overlap:measured",
+            source_id="subset",
+            parent_source_id="measured",
+            overlap_fraction=0.8,
+            relation="cross_source_overlap",
         ),
     ]
     collapsed = [
         CollapsedSource(
-            source_id="subset", parent_source_id="parent", raw_task_count=100, duplicate_task_count=100,
-            containment_share=1.0, rule=CollapseRule.CONTAINMENT,
+            source_id="subset",
+            parent_source_id="parent",
+            raw_task_count=100,
+            duplicate_task_count=100,
+            containment_share=1.0,
+            rule=CollapseRule.CONTAINMENT,
         )
     ]
 
@@ -125,18 +140,28 @@ def test_a_folded_source_leaves_its_measured_group_and_the_other_groups_survive(
 def test_a_group_that_loses_every_child_disappears() -> None:
     existing = [
         DuplicateGroupMember(
-            group_id="overlap:old", source_id="old", parent_source_id=None,
-            overlap_fraction=1.0, relation="canonical_parent",
+            group_id="overlap:old",
+            source_id="old",
+            parent_source_id=None,
+            overlap_fraction=1.0,
+            relation="canonical_parent",
         ),
         DuplicateGroupMember(
-            group_id="overlap:old", source_id="child", parent_source_id="old",
-            overlap_fraction=0.7, relation="cross_source_overlap",
+            group_id="overlap:old",
+            source_id="child",
+            parent_source_id="old",
+            overlap_fraction=0.7,
+            relation="cross_source_overlap",
         ),
     ]
     collapsed = [
         CollapsedSource(
-            source_id="child", parent_source_id="bigger", raw_task_count=100, duplicate_task_count=100,
-            containment_share=1.0, rule=CollapseRule.CONTAINMENT,
+            source_id="child",
+            parent_source_id="bigger",
+            raw_task_count=100,
+            duplicate_task_count=100,
+            containment_share=1.0,
+            rule=CollapseRule.CONTAINMENT,
         )
     ]
 
@@ -154,12 +179,18 @@ def test_the_cli_folds_the_map_and_reports_each_folded_source(tmp_path: Path) ->
         tx.replace_overlap_group_members(
             [
                 DuplicateGroupMember(
-                    group_id="overlap:measured", source_id="measured", parent_source_id=None,
-                    overlap_fraction=1.0, relation="canonical_parent",
+                    group_id="overlap:measured",
+                    source_id="measured",
+                    parent_source_id=None,
+                    overlap_fraction=1.0,
+                    relation="canonical_parent",
                 ),
                 DuplicateGroupMember(
-                    group_id="overlap:measured", source_id="sibling", parent_source_id="measured",
-                    overlap_fraction=0.7, relation="cross_source_overlap",
+                    group_id="overlap:measured",
+                    source_id="sibling",
+                    parent_source_id="measured",
+                    overlap_fraction=0.7,
+                    relation="cross_source_overlap",
                 ),
             ]
         )
@@ -177,22 +208,39 @@ def test_the_cli_folds_the_map_and_reports_each_folded_source(tmp_path: Path) ->
     groups = {(member.group_id, member.source_id) for member in local.list_overlap_group_members()}
     assert ("overlap:measured", "sibling") in groups
     assert ("overlap:parent", "subset") in groups
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.connect() as connection:
+        assert duplicate_group_counts(connection) == {"collapsed_sources": 2, "duplicate_groups": 2}
+    engine.dispose()
 
 
 def test_snapshot_counts_exclude_available_sources_a_group_folds() -> None:
     inputs = [
         SnapshotSourceInput(
-            source_id="parent", status=SourceStatus.AVAILABLE.value, exclusion_reason=None,
-            replacement_source_id=None, final_tasks_uri="s3://tasks/parent",
-            final_tasks_sha256="0" * 64, final_task_count=1_000, commit_receipt_id=str(uuid4()),
+            source_id="parent",
+            status=SourceStatus.AVAILABLE.value,
+            exclusion_reason=None,
+            replacement_source_id=None,
+            final_tasks_uri="s3://tasks/parent",
+            final_tasks_sha256="0" * 64,
+            final_task_count=1_000,
+            commit_receipt_id=str(uuid4()),
             valid_receipts={},
         ),
         SnapshotSourceInput(
-            source_id="subset", status=SourceStatus.AVAILABLE.value, exclusion_reason=None,
-            replacement_source_id=None, final_tasks_uri="s3://tasks/subset",
-            final_tasks_sha256="1" * 64, final_task_count=100, commit_receipt_id=str(uuid4()),
-            valid_receipts={}, duplicate_group_id="overlap:parent", parent_source_id="parent",
-            overlap_fraction=1.0, relation="cross_source_overlap",
+            source_id="subset",
+            status=SourceStatus.AVAILABLE.value,
+            exclusion_reason=None,
+            replacement_source_id=None,
+            final_tasks_uri="s3://tasks/subset",
+            final_tasks_sha256="1" * 64,
+            final_task_count=100,
+            commit_receipt_id=str(uuid4()),
+            valid_receipts={},
+            duplicate_group_id="overlap:parent",
+            parent_source_id="parent",
+            overlap_fraction=1.0,
+            relation="cross_source_overlap",
         ),
     ]
 
