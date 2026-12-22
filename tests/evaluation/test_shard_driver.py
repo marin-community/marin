@@ -326,10 +326,10 @@ async def test_a_shard_for_another_teacher_is_rejected(tmp_path):
     pool = write_pool(tmp_path / "pool.parquet", [pool_row("fixture:a")])
     fixture = shard(pool, ("fixture:a",))
     base = run_config()
-    other = base.model_copy(update={"model": base.model.model_copy(update={"name": "other-teacher"})})
+    other = base.model_copy(update={"model": base.model.model_copy(update={"revision": "other-revision"})})
 
     async with ShellboxContext(()) as machines:
-        with pytest.raises(ValueError, match="names teacher"):
+        with pytest.raises(ValueError, match="assigns teacher"):
             await shards.run_shard(
                 fixture,
                 corpus_root=str(tmp_path / "corpus"),

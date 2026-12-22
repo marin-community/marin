@@ -401,7 +401,9 @@ license come from its pool row, so a shard cannot drift from the pool.
 
 A pool's task id repeats across rows of one source, so a row also carries `task_keys`: the pool's
 unique `POOL_TASK_KEY` of each task id, in the same order. The key is the shard's resume and coverage
-identity, and the rollout table keeps both the pool's `task_id` and its `pool_task_key`.
+identity, and the rollout table keeps both the pool's `task_id` and its `pool_task_key`. A shard's
+`teacher_revision` must equal the run config's model revision; the config names the endpoint's served
+model, which need not equal the serving config name in `teacher`.
 
 ```bash
 uv run --package marin-core --group test python -m marin.rollouts.shards \

@@ -670,10 +670,10 @@ async def run_shard(
     A preemption loses only the tasks in flight: the corpus and archive are named by the shard's
     content, so the next run reuses both and ``run_evaluation`` keeps every finished attempt.
     """
-    if (shard.teacher, shard.teacher_revision) != (config.model.name, config.model.revision):
+    if shard.teacher_revision != config.model.revision:
         raise ValueError(
-            f"Shard {shard.shard_id} names teacher {shard.teacher}@{shard.teacher_revision}, "
-            f"but the run config serves {config.model.name}@{config.model.revision}"
+            f"Shard {shard.shard_id} assigns teacher {shard.teacher} at {shard.teacher_revision}, "
+            f"but the run config serves {config.model.name} at {config.model.revision}"
         )
     seed_rows = read_seed_rows(shard.pool, shard.task_keys)
     done = written_task_ids(rollout_parquet)
