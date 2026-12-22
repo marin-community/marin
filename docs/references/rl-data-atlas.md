@@ -128,8 +128,11 @@ The default keeps production updates independent of an operator's local curation
 
 Use a production FULL [curation campaign](task-curation.md#storage-and-publication)
 to update the shared catalog. Select changed sources with `--source`; publishing a
-declaration alone does not execute its pipeline. The curation reference describes
-cache reuse, publication and how unselected or removed sources are handled.
+declaration alone does not execute its pipeline. Changing a source's converter is
+not drift either: Atlas serves the converted tasks the source already produced and
+archived, so a converter edit does not re-ingest it or invalidate its coverage.
+The curation reference describes cache reuse, publication and how unselected or
+removed sources are handled.
 
 After the campaign publishes, run the loader above to refresh Postgres. The shared
 catalog updates during production runs; Atlas refresh remains an explicit operation

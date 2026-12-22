@@ -2,7 +2,9 @@
 
 Atlas v2 records RL data ingestion in separate `atlas_v2_*` tables. Each source
 resumes from its earliest missing valid receipt. Changes to a declaration,
-upstream pin, converter, or grader can invalidate dependent stages.
+upstream pin, environment, grader, or stage mode can invalidate dependent
+stages. A converter change cannot: Atlas serves the archived converted tasks a
+source already produced.
 
 ## Ingestion
 
@@ -58,14 +60,20 @@ component digests stored in `atlas_v2_source_registry`. It is report-only: it
 opens no write transaction and never revokes stages, updates digests, or
 registers a pending source, so it is safe to run against the live catalog on a
 schedule. A registered source whose declared spec changed reports each differing
-component digest (`upstream_digest`, `converter_digest`, `env_digest`,
-`grader_digest`, `modes_digest`), the old and new digest, and the stages a real
-`spec_sync` would revoke. Sources declared on `main` but absent from the
-registry, and registry rows absent from `main`, are listed separately. Rows
-whose digests were never stamped report `uninitialized_digest` instead of
-drift, so backfilled rows are not confused with post-stamp changes. The command
-exits 0 whether or not it finds drift; read the `drift` field or the summary
-line.
+component digest (`upstream_digest`, `env_digest`, `grader_digest`,
+`modes_digest`), the old and new digest, and the stages a real `spec_sync` would
+revoke. Sources declared on `main` but absent from the registry, and registry
+rows absent from `main`, are listed separately. Rows whose digests were never
+stamped report `uninitialized_digest` instead of drift, so backfilled rows are
+not confused with post-stamp changes. The command exits 0 whether or not it
+finds drift; read the `drift` field or the summary line.
+
+`converter_digest` is not a drift component. A source that was already converted
+is served from its archived converted tasks, so the converter declared on `main`
+has no bearing on it: changing the converter's name, version, source format, or
+config revokes no stage, including `convert` and everything downstream of it.
+The registry row keeps the digest it was stamped with, and neither `spec_sync`
+nor `drift-report` compares it.
 
 ```bash
 uv run python -m experiments.post_training.atlas_v2.cli drift-report \
