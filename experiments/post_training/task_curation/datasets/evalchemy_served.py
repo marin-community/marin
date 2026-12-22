@@ -22,12 +22,10 @@ from experiments.evaluation.benchmarks.gsm8k import benchmarks as gsm8k_benchmar
 from experiments.evaluation.benchmarks.mmlu import MMLU_REVISION
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.evaluation.prompt_compilation import lm_eval_multiple_choice
-from experiments.post_training.task_curation.datasets.served_license import served_license_receipt
 from experiments.post_training.task_curation.pipeline import HfSource
 from experiments.post_training.task_curation.source import RlDataSource, TaskFormat
 
 MMLU_SMOKE_FILE = "abstract_algebra/test-00000-of-00001.parquet"
-MMLU_SMOKE_POPULATION = 100
 EVALCHEMY_VERSION = "2026.11.02"
 
 
@@ -44,7 +42,6 @@ def _served_identity(
             upstream_dataset=source_id.partition(":")[2],
             upstream_name=source_id.partition(":")[2],
             tags=tags,
-            license_receipt=served_license_receipt(source_id, dataset),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
     )

@@ -14,7 +14,6 @@ from experiments.post_training.task_curation.datasets import (
     evalchemy_served,
     openresearcher_retained,
 )
-from experiments.post_training.task_curation.datasets.served_license import served_license_receipt
 from experiments.post_training.task_curation.prebuilt import import_canonical_prebuilt
 from experiments.post_training.task_curation.source import TaskFormat
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
@@ -42,15 +41,6 @@ def test_every_served_source_is_available_and_selectable(source_id):
     assert source.info.task_format is TaskFormat.TASKCOMPENDIUM
     selected = runnable_sources()
     assert selected[source.name].declaration.id == source_id
-
-
-@pytest.mark.parametrize("source_id", SERVED_IDS)
-def test_every_served_receipt_resolves_the_declared_pin(source_id):
-    """The carried stage-0 receipt describes the dataset the declaration consumes."""
-    source = all_sources()[source_id]
-    dataset = source.dataset
-    assert dataset is not None
-    assert source.info.license_receipt == served_license_receipt(source_id, dataset)
 
 
 def test_the_cohort_sources_import_their_published_cohorts():

@@ -13,7 +13,6 @@ keeps the source rebuildable without reinstalling the research runtime.
 from finestore.rl.curation import OversightEvidence, OversightLevel
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.datasets.served_license import served_license_receipt
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -56,7 +55,6 @@ def source() -> RlDataSource[PrebuiltCohort]:
         family="offline-search",
         tags=("license:mit", "corpus-license:odc-by"),
         task_format=TaskFormat.TASKCOMPENDIUM,
-        license_receipt=served_license_receipt(SOURCE_ID, COHORT.dataset),
         daytona_snapshot_count=1,
         daytona_execution_failures=0,
         daytona_count_basis=DAYTONA_COUNT_BASIS,

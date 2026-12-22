@@ -13,7 +13,6 @@ travels in the notes.
 from finestore.rl.curation import OracleValidation, OversightEvidence, OversightLevel
 from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.datasets.served_license import served_license_receipt
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -37,7 +36,7 @@ DAYTONA_COUNT_BASIS = (
     "b3fb68e474a864d2f59c/population"
 )
 NOTES = (
-    "Qualification retained 500/500. Typed exclusions: {}. Original source and prior retention evidence remain "
+    "Qualification retained 500/500 with no typed exclusions. Original source and prior retention evidence remain "
     "archived in the release receipt. 0.25 for any non-empty output; instruction discloses the tiers. "
     "Evaluation only for CrossCodeEval-derived sources: Python's native tests contain the Terminal-Bench canary. "
     "An inspected Python tests/test_state.py marker is preserved at private pin "
@@ -60,7 +59,6 @@ def source() -> RlDataSource[PrebuiltCohort]:
         family="code-completion",
         tags=("agentic", "single-turn", "eval"),
         task_format=TaskFormat.TASKCOMPENDIUM,
-        license_receipt=served_license_receipt(SOURCE_ID, COHORT.dataset),
         daytona_snapshot_count=1,
         daytona_execution_failures=0,
         daytona_count_basis=DAYTONA_COUNT_BASIS,
