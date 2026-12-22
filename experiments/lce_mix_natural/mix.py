@@ -276,11 +276,6 @@ def _tokens_above(row: DocumentLengthStats, threshold: int) -> int:
     return row.tokens_above[threshold]
 
 
-def _band_cut(name: str, cache_dir: str, component: str, band: int) -> Cut:
-    upper = BAND_LOWER_BOUNDS[band + 1] if band + 1 < len(BAND_LOWER_BOUNDS) else None
-    return Cut(f"{name}__{BAND_NAMES[band]}", cache_dir, component, (band,), BAND_LOWER_BOUNDS[band], upper)
-
-
 def sampled_estimates(sampled_stats: str = DEFAULT_SAMPLED_STATS) -> dict[str, dict[int, float]]:
     """Per-source band supply from the sampled inventory the builds were planned with."""
     return source_band_estimates(json.loads(StoragePath(sampled_stats).read_text()))
