@@ -1,0 +1,453 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The approved 200B long-context-extension mixture, as a Levanter data configuration.
+
+The mixture is MIX-PROPOSAL §3: 200B tokens over four sequence-length stages (32k, 64k,
+128k, 256k) and five components — natural long prose (A, 90B), natural long code (B1, 30B),
+cross-repo code contexts (B2, 30B), synthetic instructions (C, 30B) and short replay (D, 20B).
+
+Every component is read by reference from an existing tokenized cache. A cut is one
+disjoint document-length band of one cache, read with
+[LengthBandDatasetComponent][levanter.data.text.datasets.LengthBandDatasetComponent]: the
+prose and code bands are ``(32k, 64k]``, ``(64k, 128k]``, ``(128k, 256k]`` and
+``(256k, inf)``, so a band's share is set explicitly instead of by a skew factor and a
+document above 256k can never be consumed by the 32k stage. Within a component and stage,
+the target is divided across cuts in proportion to their measured supply, so every source is
+read the same number of times and parity is a property of the config.
+
+Nothing here launches training. ``python -m experiments.lce_mix_natural.mix plan`` prints the
+stage weights from a measured ``length_stats.json``, and ``... stats`` measures exact
+per-band supply in-region and writes that artifact.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from levanter.data.text.datasets import DatasetComponent, LengthBandDatasetComponent, LmDataConfig
+from levanter.data.text.formats import TextLmDatasetFormat
+from levanter.data.text.length_bucket import (
+    DOCUMENT_CHUNK_ROWS,
+    BucketLengthStats,
+    DocumentLengthStats,
+)
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath, prefix_join
+
+from experiments.datakit.hero_data import MANIFEST_PREFIX, manifest_path
+from experiments.marin_tokenizer import marin_tokenizer
+
+BAND_LOWER_BOUNDS = (32_768, 65_536, 131_072, 262_144)
+BAND_NAMES = ("32k", "64k", "128k", "256k")
+STAGES = (0, 1, 2, 3)
+STAGE_SEQ_LENS = (32_768, 65_536, 131_072, 262_144)
+REPLAY_MAX_DOCUMENT_TOKENS = 32_768
+
+# §3 length bands, in billions of tokens: A / B1 / B2 / C / D across the four stages.
+BAND_TARGETS_TOKENS = {
+    "A": (20.0e9, 27.0e9, 30.0e9, 13.0e9),
+    "B1": (9.0e9, 9.0e9, 8.0e9, 4.0e9),
+    "B2": (6.0e9, 9.0e9, 10.0e9, 5.0e9),
+    "C": (5.0e9, 9.0e9, 10.0e9, 6.0e9),
+    "D": (10.0e9, 6.0e9, 2.0e9, 2.0e9),
+}
+STAGE_TARGET_TOKENS = tuple(
+    sum(targets[band] for targets in BAND_TARGETS_TOKENS.values()) for band in STAGES
+)
+# §3 multilingual share of A: 22.5B total, 5.0 / 6.0 / 7.0 / 4.5B by band.
+MULTILINGUAL_TARGET_TOKENS = (5.0e9, 6.0e9, 7.0e9, 4.5e9)
+# Rule 3: a cache read more than twice over its unique material triggers a build warning.
+MAX_CACHE_PASSES = 2.0
+
+LONGMINO_MARIN_VERSION = "2026.12.19"
+# Longmino buckets are already disjoint document-length bands; each feeds one stage.
+LONGMINO_BANDS = {"64k-128k": 1, "128k-256k": 2, "256k-512k": 3, "512k-1M": 3, "1M+": 3}
+
+CROSSREPO_CACHE = "s3://marin-us-east-02a/marin/lcemix/caches/crossrepo/prod_v1_topup@2026.12.22"
+SYNTH_CACHE_ROOT = "s3://marin-us-east-02a/marin/lcemix/caches/synth/component-c-2026.12.22"
+SYNTH_FAMILIES = ("instance_recall", "state_tracking", "aggregation", "doc_qa", "structure_queries")
+SYNTH_BUCKETS = ("32k", "64k", "128k", "256k")
+
+DEFAULT_OUTPUT_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22"
+
+# English and legal prose for component A. Books, full-text PDFs, filings and CI logs carry the
+# measured 64k+ mass (§2.1); papers and web are diversity, so they are not in the long bands.
+PROSE_SOURCES = (
+    "institutional_books",
+    "dolma4pdfs",
+    "finepdfs",
+    "sec-edgar",
+    "ghalogs/public",
+    "cp/project_gutenberg",
+    "cp/pre_1929_books",
+    "cp/doab",
+    "cp/library_of_congress",
+    "cp/biodiversity",
+    "cp/caselaw",
+)
+# The 18 non-English finepdfs subsets are the tokenized part of the multilingual share. The
+# PleIAs public-domain book sets and EUR-Lex from §5.1 are not tokenized yet; parity reports the
+# shortfall against MULTILINGUAL_TARGET_TOKENS until they are.
+MULTILINGUAL_SOURCES = (
+    "finepdfs/arb_Arab",
+    "finepdfs/ces_Latn",
+    "finepdfs/cmn_Hani",
+    "finepdfs/deu_Latn",
+    "finepdfs/fra_Latn",
+    "finepdfs/hun_Latn",
+    "finepdfs/ind_Latn",
+    "finepdfs/ita_Latn",
+    "finepdfs/jpn_Jpan",
+    "finepdfs/nld_Latn",
+    "finepdfs/pol_Latn",
+    "finepdfs/por_Latn",
+    "finepdfs/ron_Latn",
+    "finepdfs/rus_Cyrl",
+    "finepdfs/spa_Latn",
+    "finepdfs/swe_Latn",
+    "finepdfs/tha_Thai",
+    "finepdfs/ukr_Cyrl",
+)
+# Natural long code for B1. Stack v3 documents at natural length; no repository stitching.
+CODE_SOURCES = (
+    "swe-rebench-contree",
+    "starcoder2/documentation",
+    "starcoder2/ir_cpp",
+    "starcoder2/ir_python",
+    "starcoder2/ir_rust",
+    "starcoder2/ir_low_resource",
+    "eai-taxonomy-code-w-dclm",
+    "dolma_code_prose",
+)
+
+
+def _manifest_paths() -> dict[str, str]:
+    return json.loads(manifest_path().read_text())
+
+
+def tokenized_cache(source: str, paths: Mapping[str, str] | None = None) -> str:
+    """Resolve a hero source's Marin-tokenized cache, expanding manifest-relative paths."""
+    paths = paths if paths is not None else _manifest_paths()
+    key = f"tokenize.marin/{source}"
+    if key not in paths:
+        raise KeyError(f"No tokenized cache for {source}; {key} is absent from the hero manifest")
+    path = paths[key]
+    return path if "://" in path else prefix_join(MANIFEST_PREFIX, path)
+
+
+def longmino_cache(bucket: str) -> str:
+    return prefix_join(MANIFEST_PREFIX, f"dolma3_longmino_marin/{bucket}/{LONGMINO_MARIN_VERSION}/train")
+
+
+@dataclass(frozen=True)
+class Cut:
+    """One disjoint document-length band of one tokenized cache."""
+
+    key: str
+    """Dataset component key and length-statistics key."""
+    cache_dir: str
+    component: str
+    """Component letter: A, B1, B2, C or D."""
+    stages: tuple[int, ...]
+    """Stage indices whose weights include this cut."""
+    lower: int
+    """Exclusive document-length lower bound; ``-1`` includes every shorter document."""
+    upper: int | None
+    """Inclusive upper bound; ``None`` is unbounded."""
+
+    def tokens(self, row: DocumentLengthStats) -> int:
+        return _tokens_above(row, self.lower) - (0 if self.upper is None else _tokens_above(row, self.upper))
+
+
+def _tokens_above(row: DocumentLengthStats, threshold: int) -> int:
+    if threshold <= 0:
+        return row.total_tokens
+    if threshold not in row.tokens_above:
+        raise ValueError(f"Length statistics are missing the {threshold}-token threshold")
+    return row.tokens_above[threshold]
+
+
+def _band_cut(name: str, cache_dir: str, component: str, band: int) -> Cut:
+    upper = BAND_LOWER_BOUNDS[band + 1] if band + 1 < len(BAND_LOWER_BOUNDS) else None
+    return Cut(f"{name}__{BAND_NAMES[band]}", cache_dir, component, (band,), BAND_LOWER_BOUNDS[band], upper)
+
+
+def cuts(paths: Mapping[str, str] | None = None) -> tuple[Cut, ...]:
+    """Every band cut the mix reads."""
+    paths = paths if paths is not None else _manifest_paths()
+    result: list[Cut] = []
+    for source in PROSE_SOURCES + MULTILINGUAL_SOURCES:
+        name = source.replace("/", "_")
+        cache = tokenized_cache(source, paths)
+        result += [_band_cut(name, cache, "A", band) for band in STAGES]
+    for bucket, band in LONGMINO_BANDS.items():
+        name = f"longmino_{bucket.replace('-', '_')}"
+        result.append(
+            Cut(
+                f"{name}__{BAND_NAMES[band]}",
+                longmino_cache(bucket),
+                "A",
+                (band,),
+                BAND_LOWER_BOUNDS[band],
+                None,
+            )
+        )
+    for source in CODE_SOURCES:
+        name = source.replace("/", "_")
+        cache = tokenized_cache(source, paths)
+        result += [_band_cut(name, cache, "B1", band) for band in STAGES]
+    result += [
+        _band_cut("crossrepo_prod_v1_topup", prefix_join(CROSSREPO_CACHE, "train"), "B2", band)
+        for band in STAGES
+    ]
+    for family in SYNTH_FAMILIES:
+        for band, bucket in enumerate(SYNTH_BUCKETS):
+            # The generator already builds one population per band, so the component streams
+            # that cache whole rather than filtering it a second time.
+            result.append(
+                Cut(
+                    f"synth_{family}__{bucket}",
+                    prefix_join(SYNTH_CACHE_ROOT, f"{family}/{bucket}"),
+                    "C",
+                    (band,),
+                    0,
+                    None,
+                )
+            )
+    for source in PROSE_SOURCES + CODE_SOURCES:
+        name = source.replace("/", "_")
+        # Replay is the same corpus at short lengths: one stream, weighted in every stage. The
+        # phase-1 cluster/quality mixture cannot be reproduced (the store is gone, §2.2), so
+        # replay preserves this mix's own short tail instead.
+        result.append(
+            Cut(f"{name}_replay", tokenized_cache(source, paths), "D", STAGES, -1, REPLAY_MAX_DOCUMENT_TOKENS)
+        )
+    return tuple(result)
+
+
+def measured_tokens(stats: BucketLengthStats, cut: Cut) -> float:
+    row = stats.buckets.get(cut.key)
+    if row is None:
+        raise KeyError(f"No length statistics for {cut.key}; rerun the stats job")
+    return float(cut.tokens(row))
+
+
+def stage_weights(
+    stats: BucketLengthStats,
+    cut_list: Sequence[Cut],
+    *,
+    band_targets: Mapping[str, Sequence[float]] = BAND_TARGETS_TOKENS,
+) -> list[tuple[int, dict[str, float]]]:
+    """Normalized weights per stage, each component's target split across cuts by supply."""
+    stages: list[tuple[int, dict[str, float]]] = []
+    for stage in STAGES:
+        weights: dict[str, float] = {}
+        for component, targets in band_targets.items():
+            target = targets[stage]
+            if target <= 0:
+                continue
+            group = [cut for cut in cut_list if cut.component == component and stage in cut.stages]
+            if not group:
+                raise ValueError(f"Component {component} has no cut in stage {BAND_NAMES[stage]}")
+            available = sum(measured_tokens(stats, cut) for cut in group)
+            if available <= 0:
+                raise ValueError(f"Component {component} measured no {BAND_NAMES[stage]} tokens")
+            for cut in group:
+                weights[cut.key] = target * measured_tokens(stats, cut) / available / STAGE_TARGET_TOKENS[stage]
+        total = sum(weights.values())
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError(f"Stage {BAND_NAMES[stage]} weights sum to {total}, not 1")
+        stages.append((stage, weights))
+    return stages
+
+
+def parity_rows(stats: BucketLengthStats, cut_list: Sequence[Cut]) -> list[dict]:
+    """Per-cut parity: measured supply, planned tokens and passes in each stage it feeds."""
+    rows: list[dict] = []
+    for stage, weights in stage_weights(stats, cut_list):
+        stage_cuts = [cut for cut in cut_list if stage in cut.stages]
+        available_by_component = Counter()
+        for cut in stage_cuts:
+            available_by_component[cut.component] += measured_tokens(stats, cut)
+        for cut in stage_cuts:
+            target = BAND_TARGETS_TOKENS[cut.component][stage]
+            supply = measured_tokens(stats, cut)
+            planned = target * supply / available_by_component[cut.component]
+            rows.append(
+                {
+                    "stage": BAND_NAMES[stage],
+                    "component": cut.component,
+                    "cache": cut.key,
+                    "lower": cut.lower,
+                    "upper": cut.upper if cut.upper is not None else "inf",
+                    "supply_tokens": supply,
+                    "planned_tokens": planned,
+                    "passes": planned / supply if supply else float("inf"),
+                    "weight": weights[cut.key],
+                }
+            )
+    return rows
+
+
+def parity_report(rows: Sequence[dict]) -> str:
+    """Markdown table of per-cut parity with the §3 targets."""
+    lines = [
+        "| stage | component | cache | documents | supply (B) | planned (B) | passes | weight |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for row in rows:
+        bound = (
+            f"({row['lower']:,}, inf)" if row["upper"] == "inf" else f"({row['lower']:,}, {int(row['upper']):,}]"
+        )
+        lines.append(
+            f"| {row['stage']} | {row['component']} | {row['cache']} | {bound} "
+            f"| {row['supply_tokens'] / 1e9:.2f} | {row['planned_tokens'] / 1e9:.2f} "
+            f"| {row['passes']:.2f} | {row['weight']:.4f} |"
+        )
+    over = [
+        f"{row['cache']} at {row['passes']:.2f} passes in {row['stage']}"
+        for row in rows
+        if row["passes"] > MAX_CACHE_PASSES
+    ]
+    if over:
+        lines += ["", f"Build warning: {len(over)} cache-stage pairs exceed {MAX_CACHE_PASSES} passes:", ""]
+        lines += [f"- {entry}" for entry in over]
+    return "\n".join(lines)
+
+
+def multilingual_share(rows: Sequence[dict], cut_list: Sequence[Cut]) -> str:
+    """Planned multilingual tokens per stage against the §3 22.5B share."""
+    prefixes = tuple(source.replace("/", "_") + "__" for source in MULTILINGUAL_SOURCES)
+    keys = {cut.key for cut in cut_list if cut.key.startswith(prefixes)}
+    planned = Counter()
+    for row in rows:
+        if row["cache"] in keys:
+            planned[row["stage"]] += row["planned_tokens"]
+    lines = ["| stage | multilingual planned (B) | target (B) |", "| --- | --- | --- |"]
+    for stage, target in zip(BAND_NAMES, MULTILINGUAL_TARGET_TOKENS, strict=True):
+        lines.append(f"| {stage} | {planned[stage] / 1e9:.2f} | {target / 1e9:.2f} |")
+    return "\n".join(lines)
+
+
+def data_config(
+    stats_path: str,
+    *,
+    stage_steps: Sequence[int],
+    paths: Mapping[str, str] | None = None,
+    band_targets: Mapping[str, Sequence[float]] = BAND_TARGETS_TOKENS,
+) -> LmDataConfig:
+    """Build the mixture: banded components plus the four-stage length curriculum.
+
+    ``stage_steps`` is the first step of each stage, so a 200B run has four entries.
+    """
+    if len(stage_steps) != len(STAGES):
+        raise ValueError(f"The curriculum has {len(STAGES)} stages, got {len(stage_steps)}")
+    if list(stage_steps) != sorted(set(stage_steps)):
+        raise ValueError(f"Stage steps must be increasing, got {stage_steps}")
+    cut_list = cuts(paths)
+    stats = load_stats(stats_path)
+    components = {
+        cut.key: LengthBandDatasetComponent(
+            child=DatasetComponent(
+                source=None,
+                cache_dir=cut.cache_dir,
+                format=TextLmDatasetFormat(),
+                flat_cache=True,
+                tags=[f"lce:{cut.component}", f"stages:{','.join(BAND_NAMES[stage] for stage in cut.stages)}"],
+            ),
+            lower_threshold=cut.lower,
+            upper_threshold=cut.upper,
+            stats_path=stats_path,
+            stats_key=cut.key,
+        )
+        for cut in cut_list
+    }
+    weights = [weights for _, weights in stage_weights(stats, cut_list, band_targets=band_targets)]
+    return LmDataConfig(
+        tokenizer=marin_tokenizer,
+        cache_dir=None,
+        components=components,
+        train_weights=list(zip(stage_steps, weights, strict=True)),
+        auto_build_caches=False,
+    )
+
+
+def load_stats(stats_path: str) -> BucketLengthStats:
+    return BucketLengthStats.model_validate_json(
+        StoragePath(prefix_join(stats_path, "length_stats.json")).read_text()
+    )
+
+
+def cache_cases(paths: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Named caches to measure, keyed the way the components read them."""
+    return {cut.key: cut.cache_dir for cut in cuts(paths)}
+
+
+def _write(directory: str, name: str, text: str) -> None:
+    StoragePath(directory).mkdirs()
+    StoragePath(prefix_join(directory, name)).write_text(text)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("cases", "plan", "stats"))
+    parser.add_argument("--stats-path", default=DEFAULT_OUTPUT_PREFIX)
+    parser.add_argument("--output-prefix", default=DEFAULT_OUTPUT_PREFIX)
+    parser.add_argument("--stage-steps", default="0,600000,1200000,1800000")
+    args = parser.parse_args()
+
+    if args.mode == "cases":
+        print(json.dumps(cache_cases(), indent=2, sort_keys=True))
+        return
+
+    configure_coreweave_s3()
+    if args.mode == "plan":
+        cut_list = cuts()
+        rows = parity_rows(load_stats(args.stats_path), cut_list)
+        print(parity_report(rows))
+        print()
+        print(multilingual_share(rows, cut_list))
+        return
+
+    from experiments.lce_mix_natural.inventory import named_cache_length_stats, write_outputs
+
+    cases = cache_cases()
+    by_cache: dict[str, list[str]] = defaultdict(list)
+    for key, cache_dir in sorted(cases.items()):
+        by_cache[cache_dir].append(key)
+    representative = {keys[0]: cache_dir for cache_dir, keys in by_cache.items()}
+    measured = named_cache_length_stats(sorted(representative.items()), BAND_LOWER_BOUNDS)
+    rows_by_key: dict[str, DocumentLengthStats] = {}
+    for cache_dir, keys in by_cache.items():
+        row = DocumentLengthStats.model_validate(measured[keys[0]])
+        for key in keys:
+            rows_by_key[key] = row
+    stats = BucketLengthStats(chunk_rows=DOCUMENT_CHUNK_ROWS, buckets=rows_by_key)
+    _write(args.output_prefix, "length_stats.json", stats.model_dump_json())
+    cut_list = cuts()
+    rows = parity_rows(stats, cut_list)
+    summary = "\n".join(
+        [
+            "# LCE 200B mix: measured band supply and parity",
+            "",
+            f"- caches measured: {len(cases)}",
+            f"- stage targets (B): {', '.join(f'{value / 1e9:.0f}' for value in STAGE_TARGET_TOKENS)}",
+            "",
+            parity_report(rows),
+            "",
+            "## Multilingual share of A",
+            "",
+            multilingual_share(rows, cut_list),
+        ]
+    )
+    write_outputs(args.output_prefix, "mix", {"cases": cases}, summary)
+    print(summary)
+
+
+if __name__ == "__main__":
+    main()

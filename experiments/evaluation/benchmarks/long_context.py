@@ -146,6 +146,8 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
         mrcr_source(name="MRCR", max_context=73728),
         mrcr_source(name="MRCR-32k", max_context=32704),
         mrcr_source(name="MRCR-65k", max_context=65472),
+        mrcr_source(name="MRCR-128k", max_context=135232),
+        mrcr_source(name="MRCR-256k", max_context=262144),
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -213,4 +215,6 @@ def benchmarks() -> list[EvaluationBenchmark]:
         *fixed_benchmarks([mrcr_source(name="MRCR", max_context=73728)], "evalchemy", {"MRCR": "mrcr"}),
         *fixed_benchmarks([mrcr_source(name="MRCR-32k", max_context=32704)], "32k", {"MRCR-32k": "mrcr"}),
         *fixed_benchmarks([mrcr_source(name="MRCR-65k", max_context=65472)], "65k", {"MRCR-65k": "mrcr"}),
+        *fixed_benchmarks([mrcr_source(name="MRCR-128k", max_context=135232)], "128k", {"MRCR-128k": "mrcr"}),
+        *fixed_benchmarks([mrcr_source(name="MRCR-256k", max_context=262144)], "256k", {"MRCR-256k": "mrcr"}),
     ]

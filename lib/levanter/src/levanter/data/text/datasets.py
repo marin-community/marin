@@ -57,6 +57,9 @@ from levanter.data.text.formats import (
 )
 from levanter.data.text.serialized_chat import mask_serialized_chat
 from levanter.data.text.length_bucket import (
+    DocumentLengthSegment,
+    DocumentLengthSegmentIndex,
+    DocumentLengthSegmentTokenSeqDataset,
     LengthBucket,
     LengthBucketIndex,
     LengthBucketTokenSeqDataset,
@@ -423,6 +426,34 @@ class LengthSkewDatasetComponent(DatasetComponentBase):
     long_weight: float
     stats_path: str
     stats_key: str
+
+
+@DatasetComponentBase.register_subclass("length_band")
+@dataclass(frozen=True)
+class LengthBandDatasetComponent(DatasetComponentBase):
+    """Read one disjoint document-length band of a training cache.
+
+    ``lower_threshold`` is exclusive and ``upper_threshold`` inclusive, so
+    ``(32768, 65536)`` reads the 32k-64k band and ``(262144, None)`` everything above 256k.
+    Long-context mixtures give each band its own component and stage weight, which keeps
+    a long document's tokens out of the shorter stages and lets a band's share be set
+    explicitly instead of by a skew factor.
+    """
+
+    child: DatasetComponent
+    lower_threshold: int
+    upper_threshold: int | None
+    stats_path: str
+    stats_key: str
+
+    def __post_init__(self) -> None:
+        if self.lower_threshold < -1:
+            raise ValueError("Length band lower_threshold must be -1 (include every shorter document) or non-negative")
+        if self.upper_threshold is not None and self.upper_threshold <= self.lower_threshold:
+            raise ValueError("Length band upper_threshold must be above lower_threshold")
+
+    def segment(self) -> DocumentLengthSegment:
+        return DocumentLengthSegment(self.lower_threshold, self.upper_threshold)
 
 
 def _length_bucket_weights(component: LengthSkewDatasetComponent, seq_len: int) -> dict[LengthBucket, float]:
@@ -1059,6 +1090,35 @@ class LmDataConfig:
                     )
                 continue
 
+            if isinstance(component, LengthBandDatasetComponent):
+                if split != "train":
+                    continue
+                cache = caches.get(name)
+                if cache is None:
+                    raise ValueError(f"No cache available for length-band component {name}")
+                if not isinstance(component.child.format, TextLmDatasetFormat) or _effective_pack(component.child):
+                    raise ValueError("Length bands require an unpacked text cache")
+                stats = load_bucket_length_stats(component.stats_path)
+                index = DocumentLengthSegmentIndex(
+                    cache,
+                    (component.segment(),),
+                    statistics=stats.buckets[component.stats_key],
+                    chunk_rows=stats.chunk_rows,
+                )
+                band_tokens = index.token_count(0)
+                if band_tokens < Pos.size:
+                    raise ValueError(
+                        f"Length band {name} ({component.lower_threshold}, {component.upper_threshold}] holds "
+                        f"{band_tokens} tokens, fewer than one {Pos.size}-token sequence"
+                    )
+                datasets[name] = CausalLmDataset(
+                    DocumentLengthSegmentTokenSeqDataset(index, Pos.size, segment=0),
+                    Pos,
+                    eos_id=self.the_tokenizer.eos_token_id,
+                    block_cross_document_attention=self.block_cross_document_attention,
+                )
+                continue
+
             if not isinstance(component, DatasetComponent):
                 raise ValueError(f"Unsupported component type for {name}: {type(component)}")
 
@@ -1336,7 +1396,7 @@ class LmDataConfig:
                 for child_name, child in component.children.items():
                     items.append((f"{name}/{child_name}", child))
                 continue
-            if isinstance(component, LengthSkewDatasetComponent):
+            if isinstance(component, (LengthSkewDatasetComponent, LengthBandDatasetComponent)):
                 if split == "train":
                     items.append((name, component.child))
                 continue

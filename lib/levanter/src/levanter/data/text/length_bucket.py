@@ -7,6 +7,7 @@ import asyncio
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
 
@@ -76,13 +77,59 @@ async def document_length_stats(
     )
 
 
-class LengthBucketIndex:
-    """Compact in-memory token totals for chunks of documents in a cache."""
+@dataclass(frozen=True)
+class DocumentLengthSegment:
+    """A document-length range, exclusive at ``lower`` and inclusive at ``upper``.
+
+    ``lower=-1`` selects every document and ``upper=None`` is unbounded, so
+    ``DocumentLengthSegment(-1, threshold)`` is the short side of a skew split and
+    ``DocumentLengthSegment(threshold, None)`` is its long side. Disjoint segments
+    such as ``(32k, 64k]``, ``(64k, 128k]`` express a length band.
+    """
+
+    lower: int
+    upper: int | None
+
+    def __post_init__(self) -> None:
+        if self.lower < -1:
+            raise ValueError(f"Segment lower bound must be -1 or a token threshold, got {self.lower}")
+        if self.upper is not None and self.upper <= self.lower:
+            raise ValueError(f"Segment upper bound {self.upper} is not above its lower bound {self.lower}")
+
+    def select(self, lengths: np.ndarray) -> np.ndarray:
+        """Boolean mask of the document lengths this segment keeps."""
+        mask = lengths > self.lower
+        if self.upper is not None:
+            mask &= lengths <= self.upper
+        return mask
+
+    def tokens(self, statistics: DocumentLengthStats) -> int:
+        """Tokens in documents this segment selects, from the published aggregate totals."""
+        return _tokens_above(statistics, self.lower) - (
+            0 if self.upper is None else _tokens_above(statistics, self.upper)
+        )
+
+
+def _tokens_above(statistics: DocumentLengthStats, threshold: int) -> int:
+    if threshold < 0:
+        return statistics.total_tokens
+    if threshold not in statistics.tokens_above:
+        raise ValueError(f"Length statistics are missing the {threshold}-token threshold")
+    return statistics.tokens_above[threshold]
+
+
+class DocumentLengthSegmentIndex:
+    """Compact in-memory token totals for chunks of documents in one cache.
+
+    Each segment is a disjoint document-length range. Token offsets come from the
+    published statistics; document offsets are read per chunk on demand, so the
+    cache is never copied or rewritten.
+    """
 
     def __init__(
         self,
         cache: TreeCache[dict],
-        threshold: int,
+        segments: Sequence[DocumentLengthSegment],
         *,
         statistics: DocumentLengthStats,
         chunk_rows: int,
@@ -90,8 +137,13 @@ class LengthBucketIndex:
     ):
         if cached_chunks <= 0:
             raise ValueError("cached_chunks must be positive")
+        if not segments:
+            raise ValueError("A segment index needs at least one segment")
+        for previous, current in zip(segments, segments[1:], strict=False):
+            if previous.upper is None or current.lower < previous.upper:
+                raise ValueError(f"Segments must be disjoint and ordered: {previous} then {current}")
         self.cache = cache
-        self.threshold = threshold
+        self.segments = tuple(segments)
         self.chunk_rows = chunk_rows
         self.cached_chunks = cached_chunks
         row_count = cache.flat_field_num_rows("input_ids")
@@ -100,26 +152,38 @@ class LengthBucketIndex:
         if len(statistics.chunk_total_tokens) != (row_count + chunk_rows - 1) // chunk_rows:
             raise ValueError(f"Length statistics have the wrong number of chunks for {cache.cache_dir}")
         chunk_totals = np.asarray(statistics.chunk_total_tokens, dtype=np.int64)
-        chunk_long = np.asarray(statistics.chunk_tokens_above[threshold], dtype=np.int64)
-        if chunk_long.shape != chunk_totals.shape or np.any(chunk_long < 0) or np.any(chunk_long > chunk_totals):
-            raise ValueError(f"Invalid length statistics for {cache.cache_dir}")
-        short = np.concatenate(([0], np.cumsum(chunk_totals - chunk_long, dtype=np.int64)))
-        long = np.concatenate(([0], np.cumsum(chunk_long, dtype=np.int64)))
-        if short[-1] + long[-1] != cache.flat_field_length("input_ids"):
+        prefixes: list[np.ndarray] = []
+        for segment in self.segments:
+            above_low = self._chunk_tokens_above(statistics, segment.lower)
+            above_high = (
+                np.zeros_like(chunk_totals)
+                if segment.upper is None
+                else self._chunk_tokens_above(statistics, segment.upper)
+            )
+            chunk_tokens = above_low - above_high
+            if chunk_tokens.shape != chunk_totals.shape or np.any(chunk_tokens < 0) or np.any(chunk_tokens > chunk_totals):
+                raise ValueError(f"Invalid length statistics for {cache.cache_dir}")
+            prefix = np.concatenate(([0], np.cumsum(chunk_tokens, dtype=np.int64)))
+            if int(prefix[-1]) != segment.tokens(statistics):
+                raise ValueError(f"Length statistics disagree within {cache.cache_dir}")
+            prefixes.append(prefix)
+        if sum(int(prefix[-1]) for prefix in prefixes) > cache.flat_field_length("input_ids"):
             raise ValueError(f"Length statistics disagree with the cache ledger at {cache.cache_dir}")
-        expected_counts = (
-            statistics.total_tokens - statistics.tokens_above[threshold],
-            statistics.tokens_above[threshold],
-        )
-        if (int(short[-1]), int(long[-1])) != expected_counts:
-            raise ValueError(f"Length statistics disagree within {cache.cache_dir}")
-        self._prefixes = {LengthBucket.SHORT: short, LengthBucket.LONG: long}
+        self._prefixes = prefixes
         self._lock = threading.Lock()
         self._offset_chunks: OrderedDict[int, np.ndarray] = OrderedDict()
         self._pending_chunks: dict[tuple[asyncio.AbstractEventLoop, int], asyncio.Task[np.ndarray]] = {}
 
-    def token_count(self, bucket: LengthBucket) -> int:
-        return int(self._prefixes[bucket][-1])
+    @staticmethod
+    def _chunk_tokens_above(statistics: DocumentLengthStats, threshold: int) -> np.ndarray:
+        if threshold < 0:
+            return np.asarray(statistics.chunk_total_tokens, dtype=np.int64)
+        if threshold not in statistics.chunk_tokens_above:
+            raise ValueError(f"Length statistics are missing the {threshold}-token threshold")
+        return np.asarray(statistics.chunk_tokens_above[threshold], dtype=np.int64)
+
+    def token_count(self, segment: int) -> int:
+        return int(self._prefixes[segment][-1])
 
     async def _chunk_offsets(self, chunk: int) -> np.ndarray:
         offsets = await _await_shared_open(
@@ -137,30 +201,28 @@ class LengthBucketIndex:
         stop = min(start + self.chunk_rows, self.cache.flat_field_num_rows("input_ids"))
         offsets = await self.cache.flat_field_document_offsets("input_ids", start, stop)
         lengths = np.diff(offsets)
-        long_tokens = int(lengths[lengths > self.threshold].sum())
-        for bucket, count in (
-            (LengthBucket.SHORT, int(lengths.sum()) - long_tokens),
-            (LengthBucket.LONG, long_tokens),
-        ):
-            prefixes = self._prefixes[bucket]
+        for position, segment in enumerate(self.segments):
+            count = int(lengths[segment.select(lengths)].sum())
+            prefixes = self._prefixes[position]
             if count != int(prefixes[chunk + 1] - prefixes[chunk]):
                 raise ValueError(
                     f"Length statistics disagree with document offsets at {self.cache.cache_dir}, chunk {chunk}"
                 )
         return offsets
 
-    async def source_spans(self, *, bucket: LengthBucket, start: int, length: int) -> list[tuple[int, int]]:
-        prefixes = self._prefixes[bucket]
+    async def source_spans(self, segment: int, *, start: int, length: int) -> list[tuple[int, int]]:
+        """Contiguous ``(cache_offset, token_count)`` spans of one segment's document stream."""
+        prefixes = self._prefixes[segment]
         if start < 0 or length < 0 or start + length > int(prefixes[-1]):
-            raise ValueError("Requested tokens beyond the end of the length bucket")
+            raise ValueError("Requested tokens beyond the end of the document-length segment")
+        selection = self.segments[segment]
         spans: list[tuple[int, int]] = []
         cursor = start
         while cursor < start + length:
             chunk = int(np.searchsorted(prefixes, cursor, side="right") - 1)
             offsets = await self._chunk_offsets(chunk)
             lengths = np.diff(offsets)
-            selected = (lengths > self.threshold) if bucket == LengthBucket.LONG else (lengths <= self.threshold)
-            selected_rows = np.flatnonzero(selected)
+            selected_rows = np.flatnonzero(selection.select(lengths))
             selected_lengths = lengths[selected_rows]
             local_prefixes = np.concatenate(([0], np.cumsum(selected_lengths, dtype=np.int64)))
             local_cursor = cursor - int(prefixes[chunk])
@@ -181,16 +243,49 @@ class LengthBucketIndex:
         return spans
 
 
-class LengthBucketTokenSeqDataset(AsyncDataset[TokenSeqDict]):
-    """Fixed-length sequences from a virtual short or long document stream."""
+class LengthBucketIndex:
+    """Short/long split of one cache at a single threshold.
 
-    def __init__(self, index: LengthBucketIndex, seq_len: int, *, bucket: LengthBucket):
+    ``SHORT`` selects documents at or below the threshold and ``LONG`` those above it.
+    This is :class:`DocumentLengthSegmentIndex` over two adjacent segments.
+    """
+
+    _BUCKETS = (LengthBucket.SHORT, LengthBucket.LONG)
+
+    def __init__(
+        self,
+        cache: TreeCache[dict],
+        threshold: int,
+        *,
+        statistics: DocumentLengthStats,
+        chunk_rows: int,
+        cached_chunks: int = _CACHED_OFFSET_CHUNKS,
+    ):
+        self.index = DocumentLengthSegmentIndex(
+            cache,
+            (DocumentLengthSegment(-1, threshold), DocumentLengthSegment(threshold, None)),
+            statistics=statistics,
+            chunk_rows=chunk_rows,
+            cached_chunks=cached_chunks,
+        )
+
+    def token_count(self, bucket: LengthBucket) -> int:
+        return self.index.token_count(self._BUCKETS.index(bucket))
+
+    async def source_spans(self, *, bucket: LengthBucket, start: int, length: int) -> list[tuple[int, int]]:
+        return await self.index.source_spans(self._BUCKETS.index(bucket), start=start, length=length)
+
+
+class DocumentLengthSegmentTokenSeqDataset(AsyncDataset[TokenSeqDict]):
+    """Fixed-length sequences from one virtual document-length segment."""
+
+    def __init__(self, index: DocumentLengthSegmentIndex, seq_len: int, *, segment: int):
         self.index = index
         self.seq_len = seq_len
-        self.bucket = bucket
+        self.segment = segment
 
     async def async_len(self) -> int:
-        return self.index.token_count(self.bucket) // self.seq_len
+        return self.index.token_count(self.segment) // self.seq_len
 
     def is_finite(self) -> bool:
         return True
@@ -204,7 +299,7 @@ class LengthBucketTokenSeqDataset(AsyncDataset[TokenSeqDict]):
 
         spans_by_sequence = await asyncio.gather(
             *(
-                self.index.source_spans(bucket=self.bucket, start=index * self.seq_len, length=self.seq_len)
+                self.index.source_spans(self.segment, start=index * self.seq_len, length=self.seq_len)
                 for index in indices
             )
         )
@@ -216,3 +311,10 @@ class LengthBucketTokenSeqDataset(AsyncDataset[TokenSeqDict]):
             return {"input_ids": np.concatenate([piece[0] for piece in pieces])}
 
         return await asyncio.gather(*(read(spans) for spans in spans_by_sequence))
+
+
+class LengthBucketTokenSeqDataset(DocumentLengthSegmentTokenSeqDataset):
+    """Fixed-length sequences from the short or long side of a threshold split."""
+
+    def __init__(self, index: LengthBucketIndex, seq_len: int, *, bucket: LengthBucket):
+        super().__init__(index.index, seq_len, segment=LengthBucketIndex._BUCKETS.index(bucket))
