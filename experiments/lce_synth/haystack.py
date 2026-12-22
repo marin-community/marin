@@ -5,8 +5,9 @@
 
 The pool is built once by the CLI from a bounded prefix of a few shards and shared
 with every worker, so a 1M-token sample copies text instead of re-reading
-storage. Documents are decoded and re-split at paragraph boundaries; nothing is
-cut mid-sentence, and each excerpt keeps its document id for provenance.
+storage. Documents are decoded and re-split at paragraph boundaries; a paragraph
+larger than an excerpt is broken at line, sentence, then character bounds, so no
+excerpt grows without limit. Each excerpt keeps its document id for provenance.
 
 Only two narrow things touch object storage here: listing one directory and
 reading a bounded number of shards. All of it must run inside the job's region.

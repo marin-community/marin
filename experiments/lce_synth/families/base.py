@@ -65,7 +65,7 @@ class NaturalPool:
 
         The pool is reshuffled and drawn again when the budget needs more excerpts
         than the pool holds, so a pool of short paragraphs still fills a long
-        document and a pool of long ones does not overshoot the count.
+        document.
         """
         if budget_tokens <= 0:
             raise ValueError("budget_tokens must be positive")

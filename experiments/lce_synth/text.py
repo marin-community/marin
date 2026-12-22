@@ -161,12 +161,11 @@ def planned_slot_count(target_tokens: int, unit_tokens: int, *, max_slots: int =
 def excerpt_chunks(text: str, *, target_tokens: int, counter: TokenCounter) -> list[str]:
     """Split ``text`` into paragraph-aligned excerpts of roughly ``target_tokens``.
 
-    Nothing is cut inside a line: a chunk boundary is always a blank-line
-    boundary, so no excerpt ends mid-sentence. Longmino documents occasionally
-    carry a single paragraph spanning far more than an excerpt; a paragraph above
-    ``target_tokens`` is broken at line boundaries, and a line that is still
-    oversized at sentence boundaries, so a haystack excerpt never becomes a whole
-    document by accident.
+    A boundary between normal paragraphs is a blank line, so an excerpt normally
+    ends at a paragraph break. Longmino documents occasionally carry a single
+    paragraph spanning far more than an excerpt; such a paragraph is broken at
+    line boundaries, then sentence boundaries, then by character bisection, so an
+    excerpt never becomes a whole document by accident.
     """
     paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
     if not paragraphs:

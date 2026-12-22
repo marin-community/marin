@@ -153,5 +153,5 @@ def test_a_cell_manifest_lists_every_chunk_and_survives_a_json_round_trip() -> N
 
 
 def _stored_stats(stats: build.ShardStats) -> dict:
-    """The serialized form ``load_stats`` reads back, without touching storage."""
+    """The serialized form ``build.load_chunk`` reads back, without touching storage."""
     return json.loads(json.dumps(asdict(stats)))

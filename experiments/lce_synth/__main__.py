@@ -166,6 +166,7 @@ def _load_natural(
     checker: decon.DeconChecker | None,
     tasks: Sequence[build.ShardTask],
 ) -> tuple[NaturalPool | None, str]:
+    """The excerpt pool and its source name, or ``(None, "")`` when not requested."""
     if args.no_natural:
         return None, ""
     counter = HFTokenCounter(MARIN_TOKENIZER)
@@ -184,7 +185,9 @@ def _load_natural(
         max_shards_per_source=shards,
     )
     logger.info("haystack: %s", report)
-    return pool, "" if pool is None else pool.source
+    if pool is None:
+        raise RuntimeError(f"a natural haystack was requested but no source yielded text: {report.note}")
+    return pool, pool.source
 
 
 def _run_shards(

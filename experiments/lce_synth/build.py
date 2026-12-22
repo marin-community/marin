@@ -360,7 +360,7 @@ def build_shard(
             if not low <= token_ids.size <= high:
                 tally.out_of_band += 1
                 continue
-            verification = verify_sample(plan, counter, token_ids=token_ids)
+            verification = verify_sample(plan, counter)
             if duplicate_key(plan.question, plan.answer) in tally.seen:
                 tally.duplicate_rejects += 1
                 continue

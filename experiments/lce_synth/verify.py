@@ -12,7 +12,6 @@ question must not leak a position, and answers must stay short.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 from experiments.lce_synth import artifacts
@@ -21,7 +20,7 @@ from experiments.lce_synth.plan import AnswerKind, SamplePlan
 from experiments.lce_synth.text import TURN_SEPARATOR, TokenCounter, flatten_turns
 
 MAX_ANSWER_TOKENS = 512
-MAX_REFERENCE_ANSWER_TOKENS = 96
+MAX_SHORT_ANSWER_TOKENS = 96
 SPAN_ANSWER_KINDS = frozenset({AnswerKind.SPAN, AnswerKind.RECORD_REF, AnswerKind.SHORT_SPAN})
 POSITION_LEAK_PATTERN = re.compile(r"\b(turn|message|index|offset)\s+\d+", re.IGNORECASE)
 IDENTIFIER_BREAK_PATTERN = re.compile(r"[:([\s]")
@@ -32,10 +31,9 @@ class Verification:
     """What the verifier measured, for the per-sample manifest."""
 
     answer_tokens: int
-    flattened_tokens: int
 
 
-def verify_sample(plan: SamplePlan, counter: TokenCounter, *, token_ids: Sequence[int] | None = None) -> Verification:
+def verify_sample(plan: SamplePlan, counter: TokenCounter) -> Verification:
     """Assert every invariant of one sample and return its measurements."""
     text = flatten_turns(plan.turns)
     recomputed = derive_answer(plan.family, plan.derivation)
@@ -43,7 +41,7 @@ def verify_sample(plan: SamplePlan, counter: TokenCounter, *, token_ids: Sequenc
         raise AssertionError(f"{plan.family}: answer is not derivable from the spec")
 
     answer_tokens = counter.count(plan.answer)
-    limit = MAX_ANSWER_TOKENS if plan.answer_kind in SPAN_ANSWER_KINDS else MAX_REFERENCE_ANSWER_TOKENS
+    limit = MAX_ANSWER_TOKENS if plan.answer_kind in SPAN_ANSWER_KINDS else MAX_SHORT_ANSWER_TOKENS
     if answer_tokens > limit:
         raise AssertionError(f"{plan.family}: answer is {answer_tokens} tokens, over the {limit}-token cap")
 
@@ -86,10 +84,7 @@ def verify_sample(plan: SamplePlan, counter: TokenCounter, *, token_ids: Sequenc
         if identifier not in text:
             raise AssertionError(f"{plan.family}: answer identifier {identifier!r} does not appear in the conversation")
 
-    return Verification(
-        answer_tokens=answer_tokens,
-        flattened_tokens=counter.count(text) if token_ids is None else len(token_ids),
-    )
+    return Verification(answer_tokens=answer_tokens)
 
 
 def _assert_answer_lives_in_needle_text(plan: SamplePlan, answer_body: str, spans: list[str]) -> None:
