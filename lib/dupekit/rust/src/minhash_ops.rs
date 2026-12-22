@@ -1,3 +1,4 @@
+use crate::ops::StringColumn;
 use arrow::array::{Array, ListArray, ListBuilder, StringArray, StringBuilder, UInt64Builder};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -11,18 +12,18 @@ use xxhash_rust::xxh3;
 /// 2. Remove ASCII punctuation
 /// 3. Collapse whitespace runs to a single space
 /// 4. Trim
-pub fn clean_text(arr: &StringArray) -> PyResult<Arc<StringArray>> {
-    let mut builder = StringBuilder::with_capacity(arr.len(), arr.values().len());
+pub fn clean_text(col: &StringColumn) -> PyResult<Arc<StringArray>> {
+    let mut builder = StringBuilder::with_capacity(col.len(), col.approx_data_bytes());
     let mut cleaned = String::new();
 
-    for i in 0..arr.len() {
-        if arr.is_null(i) {
+    for i in 0..col.len() {
+        let Some(text) = col.value(i) else {
             builder.append_null();
             continue;
-        }
+        };
 
         cleaned.clear();
-        clean_into(arr.value(i), &mut cleaned);
+        clean_into(text, &mut cleaned);
         builder.append_value(&cleaned);
     }
 
@@ -142,7 +143,7 @@ impl HashSetU64 {
 
 /// Fused operation: Shingling -> Hashing -> Permutation -> Min extraction
 pub fn compute_minhash(
-    arr: &StringArray,
+    col: &StringColumn,
     num_perms: usize,
     ngram_size: usize,
     seed: u64,
@@ -152,7 +153,7 @@ pub fn compute_minhash(
     }
     let coeffs = permutation_coefficients(num_perms, seed);
 
-    let values_builder = UInt64Builder::with_capacity(arr.len() * num_perms);
+    let values_builder = UInt64Builder::with_capacity(col.len() * num_perms);
     let mut list_builder = ListBuilder::new(values_builder);
 
     let mut signature = vec![u64::MAX; num_perms];
@@ -160,11 +161,11 @@ pub fn compute_minhash(
     let mut char_offsets = Vec::new();
     let mut seen = HashSetU64::new(1024);
 
-    for i in 0..arr.len() {
-        if arr.is_null(i) {
+    for i in 0..col.len() {
+        let Some(text) = col.value(i) else {
             list_builder.append_null();
             continue;
-        }
+        };
 
         if num_perms == 0 {
             list_builder.append(true);
@@ -172,7 +173,7 @@ pub fn compute_minhash(
         }
 
         collect_unique_shingle_hashes(
-            arr.value(i),
+            text,
             ngram_size,
             &mut char_offsets,
             &mut seen,
@@ -397,7 +398,7 @@ mod tests {
             "ΟΣ",
             "Straße über 日本語!",
         ];
-        let arr = StringArray::from(vec![
+        let arr = StringColumn::Utf8(StringArray::from(vec![
             Some(cases[0]),
             None,
             Some(cases[1]),
@@ -406,7 +407,7 @@ mod tests {
             Some(cases[4]),
             Some(cases[5]),
             Some(cases[6]),
-        ]);
+        ]));
         let out = clean_text(&arr).unwrap();
         assert!(out.is_null(1));
         for (row, &input) in [0, 2, 3, 4, 5, 6, 7].iter().zip(cases.iter()) {
@@ -427,7 +428,7 @@ mod tests {
             Some("tiny"),
             Some(""),
         ];
-        let arr = StringArray::from(docs.clone());
+        let arr = StringColumn::Utf8(StringArray::from(docs.clone()));
 
         for num_perms in [1, 3, 4, 5, 7, 13, 64] {
             let coeffs = permutation_coefficients(num_perms, 42);
@@ -456,7 +457,9 @@ mod tests {
 
     #[test]
     fn compute_lsh_matches_expected_band_hashes() {
-        let arr = StringArray::from(vec![Some("the quick brown fox jumps over the lazy dog")]);
+        let arr = StringColumn::Utf8(StringArray::from(vec![Some(
+            "the quick brown fox jumps over the lazy dog",
+        )]));
         let sigs = compute_minhash(&arr, 12, 5, 7).unwrap();
         let lsh = compute_lsh(sigs.as_ref(), 3).unwrap();
         let list = lsh.as_any().downcast_ref::<ListArray>().unwrap();

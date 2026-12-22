@@ -108,8 +108,8 @@ impl Transformation {
 fn apply_transformation(batch: RecordBatch, step: &Transformation) -> PyResult<RecordBatch> {
     match step {
         Transformation::SplitParagraphs { text_col, id_col } => {
-            let text_arr = ops::get_string_array(&batch, text_col)?;
-            let id_arr = ops::get_string_array(&batch, id_col)?;
+            let text_arr = ops::StringColumn::from_batch(&batch, text_col)?;
+            let id_arr = ops::StringColumn::from_batch(&batch, id_col)?;
             let (para_text, para_span, doc_id) = ops::split_paragraphs(&text_arr, &id_arr)?;
             let schema = Arc::new(Schema::new(vec![
                 Field::new("doc_id", doc_id.data_type().clone(), true),
@@ -125,7 +125,7 @@ fn apply_transformation(batch: RecordBatch, step: &Transformation) -> PyResult<R
             output_col,
             algo,
         } => {
-            let input_arr = ops::get_string_array(&batch, input_col)?;
+            let input_arr = ops::StringColumn::from_batch(&batch, input_col)?;
             let hashed_arr = ops::hash_array(&input_arr, algo)?;
             ops::add_column(&batch, output_col, hashed_arr)
         }
@@ -136,7 +136,7 @@ fn apply_transformation(batch: RecordBatch, step: &Transformation) -> PyResult<R
             input_col,
             output_col,
         } => {
-            let input_arr = ops::get_string_array(&batch, input_col)?;
+            let input_arr = ops::StringColumn::from_batch(&batch, input_col)?;
             let clean_arr = minhash_ops::clean_text(&input_arr)?;
             ops::add_column(&batch, output_col, clean_arr)
         }
@@ -148,7 +148,7 @@ fn apply_transformation(batch: RecordBatch, step: &Transformation) -> PyResult<R
             ngram_size,
             seed,
         } => {
-            let input_arr = ops::get_string_array(&batch, input_col)?;
+            let input_arr = ops::StringColumn::from_batch(&batch, input_col)?;
             let signature_arr =
                 minhash_ops::compute_minhash(&input_arr, *num_perms, *ngram_size, *seed)?;
             ops::add_column(&batch, output_col, signature_arr)
