@@ -1,0 +1,693 @@
+{
+  "Nvidia:Nemotron-RL-agent-workplace_assistant": {
+    "bundled_third_party": false,
+    "dataset_id": "open-athena/nemotron-workplace-prepared-images-20261125-b-v1",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "cc-by-4.0"
+        ],
+        "quoted_lines": [
+          "L2: license: cc-by-4.0",
+          "L1: ---",
+          "L3: tags:",
+          "L4: - nemo-gym",
+          "L5: ---"
+        ],
+        "restrictive_terms": false,
+        "sha256": "8d966bdf12e973a49ccc9339ec2461af2f71cd9aa4e738f4d84c285d1a6e5b9f",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-agent-workplace_assistant/resolve/f674d9bba17820d90f14eefe9156fdc018a0db60/README.md"
+      },
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "cc-by-4.0"
+        ],
+        "quoted_lines": [
+          "L25: ## License/Terms of Use: ",
+          "L26: CC BY 4.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "8d966bdf12e973a49ccc9339ec2461af2f71cd9aa4e738f4d84c285d1a6e5b9f",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-agent-workplace_assistant/resolve/f674d9bba17820d90f14eefe9156fdc018a0db60/README.md"
+      },
+      {
+        "kind": "readme_notice",
+        "license_ids": [],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "8d966bdf12e973a49ccc9339ec2461af2f71cd9aa4e738f4d84c285d1a6e5b9f",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-agent-workplace_assistant/resolve/f674d9bba17820d90f14eefe9156fdc018a0db60/README.md"
+      }
+    ],
+    "model_generated_outputs": true,
+    "resolved_at": "2026-11-25T09:17:14.260556+00:00",
+    "resolved_source": {
+      "dataset_id": "nvidia/Nemotron-RL-agent-workplace_assistant",
+      "declaration": {
+        "kind": "wrapper_source",
+        "license_ids": [],
+        "quoted_lines": [
+          "L6: license_source:",
+          "L7:   dataset_id: nvidia/Nemotron-RL-agent-workplace_assistant",
+          "L8:   revision: f674d9bba17820d90f14eefe9156fdc018a0db60",
+          "L9:   url: https://huggingface.co/datasets/nvidia/Nemotron-RL-agent-workplace_assistant/tree/f674d9bba17820d90f14eefe9156fdc018a0db60"
+        ],
+        "restrictive_terms": false,
+        "sha256": "54f4aa6937780f79d36f96d6b9e80e1cb76156549748b67672b9efdb6022a4fe",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-athena/nemotron-workplace-prepared-images-20261125-b-v1/resolve/9c2dd9bac71f0c37dc4a5dd0525c4280636b44cd/README.md"
+      },
+      "revision": "f674d9bba17820d90f14eefe9156fdc018a0db60",
+      "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-agent-workplace_assistant/tree/f674d9bba17820d90f14eefe9156fdc018a0db60"
+    },
+    "resolver_version": "atlas-license-v2",
+    "revision": "9c2dd9bac71f0c37dc4a5dd0525c4280636b44cd",
+    "source_id": "Nvidia:Nemotron-RL-agent-workplace_assistant",
+    "wrapper_chain": []
+  },
+  "TaskTrove:DCAgent__code-contests-noblock": {
+    "bundled_third_party": true,
+    "dataset_id": "open-thoughts/TaskTrove",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "L4: license: apache-2.0",
+          "L1: ---",
+          "L2: language:",
+          "L3: - en",
+          "L5: task_categories:",
+          "L6: - text-generation",
+          "L7: size_categories:",
+          "L8: - 1M<n<10M",
+          "L9: tags:",
+          "L10: - agent",
+          "L11: - code",
+          "L12: - agentic-tasks"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "missing"
+        ],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_notice",
+        "license_ids": [],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      }
+    ],
+    "model_generated_outputs": true,
+    "resolved_at": "2026-11-15T20:37:36.681158+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+    "source_id": "TaskTrove:DCAgent__code-contests-noblock",
+    "wrapper_chain": []
+  },
+  "TaskTrove:laion__glaive-code-assistant-sandboxes-verified-v2": {
+    "bundled_third_party": true,
+    "dataset_id": "open-thoughts/TaskTrove",
+    "decisions": [
+      {
+        "approved": true,
+        "dataset_id": "open-thoughts/TaskTrove",
+        "evidence_urls": [
+          "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md",
+          "https://huggingface.co/datasets/glaiveai/glaive-code-assistant/tree/398ce053096475671e8d3872b8e5b28b59f8fcec",
+          "https://archive.org/details/stackexchange",
+          "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a/deprecated/laion__glaive-code-assistant-sandboxes-verified",
+          "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a/deprecated/laion__stackexchange-tezos-sandboxes-verified"
+        ],
+        "issue_url": "https://github.com/marin-community/marin/issues/11497",
+        "kind": "bundled_third_party",
+        "rationale": "Coordinator ruling (2026-11-30, direct to the atlas-pending-intake lane): register option (b) per-folder upstream lineage, matching the standing repackager rule (license follows each folder's original upstream, as with FWeindel). Fresh checker evidence at the original upstream pin; the derivation chain (TaskTrove README history and the laion regeneration audits) is recorded here. Doubt means ban: an unclear, missing or non-permissive upstream license closes the source Excluded as license-ban; no workaround. Per-folder lineage: the folder is laion's verified regeneration of the Glaive code-assistant upstream (glaiveai/glaive-code-assistant @ 398ce053096475671e8d3872b8e5b28b59f8fcec), whose card declares license: apache-2.0 and whose Apache-2.0 LICENSE file the fresh checker run PASSes P1 at that pin; the folder's license follows that upstream under the standing repackager rule.",
+        "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+        "scope": [
+          "train"
+        ],
+        "source_id": "TaskTrove:laion__glaive-code-assistant-sandboxes-verified-v2",
+        "when": "2026-11-30T12:08:55.233495+00:00",
+        "who": "coordinator (direct ruling 2026-11-30, session b610073d-d871-4fd6-a41f-c087d2723ec1)"
+      }
+    ],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "L4: license: apache-2.0",
+          "L1: ---",
+          "L2: language:",
+          "L3: - en"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "wrapper_source",
+        "license_ids": [],
+        "quoted_lines": [
+          "v3.6 \u2014 additive: +5 verifier-equipped SFT-source datasets (124 subdirs total), built by reconciling the paper's SFT task-gen strategies against TaskTrove. Four LLM-judge computer-use/Q&A sets \u2014 laion/stackexchange-unix-sandboxes-verified (10,000), laion/stackexchange-overflow-sandboxes-verified (10,000), laion/stackexchange-codereview-sandboxes-verified (10,000), laion/glaive-code-assistant-sandboxes-verified (10,000) \u2014 carry the data.nemotron_gym LLM-judge verifier (litellm/gpt-4o-mini, per-dataset adapted rubric in verifier_data.json; needs OPENAI_API_KEY at trial time).",
+          "v4.0 \u2014 RewardKit LLM-judge migration \u2014 ... Fifteen affected standalone repositories are retired after publication: nine were byte-identical to TaskTrove, while six nonidentical Glaive/StackExchange snapshots are preserved under the deprecated config before deletion.",
+          "deprecated/laion__glaive-code-assistant-sandboxes-verified/tasks.parquet is preserved at this pin: the laion regeneration snapshot the v2 folder was consolidated from."
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "license_file",
+        "license_ids": [
+          "Apache-2.0"
+        ],
+        "quoted_lines": [
+          "L1:                                  Apache License",
+          "L3:                         http://www.apache.org/licenses/",
+          "L9:       \"License\" shall mean the terms and conditions for use, reproduction,",
+          "L12:       \"Licensor\" shall mean the copyright owner or entity authorized by",
+          "L13:       the copyright owner that is granting the License.",
+          "L24:       exercising permissions granted by this License.",
+          "L36:       Object form, made available under the License, as indicated by a",
+          "L44:       of this License, Derivative Works shall not include works that remain",
+          "L51:       submitted to Licensor for inclusion in the Work by the copyright owner",
+          "L55:       to the Licensor or its representatives, including but not limited to",
+          "L58:       Licensor for the purpose of discussing and improving the Work, but",
+          "L62:       \"Contributor\" shall mean Licensor and any individual or Legal Entity",
+          "L2:                            Version 2.0, January 2004",
+          "L5:    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+          "L7:    1. Definitions.",
+          "L10:       and distribution as defined by Sections 1 through 9 of this document.",
+          "L15:       \"Legal Entity\" shall mean the union of the acting entity and all",
+          "L16:       other entities that control, are controlled by, or are under common",
+          "L17:       control with that entity. For the purposes of this definition,"
+        ],
+        "restrictive_terms": false,
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/glaiveai/glaive-code-assistant/resolve/398ce053096475671e8d3872b8e5b28b59f8fcec/LICENSE.md"
+      },
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "L2: license: apache-2.0",
+          "L1: ---",
+          "L3: size_categories:",
+          "L4: - 100K<n<1M",
+          "L5: ---"
+        ],
+        "restrictive_terms": false,
+        "sha256": "640794eb0c614f89cc4d3a6de96ad469585b782ef5fc490d3bbbf0cf5cb6cc3c",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/glaiveai/glaive-code-assistant/resolve/398ce053096475671e8d3872b8e5b28b59f8fcec/README.md"
+      }
+    ],
+    "model_generated_outputs": true,
+    "resolved_at": "2026-11-30T12:08:55.233495+00:00",
+    "resolved_source": {
+      "dataset_id": "glaiveai/glaive-code-assistant",
+      "declaration": {
+        "kind": "wrapper_source",
+        "license_ids": [],
+        "quoted_lines": [
+          "glaiveai/glaive-code-assistant dataset card at the pin declares license: apache-2.0 (the fresh checker run quotes the Apache-2.0 LICENSE file and the card at this revision)."
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      "revision": "398ce053096475671e8d3872b8e5b28b59f8fcec",
+      "url": "https://huggingface.co/datasets/glaiveai/glaive-code-assistant/tree/398ce053096475671e8d3872b8e5b28b59f8fcec"
+    },
+    "resolver_version": "atlas-license-v2",
+    "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+    "source_id": "TaskTrove:laion__glaive-code-assistant-sandboxes-verified-v2",
+    "wrapper_chain": []
+  },
+  "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2": {
+    "bundled_third_party": true,
+    "dataset_id": "open-thoughts/TaskTrove",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "L4: license: apache-2.0",
+          "L1: ---",
+          "L2: language:",
+          "L3: - en",
+          "L5: task_categories:",
+          "L6: - text-generation",
+          "L7: size_categories:",
+          "L8: - 1M<n<10M",
+          "L9: tags:",
+          "L10: - agent",
+          "L11: - code",
+          "L12: - agentic-tasks"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "missing"
+        ],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_notice",
+        "license_ids": [],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      }
+    ],
+    "model_generated_outputs": true,
+    "resolved_at": "2026-11-15T21:00:01.835778+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+    "source_id": "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2",
+    "wrapper_chain": []
+  },
+  "TaskTrove:laion__stackexchange-overflow-sandboxes-verified-v2": {
+    "bundled_third_party": true,
+    "dataset_id": "open-thoughts/TaskTrove",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "L4: license: apache-2.0",
+          "L1: ---",
+          "L2: language:",
+          "L3: - en",
+          "L5: task_categories:",
+          "L6: - text-generation",
+          "L7: size_categories:",
+          "L8: - 1M<n<10M",
+          "L9: tags:",
+          "L10: - agent",
+          "L11: - code",
+          "L12: - agentic-tasks"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "missing"
+        ],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_notice",
+        "license_ids": [],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      }
+    ],
+    "model_generated_outputs": true,
+    "resolved_at": "2026-11-15T21:00:01.835778+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+    "source_id": "TaskTrove:laion__stackexchange-overflow-sandboxes-verified-v2",
+    "wrapper_chain": []
+  },
+  "TaskTrove:laion__stackexchange-superuser-sandboxes-verified-v2": {
+    "bundled_third_party": true,
+    "dataset_id": "open-thoughts/TaskTrove",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "L4: license: apache-2.0",
+          "L1: ---",
+          "L2: language:",
+          "L3: - en",
+          "L5: task_categories:",
+          "L6: - text-generation",
+          "L7: size_categories:",
+          "L8: - 1M<n<10M",
+          "L9: tags:",
+          "L10: - agent",
+          "L11: - code",
+          "L12: - agentic-tasks"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "missing"
+        ],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_notice",
+        "license_ids": [],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      }
+    ],
+    "model_generated_outputs": true,
+    "resolved_at": "2026-11-15T21:00:01.835778+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+    "source_id": "TaskTrove:laion__stackexchange-superuser-sandboxes-verified-v2",
+    "wrapper_chain": []
+  },
+  "TaskTrove:laion__stackexchange-tezos-sandboxes-verified-v2": {
+    "bundled_third_party": true,
+    "dataset_id": "open-thoughts/TaskTrove",
+    "decisions": [
+      {
+        "approved": true,
+        "dataset_id": "open-thoughts/TaskTrove",
+        "evidence_urls": [
+          "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md",
+          "https://archive.org/details/stackexchange",
+          "https://stackexchange.com/legal",
+          "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a/deprecated/laion__stackexchange-tezos-sandboxes-verified"
+        ],
+        "issue_url": "https://github.com/marin-community/marin/issues/11497",
+        "kind": "bundled_third_party",
+        "rationale": "Coordinator ruling (2026-11-30, direct to the atlas-pending-intake lane): register option (b) per-folder upstream lineage, matching the standing repackager rule (license follows each folder's original upstream, as with FWeindel). Fresh checker evidence at the original upstream pin; the derivation chain (TaskTrove README history and the laion regeneration audits) is recorded here. Doubt means ban: an unclear, missing or non-permissive upstream license closes the source Excluded as license-ban; no workaround. Per-folder lineage: the folder is laion's verified regeneration of Stack Exchange Tezos Q&A content, redistributed through the Stack Exchange Creative Commons Data Dump, whose page the fresh checker run PASSes P1 with cc-by-sa-4.0 (\"All user content contributed to the Stack Exchange network is cc-by-sa 4.0 licensed, intended to be shared and remixed. We even provide all our data as a [Creative Commons Data Dump]\"); the dump content is pinned by its fetched bytes sha256 f3bfb3d03b54436c6eb69fca6e30b8614b919bef19a39cf5063017285e660e46. Recorded transparently: the site's governing terms page (stackexchange.com/legal) FAILs the checker's restrictive-terms heuristic on its anti-scraping clause while its own Subscriber Content and Data Dump grants are CC BY-SA 4.0; the ruled upstream license for the redistributed content is the dump statement CC BY-SA 4.0, and the folder's license follows that upstream under the standing repackager rule.",
+        "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+        "scope": [
+          "train"
+        ],
+        "source_id": "TaskTrove:laion__stackexchange-tezos-sandboxes-verified-v2",
+        "when": "2026-11-30T12:09:10.354212+00:00",
+        "who": "coordinator (direct ruling 2026-11-30, session b610073d-d871-4fd6-a41f-c087d2723ec1)"
+      }
+    ],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "L4: license: apache-2.0",
+          "L1: ---",
+          "L2: language:",
+          "L3: - en"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "wrapper_source",
+        "license_ids": [],
+        "quoted_lines": [
+          "v3.5 \u2014 additive: +3 verifier-equipped datasets (119 subdirs total). laion/stackexchange-superuser-sandboxes-verified (10,000) and laion/stackexchange-tezos-sandboxes-verified (10,000) are computer-use task sets (Super User Linux/sysadmin; Tezos blockchain node-op) whose Skywork reward-model verifier was replaced with the data.nemotron_gym LLM-judge verifier.",
+          "v4.0 \u2014 RewardKit LLM-judge migration \u2014 ... Fifteen affected standalone repositories are retired after publication: nine were byte-identical to TaskTrove, while six nonidentical Glaive/StackExchange snapshots are preserved under the deprecated config before deletion.",
+          "deprecated/laion__stackexchange-tezos-sandboxes-verified/tasks.parquet is preserved at this pin: the laion regeneration snapshot the v2 folder was consolidated from."
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "license_file",
+        "license_ids": [
+          "cc-by-sa-4.0"
+        ],
+        "quoted_lines": [
+          "L16: /* @licstart  The following is the entire license notice for the",
+          "L20:  * it under the terms of the GNU Affero General Public License as published by",
+          "L21:  * the Free Software Foundation, either version 3 of the License, or",
+          "L27:  * GNU Affero General Public License for more details.",
+          "L29:  * You should have received a copy of the GNU Affero General Public License",
+          "L30:  * along with this program.  If not, see <http://www.gnu.org/licenses/>.",
+          "L32:  * @licend  The above is the entire license notice",
+          "L2243:                     <li class=\"style-scope media-subnav\"><a class=\"style-scope media-subnav\" href=\"/details/podcasts\"",
+          "L2244:                         data-event-click-tracking=\"TopNav|PodcastsAudio\"><!--?lit$49386103$-->Podcasts</a></li>",
+          "L3222: All user content contributed to the Stack Exchange network is cc-by-sa 4.0 licensed, intended to be shared and remixed. We even provide all our data as a convenient data dump.<br /><br />License:\u00a0\u00a0<a href=\"https://creativecommons.org/licenses/by-sa/4.0/\" rel=\"ugc nofollow\">https://creativecommons.org/licenses/by-sa/4.0/</a><br /><br />But our cc-by-sa 4.0 licensing, while intentionally permissive, does <b>require attribution</b>:<br /><br />Attribution \u2014 You must attribute the work in the manner",
+          "L3249:     <input type=\"hidden\" id=\"reviews-list\" value=\"[{&quot;reviewbody&quot;:&quot;This is an Awesome Stuff..Cheers..:)&quot;,&quot;reviewtitle&quot;:&quot;Really Cool&quot;,&quot;reviewer&quot;:&quot;Jenson555&quot;,&quot;reviewdate&quot;:&quot;2014-07-26 17:26:21&quot;,&quot;createdate&quot;:&quot;2014-07-26 17:26:21&quot;,&quot;stars&quot;:&quot;5&quot;,&quot;reviewer_itemname&quot;:&quot;@jenson555&quot;},{&quot;reviewbody&quot;:&quot;When will be latest dump from stackoverflow will be posted ",
+          "L5606:                                           <a class=\"stealth download-pill\" href=\"/download/stackexchange/license.txt\">",
+          "L1: <!DOCTYPE html>",
+          "L2: <html lang=\"en\">",
+          "L3: <!-- __ _ _ _ __| |_ (_)__ _____",
+          "L4:     / _` | '_/ _| ' \\| |\\ V / -_)",
+          "L5:     \\__,_|_| \\__|_||_|_| \\_/\\___| -->",
+          "L6:   <head data-release=a8144b4f data-node=\"www14.us.archive.org\">",
+          "L7:     <title>Stack Exchange Data Dump : Stack Exchange, Inc. : Free Download, Borrow, and Streaming : Internet Archive</title>",
+          "L9:           <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"/>",
+          "L11:         <meta name=\"google-site-verification\" content=\"Q2YSouphkkgHkFNP7FgAkc4TmBs1Gmag3uGNndb53B8\" />",
+          "L12:     <meta name=\"google-site-verification\" content=\"bpjKvUvsX0lxfmjg19TLblckWkDpnptZEYsBntApxUk\" />",
+          "L14:     <meta name=\"baggage\" content=\"sentry-trace_id=914424bf7cea47eba28125dd1055be26,sentry-sample_rate=0.001,sentry-transaction=%2Fdetails.php,sentry-public_key=94bf3037c1e245c8a927aaa4daad2dbb,sentry-environment=production,sentry-sampled=false\"/>    <meta name=\"sentry-trace\" content=\"914424bf7cea47eba28125dd1055be26-c73345c5b65d427d-0\"/>",
+          "L15:     <script  nonce=\"d34341a5d5cb5748bdf6fb499c7103b4\" >"
+        ],
+        "restrictive_terms": false,
+        "sha256": "e532019931b3de96c6c7c73333d641fd2435ca312e1617ef2bb973346c2a83a1",
+        "unidentified_third_party_terms": false,
+        "url": "https://archive.org/details/stackexchange"
+      }
+    ],
+    "model_generated_outputs": true,
+    "resolved_at": "2026-11-30T12:09:10.354212+00:00",
+    "resolved_source": {
+      "dataset_id": "stackexchange.com/tezos",
+      "declaration": {
+        "kind": "wrapper_source",
+        "license_ids": [
+          "cc-by-sa-4.0"
+        ],
+        "quoted_lines": [
+          "All user content contributed to the Stack Exchange network is cc-by-sa 4.0 licensed, intended to be shared and remixed. We even provide all our data as a [Creative Commons Data Dump]."
+        ],
+        "restrictive_terms": false,
+        "sha256": "e532019931b3de96c6c7c73333d641fd2435ca312e1617ef2bb973346c2a83a1",
+        "unidentified_third_party_terms": false,
+        "url": "https://archive.org/details/stackexchange"
+      },
+      "revision": "f3bfb3d03b54436c6eb69fca6e30b8614b919bef19a39cf5063017285e660e46",
+      "url": "https://archive.org/details/stackexchange"
+    },
+    "resolver_version": "atlas-license-v2",
+    "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+    "source_id": "TaskTrove:laion__stackexchange-tezos-sandboxes-verified-v2",
+    "wrapper_chain": []
+  },
+  "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2": {
+    "bundled_third_party": true,
+    "dataset_id": "open-thoughts/TaskTrove",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "L4: license: apache-2.0",
+          "L1: ---",
+          "L2: language:",
+          "L3: - en",
+          "L5: task_categories:",
+          "L6: - text-generation",
+          "L7: size_categories:",
+          "L8: - 1M<n<10M",
+          "L9: tags:",
+          "L10: - agent",
+          "L11: - code",
+          "L12: - agentic-tasks"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "missing"
+        ],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_notice",
+        "license_ids": [],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      }
+    ],
+    "model_generated_outputs": true,
+    "resolved_at": "2026-11-15T21:00:01.835778+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+    "source_id": "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2",
+    "wrapper_chain": []
+  },
+  "TaskTrove:laion__wizardlm-orca-v4": {
+    "bundled_third_party": true,
+    "dataset_id": "open-thoughts/TaskTrove",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "L4: license: apache-2.0",
+          "L1: ---",
+          "L2: language:",
+          "L3: - en",
+          "L5: task_categories:",
+          "L6: - text-generation",
+          "L7: size_categories:",
+          "L8: - 1M<n<10M",
+          "L9: tags:",
+          "L10: - agent",
+          "L11: - code",
+          "L12: - agentic-tasks"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "missing"
+        ],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      },
+      {
+        "kind": "readme_notice",
+        "license_ids": [],
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a446fa7ff63164d0b2321a807155d13e11d828b20621c43c15924ed826784517",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/resolve/02923004846e4e73862c20962f823a6d05100e7a/README.md"
+      }
+    ],
+    "model_generated_outputs": true,
+    "resolved_at": "2026-11-15T21:00:01.835778+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "02923004846e4e73862c20962f823a6d05100e7a",
+    "source_id": "TaskTrove:laion__wizardlm-orca-v4",
+    "wrapper_chain": []
+  }
+}

@@ -19,6 +19,7 @@ from taskcompendium.pipeline.models import Controls, Converter, ImportRejection,
 from verifyit.spec import Compare, StdioSpec
 
 from experiments.post_training.task_curation.datasets.environments import COMPILER_GRADER_PACKAGES, VERIFYIT_PACKAGE
+from experiments.post_training.task_curation.datasets.license_receipts import PINNED_LICENSE_RECEIPTS
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     DOCKERFILE,
@@ -233,6 +234,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 tags=("agentic", "multi-turn", "language:python"),
                 notes="Hidden test_data.json, only the first case is shown. Exact-line compare; fine.",
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=PINNED_LICENSE_RECEIPTS["TaskTrove:DCAgent__code-contests-noblock"],
             ),
         ),
         stdio_source(
