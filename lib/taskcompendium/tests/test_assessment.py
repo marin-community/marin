@@ -513,7 +513,7 @@ def test_assessment_repairs_stringified_evidence_ids_and_records_the_coercion(co
 
 
 def test_assessment_publishes_below_the_unavailable_threshold(context, tmp_path):
-    """A single recorded unavailable verdict out of 51 stays under the 2% threshold; the raw
+    """A single recorded unavailable verdict out of 51 stays under the 5% threshold; the raw
     provider error survives in the grade instead of failing the campaign."""
     curated = curated_source(
         context,
