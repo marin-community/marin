@@ -12,6 +12,7 @@ or missing fields; ``render_spec`` writes it back. Paths in a spec (``schema``, 
 
 import dataclasses
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any, Literal, get_origin
 
@@ -23,6 +24,8 @@ from verifyit.json_objects import unique_object
 DEFAULT_REWARD_KEY = "reward"
 DEFAULT_OUTPUT = "/app/answer.txt"
 DEFAULT_WORKSPACE = "/app"
+CONTRACT_FILENAME = "contract.json"
+"""The name a staged grading contract takes below ``tests/`` in the default specs."""
 
 
 class Mode(StrEnum):
@@ -46,6 +49,8 @@ class Mode(StrEnum):
     GOTEST = "gotest"
     JUDGE = "judge"
     SCRIPT = "script"
+    CASCADE = "cascade"
+    LITMUS = "litmus"
 
 
 class MathType(StrEnum):
@@ -94,12 +99,18 @@ class McqExtraction(StrEnum):
     ``ANSWER_LINE`` reads the last ``Answer: X`` line or a bare letter. ``SUPERGPQA_REFERENCE``
     reproduces the SuperGPQA runner's zero-shot extraction, including its option-text fallback.
     ``MEDMCQA_COT_REFERENCE`` reproduces lm-eval-harness's ``medmcqa_cot`` filter: the first
-    ``Final Answer: X``, where X must be a standalone letter.
+    ``Final Answer: X``, where X must be a standalone letter. ``FINAL_CHOICE`` reads one option
+    letter (including LaTeX, Markdown, parenthesis, and labeled-option-text wrappers) or matching
+    option text from the final answer, failing closed on ambiguity, prose discussion, or
+    out-of-range letters. A labeled-option answer such as ``\boxed{\textbf{(D)}~182}`` needs
+    ``option_texts`` so the label and its text can be checked against each other; without them
+    that form reads as no answer.
     """
 
     ANSWER_LINE = "answer_line"
     SUPERGPQA_REFERENCE = "supergpqa_reference"
     MEDMCQA_COT_REFERENCE = "medmcqa_cot_reference"
+    FINAL_CHOICE = "final_choice"
 
 
 @dataclass(frozen=True)
@@ -149,7 +160,7 @@ class McqSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     extraction: McqExtraction = field(default=McqExtraction.ANSWER_LINE, kw_only=True)
-    # The text of each option, in letter order; the SuperGPQA extraction maps matched option text to its letter.
+    # The text of each option, in letter order; used by SUPERGPQA_REFERENCE and FINAL_CHOICE.
     option_texts: tuple[str, ...] = field(default=(), kw_only=True)
 
 
@@ -327,6 +338,17 @@ class JudgeCompletionPolicy(StrEnum):
     CONTENT = "content"
 
 
+class JudgePromptFormat(StrEnum):
+    """How a label judge's user message carries its fields.
+
+    ``TEMPLATE`` formats ``prompt_template``. ``JSON`` sends the question, reference, candidate and any
+    context as one JSON object, so candidate text cannot end a field early.
+    """
+
+    TEMPLATE = "template"
+    JSON = "json"
+
+
 @dataclass(frozen=True)
 class StripReasoningBlocks:
     """Drop reasoning blocks, text before the last closing delimiter, outer whitespace and a final ``<|eot_id|>``.
@@ -408,6 +430,7 @@ class JudgeSpec:
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     system_prompt: str = ""
     prompt_template: str = ""
+    prompt_format: JudgePromptFormat = field(default=JudgePromptFormat.TEMPLATE, kw_only=True)
     label_scores: dict[str, float] = field(default_factory=dict)
     label_metrics: dict[str, dict[str, float]] = field(default_factory=dict, kw_only=True)
     completion_policy: JudgeCompletionPolicy = field(default=JudgeCompletionPolicy.COMPLETED_TEXT, kw_only=True)
@@ -449,6 +472,32 @@ class ScriptSpec:
     verdict_file: str | None = None
 
 
+@dataclass(frozen=True)
+class CascadeSpec:
+    """A NeMo Cascade-2 terminal-answer contract graded by its source scorer.
+
+    ``contract`` is the row's grading fields as JSON below ``tests/``; the scorer modules
+    live in ``verifyit.modes.cascade_scorers`` and run without their HTTP server.
+    """
+
+    contract: str = CONTRACT_FILENAME
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
+class LitmusSpec:
+    """A Nemotron litmus-bench answer contract graded by its source scorer.
+
+    ``contract`` is the row's extraction and reward fields as JSON below ``tests/``; the scorer
+    module is ``verifyit.modes.litmus_score``.
+    """
+
+    contract: str = CONTRACT_FILENAME
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
 Spec = (
     UnsolvableSpec
     | StructuredExactSpec
@@ -470,6 +519,8 @@ Spec = (
     | GotestSpec
     | JudgeSpec
     | ScriptSpec
+    | CascadeSpec
+    | LitmusSpec
 )
 
 
@@ -543,6 +594,8 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.GOTEST: ModeDescriptor(GotestSpec, "grade_gotest"),
     Mode.JUDGE: ModeDescriptor(JudgeSpec, "grade_judge"),
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
+    Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
+    Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
 }
 MODES: dict[type[Spec], Mode] = {descriptor.spec_type: mode for mode, descriptor in MODE_DESCRIPTORS.items()}
 
@@ -724,3 +777,80 @@ def render_spec(spec: Spec) -> str:
     import tomli_w  # noqa: PLC0415
 
     return tomli_w.dumps(table)
+
+
+JUDGE_REASONING_EFFORT_KEY = "reasoning_effort"
+JUDGE_EXTRA_BODY_KEYS = frozenset({"provider", JUDGE_REASONING_EFFORT_KEY})
+JUDGE_PROVIDER_KEYS = frozenset({"only", "allow_fallbacks"})
+
+
+def validate_judge_extra_body(extra_body: Mapping[str, Any]) -> dict[str, Any]:
+    """Allow only recognized judge request-body overrides (OpenRouter ``provider`` routing and ``reasoning_effort``)."""
+    if not isinstance(extra_body, Mapping):
+        raise ValueError("judge extra_body must be a JSON object")
+    unknown = sorted(set(extra_body) - JUDGE_EXTRA_BODY_KEYS)
+    if unknown:
+        raise ValueError(f"unsupported judge extra_body fields: {unknown}")
+    normalized: dict[str, Any] = {}
+    if "provider" in extra_body:
+        provider = extra_body["provider"]
+        if not isinstance(provider, Mapping):
+            raise ValueError("judge extra_body.provider must be a JSON object")
+        unknown_provider = sorted(set(provider) - JUDGE_PROVIDER_KEYS)
+        if unknown_provider:
+            raise ValueError(f"unsupported judge extra_body.provider fields: {unknown_provider}")
+        normalized_provider: dict[str, Any] = {}
+        if "only" in provider:
+            only = provider["only"]
+            if (
+                not isinstance(only, list | tuple)
+                or not only
+                or any(not isinstance(item, str) or not item.strip() for item in only)
+            ):
+                raise ValueError("judge extra_body.provider.only must be a nonempty list of strings")
+            normalized_provider["only"] = list(only)
+        if "allow_fallbacks" in provider:
+            allow_fallbacks = provider["allow_fallbacks"]
+            if not isinstance(allow_fallbacks, bool):
+                raise ValueError("judge extra_body.provider.allow_fallbacks must be a boolean")
+            normalized_provider["allow_fallbacks"] = allow_fallbacks
+        if normalized_provider:
+            normalized["provider"] = normalized_provider
+    if JUDGE_REASONING_EFFORT_KEY in extra_body:
+        reasoning_effort = extra_body[JUDGE_REASONING_EFFORT_KEY]
+        if not isinstance(reasoning_effort, str) or not reasoning_effort.strip():
+            raise ValueError("judge extra_body.reasoning_effort must be a nonempty string")
+        normalized[JUDGE_REASONING_EFFORT_KEY] = reasoning_effort.strip()
+    return normalized
+
+
+def split_judge_reasoning_effort(extra_body: Mapping[str, Any], default_effort: str = "") -> tuple[str, dict[str, Any]]:
+    """Return ``(effective_reasoning_effort, remaining_extra_body)`` with the override extracted."""
+    remaining = dict(extra_body)
+    effort = remaining.pop(JUDGE_REASONING_EFFORT_KEY, default_effort)
+    return effort, remaining
+
+
+def apply_judge_extra_body(payload: Mapping[str, Any], extra_body: Mapping[str, Any], *, api: str) -> dict[str, Any]:
+    """Apply validated judge ``extra_body`` overrides onto a Chat Completions or Responses JSON body."""
+    if api not in {"chat_completions", "responses"}:
+        raise ValueError(f"unsupported judge api: {api!r}")
+    merged = dict(payload)
+    reasoning_effort, overrides = split_judge_reasoning_effort(extra_body)
+    merged.update(overrides)
+    if reasoning_effort:
+        existing = merged.get("reasoning")
+        if api == "responses":
+            reasoning = {k: v for k, v in existing.items() if k != "max_tokens"} if isinstance(existing, Mapping) else {}
+            reasoning["effort"] = reasoning_effort
+            merged["reasoning"] = reasoning
+            merged.pop(JUDGE_REASONING_EFFORT_KEY, None)
+        else:
+            merged[JUDGE_REASONING_EFFORT_KEY] = reasoning_effort
+            if isinstance(existing, Mapping):
+                remaining_reasoning = {k: v for k, v in existing.items() if k not in {"effort", "max_tokens"}}
+                if remaining_reasoning:
+                    merged["reasoning"] = remaining_reasoning
+                else:
+                    merged.pop("reasoning", None)
+    return merged

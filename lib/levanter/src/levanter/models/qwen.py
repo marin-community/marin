@@ -11,11 +11,11 @@ import jax.random as jrandom
 import haliax as hax
 import haliax.nn as hnn
 from haliax import Axis, NamedArray
-from haliax.jax_utils import maybe_rng_split, named_call, shaped_rng_split
+from haliax.jax_utils import maybe_rng_split, shaped_rng_split
 from haliax.nn.scan import BlockFoldable, BlockSeq, Stacked
 from haliax.state_dict import ModuleWithStateDictSerialization
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.compat.hf_config import hf_config_from_kwargs, hf_rope_config
 from levanter.layers.attention import Attention, AttentionConfig, AttentionMask
 from levanter.layers.rotary import RotaryEmbeddingsConfig
@@ -24,6 +24,7 @@ from levanter.models.lm_model import LmConfig, LmHeadModel, resize_embeddings_an
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 
 silence_transformer_nag()
@@ -46,8 +47,8 @@ class QwenConfig(LlamaConfig):
             self.num_heads % self.num_kv_heads == 0
         ), f"num_heads={self.num_heads} not divisible by num_kv_heads={self.num_kv_heads}."
 
-    def hf_checkpoint_converter(self, ref_checkpoint: Optional[str] = None) -> HFCheckpointConverter["QwenConfig"]:  # type: ignore
-        return HFCheckpointConverter(
+    def hf_checkpoint_converter(self, ref_checkpoint: Optional[str] = None) -> HfLmCheckpointConverter["QwenConfig"]:  # type: ignore
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint,
             trust_remote_code=True,
@@ -308,8 +309,8 @@ class Qwen3Config(LlamaConfig):
     def model_type(self):  # noqa: D401
         return Qwen3LMHeadModel
 
-    def hf_checkpoint_converter(self, ref_checkpoint: Optional[str] = None) -> HFCheckpointConverter["Qwen3Config"]:  # type: ignore
-        return HFCheckpointConverter(
+    def hf_checkpoint_converter(self, ref_checkpoint: Optional[str] = None) -> HfLmCheckpointConverter["Qwen3Config"]:  # type: ignore
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint,
             trust_remote_code=True,

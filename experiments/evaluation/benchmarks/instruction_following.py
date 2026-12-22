@@ -4,7 +4,7 @@
 """Full-population IFEval and IFBench instruction evaluations.
 
 IFEval protocol 2026.11.22.1 grades through verifyit with corrected repeat and language checks.
-IFBench keeps its source checkers and protocol.
+IFBench uses its source checkers.
 """
 
 from functools import partial
@@ -55,7 +55,6 @@ def instruction_following_evaluation(
     name: str,
     benchmark: str,
     source: HfSource,
-    population: int,
     profile: InstructionProfile,
     max_tokens: int | None,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
@@ -70,7 +69,6 @@ def instruction_following_evaluation(
             origin=SourceOrigin.EVALCHEMY,
             family="instruction-following",
             tags=("eval", "source:evalchemy", "benchmark", "single-turn", "instruction-following"),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -83,7 +81,7 @@ def instruction_following_evaluation(
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
-                version="2026.11.22.1" if profile is InstructionProfile.HARNESS else "2026.11.02",
+                version="2026.11.22.1" if profile is InstructionProfile.HARNESS else "2026.11.29",
                 operation=(
                     OperationKind.TEXT_GENERATION
                     if profile is InstructionProfile.HARNESS
@@ -95,7 +93,8 @@ def instruction_following_evaluation(
                     top_k=None,
                     max_tokens=max_tokens,
                     stop=(),
-                    chat_template_kwargs={} if profile is InstructionProfile.HARNESS else {"enable_thinking": False},
+                    # Models differ in how much reasoning they do with thinking disabled.
+                    chat_template_kwargs={} if profile is InstructionProfile.HARNESS else {"enable_thinking": True},
                 ),
                 trials=TrialPolicy(count=1, seed=None),
                 metrics=tuple(
@@ -108,7 +107,6 @@ def instruction_following_evaluation(
                 ),
                 primary_metric=names[0],
                 summary=SummaryKind.WEIGHTED_MEAN,
-                expected_population=population,
             ),
             partial(instruction_item, profile=profile),
         ),
@@ -122,7 +120,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             name="ifeval",
             benchmark="ifeval",
             source=HfSource("google/IFEval", IFEVAL_REVISION, ("ifeval_input_data.jsonl",), SourceFormat.JSONL),
-            population=541,
             profile=InstructionProfile.HARNESS,
             max_tokens=1280,
         ),
@@ -132,7 +129,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             source=HfSource(
                 "allenai/IFBench_test", IFBENCH_REVISION, ("data/train-00000-of-00001.parquet",), SourceFormat.PARQUET
             ),
-            population=300,
             profile=InstructionProfile.IFBENCH,
             max_tokens=None,
         ),
@@ -144,7 +140,7 @@ def benchmarks() -> list[EvaluationBenchmark]:
         [
             *sources(),
             *[
-                chat_source(source, {})
+                chat_source(source, {}, response_selection="final_only")
                 for source in sources()
                 if source.config is not None and source.config.protocol.benchmark == "ifeval"
             ],

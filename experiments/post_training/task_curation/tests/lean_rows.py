@@ -1,9 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""ProofNet-Verified and NuminaMath-LEAN fixture rows, and the frozen contracts converted from them."""
+"""Fixture rows for the Lean training sources and eval benchmarks, and the frozen contracts converted from them."""
 
+import csv
 import gzip
+import io
 import json
 from collections.abc import Iterable
 from pathlib import Path
@@ -18,7 +20,8 @@ from experiments.post_training.task_curation.datasets.lean import numina, proofs
 PROOFNET = proofs.sources()[0].config
 NUMINA = numina.sources()[0].config
 NUMINA_FIXTURE = Path(__file__).parent / "fixtures/lean/numina_rows.json"
-"""Rows copied from the pinned NuminaMath-LEAN payload whose human proofs check with the grader's toolchain."""
+"""Rows copied from the pinned NuminaMath-LEAN payload whose human proofs check with the grader's toolchain. The
+first row's hypotheses contradict each other; the fixed reply does not prove the second row and proves the third."""
 PROOFS_FIXTURE = Path(__file__).parent / "fixtures/lean/proofnet_proofs.json"
 """Rows copied from the pinned ProofNet-Verified payload, each with a proof checked by the grader's toolchain."""
 
@@ -60,6 +63,8 @@ REAL_PROOFS = real_proofs()
 
 
 NUMINA_ROWS = json.loads(NUMINA_FIXTURE.read_text())
+NUMINA_TASK_ROWS = NUMINA_ROWS[1:]
+"""The fixture rows the recipe turns into tasks."""
 
 
 def numina_row(**fields: Any) -> dict[str, Any]:
@@ -79,19 +84,124 @@ def numina_row(**fields: Any) -> dict[str, Any]:
     return {**row, **fields}
 
 
-def prime_inputs(
-    directory: Path, *, unported: Iterable[str] = (), misformalized: Iterable[str] = ()
+def numina_inputs(
+    directory: Path, *not_proved: dict[str, Any], unported: Iterable[str] = (), misformalized: Iterable[str] = ()
 ) -> dict[str, StoragePath]:
-    """Prime Intellect's two NuminaMath-LEAN lists, staged as the source's inputs, holding the given uuids."""
+    """The source's staged inputs: Prime Intellect's two lists holding the given uuids, and the reply outcomes of
+    the fixture rows, as the published ``numina_replies.json`` records them, and of ``not_proved``, rows the fixed
+    reply does not prove."""
     staged = {}
     for name, uuids in (("unported", unported), ("misformalized", misformalized)):
         (directory / name).mkdir()
         (directory / name / f"{name}.json.gz").write_bytes(gzip.compress(json.dumps(sorted(uuids)).encode()))
         staged[name] = StoragePath(str(directory / name))
+    contradictory, unproved, proved = (numina.proof_key(row) for row in NUMINA_ROWS)
+    replies = {
+        "checked": {**json.loads(numina.PROOFS_FILE.read_text())["checked"], "replies": numina.REPLIES},
+        "contradictory": [contradictory],
+        "contradiction_unknown": [],
+        "fixed_reply": {
+            "proved": [proved],
+            "not_proved": [unproved, *(numina.proof_key(row) for row in not_proved)],
+            "unknown": [],
+        },
+    }
+    (directory / "replies").mkdir()
+    (directory / "replies" / numina.replies_source().filename).write_text(json.dumps(replies))
+    staged["replies"] = StoragePath(str(directory / "replies"))
     return staged
 
 
 def with_passing_proof(monkeypatch: Any, row: dict[str, Any]) -> dict[str, Any]:
-    """``row``, with its human proof counted as passing for this test only."""
+    """``row``, with its human proof counted as passing, for this test only."""
     monkeypatch.setattr(numina, "PASSING_PROOFS", numina.PASSING_PROOFS | {numina.proof_key(row)})
     return row
+
+
+MINIF2F_TEST_LEAN = """import MiniF2F.ProblemImports
+
+open BigOperators Real Nat Topology
+
+/-- What is the remainder when $194$ is divided by $11$? Show that it is 7. -/
+theorem mathd_numbertheory_66 : 194 % 11 = 7 :=
+  rfl
+
+theorem amc12a_2002_p6 (n : Nat) (h0 : 0 < n) : ∃ m, m > n ∧ ∃ p, m * p ≤ m + p := by
+  sorry
+"""
+"""A ``Test.lean`` shaped like miniF2F's: its import, an ``open``, one theorem with its shipped proof and one without."""
+
+
+PUTNAMBENCH_FIXTURE = Path(__file__).parent / "fixtures/lean/putnambench_files.json"
+"""PutnamBench files copied from the pinned archive: answers of several shapes (a long set, a typed function, a set
+written right after ``--``, a real number) and the six statements that ``PORTS`` restates."""
+
+
+class StagedFile:
+    """The one method the eval row readers use of a staged source file."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+
+    def open(self, _mode: str = "rb") -> io.BytesIO:
+        return io.BytesIO(self.data)
+
+
+def putnambench_files() -> dict[str, str]:
+    return json.loads(PUTNAMBENCH_FIXTURE.read_text())["files"]
+
+
+IMO_BENCH_FIXTURE = Path(__file__).parent / "fixtures/lean/imo_bench_rows.json"
+"""The IMO-LeanProofBench rows whose statements use ``List.Chain'``, copied from the pinned v2 file without their
+written solutions."""
+
+
+def imo_bench_fixture_rows() -> dict[str, dict[str, str]]:
+    return {row["Problem ID"]: row for row in json.loads(IMO_BENCH_FIXTURE.read_text())["rows"]}
+
+
+def putnam_file(name: str, answer: str | None = None, answer_type: str = "Nat") -> str:
+    """A PutnamBench file for ``name``; with ``answer``, it also holds a definition left as ``sorry`` and the answer in a
+    comment below it."""
+    slot = f"abbrev {name}_solution : {answer_type} := sorry\n-- {answer}\n\n" if answer is not None else ""
+    goal = f"{name}_solution = 2 + 2" if answer is not None else "(2 : Nat) + 2 = 4"
+    return f"import Mathlib\n\n{slot}/--\nWhat is two plus two?\n-/\ntheorem {name} : {goal} := by\n  sorry\n"
+
+
+IMO_BENCH_COLUMNS = (
+    "Problem ID",
+    "Problem",
+    "Solution",
+    "Grading guidelines",
+    "Category",
+    "Level",
+    "Short Answer",
+    "Source",
+    "Lean Statement",
+)
+
+
+def imo_bench_row(problem_id: str = "PB-Basic-999", name: str = "PBBasic999", **fields: str) -> dict[str, str]:
+    """An IMO-LeanProofBench row shaped like the pinned v2 file, with ``fields`` replacing its values."""
+    row = {
+        "Problem ID": problem_id,
+        "Problem": "Show that two plus two is four.",
+        "Solution": "SENTINEL-WRITTEN-SOLUTION: count on your fingers.",
+        "Grading guidelines": "SENTINEL-GRADING-GUIDELINES: full marks for counting.",
+        "Category": "Algebra",
+        "Level": "pre-IMO",
+        "Short Answer": "4",
+        "Source": "(Modified) Fixture",
+        "Lean Statement": (
+            f"import Mathlib\n\n/-\nShow that two plus two is four.\n-/\ntheorem {name} : (2 : Nat) + 2 = 4 := by sorry"
+        ),
+    }
+    return {**row, **fields}
+
+
+def imo_bench_csv(rows: list[dict[str, str]]) -> bytes:
+    stream = io.StringIO()
+    writer = csv.DictWriter(stream, fieldnames=IMO_BENCH_COLUMNS)
+    writer.writeheader()
+    writer.writerows(rows)
+    return stream.getvalue().encode()

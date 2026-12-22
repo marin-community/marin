@@ -659,6 +659,8 @@ def get_job_detail(tx: Tx, job_id: JobName):
             job_config_table.c.egress_allow_json,
             job_config_table.c.submit_argv_json,
             job_config_table.c.fail_if_exists,
+            job_config_table.c.tags_json,
+            job_config_table.c.description,
         )
         .select_from(jobs_table.join(job_config_table, jobs_table.c.job_id == job_config_table.c.job_id))
         .where(jobs_table.c.job_id == bindparam("job_id")),
@@ -1152,6 +1154,16 @@ def attempt_uid_for(tx: Tx, task_id: JobName, attempt_id: int) -> AttemptUid | N
     return AttemptUid(row.attempt_uid) if row is not None else None
 
 
+def attempt_task_and_state_for_uid(tx: Tx, attempt_uid: str) -> tuple[JobName, int] | None:
+    """Return ``(task_id, state)`` for ``attempt_uid``, or ``None`` when no such attempt exists."""
+    row = tx.execute(
+        select(task_attempts_table.c.task_id, task_attempts_table.c.state).where(
+            task_attempts_table.c.attempt_uid == attempt_uid
+        )
+    ).first()
+    return (row.task_id, int(row.state)) if row is not None else None
+
+
 def attempt_uids_for(tx: Tx, keys: Sequence[tuple[JobName, int]]) -> dict[tuple[JobName, int], AttemptUid]:
     """Bulk ``(task_id, attempt_id) -> attempt_uid`` over the task_attempts PK.
 
@@ -1401,7 +1413,10 @@ def list_active_tasks(
     if backend_id is not None:
         stmt = stmt.where(local_tasks.c.backend_id == backend_id)
 
-    stmt = stmt.where(local_tasks.c.state.in_(bindparam("active_states", expanding=True)))
+    state_pred = local_tasks.c.state.in_(bindparam("active_states", expanding=True))
+    if scope.null_worker:
+        state_pred = hint_rare_state(state_pred)
+    stmt = stmt.where(state_pred)
     params["active_states"] = list(states_tuple)
     if order_by_task_id:
         stmt = stmt.order_by(local_tasks.c.task_id.asc())
@@ -1456,7 +1471,7 @@ def count_active_tasks_for_budget_user(tx: Tx, user_id: str) -> int:
             select(func.count())
             .select_from(local_tasks.join(jobs_table, jobs_table.c.job_id == local_tasks.c.job_id))
             .where(jobs_table.c.user_id == bindparam("user_id"))
-            .where(local_tasks.c.state.in_(bindparam("states", expanding=True))),
+            .where(hint_rare_state(local_tasks.c.state.in_(bindparam("states", expanding=True)))),
             {"user_id": user_id, "states": list(NON_TERMINAL_TASK_STATES)},
         ).scalar()
         or 0

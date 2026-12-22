@@ -11,16 +11,17 @@ import subprocess
 
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.machine import Backend, ExitReason, Result
+from shellbox.machine import Backend, CommandSemantics, ExitReason, Result
+from shellbox.machine import Machine as ShellboxMachine
 from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.swe import SWEInstance, swe_task
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, Source, TaskSpec, TextMessage
+from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec, TextMessage
 
 from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION
 from rolloutengine.test_support import ReplayModel, engine, machine_runtime, rollout_spec
 
 
-class LocalGitMachine:
+class LocalGitMachine(ShellboxMachine):
     """A machine-boundary fixture for authored commands, without container isolation."""
 
     def __init__(self, root, spec):
@@ -34,7 +35,9 @@ class LocalGitMachine:
     async def run(self, command):
         if self.closed:
             raise RuntimeError("Machine is closed")
-        argv = [str(self.path(value)) if value.startswith("/") else value for value in command.argv]
+        # The program is the host's; absolute paths among its arguments are under the machine root.
+        program, *arguments = command.argv
+        argv = [program, *(str(self.path(value)) if value.startswith("/") else value for value in arguments)]
         result = await asyncio.to_thread(
             subprocess.run,
             argv,
