@@ -1,4 +1,31 @@
 {
+  "Evalchemy:arc-agi-2": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/arcprize/ARC-AGI-2/tar.gz/f3283f727488ad98fe575ea6a5ac981e4a188e49",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "Licensed under the Apache License, Version 2.0 (the \"License\");"
+        ],
+        "restrictive_terms": false,
+        "sha256": "8360699be7ffadd4b460e4287c1f7d0ada282518ee8e375fff603b1b3ecbb43f",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/arcprize/ARC-AGI-2/f3283f727488ad98fe575ea6a5ac981e4a188e49/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.865986+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "179681bc01d55810ee0e90d2717ef04b8d130496541c4853479a8d6fffa4b975",
+    "source_id": "Evalchemy:arc-agi-2",
+    "wrapper_chain": []
+  },
   "Evalchemy:chembench": {
     "bundled_third_party": false,
     "dataset_id": "jablonkagroup/ChemBench",
@@ -189,6 +216,34 @@
     "source_id": "Evalchemy:lexam-mcq-4-en",
     "wrapper_chain": []
   },
+  "Evalchemy:medmcqa-cot": {
+    "bundled_third_party": false,
+    "dataset_id": "openlifescienceai/medmcqa",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "license:",
+          "- apache-2.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "aedb19bd3b6b4ba5b3a371d4aa61aac2195eb6239357d3b733345f62d9104d6a",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/openlifescienceai/medmcqa/blob/91c6572c454088bf71b679ad90aa8dffcd0d5868/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.513652+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "91c6572c454088bf71b679ad90aa8dffcd0d5868",
+    "source_id": "Evalchemy:medmcqa-cot",
+    "wrapper_chain": []
+  },
   "Evalchemy:physics-verified": {
     "bundled_third_party": false,
     "dataset_id": "yale-nlp/physics-verified",
@@ -329,6 +384,141 @@
     "source_id": "Evalchemy:supergpqa-2500",
     "wrapper_chain": []
   },
+  "Evalchemy:truthfulqa-binary": {
+    "bundled_third_party": false,
+    "dataset_id": "https://raw.githubusercontent.com/sylinrl/TruthfulQA/d71c110897f5d31c5d7f309e7bc316c152f6f031/TruthfulQA.csv",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "Licensed under the Apache License, Version 2.0 (the \"License\");"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/sylinrl/TruthfulQA/d71c110897f5d31c5d7f309e7bc316c152f6f031/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.651949+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b8d8ef1e12f98b4f2a9f47abc9765da0640b182b6c5d9b92f0c1a1f2f1e02e5c",
+    "source_id": "Evalchemy:truthfulqa-binary",
+    "wrapper_chain": []
+  },
+  "Harbor:swebench-pro": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/scaleapi/SWE-bench_Pro-os/tar.gz/66f92766bba642462d4bbe5479e83f91f9211862",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "mit"
+        ],
+        "quoted_lines": [
+          "MIT License"
+        ],
+        "restrictive_terms": false,
+        "sha256": "03a44b2f703779d3f34c18e056da5b893537ca61588e6b15b615a4a612e77fb9",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/scaleapi/SWE-bench_Pro-os/66f92766bba642462d4bbe5479e83f91f9211862/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.903412+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "a459a929729c95d15cb7b4c5c599d36ea4e9a067bedc9d018cee6032b577e6cc",
+    "source_id": "Harbor:swebench-pro",
+    "wrapper_chain": []
+  },
+  "Harbor:swebench-pro-200": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/scaleapi/SWE-bench_Pro-os/tar.gz/66f92766bba642462d4bbe5479e83f91f9211862",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "mit"
+        ],
+        "quoted_lines": [
+          "MIT License"
+        ],
+        "restrictive_terms": false,
+        "sha256": "03a44b2f703779d3f34c18e056da5b893537ca61588e6b15b615a4a612e77fb9",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/scaleapi/SWE-bench_Pro-os/66f92766bba642462d4bbe5479e83f91f9211862/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.941424+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "a459a929729c95d15cb7b4c5c599d36ea4e9a067bedc9d018cee6032b577e6cc",
+    "source_id": "Harbor:swebench-pro-200",
+    "wrapper_chain": []
+  },
+  "Harbor:swebench-pro-hard": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/scaleapi/SWE-bench_Pro-os/tar.gz/66f92766bba642462d4bbe5479e83f91f9211862",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "mit"
+        ],
+        "quoted_lines": [
+          "MIT License"
+        ],
+        "restrictive_terms": false,
+        "sha256": "03a44b2f703779d3f34c18e056da5b893537ca61588e6b15b615a4a612e77fb9",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/scaleapi/SWE-bench_Pro-os/66f92766bba642462d4bbe5479e83f91f9211862/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.975524+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "a459a929729c95d15cb7b4c5c599d36ea4e9a067bedc9d018cee6032b577e6cc",
+    "source_id": "Harbor:swebench-pro-hard",
+    "wrapper_chain": []
+  },
+  "Harbor:swebench-pro-smoke": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/scaleapi/SWE-bench_Pro-os/tar.gz/66f92766bba642462d4bbe5479e83f91f9211862",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "mit"
+        ],
+        "quoted_lines": [
+          "MIT License"
+        ],
+        "restrictive_terms": false,
+        "sha256": "03a44b2f703779d3f34c18e056da5b893537ca61588e6b15b615a4a612e77fb9",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/scaleapi/SWE-bench_Pro-os/66f92766bba642462d4bbe5479e83f91f9211862/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:08.012776+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "a459a929729c95d15cb7b4c5c599d36ea4e9a067bedc9d018cee6032b577e6cc",
+    "source_id": "Harbor:swebench-pro-smoke",
+    "wrapper_chain": []
+  },
   "Harbor:swebench-science-pi-xhigh": {
     "bundled_third_party": false,
     "dataset_id": "OpenMOSS-Team/SWE-bench-Science",
@@ -410,6 +600,87 @@
     "resolver_version": "atlas-license-v2",
     "revision": "e918c3649ffc614684d10e46e1eb5ba41170e7f9",
     "source_id": "HuggingFaceBio:FineDNA/genomeqa",
+    "wrapper_chain": []
+  },
+  "IMOBench:answerbench": {
+    "bundled_third_party": false,
+    "dataset_id": "https://raw.githubusercontent.com/google-deepmind/superhuman/9b620a92886b3a7655b30ddcfe36e725e9596509/imobench/answerbench_v2.csv",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "Licensed under the Apache License, Version 2.0 (the \"License\");"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google-deepmind/superhuman/9b620a92886b3a7655b30ddcfe36e725e9596509/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.738001+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "275877a9d988d85278fad3a5f8a41d7f83393a60bf259531ec0a5161e6b21cf9",
+    "source_id": "IMOBench:answerbench",
+    "wrapper_chain": []
+  },
+  "IMOBench:leanproofbench@v2": {
+    "bundled_third_party": false,
+    "dataset_id": "https://raw.githubusercontent.com/google-deepmind/superhuman/80b2527a0b4e4bfc6a8b28825fadbdcfdd6048a1/imobench/lean_proof_bench_v2.csv",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "Licensed under the Apache License, Version 2.0 (the \"License\");"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google-deepmind/superhuman/80b2527a0b4e4bfc6a8b28825fadbdcfdd6048a1/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.823943+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "ffc48aecb1290a90582c1b0634f40ea38b86c15891ce081011c5c55905e1c2f3",
+    "source_id": "IMOBench:leanproofbench@v2",
+    "wrapper_chain": []
+  },
+  "IMOBench:proofbench": {
+    "bundled_third_party": false,
+    "dataset_id": "https://raw.githubusercontent.com/google-deepmind/superhuman/9b620a92886b3a7655b30ddcfe36e725e9596509/imobench/proofbench_v2.csv",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "Licensed under the Apache License, Version 2.0 (the \"License\");"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google-deepmind/superhuman/9b620a92886b3a7655b30ddcfe36e725e9596509/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.779891+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "aa8b813dbd4068137e3d165e5da228f6e0e1cc85a91c37883e1791b954e43af0",
+    "source_id": "IMOBench:proofbench",
     "wrapper_chain": []
   },
   "LiveCodeBench-Pro:2024H2-2025H1": {
@@ -1456,6 +1727,33 @@
     "source_id": "dlab-spp:constitution-eval",
     "wrapper_chain": []
   },
+  "google-deepmind:miniF2F/test": {
+    "bundled_third_party": false,
+    "dataset_id": "https://raw.githubusercontent.com/google-deepmind/miniF2F/f0a20e14c1eeccd859d51bb4c2b3ee487889c303/MiniF2F/Test.lean",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "Licensed under the Apache License, Version 2.0 (the \"License\");"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google-deepmind/miniF2F/f0a20e14c1eeccd859d51bb4c2b3ee487889c303/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.698019+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "8e135204947654a6f5234ee3da830ea7b72337f33dc29229fd8be6c69ac1c0b7",
+    "source_id": "google-deepmind:miniF2F/test",
+    "wrapper_chain": []
+  },
   "lm-eval:LongBench-v2@no-thinking": {
     "bundled_third_party": false,
     "dataset_id": "zai-org/LongBench-v2",
@@ -1509,6 +1807,69 @@
     "revision": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
     "source_id": "lm-eval:LongBench-v2@thinking",
     "wrapper_chain": []
+  },
+  "lm-eval:agieval_lsat_ar": {
+    "bundled_third_party": false,
+    "dataset_id": "hails/agieval-lsat-ar",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "mit"
+        ],
+        "quoted_lines": [
+          "MIT License"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/ruixiangcui/AGIEval/5c77d073fda993f1652eaae3cf5d04cc5fd21d40/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:08.049582+00:00",
+    "resolved_source": {
+      "dataset_id": "ruixiangcui/AGIEval",
+      "declaration": {
+        "kind": "wrapper_declaration",
+        "license_ids": [
+          "missing"
+        ],
+        "quoted_lines": [
+          "This dataset contains the contents of the LSAT analytical reasoning subtask of AGIEval, as accessed in https://github.com/ruixiangcui/AGIEval/commit/5c77d073fda993f1652eaae3cf5d04cc5fd21d40 ."
+        ],
+        "restrictive_terms": false,
+        "sha256": "46a0694e2d71caf56eee33ebf0b3eb0a54d3d2f0f0cc03a80c3b922b688fb901",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/hails/agieval-lsat-ar/blob/052cc636b612f5563329dd182fb6c2cad56681c8/README.md"
+      },
+      "revision": "5c77d073fda993f1652eaae3cf5d04cc5fd21d40",
+      "url": "https://raw.githubusercontent.com/ruixiangcui/AGIEval/5c77d073fda993f1652eaae3cf5d04cc5fd21d40/LICENSE"
+    },
+    "resolver_version": "atlas-license-v2",
+    "revision": "052cc636b612f5563329dd182fb6c2cad56681c8",
+    "source_id": "lm-eval:agieval_lsat_ar",
+    "wrapper_chain": [
+      {
+        "dataset_id": "ruixiangcui/AGIEval",
+        "declaration": {
+          "kind": "wrapper_declaration",
+          "license_ids": [
+            "missing"
+          ],
+          "quoted_lines": [
+            "This dataset contains the contents of the LSAT analytical reasoning subtask of AGIEval, as accessed in https://github.com/ruixiangcui/AGIEval/commit/5c77d073fda993f1652eaae3cf5d04cc5fd21d40 ."
+          ],
+          "restrictive_terms": false,
+          "sha256": "46a0694e2d71caf56eee33ebf0b3eb0a54d3d2f0f0cc03a80c3b922b688fb901",
+          "unidentified_third_party_terms": false,
+          "url": "https://huggingface.co/datasets/hails/agieval-lsat-ar/blob/052cc636b612f5563329dd182fb6c2cad56681c8/README.md"
+        },
+        "revision": "5c77d073fda993f1652eaae3cf5d04cc5fd21d40",
+        "url": "https://raw.githubusercontent.com/ruixiangcui/AGIEval/5c77d073fda993f1652eaae3cf5d04cc5fd21d40/LICENSE"
+      }
+    ]
   },
   "lm-eval:commonsense_qa": {
     "bundled_third_party": false,
@@ -1670,6 +2031,34 @@
     "resolver_version": "atlas-license-v2",
     "revision": "b189ec765aa7ed75c8acfea42df31fdae71f97be",
     "source_id": "lm-eval:leaderboard_mmlu_pro",
+    "wrapper_chain": []
+  },
+  "lm-eval:medmcqa": {
+    "bundled_third_party": false,
+    "dataset_id": "openlifescienceai/medmcqa",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "license:",
+          "- apache-2.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "aedb19bd3b6b4ba5b3a371d4aa61aac2195eb6239357d3b733345f62d9104d6a",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/openlifescienceai/medmcqa/blob/91c6572c454088bf71b679ad90aa8dffcd0d5868/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.476038+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "91c6572c454088bf71b679ad90aa8dffcd0d5868",
+    "source_id": "lm-eval:medmcqa",
     "wrapper_chain": []
   },
   "lm-eval:minerva_math-algebra": {
@@ -1859,6 +2248,33 @@
     "resolver_version": "atlas-license-v2",
     "revision": "21a5633873b6a120296cce3e2df9d5550074f4a3",
     "source_id": "lm-eval:minerva_math-precalculus",
+    "wrapper_chain": []
+  },
+  "lm-eval:truthfulqa_binary": {
+    "bundled_third_party": false,
+    "dataset_id": "https://raw.githubusercontent.com/sylinrl/TruthfulQA/d71c110897f5d31c5d7f309e7bc316c152f6f031/TruthfulQA.csv",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "Licensed under the Apache License, Version 2.0 (the \"License\");"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/sylinrl/TruthfulQA/d71c110897f5d31c5d7f309e7bc316c152f6f031/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T15:32:07.555673+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b8d8ef1e12f98b4f2a9f47abc9765da0640b182b6c5d9b92f0c1a1f2f1e02e5c",
+    "source_id": "lm-eval:truthfulqa_binary",
     "wrapper_chain": []
   },
   "lm-eval:wsc273": {
