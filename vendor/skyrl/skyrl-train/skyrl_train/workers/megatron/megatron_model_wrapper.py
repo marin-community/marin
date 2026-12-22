@@ -13,6 +13,7 @@ from megatron.core.distributed import DistributedDataParallel as MegatronDDP
 from megatron.core.distributed import finalize_model_grads
 from megatron.core.transformer.module import Float16Module
 
+from skyrl_train.dataset.sampler_topk import SamplerTopK
 from skyrl_train.distributed.megatron.model_utils import (
     from_parallel_logits_to_logprobs,
     from_parallel_logits_to_logprobs_packed_sequences,
@@ -33,12 +34,7 @@ from skyrl_train.objective.objective import (
     megatron_loss_scale,
 )
 from skyrl_train.objective.reduction import policy_data_weights, step_counts
-from skyrl_train.objective.score_centering import (
-    SamplerTopK,
-    ScoreCenteringBatch,
-    predictor_head_ids,
-    select_logit_gaps,
-)
+from skyrl_train.objective.score_centering import ScoreCenteringBatch, predictor_head_ids, select_logit_gaps
 from skyrl_train.utils.profiler import Profiler
 from skyrl_train.timing_observability import PhaseBreakdown
 from skyrl_train.projected_softmax import projected_token_statistics

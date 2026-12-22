@@ -2,6 +2,8 @@ import asyncio
 from copy import deepcopy
 import json
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -898,3 +900,8 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
             assert selected.logprobs[row, 0].tolist() == pytest.approx(scores)
     else:
         assert "student_topk_indices" not in batch and "behavior_topk_logprobs" not in batch
+
+
+def test_training_batch_is_the_first_skyrl_import_of_a_ray_worker():
+    """Unpickling a batch imports its module before any other SkyRL code, so an import cycle there kills the worker."""
+    subprocess.run([sys.executable, "-c", "import skyrl_train.training_batch"], check=True)

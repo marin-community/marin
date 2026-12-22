@@ -8,7 +8,7 @@ import torch
 
 from skyrl_train.ftpo import FTPOTargets
 from skyrl_train.distillation import TopKEvidence
-from skyrl_train.objective.score_centering import SamplerTopK
+from skyrl_train.dataset.sampler_topk import SamplerTopK
 
 
 BasicType = Union[int, float, str, bool]

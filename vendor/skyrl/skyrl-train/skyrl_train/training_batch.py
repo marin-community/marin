@@ -11,9 +11,9 @@ from jaxtyping import Float, Integer
 
 from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
 from skyrl_train.dataset.replay_buffer import Experience
+from skyrl_train.dataset.sampler_topk import SamplerTopK
 from skyrl_train.ftpo import FTPOTargets
 from skyrl_train.distillation import distillation_input_from_tensors
-from skyrl_train.objective.score_centering import SamplerTopK
 
 DictType = TypeVar("DictType")
 ROUTED_EXPERTS_KEY = "rollout_routed_experts"

@@ -15,7 +15,8 @@ from omegaconf import OmegaConf
 from skyrl_train.config.driver_validation import validate_cfg
 from skyrl_train.config.objective_spec import rollout_logprobs_required, score_centering_ratio_cap
 from skyrl_train.objective.losses import importance_sampling_policy_loss
-from skyrl_train.objective.score_centering import SamplerTopK, ScoreCenteringBatch, score_centering_loss
+from skyrl_train.dataset.sampler_topk import SamplerTopK
+from skyrl_train.objective.score_centering import ScoreCenteringBatch, score_centering_loss
 
 from tests.cpu.util import example_dummy_config, gloo_process_group, stub_megatron_modules
 

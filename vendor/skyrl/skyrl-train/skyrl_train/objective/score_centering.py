@@ -18,31 +18,11 @@ from typing import Any
 
 import torch
 
+from skyrl_train.dataset.sampler_topk import SamplerTopK
 from skyrl_train.distillation import INVALID_TOPK_INDEX
 
 # Below this mass a tail is float32 rounding error, and rho would amplify it.
 MINIMUM_TAIL_MASS = 1e-6
-
-
-@dataclass(frozen=True)
-class SamplerTopK:
-    """The sampler's most likely tokens at each response position, invalid outside the loss mask."""
-
-    token_ids: torch.Tensor
-    """``[batch, response, K]`` IDs, ``INVALID_TOPK_INDEX`` where absent."""
-
-    logprobs: torch.Tensor
-    """``[batch, response, K]`` sampler log probabilities, NaN where absent."""
-
-    def __post_init__(self) -> None:
-        if self.token_ids.ndim != 3 or self.token_ids.shape != self.logprobs.shape:
-            raise ValueError("sampler top-K IDs and log probabilities must share a [batch, response, K] shape")
-
-    def to(self, device: torch.device) -> "SamplerTopK":
-        return SamplerTopK(self.token_ids.to(device), self.logprobs.to(device))
-
-    def pin_memory(self) -> "SamplerTopK":
-        return SamplerTopK(self.token_ids.pin_memory(), self.logprobs.pin_memory())
 
 
 @dataclass(frozen=True)
