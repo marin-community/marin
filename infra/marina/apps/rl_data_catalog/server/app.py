@@ -115,7 +115,6 @@ def cohort_summaries(connection: Connection, load_id: str, pipeline_key: str) ->
 
 
 def is_folded(groups: dict[str, dict[str, Any]], source_id: str) -> bool:
-    """True when the source is a non-canonical member of a duplicate group."""
     group = groups.get(source_id)
     return group is not None and group["canonical_source_id"] != source_id
 
