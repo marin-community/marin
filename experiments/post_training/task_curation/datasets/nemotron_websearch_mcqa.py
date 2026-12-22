@@ -43,7 +43,7 @@ REVISION = "41028dbc9e06eb388ba99f9fb7a0078123b564c3"
 FILE = "mcqa_search.jsonl"
 SOURCE_ID = "Nemotron:Nemotron-RL-knowledge-web_search-mcqa"
 CORPUS_ROOT = "s3://marin-us-east-02a/marin/rl-data/atlas/offline-search/nemotron-web-search-mcqa"
-CORPUS_VERSION = "2026.12.22.1"
+CORPUS_VERSION = "2026.12.22.2"
 ACTOR_IMAGE = (
     "ghcr.io/marin-community/rl-data-openresearcher"
     "@sha256:ff448d3a683247068454eaa67ee7e25e75b5357ee74e80696b5df18d15e016fa"
