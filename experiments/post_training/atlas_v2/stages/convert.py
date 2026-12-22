@@ -206,12 +206,23 @@ def run_convert(
                 exclusion_reason=ExclusionReason.CONVERTER_FORMAT_MISMATCH,
             )
 
-        all_raw_records: list[dict[str, Any]] = []
-        for entry in discovered:
-            raw_bytes = store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"]))
-            relpath = str(entry["relpath"])
+        resolved_revision = str(arch.output_ref["resolved_revision"])
+        archived_payloads: list[tuple[str, bytes]] = [
+            (
+                str(entry["relpath"]),
+                store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"])),
+            )
+            for entry in discovered
+        ]
+        result: ConversionResult | None = None
+        if row_converter is not None and hasattr(row_converter, "convert_archived_files"):
             try:
-                all_raw_records.extend(_parse_raw_records(raw_bytes, relpath, source.converter.source_format))
+                result = row_converter.convert_archived_files(  # type: ignore[attr-defined]
+                    source=source,
+                    archived_files=archived_payloads,
+                    revision=resolved_revision,
+                    stage_commit_sha=stage_commit_sha,
+                )
             except (ValueError, KeyError, json.JSONDecodeError) as exc:
                 return commit_stage_exclusion(
                     db=db,
@@ -224,39 +235,55 @@ def run_convert(
                     exclusion_reason=ExclusionReason.CONVERSION_FAILED,
                 )
 
-        raw_rows = len(all_raw_records)
-        resolved_revision = str(arch.output_ref["resolved_revision"])
-        try:
-            delegated = (
-                row_converter.convert_rows(
-                    source=source,
-                    raw_rows=all_raw_records,
-                    revision=resolved_revision,
+        if result is None:
+            all_raw_records: list[dict[str, Any]] = []
+            for relpath, raw_bytes in archived_payloads:
+                try:
+                    all_raw_records.extend(_parse_raw_records(raw_bytes, relpath, source.converter.source_format))
+                except (ValueError, KeyError, json.JSONDecodeError) as exc:
+                    return commit_stage_exclusion(
+                        db=db,
+                        lock=lock,
+                        source_id=source.source_id,
+                        stage=StageName.CONVERT,
+                        stage_commit_sha=stage_commit_sha,
+                        input_pin=input_pin,
+                        output_ref={"error": str(exc)},
+                        exclusion_reason=ExclusionReason.CONVERSION_FAILED,
+                    )
+
+            raw_rows = len(all_raw_records)
+            try:
+                delegated = (
+                    row_converter.convert_rows(
+                        source=source,
+                        raw_rows=all_raw_records,
+                        revision=resolved_revision,
+                        stage_commit_sha=stage_commit_sha,
+                    )
+                    if row_converter is not None
+                    else None
+                )
+                result = (
+                    delegated
+                    if delegated is not None
+                    else ConversionResult(
+                        tasks=[_row_to_taskspec(rec, idx, source) for idx, rec in enumerate(all_raw_records)],
+                        raw_rows=raw_rows,
+                        rejection_reasons={},
+                    )
+                )
+            except (ValueError, KeyError, json.JSONDecodeError) as exc:
+                return commit_stage_exclusion(
+                    db=db,
+                    lock=lock,
+                    source_id=source.source_id,
+                    stage=StageName.CONVERT,
                     stage_commit_sha=stage_commit_sha,
+                    input_pin=input_pin,
+                    output_ref={"error": str(exc)},
+                    exclusion_reason=ExclusionReason.CONVERSION_FAILED,
                 )
-                if row_converter is not None
-                else None
-            )
-            result = (
-                delegated
-                if delegated is not None
-                else ConversionResult(
-                    tasks=[_row_to_taskspec(rec, idx, source) for idx, rec in enumerate(all_raw_records)],
-                    raw_rows=raw_rows,
-                    rejection_reasons={},
-                )
-            )
-        except (ValueError, KeyError, json.JSONDecodeError) as exc:
-            return commit_stage_exclusion(
-                db=db,
-                lock=lock,
-                source_id=source.source_id,
-                stage=StageName.CONVERT,
-                stage_commit_sha=stage_commit_sha,
-                input_pin=input_pin,
-                output_ref={"error": str(exc)},
-                exclusion_reason=ExclusionReason.CONVERSION_FAILED,
-            )
         tasks = result.tasks
         counts = {
             "raw_rows": result.raw_rows,

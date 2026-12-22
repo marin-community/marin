@@ -3,6 +3,9 @@
 
 """Bridge reusing CurationRecipe converters and taskcompendium/verifyit graders."""
 
+import hashlib
+import shutil
+import urllib.request
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +16,8 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import fsspec
+from huggingface_hub import hf_hub_download
+from rigging.filesystem.storage_path import StoragePath
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
 from taskcompendium.grading_result import Outcome
@@ -61,7 +66,9 @@ from experiments.post_training.task_curation.images.build import compile_lock, r
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     Environment,
+    HfSource,
     Placement,
+    UrlSource,
     environment_requirements,
     placement,
     planned_lock_url,
@@ -124,23 +131,53 @@ def _unwrap_curation_recipe(config: Any) -> CurationRecipe | None:
     return inner if isinstance(inner, CurationRecipe) else None
 
 
-def convert_raw_rows_with_main_recipe(
+def _materialize_recipe_inputs(recipe: CurationRecipe, base_dir: Path) -> dict[str, StoragePath]:
+    """Download declared auxiliary recipe inputs (HfSource / UrlSource) into ``base_dir``."""
+    materialized: dict[str, StoragePath] = {}
+    for name, src in (recipe.inputs or {}).items():
+        safe_name = name.replace("/", "__")
+        target_dir = base_dir / safe_name
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if isinstance(src, HfSource):
+            for relpath in src.files:
+                cached = Path(
+                    hf_hub_download(
+                        repo_id=src.repo,
+                        filename=relpath,
+                        revision=src.revision,
+                        repo_type="dataset",
+                    )
+                )
+                dest = target_dir / relpath
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cached, dest)
+            materialized[name] = StoragePath(str(target_dir))
+        elif isinstance(src, UrlSource):
+            dest = target_dir / src.filename
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with urllib.request.urlopen(src.url, timeout=120) as resp:
+                data = resp.read()
+            if src.sha256:
+                got = hashlib.sha256(data).hexdigest()
+                if got != src.sha256:
+                    raise ValueError(f"Auxiliary input {name!r} sha256 mismatch: {got} != {src.sha256}")
+            dest.write_bytes(data)
+            materialized[name] = StoragePath(str(target_dir))
+        else:
+            raise ValueError(f"Unsupported auxiliary input type for {name!r}: {type(src).__name__}")
+    return materialized
+
+
+def _convert_rows_with_context(
     *,
     source: RlDataSource[Any],
+    recipe: CurationRecipe,
     rows: Sequence[Mapping[str, Any]],
+    ctx: ConversionContext,
     revision: str,
     importer_revision: str,
 ) -> ConversionResult:
-    """Convert raw rows against the supplied source's task-curation recipe."""
-    recipe = _unwrap_curation_recipe(source.config)
-    if recipe is None:
-        raise ValueError(
-            f"Source {source.info.id!r} does not expose a CurationRecipe (got {type(source.config).__name__})"
-        )
-
     dataset_name = recipe.dataset.name if recipe.dataset is not None else source.info.upstream_dataset
-    grader_environment = _resolve_grader_environment(recipe.grader)
-    ctx = ConversionContext(inputs={}, grader_environment=grader_environment)
     select_fn = recipe.dataset.select if recipe.dataset is not None else None
     decode_fn = recipe.dataset.decode if recipe.dataset is not None else None
 
@@ -200,6 +237,34 @@ def convert_raw_rows_with_main_recipe(
     )
 
 
+def convert_raw_rows_with_main_recipe(
+    *,
+    source: RlDataSource[Any],
+    rows: Sequence[Mapping[str, Any]],
+    revision: str,
+    importer_revision: str,
+) -> ConversionResult:
+    """Convert raw rows against the supplied source's task-curation recipe."""
+    recipe = _unwrap_curation_recipe(source.config)
+    if recipe is None:
+        raise ValueError(
+            f"Source {source.info.id!r} does not expose a CurationRecipe (got {type(source.config).__name__})"
+        )
+
+    grader_environment = _resolve_grader_environment(recipe.grader)
+    with TemporaryDirectory(prefix="atlas-aux-inputs-") as td:
+        inputs = _materialize_recipe_inputs(recipe, Path(td))
+        ctx = ConversionContext(inputs=inputs, grader_environment=grader_environment)
+        return _convert_rows_with_context(
+            source=source,
+            recipe=recipe,
+            rows=rows,
+            ctx=ctx,
+            revision=revision,
+            importer_revision=importer_revision,
+        )
+
+
 def convert_prebuilt_cohort_rows(
     *,
     source: RlDataSource[Any],
@@ -248,6 +313,41 @@ class MainRecipeRowConverter:
 
     def __init__(self, raw_sources: Mapping[str, RlDataSource[Any]]) -> None:
         self._raw_sources = raw_sources
+
+    def convert_archived_files(
+        self,
+        *,
+        source: RLSource,
+        archived_files: Sequence[tuple[str, bytes]],
+        revision: str,
+        stage_commit_sha: str,
+    ) -> ConversionResult | None:
+        raw_source = self._raw_sources.get(source.source_id)
+        if raw_source is None:
+            return None
+        recipe = _unwrap_curation_recipe(raw_source.config)
+        if recipe is None or recipe.dataset is None or recipe.dataset.read is None:
+            return None
+        grader_environment = _resolve_grader_environment(recipe.grader)
+        with TemporaryDirectory(prefix="atlas-read-files-") as td:
+            root = Path(td)
+            inputs = _materialize_recipe_inputs(recipe, root / "inputs")
+            ctx = ConversionContext(inputs=inputs, grader_environment=grader_environment)
+            archive_root = root / "archive"
+            rows: list[Mapping[str, Any]] = []
+            for relpath, raw_bytes in archived_files:
+                local_file = archive_root / relpath
+                local_file.parent.mkdir(parents=True, exist_ok=True)
+                local_file.write_bytes(raw_bytes)
+                rows.extend(recipe.dataset.read(StoragePath(str(local_file)), ctx))
+            return _convert_rows_with_context(
+                source=raw_source,
+                recipe=recipe,
+                rows=rows,
+                ctx=ctx,
+                revision=revision,
+                importer_revision=stage_commit_sha,
+            )
 
     def convert_rows(
         self,
