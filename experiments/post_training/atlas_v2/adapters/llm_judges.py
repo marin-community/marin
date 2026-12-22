@@ -59,10 +59,7 @@ GRADER_SCOPE_RUBRIC_ADDENDUM = (
 
 
 def _compact_grader_config(grader_config: Mapping[str, Any]) -> dict[str, Any]:
-    """Return grader_config preserving verifyit grader spec and answer_format within budget."""
-    raw = json.dumps(grader_config, ensure_ascii=False, sort_keys=True)
-    if len(raw) <= MAX_GRADER_CONFIG_CHARS:
-        return dict(grader_config)
+    """Return grader_config preserving verifyit grader spec and answer_format without duplicating prompt context."""
     compact: dict[str, Any] = {}
     for key, value in grader_config.items():
         if key == "taskcompendium_spec" and isinstance(value, Mapping):
@@ -73,7 +70,14 @@ def _compact_grader_config(grader_config: Mapping[str, Any]) -> dict[str, Any]:
             }
         else:
             compact[key] = value
-    return compact
+    raw = json.dumps(compact, ensure_ascii=False, sort_keys=True)
+    if len(raw) <= MAX_GRADER_CONFIG_CHARS:
+        return compact
+    return {
+        k: v
+        for k, v in compact.items()
+        if k in ("recipe_name", "recipe_version", "taskcompendium_spec", "grader", "family", "turns")
+    }
 
 
 def build_qc_packet(
