@@ -30,6 +30,7 @@ fn dupekit_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(hashing::hash_xxh3_64_batch, m)?)?;
 
     // Decontamination Stage 1 scanner
+    m.add_function(wrap_pyfunction!(decon::decon_stream_with_offsets, m)?)?;
     m.add_function(wrap_pyfunction!(decon::decon_text_stream, m)?)?;
     m.add_function(wrap_pyfunction!(decon::decon_window_hashes, m)?)?;
 

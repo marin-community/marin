@@ -1,8 +1,9 @@
-use arrow::array::{Array, ArrayData, UInt64Array};
+use arrow::array::{Array, ArrayData, LargeStringArray, StringArray, UInt32Array, UInt64Array};
 use arrow::pyarrow::PyArrowType;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use unicode_general_category::{get_general_category, GeneralCategory};
+use unicode_normalization::char::{canonical_combining_class, compose, decompose_compatible};
 use unicode_normalization::UnicodeNormalization;
 
 /// Default window width in stream characters (matches `marin.datakit.decon_keys.WINDOW`).
@@ -226,6 +227,228 @@ pub fn decon_text_stream(text: &str) -> String {
         }
     });
     out
+}
+
+/// Emit stream chars and their exact 1-based source char offsets for an ASCII slice.
+#[inline]
+fn emit_ascii_with_offsets(
+    bytes: &[u8],
+    base_char: u32,
+    stream: &mut String,
+    offsets: &mut Vec<u32>,
+) {
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
+            i += 2;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            continue;
+        }
+        if b.is_ascii_alphanumeric() {
+            stream.push(b.to_ascii_lowercase() as char);
+            offsets.push(base_char + i as u32 + 1);
+        }
+        i += 1;
+    }
+}
+
+#[inline]
+fn preceded_by_tex_backslash(prefix: &[(char, u32)]) -> bool {
+    for &(c, _) in prefix.iter().rev() {
+        if c == '\\' {
+            return true;
+        }
+        if !c.is_ascii_alphabetic() {
+            return false;
+        }
+    }
+    false
+}
+
+/// Emit stream chars and exact 1-based source char offsets for a non-ASCII slice in O(L) time,
+/// tracking each source character index through NFKC decomposition, canonical ordering,
+/// canonical composition, LaTeX stripping, and lowercasing.
+fn emit_unicode_with_offsets(
+    text: &str,
+    base_char: u32,
+    decomposed: &mut Vec<(char, u32)>,
+    composed: &mut Vec<(char, u32)>,
+    folded: &mut String,
+    stream: &mut String,
+    offsets: &mut Vec<u32>,
+) {
+    // 1. Compatible decomposition (NFKD) tagged with 1-based source char offset.
+    decomposed.clear();
+    for (idx, ch) in text.chars().enumerate() {
+        let src_offset = base_char + idx as u32 + 1;
+        decompose_compatible(ch, |d| decomposed.push((d, src_offset)));
+    }
+
+    // 2. Canonical ordering of combining-mark runs (ccc > 0).
+    let mut i = 0;
+    while i < decomposed.len() {
+        if canonical_combining_class(decomposed[i].0) == 0 {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < decomposed.len() && canonical_combining_class(decomposed[i].0) != 0 {
+            i += 1;
+        }
+        if i - start > 1 {
+            decomposed[start..i].sort_by_key(|&(c, _)| canonical_combining_class(c));
+        }
+    }
+
+    // 3. Canonical composition (NFKC), preserving the starter's source offset.
+    composed.clear();
+    let mut last_starter: Option<usize> = None;
+    let mut last_ccc: u8 = 0;
+    for &(ch, src_offset) in decomposed.iter() {
+        let ccc = canonical_combining_class(ch);
+        if let Some(si) = last_starter {
+            if last_ccc == 0 || last_ccc < ccc {
+                if let Some(merged) = compose(composed[si].0, ch) {
+                    // An ASCII letter after `\\[a-zA-Z]*` was swallowed by the LaTeX command until
+                    // composition turned it non-ASCII, so it first appears at `src_offset`.
+                    if composed[si].0.is_ascii_alphabetic()
+                        && preceded_by_tex_backslash(&composed[..si])
+                    {
+                        composed[si].1 = src_offset;
+                    }
+                    composed[si].0 = merged;
+                    continue;
+                }
+            }
+        }
+        if ccc == 0 {
+            last_starter = Some(composed.len());
+            last_ccc = 0;
+        } else {
+            last_ccc = ccc;
+        }
+        composed.push((ch, src_offset));
+    }
+
+    // 4. Strip LaTeX `\\[a-zA-Z]+` in-place (replace with space for word boundaries).
+    let mut write = 0;
+    let mut read = 0;
+    let mut has_sigma = false;
+    while read < composed.len() {
+        let (ch, src_offset) = composed[read];
+        if ch == '\\' && read + 1 < composed.len() && composed[read + 1].0.is_ascii_alphabetic() {
+            read += 2;
+            while read < composed.len() && composed[read].0.is_ascii_alphabetic() {
+                read += 1;
+            }
+            composed[write] = (' ', src_offset);
+            write += 1;
+        } else {
+            has_sigma |= ch == '\u{03A3}';
+            composed[write] = (ch, src_offset);
+            write += 1;
+            read += 1;
+        }
+    }
+    composed.truncate(write);
+
+    // 5. Lowercase and emit stream chars with exact 1-based source offsets.
+    if !has_sigma {
+        for &(ch, src_offset) in composed.iter() {
+            for lc in ch.to_lowercase() {
+                if is_stream_char(lc) {
+                    stream.push(lc);
+                    offsets.push(src_offset);
+                }
+            }
+        }
+        return;
+    }
+
+    // Context-sensitive lowercasing when Greek capital sigma (`Σ`) is present.
+    // Every `char::to_lowercase()` matches `str::to_lowercase()` in length (including `İ` -> `i\u0307`
+    // and `Σ` -> `σ`/`ς`), so stepping `folded.to_lowercase()` in lockstep preserves exact offsets.
+    folded.clear();
+    for &(ch, _) in composed.iter() {
+        folded.push(ch);
+    }
+    let lowered = folded.to_lowercase();
+    let mut lower_chars = lowered.chars();
+    for &(ch, src_offset) in composed.iter() {
+        let count = ch.to_lowercase().count();
+        for _ in 0..count {
+            if let Some(lc) = lower_chars.next() {
+                if is_stream_char(lc) {
+                    stream.push(lc);
+                    offsets.push(src_offset);
+                }
+            }
+        }
+    }
+}
+
+/// Compute `text_stream(text)` and, for every character position `p` of that stream, the smallest
+/// prefix length `k` of `text` (in Python `str` code points) such that `len(text_stream(text[:k])) > p`.
+/// Runs in strict O(L) linear time with no worst-case fallback.
+#[pyfunction]
+pub fn decon_stream_with_offsets(py: Python<'_>, text: &str) -> (String, PyArrowType<ArrayData>) {
+    let (stream, offsets) = py.detach(|| stream_with_offsets_impl(text));
+    let arr = UInt32Array::from(offsets);
+    (stream, PyArrowType(arr.into_data()))
+}
+
+fn stream_with_offsets_impl(text: &str) -> (String, Vec<u32>) {
+    let bytes = text.as_bytes();
+    let mut stream = String::with_capacity(text.len());
+    let mut offsets = Vec::with_capacity(text.len());
+
+    if text.is_ascii() {
+        emit_ascii_with_offsets(bytes, 0, &mut stream, &mut offsets);
+        return (stream, offsets);
+    }
+
+    let mut decomposed = Vec::new();
+    let mut composed = Vec::new();
+    let mut folded = String::new();
+    let mut i = 0usize;
+    let mut char_pos = 0u32;
+
+    while i < bytes.len() {
+        let sep_start = i;
+        while i < bytes.len() && is_ascii_boundary(bytes[i]) {
+            i += 1;
+        }
+        char_pos += (i - sep_start) as u32;
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut has_non_ascii = false;
+        while i < bytes.len() && !is_ascii_boundary(bytes[i]) {
+            has_non_ascii |= bytes[i] >= 0x80;
+            i += 1;
+        }
+        if !has_non_ascii {
+            emit_ascii_with_offsets(&bytes[start..i], char_pos, &mut stream, &mut offsets);
+            char_pos += (i - start) as u32;
+        } else {
+            let chunk = &text[start..i];
+            emit_unicode_with_offsets(
+                chunk,
+                char_pos,
+                &mut decomposed,
+                &mut composed,
+                &mut folded,
+                &mut stream,
+                &mut offsets,
+            );
+            char_pos += chunk.chars().count() as u32;
+        }
+    }
+    (stream, offsets)
 }
 
 /// Stack-allocated rolling polynomial hash specialized for the production `WINDOW = 20`.
@@ -516,6 +739,54 @@ impl DeconKeyTable {
             hits
         }))
     }
+
+    /// Scan an Arrow StringArray or LargeStringArray of records in a single GIL-released pass.
+    /// Returns `(row_index, matched_key_indices)` only for rows that match at least one key.
+    #[pyo3(signature = (texts, width = WINDOW))]
+    fn scan_batch(
+        &self,
+        py: Python<'_>,
+        texts: PyArrowType<ArrayData>,
+        width: usize,
+    ) -> PyResult<Vec<(usize, Vec<usize>)>> {
+        if width == 0 {
+            return Err(PyValueError::new_err("width must be positive"));
+        }
+        let array = arrow::array::make_array(texts.0);
+        if let Some(arr) = array.as_any().downcast_ref::<StringArray>() {
+            return Ok(py.detach(|| {
+                let mut results = Vec::new();
+                for row in 0..arr.len() {
+                    if arr.is_null(row) {
+                        continue;
+                    }
+                    let hits = self.scan_readings(arr.value(row), width);
+                    if !hits.is_empty() {
+                        results.push((row, hits));
+                    }
+                }
+                results
+            }));
+        }
+        if let Some(arr) = array.as_any().downcast_ref::<LargeStringArray>() {
+            return Ok(py.detach(|| {
+                let mut results = Vec::new();
+                for row in 0..arr.len() {
+                    if arr.is_null(row) {
+                        continue;
+                    }
+                    let hits = self.scan_readings(arr.value(row), width);
+                    if !hits.is_empty() {
+                        results.push((row, hits));
+                    }
+                }
+                results
+            }));
+        }
+        Err(PyValueError::new_err(
+            "texts must be a StringArray or LargeStringArray",
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -653,5 +924,35 @@ mod tests {
         assert!(table
             .scan_readings("unrelated weather forecast text", WINDOW)
             .is_empty());
+    }
+
+    #[test]
+    fn stream_with_offsets_matches_full_binary_search() {
+        let cases = [
+            "word \\frac{1}{2} e\u{0301} \u{1100}\u{1161}\u{11a8} \u{0b47}\u{0b3e} \u{ff3c}\u{ff46}\u{ff52}\u{ff41}\u{ff43} \u{fb01}x \u{0391}\u{03a3} \u{0130} \\\\alpha \u{6570}\u{5b66}",
+            "\u{ff3c}\u{ff46}\u{ff52}\u{ff41}\u{ff43}e\u{0301}\\alpha",
+            "\\aaaaaaaaa Which planet?",
+            "\u{00a9} intro abcdefghij outro",
+        ];
+        for text in cases {
+            let (stream, offsets) = stream_with_offsets_impl(text);
+            assert_eq!(stream, decon_text_stream(text));
+            assert_eq!(stream.chars().count(), offsets.len());
+            let chars: Vec<char> = text.chars().collect();
+            for (pos, &got) in offsets.iter().enumerate() {
+                let mut low = 0usize;
+                let mut high = chars.len();
+                while low < high {
+                    let mid = (low + high) / 2;
+                    let prefix: String = chars[..mid].iter().collect();
+                    if decon_text_stream(&prefix).chars().count() > pos {
+                        high = mid;
+                    } else {
+                        low = mid + 1;
+                    }
+                }
+                assert_eq!(got as usize, low, "mismatch at pos {pos} for {text:?}");
+            }
+        }
     }
 }

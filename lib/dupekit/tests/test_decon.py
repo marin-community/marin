@@ -5,7 +5,7 @@ import json
 
 import pyarrow as pa
 import pytest
-from dupekit import DeconKeyTable, decon_text_stream, decon_window_hashes
+from dupekit import DeconKeyTable, decon_stream_with_offsets, decon_text_stream, decon_window_hashes
 
 
 def test_decon_text_stream_normalizes_latex_nfkc_and_punctuation():
@@ -41,3 +41,34 @@ def test_decon_key_table_validates_inputs():
         DeconKeyTable(pa.array([5, 5], type=pa.uint64()))
     with pytest.raises(ValueError, match="width must be positive"):
         decon_window_hashes("abcdefghijklmnopqrst", 0)
+
+
+def test_decon_key_table_scan_batch_string_and_large_string():
+    question = "Which planet of the solar system has the most moons in total?"
+    stream = decon_text_stream(question)
+    key_hash = decon_window_hashes(stream, 20)[10].as_py()
+    table = DeconKeyTable(pa.array([key_hash], type=pa.uint64()))
+
+    docs = ["unrelated text", None, f"prefix {question} suffix", json.dumps({"q": question.replace(" ", "\n")})]
+    for arr_type in (pa.string(), pa.large_string()):
+        hits = table.scan_batch(pa.array(docs, type=arr_type), 20)
+        assert hits == [(2, [0]), (3, [0])]
+
+
+def test_decon_stream_with_offsets_matches_prefix_search():
+    text = (
+        "Intro: \\frac{1}{2} e\u0301 \u1100\u1161\u11a8 "
+        "\uff3c\uff46\uff52\uff41\uff43e\u0301 \ufb01x \u0391\u03a3 \u0130 plain 123!"
+    )
+    stream, offsets = decon_stream_with_offsets(text)
+    assert stream == decon_text_stream(text)
+    assert len(offsets) == len(stream)
+    for pos, got in enumerate(offsets.to_pylist()):
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high) // 2
+            if len(decon_text_stream(text[:mid])) > pos:
+                high = mid
+            else:
+                low = mid + 1
+        assert got == low, pos
