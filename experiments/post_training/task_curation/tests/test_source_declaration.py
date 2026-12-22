@@ -16,8 +16,48 @@ from finestore.rl.curation import (
 from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo, SourceOrigin
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identity over pinned payloads"}
+
+RESOLVED_TASK_TROVE_POINTERS = {
+    # Pointer -> (terminal status, text its notes must carry)
+    "TaskTrove:AweAI-Team__CalibForge": ("Excluded", "TaskTrove:smartie-calibforge-rebuilt-v1"),
+    "TaskTrove:smartie-calibforge-admitted": ("Deprecated", "TaskTrove:smartie-calibforge-rebuilt-v1"),
+    "TaskTrove:smartie-swesmith-staged-v1": ("Excluded", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
+    "TaskTrove:smartie-swesmith-staged-v2": ("Excluded", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__code": ("Excluded", "FWeindel:validated-tasks/mimo_v1"),
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__cyber": ("Excluded", "separate operating-system users"),
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__webdev": ("Excluded", "scalar verifier exits 1"),
+}
+"""TaskTrove pointers resolved to their converted source or a reviewed exclusion."""
+
+SERVED_SUCCESSORS = {
+    "TaskTrove:AweAI-Team__CalibForge": "TaskTrove:smartie-calibforge-rebuilt-v1",
+    "TaskTrove:smartie-calibforge-admitted": "TaskTrove:smartie-calibforge-rebuilt-v1",
+    "TaskTrove:smartie-swesmith-staged-v1": "TaskTrove:laion__swesmith-oracle-filtered-v2",
+    "TaskTrove:smartie-swesmith-staged-v2": "TaskTrove:laion__swesmith-oracle-filtered-v2",
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__code": "FWeindel:validated-tasks/mimo_v1",
+}
+"""Pointers whose population a declared, Available source converts."""
+
+
+def test_a_resolved_pointer_is_terminal_names_its_successor_and_is_not_runnable():
+    """No TaskTrove pointer is left unconverted: each says what serves its population, or why nothing can."""
+    sources = all_sources()
+    runnable_sources_by_id = runnable_sources()
+    runnable = {source.info.id for source in runnable_sources_by_id.values()}
+    for source_id, (status, reason) in RESOLVED_TASK_TROVE_POINTERS.items():
+        declaration = sources[source_id].declaration
+        assert declaration.pipeline is None, source_id
+        assert declaration.status == status, source_id
+        assert reason in declaration.notes, source_id
+        assert source_id not in runnable, source_id
+    for pointer, successor in SERVED_SUCCESSORS.items():
+        assert successor in sources[pointer].declaration.notes, pointer
+        served = sources[successor]
+        assert served.declaration.status == "Available", successor
+        assert served.name in runnable_sources_by_id, successor
 
 
 def test_non_agentic_sources_are_daytona_safe_without_an_authored_value():
