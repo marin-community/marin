@@ -29,6 +29,9 @@ import yaml
 from experiments.post_training.task_curation.datasets.structeval_paths import path_exists
 
 BEGIN_END = re.compile(r"<\|BEGIN_CODE\|\>[ \t]*\n?(?P<payload1>.*?)(?:<\|END_CODE\|\>|$)", re.DOTALL | re.IGNORECASE)
+CONFIG_PATH = Path("/tests/config.json")
+ANSWER_PATH = Path("/app/answer.txt")
+"""Where the grading sandbox mounts the shipped config and the candidate's reply."""
 
 
 def fence_pattern(output_type: str) -> re.Pattern:
@@ -50,7 +53,9 @@ def extract_code(text: str, output_type: str) -> str:
     # Interpolating .pattern drops the compiled flags; the official always searches DOTALL|IGNORECASE.
     match = re.search(f"(?:{BEGIN_END.pattern})|(?:{fence.pattern})", text, re.DOTALL | re.IGNORECASE)
     if match:
-        code = (match.group("payload1") or match.group("payload2")).strip()
+        # An empty marker payload has no fenced alternative in the same match; it is an unparseable
+        # answer, which scores zero, rather than a harness defect.
+        code = (match.group("payload1") or match.group("payload2") or "").strip()
     else:
         code = text.strip()
     # The official re-runs the fence search and lets a fenced block override the marker payload.
@@ -86,8 +91,8 @@ def load_structure(code: str, output_type: str):
 
 
 def main() -> None:
-    config = json.loads(Path("/tests/config.json").read_text())
-    answer = Path("/app/answer.txt").read_text()
+    config = json.loads(CONFIG_PATH.read_text())
+    answer = ANSWER_PATH.read_text()
     output_type = str(config["output_type"]).lower()
     metrics = config["raw_output_metric"]
     assert isinstance(metrics, list) and metrics, "the shipped metric list must be nonempty"

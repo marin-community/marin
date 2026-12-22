@@ -10,8 +10,8 @@ from taskcompendium.models import StatedFormat
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets import dolci_precise_if, ifbench, structeval
-from experiments.post_training.task_curation.sources import all_sources
+from experiments.post_training.task_curation.datasets import dolci_precise_if, ifbench, structeval, structeval_grade
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
 
 STRUCTEVAL_ROW = {
@@ -94,10 +94,11 @@ def test_ifbench_fails_closed_on_unresolvable_or_unsupported_instructions(bundle
     ],
 )
 def test_the_declaration_serves_from_the_catalog(source_id, name, version):
-    """Each ported declaration reaches the registry under its served identity."""
+    """Each ported declaration is selectable for a run under its served identity."""
     source = all_sources()[source_id]
-    assert (source.name, source.version) == (name, version)
+    assert (source.config.name, source.config.version) == (name, version)
     assert source.declaration.status == "Available"
+    assert runnable_sources()[source.name].declaration.id == source_id
 
 
 def test_dolci_declares_every_published_train_shard():
@@ -115,3 +116,27 @@ def test_ifbench_declares_the_pinned_training_split():
     assert source.dataset.name == "allenai/IF_multi_constraints_upto5"
     assert source.dataset.revision == ifbench.REVISION
     assert source.files == ifbench.FILES
+
+
+def grade_structeval(tmp_path, monkeypatch, capsys, answer: str) -> float:
+    """Run the shipped StructEval grader over a reply and return the reward it prints."""
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"output_type": "json", "raw_output_metric": ["a.b"]}))
+    reply = tmp_path / "answer.txt"
+    reply.write_text(answer)
+    monkeypatch.setattr(structeval_grade, "CONFIG_PATH", config)
+    monkeypatch.setattr(structeval_grade, "ANSWER_PATH", reply)
+    structeval_grade.main()
+    return float(capsys.readouterr().out)
+
+
+def test_a_structeval_reply_with_an_empty_code_marker_scores_zero(tmp_path, monkeypatch, capsys):
+    """An empty envelope is an unparseable answer, which the harness scores instead of failing."""
+    assert grade_structeval(tmp_path, monkeypatch, capsys, "<|BEGIN_CODE|>\n<|END_CODE|>\n") == 0.0
+
+
+def test_a_structeval_fence_after_an_empty_marker_still_decides_the_answer(tmp_path, monkeypatch, capsys):
+    """The official fence override applies when an empty marker block precedes the answer."""
+    answer = '<|BEGIN_CODE|>\n<|END_CODE|>\n```json\n{"a": {"b": 1}}\n```\n'
+
+    assert grade_structeval(tmp_path, monkeypatch, capsys, answer) == 1.0
