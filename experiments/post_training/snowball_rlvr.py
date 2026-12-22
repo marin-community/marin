@@ -28,7 +28,8 @@ DEFAULT_RLVR_TASKS = "arm-a-rlvr@2026.12.22.1"
 # #115 structure-closure sidecar + approved Step 5 optimizations:
 # - reasoning_span.penalty=0.0: mandatory when closure_compiler owns unclosed spans (reward_shaping.py:199).
 # - output_projection_chunk_size=1024: cuts peak logit memory on 102k-window packed sequences (numerically identical).
-# - apply_overlong_filtering=True: avoids penalizing valid long trajectories on Pi context overflows (#12724).
+# - Keep apply_overlong_filtering=False (inherited from _TRAIN_LONG_AGENTIC): overlong filtering zeroes loss_mask
+#   on truncated rollouts, which conflicts with closure_compiler charging unclosed spans on sampled tokens.
 SNOWBALL_RLVR_PATCH = RecipePatch(
     trainer=sections.Trainer(
         project_name="snowball-arm-a-rlvr",
@@ -37,7 +38,6 @@ SNOWBALL_RLVR_PATCH = RecipePatch(
         ),
     ),
     generator=sections.Generator(
-        apply_overlong_filtering=True,
         trajectory_reward_shaping=sections.TrajectoryRewardShaping(
             enabled=True,
             reasoning_span=sections.ReasoningSpan(penalty=0.0, target="marker"),
