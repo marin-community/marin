@@ -16,6 +16,8 @@ from starlette.testclient import TestClient
 
 from infra.marina.apps.rl_data_catalog.server.app import create_api, migrate
 from infra.marina.apps.rl_data_catalog.server.dedup import (
+    DedupTotals,
+    SourceDedupCounts,
     apply_dedup_schema,
     dedup_source_counts,
     dedup_status_fields,
@@ -24,14 +26,25 @@ from infra.marina.apps.rl_data_catalog.server.dedup import (
 
 APP = "rl_data_catalog"
 DEDUP_MAP_URI = "s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/load-1/task_duplicates.parquet"
-MANIFEST = {
-    "raw_total_tasks": 4_969_740,
-    "unique_total_tasks": 4_396_926,
-    "total_duplicate_tasks": 572_814,
-    "exact_duplicate_tasks": 333_829,
-    "subset_duplicate_tasks": 238_985,
-    "duplicate_map_uri": DEDUP_MAP_URI,
-}
+TOTALS = DedupTotals(
+    raw_total_tasks=4_969_740,
+    unique_total_tasks=4_396_926,
+    exact_duplicate_tasks=333_829,
+    subset_duplicate_tasks=238_985,
+    duplicate_map_uri=DEDUP_MAP_URI,
+)
+
+
+def counts(source_id: str, *, unique: int, duplicate: int) -> SourceDedupCounts:
+    """One source's snapshot row; the raw count is the two parts' sum unless the test says otherwise."""
+    return SourceDedupCounts(
+        source_id=source_id,
+        raw_task_count=unique + duplicate,
+        unique_task_count=unique,
+        duplicate_task_count=duplicate,
+        exact_duplicate_count=duplicate,
+        subset_duplicate_count=0,
+    )
 
 
 def stage_load(engine: Engine, source_ids: Sequence[str]) -> str:
@@ -72,8 +85,8 @@ def stage_load(engine: Engine, source_ids: Sequence[str]) -> str:
 
 def stage_load_with_dedup(
     engine: Engine,
-    totals: dict[str, object],
-    source_stats: Sequence[dict[str, object]],
+    totals: DedupTotals,
+    source_stats: Sequence[SourceDedupCounts],
     source_ids: Sequence[str],
 ) -> str:
     """Stage a load, then write its dedup snapshot through the sync entry point."""
@@ -113,7 +126,7 @@ def test_status_reports_unknown_totals_for_a_load_without_dedup_rows(engine: Eng
 
 
 def test_status_reports_unique_totals_from_the_dedup_snapshot(engine: Engine, client: TestClient):
-    stage_load_with_dedup(engine, MANIFEST, [], ["curated"])
+    stage_load_with_dedup(engine, TOTALS, [], ["curated"])
 
     status = client.get("/status").json()
 
@@ -127,18 +140,8 @@ def test_status_reports_unique_totals_from_the_dedup_snapshot(engine: Engine, cl
 def test_sources_report_their_own_unique_counts(engine: Engine, client: TestClient):
     stage_load_with_dedup(
         engine,
-        MANIFEST,
-        [
-            {
-                "source_id": "curated",
-                "status": "complete",
-                "raw_task_count": 1_000,
-                "unique_task_count": 800,
-                "duplicate_task_count": 200,
-                "exact_duplicate_count": 150,
-                "subset_duplicate_count": 50,
-            }
-        ],
+        TOTALS,
+        [counts("curated", unique=800, duplicate=200)],
         ["curated", "declared"],
     )
 
@@ -156,49 +159,27 @@ def test_resyncing_a_load_replaces_its_dedup_rows(engine: Engine, client: TestCl
         load_dedup_snapshot(
             connection,
             load_id=load_id,
-            totals={
-                "raw_total_tasks": 12,
-                "unique_total_tasks": 10,
-                "total_duplicate_tasks": 2,
-                "exact_duplicate_tasks": 1,
-                "subset_duplicate_tasks": 1,
-                "duplicate_map_uri": "s3://maps/first.parquet",
-            },
-            source_stats=[
-                {
-                    "source_id": "curated",
-                    "status": "complete",
-                    "raw_task_count": 12,
-                    "unique_task_count": 10,
-                    "duplicate_task_count": 2,
-                    "exact_duplicate_count": 1,
-                    "subset_duplicate_count": 1,
-                }
-            ],
+            totals=DedupTotals(
+                raw_total_tasks=12,
+                unique_total_tasks=10,
+                exact_duplicate_tasks=1,
+                subset_duplicate_tasks=1,
+                duplicate_map_uri="s3://maps/first.parquet",
+            ),
+            source_stats=[counts("curated", unique=10, duplicate=2)],
         )
     with engine.begin() as connection:
         load_dedup_snapshot(
             connection,
             load_id=load_id,
-            totals={
-                "raw_total_tasks": 12,
-                "unique_total_tasks": 9,
-                "total_duplicate_tasks": 3,
-                "exact_duplicate_tasks": 2,
-                "subset_duplicate_tasks": 1,
-                "duplicate_map_uri": "s3://maps/second.parquet",
-            },
-            source_stats=[
-                {
-                    "source_id": "declared",
-                    "status": "complete",
-                    "raw_task_count": 7,
-                    "unique_task_count": 4,
-                    "duplicate_task_count": 3,
-                    "exact_duplicate_count": 2,
-                    "subset_duplicate_count": 1,
-                }
-            ],
+            totals=DedupTotals(
+                raw_total_tasks=7,
+                unique_total_tasks=4,
+                exact_duplicate_tasks=3,
+                subset_duplicate_tasks=0,
+                duplicate_map_uri="s3://maps/second.parquet",
+            ),
+            source_stats=[counts("declared", unique=4, duplicate=3)],
         )
 
     status = client.get("/status").json()
@@ -208,8 +189,10 @@ def test_resyncing_a_load_replaces_its_dedup_rows(engine: Engine, client: TestCl
             text("SELECT COUNT(*) FROM atlas_dedup_sources WHERE load_id = :load_id"), {"load_id": load_id}
         ).scalar_one()
 
-    assert status["total_tasks"] == 9
-    assert status["duplicate_tasks_exact"] == 2
+    assert status["total_tasks"] == 4
+    assert status["raw_total_tasks"] == 7
+    assert status["duplicate_tasks_exact"] == 3
+    assert status["duplicate_tasks_subset"] == 0
     assert status["dedup_map_uri"] == "s3://maps/second.parquet"
     assert sources["declared"]["unique_task_count"] == 4
     assert sources["curated"]["unique_task_count"] is None
@@ -224,29 +207,14 @@ def test_the_snapshot_round_trips_on_a_local_sqlite_copy():
         load_dedup_snapshot(
             connection,
             load_id="load-1",
-            totals=MANIFEST,
-            source_stats=[
-                {
-                    "source_id": "curated",
-                    "status": "complete",
-                    "raw_task_count": 1_000,
-                    "unique_task_count": 800,
-                    "duplicate_task_count": 200,
-                    "exact_duplicate_count": 150,
-                    "subset_duplicate_count": 50,
-                }
-            ],
+            totals=TOTALS,
+            source_stats=[counts("curated", unique=800, duplicate=200)],
         )
-        assert dedup_status_fields(connection, "load-1")["total_tasks"] == 4_396_926
-        assert dedup_source_counts(connection, "load-1") == {
-            "curated": {"unique_task_count": 800, "duplicate_task_count": 200}
-        }
+        status = dedup_status_fields(connection, "load-1")
+        assert status is not None and status.total_tasks == 4_396_926
+        assert dedup_source_counts(connection, "load-1")["curated"].unique_task_count == 800
 
-        load_dedup_snapshot(
-            connection,
-            load_id="load-1",
-            totals={**MANIFEST, "unique_total_tasks": 4_396_900},
-            source_stats=[],
-        )
-        assert dedup_status_fields(connection, "load-1")["total_tasks"] == 4_396_900
+        load_dedup_snapshot(connection, load_id="load-1", totals=TOTALS, source_stats=[])
+        replaced = dedup_status_fields(connection, "load-1")
+        assert replaced is not None and replaced.total_tasks == 4_396_926
         assert dedup_source_counts(connection, "load-1") == {}

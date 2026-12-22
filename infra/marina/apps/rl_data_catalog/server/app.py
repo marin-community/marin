@@ -14,7 +14,12 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from .curriculum import register_curriculum_routes, source_coverage
-from .dedup import DEDUP_STATUS_FIELDS, apply_dedup_schema, dedup_source_counts, dedup_status_fields
+from .dedup import (
+    DEDUP_STATUS_FIELDS,
+    apply_dedup_schema,
+    dedup_source_counts,
+    dedup_status_fields,
+)
 from .schema import SCHEMA_SQL
 
 
@@ -141,13 +146,13 @@ def create_api(services: AppletServices) -> FastAPI:
             ).mappings()
             inventory = []
             for row in rows:
-                counts = dedup_counts.get(row["id"], {})
+                counts = dedup_counts.get(row["id"])
                 inventory.append(
                     {
                         **row["declaration"],
                         "task_count": row["task_count"],
-                        "unique_task_count": counts.get("unique_task_count"),
-                        "duplicate_task_count": counts.get("duplicate_task_count"),
+                        "unique_task_count": counts.unique_task_count if counts is not None else None,
+                        "duplicate_task_count": counts.duplicate_task_count if counts is not None else None,
                         "curation": row["curation"],
                         "coverage": coverage.get(row["id"]),
                         "assessment": {
@@ -181,8 +186,7 @@ def create_api(services: AppletServices) -> FastAPI:
             "created_at": metadata["created_at"],
             "synced_at": metadata["loaded_at"],
             # A load synced before cross-source dedup has no totals; report them as unknown.
-            **dict.fromkeys(DEDUP_STATUS_FIELDS),
-            **dedup,
+            **(dedup.to_json() if dedup is not None else dict.fromkeys(DEDUP_STATUS_FIELDS)),
         }
 
     @api.get("/assessment")
