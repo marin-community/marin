@@ -22,6 +22,7 @@ from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.models import NoGrader
 
 POOL_COLUMNS = [
+    "POOL_TASK_KEY",
     "TASK",
     "SOURCE",
     "MODEL",
@@ -48,8 +49,11 @@ IMAGE_ENVIRONMENT = {
 }
 
 
-def pool_row(task_id: str, *, environment: object = "", files: object = "", harness: str = "") -> dict:
+def pool_row(
+    task_id: str, *, environment: object = "", files: object = "", harness: str = "", task_key: str | None = None
+) -> dict:
     return {
+        "POOL_TASK_KEY": task_key or task_id,
         "TASK": f"Question for {task_id}",
         "SOURCE": "fixture/source",
         "MODEL": "",
@@ -72,7 +76,14 @@ def write_pool(path: Path, rows: list[dict]) -> str:
     return str(path)
 
 
-def shard(pool: str, task_ids: tuple[str, ...], *, agentic: bool = False, harness: str = "chat") -> shards.ShardRow:
+def shard(
+    pool: str,
+    task_keys: tuple[str, ...],
+    *,
+    task_ids: tuple[str, ...] | None = None,
+    agentic: bool = False,
+    harness: str = "chat",
+) -> shards.ShardRow:
     return shards.ShardRow(
         shard_id="fixture-source-1",
         source="fixture/source",
@@ -83,7 +94,8 @@ def shard(pool: str, task_ids: tuple[str, ...], *, agentic: bool = False, harnes
         region="rno2a",
         agentic=agentic,
         harness=harness,
-        task_ids=task_ids,
+        task_ids=task_ids or task_keys,
+        task_keys=task_keys,
         atlas_source_id="atlas-fixture",
         license_lineage='{"verdict": "permitted"}',
         sandbox_org="data" if agentic else None,
@@ -188,9 +200,9 @@ def test_a_chat_task_carries_no_environment(tmp_path):
 def test_shard_corpus_round_trips_through_the_published_reader(tmp_path):
     pool = write_pool(tmp_path / "pool.parquet", [pool_row("fixture:a"), pool_row("fixture:b")])
     fixture = shard(pool, ("fixture:a", "fixture:b"))
-    rows = shards.read_seed_rows(pool, fixture.task_ids)
+    rows = shards.read_seed_rows(pool, fixture.task_keys)
     config = run_config()
-    cases = shards.build_cases(fixture, rows, config=config, task_ids=fixture.task_ids)
+    cases = shards.build_cases(fixture, rows, config=config, task_keys=fixture.task_keys)
     protocol = shards.shard_protocol(fixture)
     root = str(tmp_path / "corpus")
 
@@ -202,7 +214,7 @@ def test_shard_corpus_round_trips_through_the_published_reader(tmp_path):
     assert [case.task.id for case in loaded] == ["fixture:a", "fixture:b"]
     assert [case.item.operation.kind for case in loaded] == ["text_generation", "text_generation"]
     assert shards.shard_corpus(root, cases, protocol, shard=fixture) == root
-    other = shards.build_cases(fixture, rows, config=config, task_ids=["fixture:a"])
+    other = shards.build_cases(fixture, rows, config=config, task_keys=["fixture:a"])
     with pytest.raises(ValueError, match="different task set"):
         shards.shard_corpus(root, other, protocol, shard=fixture)
 
@@ -210,11 +222,11 @@ def test_shard_corpus_round_trips_through_the_published_reader(tmp_path):
 def test_written_task_ids_exclude_infrastructure_failures(tmp_path):
     path = str(tmp_path / "shard.parquet")
     rows = [
-        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "task_id": "a", "outcome": "graded"},
-        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "task_id": "b", "outcome": "infra_error"},
-        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "task_id": "c", "outcome": "unavailable"},
-        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "task_id": "d", "outcome": "invalid_task"},
-        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "task_id": "e", "outcome": "submission_failure"},
+        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "pool_task_key": "a", "outcome": "graded"},
+        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "pool_task_key": "b", "outcome": "infra_error"},
+        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "pool_task_key": "c", "outcome": "unavailable"},
+        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "pool_task_key": "d", "outcome": "invalid_task"},
+        {**dict.fromkeys(shards.ROLLOUT_COLUMN_NAMES), "pool_task_key": "e", "outcome": "submission_failure"},
     ]
     pq.write_table(pa.Table.from_pylist(rows, schema=shards.ROLLOUT_SCHEMA), path)
 
@@ -249,6 +261,8 @@ def test_a_rollout_row_measures_the_attempt(tmp_path):
     assert row["wall_seconds"] == 12.5
     assert (row["error_class"], row["outcome"]) == (None, "graded")
     assert json.loads(row["transcript"])[1] == {"role": "assistant", "content": "hello"}
+    assert row["task_id"] == "fixture:a"
+    assert row["pool_task_key"] == "fixture:a"
     assert row["task_license"] == "cc-by-4.0"
     assert row["teacher_repo"] == "fixture/teacher-repo"
     assert row["shard_id"] == "fixture-source-1"
@@ -305,6 +319,27 @@ async def test_a_text_shard_writes_its_parquet_and_skips_written_ids(tmp_path):
 
     assert len(list(ReadView(str(archives[0])).iter_rows(ATTEMPTS_TABLE))) == attempts_before
     assert len(pq.read_table(output).to_pylist()) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_shard_for_another_teacher_is_rejected(tmp_path):
+    pool = write_pool(tmp_path / "pool.parquet", [pool_row("fixture:a")])
+    fixture = shard(pool, ("fixture:a",))
+    base = run_config()
+    other = base.model_copy(update={"model": base.model.model_copy(update={"name": "other-teacher"})})
+
+    async with ShellboxContext(()) as machines:
+        with pytest.raises(ValueError, match="names teacher"):
+            await shards.run_shard(
+                fixture,
+                corpus_root=str(tmp_path / "corpus"),
+                archive_root=str(tmp_path / "archive"),
+                rollout_parquet=str(tmp_path / "out.parquet"),
+                config=other,
+                model=constant_reply,
+                machines=machines,
+                completion_model=constant_reply,
+            )
 
 
 def test_the_rollout_summary_reports_lengths_and_failure_rate():

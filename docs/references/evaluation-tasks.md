@@ -399,6 +399,10 @@ teacher's repository, revision and license and the pool it selects from; `ShardR
 `marin.rollouts.shards` is the authoritative field list. Each task's text, environment, harness and
 license come from its pool row, so a shard cannot drift from the pool.
 
+A pool's task id repeats across rows of one source, so a row also carries `task_keys`: the pool's
+unique `POOL_TASK_KEY` of each task id, in the same order. The key is the shard's resume and coverage
+identity, and the rollout table keeps both the pool's `task_id` and its `pool_task_key`.
+
 ```bash
 uv run --package marin-core --group test python -m marin.rollouts.shards \
   --shard SHARD_ID --manifest MANIFEST.parquet \
@@ -418,8 +422,9 @@ grading runs in a later pass; the pool's grading terms stay in the task's grader
 The driver publishes the shard once as an immutable corpus under `--corpus-root` and runs it into a
 FineStore archive under `--archive-root`, both named by a digest of the shard's tasks, protocol, model
 and rollout settings. A rerun reuses both, and the archive keeps every finished attempt. The parquet
-holds the plan's rollout columns plus `outcome`; task ids whose rows record `infra_error` or
-`unavailable` stay pending, so a later shard retries them instead of scoring them zero. The parquet is
+holds the plan's rollout columns plus `pool_task_key` and `outcome`; task keys whose rows record
+`infra_error` or `unavailable` stay pending, so a later shard retries them instead of scoring them
+zero. The parquet is
 replaced from a staged object after each run and merged over the rows it already holds.
 
 ## Regrade stored model responses

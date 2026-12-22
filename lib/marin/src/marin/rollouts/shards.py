@@ -113,6 +113,7 @@ SHARD_METRIC = "score"
 # The rollout table's columns, in the plan's order.
 ROLLOUT_COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
     ("task_id", pa.string()),
+    ("pool_task_key", pa.string()),
     ("source", pa.string()),
     ("atlas_source_id", pa.string()),
     ("task_license", pa.string()),
@@ -141,9 +142,11 @@ ROLLOUT_COLUMN_NAMES = tuple(name for name, _ in ROLLOUT_COLUMNS)
 
 
 class ShardRow(BaseModel):
-    """One manifest row: a source, a teacher and the task ids assigned to that pair.
+    """One manifest row: a source, a teacher and the tasks assigned to that pair.
 
-    ``task_ids`` hold the pool's ``TASK_ID`` values; every other task field comes from the pool row,
+    ``task_ids`` keep the pool's ``TASK_ID`` values for provenance, and ``task_keys`` hold that row's
+    unique pool key in the same order, which is the shard's resume and coverage identity because a
+    pool's task id repeats across rows of one source. Every other task field comes from the pool row,
     so a shard cannot drift from the pool it selects from.
     """
 
@@ -159,6 +162,7 @@ class ShardRow(BaseModel):
     agentic: bool
     harness: str = Field(min_length=1)
     task_ids: tuple[str, ...] = Field(min_length=1)
+    task_keys: tuple[str, ...] = Field(min_length=1)
     atlas_source_id: str | None = None
     license_lineage: str | None = None
     sandbox_org: str | None = None
@@ -169,8 +173,10 @@ class ShardRow(BaseModel):
     def check_shard(self) -> "ShardRow":
         if ":" in self.shard_id:
             raise ValueError("A shard id must not contain ':', which separates a corpus source row")
-        if len(set(self.task_ids)) != len(self.task_ids):
-            raise ValueError(f"Shard {self.shard_id} repeats a task id")
+        if len(self.task_keys) != len(self.task_ids):
+            raise ValueError(f"Shard {self.shard_id} has a task key for each task id or none")
+        if len(set(self.task_keys)) != len(self.task_keys):
+            raise ValueError(f"Shard {self.shard_id} repeats a task key")
         harnesses = {HARNESS_PI, HARNESS_OPENCODE} if self.agentic else {HARNESS_CHAT}
         if self.harness not in harnesses:
             raise ValueError(f"Shard {self.shard_id} has harness {self.harness!r}, not one of {sorted(harnesses)}")
@@ -192,22 +198,22 @@ def read_shard_manifest(path: str) -> tuple[ShardRow, ...]:
     return rows
 
 
-def read_seed_rows(pool: str, task_ids: Collection[str]) -> dict[str, dict[str, Any]]:
-    """Read the pool rows of ``task_ids``, keyed by task id, and refuse ids the pool does not hold.
+def read_seed_rows(pool: str, task_keys: Collection[str]) -> dict[str, dict[str, Any]]:
+    """Read the pool rows of ``task_keys``, keyed by ``POOL_TASK_KEY``, refusing keys the pool lacks.
 
     The pool is the only source of a task's text, environment, harness and license.
     """
     path = StoragePath(pool)
-    wanted = frozenset(task_ids)
+    wanted = frozenset(task_keys)
     positions: dict[str, int] = {}
-    for position, row in enumerate(parquet_rows(path, columns=("TASK_ID",))):
-        if row["TASK_ID"] in wanted and row["TASK_ID"] not in positions:
-            positions[row["TASK_ID"]] = position
+    for position, row in enumerate(parquet_rows(path, columns=("POOL_TASK_KEY",))):
+        if row["POOL_TASK_KEY"] in wanted and row["POOL_TASK_KEY"] not in positions:
+            positions[row["POOL_TASK_KEY"]] = position
     if missing := wanted - positions.keys():
-        raise KeyError(f"The pool has no row for {len(missing)} task ids, such as {sorted(missing)[:5]}")
-    found = {row["TASK_ID"]: row for row in parquet_rows(path, positions=sorted(positions.values()))}
+        raise KeyError(f"The pool has no row for {len(missing)} task keys, such as {sorted(missing)[:5]}")
+    found = {row["POOL_TASK_KEY"]: row for row in parquet_rows(path, positions=sorted(positions.values()))}
     if missing := wanted - found.keys():
-        raise KeyError(f"The pool's row positions did not yield {len(missing)} task ids")
+        raise KeyError(f"The pool's row positions did not yield {len(missing)} task keys")
     return found
 
 
@@ -217,8 +223,8 @@ def written_task_ids(parquet: str) -> frozenset[str]:
     if not path.exists():
         return frozenset()
 
-    rows = _read_parquet(path, columns=["task_id", "outcome"])
-    return frozenset(row["task_id"] for row in rows if row["outcome"] not in RETRYABLE_OUTCOMES)
+    rows = _read_parquet(path, columns=["pool_task_key", "outcome"])
+    return frozenset(row["pool_task_key"] for row in rows if row["outcome"] not in RETRYABLE_OUTCOMES)
 
 
 def _environment_document(environment: str) -> dict[str, Any]:
@@ -301,7 +307,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         "pool_task_id": row["TASK_ID"],
     }
     return TaskSpec(
-        id=row["TASK_ID"],
+        id=row["POOL_TASK_KEY"],
         source=Source(
             dataset=shard.pool,
             revision=shard.pool_revision,
@@ -512,6 +518,7 @@ def rollout_row(
     error_class = (failure.get("exception_type") or outcome) if retried_in_a_later_shard else None
     return {
         "task_id": row["TASK_ID"],
+        "pool_task_key": row["POOL_TASK_KEY"],
         "source": row["SOURCE"],
         "atlas_source_id": shard.atlas_source_id,
         "task_license": row["LICENSE"],
@@ -554,14 +561,14 @@ def collect_rollout_rows(
         if previous is None or (row["trial"], row["retry"]) > (previous["trial"], previous["retry"]):
             latest[row["task_id"]] = row
     rows = []
-    for task_id in shard.task_ids:
-        attempt = latest.get(task_id)
+    for task_key in shard.task_keys:
+        attempt = latest.get(task_key)
         if attempt is None or not attempt["result_blob"]:
             continue
         blob = reader.read_blob(attempt["result_blob"])
         if blob is None:
             continue
-        rows.append(rollout_row(attempt, json.loads(blob), seed_rows[task_id], shard=shard, run_id=run_id))
+        rows.append(rollout_row(attempt, json.loads(blob), seed_rows[task_key], shard=shard, run_id=run_id))
     return rows
 
 
@@ -616,13 +623,13 @@ def rollout_summary(rows: Sequence[Mapping[str, Any]]) -> RolloutSummary:
 
 
 def shard_identity(
-    shard: ShardRow, task_ids: Collection[str], protocol: EvaluationProtocol, config: EvaluationRunConfig
+    shard: ShardRow, task_keys: Collection[str], protocol: EvaluationProtocol, config: EvaluationRunConfig
 ) -> str:
-    """The digest that names a shard run: its tasks, protocol, model and rollout settings."""
+    """The digest that names a shard run: its task keys, protocol, model and rollout settings."""
     return canonical_sha256(
         {
             "shard": shard.model_dump(mode="json"),
-            "task_ids": sorted(task_ids),
+            "task_keys": sorted(task_keys),
             "protocol": protocol.fingerprint,
             "conversion": SEED_CONVERSION_REVISION,
             "config": config.model_dump(mode="json"),
@@ -635,12 +642,12 @@ def build_cases(
     seed_rows: Mapping[str, Mapping[str, Any]],
     *,
     config: EvaluationRunConfig,
-    task_ids: Sequence[str],
+    task_keys: Sequence[str],
 ) -> list[EvaluationCase]:
     """The shard's cases in manifest order, with corpus source rows ``<shard_id>:<position>``."""
     cases = []
-    for position, task_id in enumerate(task_ids):
-        task = seed_task_spec(seed_rows[task_id], shard=shard, source_row=f"{shard.shard_id}:{position}")
+    for position, task_key in enumerate(task_keys):
+        task = seed_task_spec(seed_rows[task_key], shard=shard, source_row=f"{shard.shard_id}:{position}")
         cases.append(seed_case(task, shard=shard, config=config))
     return cases
 
@@ -663,14 +670,19 @@ async def run_shard(
     A preemption loses only the tasks in flight: the corpus and archive are named by the shard's
     content, so the next run reuses both and ``run_evaluation`` keeps every finished attempt.
     """
-    seed_rows = read_seed_rows(shard.pool, shard.task_ids)
+    if (shard.teacher, shard.teacher_revision) != (config.model.name, config.model.revision):
+        raise ValueError(
+            f"Shard {shard.shard_id} names teacher {shard.teacher}@{shard.teacher_revision}, "
+            f"but the run config serves {config.model.name}@{config.model.revision}"
+        )
+    seed_rows = read_seed_rows(shard.pool, shard.task_keys)
     done = written_task_ids(rollout_parquet)
-    pending = [task_id for task_id in shard.task_ids if task_id not in done]
+    pending = [task_key for task_key in shard.task_keys if task_key not in done]
     if not pending:
-        logger.info("Shard %s is complete: %d tasks written", shard.shard_id, len(shard.task_ids))
+        logger.info("Shard %s is complete: %d tasks written", shard.shard_id, len(shard.task_keys))
         return
     protocol = shard_protocol(shard)
-    cases = build_cases(shard, seed_rows, config=config, task_ids=pending)
+    cases = build_cases(shard, seed_rows, config=config, task_keys=pending)
     identity = shard_identity(shard, pending, protocol, config)
     corpus = shard_corpus(str(StoragePath(corpus_root) / identity), cases, protocol, shard=shard)
     archive = str(StoragePath(archive_root) / identity)
@@ -767,7 +779,7 @@ def main() -> None:
     if arguments.dry_run:
         shard = {row.shard_id: row for row in read_shard_manifest(arguments.manifest)}[arguments.shard]
         done = written_task_ids(arguments.rollout_parquet)
-        written = len([task_id for task_id in shard.task_ids if task_id in done])
+        written = len([task_key for task_key in shard.task_keys if task_key in done])
         counts = {"shard": shard.shard_id, "tasks": len(shard.task_ids), "written": written}
         print(json.dumps({**counts, "pending": counts["tasks"] - counts["written"]}, indent=2))
         return
