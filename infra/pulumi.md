@@ -20,7 +20,7 @@ stacks share `infra/pulumi`, while the shared control plane lives in
   prerequisites (RBAC, reserved NodePools, Kueue, Traefik/cert-manager,
   federation ingress and Cloudflare CNAMEs). Each cluster has a stack with
   configuration in `Pulumi.<cluster>.yaml` (`cw-us-east-02a`, `cw-rno2a`,
-  `cw-us-east-08a`, `cw-us-west-01a`, `cw-us-west-04a`).
+  `cw-us-east-08a`, `cw-us-west-04a`).
 - **[`infra/control-plane`](control-plane/README.md) (`marin-control-plane`)** provisions the shared
   control-plane substrate on `cw-us-east-02a`: tainted Genoa NodePool,
   isolated namespaces and NetworkPolicies, 3-node OpenBao HA + VSO, Raft S3

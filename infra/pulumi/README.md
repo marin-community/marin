@@ -17,7 +17,6 @@ pointer to its Iris config):
 - `cw-us-east-02a`
 - `cw-rno2a`
 - `cw-us-east-08a` (GB200)
-- `cw-us-west-01a` (H100 burst)
 - `cw-us-west-04a` (CI)
 
 All active stacks use the CoreWeave S3 state backend

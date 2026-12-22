@@ -17,8 +17,8 @@ deployment:
     object_storage_endpoint: http://cwlota.com
     # Control-plane priority owned by the cluster substrate stack.
     priority_class_name: iris-system
-    # This spoke has no CPU nodes. Run on the tainted H100 control-plane node with
-    # the controller, not on an H100 job node.
+    # Run on the tainted CPU control-plane node with the controller, not on an
+    # H100 job node.
     node_selector:
       marin.oa.dev/control-plane: "true"
     tolerations:

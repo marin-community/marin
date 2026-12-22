@@ -1,10 +1,12 @@
 # CoreWeave US-WEST-01A cluster (cluster name: cw-us-west-01a).
 #
 # Burst H100 fleet from 2026-12-22 for about six weeks: 39x gd-8xh100ib-i128
-# (8 GPU each, 312 H100 total). CoreWeave does not bill these nodes. The region
-# has no CPU quota, so one H100 node is the tainted control-plane node
-# (`cw-usw01a-control-plane`, made by hand like `cw-rno2a-control-plane`) and the
-# other 38 nodes are the `h100-8x` scale group. Same KubernetesProvider model as
+# (8 GPU each, 312 H100 total). CoreWeave does not bill these nodes. All 39 nodes
+# are the `h100-8x` scale group. The controller and Finelog run on one
+# cd-gp-a192-genoa node, the tainted control-plane NodePool
+# `cw-usw01a-control-plane-cpu` (made by hand like `cw-rno2a-control-plane`).
+# This spoke has no Pulumi stack: its cluster objects were applied with kubectl
+# from a render of infra/pulumi. Same KubernetesProvider model as
 # cw-rno2a: task Pods dispatch directly to the k8s API (Pod-per-task), Kueue
 # gang-admits coscheduled groups, and CoreWeave's cluster autoscaler provisions
 # nodes. See lib/iris/docs/coreweave.md.
@@ -211,8 +213,8 @@ scale_groups:
     worker:
       attributes:
         pool: h100-8x
-    buffer_slices: 38    # the burst nodes are free: keep all 38 job nodes warm
-    max_slices: 38       # 39 in quota; one node is the control-plane node
+    buffer_slices: 39    # the burst nodes are free: keep all 39 nodes warm
+    max_slices: 39       # the H100 quota in US-WEST-01A
     priority: 100
     slice_template:
       num_vms: 1
