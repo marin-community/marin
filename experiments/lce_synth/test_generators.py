@@ -19,7 +19,13 @@ import pytest
 
 from experiments.lce_synth import artifacts, vocab
 from experiments.lce_synth.families import FAMILIES, build_sample, derive_answer
-from experiments.lce_synth.families.base import FamilyContext, band_positions, place_sized
+from experiments.lce_synth.families.base import (
+    FamilyContext,
+    NaturalExcerpt,
+    NaturalPool,
+    band_positions,
+    place_sized,
+)
 from experiments.lce_synth.plan import SamplePlan
 from experiments.lce_synth.text import Turn, UnitFactory, WhitespaceCounter, flatten_turns
 from experiments.lce_synth.verify import verify_sample
@@ -71,6 +77,36 @@ def test_answers_are_derivable_from_the_serialized_manifest(family: str, subfami
     stored = json.loads(json.dumps(plan.manifest()))
 
     assert derive_answer(family, stored["derivation"]) == plan.answer
+
+
+def test_doc_qa_fills_its_budget_from_a_pool_of_short_excerpts() -> None:
+    counter = WhitespaceCounter()
+    # One long excerpt plus many short ones: a needed-count taken from the first
+    # excerpt (the old approach) falls far short of the budget.
+    excerpts = [NaturalExcerpt(doc_id="doc-long", text=" ".join(["word"] * 2_000), tokens=2_000)]
+    excerpts.extend(
+        NaturalExcerpt(doc_id=f"doc-{index}", text=" ".join(["word"] * 100), tokens=100) for index in range(40)
+    )
+    ctx = FamilyContext(
+        factory=UnitFactory(counter),
+        counter=counter,
+        split="train",
+        subject_pool=tuple(vocab.build_subject_pool("train", 20)),
+        natural=NaturalPool(excerpts, "test-pool"),
+    )
+
+    plan = build_sample(
+        family="doc_qa",
+        ctx=ctx,
+        rng=random.Random(7),
+        target_tokens=TEST_TARGET_TOKENS,
+        seed=7,
+        subfamily="field_lookup",
+    )
+
+    rendered = counter.count(flatten_turns(plan.turns))
+    assert 0.9 * TEST_TARGET_TOKENS <= rendered <= 1.07 * TEST_TARGET_TOKENS
+    assert plan.haystack.source == "test-pool"
 
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))

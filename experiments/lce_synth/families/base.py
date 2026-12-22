@@ -60,21 +60,26 @@ class NaturalPool:
         self.excerpts = tuple(excerpts)
         self.source = source
 
-    def pick(self, rng: random.Random, count: int) -> list[NaturalExcerpt]:
-        """``count`` excerpts, avoiding duplicates while the pool allows it."""
-        if count <= len(self.excerpts):
-            return rng.sample(self.excerpts, count)
-        by_doc: dict[str, list[NaturalExcerpt]] = {}
-        for excerpt in self.excerpts:
-            by_doc.setdefault(excerpt.doc_id, []).append(excerpt)
+    def fill(self, rng: random.Random, *, budget_tokens: int) -> list[NaturalExcerpt]:
+        """Excerpts totalling at least ``budget_tokens``, without repeats while the pool allows.
+
+        The excerpt count is derived from the budget, not from one excerpt's length:
+        pools mix paragraphs from a few hundred to a couple of thousand tokens, and a
+        count taken from one sample of them can fall far short of the budget.
+        """
+        if budget_tokens <= 0:
+            raise ValueError("budget_tokens must be positive")
         picked: list[NaturalExcerpt] = []
-        docs = list(by_doc.values())
-        rng.shuffle(docs)
-        while len(picked) < count:
-            for group in docs:
-                if len(picked) >= count:
-                    break
-                picked.append(rng.choice(group))
+        tokens = 0
+        remaining = list(self.excerpts)
+        rng.shuffle(remaining)
+        while tokens < budget_tokens:
+            if not remaining:
+                remaining = list(self.excerpts)
+                rng.shuffle(remaining)
+            excerpt = remaining.pop()
+            picked.append(excerpt)
+            tokens += excerpt.tokens
         return picked
 
 

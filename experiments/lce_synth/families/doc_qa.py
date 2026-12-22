@@ -88,12 +88,9 @@ def _document_chunks(
     tokens = 0
     if ctx.natural is not None:
         # Natural text is the preferred haystack: real prose around a planted appendix.
-        budget_excerpts = max(2, target_tokens // max(1, ctx.natural.excerpts[0].tokens))
-        for excerpt in ctx.natural.pick(rng, budget_excerpts):
+        for excerpt in ctx.natural.fill(rng, budget_tokens=target_tokens):
             chunks.append(excerpt.text)
             tokens += excerpt.tokens
-            if tokens >= target_tokens:
-                break
         provenance = HaystackProvenance(provider=NATURAL_PROVIDER, source=ctx.natural.source, documents=len(chunks))
     else:
         while tokens < target_tokens:
