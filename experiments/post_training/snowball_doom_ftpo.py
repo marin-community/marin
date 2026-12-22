@@ -132,7 +132,7 @@ _MEGATRON_GEOMETRY = MegatronGeometry(
     tensor_model_parallel_size=1,
     pipeline_model_parallel_size=2,
     context_parallel_size=1,
-    expert_model_parallel_size=8,
+    expert_model_parallel_size=16,
     expert_tensor_parallel_size=1,
 )
 
@@ -246,6 +246,7 @@ def _ftpo_config(budget: int, lr: float, *, batch_size: int, cpu_offload: bool) 
                     ftpo=sections.Ftpo(),
                 ),
                 policy=sections.Policy(
+                    megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024),
                     optimizer_config=sections.PolicyOptimizerConfig(
                         optimizer="AdamW",
                         lr=lr,
