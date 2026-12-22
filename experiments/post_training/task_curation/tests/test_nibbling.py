@@ -76,8 +76,6 @@ def test_package_rows_can_be_recorded_as_json(tmp_path):
 @pytest.mark.parametrize("family, held_out", [("ieee_rounding_trap", False), ("optimal_sor_parameter", True)])
 def test_exact_math_places_a_family_in_one_split(tmp_path, family, held_out):
     row = exact_math_row(tmp_path, family=family)
-    selected = [
-        source.config.source.select(row, fixture_context(source.config)) for source in exact_math.sources()
-    ]
+    selected = [source.config.source.select(row, fixture_context(source.config)) for source in exact_math.sources()]
 
     assert selected == [not held_out, held_out]
