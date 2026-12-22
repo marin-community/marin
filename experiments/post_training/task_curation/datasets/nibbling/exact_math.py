@@ -26,7 +26,14 @@ from taskcompendium.runtime.resources import resource_bytes
 from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.environments import NIBBLING_EXACT_MATH_GRADER
-from experiments.post_training.task_curation.datasets.nibbling.packages import REPO, REVISION, package_rows, unpack
+from experiments.post_training.task_curation.datasets.nibbling.packages import (
+    BUILD_PATH,
+    REPO,
+    REVISION,
+    UPSTREAM_DATASET,
+    package_rows,
+    unpack,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -110,11 +117,11 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.BASE_LABS,
-                upstream_dataset="nibbling-environments",
+                upstream_dataset=UPSTREAM_DATASET,
                 upstream_name="Nibbling exact-math",
                 subset="exact-math",
                 variant=variant,
-                build_path="Nibbling environments",
+                build_path=BUILD_PATH,
                 family="math-answer",
                 task_format=TaskFormat.HARBOR,
                 tags=("rlvr", "single-turn", "license:apache-2.0"),
