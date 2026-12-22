@@ -308,6 +308,11 @@ def get_score_answer_fn(name):
     with zipfile.ZipFile(wheel_path, "w") as wheel:
         wheel.writestr("reasoning_gym/__init__.py", package)
         wheel.writestr("reasoning_gym/factory.py", factory)
+        # generate.py imports Marin's scorer repairs, which import these two modules of the real wheel.
+        wheel.writestr("reasoning_gym/games/__init__.py", "")
+        wheel.writestr("reasoning_gym/games/rush_hour.py", "BOARD_SIZE = 6\nclass Board: pass\n")
+        wheel.writestr("reasoning_gym/logic/__init__.py", "")
+        wheel.writestr("reasoning_gym/logic/knights_knaves.py", "class KnightsKnavesDataset: pass\n")
     return StoragePath(str(wheel_path))
 
 
