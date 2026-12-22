@@ -353,6 +353,24 @@ def _select_runtime(
     machine_role: str,
     profile: ShellboxAdmissionProfile,
 ) -> MachineRuntimeSpec:
+    runtime = _default_runtime(
+        requirements, required_backend=required_backend, machine_role=machine_role, profile=profile
+    )
+    # A verifier image defaults to offline, but the declaration wins when it names a network policy: a
+    # Harbor package that sets `verifier_internet` lowers to `network=allow`, and a judged grader on that
+    # policy is refused earlier by `_check_placement_and_judge_hygiene`.
+    if requirements.network is None:
+        return runtime
+    return runtime.model_copy(update={"network": requirements.network})
+
+
+def _default_runtime(
+    requirements: MachineRequirements,
+    *,
+    required_backend: Backend | None,
+    machine_role: str,
+    profile: ShellboxAdmissionProfile,
+) -> MachineRuntimeSpec:
     if required_backend is not None and required_backend in profile.runtime_by_backend:
         return profile.runtime_by_backend[required_backend]
     if requirements.docker_image is not None or requirements.docker_build is not None:
