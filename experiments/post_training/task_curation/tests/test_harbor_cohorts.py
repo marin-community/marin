@@ -92,9 +92,7 @@ def cohort_row(source) -> dict:
     """A raw row in the shape the source's own reader and decoder produce for it."""
     if source.config.convert is convert_scale_swe:
         return SCALE_SWE_ROW
-    if source.config.source.read is staged_tar_package_rows:
-        return {"name": "task_000010", "archive": package_row(PACKAGE).data["archive"]}
-    if isinstance(source.config.source, HarborRepoSource):
+    if isinstance(source.config.source, HarborRepoSource) or source.config.source.read is staged_tar_package_rows:
         return {"name": "task_000010", "archive": package_row(PACKAGE).data["archive"]}
     return {"path": "task_000010", "task_binary": package_row(PACKAGE).data["archive"]}
 

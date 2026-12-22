@@ -27,6 +27,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import tomlkit
+from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
@@ -417,7 +418,7 @@ def _rts_upstream() -> RlDataSource[CurationRecipe]:
             origin=SourceOrigin.ZHONGZHI1228,
             upstream_dataset=RTS_UPSTREAM,
             upstream_name="Recursive Task Synthesis validated command-line tasks",
-            upstream_url=f"https://huggingface.co/datasets/{RTS_UPSTREAM}/tree/{RTS_UPSTREAM_REVISION}",
+            upstream_url=huggingface_dataset_url(RTS_UPSTREAM, RTS_UPSTREAM_REVISION),
             family="terminal",
             task_format=TaskFormat.HARBOR,
             build_path="Harbor packages staged from each shard of the pinned repository tars",
