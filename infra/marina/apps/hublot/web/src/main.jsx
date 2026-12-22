@@ -2,6 +2,7 @@ import { Activity, lazy, Suspense, useEffect, useMemo, useRef, useState } from '
 import { createRoot } from 'react-dom/client';
 import { hasRolloutDetail } from './rolloutLinks.js';
 import { LiveStatus, usePoll } from './Live.jsx';
+import { Evidence, WarningList, usePerformance } from './Performance.jsx';
 import { Flow } from './Flow.jsx';
 import { InspectorCard, MetricsProgress } from './Inspector.jsx';
 import { NodeInfo } from './NodeInfo.jsx';
@@ -403,6 +404,8 @@ function App() {
   const [expanded, setExpanded] = useState(false);
   const pendingUpdate = useRef(null);
   const [{ range, since }, setChartWindow] = useState({ range: null });
+  const [focus, setFocus] = useState(null);
+  const [revision, setRevision] = useState(0);
   const [hover, setHover] = useState(null);
   const [point, setPoint] = useState(null);
   const activeCursor = hover ?? point;
@@ -550,6 +553,7 @@ function App() {
     setTimelineRun(null);
     setTimelineError(null);
     setOverview(null);
+    setFocus(null);
     setResolution(null);
     setMetricCache({});
     setMetricErrors({});
@@ -644,6 +648,7 @@ function App() {
       setChecked(Date.now());
       if (next) {
         if (start != null) {
+          if (start < Math.floor(overview.window.to / 60000) * 60000) setRevision((r) => r + 1);
           const earliest = Math.min(pendingUpdate.current ?? start, start);
           pendingUpdate.current = overview.run.inferenceGpus === next.run.inferenceGpus ? earliest : result.window.from;
         }
@@ -776,6 +781,7 @@ function App() {
   }
 
   function selectRange(next) {
+    setFocus(null);
     if (!ended) setPaused(true);
     setHover(null);
     setPoint((current) => current && current.time >= next.from && current.time < next.to ? current : null);
@@ -892,6 +898,16 @@ function App() {
   }
 
   const visibleRange = !paused && !ended && model ? model.window : range;
+  const report = usePerformance(runView === 'overview' ? overview : null, visibleRange,
+    !paused && !ended, revision, readForeground, detailRequest);
+  function chooseWarning(incident) {
+    const times = incident.items.flatMap((item) => item.charts.flatMap((s) => s.data.map((p) => p.t)));
+    const padding = Math.max(minRange, Math.round((incident.to - incident.from) / 10));
+    focusSpan({ start: Math.min(incident.from, ...times) - padding, end: Math.max(incident.to, ...times) + padding });
+    setPoint(null);
+    setInspectorOpen(true);
+    setFocus({ ...incident, previous: focus?.previous ?? visibleRange });
+  }
   const metricsProgress = progressForMetrics();
   return (
     <div className="app">
@@ -981,10 +997,12 @@ function App() {
           refreshing={refresh.busy} error={refresh.error}
           waiting={!model.phases.length && resolved.latest_ms === model.run.start_ms} onPause={() => selectRange(visibleRange)}
           onResume={ended ? null : () => {
+            setFocus(null);
             setPaused(false);
             setPoint(null);
             setChartWindow((current) => sameRange(current.range, model.window) ? current : { range: model.window });
           }}>
+          <WarningList report={report} onChoose={chooseWarning} origin={origin} />
           {model.run.driverReadFailed && <span role="alert">Driver timings unavailable</span>}
           {model.run.phasesOnly && <span>Timeline only</span>}
         </LiveStatus>
@@ -998,7 +1016,7 @@ function App() {
               <h2>Flow</h2>
               <FlowLegend />
             </div>
-            <Flow model={model} availableCards={availableCards} loadingCards={loadingCards} expanded={expanded} setExpanded={setExpanded} selected={selected}
+            <Flow affected={report.affected} model={model} availableCards={availableCards} loadingCards={loadingCards} expanded={expanded} setExpanded={setExpanded} selected={selected}
               onInspect={inspect} onInfo={setInfoNode} range={visibleRange} cursor={cursor} resizing={resizing} />
             <div className="flow-foot">
               <span>{cursor === null ? 'Latest point in view' : 'At ' + elapsed(cursor, origin) + ' elapsed'}</span>
@@ -1040,15 +1058,22 @@ function App() {
               </button>
             </div>
             <div id="inspector-charts" className="inspect-stack" data-testid="chart-stack" hidden={!inspectorOpen}>
-              {!chartOrder.length && <p className="inspector-empty">Select a node or stream on the graph.</p>}
+              {focus && <Evidence run={model.run.id} read={readForeground} focus={focus} origin={origin} range={visibleRange} cursor={cursor}
+                setHover={setHover} onPoint={setPoint} available={availableCards}
+                back={() => selectRange(focus.previous)} inspect={(item) => {
+                  if (item.node === 'inference') setInferenceUnit(item.unit);
+                  inspect(item.node);
+                  requestAnimationFrame(() => cardRefs.current.get(item.node)?.scrollIntoView({ block: 'nearest' }));
+                }} />}
+              {!focus && !chartOrder.length && <p className="inspector-empty">Select a node or stream. Pin a chart to keep it while you compare others.</p>}
               {chartOrder.map((id) => {
                 const detail = detailForCard(id);
                 return <InspectorCard key={id} id={id} edge={edgeMap.get(id)}
                   model={inspectorModel} availableCards={availableCards} range={visibleRange} origin={origin} hover={hover} setHover={setHover}
                   detail={detail} metricsProgress={metricsProgress} onSelectUnit={setInferenceUnit}
                   onLoadDetail={() => loadDetail(detail.card)} onRetryMetrics={() => retryMetrics(detail.key)}
-                  cursor={activeCursor} point={point?.id === id ? point : null} onPoint={(next) => { if (next) selectRange(visibleRange); setPoint(next); }} onInspect={inspect}
-                  onPin={(pin) => setPins((current) => current.includes(pin) ? current : [...current, pin])}
+                  cursor={activeCursor} point={point?.id === id ? point : null} onPoint={(next) => { if (next && !focus) selectRange(visibleRange); setPoint(next); }} onInspect={inspect}
+                  onPin={(pin) => { setSelected(pin); setPins((current) => current.includes(pin) ? current.filter((p) => p !== pin) : [...current, pin]); }}
                   onClose={closeCard} onMove={moveCard} onFocusSpan={focusSpan}
                   onBuffer={() => navigate(runViewLink(model.run.id, date, 'buffer', navigation.commitId))}
                   pinned={pins.includes(id)} pinIndex={pins.indexOf(id)} pinCount={pins.length}

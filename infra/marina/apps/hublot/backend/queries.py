@@ -173,6 +173,16 @@ def lifecycle_sql(run: str, search: Window) -> str:
 def activity_sql(run: str, search: Window, after_seq: int = 0) -> str:
     """Find new records by ingestion order, including late completions and corrections."""
     markers = {CONFIG_EVENT, CAPACITY_EVENT, *OVERVIEW_NAMES, _ROLLOUT_CALL, ROLLOUT_GROUP_EVENT}
+    markers.update(
+        {
+            "rollout_buffer_snapshot",
+            "rollout_group_disposition",
+            "prefix_cache_hits_total",
+            "prefix_cache_queries_total",
+            "num_preemptions_total",
+            "request_generation_tokens_sum",
+        }
+    )
     for group in DETAIL_NAMES.values():
         markers.update(group)
     names = _names(tuple(sorted(markers)))

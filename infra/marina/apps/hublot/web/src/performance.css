@@ -1,0 +1,73 @@
+.stage-warning {
+  position: absolute;
+  left: -7px;
+  top: -7px;
+  width: 21px;
+  line-height: 19px;
+  font-weight: 800;
+  text-align: center;
+  color: #843c0d;
+  border: 1px solid #cf8035;
+  background: #fff0d4;
+  border-radius: 50%;
+  z-index: 1;
+}
+.performance-menu summary {
+  cursor: pointer;
+  padding: 5px 9px;
+  border-radius: 5px;
+  font-weight: 600;
+}
+.performance-menu .has-warnings { background: #fff0d4; color: #843c0d; }
+.performance-list {
+  position: absolute;
+  z-index: 12;
+  left: clamp(12px, var(--menu-left, 12px), 100% - min(460px, 93vw) - 12px);
+  margin-top: 5px;
+  width: min(460px, 93vw);
+  padding: 14px;
+  background: white;
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 24px #203f5826;
+  border-radius: 9px;
+  max-height: 60vh;
+  overflow: auto;
+  line-height: 1.5;
+}
+.live-strip .performance-list button {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  text-align: left;
+  margin: 9px 0;
+  padding: 10px;
+  color: #43596a;
+  font-weight: 400;
+}
+.live-strip .performance-list button:hover { border-color: var(--blue); }
+.performance-list b { color: var(--blue); }
+.performance-list p, .performance-evidence p { margin: 5px 0; }
+.performance-list strong, .performance-evidence strong { color: var(--navy); }
+.performance-list button strong { display: block; }
+.performance-evidence {
+  background: white;
+  border: 1px solid var(--line);
+  border-top: 3px solid #d79b42;
+  border-radius: 7px;
+  padding: 12px;
+  font-size: .83rem;
+  line-height: 1.45;
+  color: #43596a;
+}
+.performance-evidence > div:first-child, .evidence-plot > div:not(.time-plot) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.performance-evidence h3 { margin: 0 auto 0 0; color: var(--navy); }
+.performance-evidence button { background: transparent; color: var(--blue); font-weight: 600; padding: 3px; border: 0; }
+.performance-evidence article, .evidence-plot { border-top: 1px solid var(--line); padding-top: 9px; margin-top: 9px; }
+.evidence-plot .time-plot { height: 133px; }
+.evidence-plot strong { margin-left: auto; }
+.evidence-plot i { width: 8px; height: 8px; border-radius: 50%; }
