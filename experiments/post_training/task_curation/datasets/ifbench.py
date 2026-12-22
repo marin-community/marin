@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.script_grader import script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.grade import InvalidTask
@@ -97,7 +97,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         answer_path=DEFAULT_OUTPUT,
     )
     evidence = {key: value for key, value in row.data.items() if key not in {"messages", "ground_truth", "path"}}
-    return conversation_task(row, events=events, package=package, evidence=evidence)
+    # The prompt states the formats the checks read, such as JSON wrapping or a <<title>>.
+    return conversation_task(row, events=events, package=package, evidence=evidence, answer_format=StatedFormat())
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

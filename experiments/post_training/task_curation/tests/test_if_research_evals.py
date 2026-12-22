@@ -6,6 +6,7 @@
 import json
 
 import pytest
+from taskcompendium.models import StatedFormat
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask
 from taskcompendium.runtime.resources import resource_bytes
 
@@ -63,6 +64,7 @@ def test_ifbench_ships_the_verifyit_checks_for_the_row_bundle():
         json.loads(resource_bytes(resource)) for resource in task.resources.verifier if resource.path == "config.json"
     ]
     assert configs == [{"constraints": [{"name": "change_case:english_lowercase", "params": {}}]}]
+    assert isinstance(task.answer_format, StatedFormat)
 
 
 @pytest.mark.parametrize(
