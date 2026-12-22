@@ -210,6 +210,10 @@ class DaytonaStartProber:
                 for index, command in enumerate(
                     setup_commands(target.requirements, spec, timeout=spec.startup_timeout, env=spec.env)
                 ):
+                    if "/setup_files/" in " ".join(command.argv):
+                        # Task resources (e.g. /setup_files/*) are staged per-task during runtime_check,
+                        # not during the deduplicated build_env container start probe.
+                        continue
                     completed = await machine.run(command)
                     if completed.reason == ExitReason.TIMED_OUT:
                         raise TimeoutError("Setup exceeded the declared startup timeout")
