@@ -224,19 +224,6 @@ def key_iterator(key: PRNGKeyArray | int):
         yield subkey
 
 
-def is_inexact_arrayish(x):
-    """
-    Similar to [equinox.is_inexact_array][] but works on anything that has a shape and dtype
-    and the dtype is inexact.
-
-    Specifically, we want to work with [jax.ShapeDtypeStruct][]s, which are not arrays.
-    """
-    if hasattr(x, "shape") and hasattr(x, "dtype"):
-        return jnp.issubdtype(x.dtype, jnp.inexact)
-    else:
-        return False
-
-
 def best_effort_sharding(shape, *, devices=None, mesh=None):
     """Choose a staging sharding across non-replica mesh axes when the shape permits."""
     if hasattr(shape, "shape"):
@@ -248,10 +235,8 @@ def best_effort_sharding(shape, *, devices=None, mesh=None):
     if mesh is None:
         # TODO: we shouldn't be getting a concrete mesh here. Need to fix/remove this whole function
         mesh = get_concrete_mesh()
-        if mesh is not None and mesh.shape == ():
-            mesh = None
 
-    if mesh is None:
+    if mesh is None or mesh.empty:
         device_shape = (len(devices),)
         # we want to shard an array with shape shape across len(devices)
         # each axis in the array has to be divisible by the corresponding axis in device_shape, so
