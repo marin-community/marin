@@ -28,6 +28,10 @@ IAC_STATE_BUCKET_ZONE = "US-EAST-02A"
 OPENBAO_OIDC_ISSUER = "https://openbao.oa.dev/v1/identity/oidc"
 OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:role/{OPENBAO_OIDC_ISSUER}:*"
 IAC_STATE_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
+MARINA_DATA_BUCKET = "marin-us-east-02a"
+MARINA_DATA_PREFIX = "marin/marina-data/*"
+MARINA_PUBLIC_RO_OIDC_ROLE = "cw-marina-public-ro"
+
 IAC_STATE_DENIED_OIDC_ROLES = (
     "cw-task-user",
     "cw-task-belay",
@@ -36,6 +40,8 @@ IAC_STATE_DENIED_OIDC_ROLES = (
     "cw-finelog-hub",
     "cw-finelog-spoke",
     "cw-openbao-backup",
+    "cw-marina",
+    MARINA_PUBLIC_RO_OIDC_ROLE,
 )
 
 # Dedicated CoreWeave S3 bucket holding CloudNativePG Barman base backups and WAL archives.
@@ -44,11 +50,7 @@ IAC_STATE_DENIED_OIDC_ROLES = (
 # grants broad S3 access to every org principal.
 POSTGRES_BACKUPS_BUCKET = "marin-postgres-backups"
 POSTGRES_BACKUPS_BUCKET_ZONE = "US-EAST-02A"
-POSTGRES_BACKUPS_DENIED_OIDC_ROLES = (
-    *IAC_STATE_DENIED_OIDC_ROLES,
-    "cw-marina",
-    "cw-marina-public-ro",
-)
+POSTGRES_BACKUPS_DENIED_OIDC_ROLES = IAC_STATE_DENIED_OIDC_ROLES
 
 # Marin Belay's dedicated CoreWeave user. Iris attaches the submitter's keys to every CoreWeave job, so this
 # principal's access bounds what Belay runs (including agent-written code) can read and write. The organization
@@ -116,7 +118,7 @@ BELAY_READ_PREFIXES = (
 
 
 def coreweave_bucket_policy(bucket_name: str, temp_bucket: str) -> str:
-    """Return organization access, protecting hero checkpoints in the 02a bucket and bounding Belay."""
+    """Return organization access, protecting hero checkpoints, bounding Belay, and confining marina-public-ro reads."""
     statements: list[dict[str, object]] = [
         {
             "Sid": "AllowOrganizationS3Access",
@@ -142,6 +144,21 @@ def coreweave_bucket_policy(bucket_name: str, temp_bucket: str) -> str:
                 "Principal": {"CW": "*"},
                 "Action": list(CHECKPOINT_DELETE_ACTIONS),
                 "Resource": f"arn:aws:s3:::{bucket_name}/{HERO_CHECKPOINT_PREFIX}*",
+            }
+        )
+    if bucket_name == MARINA_DATA_BUCKET:
+        statements.append(
+            {
+                "Sid": "DenyMarinaPublicRoReadsOutsideMarinaData",
+                "Effect": "Deny",
+                "Principal": {"CW": [OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL]},
+                "Action": ["s3:GetObject"],
+                "NotResource": [f"arn:aws:s3:::{MARINA_DATA_BUCKET}/{MARINA_DATA_PREFIX}"],
+                "Condition": {
+                    "StringEquals": {
+                        IAC_STATE_OIDC_ROLE_CLAIM: [MARINA_PUBLIC_RO_OIDC_ROLE],
+                    }
+                },
             }
         )
     statements.extend(belay_bucket_denies(bucket_name, temp_bucket))
