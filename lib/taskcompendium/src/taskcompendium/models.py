@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
-from typing import Annotated, Any, ClassVar, Literal, NoReturn
+from typing import Annotated, Any, ClassVar, Literal, NoReturn, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
@@ -928,6 +928,26 @@ def _upgraded_grader(grader: dict[str, Any]) -> dict[str, Any]:
     return grader
 
 
+_SCRIPT_GRADER_NULLABLE_FIELDS = frozenset(
+    name
+    for name, model_field in ScriptGrader.model_fields.items()
+    if type(None) in get_args(model_field.annotation) or model_field.annotation is Any
+)
+"""Script grader fields whose declared type admits null, so a serialized null is data for them."""
+
+
+def _without_unrepresentable_grader_nulls(grader: dict[str, Any]) -> dict[str, Any]:
+    """Drop an explicit null a script grader carries on a field whose declared type cannot hold it.
+
+    Publishers in a sibling schema serialize fields they left unset as explicit nulls. A null carries
+    no data, so a field the schema declares non-nullable is treated as absent and takes its default.
+    Nullable fields keep their null: ``answer_path: null`` is a grader that reads no answer file.
+    """
+    if grader.get("kind", "script") != "script":
+        return grader
+    return {key: value for key, value in grader.items() if value is not None or key in _SCRIPT_GRADER_NULLABLE_FIELDS}
+
+
 def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema; return others unchanged.
 
@@ -942,15 +962,18 @@ def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
     as explicit nulls. A null carries no data, so the upgrade drops it; a non-null unknown value
     is kept and fails validation rather than silently losing its meaning.
     """
-    if payload.get("schema_version") != UPGRADABLE_SCHEMA_VERSION:
-        return payload
-    payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
+    if payload.get("schema_version") == UPGRADABLE_SCHEMA_VERSION:
+        payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
+        grader = payload.get("grader")
+        payload = {
+            **payload,
+            "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
+            "schema_version": SCHEMA_VERSION,
+        }
     grader = payload.get("grader")
-    return {
-        **payload,
-        "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
-        "schema_version": SCHEMA_VERSION,
-    }
+    if isinstance(grader, dict):
+        payload = {**payload, "grader": _without_unrepresentable_grader_nulls(grader)}
+    return payload
 
 
 class TaskSpec(BaseModel):
