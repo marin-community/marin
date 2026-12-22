@@ -7,10 +7,12 @@ Each receipt carries primary evidence only: the documents a resolution at the de
 ``dataset_id@revision`` fetched, their SHA-256 and the quoted lines the classifier read. The TaskTrove
 entries hold the TaskTrove card evidence fetched at ``open-thoughts/TaskTrove``'s declared revision,
 plus the coordinator decisions already recorded for that exact pin; the workplace entry is the
-receipt resolved for exactly the prepared-image pin its declaration names.
+receipt resolved for exactly the prepared-image pin its declaration names; the rest are the cards,
+README licence sections and licence files served at each declaration's own pin.
 
-Receipts are provenance, never policy: a source whose evidence this file does not cover keeps no
-receipt, and stage 1 fails closed for it.
+`all_sources` binds every receipt here to the declaration with that id, so covering a new source is a
+receipt entry rather than an edit in each dataset family. Receipts are provenance, never policy: a
+source whose evidence this file does not cover keeps no receipt, and stage 1 fails closed for it.
 """
 
 import json

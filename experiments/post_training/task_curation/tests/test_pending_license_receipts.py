@@ -55,3 +55,10 @@ def test_pinned_receipts_permit_the_declared_use(specs):
             spec.intended_use,
             ban=None,
         )
+
+
+def test_every_pinned_receipt_binds_to_its_declaration_without_a_family_edit(specs):
+    """`all_sources` binds each pinned receipt to its declaration, so a new family needs only a receipt."""
+    declared = all_sources()
+    for source_id in PINNED_LICENSE_RECEIPTS:
+        assert declared[source_id].info.license_receipt == PINNED_LICENSE_RECEIPTS[source_id], source_id

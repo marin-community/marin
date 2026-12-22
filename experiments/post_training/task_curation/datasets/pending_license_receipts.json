@@ -1,4 +1,145 @@
 {
+  "HuggingFaceBio:FineDNA/genomeqa": {
+    "bundled_third_party": false,
+    "dataset_id": "HuggingFaceBio/FineDNA",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "license: apache-2.0",
+          "License",
+          "FineDNA is released under the Apache 2.0 license. The mid-training configs are built from third-party sources"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a7cf5f42f5cc1474e9448996e2e610b04606d4c330b16d2d871cc4f5d0f822dd",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/HuggingFaceBio/FineDNA/blob/e918c3649ffc614684d10e46e1eb5ba41170e7f9/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T14:53:07.198286+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "e918c3649ffc614684d10e46e1eb5ba41170e7f9",
+    "source_id": "HuggingFaceBio:FineDNA/genomeqa",
+    "wrapper_chain": []
+  },
+  "Marin:forge-main-remainder-20261207": {
+    "bundled_third_party": false,
+    "dataset_id": "open-athena/forge-main-remainder-candidate-20261207",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "openmdw-1.1"
+        ],
+        "quoted_lines": [
+          "license: openmdw-1.1",
+          "Marin and Open Athena's first-party generated tasks are available under the OpenMDW License Agreement, version 1.1 (OpenMDW-1.1). The LICENSE file contains the complete grant. This repository is the private candidate input for Atlas training qualification."
+        ],
+        "restrictive_terms": false,
+        "sha256": "ae9be146ad20c8eabd0fe69f8dacf4beb65e575b049039a5980eaa453983b0ce",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-athena/forge-main-remainder-candidate-20261207/blob/b2d85dbc6994d7500ee3386189b687f72e4fdcc3/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T14:53:07.307469+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b2d85dbc6994d7500ee3386189b687f72e4fdcc3",
+    "source_id": "Marin:forge-main-remainder-20261207",
+    "wrapper_chain": []
+  },
+  "Marin:taskforge-kimi-rich-20261207": {
+    "bundled_third_party": false,
+    "dataset_id": "open-athena/taskforge-kimi-rich-candidate-20261207",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "openmdw-1.1"
+        ],
+        "quoted_lines": [
+          "license: openmdw-1.1",
+          "Marin and Open Athena's first-party generated tasks are available under the OpenMDW License Agreement, version 1.1 (OpenMDW-1.1). The LICENSE file contains the complete grant. This repository is the private candidate input for Atlas training qualification."
+        ],
+        "restrictive_terms": false,
+        "sha256": "cce536da9389a07b490c29d334ea349bac47e82c0b9b22b774904c0e1962f234",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-athena/taskforge-kimi-rich-candidate-20261207/blob/9cb77048bbada95b72441191648956315815f940/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T14:53:07.421549+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "9cb77048bbada95b72441191648956315815f940",
+    "source_id": "Marin:taskforge-kimi-rich-20261207",
+    "wrapper_chain": []
+  },
+  "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new@repaired-20261213": {
+    "bundled_third_party": false,
+    "dataset_id": "open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "cc-by-4.0"
+        ],
+        "quoted_lines": [
+          "license: cc-by-4.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "6bc153ca1a0946cf73dfc0d36081965feed95175918d87af53990513eec1af88",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1/blob/8f0dd9fff863edca06abc7110a837bab446d0936/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T14:53:07.539649+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "8f0dd9fff863edca06abc7110a837bab446d0936",
+    "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new@repaired-20261213",
+    "wrapper_chain": []
+  },
+  "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1@v2": {
+    "bundled_third_party": false,
+    "dataset_id": "open-athena/atlas-terminal-pivot-oracle-20261115-v1",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "cc-by-4.0"
+        ],
+        "quoted_lines": [
+          "license:",
+          "license_source:",
+          "license_evidence_urls:"
+        ],
+        "restrictive_terms": false,
+        "sha256": "eea4028c22f84e31f8be12936eeead4c3fda5cae454a087768159293af207e85",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/open-athena/atlas-terminal-pivot-oracle-20261115-v1/blob/749601f48a75f03d4068e5d2106ffed706f5fec7/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T14:53:07.707155+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "749601f48a75f03d4068e5d2106ffed706f5fec7",
+    "source_id": "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1@v2",
+    "wrapper_chain": []
+  },
   "Nvidia:Nemotron-RL-agent-workplace_assistant": {
     "bundled_third_party": false,
     "dataset_id": "open-athena/nemotron-workplace-prepared-images-20261125-b-v1",
@@ -71,6 +212,68 @@
     "resolver_version": "atlas-license-v2",
     "revision": "9c2dd9bac71f0c37dc4a5dd0525c4280636b44cd",
     "source_id": "Nvidia:Nemotron-RL-agent-workplace_assistant",
+    "wrapper_chain": []
+  },
+  "PrincetonPLI:Goedel-Prover-V3-train/iter1": {
+    "bundled_third_party": false,
+    "dataset_id": "PrincetonPLI/Goedel-Prover-V3-train",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "cc-by-4.0",
+          "cc-by-sa-4.0",
+          "cc0-1.0"
+        ],
+        "quoted_lines": [
+          "license: cc-by-sa-4.0",
+          "samples removed for licensing (see [License](#license)):",
+          "License"
+        ],
+        "restrictive_terms": false,
+        "sha256": "ee3f7c1aaf765f05f26fdd65784d72720852cc0db741e4fe266322e7c9a0467e",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/PrincetonPLI/Goedel-Prover-V3-train/blob/2205e193110016515f81a5a799e2526910159add/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T14:53:07.854257+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "2205e193110016515f81a5a799e2526910159add",
+    "source_id": "PrincetonPLI:Goedel-Prover-V3-train/iter1",
+    "wrapper_chain": []
+  },
+  "PrincetonPLI:Goedel-Prover-V3-train/iter2": {
+    "bundled_third_party": false,
+    "dataset_id": "PrincetonPLI/Goedel-Prover-V3-train",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "cc-by-4.0",
+          "cc-by-sa-4.0",
+          "cc0-1.0"
+        ],
+        "quoted_lines": [
+          "license: cc-by-sa-4.0",
+          "samples removed for licensing (see [License](#license)):",
+          "License"
+        ],
+        "restrictive_terms": false,
+        "sha256": "ee3f7c1aaf765f05f26fdd65784d72720852cc0db741e4fe266322e7c9a0467e",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/PrincetonPLI/Goedel-Prover-V3-train/blob/2205e193110016515f81a5a799e2526910159add/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T14:53:07.897724+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "2205e193110016515f81a5a799e2526910159add",
+    "source_id": "PrincetonPLI:Goedel-Prover-V3-train/iter2",
     "wrapper_chain": []
   },
   "TaskTrove:DCAgent__code-contests-noblock": {
@@ -688,6 +891,33 @@
     "resolver_version": "atlas-license-v2",
     "revision": "02923004846e4e73862c20962f823a6d05100e7a",
     "source_id": "TaskTrove:laion__wizardlm-orca-v4",
+    "wrapper_chain": []
+  },
+  "timodonnell:bixbench-instruction-following-fixes/train": {
+    "bundled_third_party": false,
+    "dataset_id": "timodonnell/bixbench-instruction-following-fixes",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "readme_license",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "license: apache-2.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "b0227d190fe3131f9fed150aa4576dc445665042865e226102a7a01389e78e44",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/timodonnell/bixbench-instruction-following-fixes/blob/2c3f0114edf9a5d4bae9bc00bc720f24137211dd/README.md"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T14:53:08.046261+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "2c3f0114edf9a5d4bae9bc00bc720f24137211dd",
+    "source_id": "timodonnell:bixbench-instruction-following-fixes/train",
     "wrapper_chain": []
   }
 }
