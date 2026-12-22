@@ -65,7 +65,7 @@ from experiments.post_training.task_curation.embedding import (
 )
 from experiments.post_training.task_curation.local import artifact_prefix, run_local_steps
 from experiments.post_training.task_curation.pipeline import RlDataArtifact
-from experiments.post_training.task_curation.source import CurationPipeline, RlDataSource
+from experiments.post_training.task_curation.source import CurationPipeline, CurationSelection, RlDataSource
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 from experiments.post_training.task_curriculum.catalog_artifact import TASK_CURRICULUM
 
@@ -87,7 +87,7 @@ EMBEDDING_STAGES = (
 
 
 def _selected_sources(sources: tuple[str, ...]) -> dict[str, RlDataSource]:
-    """Select named sources, or training sources when no names are supplied."""
+    """Select named sources, or default training populations when no names are supplied."""
     catalog = runnable_sources()
     unknown = set(sources) - catalog.keys()
     if unknown:
@@ -95,7 +95,11 @@ def _selected_sources(sources: tuple[str, ...]) -> dict[str, RlDataSource]:
     return {
         name: pipeline
         for name, pipeline in catalog.items()
-        if (name in sources if sources else pipeline.declaration.type != "eval")
+        if (
+            name in sources
+            if sources
+            else pipeline.declaration.type != "eval" and pipeline.selection == CurationSelection.DEFAULT
+        )
     }
 
 
