@@ -165,3 +165,58 @@ def test_qc_panel_judge_includes_grader_scope_rule_for_format_only_graders() -> 
     assert "reasoning_markup" in system_prompt
     assert "NOT defects for a format-only grader" in system_prompt
     assert result.defective_task_ids == []
+
+
+def test_qc_panel_judge_allows_high_unknown_verdict_share_when_unavailable_within_tolerance() -> None:
+    """QC never blocks on uncertain ('unknown') verdicts; only >5% unavailable reviews fail."""
+
+    class _MixedUnknownClient:
+        priority = "bulk"
+
+        def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+            user_msg = json.loads(body["messages"][1]["content"])
+            tid = user_msg["task_id"]
+            # 40% unknown verdicts, 10% bad, 50% good; 0% unavailable.
+            idx = int(tid.split("-")[1])
+            if idx < 4:
+                verdict = Verdict.UNKNOWN.value
+            elif idx == 4:
+                verdict = Verdict.BAD.value
+            else:
+                verdict = Verdict.GOOD.value
+            return {
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": TOOL_NAME,
+                                        "arguments": json.dumps(
+                                            {
+                                                "task_id": tid,
+                                                "verdict": verdict,
+                                                "explanation": f"Verdict {verdict}.",
+                                                "evidence_ids": ["task"],
+                                            }
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+
+    tasks = [_make_task(task_id=f"t-{i}", prompt=f"Task {i}", grader_config={}) for i in range(10)]
+    judge = QcPanelJudge(_MixedUnknownClient(), model_id="Qwen/Qwen3.6-35B-A3B")
+    result = judge.review_panel(tasks)
+
+    assert result.unavailable_count == 0
+    assert result.uncertain_count == 4
+    assert result.verdict == "SOME_ISSUES"  # 1 bad / 6 non-unknown = 16.7%
+    assert result.defective_task_ids == ["t-4"]

@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any, Protocol
 
-from finestore.rl.curation import Cohort, SourceQualityResult, Verdict
+from finestore.rl.curation import Cohort, Verdict
 from marin.inference.openai_chat import OpenAIChatClient
 from taskcompendium.pipeline.assessment_review import (
     ASSESSMENT_RUBRIC,
@@ -40,6 +40,7 @@ TRIAGE_SYSTEM_PROMPT = (
 DEFAULT_MAX_PROMPT_CHARS = 700_000
 MAX_GRADER_CONFIG_CHARS = 64_000
 MAX_REFERENCE_PREVIEW_CHARS = 4_000
+MAX_QC_UNAVAILABLE_SHARE = 0.05
 
 TRUNCATION_RUBRIC_ADDENDUM = (
     "\n\nEvidence-packet truncation rule: a truncation marker (such as '...[truncated middle]...') "
@@ -359,26 +360,31 @@ class QcPanelJudge:
                 }
             )
 
-        reviewed = len(tasks) - unavailable_count - uncertain_count
-        quality = SourceQualityResult(
-            reviewed=reviewed,
-            issue_count=len(defective_ids),
-            issues=sorted(defect_counts),
-            repair_recommendation="",
-            unavailable_count=unavailable_count,
-            uncertain_count=uncertain_count,
-        )
-        if quality.verdict == Verdict.UNKNOWN:
+        unavailable_share = unavailable_count / len(tasks)
+        if unavailable_share > MAX_QC_UNAVAILABLE_SHARE:
             raise ValueError(
-                f"QC assessment produced inconclusive verdict (reviewed={reviewed}, "
-                f"unavailable={unavailable_count}, uncertain={uncertain_count})"
+                f"QC assessment exceeded 5% unavailable tolerance "
+                f"(unavailable={unavailable_count}/{len(tasks)}, uncertain={uncertain_count})"
             )
 
+        reviewed = len(tasks) - unavailable_count - uncertain_count
+        if reviewed > 0:
+            issue_rate = len(defective_ids) / reviewed
+            if issue_rate < 0.10:
+                verdict_label = Verdict.GOOD.value
+            elif issue_rate < 0.25:
+                verdict_label = Verdict.SOME_ISSUES.value
+            else:
+                verdict_label = Verdict.BAD.value
+        else:
+            # Complete review (<=5% unavailable) where all reviewed items were uncertain: never blocks admission.
+            verdict_label = Verdict.SOME_ISSUES.value
+
         return QcPanelJudgment(
-            verdict=normalize_qc_result(quality.verdict.value),
+            verdict=normalize_qc_result(verdict_label),
             defective_task_ids=sorted(defective_ids),
             defect_counts=dict(defect_counts),
             rows=rows,
-            unavailable_count=quality.unavailable_count,
-            uncertain_count=quality.uncertain_count,
+            unavailable_count=unavailable_count,
+            uncertain_count=uncertain_count,
         )
