@@ -122,11 +122,12 @@ _FQDN_JSONPATH = '{.status.conditions[?(@.type=="ExternalRecords")].message}'
 _FQDN_WAIT_SECONDS = 90.0
 _COREWEAVE_APP = ".coreweave.app"
 
-# Egress addresses of the marin-side controllers that federate into a CoreWeave cluster,
-# reserved as iris-marin-fed-egress and iris-marin-dev-fed-egress in hai-gcp-models. The
-# Middleware's sourceRange is replaced wholesale on every install, never merged, so an
-# install that names a subset silently strands the omitted cluster at a 403.
-FEDERATION_ALLOW_SOURCES = ("34.27.183.11", "35.254.13.19")
+# CoreWeave control-plane public egress CIDRs for the `marin` Iris hub controller
+# that federates into remote CoreWeave spoke clusters. The Middleware's sourceRange
+# is replaced wholesale on every install, never merged, so an install that names a
+# subset silently strands the omitted cluster at a 403. Mirrors
+# `MARIN_FEDERATION_EGRESS_SOURCES` in `infra/pulumi/src/iac/config.py`.
+FEDERATION_ALLOW_SOURCES = ("192.112.160.0/20", "166.19.0.0/16")
 # _auth_mode's value for a permissive controller (no login arm, no trusted_cidrs).
 _NULL_AUTH = "null-auth"
 

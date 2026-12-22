@@ -52,6 +52,8 @@ provisioning:
       acme_email: ops@openathena.ai
       cluster_issuers: [letsencrypt-http01-staging, letsencrypt-http01-prod]
       active_cluster_issuer: letsencrypt-http01-prod
+      # Co-located with the Iris hub: admit cluster-internal traffic alongside CoreWeave egress CIDRs.
+      federation_allow_sources: [192.112.160.0/20, 166.19.0.0/16, 10.0.0.0/8]
     federation_dns:
       hostname: iris-cw-us-east-02a.oa.dev
       target: iris-cw-us-east-02a.208261-marin-gpu.coreweave.app
