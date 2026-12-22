@@ -307,7 +307,7 @@ class ShardTally:
     decon_hits: dict[str, int] = field(default_factory=dict)
 
     def record(self, plan: SamplePlan, hits: dict[str, int]) -> None:
-        self.seen.add(duplicate_key(plan))
+        self.seen.add(duplicate_key(plan.question, plan.answer))
         self.needle_lengths.extend((needle.ordinal, len(needle.span)) for needle in plan.needles)
         for name, count in hits.items():
             self.decon_hits[name] = self.decon_hits.get(name, 0) + count
@@ -325,9 +325,9 @@ class ShardTally:
         )
 
 
-def duplicate_key(plan: SamplePlan) -> tuple[str, str]:
+def duplicate_key(question: str, answer: str) -> tuple[str, str]:
     """The ``(question, answer prefix)`` pair a shard refuses to repeat."""
-    return (plan.question, plan.answer[:DUPLICATE_ANSWER_PREFIX])
+    return (question, answer[:DUPLICATE_ANSWER_PREFIX])
 
 
 def build_shard(
@@ -361,7 +361,7 @@ def build_shard(
                 tally.out_of_band += 1
                 continue
             verification = verify_sample(plan, counter, token_ids=token_ids)
-            if duplicate_key(plan) in tally.seen:
+            if duplicate_key(plan.question, plan.answer) in tally.seen:
                 tally.duplicate_rejects += 1
                 continue
             hits = _decon_hits(checker, token_ids, task=task, index=index)
@@ -522,7 +522,7 @@ class StoredChunk:
     file: str
 
 
-def load_stats(output_prefix: str, task: ShardTask, split: str) -> StoredChunk | None:
+def load_chunk(output_prefix: str, task: ShardTask, split: str) -> StoredChunk | None:
     """The stored stats, preview and parquet path for a finished chunk, if any."""
     marker = stats_path(output_prefix, task, split)
     if not StoragePath(marker).exists():

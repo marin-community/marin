@@ -23,20 +23,18 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import logging
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
-import numpy as np
-import pyarrow.parquet as pq
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
 
 from experiments.lce_synth import build, decon, eval_corpora, haystack, vocab
+from experiments.lce_synth import manifest as run_manifest
 from experiments.lce_synth.families import FAMILIES
 from experiments.lce_synth.families.base import NaturalPool
 from experiments.lce_synth.plan import GENERATED_HAYSTACK
@@ -47,11 +45,7 @@ logger = logging.getLogger(__name__)
 
 REMOTE_SCHEME = "s3://"
 SUMMARY_JSON = "summary.json"
-SUMMARY_MARKDOWN = "SUMMARY.md"
 PREVIEWS_MARKDOWN = "PREVIEWS.md"
-# The run manifest lives at the prefix root under the name the mix lane polls.
-RUN_MANIFEST = "SUMMARY.json"
-CELL_MANIFEST = "manifest.json"
 PLAN_SMOKE = "smoke"
 PLAN_COMPONENT_C = "component-c"
 
@@ -104,11 +98,10 @@ def _smoke_buckets(args: argparse.Namespace) -> tuple[tuple[int, int], ...]:
 
 @dataclass(frozen=True)
 class PlannedRun:
-    """The chunk tasks one invocation builds, plus the plan it came from."""
+    """The chunk tasks one invocation builds, plus the cells they came from."""
 
     tasks: list[build.ShardTask]
-    planned_tokens: dict[tuple[str, int], int] = field(default_factory=dict)
-    cells: int = 0
+    cells: list[build.CellPlan]
 
 
 def _planned_run(args: argparse.Namespace, families: Sequence[str]) -> PlannedRun:
@@ -120,19 +113,18 @@ def _planned_run(args: argparse.Namespace, families: Sequence[str]) -> PlannedRu
         tasks = [
             task for cell in cells for task in build.chunk_tasks(cell, chunk_tokens=args.chunk_tokens, seed=args.seed)
         ]
-        planned = {(cell.family, cell.target_tokens): cell.planned_tokens for cell in cells}
-        return PlannedRun(tasks=tasks, planned_tokens=planned, cells=len(cells))
+        return PlannedRun(tasks=tasks, cells=cells)
 
     if args.samples_per_family is not None and args.scale != 1.0:
         raise ValueError("--scale and --samples-per-family are alternatives")
     tasks: list[build.ShardTask] = []
-    planned: dict[tuple[str, int], int] = {}
+    cells: list[build.CellPlan] = []
     for family in families:
         for tokens, count in _smoke_buckets(args):
             cell = build.CellPlan(family=family, target_tokens=tokens, count=count)
             tasks.extend(build.chunk_tasks(cell, chunk_tokens=args.chunk_tokens, seed=args.seed))
-            planned[(family, tokens)] = cell.planned_tokens
-    return PlannedRun(tasks=tasks, planned_tokens=planned, cells=len(planned))
+            cells.append(cell)
+    return PlannedRun(tasks=tasks, cells=cells)
 
 
 def _run_name(args: argparse.Namespace, tasks: Sequence[build.ShardTask]) -> str:
@@ -156,7 +148,11 @@ def _load_checker(args: argparse.Namespace, decon_prefix: str) -> decon.DeconChe
 
 
 def _haystack_sources(args: argparse.Namespace, tasks: Sequence[build.ShardTask]) -> tuple[str, ...]:
-    """Longmino for the 256k band, books below it; one job spans one band."""
+    """Longmino for the 256k band and the ranked book/PDF caches below it.
+
+    A job that spans several bands cannot pick one source set, so it uses the
+    default list; the production jobs are one band each.
+    """
     if args.haystack_sources:
         return tuple(args.haystack_sources)
     targets = {task.target_tokens for task in tasks}
@@ -212,7 +208,7 @@ def _collect_stored(prefix: str, tasks: Sequence[build.ShardTask], split: str) -
     """Load the chunks a previous attempt already finished."""
     done = Completed()
     for task in tasks:
-        stored = build.load_stats(prefix, task, split)
+        stored = build.load_chunk(prefix, task, split)
         if stored is None:
             continue
         done.stats.append(stored.stats)
@@ -248,7 +244,7 @@ def run_generate(args: argparse.Namespace) -> None:
     logger.info(
         "%s: %s cells, %s chunks (%s resumed), %s natural excerpts from %s",
         run_name,
-        run.cells,
+        len(run.cells),
         len(run.tasks),
         completed.resumed,
         len(natural.excerpts) if natural is not None else 0,
@@ -264,7 +260,7 @@ def run_generate(args: argparse.Namespace) -> None:
     manifests = build.cell_manifests(
         stats,
         completed.files,
-        planned_tokens=run.planned_tokens,
+        planned_tokens={(cell.family, cell.target_tokens): cell.planned_tokens for cell in run.cells},
         git_sha=git_sha,
     )
     summary = build.summary_json(
@@ -301,7 +297,7 @@ def _run_metadata(
 ) -> dict:
     """The job-level record: plan policy, provenance, and what this attempt did."""
     return {
-        "version": prefix.rsplit("/", 1)[-1],
+        "version": StoragePath(prefix).name,
         "run_name": run_name,
         "plan": args.plan,
         "family_weights": build.FAMILY_WEIGHTS if args.plan == PLAN_COMPONENT_C else {},
@@ -331,12 +327,12 @@ def _write_run_outputs(
     for manifest in manifests:
         build.write_text(
             prefix,
-            f"cells/{manifest.family}/{build.bucket_label(manifest.target_tokens)}/{CELL_MANIFEST}",
+            f"cells/{manifest.family}/{build.bucket_label(manifest.target_tokens)}/{run_manifest.CELL_MANIFEST}",
             manifest.to_json(),
         )
     run_prefix = f"runs/{run_name}"
     build.write_text(prefix, f"{run_prefix}/{SUMMARY_JSON}", summary)
-    build.write_text(prefix, f"{run_prefix}/{SUMMARY_MARKDOWN}", render_summary_markdown(manifests))
+    build.write_text(prefix, f"{run_prefix}/{run_manifest.SUMMARY_MARKDOWN}", render_summary_markdown(manifests))
     build.write_text(
         prefix, f"{run_prefix}/{PREVIEWS_MARKDOWN}", "\n\n".join(_one_preview_per_cell(manifests, completed))
     )
@@ -381,253 +377,14 @@ def _distribute(total: int, tokens: list[int]) -> list[int]:
 def run_aggregate(args: argparse.Namespace) -> None:
     """Assemble the run manifest from every cell manifest and the written columns."""
     _configure_storage(args.prefix)
-    cells = _load_cells(args.prefix)
-    if not cells:
-        raise RuntimeError(f"no cell manifests under {prefix_join(args.prefix, 'cells')}")
-    measurements = _scan_columns(cells)
-    _assert_chunks_tile(cells)
-    manifest = _run_manifest(args.prefix, cells, measurements)
-    build.write_text(args.prefix, RUN_MANIFEST, manifest.to_json())
-    build.write_text(args.prefix, SUMMARY_MARKDOWN, manifest.to_markdown())
+    manifest = run_manifest.run_aggregate(args.prefix)
     print(manifest.to_markdown())
-    logger.info("wrote %s and %s under %s", RUN_MANIFEST, SUMMARY_MARKDOWN, args.prefix)
-
-
-def _load_cells(prefix: str) -> list[build.CellManifest]:
-    cells: list[build.CellManifest] = []
-    pattern = prefix_join(prefix, f"cells/*/*/{CELL_MANIFEST}")
-    for path in sorted(str(item) for item in StoragePath(pattern).glob()):
-        stored = json.loads(StoragePath(path).read_text())
-        stored["chunks"] = [build.ChunkRecord(**chunk) for chunk in stored["chunks"]]
-        cells.append(build.CellManifest(**stored))
-    return cells
-
-
-@dataclass(frozen=True)
-class CellMeasurements:
-    """Exact length and answer distributions, and duplicate counts, per cell."""
-
-    actual_tokens: dict[str, np.ndarray]
-    answer_tokens: dict[str, np.ndarray]
-    duplicates: dict[str, int]
-    duplicate_ids: int
-
-
-def _scan_columns(cells: Sequence[build.CellManifest]) -> CellMeasurements:
-    """Read only the columns aggregation needs: lengths, answers and duplicate keys."""
-    actual: dict[str, list[np.ndarray]] = {}
-    answers: dict[str, list[np.ndarray]] = {}
-    seen_conversations: dict[str, set[bytes]] = {}
-    duplicates: dict[str, int] = {}
-    seen_ids: set[str] = set()
-    duplicate_ids = 0
-    for cell in cells:
-        for chunk in cell.chunks:
-            with StoragePath(chunk.file).open("rb") as handle:
-                table = pq.read_table(
-                    handle, columns=["sample_id", "question", "answer", "actual_tokens", "answer_tokens"]
-                )
-            actual.setdefault(cell.name, []).append(np.asarray(table["actual_tokens"], dtype=np.int64))
-            answers.setdefault(cell.name, []).append(np.asarray(table["answer_tokens"], dtype=np.int64))
-            seen = seen_conversations.setdefault(cell.name, set())
-            for sample_id, question, answer in zip(
-                table["sample_id"].to_pylist(), table["question"].to_pylist(), table["answer"].to_pylist(), strict=True
-            ):
-                if sample_id in seen_ids:
-                    duplicate_ids += 1
-                seen_ids.add(sample_id)
-                digest = hashlib.blake2b(
-                    (question + "\x00" + answer[: build.DUPLICATE_ANSWER_PREFIX]).encode(), digest_size=16
-                ).digest()
-                if digest in seen:
-                    duplicates[cell.name] = duplicates.get(cell.name, 0) + 1
-                seen.add(digest)
-    return CellMeasurements(
-        actual_tokens={name: np.concatenate(parts) for name, parts in actual.items()},
-        answer_tokens={name: np.concatenate(parts) for name, parts in answers.items()},
-        duplicates=duplicates,
-        duplicate_ids=duplicate_ids,
-    )
-
-
-def _assert_chunks_tile(cells: Sequence[build.CellManifest]) -> None:
-    """A cell's chunks must cover its sample indexes once, in order."""
-    for cell in cells:
-        covered = 0
-        for chunk in cell.chunks:
-            if chunk.index_offset != covered:
-                raise RuntimeError(
-                    f"{cell.name}: chunk {chunk.chunk} starts at {chunk.index_offset}, expected {covered}"
-                )
-            covered += chunk.samples
-        if covered != cell.samples:
-            raise RuntimeError(f"{cell.name}: chunks cover {covered} samples, manifest says {cell.samples}")
-
-
-@dataclass(frozen=True)
-class CellSummary:
-    """One cell in the run manifest, with exact distributions."""
-
-    family: str
-    target_tokens: int
-    samples: int
-    tokens: int
-    planned_tokens: int
-    tokens_p50: int
-    tokens_p90: int
-    tokens_maximum: int
-    answer_p50: int
-    answer_p90: int
-    answer_maximum: int
-    chunks: int
-    files: list[str]
-    decon_hits: int
-    duplicate_conversations: int
-    haystack_sources: list[str]
-    generator_git_sha: str
-
-    @property
-    def name(self) -> str:
-        return build.cell_name(self.family, self.target_tokens)
-
-
-@dataclass(frozen=True)
-class RunManifest:
-    """The durable record of a component build: every cell, and the parity totals."""
-
-    prefix: str
-    tokenizer: str
-    vocab_version: str
-    generator_git_sha: str
-    decon_manifests: list[str]
-    aggregate_generated_at: str
-    duplicate_sample_ids: int
-    cells: list[CellSummary]
-
-    @property
-    def duplicate_conversations(self) -> int:
-        return sum(cell.duplicate_conversations for cell in self.cells)
-
-    @property
-    def samples(self) -> int:
-        return sum(cell.samples for cell in self.cells)
-
-    @property
-    def tokens(self) -> int:
-        return sum(cell.tokens for cell in self.cells)
-
-    @property
-    def planned_tokens(self) -> int:
-        return sum(cell.planned_tokens for cell in self.cells)
-
-    def to_json(self) -> str:
-        return json.dumps(
-            {
-                "prefix": self.prefix,
-                "tokenizer": self.tokenizer,
-                "vocab_version": self.vocab_version,
-                "generator_git_sha": self.generator_git_sha,
-                "decon_manifests": self.decon_manifests,
-                "aggregate_generated_at": self.aggregate_generated_at,
-                "duplicate_conversations": self.duplicate_conversations,
-                "duplicate_sample_ids": self.duplicate_sample_ids,
-                "samples": self.samples,
-                "tokens": self.tokens,
-                "planned_tokens": self.planned_tokens,
-                "cells": [{"name": cell.name, **cell.__dict__} for cell in self.cells],
-            },
-            indent=2,
-            sort_keys=True,
-        )
-
-    def to_markdown(self) -> str:
-        lines = [
-            f"# component run at {self.prefix}",
-            "",
-            f"{self.samples} samples · {self.tokens:,} tokens · planned {self.planned_tokens:,} "
-            f"({self.tokens / max(1, self.planned_tokens):.3f} parity) · generator {self.generator_git_sha}",
-            f"decon manifests: {', '.join(self.decon_manifests)}",
-            f"duplicate conversations (question + answer prefix): {self.duplicate_conversations} · "
-            f"duplicate sample ids: {self.duplicate_sample_ids}",
-            "",
-            "| cell | samples | tokens | mean | p50 | p90 | max | answer p50 | answer p90 "
-            "| answer max | decon | dup | chunks |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-        ]
-        for cell in sorted(self.cells, key=lambda item: (item.target_tokens, item.family)):
-            mean = cell.tokens // max(1, cell.samples)
-            lines.append(
-                f"| {cell.name} | {cell.samples} | {cell.tokens:,} | {mean:,} | {cell.tokens_p50:,} "
-                f"| {cell.tokens_p90:,} | {cell.tokens_maximum:,} | {cell.answer_p50} | {cell.answer_p90} "
-                f"| {cell.answer_maximum} | {cell.decon_hits} | {cell.duplicate_conversations} | {cell.chunks} |"
-            )
-        return "\n".join(lines) + "\n"
-
-
-def _run_manifest(prefix: str, cells: Sequence[build.CellManifest], measurements: CellMeasurements) -> RunManifest:
-    summaries = []
-    for cell in sorted(cells, key=lambda item: (item.target_tokens, item.family)):
-        tokens = measurements.actual_tokens[cell.name]
-        answers = measurements.answer_tokens[cell.name]
-        if int(tokens.sum()) != cell.tokens:
-            raise RuntimeError(
-                f"{cell.name}: written columns sum to {int(tokens.sum())} tokens, manifest says {cell.tokens}"
-            )
-        summaries.append(
-            CellSummary(
-                family=cell.family,
-                target_tokens=cell.target_tokens,
-                samples=cell.samples,
-                tokens=cell.tokens,
-                planned_tokens=cell.planned_tokens,
-                tokens_p50=int(np.percentile(tokens, 50)),
-                tokens_p90=int(np.percentile(tokens, 90)),
-                tokens_maximum=int(tokens.max()),
-                answer_p50=int(np.percentile(answers, 50)),
-                answer_p90=int(np.percentile(answers, 90)),
-                answer_maximum=int(answers.max()),
-                chunks=len(cell.chunks),
-                files=[chunk.file for chunk in cell.chunks],
-                decon_hits=cell.decon_hits,
-                duplicate_conversations=measurements.duplicates.get(cell.name, 0),
-                haystack_sources=cell.haystack_sources,
-                generator_git_sha=cell.generator_git_sha,
-            )
-        )
-    if measurements.duplicate_ids:
-        raise RuntimeError(f"{measurements.duplicate_ids} duplicate sample ids in the written parquet files")
-    hits = sum(cell.decon_hits for cell in cells)
-    if hits:
-        raise RuntimeError(f"{hits} decontamination hits in a finished component")
-    return RunManifest(
-        prefix=prefix,
-        tokenizer=MARIN_TOKENIZER,
-        vocab_version=cells[0].vocab_version,
-        generator_git_sha=cells[0].generator_git_sha,
-        decon_manifests=cells[0].decon_manifests,
-        aggregate_generated_at=dt.datetime.now(dt.UTC).isoformat(),
-        duplicate_sample_ids=measurements.duplicate_ids,
-        cells=summaries,
-    )
 
 
 def run_report(args: argparse.Namespace) -> None:
-    """Print the stored run manifest, so a finished run can be read from a job log."""
+    """Print the stored run summary, so a finished run can be read from a job log."""
     _configure_storage(args.prefix)
-    manifest = json.loads(StoragePath(prefix_join(args.prefix, RUN_MANIFEST)).read_text())
-    print(
-        f"{manifest['samples']} samples · {manifest['tokens']:,} tokens · "
-        f"generator {manifest['generator_git_sha']} · tokenizer {manifest['tokenizer']}"
-    )
-    print("")
-    print("| cell | samples | tokens | p50 | p90 | max | answer p90 | decon | chunks |")
-    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
-    for cell in sorted(manifest["cells"], key=lambda item: (item["target_tokens"], item["family"])):
-        print(
-            f"| {cell['name']} | {cell['samples']} | {cell['tokens']:,} | {cell['tokens_p50']:,} "
-            f"| {cell['tokens_p90']:,} | {cell['tokens_maximum']:,} | {cell['answer_p90']} "
-            f"| {cell['decon_hits']} | {cell['chunks']} |"
-        )
+    print(StoragePath(prefix_join(args.prefix, run_manifest.SUMMARY_MARKDOWN)).read_text())
 
 
 def main(argv: list[str] | None = None) -> None:

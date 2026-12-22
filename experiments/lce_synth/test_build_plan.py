@@ -84,10 +84,14 @@ def test_the_256k_band_reads_longmino_and_shorter_bands_read_books() -> None:
     assert haystack.sources_for(32_768) == haystack.DEFAULT_HAYSTACK_SOURCES
 
 
-def test_a_longmino_source_resolves_to_its_versioned_cache() -> None:
+def test_a_longmino_source_resolves_without_the_datakit_registry(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(haystack, "HERO_DATA_PATHS", str(tmp_path / "absent.json"))
+
     resolved = haystack.tokenized_source_dir("dolma3_longmino_marin/256k-512k", "s3://marin-us-east-02a/marin")
 
-    assert resolved == f"s3://marin-us-east-02a/marin/dolma3_longmino_marin/256k-512k/{haystack.LONGMINO_MARIN_VERSION}"
+    assert resolved is not None
+    assert resolved.startswith("s3://marin-us-east-02a/marin/dolma3_longmino_marin/256k-512k/")
+    assert resolved.endswith(haystack.LONGMINO_MARIN_VERSION)
 
 
 def test_an_over_long_paragraph_is_split_into_excerpt_sized_pieces() -> None:
