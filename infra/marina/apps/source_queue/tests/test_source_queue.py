@@ -60,7 +60,18 @@ def test_the_migration_loads_the_approved_priorities_once(connection: Connection
     assert rl[2] == rl[0], "every RL source carries its one-line reason"
     assert connection.execute(text("SELECT count(priority) FROM sources WHERE kind = 'sft'")).scalar_one() == 0
     assert connection.execute(text("SELECT count(*) FROM sources WHERE needs_review IS NOT NULL")).scalar_one() > 0
-    assert connection.execute(text("SELECT priorities_loaded_at FROM queue_meta")).scalar_one() is not None
+    assert connection.execute(text("SELECT priorities_version FROM queue_meta")).scalar_one() == app.priorities_version()
+
+
+def test_loading_priorities_never_overwrites_a_persons_choice(connection: Connection) -> None:
+    identifier = source_id(connection, "pafitis:hardmath")
+    app.edit_source(connection, identifier, {"priority": app.Priority.P2}, ACTOR)
+    connection.execute(text("UPDATE queue_meta SET priorities_version = NULL"))
+    app.load_priorities(connection)
+    assert (
+        connection.execute(text("SELECT priority FROM sources WHERE id = :id"), {"id": identifier}).scalar_one()
+        == app.Priority.P2
+    )
 
 
 def test_a_reviewed_row_loses_its_flag_and_keeps_the_history(connection: Connection) -> None:

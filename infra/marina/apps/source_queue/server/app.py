@@ -10,6 +10,7 @@ availability is read from https://atlas.oa.dev; it checks a row off as ingested
 and never overrides a rejection a person recorded.
 """
 
+import hashlib
 import logging
 import time
 from datetime import UTC, datetime
@@ -159,13 +160,13 @@ def migrate(connection: Connection) -> None:
             atlas_reconciled_at timestamptz,
             atlas_load_id text,
             atlas_counts jsonb,
-            priorities_loaded_at timestamptz
+            priorities_version text
         )
     """
         )
     )
     connection.execute(text("ALTER TABLE sources ADD COLUMN IF NOT EXISTS needs_review text"))
-    connection.execute(text("ALTER TABLE queue_meta ADD COLUMN IF NOT EXISTS priorities_loaded_at timestamptz"))
+    connection.execute(text("ALTER TABLE queue_meta ADD COLUMN IF NOT EXISTS priorities_version text"))
     connection.execute(text("INSERT INTO queue_meta DEFAULT VALUES ON CONFLICT DO NOTHING"))
     seed_sources(connection)
     load_priorities(connection)
@@ -227,26 +228,38 @@ def seed_sources(connection: Connection) -> None:
             )
 
 
+def priorities_version() -> str:
+    """Identify the approved table, so a changed table loads and an unchanged one does not."""
+    table = "|".join(f"{entry.key}:{entry.priority}:{entry.needs_review}" for entry in PRIORITIES)
+    return hashlib.sha256(table.encode()).hexdigest()[:16]
+
+
 def load_priorities(connection: Connection) -> None:
-    """Apply the approved P0-P3 table to the RL queue once."""
-    if connection.execute(text("SELECT priorities_loaded_at FROM queue_meta")).scalar_one() is not None:
+    """Fill in each RL source's approved priority without overwriting a person's choice."""
+    version = priorities_version()
+    if connection.execute(text("SELECT priorities_version FROM queue_meta")).scalar_one() == version:
         return
     for entry in PRIORITIES:
-        row = connection.execute(text("SELECT id, kind FROM sources WHERE key = :key"), {"key": entry.key}).first()
-        if row is None or row.kind != Kind.RL:
-            continue
-        connection.execute(
+        updated = connection.execute(
             text(
                 """
                 UPDATE sources SET priority = :priority, priority_reason = :reason,
-                    needs_review = :review, updated_at = now() WHERE id = :id
+                    needs_review = :review, updated_at = now()
+                WHERE key = :key AND kind = 'rl' AND priority IS NULL RETURNING id
             """
             ),
-            {"priority": entry.priority, "reason": entry.priority_reason, "review": entry.needs_review, "id": row.id},
-        )
+            {
+                "priority": entry.priority,
+                "reason": entry.priority_reason,
+                "review": entry.needs_review,
+                "key": entry.key,
+            },
+        ).scalar_one_or_none()
+        if updated is None:
+            continue
         record_event(
             connection,
-            source_id=row.id,
+            source_id=updated,
             source_key=entry.key,
             actor=PRIORITY_ACTOR,
             action="reprioritize",
@@ -254,7 +267,7 @@ def load_priorities(connection: Connection) -> None:
             after={"priority": entry.priority, "needs_review": entry.needs_review},
             note="approved priority for Marin development",
         )
-    connection.execute(text("UPDATE queue_meta SET priorities_loaded_at = now()"))
+    connection.execute(text("UPDATE queue_meta SET priorities_version = :version"), {"version": version})
 
 
 def record_event(
