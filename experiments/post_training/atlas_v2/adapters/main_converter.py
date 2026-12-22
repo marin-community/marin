@@ -204,13 +204,13 @@ def convert_prebuilt_cohort_rows(
     *,
     source: RlDataSource[Any],
     rows: Sequence[Mapping[str, Any]],
+    intended_use: str,
 ) -> ConversionResult:
     """Convert prebuilt TaskCompendium cohort rows (column ``task_spec``) into Atlas TaskSpecs."""
     cohort = source.config
     if not isinstance(cohort, PrebuiltCohort):
         raise ValueError(f"Expected PrebuiltCohort for {source.info.id!r}, got {type(cohort).__name__}")
     tasks: list[TaskSpec] = []
-    intended_use = source.intended_use.value
     for row in rows:
         raw_spec = row.get(TASK_SPEC_COLUMN)
         if isinstance(raw_spec, str):
@@ -261,7 +261,7 @@ class MainRecipeRowConverter:
         if raw_source is None:
             return None
         if isinstance(raw_source.config, PrebuiltCohort):
-            return convert_prebuilt_cohort_rows(source=raw_source, rows=raw_rows)
+            return convert_prebuilt_cohort_rows(source=raw_source, rows=raw_rows, intended_use=source.intended_use)
         if _unwrap_curation_recipe(raw_source.config) is None:
             return None
         return convert_raw_rows_with_main_recipe(
