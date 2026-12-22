@@ -69,7 +69,7 @@ from experiments.post_training.task_curation.sources import all_sources
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
 SERVE_JOB = os.environ.get("QC_VLLM_IRIS_JOB", "/benfeuer/atlas-qc-qwen36-35b-rno4")
 SERVE_ENDPOINT = os.environ.get("QC_VLLM_ENDPOINT", "/serve/atlas-qc-qwen36-35b-rno4")
-MODEL_ID = "Qwen/Qwen3.6-35B-A3B"
+MODEL_ID = os.environ.get("QC_VLLM_MODEL_ID", "Qwen/Qwen3.6-35B-A3B")
 
 
 def wait_for_llm_endpoint(wait_seconds: float) -> str:
@@ -190,6 +190,16 @@ def s3_upload_bytes(uri: str, data: bytes, *, attempts: int = 4) -> None:
     help="Bound the wait for the shared QC vLLM endpoint; 0 waits indefinitely for the QC run.",
 )
 @click.option("--stop-after", default="commit_db", show_default=True)
+@click.option(
+    "--qc-max-prompt-chars",
+    default=None,
+    type=int,
+    help=(
+        "Cap the QC evidence packet, for a source whose prompts exceed the judge's context window "
+        "(e.g. lm-eval:LongBench-v2, whose median prompt is 417k chars against a 262k-token judge). "
+        "Omit to use the library default."
+    ),
+)
 def main(
     batch_name: str,
     base_db_uri: str,
@@ -198,6 +208,7 @@ def main(
     storage_root: str,
     decon_keys_path: str,
     spec_commit_sha: str,
+    qc_max_prompt_chars: int | None,
     worker_commit_sha: str,
     worker_branch: str,
     max_sandboxes: int,
@@ -245,7 +256,11 @@ def main(
     daytona_factory = DaytonaMachineFactory(client_factory=daytona_client_factory)
     start_prober = DaytonaStartProber(daytona_factory)
     triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=MODEL_ID)
-    qc_judge = QcPanelJudge(chat_client, model_id=MODEL_ID)  # type: ignore[arg-type]
+    qc_judge = (
+        QcPanelJudge(chat_client, model_id=MODEL_ID, max_prompt_chars=qc_max_prompt_chars)  # type: ignore[arg-type]
+        if qc_max_prompt_chars is not None
+        else QcPanelJudge(chat_client, model_id=MODEL_ID)  # type: ignore[arg-type]
+    )
     # Together GLM-5.3-Flash judge per 2026-11-23 judge substitution ruling (never silent transport alias).
     together_key = get_secret("TOGETHER_API_KEY") or os.environ.get("TOGETHER_API_KEY")
     grader_judge = (
