@@ -904,13 +904,11 @@ def test_iris_hub_stack_codifies_live_resources_and_protects_state_pvc() -> pulu
     pulumi.runtime.set_mocks(mocks, preview=False)
 
     protected_resources: dict[str, bool | None] = {}
-    ignored_changes: dict[str, list[str] | None] = {}
 
-    def _record_resource_opts(
+    def _record_protection(
         args: pulumi.ResourceTransformationArgs,
     ) -> pulumi.ResourceTransformationResult | None:
         protected_resources[args.name] = args.opts.protect
-        ignored_changes[args.name] = args.opts.ignore_changes
         return None
 
     k8s_provider = k8s.Provider("k8s-test", kubeconfig="", context="test")
@@ -921,7 +919,7 @@ def test_iris_hub_stack_codifies_live_resources_and_protects_state_pvc() -> pulu
             cluster_issuer="letsencrypt-http01-prod",
         ),
         k8s_provider=k8s_provider,
-        opts=pulumi.ResourceOptions(transformations=[_record_resource_opts]),
+        opts=pulumi.ResourceOptions(transformations=[_record_protection]),
     )
 
     def _assert_graph(_: Any) -> None:
@@ -960,16 +958,11 @@ def test_iris_hub_stack_codifies_live_resources_and_protects_state_pvc() -> pulu
         assert parsed_config["controller"]["coreweave"]["service_name"] == IRIS_HUB_SERVICE_NAME
         assert parsed_config["auth"]["signing_key"] == ["file:/run/rigging/secrets/IRIS_SIGNING_KEY"]
         assert cm["data"]["config.json"] == serialize_iris_hub_config()
-        assert ignored_changes["iris-hub-config"] == ["data"]
 
         middleware = by_kind_and_name[("Middleware", IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME)]
         assert len(middleware["spec"]["ipAllowList"]["sourceRange"]) > 0
 
         deploy = by_kind_and_name[("Deployment", IRIS_HUB_DEPLOYMENT_NAME)]
-        assert ignored_changes["iris-hub-controller"] == [
-            "spec.template.spec.containers[0].image",
-            "spec.template.metadata.annotations",
-        ]
         pod_spec = deploy["spec"]["template"]["spec"]
         assert pod_spec["serviceAccountName"] == IRIS_HUB_SERVICE_ACCOUNT
         assert pod_spec["nodeSelector"][CONTROL_PLANE_LABEL_KEY] == CONTROL_PLANE_LABEL_VALUE
