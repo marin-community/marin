@@ -27,7 +27,7 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.stages.license_check import LicenseEvidence
 from experiments.post_training.task_curation.images.build import identity_digest
-from experiments.post_training.task_curation.pipeline import CurationRecipe
+from experiments.post_training.task_curation.pipeline import CurationRecipe, UrlSource
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -109,8 +109,18 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     revision = str(decl.get("dataset_revision") or pipeline.get("revision") or "unpinned")
     subpath = str(info.subset) if info.subset else None
 
+    recipe = source.config if isinstance(source.config, CurationRecipe) else getattr(source.config, "recipe", None)
     host = _infer_host(decl.get("url"))
-    if host == UpstreamHost.URL and decl.get("url"):
+    if isinstance(recipe, CurationRecipe) and isinstance(recipe.source, UrlSource):
+        # A URL-backed recipe pins its own file: the declaration's dataset id is that file's name, so the
+        # url, the sha256 and the staged filename in the recipe are the pin, not a repository.
+        upstream = UpstreamPin(
+            host=UpstreamHost.URL,
+            repo=recipe.source.url,
+            revision=recipe.source.sha256,
+            subpath=recipe.source.filename,
+        )
+    elif host == UpstreamHost.URL and decl.get("url"):
         upstream = UpstreamPin(
             host=host,
             repo=str(decl["url"]),
@@ -136,11 +146,6 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
         "config_type": type(source.config).__name__ if source.config is not None else None,
     }
     grader_config: dict[str, Any] = {"family": decl.get("family"), "turns": decl.get("turns")}
-    recipe = (
-        source.config
-        if isinstance(source.config, CurationRecipe)
-        else getattr(source.config, "recipe", None)
-    )
     if isinstance(recipe, CurationRecipe):
         converter_config["callable"] = callable_identity(recipe.convert)
         converter_module = sys.modules[callable_module(recipe.convert)]
