@@ -238,6 +238,13 @@ license the repackager itself declares still overrides a permissive upstream, an
 a card that declares its own custom terms escalates before any upstream is
 followed.
 
+An upstream verified at an exact pin is declared once and shared by every source
+that ships that payload, so a source whose pin changes returns to review rather
+than inheriting a stale license. Declare an upstream only after reading its
+license document at that pin without credentials. A reciprocity or shared-model
+condition on training restricts the use even when the rest of the card is
+permissive, and fails the row as restricted.
+
 A card that declares `license: other` while naming a permissive license keeps that
 license only when the terms it adds are a notice, attribution or copyright
 obligation. Added terms that reserve rights, carve a use out, condition the grant,

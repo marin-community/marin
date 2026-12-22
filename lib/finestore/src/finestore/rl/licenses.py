@@ -88,6 +88,20 @@ RESTRICTIVE_ADDED_TERMS = re.compile(
     r"|\bmust comply\b|\bgoverned by\b",
     re.IGNORECASE,
 )
+# Card terms that condition training on the content: a reciprocity obligation, a
+# shared-model requirement, or a grant that covers training only under an added
+# condition. A card that states one restricts the use Marin needs even when every
+# other term it states is permissive.
+RESTRICTIVE_TRAINING_TERMS = re.compile(
+    r"\bresearcher reciprocity\b"
+    r"|\brequires?\b[^.]{0,160}\b(?:researcher reciprocity|reciproc\w+)\b"
+    r"|\breciproc\w+\b[^.]{0,120}\b(?:train\w*|model|models|research)\b"
+    r"|\b(?:train\w*|fine-?tun\w+|distill\w+|synthetic[- ]data generation)\b"
+    r"[^.]{0,160}\b(?:requires?|subject to|conditioned on|conditional on)\b"
+    r"|\busing (?:this|the) (?:dataset|data)\b[^.]{0,100}\bto (?:train|improve|fine-?tune)\b"
+    r"|\bto improve an? (?:ai|artificial intelligence) (?:model|service)\b",
+    re.IGNORECASE,
+)
 # The evidence kind that names the task's own license, not the dataset card's.
 TASK_LICENSE_FILE_KIND = "task_license_file"
 # The evidence kind that names an original upstream's license file at its exact pin.
@@ -210,8 +224,13 @@ class LicenseEvidence(BaseModel):
     """The added terms the card attaches to `named_license`, verbatim."""
 
 
+def training_terms_restrict(quoted_lines: list[str]) -> bool:
+    """Whether a card's quoted terms condition training on a reciprocal obligation."""
+    return any(RESTRICTIVE_TRAINING_TERMS.search(line) for line in quoted_lines)
+
+
 def evidence_restricts(item: LicenseEvidence) -> bool:
-    if item.restrictive_terms:
+    if item.restrictive_terms or training_terms_restrict(item.quoted_lines):
         return True
     return item.named_license is not None and added_terms_restrict(item.named_license, item.added_terms or "")
 
@@ -508,7 +527,8 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
     """Apply the dataset-level rules to the resolver's pinned primary evidence.
 
     A named permissive license keeps its permissions only when the terms it adds do
-    not restrict it; restrictive added terms fail the row. A row whose own card names
+    not restrict it; restrictive added terms fail the row, and so does a card that
+    conditions training on a reciprocal obligation. A row whose own card names
     no usable license follows its declared upstream lineage: a permissive upstream
     permits the row, a restrictive one bans it, and an unresolved one escalates to a
     person. A card's own custom terms escalate before any upstream is followed, so a

@@ -13,11 +13,21 @@ from finestore.rl.curation import (
     CurationSummary,
     DaytonaSafety,
 )
-from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
+from finestore.rl.licenses import (
+    LICENSE_RESOLVER_VERSION,
+    LicenseCheckVerdict,
+    LicenseEvidence,
+    LicenseReceipt,
+    LicenseVerdict,
+    check_license,
+    license_verdict,
+)
 from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.datasets.skyrl import math, preference
+from experiments.post_training.task_curation.datasets.upstream_licenses import UPSTREAM_LICENSES
 from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo, SourceOrigin
+from experiments.post_training.task_curation.sources import all_sources
 
 MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identity over pinned payloads"}
 
@@ -71,6 +81,41 @@ def test_an_unmeasured_agentic_source_is_unassessed_whatever_it_declares():
     assert (
         RlDataSource(info=replace(agent, daytona_count_basis="x")).declaration.daytona_safety is DaytonaSafety.UNASSESSED
     )
+
+
+def test_a_verified_upstream_pin_admits_every_row_that_ships_it():
+    """A row whose own payload names no license follows the verified original upstream."""
+    covered = set()
+    for source in all_sources().values():
+        dataset = source.dataset
+        key = (dataset.name, dataset.revision) if dataset is not None else None
+        if key not in UPSTREAM_LICENSES:
+            continue
+        covered.add(key)
+        lineage = UPSTREAM_LICENSES[key]
+        assert source.info.license_lineage == lineage
+        assert license_verdict(tuple(lineage.declaration.license_ids)) is LicenseVerdict.ALLOWED
+        repackage = LicenseReceipt(
+            source_id=source.info.id,
+            dataset_id=dataset.name,
+            revision=dataset.revision,
+            resolved_at="2026-12-22T12:00:00+00:00",
+            resolver_version=LICENSE_RESOLVER_VERSION,
+            evidence=[
+                LicenseEvidence(
+                    url=f"https://huggingface.co/datasets/{dataset.name}/resolve/{dataset.revision}/README.md",
+                    kind="readme_notice",
+                    sha256="a" * 64,
+                    license_ids=[],
+                    quoted_lines=["(no license statement in this document)"],
+                )
+            ],
+            bundled_third_party=False,
+            model_generated_outputs=False,
+        )
+        check = check_license(repackage.with_lineage(lineage))
+        assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.PASS, "LINEAGE")
+    assert covered == set(UPSTREAM_LICENSES)
 
 
 def test_status_prefers_deprecated_then_excluded_then_inventory():
