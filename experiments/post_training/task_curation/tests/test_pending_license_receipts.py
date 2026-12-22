@@ -31,6 +31,10 @@ def _pins_the_declaration_names(spec: RLSource, receipt) -> set[str]:
     pins = {spec.upstream.revision}
     if spec.upstream.host in (UpstreamHost.URL, UpstreamHost.GITHUB):
         pins |= set(COMMIT_IN_URL.findall(spec.upstream.repo))
+    if spec.upstream.host is UpstreamHost.URL:
+        # An archive upstream pins its own digest, so the document is read at the address that
+        # serving digest identifies rather than at a revision the URL names.
+        pins.add(spec.upstream.repo)
     if receipt.resolved_source is not None:
         pins.add(receipt.resolved_source.revision)
     return pins

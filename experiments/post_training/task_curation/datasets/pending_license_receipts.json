@@ -261,6 +261,53 @@
     "source_id": "Evalchemy:lexam-mcq-4-en",
     "wrapper_chain": []
   },
+  "Evalchemy:math500": {
+    "bundled_third_party": false,
+    "dataset_id": "HuggingFaceH4/MATH-500",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "5d32f78943f75423da61419c5bb98cee964d5a29183b11a5294f661fb96f69f7",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/HuggingFaceH4/MATH-500/resolve/6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "EleutherAI/hendrycks_math",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "license: mit"
+        ],
+        "restrictive_terms": false,
+        "sha256": "2372e22a154ca3ed5865378e270b32d8ed5b615c4592fad42630a731a950bcc0",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/EleutherAI/hendrycks_math/resolve/21a5633873b6a120296cce3e2df9d5550074f4a3/README.md"
+      },
+      "revision": "21a5633873b6a120296cce3e2df9d5550074f4a3",
+      "url": "https://huggingface.co/datasets/EleutherAI/hendrycks_math/tree/21a5633873b6a120296cce3e2df9d5550074f4a3"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:19.236491+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be",
+    "source_id": "Evalchemy:math500",
+    "wrapper_chain": []
+  },
   "Evalchemy:medmcqa-cot": {
     "bundled_third_party": false,
     "dataset_id": "openlifescienceai/medmcqa",
@@ -287,6 +334,196 @@
     "resolver_version": "atlas-license-v2",
     "revision": "91c6572c454088bf71b679ad90aa8dffcd0d5868",
     "source_id": "Evalchemy:medmcqa-cot",
+    "wrapper_chain": []
+  },
+  "Evalchemy:mmlu-redux": {
+    "bundled_third_party": false,
+    "dataset_id": "yuchenlin/zero-eval",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "269abcfdacd0a908cb2c9eacefd89fb46e831c69f03ed50a7481d25fe5996128",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/yuchenlin/zero-eval/resolve/a100ff81ecec0ed983dd3f0038d6d6bb2ab3dc1c/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "edinburgh-dawg/mmlu-redux",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "cc-by-4.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "license: cc-by-4.0",
+          "- **License:** CC-BY-4.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "efcd94c67e758b1a661beedbeb450c8700d57da40e2befe1b8d33e56548b6b5e",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/edinburgh-dawg/mmlu-redux/resolve/3720db6aeb3d019de48bf37916c1a54074ff4997/README.md"
+      },
+      "revision": "3720db6aeb3d019de48bf37916c1a54074ff4997",
+      "url": "https://huggingface.co/datasets/edinburgh-dawg/mmlu-redux/tree/3720db6aeb3d019de48bf37916c1a54074ff4997"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:19.152712+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "a100ff81ecec0ed983dd3f0038d6d6bb2ab3dc1c",
+    "source_id": "Evalchemy:mmlu-redux",
+    "wrapper_chain": []
+  },
+  "Evalchemy:olympiadbench": {
+    "bundled_third_party": false,
+    "dataset_id": "https://raw.githubusercontent.com/marin-community/marin/623134de90723e7f189036da005067f36817b6e7/vendor/evalchemy/eval/chat_benchmarks/OlympiadBench/data/olympiadbench.jsonl",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "bc69ea9a0e5f14e1927e24da0b9412b19048a277c3ab4fffd120d893b689089e",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/marin-community/marin/623134de90723e7f189036da005067f36817b6e7/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "Hothan/OlympiadBench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "license: apache-2.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "fd6cd26c0021bb0df1d69b9160decf7db217991d4ec406842bde0e616bd40225",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/Hothan/OlympiadBench/resolve/91184b52131e7fc9455fef848035173aea8cc01a/README.md"
+      },
+      "revision": "91184b52131e7fc9455fef848035173aea8cc01a",
+      "url": "https://huggingface.co/datasets/Hothan/OlympiadBench/tree/91184b52131e7fc9455fef848035173aea8cc01a"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:19.274159+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "bcafaabc0128adfeef69c830d1682254428887d4e1b96b5b1b03fb5d3818f958",
+    "source_id": "Evalchemy:olympiadbench",
+    "wrapper_chain": []
+  },
+  "Evalchemy:olympiadbenchdeterministic": {
+    "bundled_third_party": false,
+    "dataset_id": "https://raw.githubusercontent.com/marin-community/marin/623134de90723e7f189036da005067f36817b6e7/vendor/evalchemy/eval/chat_benchmarks/OlympiadBench/data/olympiadbench.jsonl",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "bc69ea9a0e5f14e1927e24da0b9412b19048a277c3ab4fffd120d893b689089e",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/marin-community/marin/623134de90723e7f189036da005067f36817b6e7/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "Hothan/OlympiadBench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "license: apache-2.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "fd6cd26c0021bb0df1d69b9160decf7db217991d4ec406842bde0e616bd40225",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/Hothan/OlympiadBench/resolve/91184b52131e7fc9455fef848035173aea8cc01a/README.md"
+      },
+      "revision": "91184b52131e7fc9455fef848035173aea8cc01a",
+      "url": "https://huggingface.co/datasets/Hothan/OlympiadBench/tree/91184b52131e7fc9455fef848035173aea8cc01a"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:19.280226+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "bcafaabc0128adfeef69c830d1682254428887d4e1b96b5b1b03fb5d3818f958",
+    "source_id": "Evalchemy:olympiadbenchdeterministic",
+    "wrapper_chain": []
+  },
+  "Evalchemy:openbookqa": {
+    "bundled_third_party": false,
+    "dataset_id": "allenai/openbookqa",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a58e68a31e20e7cbac02f80f44f3282ffbb8a40aeb20488670e5ffa975687960",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/allenai/openbookqa/resolve/388097ea7776314e93a529163e0fea805b8a6454/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "allenai/OpenBookQA",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/allenai/OpenBookQA/b51971646e9371a61508d9953fc706645e194a71/LICENSE"
+      },
+      "revision": "b51971646e9371a61508d9953fc706645e194a71",
+      "url": "https://github.com/allenai/OpenBookQA/tree/b51971646e9371a61508d9953fc706645e194a71"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:19.359354+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "388097ea7776314e93a529163e0fea805b8a6454",
+    "source_id": "Evalchemy:openbookqa",
     "wrapper_chain": []
   },
   "Evalchemy:physics-verified": {
@@ -456,6 +693,387 @@
     "source_id": "Evalchemy:truthfulqa-binary",
     "wrapper_chain": []
   },
+  "Evalchemy:winogrande": {
+    "bundled_third_party": false,
+    "dataset_id": "allenai/winogrande",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "fd653689cc77706672b40cd040156ad57f4969656d25a14be645cffa8ef55176",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/allenai/winogrande/resolve/01e74176c63542e6b0bcb004dcdea22d94fb67b5/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "allenai/winogrande",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "414e4dd608a58ed92f94021866a816f10953361a53ffef749afb5400a8af7525",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/allenai/winogrande/727e837f77521ef38bcc56df3b275c8da43f45af/LICENSE"
+      },
+      "revision": "727e837f77521ef38bcc56df3b275c8da43f45af",
+      "url": "https://github.com/allenai/winogrande/tree/727e837f77521ef38bcc56df3b275c8da43f45af"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:19.437554+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "01e74176c63542e6b0bcb004dcdea22d94fb67b5",
+    "source_id": "Evalchemy:winogrande",
+    "wrapper_chain": []
+  },
+  "Harbor:bfcl-parity": {
+    "bundled_third_party": false,
+    "dataset_id": "DCAgent2/bfcl-parity",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "355cbc671ce177156e7d32f9cbfd452cb332642144eb2256bf5d7c3f564afe60",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/api/datasets/DCAgent2/bfcl-parity/tree/c43075f07c969fa30658d28f7f48c3bc9f2b02b2"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "ShishirPatil/gorilla",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/ShishirPatil/gorilla/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8/LICENSE"
+      },
+      "revision": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+      "url": "https://github.com/ShishirPatil/gorilla/tree/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:21.130256+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "c43075f07c969fa30658d28f7f48c3bc9f2b02b2",
+    "source_id": "Harbor:bfcl-parity",
+    "wrapper_chain": []
+  },
+  "Harbor:bfcl-parity-1.0-pi": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/laude-institute/harbor-datasets/tar.gz/6bedd7878dc5d6f3456b4d80b781eb3c2d84f262",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "113185cb7844878795ade0b7c802e9ad79c505d759dc9ad138c991513153be91",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/laude-institute/harbor-datasets/6bedd7878dc5d6f3456b4d80b781eb3c2d84f262/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "ShishirPatil/gorilla",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/ShishirPatil/gorilla/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8/LICENSE"
+      },
+      "revision": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+      "url": "https://github.com/ShishirPatil/gorilla/tree/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:21.160447+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "f184ca6f3b79a2e0a0c5491e18ede5e3a381b0492a8855e7804c51c91852a780",
+    "source_id": "Harbor:bfcl-parity-1.0-pi",
+    "wrapper_chain": []
+  },
+  "Harbor:bixbench": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/penfever/harbor-datasets/tar.gz/454d04b5427fd90de78d7bec9dfe57561a21ff03",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "3e41c5905c3b377de2831aec4aa48a805df17f310c86b95c51690b3a9a2560a9",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/penfever/harbor-datasets/454d04b5427fd90de78d7bec9dfe57561a21ff03/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "Future-House/BixBench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "9630430e02c6a317ed7ebb49a35059472decb389e874c6db3d084190ad10f6f8",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/Future-House/BixBench/49311180bdacb324c596f2e07596c126f2004008/LICENSE"
+      },
+      "revision": "49311180bdacb324c596f2e07596c126f2004008",
+      "url": "https://github.com/Future-House/BixBench/tree/49311180bdacb324c596f2e07596c126f2004008"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:21.234697+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "0a5edab87016e32c6760f813cca681d8215ac9e48f271608516eb61656766658",
+    "source_id": "Harbor:bixbench",
+    "wrapper_chain": []
+  },
+  "Harbor:ds-1000-mini-200": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/penfever/harbor-datasets/tar.gz/cedf53d7193626b466c856b5021c4056106bfd84",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "3e41c5905c3b377de2831aec4aa48a805df17f310c86b95c51690b3a9a2560a9",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/penfever/harbor-datasets/cedf53d7193626b466c856b5021c4056106bfd84/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "xlang-ai/DS-1000",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "cc-by-sa-4.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Attribution-ShareAlike 4.0 International"
+        ],
+        "restrictive_terms": false,
+        "sha256": "2003829cf643d61b00a76088dd31bb11b8029546f24c56b39fd492adb9281483",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/xlang-ai/DS-1000/cddd24520f374c6cdf3497adf058467394f3cf0b/LICENSE"
+      },
+      "revision": "cddd24520f374c6cdf3497adf058467394f3cf0b",
+      "url": "https://github.com/xlang-ai/DS-1000/tree/cddd24520f374c6cdf3497adf058467394f3cf0b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:21.200532+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "0f5f1022b497ebf9a70b7ab4803a1e77048cf2bca43081a1c9e08ede0ce29872",
+    "source_id": "Harbor:ds-1000-mini-200",
+    "wrapper_chain": []
+  },
+  "Harbor:medagentbench": {
+    "bundled_third_party": false,
+    "dataset_id": "DCAgent/medagentbench",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "12bb3651b3d0930acedd58f93bd768dbc53d608c9c1d71ccaadc3dfbaa25e291",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/api/datasets/DCAgent/medagentbench/tree/d25e5bd284ebdd812c21a6430598e9d7a73589ec"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "stanfordmlgroup/MedAgentBench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "MIT License",
+          "Copyright (c) 2025 Stanford Machine Learning Group"
+        ],
+        "restrictive_terms": false,
+        "sha256": "a5dd06db7e5e4d6f790b24d2c54a027e1b5ad7519786bd31a7ff6508cd354828",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/stanfordmlgroup/MedAgentBench/99260117137b09f04837a8c18d18a1107efa55ae/LICENSE"
+      },
+      "revision": "99260117137b09f04837a8c18d18a1107efa55ae",
+      "url": "https://github.com/stanfordmlgroup/MedAgentBench/tree/99260117137b09f04837a8c18d18a1107efa55ae"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:20.789325+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "d25e5bd284ebdd812c21a6430598e9d7a73589ec",
+    "source_id": "Harbor:medagentbench",
+    "wrapper_chain": []
+  },
+  "Harbor:swebench-multilingual": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/laude-institute/harbor-datasets/tar.gz/19fb29e2b4d1e24615f620541b1a91461c00f5c5",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "113185cb7844878795ade0b7c802e9ad79c505d759dc9ad138c991513153be91",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/laude-institute/harbor-datasets/19fb29e2b4d1e24615f620541b1a91461c00f5c5/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "SWE-bench/SWE-bench_Multilingual",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "license: mit"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c8b96ca94b43344556c610bcc4e836ef6b5472e2e1f9ca561aebd5cc011e3a14",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SWE-bench/SWE-bench_Multilingual/resolve/846e647b9f33c0b51b739d005d13d85493c9af09/README.md"
+      },
+      "revision": "846e647b9f33c0b51b739d005d13d85493c9af09",
+      "url": "https://huggingface.co/datasets/SWE-bench/SWE-bench_Multilingual/tree/846e647b9f33c0b51b739d005d13d85493c9af09"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:20.447666+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "acf34269d8d282fc2fba779f973ef4cd0cf80c9745076294cbfc128601574325",
+    "source_id": "Harbor:swebench-multilingual",
+    "wrapper_chain": []
+  },
+  "Harbor:swebench-multilingual-100": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/laude-institute/harbor-datasets/tar.gz/19fb29e2b4d1e24615f620541b1a91461c00f5c5",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "113185cb7844878795ade0b7c802e9ad79c505d759dc9ad138c991513153be91",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/laude-institute/harbor-datasets/19fb29e2b4d1e24615f620541b1a91461c00f5c5/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "SWE-bench/SWE-bench_Multilingual",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "license: mit"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c8b96ca94b43344556c610bcc4e836ef6b5472e2e1f9ca561aebd5cc011e3a14",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SWE-bench/SWE-bench_Multilingual/resolve/846e647b9f33c0b51b739d005d13d85493c9af09/README.md"
+      },
+      "revision": "846e647b9f33c0b51b739d005d13d85493c9af09",
+      "url": "https://huggingface.co/datasets/SWE-bench/SWE-bench_Multilingual/tree/846e647b9f33c0b51b739d005d13d85493c9af09"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:20.447991+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "acf34269d8d282fc2fba779f973ef4cd0cf80c9745076294cbfc128601574325",
+    "source_id": "Harbor:swebench-multilingual-100",
+    "wrapper_chain": []
+  },
   "Harbor:swebench-pro": {
     "bundled_third_party": false,
     "dataset_id": "https://codeload.github.com/scaleapi/SWE-bench_Pro-os/tar.gz/66f92766bba642462d4bbe5479e83f91f9211862",
@@ -593,6 +1211,150 @@
     "source_id": "Harbor:swebench-science-pi-xhigh",
     "wrapper_chain": []
   },
+  "Harbor:swebench-verified": {
+    "bundled_third_party": false,
+    "dataset_id": "DCAgent/swebench-verified",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "99bece2dde9023a8016a1ebfb602ec66c45bc8d2e1dbd0b91d9825b586413080",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/api/datasets/DCAgent/swebench-verified/tree/0e4345c345395a3371f0b79d891a59fdbf74e9a8"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "princeton-nlp/SWE-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "MIT License",
+          "Copyright (c) 2023 Carlos E Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir Press, Karthik R Narasimhan"
+        ],
+        "restrictive_terms": false,
+        "sha256": "2bd2e08df7147f67a69b42c10efae09bd4bf119df397371036187d5dd1b02f57",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/princeton-nlp/SWE-bench/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e/LICENSE"
+      },
+      "revision": "02e7a74ffd0b707aab73d203fe87bdc7c76afc8e",
+      "url": "https://github.com/princeton-nlp/SWE-bench/tree/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:20.049577+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "0e4345c345395a3371f0b79d891a59fdbf74e9a8",
+    "source_id": "Harbor:swebench-verified",
+    "wrapper_chain": []
+  },
+  "Harbor:swebench-verified-1.0-mini-swe": {
+    "bundled_third_party": false,
+    "dataset_id": "https://codeload.github.com/laude-institute/harbor-datasets/tar.gz/86723674f04e4209ac479d0fb75d9d9f44b4377e",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "113185cb7844878795ade0b7c802e9ad79c505d759dc9ad138c991513153be91",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/laude-institute/harbor-datasets/86723674f04e4209ac479d0fb75d9d9f44b4377e/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "princeton-nlp/SWE-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "MIT License",
+          "Copyright (c) 2023 Carlos E Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir Press, Karthik R Narasimhan"
+        ],
+        "restrictive_terms": false,
+        "sha256": "2bd2e08df7147f67a69b42c10efae09bd4bf119df397371036187d5dd1b02f57",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/princeton-nlp/SWE-bench/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e/LICENSE"
+      },
+      "revision": "02e7a74ffd0b707aab73d203fe87bdc7c76afc8e",
+      "url": "https://github.com/princeton-nlp/SWE-bench/tree/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:20.415856+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "8fbd43bada1b6a00da8eb4ebf3d0641fed904d113dfb0545584be8b75098d7c2",
+    "source_id": "Harbor:swebench-verified-1.0-mini-swe",
+    "wrapper_chain": []
+  },
+  "Harbor:swebench-verified-100": {
+    "bundled_third_party": false,
+    "dataset_id": "DCAgent2/swebench-verified-random-100-folders",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "fbd627423117bc9e3b64bccfdd15f79b3e68e000bd34545cebbccb0b78568110",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/api/datasets/DCAgent2/swebench-verified-random-100-folders/tree/0c553bd6d05d451907afb8db31dba84759ccc993"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "princeton-nlp/SWE-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "MIT License",
+          "Copyright (c) 2023 Carlos E Jimenez, John Yang, Alexander Wettig, Shunyu Yao, Kexin Pei, Ofir Press, Karthik R Narasimhan"
+        ],
+        "restrictive_terms": false,
+        "sha256": "2bd2e08df7147f67a69b42c10efae09bd4bf119df397371036187d5dd1b02f57",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/princeton-nlp/SWE-bench/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e/LICENSE"
+      },
+      "revision": "02e7a74ffd0b707aab73d203fe87bdc7c76afc8e",
+      "url": "https://github.com/princeton-nlp/SWE-bench/tree/02e7a74ffd0b707aab73d203fe87bdc7c76afc8e"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:20.380281+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "0c553bd6d05d451907afb8db31dba84759ccc993",
+    "source_id": "Harbor:swebench-verified-100",
+    "wrapper_chain": []
+  },
   "Harbor:terminal-bench-2.0": {
     "bundled_third_party": false,
     "dataset_id": "DCAgent2/terminal_bench_2",
@@ -620,6 +1382,102 @@
     "source_id": "Harbor:terminal-bench-2.0",
     "wrapper_chain": []
   },
+  "Harbor:terminal-bench-2.1": {
+    "bundled_third_party": false,
+    "dataset_id": "https://hub.harborframework.com/datasets/terminal-bench/terminal-bench-2-1",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "e022537d9cdf681222577e6cf44f40dd4ec383369a9b9cbf802a4515a476f0ff",
+        "unidentified_third_party_terms": false,
+        "url": "https://hub.harborframework.com/datasets/terminal-bench/terminal-bench-2-1"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "laude-institute/terminal-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/laude-institute/terminal-bench/d28711d0da2675d0bb1d56de45ae5df6082438a3/LICENSE"
+      },
+      "revision": "d28711d0da2675d0bb1d56de45ae5df6082438a3",
+      "url": "https://github.com/laude-institute/terminal-bench/tree/d28711d0da2675d0bb1d56de45ae5df6082438a3"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:21.996101+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a",
+    "source_id": "Harbor:terminal-bench-2.1",
+    "wrapper_chain": []
+  },
+  "Harbor:terminal-bench-2.1-3trial": {
+    "bundled_third_party": false,
+    "dataset_id": "https://hub.harborframework.com/datasets/terminal-bench/terminal-bench-2-1",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "e022537d9cdf681222577e6cf44f40dd4ec383369a9b9cbf802a4515a476f0ff",
+        "unidentified_third_party_terms": false,
+        "url": "https://hub.harborframework.com/datasets/terminal-bench/terminal-bench-2-1"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "laude-institute/terminal-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/laude-institute/terminal-bench/d28711d0da2675d0bb1d56de45ae5df6082438a3/LICENSE"
+      },
+      "revision": "d28711d0da2675d0bb1d56de45ae5df6082438a3",
+      "url": "https://github.com/laude-institute/terminal-bench/tree/d28711d0da2675d0bb1d56de45ae5df6082438a3"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:21.996415+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a",
+    "source_id": "Harbor:terminal-bench-2.1-3trial",
+    "wrapper_chain": []
+  },
   "HuggingFaceBio:FineDNA/genomeqa": {
     "bundled_third_party": false,
     "dataset_id": "HuggingFaceBio/FineDNA",
@@ -645,6 +1503,53 @@
     "resolver_version": "atlas-license-v2",
     "revision": "e918c3649ffc614684d10e46e1eb5ba41170e7f9",
     "source_id": "HuggingFaceBio:FineDNA/genomeqa",
+    "wrapper_chain": []
+  },
+  "HuggingFaceH4:math500": {
+    "bundled_third_party": false,
+    "dataset_id": "HuggingFaceH4/MATH-500",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "5d32f78943f75423da61419c5bb98cee964d5a29183b11a5294f661fb96f69f7",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/HuggingFaceH4/MATH-500/resolve/6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "EleutherAI/hendrycks_math",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "license: mit"
+        ],
+        "restrictive_terms": false,
+        "sha256": "2372e22a154ca3ed5865378e270b32d8ed5b615c4592fad42630a731a950bcc0",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/EleutherAI/hendrycks_math/resolve/21a5633873b6a120296cce3e2df9d5550074f4a3/README.md"
+      },
+      "revision": "21a5633873b6a120296cce3e2df9d5550074f4a3",
+      "url": "https://huggingface.co/datasets/EleutherAI/hendrycks_math/tree/21a5633873b6a120296cce3e2df9d5550074f4a3"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:19.236766+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be",
+    "source_id": "HuggingFaceH4:math500",
     "wrapper_chain": []
   },
   "IMOBench:answerbench": {
@@ -753,6 +1658,102 @@
     "resolver_version": "atlas-license-v2",
     "revision": "adebffce047dddb7768a86bace6aea4f7425e3bc",
     "source_id": "LiveCodeBench-Pro:2024H2-2025H1",
+    "wrapper_chain": []
+  },
+  "LiveCodeBench:release_v6": {
+    "bundled_third_party": false,
+    "dataset_id": "livecodebench/code_generation_lite",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "fbf0df23c9fb430778f037691bd191ece41d49373c0695151d87549b6f45d809",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/livecodebench/code_generation_lite/resolve/0fe84c3912ea0c4d4a78037083943e8f0c4dd505/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "LiveCodeBench/LiveCodeBench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "MIT License",
+          "Copyright (c) 2024 LiveCodeBench"
+        ],
+        "restrictive_terms": false,
+        "sha256": "104099948b78ebc36f2e951b3a7973b956adfa7d39aaec0d1512f97a2686d15d",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/LiveCodeBench/LiveCodeBench/28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24/LICENSE"
+      },
+      "revision": "28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24",
+      "url": "https://github.com/LiveCodeBench/LiveCodeBench/tree/28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:19.010490+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "0fe84c3912ea0c4d4a78037083943e8f0c4dd505",
+    "source_id": "LiveCodeBench:release_v6",
+    "wrapper_chain": []
+  },
+  "LiveCodeBench:release_v6@sample": {
+    "bundled_third_party": false,
+    "dataset_id": "livecodebench/code_generation_lite",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "fbf0df23c9fb430778f037691bd191ece41d49373c0695151d87549b6f45d809",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/livecodebench/code_generation_lite/resolve/0fe84c3912ea0c4d4a78037083943e8f0c4dd505/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "LiveCodeBench/LiveCodeBench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "MIT License",
+          "Copyright (c) 2024 LiveCodeBench"
+        ],
+        "restrictive_terms": false,
+        "sha256": "104099948b78ebc36f2e951b3a7973b956adfa7d39aaec0d1512f97a2686d15d",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/LiveCodeBench/LiveCodeBench/28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24/LICENSE"
+      },
+      "revision": "28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24",
+      "url": "https://github.com/LiveCodeBench/LiveCodeBench/tree/28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:19.015499+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "0fe84c3912ea0c4d4a78037083943e8f0c4dd505",
+    "source_id": "LiveCodeBench:release_v6@sample",
     "wrapper_chain": []
   },
   "Marin:forge-main-remainder-20261207": {
@@ -2063,6 +3064,1302 @@
       }
     ]
   },
+  "lm-eval:bbh_cot_fewshot-boolean_expressions": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.426370+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-boolean_expressions",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-causal_judgement": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.431406+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-causal_judgement",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-date_understanding": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.435937+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-date_understanding",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-disambiguation_qa": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.440460+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-disambiguation_qa",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-dyck_languages": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.444911+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-dyck_languages",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-formal_fallacies": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.449648+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-formal_fallacies",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-geometric_shapes": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.454031+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-geometric_shapes",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-hyperbaton": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.458551+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-hyperbaton",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-logical_deduction_five_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.462994+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-logical_deduction_five_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-logical_deduction_seven_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.467550+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-logical_deduction_seven_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-logical_deduction_three_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.472704+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-logical_deduction_three_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-movie_recommendation": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.477120+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-movie_recommendation",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-multistep_arithmetic_two": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.481403+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-multistep_arithmetic_two",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-navigate": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.485764+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-navigate",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-object_counting": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.490123+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-object_counting",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-penguins_in_a_table": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.494644+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-penguins_in_a_table",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-reasoning_about_colored_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.498996+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-reasoning_about_colored_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-ruin_names": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.503430+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-ruin_names",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-salient_translation_error_detection": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.507661+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-salient_translation_error_detection",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-snarks": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.512141+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-snarks",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-sports_understanding": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.516482+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-sports_understanding",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-temporal_sequences": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.520863+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-temporal_sequences",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_five_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.525181+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_five_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_seven_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.529555+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_seven_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_three_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.533992+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_three_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-web_of_lies": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.538261+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-web_of_lies",
+    "wrapper_chain": []
+  },
+  "lm-eval:bbh_cot_fewshot-word_sorting": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.542583+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:bbh_cot_fewshot-word_sorting",
+    "wrapper_chain": []
+  },
   "lm-eval:commonsense_qa": {
     "bundled_third_party": false,
     "dataset_id": "tau/commonsense_qa",
@@ -2115,6 +4412,1158 @@
     "resolver_version": "atlas-license-v2",
     "revision": "740312add88f781978c0658806c59bc2815b9866",
     "source_id": "lm-eval:gsm8k_cot",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-boolean_expressions": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.542740+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-boolean_expressions",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-causal_judgement": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.542828+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-causal_judgement",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-date_understanding": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.542906+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-date_understanding",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-disambiguation_qa": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.542981+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-disambiguation_qa",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-formal_fallacies": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543056+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-formal_fallacies",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-geometric_shapes": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543130+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-geometric_shapes",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-hyperbaton": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543202+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-hyperbaton",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-logical_deduction_five_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543273+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-logical_deduction_five_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-logical_deduction_seven_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543349+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-logical_deduction_seven_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-logical_deduction_three_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543418+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-logical_deduction_three_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-movie_recommendation": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543486+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-movie_recommendation",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-navigate": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543561+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-navigate",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-object_counting": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543629+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-object_counting",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-penguins_in_a_table": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543698+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-penguins_in_a_table",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-reasoning_about_colored_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543766+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-reasoning_about_colored_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-ruin_names": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543835+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-ruin_names",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-salient_translation_error_detection": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543908+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-salient_translation_error_detection",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-snarks": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.543977+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-snarks",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-sports_understanding": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.544044+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-sports_understanding",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-temporal_sequences": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.544111+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-temporal_sequences",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-tracking_shuffled_objects_five_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.544181+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-tracking_shuffled_objects_five_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-tracking_shuffled_objects_seven_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.544248+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-tracking_shuffled_objects_seven_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-tracking_shuffled_objects_three_objects": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.544315+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-tracking_shuffled_objects_three_objects",
+    "wrapper_chain": []
+  },
+  "lm-eval:leaderboard_bbh-web_of_lies": {
+    "bundled_third_party": false,
+    "dataset_id": "SaylorTwift/bbh",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "97cdd74525158f8cdd80aa6f39ced6c4579e32d08d92eb5c0cff58a16d5368fa",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/SaylorTwift/bbh/resolve/b5306be6f827cfafbb545ff5a51f96916029b0fd/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "google/BIG-bench",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "Apache License",
+          "Version 2.0, January 2004"
+        ],
+        "restrictive_terms": false,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/google/BIG-bench/092b196c1f8f14a54bbc62f24759d43bde46dd3b/LICENSE"
+      },
+      "revision": "092b196c1f8f14a54bbc62f24759d43bde46dd3b",
+      "url": "https://github.com/google/BIG-bench/tree/092b196c1f8f14a54bbc62f24759d43bde46dd3b"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.544382+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "b5306be6f827cfafbb545ff5a51f96916029b0fd",
+    "source_id": "lm-eval:leaderboard_bbh-web_of_lies",
     "wrapper_chain": []
   },
   "lm-eval:leaderboard_gpqa-diamond": {
@@ -2440,6 +5889,54 @@
     "resolver_version": "atlas-license-v2",
     "revision": "21a5633873b6a120296cce3e2df9d5550074f4a3",
     "source_id": "lm-eval:minerva_math-precalculus",
+    "wrapper_chain": []
+  },
+  "lm-eval:pubmedqa": {
+    "bundled_third_party": false,
+    "dataset_id": "bigbio/pubmed_qa",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "13fb1d2a0a7e9fa6121673616f69d9706e0cb5ac23953f1795a344aec7ce438e",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/api/datasets/bigbio/pubmed_qa/tree/13a7d15476092370cbabb6475390e7e69b74d2f2"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "pubmedqa/pubmedqa",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "MIT License",
+          "Copyright (c) 2019 pubmedqa"
+        ],
+        "restrictive_terms": false,
+        "sha256": "8e75abc6136be91e5ae66dbb6dda07c8bc9dcc215ed3bc1ba3ae7fab7904777e",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/pubmedqa/pubmedqa/1cbae8e92f72f20c8d3747cbb3bf5bc53554d997/LICENSE"
+      },
+      "revision": "1cbae8e92f72f20c8d3747cbb3bf5bc53554d997",
+      "url": "https://github.com/pubmedqa/pubmedqa/tree/1cbae8e92f72f20c8d3747cbb3bf5bc53554d997"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T20:36:18.920308+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "13a7d15476092370cbabb6475390e7e69b74d2f2",
+    "source_id": "lm-eval:pubmedqa",
     "wrapper_chain": []
   },
   "lm-eval:truthfulqa_binary": {
