@@ -122,6 +122,9 @@ auth:
 
 kubernetes_provider:
   namespace: iris
+  # This CKS cluster has no deprecated `gvisor` RuntimeClass, only CoreWeave's
+  # `cw-gvisor`, which uses the same gvisor handler.
+  sandbox_runtime_class: cw-gvisor
   node_health:
     storage:
       scratch: s3://marin-us-east-08a/tmp/ttl=1d/iris-node-health/cw-us-west-01a
