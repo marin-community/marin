@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from .curriculum import register_curriculum_routes, source_coverage
+from .dedup import DEDUP_STATUS_FIELDS, dedup_source_counts, dedup_status_fields
 from .schema import SCHEMA_SQL
 
 
@@ -115,6 +116,7 @@ def create_api(services: AppletServices) -> FastAPI:
         with engine.connect() as connection:
             metadata = loaded_catalog(connection)
             coverage = source_coverage(connection)
+            dedup_counts = dedup_source_counts(connection, metadata["load_id"])
             rows = connection.execute(
                 text(
                     """
@@ -138,10 +140,13 @@ def create_api(services: AppletServices) -> FastAPI:
             ).mappings()
             inventory = []
             for row in rows:
+                counts = dedup_counts.get(row["id"], {})
                 inventory.append(
                     {
                         **row["declaration"],
                         "task_count": row["task_count"],
+                        "unique_task_count": counts.get("unique_task_count"),
+                        "duplicate_task_count": counts.get("duplicate_task_count"),
                         "curation": row["curation"],
                         "coverage": coverage.get(row["id"]),
                         "assessment": {
@@ -162,6 +167,21 @@ def create_api(services: AppletServices) -> FastAPI:
             "created_at": metadata["created_at"],
             "synced_at": metadata["loaded_at"],
             "daytona_snapshot_limit": DAYTONA_SAFE_SNAPSHOT_LIMIT,
+        }
+
+    @api.get("/status")
+    def status() -> dict[str, Any]:
+        with engine.connect() as connection:
+            metadata = loaded_catalog(connection)
+            dedup = dedup_status_fields(connection, metadata["load_id"])
+        return {
+            "load_id": metadata["load_id"],
+            "snapshot_id": metadata["snapshot_id"],
+            "created_at": metadata["created_at"],
+            "synced_at": metadata["loaded_at"],
+            # A load synced before cross-source dedup has no totals; report them as unknown.
+            **dict.fromkeys(DEDUP_STATUS_FIELDS),
+            **dedup,
         }
 
     @api.get("/assessment")

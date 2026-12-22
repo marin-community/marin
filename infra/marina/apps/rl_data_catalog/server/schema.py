@@ -87,6 +87,18 @@ CREATE TABLE IF NOT EXISTS atlas_packets (
     packet TEXT NOT NULL,
     PRIMARY KEY (load_id, pipeline_key, task_id)
 );
+CREATE TABLE IF NOT EXISTS atlas_dedup_loads (
+    load_id TEXT PRIMARY KEY, raw_total_tasks BIGINT NOT NULL,
+    unique_total_tasks BIGINT NOT NULL, duplicate_tasks_exact BIGINT NOT NULL,
+    duplicate_tasks_subset BIGINT NOT NULL, dedup_map_uri TEXT NOT NULL,
+    dedup_map_sha256 TEXT, synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS atlas_dedup_sources (
+    load_id TEXT NOT NULL, source_id TEXT NOT NULL, raw_task_count BIGINT NOT NULL,
+    unique_task_count BIGINT NOT NULL, duplicate_task_count BIGINT NOT NULL,
+    exact_duplicate_count BIGINT NOT NULL, subset_duplicate_count BIGINT NOT NULL,
+    PRIMARY KEY (load_id, source_id)
+);
 CREATE OR REPLACE VIEW atlas_cohort_summary AS
 WITH counts AS (
 SELECT p.load_id, p.pipeline_key, p.cohort, p.population, p.sample_count,
