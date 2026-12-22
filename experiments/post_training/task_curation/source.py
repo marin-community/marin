@@ -22,7 +22,7 @@ from finestore.rl.curation import (
     source_identifier,
     source_title,
 )
-from finestore.rl.licenses import LicenseReceipt, require_license
+from finestore.rl.licenses import LicenseReceipt, LicenseSourcePin, require_license
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from taskcompendium.pipeline.models import IntendedUse
@@ -165,6 +165,15 @@ class SourceInfo:
     """Upstream provenance URL, including for repaired releases."""
     license_receipt: LicenseReceipt | None = None
     """The stage-0 license resolution this source's ingest and admission rest on."""
+    license_lineage: LicenseSourcePin | None = None
+    """The original upstream this repackaging source's license follows, at an exact pin.
+
+    A repackaging or aggregation source declares the original dataset or
+    repository here, with the evidence read at that pin, so the license resolver
+    decides the row on the upstream's terms when the source's own card names no
+    usable license. A restrictive license the source declares still overrides a
+    permissive upstream.
+    """
     family: str = ""
     tags: tuple[str, ...] = ()
     notes: str = ""
@@ -228,8 +237,12 @@ class RlDataSource[ConfigT: CatalogConfig]:
     def require_license(self) -> None:
         """Require stage-0 permission at the current pin before constructing any work."""
         dataset = self.dataset
+        receipt = self.info.license_receipt
+        lineage = self.info.license_lineage
+        if receipt is not None and lineage is not None:
+            receipt = receipt.with_lineage(lineage)
         require_license(
-            self.info.license_receipt,
+            receipt,
             self.info.id,
             dataset.name if dataset else None,
             dataset.revision if dataset else None,

@@ -13,8 +13,10 @@ from finestore.rl.curation import (
     CurationSummary,
     DaytonaSafety,
 )
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 
+from experiments.post_training.task_curation.datasets.skyrl import math
 from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo, SourceOrigin
 
 MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identity over pinned payloads"}
@@ -117,6 +119,46 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
         pipeline=lambda source, options: None,
     )
     assert runnable.declaration.status == "Available"
+
+
+def test_a_repackager_is_admitted_through_its_declared_upstream_lineage():
+    """HARDMath's card names no license; admission rests on the MIT upstream at its pin."""
+    source = math.math_source(next(item for item in math.SOURCES if item.name == "hardmath"))
+    assert source.dataset is not None
+    repackaged = RlDataSource(
+        pipeline=source.pipeline,
+        config=source.config,
+        info=replace(
+            source.info,
+            license_receipt=LicenseReceipt(
+                source_id=source.info.id,
+                dataset_id=source.dataset.name,
+                revision=source.dataset.revision,
+                resolved_at="2026-12-22T12:00:00+00:00",
+                resolver_version=LICENSE_RESOLVER_VERSION,
+                evidence=[
+                    LicenseEvidence(
+                        url=(
+                            f"https://huggingface.co/datasets/{source.dataset.name}"
+                            f"/resolve/{source.dataset.revision}/README.md"
+                        ),
+                        kind="readme_notice",
+                        sha256="a" * 64,
+                        license_ids=[],
+                        quoted_lines=["(no license statement in this document)"],
+                    )
+                ],
+                bundled_third_party=False,
+                model_generated_outputs=False,
+            ),
+        ),
+    )
+    repackaged.require_license()
+    without_lineage = RlDataSource(
+        pipeline=source.pipeline, config=source.config, info=replace(repackaged.info, license_lineage=None)
+    )
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        without_lineage.require_license()
 
 
 def test_quick_curation_cannot_admit_tasks():

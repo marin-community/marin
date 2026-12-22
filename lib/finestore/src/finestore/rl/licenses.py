@@ -65,6 +65,8 @@ OPENMDW_LICENSE_PATTERN = "openmdw-[0-9].[0-9]"
 REVIEW_LICENSES = frozenset({"other", "unknown"})
 # The evidence kind that names the task's own license, not the dataset card's.
 TASK_LICENSE_FILE_KIND = "task_license_file"
+# The evidence kind that names an original upstream's license file at its exact pin.
+UPSTREAM_LICENSE_FILE_KIND = "upstream_license_file"
 # The license id a receipt reports when its card names no license.
 MISSING_LICENSE_ID = "missing"
 # Card id fragments that forbid a use Marin needs: non-commercial or no derivatives.
@@ -107,6 +109,14 @@ class LicenseClass(StrEnum):
     RESTRICTED = "restricted"
     UNKNOWN = "unknown"
     MISSING = "missing"
+
+
+# The classification a resolved verdict gives a repackaging row that follows its upstream.
+_CLASSES_BY_VERDICT = {
+    LicenseVerdict.ALLOWED: LicenseClass.PERMISSIVE,
+    LicenseVerdict.REJECTED: LicenseClass.RESTRICTED,
+    LicenseVerdict.NEEDS_REVIEW: LicenseClass.UNKNOWN,
+}
 
 
 class LicenseEvidence(BaseModel):
@@ -181,6 +191,31 @@ class LicenseSourcePin(BaseModel):
     declaration: LicenseEvidence
 
 
+class LicenseLineageReceipt(BaseModel):
+    """A repackaging row bound to the original upstream whose license it follows.
+
+    A repackaging or aggregation source's license follows its upstream, decided
+    at the original dataset or repository's exact pin. This record names the
+    repackager's own row, the upstream pin with the evidence read there, and the
+    upstream card's own verdict, so one typed record answers what license the
+    row rests on.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+    upstream: LicenseSourcePin
+    upstream_verdict: LicenseVerdict
+
+    @model_validator(mode="after")
+    def validate_upstream_verdict(self) -> "LicenseLineageReceipt":
+        if self.upstream_verdict is not license_verdict(tuple(self.upstream.declaration.license_ids)):
+            raise ValueError("A lineage receipt restates its upstream card's own verdict")
+        return self
+
+
 class LicenseReceipt(BaseModel):
     """Primary evidence at an immutable pin; classification is derived, never asserted."""
 
@@ -197,6 +232,13 @@ class LicenseReceipt(BaseModel):
     decisions: list[LicenseDecision] = Field(default_factory=list)
     resolved_source: LicenseSourcePin | None = None
     wrapper_chain: list[LicenseSourcePin] = Field(default_factory=list)
+    lineage: LicenseSourcePin | None = None
+    """The original upstream this repackager follows, at an exact pin.
+
+    A repackager or aggregator declares its upstream original here when its own
+    card names no usable license; the row's license then follows the upstream
+    evidence read at that pin instead of the empty card.
+    """
 
     @field_validator("resolved_at")
     @classmethod
@@ -214,6 +256,25 @@ class LicenseReceipt(BaseModel):
                 raise ValueError("License decision belongs to another source revision")
         return self
 
+    def with_lineage(self, upstream: LicenseSourcePin) -> "LicenseReceipt":
+        """Bind the declared upstream lineage to this resolution, refusing a conflicting one."""
+        if self.lineage is not None and self.lineage != upstream:
+            raise ValueError("The license receipt already records another upstream lineage")
+        return self.model_copy(update={"lineage": upstream})
+
+    @property
+    def lineage_receipt(self) -> LicenseLineageReceipt | None:
+        """The typed record of the declared upstream, with the upstream's own evidence."""
+        if self.lineage is None:
+            return None
+        return LicenseLineageReceipt(
+            source_id=self.source_id,
+            dataset_id=self.dataset_id,
+            revision=self.revision,
+            upstream=self.lineage,
+            upstream_verdict=license_verdict(tuple(self.lineage.declaration.license_ids)),
+        )
+
     @property
     def license_ids(self) -> tuple[str, ...]:
         ids = {item for evidence in self.evidence for item in evidence.license_ids} - {MISSING_LICENSE_ID}
@@ -227,10 +288,13 @@ class LicenseReceipt(BaseModel):
         verdict = license_verdict(licenses)
         if verdict is LicenseVerdict.REJECTED:
             return LicenseClass.RESTRICTED
-        if licenses == (MISSING_LICENSE_ID,):
-            return LicenseClass.MISSING
         if verdict is LicenseVerdict.ALLOWED:
             return LicenseClass.PERMISSIVE
+        lineage = self.lineage_receipt
+        if lineage is not None:
+            return _CLASSES_BY_VERDICT[lineage.upstream_verdict]
+        if licenses == (MISSING_LICENSE_ID,):
+            return LicenseClass.MISSING
         return LicenseClass.UNKNOWN
 
 
@@ -298,13 +362,24 @@ class LicenseCheckVerdict(StrEnum):
 
 class LicenseCheckRule(StrEnum):
     PERMISSIVE = "P1"
+    LINEAGE = "P2"
     RESTRICTED = "F1"
     MISSING = "F2"
     BANNED = "F3"
+    LINEAGE_RESTRICTED = "F4"
     CUSTOM = "E1"
     CONFLICT = "E2"
     THIRD_PARTY = "E3"
     UNREACHABLE = "E4"
+    LINEAGE_UNRESOLVED = "E5"
+
+
+# The check a repackaging row's own verdicts produce when its card defers to an upstream.
+_CHECKS_BY_UPSTREAM_VERDICT = {
+    LicenseVerdict.ALLOWED: (LicenseCheckVerdict.PASS, LicenseCheckRule.LINEAGE),
+    LicenseVerdict.REJECTED: (LicenseCheckVerdict.FAIL, LicenseCheckRule.LINEAGE_RESTRICTED),
+    LicenseVerdict.NEEDS_REVIEW: (LicenseCheckVerdict.ESCALATE, LicenseCheckRule.LINEAGE_UNRESOLVED),
+}
 
 
 class LicenseCheck(BaseModel):
@@ -320,7 +395,13 @@ class LicenseCheck(BaseModel):
 
 
 def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> LicenseCheck:
-    """Apply the dataset-level rules to the resolver's pinned primary evidence."""
+    """Apply the dataset-level rules to the resolver's pinned primary evidence.
+
+    A row whose own card names no usable license follows its declared upstream
+    lineage: a permissive upstream permits the row, a restrictive upstream bans
+    it, and an unresolved upstream escalates to a person. A row with no lineage
+    and no card license escalates too; an absent card license never bans alone.
+    """
     if ban is not None:
         return LicenseCheck(
             source_id=receipt.source_id,
@@ -345,16 +426,20 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
     permissive = [item for item in signals if license_verdict(tuple(item.license_ids)) is LicenseVerdict.ALLOWED]
     unknown = [item for item in signals if license_verdict(tuple(item.license_ids)) is not LicenseVerdict.ALLOWED]
     dataset_permissive = [item for item in permissive if item.kind != TASK_LICENSE_FILE_KIND]
+    lineage = receipt.lineage_receipt
     if restricted is not None:
         verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.RESTRICTED, restricted
     elif terms is not None:
         verdict, rule, selected = LicenseCheckVerdict.ESCALATE, LicenseCheckRule.THIRD_PARTY, terms
-    elif not signals:
-        verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, evidence[0]
     elif dataset_permissive and unknown:
         verdict, rule, selected = LicenseCheckVerdict.ESCALATE, LicenseCheckRule.CONFLICT, unknown[0]
     elif dataset_permissive:
         verdict, rule, selected = LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE, dataset_permissive[0]
+    elif lineage is not None:
+        verdict, rule = _CHECKS_BY_UPSTREAM_VERDICT[lineage.upstream_verdict]
+        selected = lineage.upstream.declaration
+    elif not signals:
+        verdict, rule, selected = LicenseCheckVerdict.ESCALATE, LicenseCheckRule.MISSING, evidence[0]
     else:
         verdict, rule, selected = LicenseCheckVerdict.ESCALATE, LicenseCheckRule.CUSTOM, signals[0]
     return LicenseCheck(

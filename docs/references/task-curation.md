@@ -228,6 +228,14 @@ the exact `current_release` and its `license_receipt`. Keep `PRIVATE_ALWAYS`
 data in its private store. An entry with no pipeline appears in Atlas as
 inventory and cannot supply admitted tasks.
 
+A repackaging or aggregation source ships other projects' tasks and may name no
+license on its own card. Declare its original upstream in `license_lineage`, with
+the upstream dataset or repository at an exact pin and the evidence read there.
+The license check then decides the row on that upstream: a permissive upstream
+permits it, a restrictive upstream bans it, and an unresolved upstream escalates
+to a person. A missing card license on its own never bans a source. A restrictive
+license the repackager itself declares still overrides a permissive upstream.
+
 New runnable agentic sources must ingest TaskCompendium or Harbor task
 directories. Selection accepts MarinSkyRL's internal blend format only for the
 grandfathered list in [`source.py`][source]. Follow the
