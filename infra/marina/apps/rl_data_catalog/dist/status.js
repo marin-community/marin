@@ -263,8 +263,10 @@ function counts() {
   const holder = $('status-counts');
   holder.replaceChildren();
   for (const status of Object.keys(state.taxonomy.status || {})) {
-    const count = state.counts[status];
-    if (!Number.isInteger(count)) throw new Error(`Missing DB count for ${status}`);
+    // A status with no sources is a real zero, not a missing measurement: the
+    // catalogue omits the key when no row carries the status.
+    const count = (state.counts || {})[status] ?? 0;
+    if (!Number.isInteger(count)) throw new Error(`Non-integer DB count for ${status}: ${count}`);
     const button = node('button', `${label('status', status)} ${count}`, 'chip');
     button.dataset.status = status;
     button.dataset.count = count;

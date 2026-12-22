@@ -1256,13 +1256,7 @@ def create_api(services: AppletServices) -> FastAPI:
             actions = json.loads(raw_actions) if isinstance(raw_actions, str) else list(raw_actions or [])
             return {
                 "load_id": v2_load["load_id"],
-                "status_counts": {
-                    "Available": v2_load["available_sources"],
-                    "Drifted": v2_load["drifted_sources"],
-                    "Pending": v2_load["pending_sources"],
-                    "Excluded": v2_load["excluded_sources"],
-                    "Deprecated": v2_load["deprecated_sources"],
-                },
+                "status_counts": v2_status_counts(v2_load),
                 "total_tasks": v2_load["total_tasks"],
                 "open_action_list": actions,
             }

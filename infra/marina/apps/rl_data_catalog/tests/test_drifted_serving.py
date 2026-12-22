@@ -147,6 +147,7 @@ def test_status_reports_drifted_alongside_every_other_status(seeded: Engine) -> 
         "Pending": 1,
         "Excluded": 0,
         "Deprecated": 0,
+        "Removed": 0,
     }
     assert payload["total_tasks"] == 300
 

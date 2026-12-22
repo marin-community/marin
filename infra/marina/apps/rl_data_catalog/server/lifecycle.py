@@ -85,7 +85,8 @@ jsonb_build_object(
     'Drifted',COUNT(*) FILTER (WHERE l.status='Drifted'),
     'Pending',COUNT(*) FILTER (WHERE l.status='Pending'),
     'Excluded',COUNT(*) FILTER (WHERE l.status='Excluded'),
-    'Deprecated',COUNT(*) FILTER (WHERE l.status='Deprecated')
+    'Deprecated',COUNT(*) FILTER (WHERE l.status='Deprecated'),
+    'Removed',COUNT(*) FILTER (WHERE l.status='Removed')
 ) AS counts
 FROM atlas_source_lifecycle l LEFT JOIN atlas_sources s ON s.load_id=l.load_id AND s.id=l.id
 WHERE l.load_id=:load_id

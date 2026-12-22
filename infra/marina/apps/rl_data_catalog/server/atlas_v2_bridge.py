@@ -7,7 +7,7 @@ import json
 from typing import Any
 
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
-from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES
+from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES, SourceStatus
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
@@ -900,14 +900,25 @@ def overlay_v2_taxonomy(connection: Connection, tables: dict[str, Any]) -> dict[
     return {**tables, "stage": stages, "reason": reasons, "pending-reason": pending_reasons}
 
 
+_LOAD_COUNT_COLUMNS: dict[SourceStatus, str] = {
+    SourceStatus.AVAILABLE: "available_sources",
+    SourceStatus.DRIFTED: "drifted_sources",
+    SourceStatus.PENDING: "pending_sources",
+    SourceStatus.EXCLUDED: "excluded_sources",
+    SourceStatus.DEPRECATED: "deprecated_sources",
+    SourceStatus.REMOVED: "removed_sources",
+}
+"""The load-row counter behind each taxonomy status; every SourceStatus maps to one."""
+
+
 def v2_status_counts(v2_load: dict[str, Any]) -> dict[str, int]:
-    return {
-        "Available": int(v2_load["available_sources"]),
-        "Drifted": int(v2_load["drifted_sources"]),
-        "Pending": int(v2_load["pending_sources"]),
-        "Excluded": int(v2_load["excluded_sources"]),
-        "Deprecated": int(v2_load["deprecated_sources"]),
-    }
+    """Count every taxonomy status from one load row, counting a status the row omits as zero.
+
+    The status page renders one chip per ``SourceStatus`` and refuses a chip
+    without an integer count, so a load written before a status existed still
+    reports it as 0 instead of dropping the key.
+    """
+    return {status.value: int(v2_load.get(column) or 0) for status, column in _LOAD_COUNT_COLUMNS.items()}
 
 
 def _v2_open_action_items_by_source(connection: Connection) -> dict[str, list[dict[str, Any]]]:
