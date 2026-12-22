@@ -3,6 +3,7 @@
 
 """Stage 3: convert (raw archive -> schema-validated TaskSpecs parquet)."""
 
+import csv
 import io
 import json
 from collections.abc import Mapping, Sequence
@@ -69,6 +70,8 @@ def _discover_matching_files(
         return [f for f in files if str(f["relpath"]).endswith(".parquet")]
     if source_format == SourceFormat.HARBOR:
         return [f for f in files if str(f["relpath"]).endswith("task.json")]
+    if source_format == SourceFormat.CSV:
+        return [f for f in files if str(f["relpath"]).endswith(".csv")]
     raise ValueError(f"Unsupported SourceFormat: {source_format}")
 
 
@@ -99,6 +102,9 @@ def _parse_raw_records(
         if not isinstance(parsed, dict):
             raise ValueError(f"Harbor task file must be JSON object: {relpath}")
         return [parsed]
+
+    if source_format == SourceFormat.CSV:
+        return [dict(row) for row in csv.DictReader(io.StringIO(data.decode("utf-8-sig")))]
 
     raise ValueError(f"Unsupported SourceFormat: {source_format}")
 

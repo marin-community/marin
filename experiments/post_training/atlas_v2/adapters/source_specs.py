@@ -76,8 +76,10 @@ def _infer_source_format(decl: dict[str, Any], task_format: str | None) -> Sourc
     pipeline = decl.get("pipeline")
     if isinstance(pipeline, dict):
         files = pipeline.get("files") or []
-        if any(str(f).endswith(".jsonl") for f in files):
+        if any(str(f).endswith((".jsonl", ".json")) for f in files):
             return SourceFormat.JSONL
+        if any(str(f).endswith(".csv") for f in files):
+            return SourceFormat.CSV
     return SourceFormat.PARQUET
 
 
@@ -123,8 +125,12 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
         "config_type": type(source.config).__name__ if source.config is not None else None,
     }
     grader_config: dict[str, Any] = {"family": decl.get("family"), "turns": decl.get("turns")}
-    if isinstance(source.config, CurationRecipe):
-        recipe = source.config
+    recipe = (
+        source.config
+        if isinstance(source.config, CurationRecipe)
+        else getattr(source.config, "recipe", None)
+    )
+    if isinstance(recipe, CurationRecipe):
         converter_config["callable"] = callable_identity(recipe.convert)
         converter_module = sys.modules[callable_module(recipe.convert)]
         converter_config["module_sha256"] = sha256_bytes(Path(inspect.getfile(converter_module)).read_bytes())

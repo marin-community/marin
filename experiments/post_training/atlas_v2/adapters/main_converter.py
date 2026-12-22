@@ -116,6 +116,13 @@ def _resolve_grader_environment(grader: Environment | None) -> EnvironmentRequir
     return None
 
 
+def _unwrap_curation_recipe(config: Any) -> CurationRecipe | None:
+    if isinstance(config, CurationRecipe):
+        return config
+    inner = getattr(config, "recipe", None)
+    return inner if isinstance(inner, CurationRecipe) else None
+
+
 def convert_raw_rows_with_main_recipe(
     *,
     source: RlDataSource[Any],
@@ -124,12 +131,12 @@ def convert_raw_rows_with_main_recipe(
     importer_revision: str,
 ) -> ConversionResult:
     """Convert raw rows against the supplied source's task-curation recipe."""
-    if not isinstance(source.config, CurationRecipe):
+    recipe = _unwrap_curation_recipe(source.config)
+    if recipe is None:
         raise ValueError(
             f"Source {source.info.id!r} does not expose a CurationRecipe (got {type(source.config).__name__})"
         )
 
-    recipe = source.config
     dataset_name = recipe.dataset.name if recipe.dataset is not None else source.info.upstream_dataset
     grader_environment = _resolve_grader_environment(recipe.grader)
     ctx = ConversionContext(inputs={}, grader_environment=grader_environment)
@@ -207,7 +214,7 @@ class MainRecipeRowConverter:
         stage_commit_sha: str,
     ) -> ConversionResult | None:
         raw_source = self._raw_sources.get(source.source_id)
-        if raw_source is None or not isinstance(raw_source.config, CurationRecipe):
+        if raw_source is None or _unwrap_curation_recipe(raw_source.config) is None:
             return None
         return convert_raw_rows_with_main_recipe(
             source=raw_source,
