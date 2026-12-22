@@ -283,7 +283,7 @@ class QcPanelJudge:
         if model is None:
             if not model_id:
                 raise ValueError("QcPanelJudge requires either model or model_id")
-            model = AssessmentModel(model=model_id, revision=model_id)
+            model = AssessmentModel(model=model_id, revision=model_id, max_tokens=16384)
         self._chat_client = chat_client
         self._model = model
         self._rubric = (
