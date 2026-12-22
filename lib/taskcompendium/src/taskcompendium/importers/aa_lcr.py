@@ -34,7 +34,8 @@ AA_LCR_INSTRUCTION = (
     "Answer the question using only the documents above. Show your reasoning, then end with a final "
     "line that begins 'Final answer:' followed by the answer."
 )
-MAX_EXPECTED_INPUT_TOKENS = 262_144
+# The pinned questions' largest document set is 114,563 tokens; the protocol window is 131,072.
+MAX_EXPECTED_INPUT_TOKENS = 131_072
 
 
 def _transcoded_member(info: zipfile.ZipInfo) -> str:

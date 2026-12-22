@@ -49,8 +49,10 @@ AA_LCR_DOCUMENTS_URL = (
     "extracted_text/AA-LCR_extracted-text.zip"
 )
 VERSION = "2026.12.22"
-# Every question carries a ~100k-token document set; the longest is well inside a 262k window.
-AA_LCR_CONTEXT_WINDOW = 262_144
+# Every question carries a ~100k-token document set. The pinned CSV's largest ``input_tokens`` is
+# 114,563, so a 131,072 window fits every item with room for a short answer, and the benchmark stays
+# available to a 128k-served model rather than only to a 262k one.
+AA_LCR_CONTEXT_WINDOW = 131_072
 
 
 def aa_lcr_source() -> RlDataSource[EvaluationCorpusRecipe]:
