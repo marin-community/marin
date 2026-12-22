@@ -394,11 +394,10 @@ teacher in groups of about 2,000. `marin.rollouts.shards` runs one manifest row 
 rollout path and writes that shard's rollout Parquet. The plan that uses it is
 `logbooks/155-seed-task-rollouts` in `marin-community/marin-logbooks`.
 
-The shard manifest row the driver reads carries `shard_id`, `source`, `teacher`, `teacher_repo`,
-`teacher_revision`, `teacher_license`, `region`, `agentic`, `harness`, `task_ids`, `pool`,
-`pool_revision`, and optionally `atlas_source_id`, `license_lineage` and `sandbox_org`. The driver
-reads each task's text, environment, harness and license from the pool row itself, so a shard cannot
-drift from the pool.
+A shard manifest row names its source, teacher, region, harness and task ids, together with the
+teacher's repository, revision and license and the pool it selects from; `ShardRow` in
+`marin.rollouts.shards` is the authoritative field list. Each task's text, environment, harness and
+license come from its pool row, so a shard cannot drift from the pool.
 
 ```bash
 uv run --package marin-core --group test python -m marin.rollouts.shards \
@@ -409,7 +408,7 @@ uv run --package marin-core --group test python -m marin.rollouts.shards \
 ```
 
 The run needs an `EVALUATION_SOLVER_ENDPOINT` and `EVALUATION_SOLVER_API_KEY` in its Iris secrets.
-`--dry-run` prints the shard's pending task count.
+`--dry-run` prints the shard's task, written and pending counts.
 
 Each agentic task keeps the environment its row declares: a digest-pinned image, or a Dockerfile and
 its setup files. The shard protocol has one trial and no judge. Seed rollouts carry `NoGrader`, so
@@ -421,7 +420,7 @@ FineStore archive under `--archive-root`, both named by a digest of the shard's 
 and rollout settings. A rerun reuses both, and the archive keeps every finished attempt. The parquet
 holds the plan's rollout columns plus `outcome`; task ids whose rows record `infra_error` or
 `unavailable` stay pending, so a later shard retries them instead of scoring them zero. The parquet is
-replaced from a staged object after each pass and merged over the rows it already holds.
+replaced from a staged object after each run and merged over the rows it already holds.
 
 ## Regrade stored model responses
 

@@ -15,9 +15,9 @@ from finestore.reader import ReadView
 from marin.rollouts import shards
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
 from rolloutengine.models import ModelTurn, RolloutLimits
+from shellbox.context import ShellboxContext
 from shellbox.image import DOCKERFILE, DockerBuildContext
 from shellbox.machine import CommandSemantics, NetworkPolicy
-from shellbox.context import ShellboxContext
 from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.models import NoGrader
 
@@ -159,7 +159,9 @@ def test_seed_task_carries_the_pools_provenance_and_no_grader(tmp_path):
         [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi")],
     )
     rows = shards.read_seed_rows(pool, ["fixture:a"])
-    task = shards.seed_task_spec(rows["fixture:a"], shard=shard(pool, ("fixture:a",), agentic=True, harness="pi"), source_row="s:0")
+    task = shards.seed_task_spec(
+        rows["fixture:a"], shard=shard(pool, ("fixture:a",), agentic=True, harness="pi"), source_row="s:0"
+    )
 
     assert task.tags == ("eval",)
     assert task.labels["task_license"] == "cc-by-4.0"
@@ -313,11 +315,11 @@ def test_the_rollout_summary_reports_lengths_and_failure_rate():
 
     summary = shards.rollout_summary(rows)
 
-    assert summary["rollouts"] == 2
-    assert summary["mean_completion_tokens"] == 30
-    assert summary["mean_turns"] == 2
-    assert summary["failure_rate"] == 0.5
-    assert summary["completion_tokens_per_second"] == pytest.approx(60 / 6)
+    assert summary.rollouts == 2
+    assert summary.mean_completion_tokens == 30
+    assert summary.mean_turns == 2
+    assert summary.failure_rate == 0.5
+    assert summary.completion_tokens_per_second == pytest.approx(60 / 6)
 
 
 def test_main_reports_a_dry_run(tmp_path, monkeypatch, capsys):
@@ -348,4 +350,4 @@ def test_main_reports_a_dry_run(tmp_path, monkeypatch, capsys):
 
     shards.main()
 
-    assert json.loads(capsys.readouterr().out) == {"shard": "fixture-source-1", "tasks": 1, "written": 0}
+    assert json.loads(capsys.readouterr().out) == {"shard": "fixture-source-1", "tasks": 1, "written": 0, "pending": 1}

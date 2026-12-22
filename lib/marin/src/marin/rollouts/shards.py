@@ -14,11 +14,11 @@ root resumes every attempt that was finished.
 import argparse
 import asyncio
 import base64
+import dataclasses
 import json
 import logging
-import time
+import uuid
 from collections.abc import Collection, Mapping, Sequence
-from types import MappingProxyType
 from typing import Any
 
 import pyarrow as pa
@@ -46,12 +46,13 @@ from taskcompendium.evaluation.corpus import (
     file_sha256,
     parquet_rows,
 )
+from taskcompendium.evaluation.selection import EvaluationTokenizer
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
-    EvaluationItem,
-    EvaluationProtocol,
     EpisodeInputs,
     EpisodeLimits,
+    EvaluationItem,
+    EvaluationProtocol,
     Metric,
     MetricKind,
     PiAgent,
@@ -60,6 +61,7 @@ from taskcompendium.evaluation.spec import (
     TextGeneration,
     TrialPolicy,
 )
+from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     AnswerType,
@@ -73,12 +75,10 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
+from taskcompendium.pipeline.evaluation import ITEM_SCHEMA
 
 from marin.evaluation.task_worker import (
-    DEFAULT_MAX_ATTEMPTS,
     JUDGE_ENDPOINT,
-    OUTAGE_WAIT,
-    RETRY_WAIT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
     episode_harnesses,
@@ -86,7 +86,7 @@ from marin.evaluation.task_worker import (
     model_client,
 )
 from marin.rollouts.evaluation import (
-    EvaluationInfrastructureError,
+    NO_HARNESSES,
     EvaluationRunConfig,
     HarnessFactory,
     run_evaluation,
@@ -107,7 +107,7 @@ HARNESS_PI = "pi"
 HARNESS_OPENCODE = "opencode"
 HARNESS_CHAT = "chat"
 # Outcomes that retry in a later shard instead of counting as a written task.
-RETRYABLE_OUTCOMES = frozenset({"infra_error", "unavailable"})
+RETRYABLE_OUTCOMES = frozenset({Outcome.INFRA_ERROR.value, Outcome.UNAVAILABLE.value})
 # Metric the shard protocol declares; the separate grading pass fills the parquet's grade column.
 SHARD_METRIC = "score"
 # The rollout table's columns, in the plan's order.
@@ -138,15 +138,13 @@ ROLLOUT_COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
 )
 ROLLOUT_SCHEMA = pa.schema(ROLLOUT_COLUMNS)
 ROLLOUT_COLUMN_NAMES = tuple(name for name, _ in ROLLOUT_COLUMNS)
-ITEM_SCHEMA = pa.schema([("task_id", pa.string()), ("source_row", pa.string()), ("evaluation_json", pa.string())])
-NO_HARNESSES: Mapping[str, HarnessFactory] = MappingProxyType({})
 
 
 class ShardRow(BaseModel):
-    """One shard of the manifest: a source, a teacher and the task ids assigned to that pair.
+    """One manifest row: a source, a teacher and the task ids assigned to that pair.
 
-    The pool-filter lane writes these rows. ``task_ids`` hold the pool's ``TASK_ID`` values, and the
-    driver reads every other task field from the pool parquet so the shard cannot drift from it.
+    ``task_ids`` hold the pool's ``TASK_ID`` values; every other task field comes from the pool row,
+    so a shard cannot drift from the pool it selects from.
     """
 
     model_config = ConfigDict(frozen=True, extra="ignore")
@@ -195,11 +193,9 @@ def read_shard_manifest(path: str) -> tuple[ShardRow, ...]:
 
 
 def read_seed_rows(pool: str, task_ids: Collection[str]) -> dict[str, dict[str, Any]]:
-    """Read the pool rows of ``task_ids``, keeping the pool's own field values.
+    """Read the pool rows of ``task_ids``, keyed by task id, and refuse ids the pool does not hold.
 
-    The pool is the single source of a task's text, environment, harness and license, so the driver
-    never copies them into the manifest. A shard's tasks sit in a source's row groups, and the second
-    pass reads only the rows those ids name.
+    The pool is the only source of a task's text, environment, harness and license.
     """
     path = StoragePath(pool)
     wanted = frozenset(task_ids)
@@ -359,7 +355,9 @@ def agent_limits(limits: RolloutLimits) -> EpisodeLimits:
 def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -> EvaluationCase:
     """One corpus case: the task and how this shard runs it."""
     if not shard.agentic:
-        return EvaluationCase(task=task, item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=TextGeneration()))
+        return EvaluationCase(
+            task=task, item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=TextGeneration())
+        )
     if shard.harness != HARNESS_PI:
         raise ValueError(f"Shard {shard.shard_id} needs the {shard.harness} harness, which this path cannot run")
     if config.pi_thinking_format is None:
@@ -509,10 +507,9 @@ def rollout_row(
     failure = raw.get("failure") or {}
     metrics = raw.get("rollout_metrics") or {}
     outcome = attempt.get("outcome")
-    # An error class marks an attempt that did not finish its work, so a later shard retries it.
-    error_class = (
-        (failure.get("exception_type") or outcome) if outcome in RETRYABLE_OUTCOMES or outcome == "invalid_task" else None
-    )
+    # Retryable and invalid attempts record why they failed; a finished rollout has no error class.
+    retried_in_a_later_shard = outcome in RETRYABLE_OUTCOMES or outcome == Outcome.INVALID_TASK.value
+    error_class = (failure.get("exception_type") or outcome) if retried_in_a_later_shard else None
     return {
         "task_id": row["TASK_ID"],
         "source": row["SOURCE"],
@@ -580,37 +577,42 @@ def write_rollout_parquet(path: str, rows: Sequence[Mapping[str, Any]]) -> None:
     """Replace the shard's parquet from a staged object, so a reader never pages a partial shard."""
     destination = StoragePath(path)
     destination.parent.mkdirs()
-    staged = StoragePath(f"{path}.staging-{time.time_ns()}")
+    staged = StoragePath(f"{path}.staging-{uuid.uuid4().hex}")
     staged.write_bytes(_parquet_bytes(rows, ROLLOUT_SCHEMA))
     if destination.exists():
         destination.rm()
     staged.rename(destination)
 
 
-def rollout_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, float | int | None]:
-    """The shard's measurements: rollout length, failure rate, and completion tokens per second of work."""
+@dataclasses.dataclass(frozen=True)
+class RolloutSummary:
+    """What one shard's written rows measure: rollout length, failure rate and tokens per second of work."""
+
+    rollouts: int
+    mean_prompt_tokens: float | None
+    mean_completion_tokens: float | None
+    mean_turns: float | None
+    mean_wall_seconds: float | None
+    failure_rate: float | None
+    completion_tokens_per_second: float | None
+
+
+def rollout_summary(rows: Sequence[Mapping[str, Any]]) -> RolloutSummary:
+    """Measure the shard's rows for its log line and for the calibration that plans replicas."""
     if not rows:
-        return {
-            "rollouts": 0,
-            "mean_prompt_tokens": None,
-            "mean_completion_tokens": None,
-            "mean_turns": None,
-            "mean_wall_seconds": None,
-            "failure_rate": None,
-            "completion_tokens_per_second": None,
-        }
+        return RolloutSummary(0, None, None, None, None, None, None)
     completions = [row["completion_tokens"] or 0 for row in rows]
     walls = [row["wall_seconds"] for row in rows if row["wall_seconds"] is not None]
     seconds = sum(walls)
-    return {
-        "rollouts": len(rows),
-        "mean_prompt_tokens": sum(row["prompt_tokens"] or 0 for row in rows) / len(rows),
-        "mean_completion_tokens": sum(completions) / len(rows),
-        "mean_turns": sum(row["turns"] or 0 for row in rows) / len(rows),
-        "mean_wall_seconds": (sum(walls) / len(walls)) if walls else None,
-        "failure_rate": sum(1 for row in rows if row["outcome"] in RETRYABLE_OUTCOMES) / len(rows),
-        "completion_tokens_per_second": (sum(completions) / seconds) if seconds else None,
-    }
+    return RolloutSummary(
+        rollouts=len(rows),
+        mean_prompt_tokens=sum(row["prompt_tokens"] or 0 for row in rows) / len(rows),
+        mean_completion_tokens=sum(completions) / len(rows),
+        mean_turns=sum(row["turns"] or 0 for row in rows) / len(rows),
+        mean_wall_seconds=(sum(walls) / len(walls)) if walls else None,
+        failure_rate=sum(1 for row in rows if row["outcome"] in RETRYABLE_OUTCOMES) / len(rows),
+        completion_tokens_per_second=(sum(completions) / seconds) if seconds else None,
+    )
 
 
 def shard_identity(
@@ -654,7 +656,7 @@ async def run_shard(
     machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory] = NO_HARNESSES,
     completion_model: Model | None = None,
-    tokenizer: Any = None,
+    tokenizer: EvaluationTokenizer | None = None,
 ) -> None:
     """Run the shard's unwritten tasks and rewrite its parquet from the archive.
 
@@ -681,12 +683,13 @@ async def run_shard(
         harnesses=harnesses,
         tokenizer=tokenizer,
         completion_model=completion_model,
-        # A pass seals what it finished: ungraded tasks keep their class and retry in a later shard.
+        # A shard seals what it finished: an attempt that failed keeps its class and retries in a later shard.
+        final_pass=True,
         max_infra_failure_fraction=1.0,
     )
     rows = collect_rollout_rows(archive, shard=shard, seed_rows=seed_rows, run_id=identity)
     write_rollout_parquet(rollout_parquet, merge_rollout_rows(rollout_parquet, rows))
-    logger.info("Shard %s wrote %d of %d tasks", shard.shard_id, len(rows), len(pending))
+    logger.info("Shard %s wrote %d of %d tasks: %s", shard.shard_id, len(rows), len(pending), rollout_summary(rows))
 
 
 def execute_shard(
@@ -698,12 +701,11 @@ def execute_shard(
     config: EvaluationRunConfig,
     endpoint: str,
     api_key: str,
-    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 ) -> None:
-    """Run the shard against a served model, resuming transiently failed passes."""
+    """Run the shard once against a served model; unfinished attempts retry in a later shard."""
     config = execution_config(config)
 
-    async def attempt() -> None:
+    async def run() -> None:
         deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
         async with model_client(endpoint, api_key, config.limits.model_turn_timeout) as client, deployment as machines:
             await run_shard(
@@ -719,16 +721,7 @@ def execute_shard(
                 tokenizer=VllmTokenizer(client, config.model.name),
             )
 
-    for passes_left in reversed(range(max_attempts)):
-        try:
-            asyncio.run(attempt())
-            return
-        except EvaluationInfrastructureError as failure:
-            if not passes_left:
-                raise
-            wait = OUTAGE_WAIT if 2 * failure.transient_failures > failure.attempts else RETRY_WAIT
-            logger.warning("%s; resuming in %.0f seconds, %d passes left", failure, wait, passes_left)
-            time.sleep(wait)
+    asyncio.run(run())
 
 
 def run_shard_worker(
@@ -739,7 +732,6 @@ def run_shard_worker(
     archive_root: str,
     rollout_parquet: str,
     config_path: str,
-    max_attempts: int,
 ) -> None:
     """Execute one manifest row using the connection secrets an Iris job supplies."""
     logging.basicConfig(level=logging.INFO)
@@ -759,7 +751,6 @@ def run_shard_worker(
         config=config,
         endpoint=require_secret(SOLVER_ENDPOINT),
         api_key=require_secret(SOLVER_API_KEY),
-        max_attempts=max_attempts,
     )
 
 
@@ -769,17 +760,16 @@ def main() -> None:
     parser.add_argument("--manifest", required=True, help="Shard manifest parquet.")
     parser.add_argument("--corpus-root", required=True, help="Root for the shard's immutable corpora.")
     parser.add_argument("--archive-root", required=True, help="Root for the shard's FineStore archives.")
-    parser.add_argument("--rollout-parquet", required=True, help="The shard's rollout table, written atomically.")
+    parser.add_argument("--rollout-parquet", required=True, help="The shard's rollout table, replaced after the run.")
     parser.add_argument("--config", required=True, help="EvaluationRunConfig JSON with the teacher's identity.")
-    parser.add_argument(
-        "--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS, help="Total passes over infrastructure failures."
-    )
-    parser.add_argument("--dry-run", action="store_true", help="Print the shard's pending task count and stop.")
+    parser.add_argument("--dry-run", action="store_true", help="Print the shard's task, written and pending counts.")
     arguments = parser.parse_args()
     if arguments.dry_run:
         shard = {row.shard_id: row for row in read_shard_manifest(arguments.manifest)}[arguments.shard]
         done = written_task_ids(arguments.rollout_parquet)
-        print(json.dumps({"shard": shard.shard_id, "tasks": len(shard.task_ids), "written": len(done)}, indent=2))
+        written = len([task_id for task_id in shard.task_ids if task_id in done])
+        counts = {"shard": shard.shard_id, "tasks": len(shard.task_ids), "written": written}
+        print(json.dumps({**counts, "pending": counts["tasks"] - counts["written"]}, indent=2))
         return
     run_shard_worker(
         arguments.shard,
@@ -788,7 +778,6 @@ def main() -> None:
         archive_root=arguments.archive_root,
         rollout_parquet=arguments.rollout_parquet,
         config_path=arguments.config,
-        max_attempts=arguments.max_attempts,
     )
 
 
