@@ -17,6 +17,7 @@ import base64
 import dataclasses
 import json
 import logging
+import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
@@ -25,16 +26,17 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE
 from finestore.reader import ReadView
+from levanter.compat.hf_checkpoints import load_tokenizer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret, require_secret
-from rolloutengine.agents.model_relay import VllmTokenizer
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
 from rolloutengine.models import Model, RolloutLimits
 from shellbox.context import ShellboxContext
 from shellbox.image import DOCKERFILE, DockerBuildContext, InlineFile, TaskResource
 from shellbox.machine import CommandSemantics, NetworkPolicy
+from shellbox.requirements import DOCKER_IMAGE_PATTERN
 from taskcompendium.evaluation.corpus import (
     MANIFEST_FILENAME,
     PROTOCOL_FILENAME,
@@ -241,10 +243,12 @@ def _environment_document(environment: str) -> dict[str, Any]:
 
 
 def _inline_file(path: str, payload: str) -> TaskResource:
-    content = payload.strip()
-    if content.startswith("base64:"):
-        content = content[len("base64:") :]
-    base64.b64decode(content, validate=True)
+    """One setup file: `base64:` marks encoded bytes, and any other value is UTF-8 text."""
+    if payload.startswith("base64:"):
+        content = "".join(payload[len("base64:") :].split())
+        base64.b64decode(content, validate=True)
+    else:
+        content = base64.b64encode(payload.encode()).decode()
     return TaskResource(path=path, source=InlineFile(content_base64=content))
 
 
@@ -272,25 +276,32 @@ def environment_requirements(
         image = document.get("image")
         if not image:
             raise ValueError("An image environment requires an image reference")
-        return EnvironmentRequirements(docker_image=image, **common)
+        if re.fullmatch(DOCKER_IMAGE_PATTERN, image):
+            return EnvironmentRequirements(docker_image=image, **common)
+        # A tag reference names a mutable image, so build the same base under a digest-free recipe.
+        return EnvironmentRequirements(docker_build=_build_context(f"FROM {image}\n", files), **common)
     if kind == "dockerfile":
         dockerfile = document.get("dockerfile")
         if not dockerfile:
             raise ValueError("A Dockerfile environment requires its Dockerfile text")
-        staged = [_inline_file(name, payload) for name, payload in sorted(files.items())]
-        if any(resource.path == DOCKERFILE for resource in staged):
-            raise ValueError("ENVIRONMENT_FILES must not replace the environment's Dockerfile")
-        build = DockerBuildContext(
-            files=(
-                TaskResource(
-                    path=DOCKERFILE,
-                    source=InlineFile(content_base64=base64.b64encode(dockerfile.encode()).decode()),
-                ),
-                *staged,
-            )
-        )
-        return EnvironmentRequirements(docker_build=build, **common)
+        return EnvironmentRequirements(docker_build=_build_context(dockerfile, files), **common)
     raise ValueError(f"An agentic task needs a runnable environment, not {kind!r}: {document.get('notes')}")
+
+
+def _build_context(dockerfile: str, files: dict[str, str]) -> DockerBuildContext:
+    """A Docker build context of the recipe and its setup files, with each file at its own path."""
+    staged = [_inline_file(name, payload) for name, payload in sorted(files.items())]
+    if any(resource.path == DOCKERFILE for resource in staged):
+        raise ValueError("ENVIRONMENT_FILES must not replace the environment's Dockerfile")
+    return DockerBuildContext(
+        files=(
+            TaskResource(
+                path=DOCKERFILE,
+                source=InlineFile(content_base64=base64.b64encode(dockerfile.encode()).decode()),
+            ),
+            *staged,
+        )
+    )
 
 
 def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
@@ -334,11 +345,8 @@ def shard_protocol(shard: ShardRow) -> EvaluationProtocol:
         benchmark=f"seed-rollout-{shard.shard_id}",
         version=SEED_CONVERSION_REVISION,
         operation="agent_episode" if shard.agentic else "text_generation",
-        sampling=(
-            None
-            if shard.agentic
-            else Sampling(temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={})
-        ),
+        # Both operations are generation operations; a harness that sends its own requests ignores these settings.
+        sampling=Sampling(temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={}),
         trials=TrialPolicy(count=1, seed=None),
         metrics=(Metric(name=SHARD_METRIC, kind=MetricKind.CONTINUOUS, higher_is_better=True),),
         primary_metric=SHARD_METRIC,
@@ -716,6 +724,7 @@ def execute_shard(
 ) -> None:
     """Run the shard once against a served model; unfinished attempts retry in a later shard."""
     config = execution_config(config)
+    tokenizer = load_tokenizer(config.model.tokenizer, revision=config.model.tokenizer_revision, trust_remote_code=False)
 
     async def run() -> None:
         deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
@@ -730,7 +739,7 @@ def execute_shard(
                 machines=machines,
                 harnesses=episode_harnesses(config, client),
                 completion_model=CompletionModel(client, config.model.name),
-                tokenizer=VllmTokenizer(client, config.model.name),
+                tokenizer=tokenizer,
             )
 
     asyncio.run(run())

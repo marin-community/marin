@@ -3,6 +3,7 @@
 
 """The seed-task shard driver keeps the pool's environment and resumes only unwritten task ids."""
 
+import base64
 import json
 import sys
 from pathlib import Path
@@ -133,7 +134,7 @@ def run_config(*, context_window: int = 4096, pi_thinking_format: str | None = N
 def test_environment_keeps_a_dockerfile_and_its_setup_files():
     requirements = shards.environment_requirements(
         json.dumps(DOCKERFILE_ENVIRONMENT),
-        json.dumps({"setup_files/data.txt": "base64:" + "aGVsbG8="}),
+        json.dumps({"setup_files/data.txt": "base64:" + "aGVsbG8=", "setup_files/run.sh": "#!/bin/sh\necho hi\n"}),
         "/app",
     )
 
@@ -143,7 +144,10 @@ def test_environment_keeps_a_dockerfile_and_its_setup_files():
     build = requirements.docker_build
     assert isinstance(build, DockerBuildContext)
     paths = [resource.path for resource in build.files]
-    assert paths == [DOCKERFILE, "setup_files/data.txt"]
+    assert paths == [DOCKERFILE, "setup_files/data.txt", "setup_files/run.sh"]
+    decoded = {resource.path: base64.b64decode(resource.source.content_base64) for resource in build.files}
+    assert decoded["setup_files/data.txt"] == b"hello"
+    assert decoded["setup_files/run.sh"] == b"#!/bin/sh\necho hi\n"
 
 
 def test_environment_keeps_a_pinned_image_and_its_resources():
@@ -154,6 +158,18 @@ def test_environment_keeps_a_pinned_image_and_its_resources():
     assert requirements.docker_image == IMAGE_ENVIRONMENT["image"]
     assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (4, 8192, 16384)
     assert requirements.docker_build is None
+
+
+def test_a_tag_pinned_image_becomes_a_dockerfile_over_the_same_base():
+    requirements = shards.environment_requirements(
+        json.dumps({"type": "image", "image": "python:3.12-slim"}), None, None
+    )
+
+    build = requirements.docker_build
+    assert isinstance(build, DockerBuildContext)
+    dockerfile = next(resource for resource in build.files if resource.path == DOCKERFILE)
+    assert base64.b64decode(dockerfile.source.content_base64) == b"FROM python:3.12-slim\n"
+    assert requirements.docker_image is None
 
 
 def test_environment_accepts_a_raw_dockerfile_and_rejects_a_missing_one():
@@ -186,6 +202,28 @@ def test_seed_task_carries_the_pools_provenance_and_no_grader(tmp_path):
     assert isinstance(task.grader, NoGrader)
     assert task.grader.contract == {"grader": "exact-match verifier"}
     assert task.environment_requirements.docker_build is not None
+
+
+def test_an_agentic_corpus_binds_its_harness_and_limits(tmp_path):
+    pool = write_pool(
+        tmp_path / "pool.parquet",
+        [pool_row("fixture:a", environment=DOCKERFILE_ENVIRONMENT, harness="pi")],
+    )
+    fixture = shard(pool, ("fixture:a",), agentic=True, harness="pi")
+    rows = shards.read_seed_rows(pool, fixture.task_keys)
+    config = run_config(pi_thinking_format="chat-template")
+    cases = shards.build_cases(fixture, rows, config=config, task_keys=fixture.task_keys)
+    protocol = shards.shard_protocol(fixture)
+    root = str(tmp_path / "corpus")
+
+    shards.publish_shard_corpus(root, cases, protocol, shard=fixture)
+
+    (case,) = list(EvaluationCorpus(root).cases())
+    assert case.item.operation.kind == "agent_episode"
+    assert case.item.operation.harness.kind == "pi"
+    assert case.item.episode is not None
+    assert protocol.operation == "agent_episode"
+    assert protocol.sampling is not None
 
 
 def test_a_chat_task_carries_no_environment(tmp_path):
