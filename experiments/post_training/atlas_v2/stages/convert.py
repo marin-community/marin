@@ -93,7 +93,7 @@ def _parse_raw_records(
             if isinstance(parsed, dict):
                 return [parsed]
             raise ValueError(f"Unsupported JSON payload in {relpath}")
-        return [json.loads(line) for line in text_body.splitlines() if line.strip()]
+        return [json.loads(line) for line in text_body.split("\n") if line.strip()]
 
     if source_format == SourceFormat.PARQUET:
         table = pq.read_table(io.BytesIO(data))
