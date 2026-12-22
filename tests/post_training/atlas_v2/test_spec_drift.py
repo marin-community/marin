@@ -99,7 +99,7 @@ def test_unchanged_digests_report_no_drift_and_write_nothing(atlas_db: LocalAtla
     assert report.has_drift is False
     assert report.source_drifts == ()
     assert report.new_sources == ()
-    assert report.removed_sources == ()
+    assert report.undeclared_sources == ()
     assert report.uninitialized_sources == ()
     assert _db_state(atlas_db, [source.source_id]) == before
 
@@ -170,7 +170,7 @@ def test_changed_component_reports_old_new_digest_and_affected_stages(
 
     assert report.has_drift is True
     assert report.new_sources == ()
-    assert report.removed_sources == ()
+    assert report.undeclared_sources == ()
     assert len(report.source_drifts) == 1
     drift = report.source_drifts[0]
     assert (drift.source_id, drift.status, drift.uninitialized) == (source_id, SourceStatus.PENDING, False)
@@ -207,7 +207,7 @@ def test_unstamped_registry_row_reports_uninitialized_digests_not_drift(atlas_db
     assert _db_state(atlas_db, [source.source_id]) == before
 
 
-def test_added_and_removed_sources_exclude_derived_and_removed_rows(atlas_db: LocalAtlasDb) -> None:
+def test_added_and_undeclared_sources_exclude_derived_and_removed_rows(atlas_db: LocalAtlasDb) -> None:
     kept = make_source(source_id="demo/kept")
     added = make_source(source_id="demo/added")
     dropped = make_source(source_id="demo/dropped")
@@ -221,7 +221,7 @@ def test_added_and_removed_sources_exclude_derived_and_removed_rows(atlas_db: Lo
     report = _detect(atlas_db, [kept, added])
 
     assert report.new_sources == ("demo/added",)
-    assert report.removed_sources == ("demo/dropped",)
+    assert report.undeclared_sources == ("demo/dropped",)
     assert report.source_drifts == ()
     assert report.has_drift is True
 
@@ -257,6 +257,7 @@ def test_drift_report_cli_prints_json_without_mutating_the_database(tmp_path: Pa
     assert datetime.fromisoformat(report["detected_at"]).tzinfo is not None
     assert report["drift"] is False
     assert report["source_drifts"] == []
+    assert report["undeclared_sources"] == []
 
     reopened = LocalAtlasDb(db_path)
     try:
