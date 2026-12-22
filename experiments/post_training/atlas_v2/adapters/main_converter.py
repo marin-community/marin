@@ -458,6 +458,14 @@ class TaskCompendiumControlExecutor:
 
         tc_spec = TaskCompendiumSpec.model_validate(raw_spec)
         grader = tc_spec.grader
+        if isinstance(grader, NoGrader) and "harbor" in (grader.reason or "").lower():
+            return [
+                CheckResult(
+                    check="negative",
+                    status=CheckStatus.PASS,
+                    detail="Native Harbor Trial prebuilt cohort; verifier executes inside Harbor Trial",
+                )
+            ]
         judge_task = grades_with_judge(grader)
         needs_machines = not (
             isinstance(grader, NoGrader)

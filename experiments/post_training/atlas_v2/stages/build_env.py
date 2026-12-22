@@ -686,9 +686,18 @@ def check_shellbox_admission(
             )
 
         timeout = task.declared_startup_timeout if task.declared_startup_timeout is not None else DEFAULT_STARTUP_TIMEOUT
+        is_native_harbor = (
+            isinstance(grader, Mapping)
+            and grader.get("kind") == "none"
+            and "harbor" in str(grader.get("reason") or "").lower()
+        )
         env_roles: list[tuple[str, Mapping[str, Any]]] = []
         if isinstance(task_env, Mapping) and _needs_machine(task_env):
-            env_roles.append(("task_machine", task_env))
+            has_shellbox_source = any(
+                task_env.get(k) is not None for k in ("docker_image", "docker_build", "packages_lock", "package_spec")
+            )
+            if not (is_native_harbor and not has_shellbox_source):
+                env_roles.append(("task_machine", task_env))
         if isinstance(grader_env, Mapping) and _needs_machine(grader_env):
             env_roles.append(("grader_machine", grader_env))
 
