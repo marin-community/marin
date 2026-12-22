@@ -647,17 +647,14 @@ def _daytona_target(
 def test_daytona_prober_classifies_a_timeout_before_sandbox_start_as_infra() -> None:
     class NeverStartingFactory(MachineFactory):
         backend = Backend.DAYTONA
-        create_calls = 0
 
         async def create(self, spec: MachineSpec) -> Machine:
-            self.create_calls += 1
             raise TimeoutError("DaytonaConnectionError: proxy.app.daytona.io unreachable")
 
     report = DaytonaStartProber(NeverStartingFactory()).probe_start(_daytona_target(task_id="stalled", image=_SWE_IMAGE))
 
     assert report.status == "start_failed"
     assert report.failure_class == INFRA_FAILURE_CLASS
-    assert report.failure_class != "timeout_undersized"
 
 
 def test_daytona_prober_keeps_timeout_undersized_for_a_started_sandbox_command() -> None:
@@ -681,7 +678,7 @@ def test_daytona_prober_keeps_timeout_undersized_for_a_started_sandbox_command()
         declared_startup_timeout=0.5,
         setup_commands=["echo started"],
     )
-    report = DaytonaStartProber(StartedFactory()).probe_start(replace(target, declared_startup_timeout=0.5))
+    report = DaytonaStartProber(StartedFactory()).probe_start(target)
 
     assert report.status == "timeout_undersized"
     assert report.failure_class == "startup_timeout"
@@ -743,7 +740,7 @@ def test_stage5_infra_probe_failure_retries_then_fails_the_stage_with_zero_drops
     assert item.evidence_uri == result.evidence_uri
 
 
-def _uniform_failure_prober(image_failure_class: str) -> _RecordingStartProber:
+def _uniform_timeout_prober() -> _RecordingStartProber:
     return _RecordingStartProber(
         outcomes_by_image={
             _SWE_IMAGE: BackendStartProbeResult(
@@ -754,7 +751,7 @@ def _uniform_failure_prober(image_failure_class: str) -> _RecordingStartProber:
                 status="timeout_undersized",
                 startup_seconds=600.0,
                 declared_startup_timeout=600.0,
-                failure_class=image_failure_class,
+                failure_class="startup_timeout",
                 error="declared_startup_timeout=600 < 1.5x measured startup=900",
             ),
             _MATH_TIR_IMAGE: BackendStartProbeResult(
@@ -765,7 +762,7 @@ def _uniform_failure_prober(image_failure_class: str) -> _RecordingStartProber:
                 status="timeout_undersized",
                 startup_seconds=600.0,
                 declared_startup_timeout=600.0,
-                failure_class=image_failure_class,
+                failure_class="startup_timeout",
                 error="declared_startup_timeout=600 < 1.5x measured startup=900",
             ),
         }
@@ -794,7 +791,7 @@ def test_stage5_uniform_probe_failure_class_fails_the_stage_instead_of_dropping(
             _task_with_spec(task_id="image_free", task_env={}),
         ],
     )
-    prober = _uniform_failure_prober("startup_timeout")
+    prober = _uniform_timeout_prober()
     result = run_build_env(
         storage_root=".",
         db=atlas_db,
