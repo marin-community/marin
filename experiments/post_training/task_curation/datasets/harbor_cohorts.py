@@ -43,13 +43,13 @@ REGISTRY_HOSTS = ("auth.docker.io", "registry-1.docker.io", "ghcr.io")
 
 FWEINDEL = "FWeindel/validated-tasks"
 FWEINDEL_REVISION = "317659ac88c8b706d318020c5fc3813a931fb6ec"
-FWEINDEL_RELEASES = {
-    "facet_v2": ("FACET v2 terminal tasks", "terminal"),
-    "facet_v3": ("FACET v3 terminal tasks", "terminal"),
-    "fineenvs_v2": ("FineEnvs v2 packaged-data tasks", "terminal"),
-    "fineenvs_v3": ("FineEnvs v3 packaged-data tasks", "terminal"),
-}
-"""Each release's upstream name and task family; the key is the folder and the catalog subset."""
+FWEINDEL_RELEASES = (
+    ("facet_v2", "FACET v2 terminal tasks", "terminal"),
+    ("facet_v3", "FACET v3 terminal tasks", "terminal"),
+    ("fineenvs_v2", "FineEnvs v2 packaged-data tasks", "terminal"),
+    ("fineenvs_v3", "FineEnvs v3 packaged-data tasks", "terminal"),
+)
+"""Each release's folder, which is also the catalog subset, with its upstream name and task family."""
 PDBTHINK = "open-athena/pdbthink-coordinate-tasks"
 PDBTHINK_REVISION = "3734406cb97b1702844319f9a5d860cbbf8fe660"
 SCALE_SWE = "PrimeIntellect/Scale-SWE-Verified"
@@ -168,7 +168,7 @@ def image_digest(reference: str) -> str:
 
 
 def archived_package(row: dict[str, Any], _context: ConversionContext) -> dict[str, Any]:
-    """One cohort row as the task name and the package archive it carries, the shape ``package_rows`` yields."""
+    """Decode one cohort row into the package ``convert_package`` lowers."""
     return {"name": row["path"], "archive": row["task_binary"]}
 
 
@@ -188,7 +188,7 @@ def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings
 
 
 def convert_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    """Lower one staged package archive, whose files sit at its root as the package store writes them."""
+    """Lower one row's Harbor package as its release serves it."""
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
         with open_task_tar(row.data["archive"]) as package:
@@ -249,7 +249,7 @@ def scale_swe_package(row: RawRow, directory: Path) -> Path:
 
 
 def convert_scale_swe(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    """Lower the package ``scale_swe`` writes from one verified row."""
+    """Lower one verified Scale-SWE row as the Harbor package its harness runs."""
     with TemporaryDirectory(prefix="scale-swe-") as root:
         package = scale_swe_package(row, Path(root) / row.data["instance_id"])
         return lower_directory(package, row, JobSettings(setup_timeout=SCALE_SWE_SETUP_TIMEOUT))
@@ -379,7 +379,7 @@ def _rst() -> RlDataSource[CurationRecipe]:
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
-        *(_fweindel_release(subset, *release) for subset, release in FWEINDEL_RELEASES.items()),
+        *(_fweindel_release(*release) for release in FWEINDEL_RELEASES),
         _pdbthink(),
         _scale_swe(),
         _rst(),
