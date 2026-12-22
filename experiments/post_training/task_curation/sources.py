@@ -16,6 +16,7 @@ from experiments.post_training.task_curation.datasets import (
     fweindel,
     harbor_cohorts,
     ifbench,
+    judged_sources,
     leetcode_dataset,
     litecoder,
     mcp_atlas_easy,
@@ -136,6 +137,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *bixbench_instruction_following_fixes.sources(),
         *nemo_tool_calls.sources(),
         *campaign_releases.sources(),
+        *judged_sources.sources(),
         *unconverted.sources(),
     ]
     identifiers = [source.info.id for source in sources]
