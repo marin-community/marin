@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from .curriculum import register_curriculum_routes, source_coverage
-from .dedup import DEDUP_STATUS_FIELDS, dedup_source_counts, dedup_status_fields
+from .dedup import DEDUP_STATUS_FIELDS, apply_dedup_schema, dedup_source_counts, dedup_status_fields
 from .schema import SCHEMA_SQL
 
 
@@ -22,6 +22,7 @@ def migrate(connection: Connection) -> None:
     for statement in SCHEMA_SQL.split(";"):
         if statement.strip():
             connection.execute(text(statement))
+    apply_dedup_schema(connection)
     connection.execute(text("DROP TABLE IF EXISTS curation_catalog"))
     connection.execute(
         text(

@@ -10,12 +10,27 @@ counts beside the raw ones. Input field names are the artifact's own, so a sync
 script passes the manifest and the parquet rows through without renaming.
 """
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
+
+DEDUP_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS atlas_dedup_loads (
+    load_id TEXT PRIMARY KEY, raw_total_tasks BIGINT NOT NULL,
+    unique_total_tasks BIGINT NOT NULL, duplicate_tasks_exact BIGINT NOT NULL,
+    duplicate_tasks_subset BIGINT NOT NULL, dedup_map_uri TEXT NOT NULL,
+    dedup_map_sha256 TEXT, synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS atlas_dedup_sources (
+    load_id TEXT NOT NULL, source_id TEXT NOT NULL, raw_task_count BIGINT NOT NULL,
+    unique_task_count BIGINT NOT NULL, duplicate_task_count BIGINT NOT NULL,
+    exact_duplicate_count BIGINT NOT NULL, subset_duplicate_count BIGINT NOT NULL,
+    PRIMARY KEY (load_id, source_id)
+);
+"""
+"""Dedup tables. The DDL and every statement below run on Postgres and on a local SQLite copy."""
 
 # Status fields the API reports for the active load; absent means null, never the raw count.
 DEDUP_STATUS_FIELDS = (
@@ -35,6 +50,13 @@ SOURCE_STAT_COLUMNS = (
     "exact_duplicate_count",
     "subset_duplicate_count",
 )
+
+
+def apply_dedup_schema(connection: Connection) -> None:
+    """Create the dedup tables when they are absent."""
+    for statement in DEDUP_SCHEMA_SQL.split(";"):
+        if statement.strip():
+            connection.execute(text(statement))
 
 
 def load_dedup_snapshot(
@@ -71,7 +93,7 @@ def load_dedup_snapshot(
                 duplicate_tasks_subset = EXCLUDED.duplicate_tasks_subset,
                 dedup_map_uri = EXCLUDED.dedup_map_uri,
                 dedup_map_sha256 = EXCLUDED.dedup_map_sha256,
-                synced_at = NOW()
+                synced_at = CURRENT_TIMESTAMP
         """
         ),
         {
@@ -85,30 +107,21 @@ def load_dedup_snapshot(
         },
     )
     connection.execute(text("DELETE FROM atlas_dedup_sources WHERE load_id = :load_id"), {"load_id": load_id})
-    connection.execute(
-        text(
+    if source_stats:
+        connection.execute(
+            text(
+                """
+                INSERT INTO atlas_dedup_sources (
+                    load_id, source_id, raw_task_count, unique_task_count,
+                    duplicate_task_count, exact_duplicate_count, subset_duplicate_count
+                ) VALUES (
+                    :load_id, :source_id, :raw_task_count, :unique_task_count,
+                    :duplicate_task_count, :exact_duplicate_count, :subset_duplicate_count
+                )
             """
-            INSERT INTO atlas_dedup_sources (
-                load_id, source_id, raw_task_count, unique_task_count,
-                duplicate_task_count, exact_duplicate_count, subset_duplicate_count
-            )
-            SELECT :load_id, source_id, raw_task_count, unique_task_count,
-                duplicate_task_count, exact_duplicate_count, subset_duplicate_count
-            FROM jsonb_to_recordset(CAST(:rows AS JSONB)) AS row(
-                source_id TEXT, raw_task_count BIGINT, unique_task_count BIGINT,
-                duplicate_task_count BIGINT, exact_duplicate_count BIGINT, subset_duplicate_count BIGINT
-            )
-        """
-        ),
-        {
-            "load_id": load_id,
-            "rows": json.dumps(
-                [{column: row[column] for column in SOURCE_STAT_COLUMNS} for row in source_stats],
-                allow_nan=False,
-                separators=(",", ":"),
             ),
-        },
-    )
+            [{"load_id": load_id, **{column: row[column] for column in SOURCE_STAT_COLUMNS}} for row in source_stats],
+        )
 
 
 def dedup_status_fields(connection: Connection, load_id: str) -> dict[str, Any]:

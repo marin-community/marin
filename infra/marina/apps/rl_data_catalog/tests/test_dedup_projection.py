@@ -10,12 +10,17 @@ from uuid import uuid4
 import pytest
 from marina.applets import AppletServices
 from marina.db import UrlDatabase, engine_for
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from starlette.testclient import TestClient
 
 from infra.marina.apps.rl_data_catalog.server.app import create_api, migrate
-from infra.marina.apps.rl_data_catalog.server.dedup import load_dedup_snapshot
+from infra.marina.apps.rl_data_catalog.server.dedup import (
+    apply_dedup_schema,
+    dedup_source_counts,
+    dedup_status_fields,
+    load_dedup_snapshot,
+)
 
 APP = "rl_data_catalog"
 DEDUP_MAP_URI = "s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/load-1/task_duplicates.parquet"
@@ -209,3 +214,39 @@ def test_resyncing_a_load_replaces_its_dedup_rows(engine: Engine, client: TestCl
     assert sources["declared"]["unique_task_count"] == 4
     assert sources["curated"]["unique_task_count"] is None
     assert stored_rows == 1
+
+
+def test_the_snapshot_round_trips_on_a_local_sqlite_copy():
+    """A local SQLite copy of the catalog runs the same statements the sync script applies."""
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        apply_dedup_schema(connection)
+        load_dedup_snapshot(
+            connection,
+            load_id="load-1",
+            totals=MANIFEST,
+            source_stats=[
+                {
+                    "source_id": "curated",
+                    "status": "complete",
+                    "raw_task_count": 1_000,
+                    "unique_task_count": 800,
+                    "duplicate_task_count": 200,
+                    "exact_duplicate_count": 150,
+                    "subset_duplicate_count": 50,
+                }
+            ],
+        )
+        assert dedup_status_fields(connection, "load-1")["total_tasks"] == 4_396_926
+        assert dedup_source_counts(connection, "load-1") == {
+            "curated": {"unique_task_count": 800, "duplicate_task_count": 200}
+        }
+
+        load_dedup_snapshot(
+            connection,
+            load_id="load-1",
+            totals={**MANIFEST, "unique_total_tasks": 4_396_900},
+            source_stats=[],
+        )
+        assert dedup_status_fields(connection, "load-1")["total_tasks"] == 4_396_900
+        assert dedup_source_counts(connection, "load-1") == {}
