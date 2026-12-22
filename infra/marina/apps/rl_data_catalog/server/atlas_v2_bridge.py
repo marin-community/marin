@@ -437,36 +437,74 @@ def _v2_duplicate_groups(connection: Connection) -> dict[str, dict[str, Any]]:
 def _canonical_qc_verdict_and_rate(
     qc_ref: dict[str, Any],
 ) -> tuple[str | None, float | None, dict[str, int]]:
-    """Compute canonical SourceQualityResult verdict & issue_rate over conclusive reviewed sample_rows.
+    """Compute canonical SourceQualityResult verdict & issue_rate from sample_rows or receipt scalars.
 
     Matches finestore.rl.curation.SourceQualityResult:
       - BAD: 2 * issues >= reviewed (>= 50%)
       - GOOD: 10 * issues <= reviewed (<= 10%)
       - SOME_ISSUES: 10% < issue_rate < 50%
     """
-    sample_rows = qc_ref.get("sample_rows")
-    if not isinstance(sample_rows, list) or not sample_rows:
-        return None, None, {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
     counts = {"good": 0, "some_issues": 0, "bad": 0, "unknown": 0}
-    for row in sample_rows:
-        if not isinstance(row, dict):
-            continue
-        v = str(row.get("verdict") or "unknown").lower()
-        if v in counts:
-            counts[v] += 1
+    sample_rows = qc_ref.get("sample_rows")
+    if isinstance(sample_rows, list) and sample_rows:
+        for row in sample_rows:
+            if not isinstance(row, dict):
+                continue
+            v = str(row.get("verdict") or "unknown").lower()
+            if v in counts:
+                counts[v] += 1
+            else:
+                counts["unknown"] += 1
+        conclusive = counts["good"] + counts["some_issues"] + counts["bad"]
+        if conclusive <= 0:
+            return "UNKNOWN", None, counts
+        issues = counts["some_issues"] + counts["bad"]
+        issue_rate = issues / conclusive
+        if 2 * issues >= conclusive:
+            verdict = "BAD"
+        elif 10 * issues <= conclusive:
+            verdict = "GOOD"
         else:
-            counts["unknown"] += 1
-    conclusive = counts["good"] + counts["some_issues"] + counts["bad"]
-    if conclusive <= 0:
-        return "UNKNOWN", None, counts
-    issues = counts["some_issues"] + counts["bad"]
-    issue_rate = issues / conclusive
-    if 2 * issues >= conclusive:
-        verdict = "BAD"
-    elif 10 * issues <= conclusive:
-        verdict = "GOOD"
-    else:
-        verdict = "SOME_ISSUES"
+            verdict = "SOME_ISSUES"
+        return verdict, issue_rate, counts
+
+    raw_verdict = qc_ref.get("qc_result") or qc_ref.get("verdict")
+    raw_rate = qc_ref.get("issue_rate")
+    verdict: str | None = None
+    if isinstance(raw_verdict, str) and raw_verdict.strip():
+        cand = raw_verdict.strip().upper()
+        if cand in {"GOOD", "SOME_ISSUES", "BAD", "UNKNOWN"}:
+            verdict = cand
+    issue_rate: float | None = None
+    if isinstance(raw_rate, (int, float)) and not isinstance(raw_rate, bool):
+        issue_rate = float(raw_rate)
+    elif isinstance(raw_rate, str):
+        try:
+            issue_rate = float(raw_rate)
+        except ValueError:
+            issue_rate = None
+    raw_counts = qc_ref.get("verdict_counts")
+    if isinstance(raw_counts, dict):
+        for k in counts:
+            val = raw_counts.get(k)
+            if isinstance(val, int) and not isinstance(val, bool):
+                counts[k] = val
+    elif isinstance(qc_ref.get("defect_counts"), dict):
+        dc = qc_ref["defect_counts"]
+        for k in ("some_issues", "bad"):
+            val = dc.get(k)
+            if isinstance(val, int) and not isinstance(val, bool):
+                counts[k] = val
+        reviewed_n = qc_ref.get("reviewed")
+        if isinstance(reviewed_n, int) and reviewed_n >= counts["some_issues"] + counts["bad"]:
+            counts["good"] = reviewed_n - counts["some_issues"] - counts["bad"]
+    if verdict is None and issue_rate is not None:
+        if issue_rate >= 0.5:
+            verdict = "BAD"
+        elif issue_rate <= 0.1:
+            verdict = "GOOD"
+        else:
+            verdict = "SOME_ISSUES"
     return verdict, issue_rate, counts
 
 
@@ -487,16 +525,24 @@ def v2_assessment_response(
         return None
     receipts_by_src = _v2_frozen_stage_receipts_by_source(connection, {source_id: v2})
     qc_ref = receipts_by_src.get(source_id, {}).get("qc_review") or {}
-    sample_rows = qc_ref.get("sample_rows")
-    if not isinstance(sample_rows, list) or not sample_rows:
+    raw_sample_rows = qc_ref.get("sample_rows")
+    sample_rows = raw_sample_rows if isinstance(raw_sample_rows, list) else []
+    result_val, issue_rate, verdict_counts = _canonical_qc_verdict_and_rate(qc_ref)
+    if not sample_rows and (result_val is None or not qc_ref.get("panel_uri")):
         return None
     task_count = int(v2.get("final_task_count") or 0)
     origin, _, upstream = source_id.partition(":")
     display_name = f"{origin} · {upstream}" if ":" in source_id else source_id
     qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
-    result_val, issue_rate, verdict_counts = _canonical_qc_verdict_and_rate(qc_ref)
-    panel_size = int(qc_ref.get("panel_size") or len(sample_rows))
-    reviewed = sum(1 for row in sample_rows if isinstance(row, dict) and row.get("status") == "reviewed")
+    panel_size = int(qc_ref.get("panel_size") or qc_ref.get("sample_size") or len(sample_rows) or 0)
+    if sample_rows:
+        reviewed = sum(1 for row in sample_rows if isinstance(row, dict) and row.get("status") == "reviewed")
+    elif isinstance(qc_ref.get("reviewed"), int):
+        reviewed = int(qc_ref["reviewed"])
+    elif isinstance(qc_ref.get("status_counts"), dict) and isinstance(qc_ref["status_counts"].get("reviewed"), int):
+        reviewed = int(qc_ref["status_counts"]["reviewed"])
+    else:
+        reviewed = panel_size
     confidence_counts = {"high": 0, "medium": 0, "low": 0, "unrecorded": 0}
     for row in sample_rows:
         if isinstance(row, dict):
@@ -733,11 +779,11 @@ def _synthesize_usable_v2_source(
     qc_tier = str(qc_ref.get("qc_tier") or "SAMPLE").upper()
     if qc_tier not in {"QUICK", "SAMPLE", "FULL"}:
         qc_tier = "SAMPLE"
-    # Advertise a real QC verdict + "complete" assessment link ONLY when the frozen qc_review receipt
-    # carries real per-task sample_rows served by /api/assessment?source_id=<id>.
-    has_real_assessment = isinstance(qc_ref.get("sample_rows"), list) and len(qc_ref["sample_rows"]) > 0
     qc_result, qc_issue_rate, _ = _canonical_qc_verdict_and_rate(qc_ref)
-    assessment_status = "complete" if has_real_assessment and qc_result is not None else "pending"
+    has_real_assessment = qc_result is not None and (
+        (isinstance(qc_ref.get("sample_rows"), list) and len(qc_ref["sample_rows"]) > 0) or bool(qc_ref.get("panel_uri"))
+    )
+    assessment_status = "complete" if has_real_assessment else "pending"
     contam_status = str(decontam_ref.get("contamination_status") or "REMEDIATED")
     lexical_contamination = None
     if decontam_ref and contam_status != "NOT MEASURED":
@@ -1095,13 +1141,14 @@ def overlay_v2_sources_payload(
                     "matched_evals": matched_evals,
                 }
         qref = _parse_json_obj(sr.get("qc_review"))
-        if isinstance(qref.get("sample_rows"), list) and qref["sample_rows"]:
+        if qref:
             qverdict, qrate, _ = _canonical_qc_verdict_and_rate(qref)
             if qverdict is not None:
                 qtier = str(qref.get("qc_tier") or "SAMPLE").upper()
                 row["quality"] = qtier if qtier in {"QUICK", "SAMPLE", "FULL"} else "SAMPLE"
                 row["review_scope"] = row["quality"]
                 row["result"] = qverdict
+                row["quality_result"] = qverdict
                 if qrate is not None:
                     row["issue_rate"] = qrate
                 row["assessment"] = {"status": "complete"}
