@@ -13,7 +13,7 @@ from marinskyrl.model_manifest import MODEL_MANIFEST_FILENAME, write_local_model
 from skyrl_train.checkpoint_exporter import CheckpointExportPlan, CheckpointExporter, RayPolicyExportWorkers
 from skyrl_train.hf_export_schema import HFExportRequest, HFUploadMode
 from skyrl_train.hf_publisher import publish_verified_hf_export
-from skyrl_train.hf_model_io import verify_hf_model_export
+from skyrl_train.hf_model_io import HfExportFragment, verify_hf_model_export
 
 
 class FakePolicyExportWorkers:
@@ -223,6 +223,14 @@ def test_ray_policy_export_workers_loads_model_state_without_training_state():
         ["save_hf_model-ref"],
     ]
     assert group.killed
+
+
+def test_parallel_export_rejects_a_missing_writer_result(tmp_path):
+    group = FakeRayActorGroup()
+    fragment = HfExportFragment(files=(), shards={})
+    workers = RayPolicyExportWorkers(group, resolve=lambda _refs: [fragment, None], parallel_writers=True)
+    with pytest.raises(RuntimeError, match="Expected 2 export fragments, received 1"):
+        workers.save_hf_model(str(tmp_path), tokenizer="tokenizer")
 
 
 @pytest.mark.parametrize(

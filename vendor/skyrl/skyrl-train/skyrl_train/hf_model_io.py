@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from loguru import logger
 from marinskyrl.hf_model import (
@@ -21,11 +24,15 @@ from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 from marinskyrl.model_manifest import (
     HF_WEIGHT_INDEX_FILENAME,
     ModelManifest,
+    ModelManifestFile,
+    build_model_manifest,
     build_safetensors_weight_index,
     read_safetensors_header,
+    sha256_file,
     write_local_model_manifest,
 )
 from marinskyrl.resource_locator import join_resource_path
+from rigging.filesystem.conditional_object import conditional_object
 from safetensors.torch import save_file
 from torch import Tensor, contiguous_format
 from transformers.utils import cached_file
@@ -68,7 +75,11 @@ def save_megatron_hf_model(
 
 
 def write_hf_weight_shards(
-    weights: Iterable[tuple[str, Tensor]], output_dir: str, *, shard_size_bytes: int = 5_000_000_000
+    weights: Iterable[tuple[str, Tensor]],
+    output_dir: str,
+    *,
+    shard_size_bytes: int = 5_000_000_000,
+    filename_prefix: str = "model",
 ) -> None:
     """Write a stream of CPU weights as Safetensors shards for the export finalizer."""
     directory = Path(output_dir)
@@ -78,7 +89,7 @@ def write_hf_weight_shards(
 
     def flush():
         nonlocal size, shard_number
-        save_file(shard, directory / f"model-{shard_number:05d}.safetensors", metadata={"format": "pt"})
+        save_file(shard, directory / f"{filename_prefix}-{shard_number:05d}.safetensors", metadata={"format": "pt"})
         shard.clear()
         size = 0
         shard_number += 1
@@ -91,6 +102,67 @@ def write_hf_weight_shards(
         size += tensor_bytes
     if shard:
         flush()
+
+
+@dataclass(frozen=True)
+class HfExportFragment:
+    """Files and shard headers uploaded by one policy rank."""
+
+    files: tuple[ModelManifestFile, ...]
+    shards: dict[str, tuple[int, tuple[str, ...]]]
+
+
+def claim_export_output(claim_path: str, checkpoint_path: str) -> None:
+    """Reserve a fresh export path for this invocation."""
+    claim = json.dumps({"checkpoint_path": checkpoint_path, "owner": uuid4().hex}).encode()
+    conditional_object(claim_path).write(claim, expected_version=None)
+
+
+def save_hf_export_fragment(
+    weights: Iterable[tuple[str, Tensor]],
+    output_dir: str,
+    *,
+    rank: int,
+    writer_count: int,
+    save_configs: Callable[[str], None],
+) -> HfExportFragment:
+    """Write and upload the tensors assigned to this rank."""
+    files = []
+    shards = {}
+    selected = (weight for index, weight in enumerate(weights) if index % writer_count == rank)
+    with TemporaryDirectory() as work_dir:
+        write_hf_weight_shards(selected, work_dir, filename_prefix=f"model-rank-{rank:05d}")
+        directory = Path(work_dir)
+        if rank == 0:
+            save_configs(work_dir)
+            normalize_fast_tokenizer_metadata(directory)
+        for path in sorted(directory.rglob("*")):
+            if not path.is_file():
+                continue
+            name = path.relative_to(directory).as_posix()
+            size = path.stat().st_size
+            files.append(ModelManifestFile(path=name, size=size, sha256=sha256_file(path)))
+            if path.suffix == ".safetensors":
+                with path.open("rb") as source:
+                    _, keys = read_safetensors_header(source, str(path))
+                shards[name] = (size, keys)
+            io.upload_file(str(path), join_resource_path(output_dir, name))
+    return HfExportFragment(tuple(files), shards)
+
+
+def finish_hf_export_fragments(fragments: list[HfExportFragment], output_dir: str) -> None:
+    """Publish the index and manifest after the rank writers finish."""
+    files = [entry for fragment in fragments for entry in fragment.files]
+    shards = {name: header for fragment in fragments for name, header in fragment.shards.items()}
+    index = build_safetensors_weight_index(shards, output_dir)
+    files.append(
+        ModelManifestFile(path=HF_WEIGHT_INDEX_FILENAME, size=len(index), sha256=hashlib.sha256(index).hexdigest())
+    )
+    manifest = build_model_manifest(tuple(sorted(files, key=lambda entry: entry.path)), None, None)
+    io.write_bytes_atomic(join_resource_path(output_dir, HF_WEIGHT_INDEX_FILENAME), index)
+    io.write_bytes_atomic(
+        join_resource_path(output_dir, MODEL_MANIFEST_FILENAME), (manifest.model_dump_json(indent=2) + "\n").encode()
+    )
 
 
 def write_export_generation_config(
