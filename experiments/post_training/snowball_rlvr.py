@@ -94,7 +94,7 @@ _RLVR_LONG = replace(
         _TRAIN_LONG_AGENTIC.recipe,
         config=_TRAIN_LONG_AGENTIC.recipe.config.merge(SNOWBALL_RLVR_PATCH),
     ),
-    temporary_output=True,
+    temporary_output=False,
     budget="256 H100s (cw-rno2a); multi-domain RLVR + #115 closure compiler",
 )
 
