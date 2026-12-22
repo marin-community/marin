@@ -3,19 +3,23 @@
 
 """Tests for the §3 band weights and parity accounting."""
 
+import itertools
 import math
 
+import numpy as np
 import pytest
 from levanter.data.text.length_bucket import BucketLengthStats, DocumentLengthStats
 
+from experiments.lce_mix_natural.build_band_cache import documents_from_rows, plan_component
 from experiments.lce_mix_natural.build_caches import render_messages
 from experiments.lce_mix_natural.mix import (
     BAND_LOWER_BOUNDS,
     BAND_TARGETS_TOKENS,
-    STAGE_TARGET_TOKENS,
-    CODE_SOURCES,
-    Cut,
     PROSE_SOURCES,
+    STAGE_TARGET_TOKENS,
+    Cut,
+    _manifest_paths,
+    collapsed_stage_weights,
     cuts,
     parity_rows,
     stage_weights,
@@ -124,7 +128,7 @@ def test_band_cuts_of_one_cache_tile_the_long_range():
     for cache_cuts in tiled:
         ordered = sorted(cache_cuts, key=lambda cut: cut.lower)
         assert [cut.lower for cut in ordered] == list(BAND_LOWER_BOUNDS)
-        for previous, current in zip(ordered[:3], ordered[1:], strict=True):
+        for previous, current in itertools.pairwise(ordered[:4]):
             assert current.lower == previous.upper
 
 
@@ -141,10 +145,6 @@ def test_render_messages_keeps_every_turn():
 
 
 def test_band_builder_joins_chunk_rows_and_keeps_band_members():
-    import numpy as np
-
-    from experiments.lce_mix_natural.build_band_cache import documents_from_rows
-
     rows = [
         ("a", [1, 2]),
         ("a", [3]),
@@ -159,9 +159,6 @@ def test_band_builder_joins_chunk_rows_and_keeps_band_members():
 
 
 def test_plan_skips_a_bands_the_longmino_buckets_already_cover():
-    from experiments.lce_mix_natural.build_band_cache import plan_component
-    from experiments.lce_mix_natural.mix import _manifest_paths
-
     per_source = {band: 50_000_000_000.0 for band in (0, 1, 2, 3)}
     per_source[-1] = 10_000_000_000.0
     estimates = {source: dict(per_source) for source in PROSE_SOURCES}
@@ -175,8 +172,6 @@ def test_plan_skips_a_bands_the_longmino_buckets_already_cover():
 
 
 def test_collapsed_weights_average_the_curriculum(tmp_path):
-    from experiments.lce_mix_natural.mix import collapsed_stage_weights
-
     row = _row(1_000_000_000, {32768: 900_000_000, 65536: 800_000_000, 131072: 600_000_000, 262144: 300_000_000})
     cut_list = cuts()
     stats = _stats({cut.key: row for cut in cut_list})

@@ -161,7 +161,11 @@ class DocumentLengthSegmentIndex:
                 else self._chunk_tokens_above(statistics, segment.upper)
             )
             chunk_tokens = above_low - above_high
-            if chunk_tokens.shape != chunk_totals.shape or np.any(chunk_tokens < 0) or np.any(chunk_tokens > chunk_totals):
+            if (
+                chunk_tokens.shape != chunk_totals.shape
+                or np.any(chunk_tokens < 0)
+                or np.any(chunk_tokens > chunk_totals)
+            ):
                 raise ValueError(f"Invalid length statistics for {cache.cache_dir}")
             prefix = np.concatenate(([0], np.cumsum(chunk_tokens, dtype=np.int64)))
             if int(prefix[-1]) != segment.tokens(statistics):

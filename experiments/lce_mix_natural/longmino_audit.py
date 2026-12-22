@@ -14,12 +14,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import zstandard
 from dataclasses import dataclass, field
 
-import numpy as np
+import zstandard
 from levanter.tokenizers import TokenizerBackend, load_tokenizer
-from marin.processing.tokenize._core import CHUNK_INDEX_FIELD, MAX_TOKENS_PER_RECORD
+from marin.processing.tokenize._core import MAX_TOKENS_PER_RECORD
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
@@ -68,8 +67,7 @@ def _iter_lines(path: str, chunk_bytes: int = 1 << 23):
             pending += block
             lines = pending.split(b"\n")
             pending = lines.pop()
-            for line in lines:
-                yield line
+            yield from lines
     if pending:
         yield pending
 
@@ -181,7 +179,8 @@ def _run_exact(args) -> None:
     lines = [
         "# Exact raw document count",
         "",
-        "| bucket | shards | raw documents | cache documents | cache/raw | card documents | raw/card | empty text | parse errors |",
+        "| bucket | shards | raw documents | cache documents | cache/raw | card documents | raw/card "
+        "| empty text | parse errors |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for bucket in buckets:
@@ -210,7 +209,9 @@ def main() -> None:
     parser.add_argument("--files", type=int, default=3)
     parser.add_argument("--exact", action="store_true", help="count every document in the named buckets")
     parser.add_argument("--output-prefix", default="s3://marin-us-east-02a/marin/lcemix/inventory/2026.12.19/raw_audit")
-    parser.add_argument("--cache-stats", default="s3://marin-us-east-02a/marin/lcemix/inventory/2026.12.19/caches/caches.json")
+    parser.add_argument(
+        "--cache-stats", default="s3://marin-us-east-02a/marin/lcemix/inventory/2026.12.19/caches/caches.json"
+    )
     args = parser.parse_args()
     configure_coreweave_s3()
 

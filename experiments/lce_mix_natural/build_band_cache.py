@@ -26,7 +26,6 @@ import math
 import numpy as np
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
-from levanter.data.text.formats import TextLmDatasetFormat
 from levanter.tokenizers import TokenizerBackend
 from marin.processing.tokenize.store_builder import build_from_datasets, write_stats_json
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -39,8 +38,8 @@ from experiments.lce_mix_natural.mix import (
     BAND_NAMES,
     BAND_TARGETS_TOKENS,
     CODE_SOURCES,
-    LONGMINO_BANDS,
     PROSE_SOURCES,
+    _manifest_paths,
     band_cache_dir,
     tokenized_cache,
 )
@@ -260,8 +259,6 @@ def main() -> None:
     configure_coreweave_s3()
     logging.basicConfig(level=logging.INFO)
     if args.plan:
-        from experiments.lce_mix_natural.mix import _manifest_paths
-
         sampled = json.loads(StoragePath(args.sampled_stats).read_text())
         steps = plan_component(args.plan, source_band_estimates(sampled), paths=_manifest_paths())
         steps = [step for position, step in enumerate(steps) if position % args.plan_count == args.plan_index]

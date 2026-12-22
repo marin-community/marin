@@ -122,9 +122,7 @@ async def test_stale_band_statistics_fail_on_read(source_cache):
     band = (DocumentLengthSegment(5, 10),)
     # Move band tokens between chunks while keeping every aggregate total intact, so construction
     # succeeds and only the document-offset check can catch it.
-    stale = stats.model_copy(
-        update={"chunk_tokens_above": {5: [6, 23, 11], 10: [1, 19, 11]}}
-    )
+    stale = stats.model_copy(update={"chunk_tokens_above": {5: [6, 23, 11], 10: [1, 19, 11]}})
     index = DocumentLengthSegmentIndex(cache, band, statistics=stale, chunk_rows=3)
     assert index.token_count(0) == 9
     dataset = DocumentLengthSegmentTokenSeqDataset(index, 4, segment=0)
@@ -174,9 +172,7 @@ async def test_length_band_components_read_disjoint_streams(source_cache, tmp_pa
     Pos = hax.Axis("position", 4)
     datasets = config.build_token_datasets(caches, Pos, split="train")
     for name, (low, high) in bands.items():
-        expected = np.concatenate(
-            [doc for doc in docs if len(doc) > low and (high is None or len(doc) <= high)]
-        )
+        expected = np.concatenate([doc for doc in docs if len(doc) > low and (high is None or len(doc) <= high)])
         sequence = datasets[name].as_sync_dataset()[0]
         assert len(datasets[name].as_sync_dataset()) == len(expected) // 4
         np.testing.assert_array_equal(sequence.tokens, expected[:4])

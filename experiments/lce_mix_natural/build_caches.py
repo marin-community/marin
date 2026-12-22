@@ -33,7 +33,7 @@ from marin.processing.tokenize._core import (
 from marin.processing.tokenize.store_builder import build_from_datasets, write_stats_json
 from marin.processing.tokenize.tokenize import TokenizeConfig, tokenize
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.filesystem.storage_path import prefix_join
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
 from zephyr.readers import load_file

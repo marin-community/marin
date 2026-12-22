@@ -94,7 +94,7 @@ def _document_grouping(shard: str, limit: int = 4096, columns: tuple[str, ...] =
 def _safe(report: dict, name: str, build: Callable[[], object]) -> None:
     try:
         report[name] = build()
-    except Exception:  # noqa: BLE001 - the survey reports every failure instead of stopping
+    except Exception:
         report[name] = {"error": traceback.format_exc(limit=3)}
 
 
@@ -125,9 +125,7 @@ def main() -> None:
                 "root": _listing(_join(LONGMINO_ROOT, bucket)),
                 "files": _listing(_join(LONGMINO_ROOT, bucket, "2026.12.19")),
                 "train": _listing(_join(LONGMINO_ROOT, bucket, "2026.12.19", "train"), limit=12),
-                "has_stats": StoragePath(
-                    _join(LONGMINO_ROOT, bucket, "2026.12.19", "length_stats.json")
-                ).exists(),
+                "has_stats": StoragePath(_join(LONGMINO_ROOT, bucket, "2026.12.19", "length_stats.json")).exists(),
             }
             for bucket in LONGMINO_BUCKETS
         }
@@ -151,9 +149,10 @@ def main() -> None:
             "swe-rebench-contree_11e63564",
         )
         return {
-            name: {"exists": StoragePath(_join(HERO_TOKENIZE_ROOT, name)).exists(), "shards": _count(
-                _join(HERO_TOKENIZE_ROOT, name, "train", "*.parquet")
-            )}
+            name: {
+                "exists": StoragePath(_join(HERO_TOKENIZE_ROOT, name)).exists(),
+                "shards": _count(_join(HERO_TOKENIZE_ROOT, name, "train", "*.parquet")),
+            }
             for name in sources
         }
 

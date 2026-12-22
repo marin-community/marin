@@ -26,10 +26,11 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+import draccus
 from levanter.data.text.datasets import DatasetComponent, LengthBandDatasetComponent, LmDataConfig
 from levanter.data.text.formats import TextLmDatasetFormat
 from levanter.data.text.length_bucket import (
@@ -41,6 +42,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.datakit.hero_data import MANIFEST_PREFIX, manifest_path
+from experiments.lce_mix_natural.inventory import named_cache_length_stats, write_outputs
 from experiments.marin_tokenizer import marin_tokenizer
 
 BAND_LOWER_BOUNDS = (32_768, 65_536, 131_072, 262_144)
@@ -57,9 +59,7 @@ BAND_TARGETS_TOKENS = {
     "C": (5.0e9, 9.0e9, 10.0e9, 6.0e9),
     "D": (10.0e9, 6.0e9, 2.0e9, 2.0e9),
 }
-STAGE_TARGET_TOKENS = tuple(
-    sum(targets[band] for targets in BAND_TARGETS_TOKENS.values()) for band in STAGES
-)
+STAGE_TARGET_TOKENS = tuple(sum(targets[band] for targets in BAND_TARGETS_TOKENS.values()) for band in STAGES)
 # §3 multilingual share of A: 22.5B total, 5.0 / 6.0 / 7.0 / 4.5B by band.
 MULTILINGUAL_TARGET_TOKENS = (5.0e9, 6.0e9, 7.0e9, 4.5e9)
 # Rule 3: a cache read more than twice over its unique material triggers a build warning.
@@ -210,8 +210,7 @@ def cuts(paths: Mapping[str, str] | None = None) -> tuple[Cut, ...]:
         name = source.replace("/", "_")
         result += [_band_cut(name, band_cache_dir("B1", source, band), "B1", band) for band in STAGES]
     result += [
-        _band_cut("crossrepo_prod_v1_topup", prefix_join(CROSSREPO_CACHE, "train"), "B2", band)
-        for band in STAGES
+        _band_cut("crossrepo_prod_v1_topup", prefix_join(CROSSREPO_CACHE, "train"), "B2", band) for band in STAGES
     ]
     for family in SYNTH_FAMILIES:
         for band, bucket in enumerate(SYNTH_BUCKETS):
@@ -300,8 +299,6 @@ def collapsed_stage_weights(stats: BucketLengthStats, cut_list: Sequence[Cut]) -
 
 def manifest(stats_path: str, *, stage_steps: Sequence[int], paths: Mapping[str, str] | None = None) -> dict:
     """Draccus-encoded data manifests: the four-stage curriculum and its fixed-length collapse."""
-    import draccus
-
     cut_list = cuts(paths)
     config = data_config(stats_path, stage_steps=stage_steps, paths=paths)
     stats = load_stats(stats_path)
@@ -350,9 +347,7 @@ def parity_report(rows: Sequence[dict]) -> str:
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in rows:
-        bound = (
-            f"({row['lower']:,}, inf)" if row["upper"] == "inf" else f"({row['lower']:,}, {int(row['upper']):,}]"
-        )
+        bound = f"({row['lower']:,}, inf)" if row["upper"] == "inf" else f"({row['lower']:,}, {int(row['upper']):,}]"
         lines.append(
             f"| {row['stage']} | {row['component']} | {row['cache']} | {bound} "
             f"| {row['supply_tokens'] / 1e9:.2f} | {row['planned_tokens'] / 1e9:.2f} "
@@ -427,9 +422,7 @@ def data_config(
 
 
 def load_stats(stats_path: str) -> BucketLengthStats:
-    return BucketLengthStats.model_validate_json(
-        StoragePath(prefix_join(stats_path, "length_stats.json")).read_text()
-    )
+    return BucketLengthStats.model_validate_json(StoragePath(prefix_join(stats_path, "length_stats.json")).read_text())
 
 
 def cache_cases(paths: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -472,8 +465,6 @@ def main() -> None:
         print(multilingual_share(rows, cut_list))
         return
 
-    from experiments.lce_mix_natural.inventory import named_cache_length_stats, write_outputs
-
     cases = cache_cases()
     by_cache: dict[str, list[str]] = defaultdict(list)
     for key, cache_dir in sorted(cases.items()):
@@ -481,7 +472,7 @@ def main() -> None:
     representative = {keys[0]: cache_dir for cache_dir, keys in by_cache.items()}
     measured = named_cache_length_stats(sorted(representative.items()), BAND_LOWER_BOUNDS)
     rows_by_key: dict[str, DocumentLengthStats] = {}
-    for cache_dir, keys in by_cache.items():
+    for _cache_dir, keys in by_cache.items():
         row = DocumentLengthStats.model_validate(measured[keys[0]])
         for key in keys:
             rows_by_key[key] = row

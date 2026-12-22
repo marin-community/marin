@@ -22,9 +22,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import math
-from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -40,9 +38,7 @@ from levanter.store.cache import TreeCache
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-DEFAULT_STORE = (
-    "s3://marin-us-east-02a/marin/datakit/store/harrier-all-sources-k40-q5-fuzzy-dedup-exempt16/2026.08.18"
-)
+DEFAULT_STORE = "s3://marin-us-east-02a/marin/datakit/store/harrier-all-sources-k40-q5-fuzzy-dedup-exempt16/2026.08.18"
 HARRIER_STATS_NAMES = (
     "grug/moe-hero/harrier-length-stats/2026.11.05",
     "grug/moe-hero/harrier-length-stats",
@@ -170,9 +166,7 @@ def _resolve_cache_path(prefix: str, path: str) -> str:
     return resolved
 
 
-def named_cache_length_stats(
-    caches: Sequence[tuple[str, str]], thresholds: Sequence[int]
-) -> dict[str, dict]:
+def named_cache_length_stats(caches: Sequence[tuple[str, str]], thresholds: Sequence[int]) -> dict[str, dict]:
     """Exact length totals for named tokenized caches, reading document offsets only."""
 
     def measure(item: tuple[str, str]) -> tuple[str, dict]:
@@ -187,9 +181,7 @@ def named_cache_length_stats(
 
 def reuse_published_stats(published_dir: str, thresholds: Sequence[int]) -> dict | None:
     """Load published per-cell stats when they cover every requested threshold."""
-    raw = BucketLengthStats.model_validate_json(
-        StoragePath(prefix_join(published_dir, "length_stats.json")).read_text()
-    )
+    raw = BucketLengthStats.model_validate_json(StoragePath(prefix_join(published_dir, "length_stats.json")).read_text())
     covered = {int(threshold) for row in raw.buckets.values() for threshold in row.tokens_above}
     if not set(thresholds).issubset(covered):
         return None
@@ -289,7 +281,9 @@ def source_stats(
         if len(samples) < len(picked):
             # Keep the shard count visible even when a shard was unreadable.
             samples.append(
-                SourceSample(source=source, shard="<unread>", documents=0, tokens=0, tokens_above={t: 0 for t in thresholds})
+                SourceSample(
+                    source=source, shard="<unread>", documents=0, tokens=0, tokens_above={t: 0 for t in thresholds}
+                )
             )
         return samples
 
@@ -311,7 +305,9 @@ def source_stats(
         directory = sources[source]
         total_shards = len(_shard_paths(directory))
         scale = total_shards / max(1, len(shard_paths))
-        share = {threshold: sum(s.tokens_above[threshold] for s in shard_paths) / sampled_tokens for threshold in thresholds}
+        share = {
+            threshold: sum(s.tokens_above[threshold] for s in shard_paths) / sampled_tokens for threshold in thresholds
+        }
         per_source[source] = {
             "status": "sampled",
             "search_dir": directory,
@@ -321,7 +317,9 @@ def source_stats(
             "sampled_documents": sampled_documents,
             "sampled_tokens": sampled_tokens,
             "mean_document_tokens": sampled_tokens / sampled_documents,
-            "tokens_above_sample": {threshold: sum(s.tokens_above[threshold] for s in shard_paths) for threshold in thresholds},
+            "tokens_above_sample": {
+                threshold: sum(s.tokens_above[threshold] for s in shard_paths) for threshold in thresholds
+            },
             "long_token_share": share,
             "estimated_total_tokens": sampled_tokens * scale,
             "estimated_tokens_above": {threshold: share[threshold] * sampled_tokens * scale for threshold in thresholds},
@@ -354,21 +352,29 @@ def _markdown_table_sources(per_source: dict, thresholds: Sequence[int], categor
             continue
         rows.append((row["estimated_tokens_above"], source, row))
     lines = [
-        "| source | category | est. total (B) | " + " | ".join(f"est. >{t // 1024}k" for t in thresholds) + " | sampled docs |",
+        "| source | category | est. total (B) | "
+        + " | ".join(f"est. >{t // 1024}k" for t in thresholds)
+        + " | sampled docs |",
         "| --- | --- | --- | " + " | ".join("---" for _ in thresholds) + " | --- |",
     ]
     for estimated, source, row in sorted(rows, key=lambda item: -item[0][max(thresholds)]):
         cells = " | ".join(f"{estimated[t] / 1e9:.3f}B" for t in thresholds)
-        lines.append(
-            f"| {source} | {category_of(source)} | {row['estimated_total_tokens'] / 1e9:.1f} | {cells} | {row['sampled_documents']:,} |"
-        )
+        sampled_documents = row["sampled_documents"]
+        total = row["estimated_total_tokens"] / 1e9
+        lines.append(f"| {source} | {category_of(source)} | {total:.1f} | {cells} | {sampled_documents:,} |")
     return "\n".join(lines)
 
 
 CATEGORY_RULES = (
     ("book", ("gutenberg", "books", "doab", "pressbooks", "pmc_books", "oercommons", "libretexts", "wikiteam")),
-    ("paper", ("arxiv", "pubmed", "pes2o", "biorxiv", "medrxiv", "openalex", "paper", "abstract", "peer", "patent", "uspto")),
-    ("legal", ("caselaw", "regulations", "usgpo", "eurlex", "legislation", "hansard", "library_of_congress", "sec_edgar")),
+    (
+        "paper",
+        ("arxiv", "pubmed", "pes2o", "biorxiv", "medrxiv", "openalex", "paper", "abstract", "peer", "patent", "uspto"),
+    ),
+    (
+        "legal",
+        ("caselaw", "regulations", "usgpo", "eurlex", "legislation", "hansard", "library_of_congress", "sec_edgar"),
+    ),
     ("code", ("github", "stack", "code", "coderforge", "sta", "swe", "dolma_code", "repos")),
     ("web", ("common_crawl", "cc", "fineweb", "dclm", "web", "news", "nemotron_cc", "climblab")),
 )
@@ -432,8 +438,12 @@ def main() -> None:
         if reused is not None:
             payload = {"source": published, "reused": True, **reused}
         else:
-            payload = {"source": args.store, "reused": False, "chunk_rows": DOCUMENT_CHUNK_ROWS,
-                       "buckets": cell_length_stats(args.store, cells, thresholds)}
+            payload = {
+                "source": args.store,
+                "reused": False,
+                "chunk_rows": DOCUMENT_CHUNK_ROWS,
+                "buckets": cell_length_stats(args.store, cells, thresholds),
+            }
         summary = "\n".join(
             [
                 "# Per-cell long-token supply (Harrier store)",
@@ -451,8 +461,12 @@ def main() -> None:
         cases = json.loads(StoragePath(args.cases).read_text())
         caches = [(name, _resolve_cache_path(args.prefix, path)) for name, path in cases.items()]
         buckets = named_cache_length_stats(caches, thresholds)
-        payload = {"chunk_rows": DOCUMENT_CHUNK_ROWS, "buckets": buckets, "cases": args.cases,
-                   "resolved_paths": dict(caches)}
+        payload = {
+            "chunk_rows": DOCUMENT_CHUNK_ROWS,
+            "buckets": buckets,
+            "cases": args.cases,
+            "resolved_paths": dict(caches),
+        }
         summary = "\n".join(
             [
                 "# Long-token supply of named tokenized caches",
@@ -498,7 +512,8 @@ def main() -> None:
             "",
             _markdown_table_sources(payload, thresholds, category_of),
             "",
-            f"sources measured: {len(payload)}; sources with over-{max(thresholds) // 1024}k supply: {len([r for r in ranked if r[0] > 0])}",
+            f"sources measured: {len(payload)}; "
+            f"sources with over-{max(thresholds) // 1024}k supply: {len([r for r in ranked if r[0] > 0])}",
         ]
     )
     write_outputs(args.output_prefix, "sources", payload, summary)

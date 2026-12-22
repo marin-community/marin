@@ -257,8 +257,7 @@ AA_EVALS: tuple[AAEvalConfig, ...] = (
         split="test",
         text_fields=("question", "answer"),
         coverage_note=(
-            "All public questions and answers. The prompt documents are indexed separately by "
-            "``AA-LCR documents``."
+            "All public questions and answers. The prompt documents are indexed separately by " "``AA-LCR documents``."
         ),
     ),
     AAEvalConfig(
