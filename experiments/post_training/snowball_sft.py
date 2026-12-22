@@ -23,6 +23,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
 from experiments.grug.moe.optimizer import GrugMoeMuonHConfig, ParameterGrouping
+from experiments.marin_tokenizer import marin_tokenizer
 from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER, V10_1, V10_1_SEQUENCES
 from experiments.sft.launcher import (
     LLAMA3_CHAT_EOS_TOKEN_IDS,
@@ -297,15 +298,7 @@ PACKED_SNOWBALL_262K_16NODE = SFTPreset("packed-snowball-262k-16node", PACKED_SN
 # scale, optimizer and update count and ports only the placement: the local-expert mesh shards
 # context inside each node and data across the 16 nodes, so seq_per_device is 262,144 / 8 =
 # 32,768 as in the Packed Snowball run.
-LCE_NODES = 16
-LCE_RESOURCES = replace(
-    snowball_resources(LCE_NODES),
-    cpu=64,
-    ram="1500GB",
-    disk="500GB",
-    regions=("RNO2A",),
-    target_cluster="cw-rno2a",
-)
+LCE_RESOURCES = replace(PACKED_SNOWBALL_RESOURCES, regions=("RNO2A",), target_cluster="cw-rno2a")
 LCE_SEQ_LEN = 262_144
 LCE_BATCH_SIZE = 256
 LCE_STEPS = 1_000
@@ -338,22 +331,22 @@ LCE_CHECKPOINTER = CheckpointerConfig(
     keep=[{"every": 250}],
     keep_last_temporary_checkpoints=1,
 )
-# The step-156,000 weights do not exist on CoreWeave S3 or the Hub yet. The export must carry the
-# extension's architecture (max_position_embeddings=262144, qk_mult=1.75) because Levanter
-# re-derives the architecture from the checkpoint under use_hf_model_config.
+# The starting export must carry the extension's architecture (max_position_embeddings=262144,
+# qk_mult 1.75): Levanter re-derives the architecture from the checkpoint under
+# use_hf_model_config, and a 65K export rejects a 262,144-token train_seq_len.
 LCE_START_EXPORT = "s3://marin-rno2a/marin/models/snowball-67b-a2b-base-262k-qk175-step156000-export"
 _LCE_START_MODEL = PreparedModel(
     step=ArtifactStep.adopt("models/snowball-lce-step156000", "2026.12.22", LCE_START_EXPORT, read_only=True),
     model=SnowballConfig(moe_implementation="sonic", moe_capacity_factor=None),
     eos_token_ids=LLAMA3_CHAT_EOS_TOKEN_IDS,
 )
-# The new 200B LCE mix, published as an LmDataConfig manifest by the mix lane
-# (~/Documents/experiments/active/lce-mix-natural, experiments/lce_mix_natural/mix.py).
+# The long-context mixture, published as a trainable LmDataConfig manifest whose tokenizer is the
+# Marin tokenizer the mixture's caches were built with.
 LCE_MIX_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22"
 LCE_MIX = PreparedData(
     ArtifactStep.adopt("documents/lce-mix-natural/262k", "2026.12.22", LCE_MIX_PREFIX, read_only=True),
     "data.json",
-    "marin-community/marin-tokenizer",
+    marin_tokenizer,
 )
 
 
@@ -373,7 +366,7 @@ def snowball_lce_spec(
         datasets=(),
         prepared_data=prepared_data,
         optimizer=_LCE_OPTIMIZER,
-        mesh=snowball_local_expert_mesh(LCE_NODES),
+        mesh=snowball_local_expert_mesh(PACKED_SNOWBALL_NODES),
         seq_len=LCE_SEQ_LEN,
         batch_size=LCE_BATCH_SIZE,
         num_train_steps=steps,

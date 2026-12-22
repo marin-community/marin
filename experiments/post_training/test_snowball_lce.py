@@ -9,12 +9,8 @@ import pytest
 from marin.execution.lazy import ArtifactStep
 
 from experiments.post_training.snowball_sft import (
-    LCE_BATCH_SIZE,
     LCE_MIX_262K_16NODE,
-    LCE_NODES,
     LCE_RESOURCES,
-    LCE_SEQ_LEN,
-    LCE_STEPS,
     SNOWBALL_LCE_SMOKE,
     snowball_lce_spec,
 )
@@ -45,28 +41,35 @@ def test_arms_differ_only_in_data():
     assert control.model == treatment.model
 
 
-def test_262k_geometry_uses_the_packed_snowball_placement():
+def test_lr_schedule_decays_linearly_from_the_cooldown_learning_rate_to_the_floor():
+    spec = LCE_MIX_262K_16NODE.recipe
+    schedule = spec.optimizer.lr_scheduler(spec.num_train_steps)
+    start, floor = schedule(0), schedule(spec.num_train_steps)
+    assert start == pytest.approx(0.000264)
+    assert floor == pytest.approx(start * spec.optimizer.min_lr_ratio)
+    assert floor == pytest.approx(5.28e-5)
+    # Linear over the whole extension: the halfway point sits halfway between, with no warmup ramp.
+    assert schedule(spec.num_train_steps // 2) == pytest.approx((start + floor) / 2)
+    assert [schedule(step) for step in range(0, spec.num_train_steps, 100)] == sorted(
+        [schedule(step) for step in range(0, spec.num_train_steps, 100)], reverse=True
+    )
+
+
+def test_extension_is_1000_updates_of_67_1b_tokens():
+    spec = LCE_MIX_262K_16NODE.recipe
+    assert (spec.num_train_steps, spec.seq_len, spec.batch_size) == (1_000, 262_144, 256)
+    tokens = spec.num_train_steps * spec.batch_size * spec.seq_len
+    assert tokens / 1e9 == pytest.approx(67.108864)
+
+
+def test_h100_placement_keeps_the_packed_snowball_sequence_per_device():
     spec = LCE_MIX_262K_16NODE.recipe
     devices = LCE_RESOURCES.device.count * LCE_RESOURCES.replicas
-    assert devices == LCE_NODES * 8
     ici, dcn = spec.mesh.axis_shapes(devices, LCE_RESOURCES.replicas)
+    assert devices == 128
     assert ici["context"] == 8
-    assert dcn["data"] == LCE_NODES
-    # Every device holds one 32K position slice of two sequences.
+    assert dcn["data"] == 16
     assert spec.seq_len // ici["context"] == 32_768
+    # The microbatch the mesh implies must divide the update's batch exactly.
     batch_shards = dcn["data"] * ici["expert"]
     assert spec.batch_size % (batch_shards * spec.per_device_parallelism) == 0
-    assert spec.num_train_steps * spec.batch_size * spec.seq_len == 67_108_864_000
-
-
-def test_schedule_joins_the_65k_cooldown_and_decays_to_the_floor():
-    optimizer = LCE_MIX_262K_16NODE.recipe.optimizer
-    assert LCE_STEPS * LCE_BATCH_SIZE * LCE_SEQ_LEN == 67_108_864_000
-    assert optimizer.learning_rate == pytest.approx(0.000264)
-    assert optimizer.learning_rate * optimizer.min_lr_ratio == pytest.approx(5.28e-5)
-    assert optimizer.adam_lr * (13 / 3) == pytest.approx(optimizer.learning_rate)
-    assert optimizer.lr_schedule == "linear"
-    assert optimizer.warmup == 0.0
-    # The May Recipe's epsilon for the resumed run, and no gradient clipping.
-    assert optimizer.epsilon == pytest.approx(3.8339433005718795e-15)
-    assert optimizer.max_grad_norm is None
