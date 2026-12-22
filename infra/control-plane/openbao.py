@@ -16,6 +16,12 @@ from typing import Any
 import pulumi
 import pulumi_kubernetes as k8s
 from cloudflare_access import OPENBAO_PUBLIC_HOST  # pyrefly: ignore[missing-import]
+from rigging.cw_oidc import (
+    CW_OIDC_EXCHANGE_PATH,
+    DEFAULT_CW_OBJECT_ENDPOINT,
+    DEFAULT_CW_ORG_ID,
+    DEFAULT_CW_TTL_SECONDS,
+)
 from substrate import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_NAMESPACE,
     CONTROL_PLANE_NODE_SELECTOR,
@@ -52,12 +58,16 @@ OPENBAO_CW_SPOKES_MIDDLEWARE_NAME = "openbao-cw-spokes-ipallowlist"
 OPENBAO_BACKUP_SERVICE_ACCOUNT = "openbao-backup"
 OPENBAO_BACKUP_ROLE = "snapshot-backup"
 OPENBAO_BACKUP_CW_OIDC_ROLE = "cw-openbao-backup"
-OPENBAO_BACKUP_CW_EXCHANGE_URL = "https://api.coreweave.com/v1/cwobject/temporary-credentials/oidc"
-OPENBAO_BACKUP_CW_ORG_ID = "208261"
-OPENBAO_BACKUP_CW_CRED_TTL = 3600
+OPENBAO_BACKUP_CW_EXCHANGE_URL = f"{DEFAULT_CW_OBJECT_ENDPOINT}{CW_OIDC_EXCHANGE_PATH}"
 OPENBAO_BACKUP_UID = 1000
 OPENBAO_BACKUP_SCHEDULE = "0 */6 * * *"
 OPENBAO_REPLICAS = 3
+
+_SNAPSHOT_MOUNT_PATH = "/snapshots"
+_OIDC_MOUNT_PATH = "/oidc"
+_OIDC_TOKEN_PATH = f"{_OIDC_MOUNT_PATH}/token"
+_AWS_MOUNT_PATH = "/aws"
+_AWS_CREDENTIALS_PATH = f"{_AWS_MOUNT_PATH}/credentials"
 
 _MINT_CW_S3_CREDS_SCRIPT = """import json, os, urllib.request
 from pathlib import Path
@@ -82,27 +92,17 @@ req = urllib.request.Request(
 )
 with urllib.request.urlopen(req, timeout=15) as resp:
     data = json.loads(resp.read().decode("utf-8"))
-creds = data.get("credentials") or data.get("Credentials") or data
-access_key = next((creds[k] for k in ("accessKeyId", "access_key_id", "AccessKeyId") if creds.get(k)), "")
-secret_key = next(
-    (creds[k] for k in ("secretKey", "secretAccessKey", "secret_access_key", "SecretAccessKey") if creds.get(k)),
-    "",
-)
+creds = data.get("credentials") or data
+access_key = creds.get("accessKeyId", "")
+secret_key = creds.get("secretKey", "")
 if not access_key or not secret_key:
     raise SystemExit(f"incomplete temporary S3 credentials (keys: {sorted(creds)})")
-session_token = next(
-    (
-        creds.get(k) or data.get(k)
-        for k in ("sessionToken", "session_token", "SessionToken")
-        if creds.get(k) or data.get(k)
-    ),
-    "",
-)
 lines = [
     "[default]",
     f"aws_access_key_id = {access_key}",
     f"aws_secret_access_key = {secret_key}",
 ]
+session_token = creds.get("sessionToken") or data.get("sessionToken") or ""
 if session_token:
     lines.append(f"aws_session_token = {session_token}")
 out_path = os.environ["AWS_SHARED_CREDENTIALS_FILE"]
@@ -516,25 +516,17 @@ def build_default_vault_connection_manifest(
 
 def build_raft_backup_cronjob_manifest(
     *,
-    r2_endpoint: str,
+    s3_endpoint: str,
     snapshot_s3_uri: str,
     schedule: str = OPENBAO_BACKUP_SCHEDULE,
     openbao_address: str = OPENBAO_ACTIVE_SERVICE_URL,
     service_account_name: str = OPENBAO_BACKUP_SERVICE_ACCOUNT,
     cw_oidc_role: str = OPENBAO_BACKUP_CW_OIDC_ROLE,
     cw_oidc_exchange_url: str = OPENBAO_BACKUP_CW_EXCHANGE_URL,
-    cw_org_id: str = OPENBAO_BACKUP_CW_ORG_ID,
-    cw_cred_ttl: int = OPENBAO_BACKUP_CW_CRED_TTL,
+    cw_org_id: str = DEFAULT_CW_ORG_ID,
+    cw_cred_ttl: int = DEFAULT_CW_TTL_SECONDS,
 ) -> dict[str, Any]:
-    """Build the OpenBao Raft snapshot CronJob using CoreWeave OIDC WIF.
-
-    Splits the pod into three least-privilege stages with in-memory credential
-    handoff: `take-snapshot` authenticates to OpenBao via K8s SA JWT to save the
-    Raft snapshot and mint a short-lived `cw-openbao-backup` OIDC JWT;
-    `mint-s3-creds` exchanges that JWT for temporary CoreWeave S3 credentials;
-    and `upload-snapshot` uploads the archive without seeing OpenBao tokens or
-    static S3 keys.
-    """
+    """Build the OpenBao Raft snapshot CronJob targeting `snapshot_s3_uri` via CoreWeave OIDC WIF."""
     snapshot_script = (
         "set -euo pipefail\n"
         "umask 077\n"
@@ -542,12 +534,13 @@ def build_raft_backup_cronjob_manifest(
         f'BAO_TOKEN="$(bao write -field=token auth/kubernetes/login role={OPENBAO_BACKUP_ROLE} jwt="$JWT")"\n'
         "export BAO_TOKEN\n"
         'STAMP="$(date -u +%Y%m%dT%H%M%SZ)"\n'
-        'bao operator raft snapshot save "/snapshots/openbao-raft-${STAMP}.snap"\n'
-        f'bao read -field=token "identity/oidc/token/{cw_oidc_role}" > /oidc/token\n'
+        f'bao operator raft snapshot save "{_SNAPSHOT_MOUNT_PATH}/openbao-raft-${{STAMP}}.snap"\n'
+        f'bao read -field=token "identity/oidc/token/{cw_oidc_role}" > "{_OIDC_TOKEN_PATH}"\n'
         "bao token revoke -self >/dev/null || true\n"
     )
     upload_script = (
-        "set -euo pipefail\n" f'aws s3 cp /snapshots/ "{snapshot_s3_uri}" --recursive --endpoint-url "$S3_ENDPOINT"\n'
+        "set -euo pipefail\n"
+        f'aws s3 cp "{_SNAPSHOT_MOUNT_PATH}/" "{snapshot_s3_uri}" --recursive --endpoint-url "$S3_ENDPOINT"\n'
     )
     restricted_security_context = {
         "runAsNonRoot": True,
@@ -605,8 +598,8 @@ def build_raft_backup_cronjob_manifest(
                                         {"name": "BAO_ADDR", "value": openbao_address},
                                     ],
                                     "volumeMounts": [
-                                        {"name": "snapshots", "mountPath": "/snapshots"},
-                                        {"name": "oidc-token", "mountPath": "/oidc"},
+                                        {"name": "snapshots", "mountPath": _SNAPSHOT_MOUNT_PATH},
+                                        {"name": "oidc-token", "mountPath": _OIDC_MOUNT_PATH},
                                     ],
                                     "securityContext": dict(restricted_security_context),
                                 },
@@ -615,15 +608,15 @@ def build_raft_backup_cronjob_manifest(
                                     "image": PYTHON_SLIM_IMAGE,
                                     "command": ["python3", "-c", _MINT_CW_S3_CREDS_SCRIPT],
                                     "env": [
-                                        {"name": "CW_OIDC_TOKEN_PATH", "value": "/oidc/token"},
+                                        {"name": "CW_OIDC_TOKEN_PATH", "value": _OIDC_TOKEN_PATH},
                                         {"name": "CW_OIDC_EXCHANGE_URL", "value": cw_oidc_exchange_url},
                                         {"name": "CW_ORG_ID", "value": cw_org_id},
                                         {"name": "CW_CRED_TTL", "value": str(cw_cred_ttl)},
-                                        {"name": "AWS_SHARED_CREDENTIALS_FILE", "value": "/aws/credentials"},
+                                        {"name": "AWS_SHARED_CREDENTIALS_FILE", "value": _AWS_CREDENTIALS_PATH},
                                     ],
                                     "volumeMounts": [
-                                        {"name": "oidc-token", "mountPath": "/oidc", "readOnly": True},
-                                        {"name": "aws-creds", "mountPath": "/aws"},
+                                        {"name": "oidc-token", "mountPath": _OIDC_MOUNT_PATH, "readOnly": True},
+                                        {"name": "aws-creds", "mountPath": _AWS_MOUNT_PATH},
                                     ],
                                     "securityContext": dict(restricted_security_context),
                                 },
@@ -634,15 +627,15 @@ def build_raft_backup_cronjob_manifest(
                                     "image": AWS_CLI_IMAGE,
                                     "command": ["sh", "-c", upload_script],
                                     "env": [
-                                        {"name": "S3_ENDPOINT", "value": r2_endpoint},
-                                        {"name": "AWS_SHARED_CREDENTIALS_FILE", "value": "/aws/credentials"},
+                                        {"name": "S3_ENDPOINT", "value": s3_endpoint},
+                                        {"name": "AWS_SHARED_CREDENTIALS_FILE", "value": _AWS_CREDENTIALS_PATH},
                                         {"name": "AWS_CONFIG_FILE", "value": "/dev/null"},
                                         {"name": "AWS_DEFAULT_REGION", "value": "auto"},
                                         {"name": "AWS_EC2_METADATA_DISABLED", "value": "true"},
                                     ],
                                     "volumeMounts": [
-                                        {"name": "snapshots", "mountPath": "/snapshots", "readOnly": True},
-                                        {"name": "aws-creds", "mountPath": "/aws", "readOnly": True},
+                                        {"name": "snapshots", "mountPath": _SNAPSHOT_MOUNT_PATH, "readOnly": True},
+                                        {"name": "aws-creds", "mountPath": _AWS_MOUNT_PATH, "readOnly": True},
                                     ],
                                     "securityContext": dict(restricted_security_context),
                                 }
@@ -727,7 +720,7 @@ class OpenBaoStack(pulumi.ComponentResource):
         )
 
         cronjob_manifest = build_raft_backup_cronjob_manifest(
-            r2_endpoint=args.r2_endpoint,
+            s3_endpoint=args.r2_endpoint,
             snapshot_s3_uri=args.snapshot_s3_uri,
             schedule=args.backup_schedule,
         )

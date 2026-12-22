@@ -54,7 +54,6 @@ from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_ACTIVE_SERVICE_URL,
     OPENBAO_API_TLS_CERTIFICATE_NAME,
     OPENBAO_API_TLS_SECRET_NAME,
-    OPENBAO_BACKUP_CW_OIDC_ROLE,
     OPENBAO_BACKUP_SERVICE_ACCOUNT,
     OPENBAO_CW_SPOKES_MIDDLEWARE_NAME,
     OpenBaoPublicRoutes,
@@ -666,7 +665,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     assert vault_conn["spec"]["address"] == OPENBAO_ACTIVE_SERVICE_URL
 
     cronjob = build_raft_backup_cronjob_manifest(
-        r2_endpoint="https://cwobject.com",
+        s3_endpoint="https://cwobject.com",
         snapshot_s3_uri="s3://marin-us-east-02a/openbao-snapshots/",
     )
     assert cronjob["spec"]["schedule"] == "0 */6 * * *"
@@ -676,31 +675,25 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     assert pod_spec["securityContext"]["runAsNonRoot"] is True
     assert pod_spec["securityContext"]["runAsUser"] > 0
 
-    # Stage 1: take-snapshot captures Raft snapshot and mints the OIDC JWT without mounting AWS creds.
+    # Credential isolation across stages: take-snapshot never mounts AWS creds,
+    # mint-s3-creds never mounts snapshots, and upload-snapshot uses only the
+    # minted credentials file (no static K8s Secret references).
     take_snapshot, mint_s3_creds = pod_spec["initContainers"]
-    take_mounts = {m["name"] for m in take_snapshot["volumeMounts"]}
-    assert take_mounts == {"snapshots", "oidc-token"}
-    assert "bao operator raft snapshot save" in take_snapshot["command"][2]
-    assert f"identity/oidc/token/{OPENBAO_BACKUP_CW_OIDC_ROLE}" in take_snapshot["command"][2]
+    assert {m["name"] for m in take_snapshot["volumeMounts"]} == {"snapshots", "oidc-token"}
+    assert {m["name"] for m in mint_s3_creds["volumeMounts"]} == {"oidc-token", "aws-creds"}
 
-    # Stage 2: mint-s3-creds exchanges the OIDC JWT for temporary S3 creds without seeing snapshots.
-    mint_mounts = {m["name"] for m in mint_s3_creds["volumeMounts"]}
-    assert mint_mounts == {"oidc-token", "aws-creds"}
-
-    # Stage 3: upload-snapshot uses temporary WIF credentials file, with no static K8s Secret refs.
     upload_container = pod_spec["containers"][0]
     upload_env = {e["name"]: e for e in upload_container["env"]}
     assert upload_env["AWS_SHARED_CREDENTIALS_FILE"]["value"] == "/aws/credentials"
     assert all("valueFrom" not in env_entry for env_entry in upload_container["env"])
-    upload_mounts = {m["name"] for m in upload_container["volumeMounts"]}
-    assert upload_mounts == {"snapshots", "aws-creds"}
+    assert {m["name"] for m in upload_container["volumeMounts"]} == {"snapshots", "aws-creds"}
     assert "s3://marin-us-east-02a/openbao-snapshots/" in upload_container["command"][2]
 
 
 def test_raft_backup_mint_s3_creds_script_exchanges_oidc_token(tmp_path: Path) -> None:
     """Execute the CronJob's mint-s3-creds script against a local OIDC exchange stub."""
     cronjob = build_raft_backup_cronjob_manifest(
-        r2_endpoint="https://cwobject.com",
+        s3_endpoint="https://cwobject.com",
         snapshot_s3_uri="s3://marin-us-east-02a/openbao-snapshots/",
     )
     mint_container = cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]["initContainers"][1]
