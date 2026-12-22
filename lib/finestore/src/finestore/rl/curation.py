@@ -95,10 +95,11 @@ class JudgmentStatus(StrEnum):
 
 # Assessments may publish with a small share of recorded unavailable judgments — reviewer
 # refusals or unparseable answers on adversarial tasks — instead of failing the campaign.
-# 5% is the Atlas SAMPLE review tolerance (2026-11-22 ruling); a larger share signals
-# systemic reviewer or transport failure, so the campaign, publish, and load gates all fail
-# closed above it. Defined once; every gate imports this constant.
-MAX_UNAVAILABLE_JUDGMENT_SHARE: float = 0.05
+# 2% matches the observed rate of pathological model answers on validation cohorts (1-2 of a
+# 105-task sample); a larger share signals systemic reviewer or transport failure, so the
+# campaign, publish, and load gates all fail closed above it. Defined once; every gate imports
+# this constant.
+MAX_UNAVAILABLE_JUDGMENT_SHARE: float = 0.02
 
 
 class AssessmentStatus(StrEnum):
@@ -164,6 +165,7 @@ class SourceOrigin(StrEnum):
     BYTEDTSINGHUA_SIA = "BytedTsinghua-SIA"
     CHILLED = "ChilleD"
     CODEPARROT = "CodeParrot"
+    ECONEVALS = "EconEvals"
     ELEUTHERAI = "EleutherAI"
     EVALCHEMY = "Evalchemy"
     FACET_TERMINAL = "FACET-Terminal"
@@ -1241,7 +1243,6 @@ class SourceDeclaration(CatalogRecord):
     upstream_name: str = "unmeasured"
     family: str
     tags: list[str]
-    task_count: int | None
     notes: str
     dataset_id: str | None
     dataset_revision: str | None
@@ -1257,7 +1258,10 @@ class SourceDeclaration(CatalogRecord):
     turns: str
     is_benchmark: bool
     kind: str
-    status: SourceStatus
+    status: str
+    """The status label carried by the publishing era. The v1 catalog writer records
+    ``Inventory`` for a configuration with no measurement pipeline, which is not a
+    ``SourceStatus`` value; the strict ``QualifiedSourceDeclaration`` types it."""
     pipeline: PipelineReference | None
     independent_qc: IndependentQC | None = None
     # Measured rewards specific policies realized on this source's populations: a
@@ -1283,6 +1287,19 @@ class SourceDeclaration(CatalogRecord):
     # The base carries the field so a claim-only projection (an unmeasured row whose
     # claims registry exclusion is its status) serves its Reasons.
     exclusion_claims: list[ExclusionClaim] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_declared_count(cls, value: Any) -> Any:
+        """Rows published before the measured count carried a hand-written count on the declaration.
+
+        That value was never a measurement; dropping it on read keeps every legacy
+        row readable while it publishes as not measured. Only the legacy model drops
+        it: a qualified declaration records its own measured ``task_count``.
+        """
+        if cls is SourceDeclaration and isinstance(value, dict):
+            return {name: item for name, item in value.items() if name != "task_count"}
+        return value
 
 
 class QualifiedSourceDeclaration(SourceDeclaration):
@@ -1877,6 +1894,14 @@ class SnapshotSource(CatalogRecord):
     latest_attempt_status: AssessmentStatus
     reason: str | None
     curation: CurationSummary | None = None
+    measured_task_count: int | None = None
+    """The raw population a COMPLETE attempt measured at this row's dataset pin.
+
+    Publication fills it only when the attempt's curation document names the
+    same dataset revision and recipe version the declaration publishes. Rows
+    published before the measured count carry ``None``: a legacy declaration's
+    hand-written count is not a measurement and never publishes as one.
+    """
     diagnostics: list[ArchivedFile] = Field(default_factory=list)
 
     @model_validator(mode="before")
