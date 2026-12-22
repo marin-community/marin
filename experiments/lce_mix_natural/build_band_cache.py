@@ -243,8 +243,8 @@ def run_plan(steps: list[dict], *, max_workers: int) -> list[dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source-dir", required=True, help="hero tokenize cache root, relative to the prefix")
-    parser.add_argument("--output", required=True)
+    parser.add_argument("--source-dir", default="", help="hero tokenize cache root, relative to the prefix")
+    parser.add_argument("--output", default="")
     parser.add_argument("--lower", type=int, default=32_768)
     parser.add_argument("--upper", type=int, default=0, help="0 means unbounded")
     parser.add_argument("--modulus", type=int, default=1)
@@ -269,6 +269,8 @@ def main() -> None:
         print(json.dumps({"built": run_plan(steps, max_workers=args.max_workers)}, indent=2))
         return
 
+    if not args.source_dir or not args.output:
+        raise ValueError("--source-dir and --output are required outside the plan mode")
     root = args.source_dir if "://" in args.source_dir else prefix_join("s3://marin-us-east-02a/marin", args.source_dir)
     shards = sorted(str(entry) for entry in StoragePath(prefix_join(root, "train", "*.parquet")).glob())
     if args.max_shards:
