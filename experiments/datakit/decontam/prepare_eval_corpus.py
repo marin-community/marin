@@ -55,13 +55,14 @@ ethics_*, crows_pairs_*, ...) do not load on ``datasets`` 4; they are in
 :data:`BEST_EFFORT_LMH_TASKS`.
 """
 
+import argparse
 import dataclasses
 import io as io_mod
 import json
 import logging
 import os
 import zipfile
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from enum import StrEnum
 from typing import Any
 
@@ -112,8 +113,24 @@ from experiments.evals.task_configs import (
 
 logger = logging.getLogger(__name__)
 
+RULER_TASKS = (
+    "niah_single_1",
+    "niah_single_2",
+    "niah_single_3",
+    "niah_multikey_1",
+    "niah_multikey_2",
+    "niah_multikey_3",
+    "niah_multivalue",
+    "niah_multiquery",
+    "vt",
+    "cwe",
+    "fwe",
+    "qa_1",
+    "qa_2",
+)
+
 AA_INDEX_VERSION = "4.1.1"
-EVAL_CORPUS_VERSION = "aa-index-v4.1.1-v7"
+EVAL_CORPUS_VERSION = "aa-index-v4.1.1-v8"
 EVALS_RELATIVE = f"datakit/decontam/evals/{EVAL_CORPUS_VERSION}"
 LMH_EVALS_RELATIVE = f"{EVALS_RELATIVE}/lmh"
 AA_MANIFEST_RELATIVE = "aa/_manifest.json"
@@ -164,6 +181,8 @@ class AARecordType(StrEnum):
     TERMINAL_BENCH_TASK = "terminal_bench_task"
     TEXT_ARCHIVE = "text_archive"
     """One record per text file in a zip archive; the archive holds the prompt documents."""
+    RULER_TASK = "ruler_task"
+    """One record per rendered RULER instance, read from one config per task and target length."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -180,6 +199,8 @@ class AAEvalConfig:
     record_type: AARecordType = AARecordType.ROW
     text_fields: tuple[str, ...] = ()
     list_fields: tuple[str, ...] = ()
+    subsets: tuple[str, ...] = ()
+    """One Hugging Face config per subset, when a pinned release splits a benchmark into configs."""
     skip_if: Callable[[dict], bool] | None = None
     coverage_note: str = "Full official task set."
     filter_note: str | None = None
@@ -278,6 +299,26 @@ AA_EVALS: tuple[AAEvalConfig, ...] = (
         coverage_note=(
             "All 230 report documents AA-LCR publishes as prompt context, extracted from the "
             "pinned ``extracted_text`` archive."
+        ),
+    ),
+    AAEvalConfig(
+        name="RULER",
+        subdir="ruler",
+        source_revision="5da49e4000224d3289ffb14fc32cbd20211765ed",
+        expected_records=15_600,
+        official_records=15_600,
+        hf_id="self-long/RULER-llama3-1M",
+        subset=None,
+        split="validation",
+        record_type=AARecordType.RULER_TASK,
+        text_fields=("input",),
+        list_fields=("answers",),
+        subsets=tuple(f"{task}_{length}" for length in ("32k", "64k", "128k", "256k") for task in RULER_TASKS),
+        coverage_note=(
+            "All 15,600 rendered instances of the MIT-licensed 13-task RULER render at the four "
+            "curriculum lengths (32k, 64k, 128k, 256k), including each instance's reference answers. "
+            "Upstream NVIDIA/RULER publishes generators rather than data, so this pin is a third-party "
+            "render; prompts are indexed with its llama-3 chat wrapper, which spans the same haystack."
         ),
     ),
     AAEvalConfig(
@@ -509,6 +550,16 @@ def _iter_aa_rows(cfg: AAEvalConfig) -> Iterator[dict[str, Any]]:
                 yield {"document": path, "text": source_zip.read(path).decode("utf-8", errors="replace")}
         return
 
+    if cfg.record_type == AARecordType.RULER_TASK:
+        if cfg.hf_id is None or not cfg.subsets:
+            raise ValueError(f"{cfg.name}: hf_id and subsets are required")
+        for subset in cfg.subsets:
+            logger.info("%s: reading %s", cfg.name, subset)
+            ds = load_dataset(cfg.hf_id, name=subset, split=cfg.split, revision=cfg.source_revision)
+            for index, row in enumerate(ds):
+                yield {**dict(row), "config": subset, "source_index": index}
+        return
+
     if cfg.source_url is not None:
         rows = json.loads(_download(cfg.source_url))
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
@@ -552,9 +603,12 @@ def _scicode_text(row: dict[str, Any], subproblem: dict[str, Any]) -> str:
     return "\n\n".join(part for part in parts if isinstance(part, str) and part.strip())
 
 
-def _aa_records(raw_rows: Iterable[dict[str, Any]], cfg: AAEvalConfig) -> list[dict[str, str]]:
-    """Convert one AA source to validated decontamination records."""
-    records: list[dict[str, str]] = []
+def _aa_record_stream(raw_rows: Iterable[dict[str, Any]], cfg: AAEvalConfig) -> Iterator[dict[str, str]]:
+    """Convert one AA source to decontamination records, one row at a time.
+
+    Streaming matters for the RULER haystacks: a whole benchmark's records do not fit in a
+    preparation worker's memory at once, and ``_write_parquet`` buffers only one batch.
+    """
     for index, row in enumerate(raw_rows):
         if cfg.skip_if is not None and cfg.skip_if(row):
             continue
@@ -572,7 +626,7 @@ def _aa_records(raw_rows: Iterable[dict[str, Any]], cfg: AAEvalConfig) -> list[d
                 text = _scicode_text(row, subproblem)
                 if not text:
                     raise ValueError(f"{cfg.name}: subproblem {subproblem_id} has no indexed text")
-                records.append({"id": f"{cfg.subdir}-{subproblem_id}", "text": text})
+                yield {"id": f"{cfg.subdir}-{subproblem_id}", "text": text}
             continue
 
         if cfg.record_type == AARecordType.TAU3_TASK:
@@ -585,7 +639,7 @@ def _aa_records(raw_rows: Iterable[dict[str, Any]], cfg: AAEvalConfig) -> list[d
             if not isinstance(instructions, str) or not instructions.strip():
                 raise ValueError(f"{cfg.name}: task {task_id} has no user instructions")
             text = f"{instructions}\n\n{json.dumps(criteria, sort_keys=True, ensure_ascii=False)}"
-            records.append({"id": f"{cfg.subdir}-{task_id}", "text": text})
+            yield {"id": f"{cfg.subdir}-{task_id}", "text": text}
             continue
 
         text = _extract_aa_text(row, cfg)
@@ -600,10 +654,20 @@ def _aa_records(raw_rows: Iterable[dict[str, Any]], cfg: AAEvalConfig) -> list[d
             if not isinstance(identifier, str):
                 raise ValueError(f"{cfg.name}: archive entry {index} has no document path")
             identifier = identifier.rsplit(".", 1)[0]
+        elif cfg.record_type == AARecordType.RULER_TASK:
+            config_id = row.get("config")
+            source_index = row.get("source_index")
+            if not isinstance(config_id, str) or not isinstance(source_index, int):
+                raise ValueError(f"{cfg.name}: RULER entry {index} has no config and source index")
+            identifier = f"{config_id}-{source_index}"
         else:
             identifier = _row_identifier(row, index)
-        records.append({"id": f"{cfg.subdir}-{identifier}", "text": text})
+        yield {"id": f"{cfg.subdir}-{identifier}", "text": text}
 
+
+def _aa_records(raw_rows: Iterable[dict[str, Any]], cfg: AAEvalConfig) -> list[dict[str, str]]:
+    """Materialize one AA source's records and check them against the registered count."""
+    records = list(_aa_record_stream(raw_rows, cfg))
     if len(records) != cfg.expected_records:
         raise ValueError(f"{cfg.name}: expected {cfg.expected_records} records, extracted {len(records)}")
     return records
@@ -1205,8 +1269,52 @@ def _prepare_lmh() -> dict[str, Any]:
     return manifest
 
 
+def _stage_aa_benchmarks(names: Sequence[str]) -> None:
+    """Stage named AA artifacts without sealing the suite.
+
+    A later full preparation validates and skips them. The suite manifest stays ``building``, so
+    an incomplete corpus is never reported as complete.
+    """
+    entries = {entry["name"]: entry for entry in _aa_manifest("complete")["benchmarks"]}
+    unknown = [name for name in names if name not in entries]
+    if unknown:
+        raise ValueError(f"Unknown AA benchmarks: {unknown}")
+    manifest_path = f"{_output_root()}/{AA_MANIFEST_RELATIVE}"
+    if StoragePath(manifest_path).exists():
+        with StoragePath(manifest_path).open("r") as source:
+            if json.load(source).get("status") == "complete":
+                raise ValueError(f"{EVAL_CORPUS_VERSION} is already sealed; change the version to restage")
+    _write_json(manifest_path, _aa_manifest("building"))
+    suite_root = os.path.dirname(manifest_path)
+    configs = {cfg.name: cfg for cfg in AA_EVALS}
+    for name in names:
+        entry = entries[name]
+        out_path = prefix_join(suite_root, entry["artifact"])
+        sidecar_path = f"{out_path.removesuffix('.parquet')}.source.json"
+        if _staged_artifact_is_current(out_path, sidecar_path, entry):
+            logger.info("aa/%s: validated existing artifact", entry["artifact"])
+            continue
+        logger.info("aa/%s: writing %s", entry["artifact"], out_path)
+        n = _write_parquet(out_path, _aa_record_stream(_iter_aa_rows(configs[name]), configs[name]))
+        if n != entry["expected_records"]:
+            raise ValueError(f"{name}: wrote {n} records, expected {entry['expected_records']}")
+        _write_json(sidecar_path, entry)
+        logger.info("aa/%s: %d records -> %s", entry["artifact"], n, out_path)
+
+
 def main() -> None:
     configure_logging(logging.INFO)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stage-aa",
+        default="",
+        help="Stage only these comma-separated AA benchmarks (matching ``AA_EVALS`` names) and stop "
+        "before sealing. The suite manifest stays 'building'.",
+    )
+    args = parser.parse_args()
+    if args.stage_aa:
+        _stage_aa_benchmarks(tuple(name.strip() for name in args.stage_aa.split(",") if name.strip()))
+        return
     aa_manifest = _prepare_aa()
     uncheatable_manifest = _prepare_uncheatable()
     lmh_manifest = _prepare_lmh()

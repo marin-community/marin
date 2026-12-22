@@ -21,7 +21,6 @@ import argparse
 import hashlib
 import json
 import logging
-import math
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -34,14 +33,10 @@ from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
 
 from experiments.lce_mix_natural.mix import (
-    BAND_LOWER_BOUNDS,
-    BAND_NAMES,
-    BAND_TARGETS_TOKENS,
-    CODE_SOURCES,
-    PROSE_SOURCES,
+    DEFAULT_SAMPLED_STATS,
     _manifest_paths,
-    band_cache_dir,
-    tokenized_cache,
+    plan_component,
+    source_band_estimates,
 )
 from experiments.marin_tokenizer import marin_tokenizer
 
@@ -49,10 +44,6 @@ logger = logging.getLogger(__name__)
 
 WORKER = ResourceConfig(ram="32g", disk="20g")
 RECORD_BATCH = 512
-DEFAULT_SAMPLED_STATS = "s3://marin-us-east-02a/marin/lcemix/inventory/2026.12.19/sources/sources.json"
-# Measured Longmino supply per band, so the plan knows which A bands the buckets already cover.
-LONGMINO_BAND_SUPPLY = {1: 48.7e9, 2: 35.4e9, 3: 19.7e9 + 13.0e9 + 11.3e9}
-REPLAY_TARGET_TOKENS = max(BAND_TARGETS_TOKENS["D"])
 
 
 def documents_from_rows(rows: list[tuple[str, list[int]]]) -> list[tuple[str, np.ndarray]]:
@@ -129,95 +120,6 @@ def build(
         "modulus": modulus,
         "shards": len(shards),
     }
-
-
-def source_band_estimates(sampled: dict) -> dict[str, dict[int, float]]:
-    """Per-source band supply from the sampled inventory, in tokens.
-
-    Keys of ``estimated_tokens_above`` arrive as strings; the four thresholds are the band
-    boundaries, so each band is a difference of two adjacent entries and the last band is the
-    256k entry. Short replay supply is everything at or below the first boundary.
-    """
-    estimates: dict[str, dict[int, float]] = {}
-    for source, row in sampled.items():
-        if row.get("status") != "sampled":
-            continue
-        above = {int(threshold): float(value) for threshold, value in row["estimated_tokens_above"].items()}
-        total = float(row["estimated_total_tokens"])
-        bands = {}
-        for band, lower in enumerate(BAND_LOWER_BOUNDS):
-            upper = BAND_LOWER_BOUNDS[band + 1] if band + 1 < len(BAND_LOWER_BOUNDS) else None
-            bands[band] = max(0.0, above[lower] - (0.0 if upper is None else above[upper]))
-        bands[-1] = max(0.0, total - above[BAND_LOWER_BOUNDS[0]])
-        estimates[source] = bands
-    return estimates
-
-
-def _modulus(supply: float, allocation: float) -> int:
-    if allocation <= 0 or supply <= 0:
-        return 0
-    return max(1, math.ceil(supply / allocation))
-
-
-def plan_component(
-    component: str,
-    estimates: dict[str, dict[int, float]],
-    *,
-    paths: dict[str, str],
-) -> list[dict]:
-    """Build steps for one component: which source band to cut, how much, and where to write."""
-    targets = BAND_TARGETS_TOKENS[component]
-    hero = PROSE_SOURCES + CODE_SOURCES if component == "D" else (PROSE_SOURCES if component == "A" else CODE_SOURCES)
-    steps: list[dict] = []
-    if component in ("A", "B1"):
-        for band in range(len(BAND_NAMES)):
-            allocation = targets[band]
-            if component == "A":
-                allocation -= LONGMINO_BAND_SUPPLY.get(band, 0.0)
-            supplies = {source: estimates.get(source, {}).get(band, 0.0) for source in hero}
-            available = sum(supplies.values())
-            if allocation <= 0 or available <= 0:
-                continue
-            for source, supply in supplies.items():
-                modulus = _modulus(supply, allocation * supply / available if available else 0.0)
-                if modulus == 0:
-                    continue
-                steps.append(
-                    {
-                        "source": source,
-                        "band": band,
-                        "lower": BAND_LOWER_BOUNDS[band],
-                        "upper": BAND_LOWER_BOUNDS[band + 1] if band + 1 < len(BAND_LOWER_BOUNDS) else None,
-                        "modulus": modulus,
-                        "output": band_cache_dir(component, source, band).rsplit("/", 1)[0],
-                        "source_dir": tokenized_cache(source, paths),
-                    }
-                )
-        return steps
-
-    if component == "D":
-        supplies = {source: max(0.0, estimates.get(source, {}).get(-1, 0.0)) for source in hero}
-        available = sum(supplies.values())
-        if available <= 0:
-            raise ValueError("No short-document supply for the replay component")
-        for source, supply in supplies.items():
-            modulus = _modulus(supply, REPLAY_TARGET_TOKENS * supply / available)
-            if modulus == 0:
-                continue
-            steps.append(
-                {
-                    "source": source,
-                    "band": 0,
-                    "lower": -1,
-                    "upper": BAND_LOWER_BOUNDS[0],
-                    "modulus": modulus,
-                    "output": band_cache_dir("D", source, 0).rsplit("/", 1)[0],
-                    "source_dir": tokenized_cache(source, paths),
-                }
-            )
-        return steps
-
-    raise ValueError(f"Component {component} is not built from hero sources")
 
 
 def run_plan(steps: list[dict], *, max_workers: int) -> list[dict]:

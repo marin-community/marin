@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import math
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -78,6 +79,10 @@ SYNTH_BUCKETS = ("32k", "64k", "128k", "256k")
 DEFAULT_OUTPUT_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22"
 BAND_CACHE_ROOT = "s3://marin-us-east-02a/marin/lcemix/caches"
 BAND_CACHE_VERSION = "2026.12.22"
+DEFAULT_SAMPLED_STATS = "s3://marin-us-east-02a/marin/lcemix/inventory/2026.12.19/sources/sources.json"
+# Measured Longmino supply per band, so the plan knows which A bands the buckets already cover.
+LONGMINO_BAND_SUPPLY = {1: 48.7e9, 2: 35.4e9, 3: 19.7e9 + 13.0e9 + 11.3e9}
+REPLAY_TARGET_TOKENS = max(BAND_TARGETS_TOKENS["D"])
 
 # English and legal prose for component A. Books, full-text PDFs, filings and CI logs carry the
 # measured 64k+ mass (§2.1); papers and web are diversity, so they are not in the long bands.
@@ -154,6 +159,95 @@ def band_cache_dir(component: str, source: str, band: int) -> str:
     return prefix_join(prefix_join(root, f"{BAND_NAMES[band]}@{BAND_CACHE_VERSION}"), "train")
 
 
+def source_band_estimates(sampled: dict) -> dict[str, dict[int, float]]:
+    """Per-source band supply from the sampled inventory, in tokens.
+
+    Keys of ``estimated_tokens_above`` arrive as strings; the four thresholds are the band
+    boundaries, so each band is a difference of two adjacent entries and the last band is the
+    256k entry. Short replay supply is everything at or below the first boundary.
+    """
+    estimates: dict[str, dict[int, float]] = {}
+    for source, row in sampled.items():
+        if row.get("status") != "sampled":
+            continue
+        above = {int(threshold): float(value) for threshold, value in row["estimated_tokens_above"].items()}
+        total = float(row["estimated_total_tokens"])
+        bands = {}
+        for band, lower in enumerate(BAND_LOWER_BOUNDS):
+            upper = BAND_LOWER_BOUNDS[band + 1] if band + 1 < len(BAND_LOWER_BOUNDS) else None
+            bands[band] = max(0.0, above[lower] - (0.0 if upper is None else above[upper]))
+        bands[-1] = max(0.0, total - above[BAND_LOWER_BOUNDS[0]])
+        estimates[source] = bands
+    return estimates
+
+
+def _modulus(supply: float, allocation: float) -> int:
+    if allocation <= 0 or supply <= 0:
+        return 0
+    return max(1, math.ceil(supply / allocation))
+
+
+def plan_component(
+    component: str,
+    estimates: dict[str, dict[int, float]],
+    *,
+    paths: dict[str, str],
+) -> list[dict]:
+    """Build steps for one component: which source band to cut, how much, and where to write."""
+    targets = BAND_TARGETS_TOKENS[component]
+    hero = PROSE_SOURCES + CODE_SOURCES if component == "D" else (PROSE_SOURCES if component == "A" else CODE_SOURCES)
+    steps: list[dict] = []
+    if component in ("A", "B1"):
+        for band in range(len(BAND_NAMES)):
+            allocation = targets[band]
+            if component == "A":
+                allocation -= LONGMINO_BAND_SUPPLY.get(band, 0.0)
+            supplies = {source: estimates.get(source, {}).get(band, 0.0) for source in hero}
+            available = sum(supplies.values())
+            if allocation <= 0 or available <= 0:
+                continue
+            for source, supply in supplies.items():
+                modulus = _modulus(supply, allocation * supply / available if available else 0.0)
+                if modulus == 0:
+                    continue
+                steps.append(
+                    {
+                        "source": source,
+                        "band": band,
+                        "lower": BAND_LOWER_BOUNDS[band],
+                        "upper": BAND_LOWER_BOUNDS[band + 1] if band + 1 < len(BAND_LOWER_BOUNDS) else None,
+                        "modulus": modulus,
+                        "output": band_cache_dir(component, source, band).rsplit("/", 1)[0],
+                        "source_dir": tokenized_cache(source, paths),
+                    }
+                )
+        return steps
+
+    if component == "D":
+        supplies = {source: max(0.0, estimates.get(source, {}).get(-1, 0.0)) for source in hero}
+        available = sum(supplies.values())
+        if available <= 0:
+            raise ValueError("No short-document supply for the replay component")
+        for source, supply in supplies.items():
+            modulus = _modulus(supply, REPLAY_TARGET_TOKENS * supply / available)
+            if modulus == 0:
+                continue
+            steps.append(
+                {
+                    "source": source,
+                    "band": 0,
+                    "lower": -1,
+                    "upper": BAND_LOWER_BOUNDS[0],
+                    "modulus": modulus,
+                    "output": band_cache_dir("D", source, 0).rsplit("/", 1)[0],
+                    "source_dir": tokenized_cache(source, paths),
+                }
+            )
+        return steps
+
+    raise ValueError(f"Component {component} is not built from hero sources")
+
+
 @dataclass(frozen=True)
 class Cut:
     """One disjoint document-length band of one tokenized cache."""
@@ -187,13 +281,35 @@ def _band_cut(name: str, cache_dir: str, component: str, band: int) -> Cut:
     return Cut(f"{name}__{BAND_NAMES[band]}", cache_dir, component, (band,), BAND_LOWER_BOUNDS[band], upper)
 
 
-def cuts(paths: Mapping[str, str] | None = None) -> tuple[Cut, ...]:
-    """Every band cut the mix reads."""
+def sampled_estimates(sampled_stats: str = DEFAULT_SAMPLED_STATS) -> dict[str, dict[int, float]]:
+    """Per-source band supply from the sampled inventory the builds were planned with."""
+    return source_band_estimates(json.loads(StoragePath(sampled_stats).read_text()))
+
+
+def cuts(
+    paths: Mapping[str, str] | None = None,
+    *,
+    estimates: Mapping[str, Mapping[int, float]] | None = None,
+    sampled_stats: str = DEFAULT_SAMPLED_STATS,
+) -> tuple[Cut, ...]:
+    """Every band cut the mix reads.
+
+    The A, B1 and D cuts are exactly the band caches the build plan produced
+    (:func:`plan_component` from the same sampled inventory), so a band a source cannot supply is
+    absent rather than an unresolved path. Longmino buckets supply A's 64k, 128k and 256k bands;
+    component A has no hero build above 32k because those buckets already exceed every target.
+    """
     paths = paths if paths is not None else _manifest_paths()
+    estimates = estimates if estimates is not None else sampled_estimates(sampled_stats)
     result: list[Cut] = []
-    for source in PROSE_SOURCES + MULTILINGUAL_SOURCES:
-        name = source.replace("/", "_")
-        result += [_band_cut(name, band_cache_dir("A", source, band), "A", band) for band in STAGES]
+    for component in ("A", "B1", "D"):
+        for step in plan_component(component, dict(estimates), paths=dict(paths)):
+            name = step["source"].replace("/", "_")
+            lower, upper = step["lower"], step["upper"]
+            band = step["band"]
+            key = f"{name}_replay" if component == "D" else f"{name}__{BAND_NAMES[band]}"
+            stages = STAGES if component == "D" else (band,)
+            result.append(Cut(key, prefix_join(step["output"], "train"), component, tuple(stages), lower, upper))
     for bucket, band in LONGMINO_BANDS.items():
         name = f"longmino_{bucket.replace('-', '_')}"
         result.append(
@@ -206,11 +322,15 @@ def cuts(paths: Mapping[str, str] | None = None) -> tuple[Cut, ...]:
                 None,
             )
         )
-    for source in CODE_SOURCES:
-        name = source.replace("/", "_")
-        result += [_band_cut(name, band_cache_dir("B1", source, band), "B1", band) for band in STAGES]
+    # The cross-repo lane built 64k-128k and 128k-256k contexts, so its longest population is the
+    # 128k-256k one. The 256k stage trains on documents from 131,072 tokens up rather than requiring
+    # contexts above 262,144 that do not exist; nothing is stitched or padded to get there.
+    crossrepo_cache = prefix_join(CROSSREPO_CACHE, "train")
     result += [
-        _band_cut("crossrepo_prod_v1_topup", prefix_join(CROSSREPO_CACHE, "train"), "B2", band) for band in STAGES
+        Cut("crossrepo_prod_v1_topup__32k", crossrepo_cache, "B2", (0,), BAND_LOWER_BOUNDS[0], BAND_LOWER_BOUNDS[1]),
+        Cut("crossrepo_prod_v1_topup__64k", crossrepo_cache, "B2", (1,), BAND_LOWER_BOUNDS[1], BAND_LOWER_BOUNDS[2]),
+        Cut("crossrepo_prod_v1_topup__128k", crossrepo_cache, "B2", (2,), BAND_LOWER_BOUNDS[2], BAND_LOWER_BOUNDS[3]),
+        Cut("crossrepo_prod_v1_topup__256k", crossrepo_cache, "B2", (3,), BAND_LOWER_BOUNDS[2], None),
     ]
     for family in SYNTH_FAMILIES:
         for band, bucket in enumerate(SYNTH_BUCKETS):
@@ -226,21 +346,6 @@ def cuts(paths: Mapping[str, str] | None = None) -> tuple[Cut, ...]:
                     None,
                 )
             )
-    for source in PROSE_SOURCES + CODE_SOURCES:
-        name = source.replace("/", "_")
-        # Replay is the same corpus at short lengths: one stream, weighted in every stage. The
-        # phase-1 cluster/quality mixture cannot be reproduced (the store is gone, §2.2), so
-        # replay preserves this mix's own short tail instead.
-        result.append(
-            Cut(
-                f"{name}_replay",
-                band_cache_dir("D", source, 0),
-                "D",
-                STAGES,
-                -1,
-                REPLAY_MAX_DOCUMENT_TOKENS,
-            )
-        )
     return tuple(result)
 
 
@@ -365,7 +470,13 @@ def parity_report(rows: Sequence[dict]) -> str:
 
 
 def multilingual_share(rows: Sequence[dict], cut_list: Sequence[Cut]) -> str:
-    """Planned multilingual tokens per stage against the §3 22.5B share."""
+    """Planned multilingual tokens per stage against the §3 22.5B share, with the gap stated.
+
+    The 18 ``finepdfs`` language subsets are not built: the A band plan was fixed before they were
+    added, so re-planning their moduli would invalidate the prose caches already built. Longmino
+    carries non-English long documents, but the caches record no language, so its share cannot be
+    counted here. That leaves the target unmet rather than quietly reallocated.
+    """
     prefixes = tuple(source.replace("/", "_") + "__" for source in MULTILINGUAL_SOURCES)
     keys = {cut.key for cut in cut_list if cut.key.startswith(prefixes)}
     planned = Counter()
@@ -375,6 +486,14 @@ def multilingual_share(rows: Sequence[dict], cut_list: Sequence[Cut]) -> str:
     lines = ["| stage | multilingual planned (B) | target (B) |", "| --- | --- | --- |"]
     for stage, target in zip(BAND_NAMES, MULTILINGUAL_TARGET_TOKENS, strict=True):
         lines.append(f"| {stage} | {planned[stage] / 1e9:.2f} | {target / 1e9:.2f} |")
+    gap = sum(MULTILINGUAL_TARGET_TOKENS) - sum(planned.values())
+    if gap > 0:
+        lines += [
+            "",
+            f"Unmet multilingual target: {gap / 1e9:.2f}B of {sum(MULTILINGUAL_TARGET_TOKENS) / 1e9:.2f}B. "
+            "No finepdfs language subset is built, so this share is not sourced in this mix; a "
+            "follow-up build must re-plan the A band moduli to add it.",
+        ]
     return "\n".join(lines)
 
 

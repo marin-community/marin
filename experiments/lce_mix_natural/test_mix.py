@@ -15,6 +15,7 @@ from experiments.lce_mix_natural.build_caches import render_messages
 from experiments.lce_mix_natural.mix import (
     BAND_LOWER_BOUNDS,
     BAND_TARGETS_TOKENS,
+    CODE_SOURCES,
     PROSE_SOURCES,
     STAGE_TARGET_TOKENS,
     Cut,
@@ -24,6 +25,20 @@ from experiments.lce_mix_natural.mix import (
     parity_rows,
     stage_weights,
 )
+
+
+def _fixture_paths() -> dict[str, str]:
+    return {f"tokenize.marin/{source}": f"s3://hero/{source}" for source in PROSE_SOURCES + CODE_SOURCES}
+
+
+def _fixture_estimates() -> dict[str, dict[int, float]]:
+    per_source = {band: 50_000_000_000.0 for band in (0, 1, 2, 3)}
+    per_source[-1] = 10_000_000_000.0
+    return {source: dict(per_source) for source in PROSE_SOURCES + CODE_SOURCES}
+
+
+def _fixture_cuts() -> tuple[Cut, ...]:
+    return cuts(_fixture_paths(), estimates=_fixture_estimates())
 
 
 def _row(total: int, above: dict[int, int]) -> DocumentLengthStats:
@@ -109,7 +124,7 @@ def test_missing_band_supply_raises():
 
 def test_every_stage_covers_exactly_its_own_cuts():
     row = _row(1_000_000_000, {32768: 900_000_000, 65536: 800_000_000, 131072: 600_000_000, 262144: 300_000_000})
-    cut_list = cuts()
+    cut_list = _fixture_cuts()
     stats = _stats({cut.key: row for cut in cut_list})
     weights = stage_weights(stats, cut_list)
     for stage, vector in weights:
@@ -118,12 +133,13 @@ def test_every_stage_covers_exactly_its_own_cuts():
         assert sum(vector.values()) == pytest.approx(1.0)
 
 
-def test_band_cuts_of_one_cache_tile_the_long_range():
-    by_cache: dict[str, list[Cut]] = {}
-    for cut in cuts():
-        if cut.component != "D" and len(cut.stages) == 1:
-            by_cache.setdefault(cut.cache_dir, []).append(cut)
-    tiled = [cache_cuts for cache_cuts in by_cache.values() if len(cache_cuts) == 4]
+def test_band_cuts_of_one_source_tile_the_long_range():
+    by_source: dict[str, list[Cut]] = {}
+    # B2 reuses its 128k-256k population in the 256k stage on purpose, so only B1 tiles.
+    for cut in _fixture_cuts():
+        if cut.component == "B1" and len(cut.stages) == 1:
+            by_source.setdefault(cut.key.rsplit("__", 1)[0], []).append(cut)
+    tiled = [source_cuts for source_cuts in by_source.values() if len(source_cuts) == 4]
     assert tiled
     for cache_cuts in tiled:
         ordered = sorted(cache_cuts, key=lambda cut: cut.lower)
@@ -173,7 +189,7 @@ def test_plan_skips_a_bands_the_longmino_buckets_already_cover():
 
 def test_collapsed_weights_average_the_curriculum(tmp_path):
     row = _row(1_000_000_000, {32768: 900_000_000, 65536: 800_000_000, 131072: 600_000_000, 262144: 300_000_000})
-    cut_list = cuts()
+    cut_list = _fixture_cuts()
     stats = _stats({cut.key: row for cut in cut_list})
     collapsed = collapsed_stage_weights(stats, cut_list)
     assert sum(collapsed.values()) == pytest.approx(1.0)

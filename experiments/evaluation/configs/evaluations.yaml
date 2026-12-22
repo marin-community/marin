@@ -165,6 +165,14 @@ evaluations:
   mrcr-65k:
     benchmark: mrcr
     protocol: 65k
+  # RULER's default protocol is the 32k/64k/128k set; the 256k bin is a separate selection because
+  # only a model served at 262k can run it.
+  ruler-256k:
+    benchmark: ruler
+    protocol: 256k
+  aa-lcr:
+    benchmark: aa-lcr
+    run: *together_judge
   longbench-v2-thinking:
     benchmark: longbench-v2
     protocol: thinking

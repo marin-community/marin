@@ -79,3 +79,74 @@ def test_text_archive_record_count_must_match_the_pin(monkeypatch):
     monkeypatch.setattr(corpus, "_download", lambda _url: _archive({"lcr/one.txt": "only one"}))
     with pytest.raises(ValueError, match="expected 3 records, extracted 1"):
         _aa_records(list(_iter_aa_rows(config)), config)
+
+
+def test_ruler_indexes_every_config_with_reference_answers(monkeypatch):
+    config = AAEvalConfig(
+        name="RULER",
+        subdir="ruler",
+        source_revision="0" * 40,
+        expected_records=2,
+        official_records=2,
+        hf_id="self-long/RULER-llama3-1M",
+        subset=None,
+        split="validation",
+        record_type=AARecordType.RULER_TASK,
+        text_fields=("input",),
+        list_fields=("answers",),
+        subsets=("niah_single_1_32k",),
+    )
+    rows = [
+        {"config": "niah_single_1_32k", "source_index": 0, "input": "haystack question", "answers": ["1234"]},
+        {"config": "niah_single_1_32k", "source_index": 1, "input": "second haystack", "answers": ["5678"]},
+    ]
+    monkeypatch.setattr(
+        corpus, "load_dataset", lambda hf_id, name, split, revision: rows if name == config.subsets[0] else []
+    )
+
+    records = _aa_records(list(_iter_aa_rows(config)), config)
+
+    assert [record["id"] for record in records] == ["ruler-niah_single_1_32k-0", "ruler-niah_single_1_32k-1"]
+    assert records[0]["text"] == "haystack question\n\n1234"
+
+
+def test_ruler_configuration_requires_its_subsets():
+    config = AAEvalConfig(
+        name="RULER",
+        subdir="ruler",
+        source_revision="0" * 40,
+        expected_records=0,
+        official_records=0,
+        hf_id="self-long/RULER-llama3-1M",
+        subset=None,
+        split="validation",
+        record_type=AARecordType.RULER_TASK,
+        text_fields=("input",),
+    )
+    with pytest.raises(ValueError, match="subsets are required"):
+        list(_iter_aa_rows(config))
+
+
+def test_the_registered_ruler_entry_covers_every_task_and_curriculum_length():
+    (ruler,) = [config for config in corpus.AA_EVALS if config.name == "RULER"]
+
+    assert len(ruler.subsets) == 13 * 4
+    assert all(subset.endswith(("_32k", "_64k", "_128k", "_256k")) for subset in ruler.subsets)
+    assert ruler.expected_records == 15_600
+
+
+def test_staging_unknown_aa_benchmarks_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(corpus, "marin_prefix", lambda: str(tmp_path))
+
+    with pytest.raises(ValueError, match="Unknown AA benchmarks"):
+        corpus._stage_aa_benchmarks(("Not A Benchmark",))
+
+
+def test_staging_refuses_a_sealed_corpus_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(corpus, "marin_prefix", lambda: str(tmp_path))
+    manifest = tmp_path / corpus.EVALS_RELATIVE / corpus.AA_MANIFEST_RELATIVE
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"status": "complete"}')
+
+    with pytest.raises(ValueError, match="already sealed"):
+        corpus._stage_aa_benchmarks(("RULER",))

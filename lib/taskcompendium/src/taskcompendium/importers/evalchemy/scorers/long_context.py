@@ -79,3 +79,23 @@ def grade_graphwalks(expected: tuple[str, ...], response: str) -> Reward:
         model_answer=extracted,
         answer_extraction_errors=["failed_to_parse"] if extraction_failed else [],
     )
+
+
+def grade_ruler(metric: str, expected: tuple[str, ...], response: str) -> Reward:
+    """RULER's own synthetic metrics over case-insensitive substring hits.
+
+    ``string_match_all`` scores the fraction of the task's references the reply contains;
+    ``string_match_part`` scores 1 when it contains any of them. Both read the whole reply, as
+    upstream's evaluate.py does, so a model that restates the haystack still needs the needle.
+    """
+    if metric not in ("string_match_all", "string_match_part"):
+        raise InvalidTask(f"Unknown RULER metric: {metric}")
+    if not isinstance(expected, tuple) or not expected or any(not isinstance(item, str) for item in expected):
+        raise InvalidTask("RULER requires at least one reference string")
+    reply = response.lower()
+    hits = sum(1.0 for item in expected if item.lower() in reply)
+    score = hits / len(expected) if metric == "string_match_all" else float(hits > 0)
+    return scored(
+        score,
+        metrics={"accuracy": score, "all_references": float(hits == len(expected)), "any_reference": float(hits > 0)},
+    )

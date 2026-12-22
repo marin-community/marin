@@ -72,11 +72,11 @@ def render_messages(messages: str | Sequence[dict]) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
-def tokenize_crossrepo(glob: str, output: str, *, text_key: str) -> None:
-    """Tokenize the cross-repo context rows into one flat cache."""
+def tokenize_crossrepo(globs: Sequence[str], output: str, *, text_key: str) -> None:
+    """Tokenize the cross-repo context rows, from every glob, into one flat cache."""
     tokenize(
         TokenizeConfig(
-            train_paths=[glob],
+            train_paths=list(globs),
             validation_paths=[],
             cache_path=output,
             tokenizer=marin_tokenizer,
@@ -125,7 +125,7 @@ def tokenize_synthetic(input_root: str, output_root: str, family: str, bucket: s
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("crossrepo", "synth"))
-    parser.add_argument("--input", default="", help="crossrepo parquet glob")
+    parser.add_argument("--input", default="", help="comma-separated crossrepo parquet globs")
     parser.add_argument("--text-key", default="text")
     parser.add_argument("--output", default=CROSSREPO_CACHE)
     parser.add_argument("--input-root", default=SYNTH_ROOT)
@@ -137,10 +137,11 @@ def main() -> None:
     configure_coreweave_s3()
     logging.basicConfig(level=logging.INFO)
     if args.mode == "crossrepo":
-        if not args.input:
+        globs = [glob.strip() for glob in args.input.split(",") if glob.strip()]
+        if not globs:
             raise ValueError("--input is required for the crossrepo mode")
-        tokenize_crossrepo(args.input, args.output, text_key=args.text_key)
-        print(json.dumps({"crossrepo": args.output}))
+        tokenize_crossrepo(globs, args.output, text_key=args.text_key)
+        print(json.dumps({"crossrepo": args.output, "globs": globs}))
         return
 
     families = [args.family] if args.family else list(SYNTH_FAMILIES)
