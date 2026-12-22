@@ -447,6 +447,63 @@ def test_drifted_source_stays_drifted_when_license_receipt_is_missing(
     assert row.final_tasks_uri == committed.final_tasks_uri
 
 
+def test_promotion_load_preserves_non_promoted_drifted_sources_and_total_counts(
+    tmp_path: Path,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    """Promoting one DRIFTED source and snapshotting preserves all non-promoted DRIFTED sources and counts."""
+    fixture_a = write_jsonl_fixture(tmp_path / "upstream_a", TASKS)
+    tasks_b = [
+        {**task, "task_id": f"b-{i}", "prompt": f"Distinct prompt B-{i}: {task['prompt']}"}
+        for i, task in enumerate(TASKS)
+    ]
+    fixture_b = write_jsonl_fixture(tmp_path / "upstream_b", tasks_b)
+    src_a_v1 = make_source(source_id="test/src_a", repo="test/src_a")
+    src_b_v1 = make_source(source_id="test/src_b", repo="test/src_b")
+
+    deps = make_per_source_deps(
+        store=object_store,
+        fixtures_by_repo={"test/src_a": fixture_a, "test/src_b": fixture_b},
+        licenses_by_repo={"test/src_a": ("MIT",), "test/src_b": ("MIT",)},
+    )
+    _run(atlas_db, deps, src_a_v1)
+    _run(atlas_db, deps, src_b_v1)
+    committed_b = atlas_db.get_registry_row("test/src_b")
+    assert committed_b is not None
+
+    # Drift both sources via converter version bump.
+    src_a_v2 = make_source(source_id="test/src_a", repo="test/src_a", converter_version="v2")
+    src_b_v2 = make_source(source_id="test/src_b", repo="test/src_b", converter_version="v2")
+    run_spec_sync(atlas_db, specs=[src_a_v2, src_b_v2], git_commit_sha=DRIFT_COMMIT, on_main=True)
+    assert atlas_db.get_registry_row("test/src_a").status == SourceStatus.DRIFTED
+    assert atlas_db.get_registry_row("test/src_b").status == SourceStatus.DRIFTED
+
+    # Promote ONLY src_a back to Available; leave src_b DRIFTED.
+    _run(atlas_db, deps, src_a_v2, stage_commit_sha=DRIFT_COMMIT)
+    assert atlas_db.get_registry_row("test/src_a").status == SourceStatus.AVAILABLE
+    assert atlas_db.get_registry_row("test/src_b").status == SourceStatus.DRIFTED
+
+    snap = run_snapshot_db(
+        db=atlas_db,
+        specs=[],
+        run_id=uuid4(),
+        iris_job_id="test-promotion",
+        stage_commit_sha=DRIFT_COMMIT,
+        main_commit_sha=DRIFT_COMMIT,
+    )
+    load_id = snap.output_ref["load_id"]
+    status_payload = project_api_status(atlas_db, load_id=load_id)
+    assert status_payload["status_counts"]["Available"] == 1
+    assert status_payload["status_counts"]["Drifted"] == 1
+    assert status_payload["total_tasks"] == len(TASKS) * 2
+    rows = {r["id"]: r for r in project_api_sources(atlas_db, load_id=load_id)["sources"]}
+    assert set(rows) == {"test/src_a", "test/src_b"}
+    assert rows["test/src_a"]["status"] == SourceStatus.AVAILABLE.value
+    assert rows["test/src_b"]["status"] == SourceStatus.DRIFTED.value
+    assert rows["test/src_b"]["final_tasks_uri"] == committed_b.final_tasks_uri
+
+
 def drift_of(row):
     assert row.source_drift is not None
     return row.source_drift
