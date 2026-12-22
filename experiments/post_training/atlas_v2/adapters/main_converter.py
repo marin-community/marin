@@ -335,6 +335,37 @@ def _bake_calibforge_init_deps(tc_spec: TaskCompendiumSpec) -> tuple[TaskCompend
     return new_spec, True
 
 
+_TACO_GHCR_IMAGE = (
+    "ghcr.io/marin-community/task-curation-tasktrove"
+    "@sha256:dce167c396b99d6e978d675d79bf0c84d3c170c6e7ab9033cb3a9602c9988bf1"
+)
+_TACO_HF_IMAGE = (
+    "cr.hf.co/open-athena/task-curation-tasktrove"
+    "@sha256:dce167c396b99d6e978d675d79bf0c84d3c170c6e7ab9033cb3a9602c9988bf1"
+)
+
+
+def _rehost_taco_image_to_hf(tc_spec: TaskCompendiumSpec) -> tuple[TaskCompendiumSpec, bool]:
+    """Point taco-built-image at the digest-identical private image on cr.hf.co/open-athena."""
+    changed = False
+    updates: dict[str, Any] = {}
+    env_req = tc_spec.environment_requirements
+    if env_req is not None and env_req.docker_image == _TACO_GHCR_IMAGE:
+        updates["environment_requirements"] = env_req.model_copy(update={"docker_image": _TACO_HF_IMAGE})
+        changed = True
+    grader = tc_spec.grader
+    placement = getattr(grader, "placement", None)
+    grader_env = getattr(placement, "environment", None)
+    if grader_env is not None and grader_env.docker_image == _TACO_GHCR_IMAGE:
+        new_grader_env = grader_env.model_copy(update={"docker_image": _TACO_HF_IMAGE})
+        new_placement = placement.model_copy(update={"environment": new_grader_env})
+        updates["grader"] = grader.model_copy(update={"placement": new_placement})
+        changed = True
+    if not changed:
+        return tc_spec, False
+    return tc_spec.model_copy(update=updates), True
+
+
 def convert_prebuilt_cohort_rows(
     *,
     source: RlDataSource[Any],
@@ -354,17 +385,23 @@ def convert_prebuilt_cohort_rows(
             tc_spec = TaskCompendiumSpec.model_validate(raw_spec)
         else:
             raise ValueError(f"PrebuiltCohort row missing {TASK_SPEC_COLUMN!r} for {source.info.id!r}")
-        rewritten_calibforge = False
+        env_rewrite: str | None = None
         if source.info.id == "TaskTrove:smartie-calibforge-rebuilt-v1":
             tc_spec, rewritten_calibforge = _bake_calibforge_init_deps(tc_spec)
+            if rewritten_calibforge:
+                env_rewrite = "baked_calibforge_initialize_network_deps_into_docker_build"
+        elif source.info.id == "TaskTrove:tasktrove-taco-built-image":
+            tc_spec, rewritten_taco = _rehost_taco_image_to_hf(tc_spec)
+            if rewritten_taco:
+                env_rewrite = "rehosted_taco_image_to_cr_hf_co"
         grader_type = _classify_grader_type(tc_spec)
         golden = reference_reply(tc_spec)
         task_meta: dict[str, Any] = {
             "source_id": source.info.id,
             "dataset": cohort.repo,
         }
-        if rewritten_calibforge:
-            task_meta["env_rewrite"] = "baked_calibforge_initialize_network_deps_into_docker_build"
+        if env_rewrite is not None:
+            task_meta["env_rewrite"] = env_rewrite
         tasks.append(
             TaskSpec(
                 task_id=tc_spec.id,
