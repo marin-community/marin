@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from finestore.layout import BlobTables, OnConflict, parse_uri
 from finestore.reader import ReadView
-from finestore.rl.licenses import LicenseReceipt, LicenseSourcePin
+from finestore.rl.licenses import LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction, ExclusionClaim
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
@@ -967,8 +967,6 @@ class QualifiedSourceDeclaration(CatalogRecord):
     status: str
     pipeline: PipelineReference | None
     license_receipt: LicenseReceipt | None = None
-    license_lineage: LicenseSourcePin | None = None
-    """The original upstream a repackaging source follows, at the exact pin read for its license."""
     independent_qc: IndependentQC | None = None
     daytona_safety: DaytonaSafety | None
     daytona_exemption: str | None = Field(default=None, min_length=1)
