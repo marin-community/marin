@@ -66,6 +66,14 @@ class EvalResult:
     macro_bpb: Optional[float] = None
     tag_macro_bpb: Optional[dict[str, float]] = None
     tag_micro_bpb: Optional[dict[str, float]] = None
+    # The bpb fields above average per-batch bits per byte by scored tokens, so they depend on how eval batches
+    # split the data. The fixed fields divide total bits by total bytes.
+    micro_bpb_fixed: Optional[float] = None
+    macro_bpb_fixed: Optional[float] = None
+    tag_macro_bpb_fixed: dict[str, float] = dataclasses.field(default_factory=dict)
+    tag_micro_bpb_fixed: dict[str, float] = dataclasses.field(default_factory=dict)
+    tag_tokens: dict[str, float] = dataclasses.field(default_factory=dict)  # scored tokens per tag
+    tag_bytes: dict[str, float] = dataclasses.field(default_factory=dict)  # scored bytes per tag
 
 
 @dataclasses.dataclass
@@ -471,17 +479,28 @@ def construct_log_dict(evaluator, eval_result, total_time, prefix):
         else:
             log_dict[_join_prefix(prefix, tag) + "/micro_loss"] = loss
             logger.info(f"{tag} micro loss: {loss:.3f}")
+    for tag, tokens in eval_result.tag_tokens.items():
+        log_dict[_join_prefix(prefix, tag) + "/tokens"] = tokens
     if tokenizer is not None:
-        if eval_result.micro_bpb is not None:
-            log_dict[_join_prefix(prefix, "bpb")] = eval_result.micro_bpb
-        if has_tags and eval_result.macro_bpb is not None:
+        log_dict[_join_prefix(prefix, "bpb")] = eval_result.micro_bpb
+        if eval_result.micro_bpb_fixed is not None:
+            log_dict[_join_prefix(prefix, "bpb_fixed")] = eval_result.micro_bpb_fixed
+        if has_tags:
             log_dict[_join_prefix(prefix, "macro_bpb")] = eval_result.macro_bpb
+            if eval_result.macro_bpb_fixed is not None:
+                log_dict[_join_prefix(prefix, "macro_bpb_fixed")] = eval_result.macro_bpb_fixed
         for tag, bpb in eval_result.tag_micro_bpb.items():
             log_dict[_join_prefix(prefix, tag) + "/bpb"] = bpb
+        for tag, bpb in eval_result.tag_micro_bpb_fixed.items():
+            log_dict[_join_prefix(prefix, tag) + "/bpb_fixed"] = bpb
+        for tag, num_bytes in eval_result.tag_bytes.items():
+            log_dict[_join_prefix(prefix, tag) + "/bytes"] = num_bytes
 
         if has_tags:
             for tag, bpb in eval_result.tag_macro_bpb.items():
                 log_dict[_join_prefix(prefix, tag) + "/macro_bpb"] = bpb
+            for tag, bpb in eval_result.tag_macro_bpb_fixed.items():
+                log_dict[_join_prefix(prefix, tag) + "/macro_bpb_fixed"] = bpb
     return log_dict
 
 
@@ -546,6 +565,7 @@ class TaggedEvaluator(Generic[Ex, M]):
 
     def _make_accum_for_batch(self) -> Callable[[M, "_EvalRunningMeans", Ex, BatchedTagArray], "_EvalRunningMeans"]:
         bytes_per_token = self.bytes_per_token
+        log2e = jnp.log2(jnp.e)
         per_tag_out_sharding = None if self.device_mesh is None else NamedSharding(self.device_mesh, P(None))
         per_pos_out_sharding = self.per_pos_out_sharding
 
@@ -580,6 +600,15 @@ class TaggedEvaluator(Generic[Ex, M]):
                     "bt,bt,bk->k", bytes_per_pos, weights, tags, out_sharding=per_tag_out_sharding
                 )
 
+                bpb = this_loss / jnp.maximum(this_bytes, 1.0) * log2e
+                bpb_per_tag = this_loss_per_tag / jnp.maximum(bytes_per_tag, 1.0) * log2e
+
+                bpb_mean = state.bpb.add(bpb, this_weights)
+                state = dataclasses.replace(state, bpb=bpb_mean)
+                if len(self.dataset.tag_to_index) > 0:
+                    bpb_per_tag_mean = state.bpb_per_tag.add(bpb_per_tag, this_weights_per_tag)
+                    state = dataclasses.replace(state, bpb_per_tag=bpb_per_tag_mean)
+
                 # Track bytes per scored token like the loss, so their ratio is total loss over total bytes
                 # whichever batch a zero-byte target such as EOS lands in.
                 byte_mean = state.bytes_per_token.add(this_bytes / jnp.maximum(this_weights, 1.0), this_weights)
@@ -607,25 +636,31 @@ class TaggedEvaluator(Generic[Ex, M]):
             state = self.accum_for_batch(model, state, batch, tags)
 
         micro_avg_loss = state.token_avg_loss.mean.item()
-        micro_bpb = None
+        micro_bpb = state.bpb.mean.item() if self.bytes_per_token is not None else None
+        micro_bpb_fixed = None
         if self.bytes_per_token is not None:
             mean_bytes = state.bytes_per_token.mean.item()
-            micro_bpb = micro_avg_loss / mean_bytes * _BITS_PER_NAT if mean_bytes > 0 else None
+            micro_bpb_fixed = micro_avg_loss / mean_bytes * _BITS_PER_NAT if mean_bytes > 0 else None
 
         tag_macro_loss: dict[str, float] = {}
         tag_micro_loss: dict[str, float] = {}
         tag_macro_bpb: dict[str, float] = {}
         tag_micro_bpb: dict[str, float] = {}
+        tag_macro_bpb_fixed: dict[str, float] = {}
+        tag_micro_bpb_fixed: dict[str, float] = {}
+        tag_tokens: dict[str, float] = {}
+        tag_bytes: dict[str, float] = {}
 
         mean_loss_per_tag_cpu = np.array(state.loss_per_tag.mean)
         total_tokens_per_tag_cpu = np.array(state.loss_per_tag.total)
+        mean_bits_per_tag_cpu = np.array(state.bpb_per_tag.mean)
         mean_bytes_per_tag_cpu = np.array(state.bytes_per_token_per_tag.mean)
         total_loss_per_tag_cpu = mean_loss_per_tag_cpu * total_tokens_per_tag_cpu
         total_bytes_per_tag_cpu = mean_bytes_per_tag_cpu * total_tokens_per_tag_cpu
 
         # A tag with no scored tokens has no loss. Keep it out of the macros and the logged series.
         scored_tags = total_tokens_per_tag_cpu > 0
-        # A tag whose scored targets have no bytes (only special tokens) has no bits per byte either.
+        # A tag whose scored targets have no bytes (only special tokens) has no fixed bits per byte either.
         byte_tags = scored_tags & (total_bytes_per_tag_cpu > 0)
         bits_per_tag_cpu = (
             np.divide(
@@ -638,8 +673,11 @@ class TaggedEvaluator(Generic[Ex, M]):
         )
         macro_avg_loss = float(np.mean(mean_loss_per_tag_cpu, where=scored_tags))
         macro_avg_bpb = None
-        if self.bytes_per_token is not None and byte_tags.any():
-            macro_avg_bpb = float(np.mean(bits_per_tag_cpu, where=byte_tags))
+        macro_avg_bpb_fixed = None
+        if self.bytes_per_token is not None:
+            macro_avg_bpb = float(np.mean(mean_bits_per_tag_cpu, where=scored_tags))
+            if byte_tags.any():
+                macro_avg_bpb_fixed = float(np.mean(bits_per_tag_cpu, where=byte_tags))
 
         for parent, children in self.hierarchy.items():
             mask = np.zeros(self.dataset.num_tags, dtype=bool)
@@ -652,23 +690,28 @@ class TaggedEvaluator(Generic[Ex, M]):
             tag_micro_loss[parent] = np.average(mean_loss_per_tag_cpu, weights=total_tokens_per_tag_cpu * mask)
 
             if self.bytes_per_token is not None:
+                tag_macro_bpb[parent] = np.mean(mean_bits_per_tag_cpu, where=mask)
+                tag_micro_bpb[parent] = np.average(mean_bits_per_tag_cpu, weights=total_tokens_per_tag_cpu * mask)
                 if (mask & byte_tags).any():
-                    tag_macro_bpb[parent] = np.mean(bits_per_tag_cpu, where=mask & byte_tags)
+                    tag_macro_bpb_fixed[parent] = np.mean(bits_per_tag_cpu, where=mask & byte_tags)
                 group_bytes = np.sum(total_bytes_per_tag_cpu, where=mask)
                 if group_bytes > 0:
-                    tag_micro_bpb[parent] = np.sum(total_loss_per_tag_cpu, where=mask) / group_bytes * _BITS_PER_NAT
+                    group_loss = np.sum(total_loss_per_tag_cpu, where=mask)
+                    tag_micro_bpb_fixed[parent] = group_loss / group_bytes * _BITS_PER_NAT
 
         for tag, index in self.dataset.tag_to_index.items():
             if not scored_tags[index]:
                 logger.warning(f"Eval tag {tag} has no scored tokens; leaving it out of the macros and logs")
                 continue
             tag_micro_loss[tag] = float(mean_loss_per_tag_cpu[index])
-            if self.bytes_per_token is None:
-                continue
-            if not byte_tags[index]:
-                logger.warning(f"Eval tag {tag} has no scored bytes; leaving it out of the bits-per-byte logs")
-                continue
-            tag_micro_bpb[tag] = float(bits_per_tag_cpu[index])
+            tag_tokens[tag] = float(total_tokens_per_tag_cpu[index])
+            if self.bytes_per_token is not None:
+                tag_micro_bpb[tag] = float(mean_bits_per_tag_cpu[index])
+                tag_bytes[tag] = float(total_bytes_per_tag_cpu[index])
+                if byte_tags[index]:
+                    tag_micro_bpb_fixed[tag] = float(bits_per_tag_cpu[index])
+                else:
+                    logger.warning(f"Eval tag {tag} has no scored bytes; leaving it out of the bpb_fixed logs")
 
         return EvalResult(
             micro_avg_loss,
@@ -680,6 +723,12 @@ class TaggedEvaluator(Generic[Ex, M]):
             macro_avg_bpb,
             tag_macro_bpb,
             tag_micro_bpb,
+            micro_bpb_fixed,
+            macro_avg_bpb_fixed,
+            tag_macro_bpb_fixed,
+            tag_micro_bpb_fixed,
+            tag_tokens,
+            tag_bytes,
         )
 
     def _construct_tag_hierarchy(self) -> dict[str, list[int]]:
@@ -856,6 +905,8 @@ class LabeledEvaluator(Generic[Ex, M]):
 class _EvalRunningMeans(eqx.Module):
     token_avg_loss: RunningMean  # average loss averaged over all tokens
     loss_per_tag: RunningMean  # average loss per tag
+    bpb: RunningMean  # bits per byte averaged over all tokens
+    bpb_per_tag: RunningMean  # bits per byte per tag
     bytes_per_token: RunningMean  # average bytes per scored token
     bytes_per_token_per_tag: RunningMean  # average bytes per scored token, per tag
 
@@ -863,7 +914,7 @@ class _EvalRunningMeans(eqx.Module):
     def zeros_like(total: Float[Array, "..."], per_tag: Float[Array, "tag"]) -> "_EvalRunningMeans":
         z = RunningMean.zeros_like(total)
         per_tag_mean = RunningMean.zeros_like(per_tag)
-        return _EvalRunningMeans(z, per_tag_mean, z, per_tag_mean)
+        return _EvalRunningMeans(z, per_tag_mean, z, per_tag_mean, z, per_tag_mean)
 
 
 class _LabeledEvalRunningMeans(eqx.Module):

@@ -123,33 +123,52 @@ def test_tagged_evaluator_excludes_unscored_tags_from_macros_and_logs(compute_bp
     assert not [key for key in log_dict if "empty" in key or "masked" in key or "eval/other" in key]
 
 
-def test_tagged_evaluator_bpb_is_total_bits_over_total_bytes():
-    EvalBatch = Axis("batch", len(jax.devices()))
-    # One token is one byte ("5") and the other two bytes ("10"); every position has a loss of one nat.
-    one_byte = ListAsyncDataset([jnp.array([5, 5], dtype=jnp.int32)] * EvalBatch.size)
-    two_bytes = ListAsyncDataset([jnp.array([10, 10], dtype=jnp.int32)] * EvalBatch.size)
+def _one_nat_per_target(_model, batch) -> LossFnOutput:
+    return jnp.ones_like(batch, dtype=jnp.float32), jnp.ones_like(batch, dtype=jnp.float32), batch
 
-    def loss_fn(_model, batch) -> LossFnOutput:
-        return jnp.ones_like(batch, dtype=jnp.float32), jnp.ones_like(batch, dtype=jnp.float32), batch
 
+def _tagged_eval_log_dict(tagged_eval_sets, loss_fn, tokenizer, *, batch_size: int, shuffle: bool = False):
+    EvalBatch = Axis("batch", batch_size)
     with use_test_mesh(tensor_parallelism=1) as mesh:
         evaluator = TaggedEvaluator(
             EvalBatch=EvalBatch,
-            tagged_eval_sets=[(one_byte, ["paloma/one_byte"]), (two_bytes, ["paloma/two_bytes"])],
+            tagged_eval_sets=tagged_eval_sets,
             loss_fn=loss_fn,
-            tokenizer=PassthroughTokenizer(11),
+            tokenizer=tokenizer,
             device_mesh=mesh,
             axis_mapping={EvalBatch.name: ResourceAxis.DATA},
+            shuffle=shuffle,
         )
-        log_dict = construct_log_dict(evaluator, evaluator.evaluate(jnp.zeros(())), 0.0, prefix="eval")
+        return construct_log_dict(evaluator, evaluator.evaluate(jnp.zeros(())), 0.0, prefix="eval")
 
-    # Both sets score the same number of tokens, so the whole corpus has 2 nats per 3 bytes. Averaging the
-    # batches' ratios by token count would give (1 + 1/2) / 2 nats per byte instead.
+
+def test_tagged_evaluator_bpb_fixed_is_total_bits_over_total_bytes_while_bpb_stays_token_weighted():
+    devices = len(jax.devices())
+    # One token is one byte ("5") and the other two bytes ("10"); every target has a loss of one nat.
+    one_byte = ListAsyncDataset([jnp.array([5, 5], dtype=jnp.int32)] * devices)
+    two_bytes = ListAsyncDataset([jnp.array([10, 10], dtype=jnp.int32)] * devices)
+
+    log_dict = _tagged_eval_log_dict(
+        [(one_byte, ["paloma/one_byte"]), (two_bytes, ["paloma/two_bytes"])],
+        _one_nat_per_target,
+        PassthroughTokenizer(11),
+        batch_size=devices,
+    )
+
+    # Each set fills one batch. bpb keeps the token-weighted mean of the two batches' ratios, (1 + 1/2) / 2 nats per
+    # byte, while bpb_fixed divides the corpus's 2 nats by its 3 bytes.
     bits_per_nat = 1 / np.log(2)
-    assert log_dict["eval/bpb"] == pytest.approx(2 / 3 * bits_per_nat)
-    assert log_dict["eval/paloma/bpb"] == pytest.approx(2 / 3 * bits_per_nat)
-    assert log_dict["eval/paloma/one_byte/bpb"] == pytest.approx(bits_per_nat)
-    assert log_dict["eval/paloma/two_bytes/bpb"] == pytest.approx(bits_per_nat / 2)
+    assert log_dict["eval/bpb"] == pytest.approx(3 / 4 * bits_per_nat)
+    assert log_dict["eval/paloma/bpb"] == pytest.approx(3 / 4 * bits_per_nat)
+    assert log_dict["eval/bpb_fixed"] == pytest.approx(2 / 3 * bits_per_nat)
+    assert log_dict["eval/paloma/bpb_fixed"] == pytest.approx(2 / 3 * bits_per_nat)
+    for suffix in ("bpb", "bpb_fixed"):
+        assert log_dict[f"eval/paloma/one_byte/{suffix}"] == pytest.approx(bits_per_nat)
+        assert log_dict[f"eval/paloma/two_bytes/{suffix}"] == pytest.approx(bits_per_nat / 2)
+    assert log_dict["eval/paloma/one_byte/tokens"] == pytest.approx(2 * devices)
+    assert log_dict["eval/paloma/one_byte/bytes"] == pytest.approx(2 * devices)
+    assert log_dict["eval/paloma/two_bytes/tokens"] == pytest.approx(2 * devices)
+    assert log_dict["eval/paloma/two_bytes/bytes"] == pytest.approx(4 * devices)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -159,36 +178,77 @@ class _ZeroIsSpecialTokenizer(PassthroughTokenizer):
         return [0]
 
 
-def test_tagged_evaluator_bpb_counts_zero_byte_targets_in_their_own_batch():
-    EvalBatch = Axis("batch", len(jax.devices()))
-    # Token 5 is one byte; token 0 is special and has none. Each set fills whole batches, so the zero-byte
-    # targets are scored in batches of their own. Every position has a loss of one nat.
-    one_byte = ListAsyncDataset([jnp.array([5, 5], dtype=jnp.int32)] * EvalBatch.size)
-    zero_bytes = ListAsyncDataset([jnp.array([0, 0], dtype=jnp.int32)] * EvalBatch.size)
+def test_tagged_evaluator_bpb_fixed_counts_zero_byte_targets_in_their_own_batch():
+    devices = len(jax.devices())
+    # Token 5 is one byte; token 0 is special and has none. Each set fills a batch of its own, so the zero-byte
+    # targets are scored in batches without bytes. Every target has a loss of one nat.
+    one_byte = ListAsyncDataset([jnp.array([5, 5], dtype=jnp.int32)] * devices)
+    zero_bytes = ListAsyncDataset([jnp.array([0, 0], dtype=jnp.int32)] * devices)
 
-    def loss_fn(_model, batch) -> LossFnOutput:
-        return jnp.ones_like(batch, dtype=jnp.float32), jnp.ones_like(batch, dtype=jnp.float32), batch
-
-    with use_test_mesh(tensor_parallelism=1) as mesh:
-        evaluator = TaggedEvaluator(
-            EvalBatch=EvalBatch,
-            tagged_eval_sets=[(one_byte, ["paloma/one_byte"]), (zero_bytes, ["paloma/zero_bytes"])],
-            loss_fn=loss_fn,
-            tokenizer=_ZeroIsSpecialTokenizer(6),
-            device_mesh=mesh,
-            axis_mapping={EvalBatch.name: ResourceAxis.DATA},
-        )
-        log_dict = construct_log_dict(evaluator, evaluator.evaluate(jnp.zeros(())), 0.0, prefix="eval")
+    log_dict = _tagged_eval_log_dict(
+        [(one_byte, ["paloma/one_byte"]), (zero_bytes, ["paloma/zero_bytes"])],
+        _one_nat_per_target,
+        _ZeroIsSpecialTokenizer(6),
+        batch_size=devices,
+    )
 
     # All four nats per example pair fall on two bytes, as they would if both sets shared a batch.
     bits_per_nat = 1 / np.log(2)
-    assert log_dict["eval/bpb"] == pytest.approx(2 * bits_per_nat)
-    assert log_dict["eval/paloma/bpb"] == pytest.approx(2 * bits_per_nat)
-    # The byte-less set has no bits per byte of its own, so it is not logged and stays out of the macros.
-    assert "eval/paloma/zero_bytes/bpb" not in log_dict
-    assert log_dict["eval/paloma/one_byte/bpb"] == pytest.approx(bits_per_nat)
-    assert log_dict["eval/macro_bpb"] == pytest.approx(bits_per_nat)
-    assert log_dict["eval/paloma/macro_bpb"] == pytest.approx(bits_per_nat)
+    assert log_dict["eval/bpb_fixed"] == pytest.approx(2 * bits_per_nat)
+    assert log_dict["eval/paloma/bpb_fixed"] == pytest.approx(2 * bits_per_nat)
+    # The byte-less set has no bits per byte of its own, so it has no bpb_fixed and stays out of the fixed macros.
+    assert log_dict["eval/paloma/zero_bytes/bytes"] == 0
+    assert "eval/paloma/zero_bytes/bpb_fixed" not in log_dict
+    assert log_dict["eval/paloma/one_byte/bpb_fixed"] == pytest.approx(bits_per_nat)
+    assert log_dict["eval/macro_bpb_fixed"] == pytest.approx(bits_per_nat)
+    assert log_dict["eval/paloma/macro_bpb_fixed"] == pytest.approx(bits_per_nat)
+
+
+# Tokens 7, 70 and 700 are one, two and three bytes, mixed within and across examples, so the bytes per token change
+# from batch to batch. Every example scores 1 nat on its first target and 2 on its second.
+_MIXED_BYTE_SETS = {
+    "paloma/a": [[7, 7]] * 4 + [[700, 700]] * 4,  # 24 nats over 32 bytes
+    "paloma/b": [[70, 7]] * 8,  # 24 nats over 24 bytes
+    "web/c": [[700, 700]] * 4 + [[7, 70]] * 12,  # 48 nats over 60 bytes
+}
+
+
+def _one_then_two_nats(_model, batch) -> LossFnOutput:
+    losses = jnp.ones_like(batch, dtype=jnp.float32) * jnp.array([1.0, 2.0])
+    return losses, jnp.ones_like(batch, dtype=jnp.float32), batch
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+@pytest.mark.parametrize("batch_size", [1, 2, 8])
+def test_tagged_evaluator_bpb_fixed_is_total_bits_over_total_bytes_at_any_batch_size_and_order(batch_size, shuffle):
+    devices = len(jax.devices())
+    tagged_eval_sets = [
+        (ListAsyncDataset([jnp.array(example, dtype=jnp.int32) for example in examples] * devices), [tag])
+        for tag, examples in _MIXED_BYTE_SETS.items()
+    ]
+
+    # The 32 examples per device fill whole batches at every batch size, so every run scores the same targets.
+    log_dict = _tagged_eval_log_dict(
+        tagged_eval_sets,
+        _one_then_two_nats,
+        PassthroughTokenizer(701),
+        batch_size=batch_size * devices,
+        shuffle=shuffle,
+    )
+
+    nats_per_byte = {
+        "eval/paloma/a/bpb_fixed": 24 / 32,
+        "eval/paloma/b/bpb_fixed": 24 / 24,
+        "eval/web/c/bpb_fixed": 48 / 60,
+        "eval/paloma/bpb_fixed": 48 / 56,
+        "eval/web/bpb_fixed": 48 / 60,
+        "eval/bpb_fixed": 96 / 116,
+        "eval/paloma/macro_bpb_fixed": (24 / 32 + 24 / 24) / 2,
+        "eval/web/macro_bpb_fixed": 48 / 60,
+        "eval/macro_bpb_fixed": (24 / 32 + 24 / 24 + 48 / 60) / 3,
+    }
+    for key, expected in nats_per_byte.items():
+        np.testing.assert_allclose(log_dict[key], expected / np.log(2), rtol=1e-5, err_msg=key)
 
 
 def test_tagged_evaluator_accepts_grug_lm_examples():
