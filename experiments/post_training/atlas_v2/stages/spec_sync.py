@@ -56,6 +56,9 @@ _MODE_REASONS: dict[StageName, str] = {
 
 _SHORT_DIGEST_CHARS = 12
 
+# Statuses that already take a source out of service, so its row is not a declaration gap to chase.
+_OUT_OF_SERVICE_STATUSES = frozenset({SourceStatus.REMOVED, SourceStatus.EXCLUDED, SourceStatus.DEPRECATED})
+
 
 class DigestDriftKind(StrEnum):
     """Why a stored component digest differs from the digest declared on main."""
@@ -107,9 +110,9 @@ class SpecDriftReport:
     """Report-only result of comparing main's declarations against the stored registry digests.
 
     ``new_sources`` are declared on the checked-out main with no registry row.
-    ``undeclared_sources`` are in the catalog but not declared on the checked-out main. That bucket
-    is about the declaration, not the ``Removed`` lifecycle status: it excludes derived rows and
-    rows a full sync already marked ``Removed``.
+    ``undeclared_sources`` are in the catalog but not declared on the checked-out main. The bucket
+    excludes derived rows and rows in the ``Removed``, ``Excluded`` or ``Deprecated`` statuses, so it
+    names sources still in service that main no longer declares.
     """
 
     git_commit_sha: str
@@ -212,8 +215,12 @@ def _source_drift(source: RLSource, row: RegistryRow) -> SourceDrift | None:
 
 
 def _is_undeclared_row(row: RegistryRow, desired: Mapping[str, RLSource]) -> bool:
-    """A registered row is undeclared when main does not declare it and the row is neither derived nor ``Removed``."""
-    return row.source_id not in desired and row.parent_source_id is None and row.status != SourceStatus.REMOVED
+    """A registered row is undeclared when main does not declare it and it is neither derived nor retired.
+
+    ``Removed``, ``Excluded`` and ``Deprecated`` rows are already out of service, so they never count
+    as a declaration gap and a full sync leaves their status alone.
+    """
+    return row.source_id not in desired and row.parent_source_id is None and row.status not in _OUT_OF_SERVICE_STATUSES
 
 
 def detect_spec_drift(
@@ -291,7 +298,8 @@ def run_spec_sync(
 
     No-op fast path performs zero DB writes when stored digests match desired specs.
     When ``reconcile_removals`` is True (for full-catalog syncs like ``snapshot_db``),
-    non-derived registry rows absent from ``specs`` are marked ``Removed`` and revoked.
+    non-derived registry rows absent from ``specs`` that are still in service are marked
+    ``Removed`` and revoked.
     """
     desired = {source.source_id: source for source in specs}
     stored = db.get_registry_digests(list(desired))

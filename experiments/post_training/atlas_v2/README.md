@@ -62,13 +62,14 @@ component digest (`upstream_digest`, `converter_digest`, `env_digest`,
 `grader_digest`, `modes_digest`), the old and new digest, and the stages a real
 `spec_sync` would revoke. Sources declared on `main` but absent from the
 registry are listed as `new_sources`. Registry rows absent from `main` are
-listed as `undeclared_sources`: in the catalog but not declared on the
-checked-out main. That bucket describes the declaration only, so it is not the
-`Removed` lifecycle status; derived rows and rows a full sync already marked
-`Removed` are excluded. Rows whose digests were never stamped report
-`uninitialized_digest` instead of drift, so backfilled rows are not confused
-with post-stamp changes. The command exits 0 whether or not it finds drift;
-read the `drift` field or the summary line.
+listed as `undeclared_sources`: sources still in service that the checked-out
+main no longer declares. The bucket excludes derived rows and rows in the
+`Removed`, `Excluded` or `Deprecated` statuses, so it reports a declaration
+gap rather than restating sources the catalog already took out of service.
+Rows whose digests were never stamped report `uninitialized_digest` instead of
+drift, so backfilled rows are not confused with post-stamp changes. The command
+exits 0 whether or not it finds drift; read the `drift` field or the summary
+line.
 
 ```bash
 uv run python -m experiments.post_training.atlas_v2.cli drift-report \
