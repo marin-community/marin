@@ -87,7 +87,7 @@ uv run iris --cluster=cw-us-east-02a job run \
   --job-name atlas-drift-report \
   --tracking-category data-processing \
   --description "Atlas v2 spec drift report" \
-  --enable-extra-resources --cpu 1 --memory 4GB --timeout 300 --max-retries 1 \
+  --enable-extra-resources --cpu 1 --memory 4GB --max-retries 1 \
   --secret-behavior isolate --secret-ref "$ATLAS_SECRET_REF" \
   -- python -m experiments.post_training.atlas_v2.cli drift-report --json \
   --output-uri "s3://marin-us-east-02a/atlas/atlas_v2/drift/$(date -u +%Y%m%dT%H%M%SZ).json"
