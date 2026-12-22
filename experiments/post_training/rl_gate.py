@@ -618,6 +618,8 @@ def comparison_document(
     _normalize_model_bindings(config, recorded)
     # Keep the comparison keys used to index completed controls after removing these runtime fields.
     generator = config["skyrl"]["generator"]
+    if not generator.get("scan_stages"):
+        generator.pop("scan_stages", None)
     generator.setdefault("model_name", _MODEL_STAGING)
     generator.setdefault("remote_inference_engine_urls", ["127.0.0.1:8001"])
     generator.setdefault("override_existing_update_group", "auto")

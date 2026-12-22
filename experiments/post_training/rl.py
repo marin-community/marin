@@ -32,7 +32,7 @@ from typing import Literal, Protocol
 import click
 import yaml
 from finestore.rl.rl_progress import Verdict
-from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, read_attempt_metrics
+from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, read_attempt_metrics, read_attempts
 from fray.types import JobTags
 from iris.cli.connect import open_iris_client
 from iris.cli.tracking import tracking_category_option
@@ -162,12 +162,13 @@ def _run_rl(
     config: SkyRLRunConfig,
     *,
     inputs: RunInputs,
+    version: str,
     issue: int | None,
     forward_env: tuple[str, ...] = (),
     multiple: bool = False,
 ) -> SkyRLRun:
     path = StoragePath(config.output.resolved_config_uri).parent / RUN_INPUTS_FILENAME
-    if not path.exists():
+    if is_mutable_version(version) or not path.exists():
         path.parent.mkdirs()
         path.write_text(inputs.model_dump_json(indent=2) + "\n")
     metadata = os.environ.get(RUN_INDEX_ENV)
@@ -311,6 +312,7 @@ def build_experiment(
     if (
         tasks is not None
         and preset.tasks_input == "required"
+        and not preset.recipe.config.generator.scan_stages
         and summary["recipe"]["heldout"] != recipe.selection_summary(default)["recipe"]["heldout"]
         and not _full_validation_exclusions(summary, default)
     ):
@@ -387,7 +389,9 @@ def build_experiment(
             resume_step=resume.step if resume is not None else None,
         )
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
-        runner = partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env, multiple=replicates > 1)
+        runner = partial(
+            _run_rl, inputs=inputs, version=run.version, issue=issue, forward_env=forward_env, multiple=replicates > 1
+        )
         runs.append(replace(run, run=runner))
     nominal_config = (
         rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)
@@ -445,7 +449,7 @@ def _status(
             source = "MARIN_TEMP_PREFIX"
         else:
             source = f"preset's {ttl}-day storage"
-    output = {"root": prefix, "source": source}
+    output = {"root": run.runs[0].output_path_prefix or prefix, "source": source}
     if (
         ttl
         and (source != "MARIN_PREFIX" or f"/tmp/ttl={ttl}d" in prefix)
@@ -490,10 +494,16 @@ def _status(
                     json.loads(best_path.read_text())["step"] if best_path.exists() else "none eligible"
                 )
         evaluation = {}
+        if preset.recipe.config.generator.scan_stages:
+            store = str(StoragePath(path) / EXPORTS_SUBDIRECTORY)
+            evaluation["scan_launches"] = len(read_attempts(store))
+            if launch is not None:
+                metrics = read_attempt_metrics(launch.export_root, launch.attempt_id).get(0, {})
+                evaluation.update({key: value for key, value in metrics.items() if key.startswith("scan/")})
         if receipt is not None and launch is not None:
             status_rows = []
             measured = evaluation_status(path, preset, receipt, launch, status_rows=status_rows)
-            evaluation = measured.cli_fields(status_rows)
+            evaluation.update(measured.cli_fields(status_rows))
         rows.append(
             {
                 "name": step.name,
@@ -881,8 +891,9 @@ def _submit_from_launcher(
         for step in runs
     }
     cached_attempts = {}
-    for path in native_ids:
-        if not check_cache(path):
+    for step in runs:
+        path = step.path(prefix)
+        if is_mutable_version(step.version) or not check_cache(path):
             continue
         try:
             cached = read_artifact(path, SkyRLRun)
