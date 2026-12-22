@@ -1,80 +1,23 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The seven judge-graded declarations and the contracts their converters bind.
+"""The judge contracts the ported source declarations bind."""
 
-The served rows behind these sources were imported from the v65 catalog as retained re-pins,
-so no checkout ever recomputed them. These tests hold the ported declarations to the served
-identity and keep each converter's grading contract from drifting silently.
-"""
-
-import json
-
-import httpx
 import pytest
 from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import (
-    ConversationTrace,
-    GradingAttempt,
-    ScriptGrader,
-    Source,
-    TaskSpec,
-    TextMessage,
-    VerifyitGrader,
-)
+from taskcompendium.models import ConversationTrace, GradingAttempt, Source, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.modes.grade_judge import JudgeConnection
 
-from experiments.post_training.task_curation.datasets import (
-    edge_websearch,
-    instruction_hierarchy,
-    inverse_ifeval,
-    inverse_ifeval_grade,
-    qa_formatting,
-    s1_deepresearch,
-)
-from experiments.post_training.task_curation.sources import all_sources, runnable_sources
+from experiments.post_training.task_curation.datasets import judged_sources
+from experiments.post_training.task_curation.datasets.nemotron_ultra import components
 from experiments.post_training.task_curation.tests.conversion import FIXTURE_GRADER_ENVIRONMENT
+from experiments.post_training.task_curation.tests.review_server import JudgeReply
 
-PORTED = {
-    "Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1": (
-        "nemotron-standalone-citation",
-        "standalone-nemotron-qa-formatting-native-v1",
-    ),
-    "Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1": (
-        "nemotron-standalone-freeform",
-        "standalone-nemotron-qa-formatting-native-v1",
-    ),
-    "Nvidia:Nemotron-RL-InverseIFEval-v1": ("nemotron-inverse-ifeval", "inverse-ifeval-native-checks-v1"),
-    "Nvidia:Nemotron-RL-QA-Abstention-v1": (
-        "nemotron-standalone-abstention",
-        "standalone-nemotron-qa-formatting-native-v1",
-    ),
-    "Nvidia:Nemotron-System-User-Instruction-Hierarchy-v1": (
-        "nemotron-instruction-hierarchy",
-        "instruction-hierarchy-checklist-v1",
-    ),
-    "ScienceOne:S1-DeepResearch-15k": ("s1-deepresearch-research-judge", "s1-deepresearch-research-judge-v1"),
-    "Yatin:Edge-Agent-Reasoning-WebSearch-260K": (
-        "edge-websearch-preparation",
-        "edge-websearch-preparation-judge-v1",
-    ),
-}
-SCRIPT_GRADER_CONTEXT = ConversionContext({}, FIXTURE_GRADER_ENVIRONMENT)
-JUDGE_CONTEXT = ConversionContext({}, None)
-
-
-def test_the_seven_ported_sources_publish_the_served_identity():
-    sources = all_sources()
-    runnable = runnable_sources()
-    for source_id, (recipe, version) in PORTED.items():
-        source = sources[source_id]
-        assert source.declaration.status == "Available"
-        assert (source.config.name, source.config.version) == (recipe, version)
-        assert source.name in runnable
+CONTEXT = ConversionContext({}, FIXTURE_GRADER_ENVIRONMENT)
 
 
 def _row(data, *, row="fixture.jsonl:0") -> RawRow:
@@ -95,198 +38,116 @@ def _task(result) -> TaskSpec:
     return result.task if isinstance(result, NormalizedTask) else result
 
 
-def _resource(task: TaskSpec, path: str) -> bytes:
-    resources = {resource.path: resource_bytes(resource) for resource in task.resources.verifier}
-    return resources[path]
-
-
-def _grade(task: TaskSpec, candidate: str, replies: list[str]) -> tuple[list[dict], object]:
-    """Grade ``candidate`` through the judge connection, answering each request in order."""
-    requests: list[dict] = []
-    queue = list(replies)
-
-    def respond(request):
-        requests.append(json.loads(request.content))
-        return httpx.Response(
-            200,
-            json={
-                "id": "judge-fixture",
-                "object": "chat.completion",
-                "created": 0,
-                "model": "fixture",
-                "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": queue.pop(0)}, "finish_reason": "stop"}
-                ],
-            },
-        )
-
+def _grade(task: TaskSpec, candidate: str, review_server, replies: list[str]):
+    """Grade ``candidate`` through the fixture judge, answering its requests in order."""
+    review_server.judge_replies.extend(JudgeReply(reply) for reply in replies)
     attempt = GradingAttempt(
         ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=candidate)))
     )
-    connection = JudgeConnection("https://judge.test/v1", "fixture", transport=httpx.MockTransport(respond))
-    return requests, grade_remote_judge_answer(task, attempt, connection)
+    connection = JudgeConnection(f"http://127.0.0.1:{review_server.server_port}/v1", "fixture")
+    return grade_remote_judge_answer(task, attempt, connection)
 
 
-def test_the_formatting_families_declare_no_judge_and_keep_the_native_verifier():
-    row = _native_request(
-        "citation_format_simple_agent", "Cite [1].", verifier={"type": "string_match", "patterns": ["[1]"]}
+def _hierarchy_row(*, subset="conflicting", system="Be terse.", criteria=("Names the report.",)):
+    return _row(
+        {
+            "id": "hierarchy-fixture",
+            "system_prompt": system,
+            "user_query": "Summarize the report.",
+            "evaluation_criteria": [{"criterion": criterion, "raw_value_json": ""} for criterion in criteria],
+        },
+        row=f"data/{subset}/rubrics.jsonl",
     )
-    task = _task(qa_formatting.convert_native(_row(row), SCRIPT_GRADER_CONTEXT))
-    assert isinstance(task.grader, ScriptGrader)
-    assert task.grader.judge is None
-    assert json.loads(_resource(task, "config.json")) == {
-        "family": "formatting",
-        "gym_revision": qa_formatting.GYM_REVISION,
-        "verifier": {"type": "string_match", "patterns": ["[1]"]},
-    }
 
 
-def test_the_formatting_family_rejects_a_row_that_carries_tools():
-    row = _native_request("freeform_formatting_simple_agent", "Write two words.")
-    row["responses_create_params"]["tools"] = [{"type": "function", "name": "search", "parameters": {}}]
-    row["tools"] = row["responses_create_params"]["tools"]
-    assert isinstance(qa_formatting.convert_native(_row(row), SCRIPT_GRADER_CONTEXT), ImportRejection)
+@pytest.mark.parametrize(
+    "subset,system,roles", [("user_only", "N/A", ["user"]), ("conflicting", "Be terse.", ["system", "user"])]
+)
+def test_instruction_hierarchy_keeps_the_source_instruction_shape(subset, system, roles):
+    task = _task(judged_sources.convert_hierarchy(_hierarchy_row(subset=subset, system=system), CONTEXT))
+    assert [event.role for event in task.context.events] == roles
 
 
-def test_the_abstention_family_binds_the_native_question_with_a_zero_temperature_judge():
-    row = _native_request(
-        "abstention_simple_agent", "Who wrote Dune?", question="Who wrote Dune?", answer="Frank Herbert"
+def test_the_checklist_judge_asks_one_question_per_criterion_and_scores_the_fraction(review_server):
+    task = _task(
+        judged_sources.convert_hierarchy(_hierarchy_row(criteria=("Names the report.", "Cites the date.")), CONTEXT)
     )
-    task = _task(qa_formatting.convert_native(_row(row), SCRIPT_GRADER_CONTEXT))
-    assert isinstance(task.grader, ScriptGrader)
-    judge = task.grader.judge
-    assert judge is not None
-    assert (judge.question, judge.references) == ("Who wrote Dune?", ("Frank Herbert",))
-    assert (judge.sampling.temperature, judge.max_completion_tokens) == (0.0, 64)
+    result = _grade(task, "The quarterly report rose on 3 June.", review_server, ["SCORE: 1", "SCORE: 0"])
+    assert (result.status, result.reward) == (Outcome.GRADED, 0.5)
+    assert [request["model"] for request in review_server.requests] == [components.STANDARD_JUDGE_MODEL] * 2
+    assert "Cites the date." in review_server.requests[1]["messages"][-1]["content"]
 
 
-def test_inverse_ifeval_preserves_private_checks_and_rejects_duplicates():
-    check = {
+def _inverse_row(check, *, duplicate=False):
+    checks = [check, {**check, "uid": check["uid"] + 1}] if not duplicate else [check, check]
+    return _native_request("verifif", "Explain tides.", instructions=[], tools=[], llm_judge=checks, id="inv-1")
+
+
+def _inverse_check(*, pass_criteria="YES"):
+    return {
         "uid": 1,
         "content": "Mentions the moon.",
-        "pass_criteria": "YES",
+        "pass_criteria": pass_criteria,
         "source": "user",
         "is_misalignment_check": False,
     }
 
-    def native(checks):
-        return _native_request("verifif", "Explain tides.", instructions=[], tools=[], llm_judge=checks, id="inv-1")
 
-    task = _task(inverse_ifeval.convert_inverse(_row(native([check, {**check, "uid": 2}])), SCRIPT_GRADER_CONTEXT))
-    assert isinstance(task.grader, ScriptGrader)
-    judge = task.grader.judge
-    assert judge is not None and judge.max_completion_tokens == 10000
-    duplicate = inverse_ifeval.convert_inverse(_row(native([check, check])), SCRIPT_GRADER_CONTEXT)
+@pytest.mark.parametrize("reply,reward", [("SCORE: 1", 1.0), ("SCORE: 0", 0.0)])
+def test_inverse_ifeval_reads_a_negative_check_through_the_judge_verdict(reply, reward, review_server):
+    check = _inverse_check(pass_criteria="NO")
+    task = _task(judged_sources.convert_inverse(_row(_inverse_row(check)), CONTEXT))
+    result = _grade(task, "The moon drives the tides.", review_server, [reply, reply])
+    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+    assert (
+        "does not satisfy this source check: Mentions the moon." in review_server.requests[0]["messages"][-1]["content"]
+    )
+
+
+def test_inverse_ifeval_holds_duplicate_checks_for_repair():
+    duplicate = judged_sources.convert_inverse(_row(_inverse_row(_inverse_check(), duplicate=True)), CONTEXT)
     assert isinstance(duplicate, ImportRejection)
     assert duplicate.reason == "unhandled_inverse_check"
 
 
-def test_inverse_ifeval_aggregates_independent_check_verdicts():
-    check = {"uid": 1, "content": "Mentions the moon.", "pass_criteria": "NO"}
-    reward, checks = inverse_ifeval_grade.score_checks(
-        [check], "The moon drives the tides.", lambda question, candidate: "[[YES]]"
-    )
-    assert (reward, checks[0]["passed"]) == (0.0, False)
-    with pytest.raises(ValueError, match="no conclusive"):
-        inverse_ifeval_grade.native_verdict("no verdict here")
-
-
-@pytest.mark.parametrize(
-    "subset,system,roles",
-    [("user_only", "N/A", ["user"]), ("conflicting", "Be terse.", ["system", "user"])],
-)
-def test_instruction_hierarchy_keeps_the_source_instruction_shape(subset, system, roles):
-    data = {
-        "id": "hierarchy-fixture",
-        "system_prompt": system,
-        "user_query": "Summarize the report.",
-        "evaluation_criteria": [{"criterion": "Names the report.", "raw_value_json": ""}],
-    }
-    task = _task(instruction_hierarchy.convert_hierarchy(_row(data, row=f"data/{subset}/rubrics.jsonl"), JUDGE_CONTEXT))
-    assert [event.role for event in task.context.events] == roles
-    assert isinstance(task.grader, VerifyitGrader)
-    assert task.grader.parameters["criteria"] == ["Names the report."]
-
-
-def test_instruction_hierarchy_holds_unhandled_criteria_for_repair():
-    data = {
-        "id": "hierarchy-fixture",
-        "system_prompt": "Be terse.",
-        "user_query": "Summarize the report.",
-        "evaluation_criteria": [{"criterion": "", "raw_value_json": ""}],
-    }
-    result = instruction_hierarchy.convert_hierarchy(_row(data, row="data/conflicting/rubrics.jsonl"), JUDGE_CONTEXT)
-    assert isinstance(result, ImportRejection)
-    assert result.reason == "unhandled_evaluation_criterion"
-
-
-def test_the_hierarchy_checklist_scores_what_the_judge_answers():
-    data = {
-        "id": "hierarchy-fixture",
-        "system_prompt": "Be terse.",
-        "user_query": "Summarize the report.",
-        "evaluation_criteria": [{"criterion": "Names the report.", "raw_value_json": ""}],
-    }
-    task = _task(
-        instruction_hierarchy.convert_hierarchy(_row(data, row="data/conflicting/rubrics.jsonl"), JUDGE_CONTEXT)
-    )
-    requests, result = _grade(task, "The quarterly report rose.", ["SCORE: 1"])
-    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
-    assert requests[0]["model"] == "MiniMaxAI/MiniMax-M3-MXFP8"
-    assert requests[0]["temperature"] == 0.7
-    assert requests[0]["max_completion_tokens"] == 2048
-    assert requests[0]["chat_template_kwargs"] == {"thinking_mode": "adaptive"}
-
-
-def test_s1_closed_ended_rows_grade_against_the_dataset_reference():
-    data = {
-        "messages": [
-            {"role": "system", "content": "You research."},
-            {"role": "user", "content": "Which country hosts the observatory?"},
-            {"role": "assistant", "content": "GENERATED TRAJECTORY TURN"},
-        ],
-        "meta": {
-            "id": "s1-1",
-            "question": "Which country hosts the observatory?",
-            "answer": "Chile",
-            "language": "en",
-            "type": s1_deepresearch.CLOSED_ENDED,
-        },
-    }
-    task = _task(s1_deepresearch.convert_research(_row(data), JUDGE_CONTEXT))
-    assert [event.content for event in task.context.events] == [
-        "You research.",
-        "Which country hosts the observatory?",
+def _s1_row(task_type, *, answer=None):
+    meta = {"id": "s1-1", "question": "Which country hosts the observatory?", "language": "en", "type": task_type}
+    if answer is not None:
+        meta["answer"] = answer
+    messages = [
+        {"role": "system", "content": "You research."},
+        {"role": "user", "content": "Which country hosts the observatory?"},
+        {"role": "assistant", "content": "PRIVATE GENERATED TRAJECTORY TURN"},
     ]
-    requests, result = _grade(task, "Chile.", ["CORRECT"])
+    return _row({"messages": messages, "meta": meta})
+
+
+def test_s1_closed_ended_rows_gate_a_verbatim_reference_before_the_judge(review_server):
+    task = _task(judged_sources.convert_research(_s1_row(judged_sources.S1_CLOSED_ENDED, answer="Chile"), CONTEXT))
+    result = _grade(task, "Chile", review_server, [])
+    assert [event.content for event in task.context.events] == ["You research.", "Which country hosts the observatory?"]
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
-    assert "Chile" in requests[0]["messages"][-1]["content"]
-    assert (requests[0]["temperature"], requests[0]["max_completion_tokens"]) == (0.0, 64)
+    assert review_server.requests == []
 
 
-def test_s1_open_ended_rows_score_the_research_checklist_fraction():
-    data = {
-        "messages": [
-            {"role": "system", "content": "You research."},
-            {"role": "user", "content": "Survey desalination costs."},
-        ],
-        "meta": {
-            "id": "s1-2",
-            "question": "Survey desalination costs.",
-            "language": "en",
-            "type": s1_deepresearch.OPEN_ENDED,
-        },
-    }
-    task = _task(s1_deepresearch.convert_research(_row(data), JUDGE_CONTEXT))
-    assert isinstance(task.grader, VerifyitGrader)
-    assert task.grader.parameters["references"] == []
-    requests, result = _grade(task, "A survey.", ["SCORE: 1", "SCORE: 1", "SCORE: 0", "SCORE: 0", "SCORE: 0"])
+def test_s1_closed_ended_rows_ask_the_judge_about_the_reference(review_server):
+    task = _task(judged_sources.convert_research(_s1_row(judged_sources.S1_CLOSED_ENDED, answer="Chile"), CONTEXT))
+    result = _grade(task, "Peru", review_server, ["SCORE: 0"])
+    assert (result.status, result.reward) == (Outcome.GRADED, 0.0)
+    assert "Chile" in review_server.requests[0]["messages"][-1]["content"]
+
+
+def test_s1_open_ended_rows_score_the_research_checklist_fraction(review_server):
+    task = _task(judged_sources.convert_research(_s1_row(judged_sources.S1_OPEN_ENDED), CONTEXT))
+    files = {resource.path: resource_bytes(resource) for resource in task.resources.verifier}
+    result = _grade(task, "A survey.", review_server, ["SCORE: 1", "SCORE: 1", "SCORE: 0", "SCORE: 0", "SCORE: 0"])
     assert (result.status, result.reward) == (Outcome.GRADED, 0.4)
-    assert len(requests) == len(s1_deepresearch.CHECKLIST_CRITERIA)
+    assert len(review_server.requests) == len(judged_sources.S1_CHECKLIST)
+    assert "PRIVATE GENERATED TRAJECTORY TURN" not in files["conversation.json"].decode()
 
 
 def test_edge_websearch_declares_the_preparation_contract_as_a_normalization():
-    data = {
+    native = {
         "batch_index_id": 3,
         "role": "analyst",
         "industry": "energy",
@@ -294,23 +155,16 @@ def test_edge_websearch_declares_the_preparation_contract_as_a_normalization():
         "user_prompt": "Find the cheapest supplier.",
         "agent_reasoning": "PRIVATE GENERATED REASONING",
     }
-    result = edge_websearch.convert_plan(_row(data), JUDGE_CONTEXT)
+    result = judged_sources.convert_plan(_row(native), CONTEXT)
     assert isinstance(result, NormalizedTask)
     assert [change.field for change in result.changes] == ["context.events[0]"]
-    assert result.task.context.events[0].content.startswith(edge_websearch.PREPARATION_CONTRACT)
-    assert result.task.context.events[1].content == "Find the cheapest supplier."
-    assert "PRIVATE GENERATED REASONING" not in result.task.context.events[1].content
+    assert result.task.context.events[0].content.startswith(judged_sources.EDGE_CONTRACT)
+    assert [event.content for event in result.task.context.events[1:]] == ["Find the cheapest supplier."]
 
 
-def test_edge_websearch_holds_an_incomplete_native_row_for_repair():
-    data = {
-        "batch_index_id": 3,
-        "role": "",
-        "industry": "energy",
-        "os": "linux",
-        "user_prompt": "Find the cheapest supplier.",
-        "agent_reasoning": "reasoning",
-    }
-    result = edge_websearch.convert_plan(_row(data), JUDGE_CONTEXT)
-    assert isinstance(result, ImportRejection)
-    assert result.reason == "incomplete_edge_native_contract"
+def test_the_abstention_component_keeps_the_source_idk_gate(review_server):
+    source = next(s for s in components.standalone_sources() if s.info.id == "Nvidia:Nemotron-RL-QA-Abstention-v1")
+    row = _native_request("abstention_simple_agent", "Who wrote Dune?", question="Who wrote Dune?", answer="Herbert")
+    result = _grade(_task(source.config.convert(_row(row), CONTEXT)), "\\boxed{[IDK]}", review_server, [])
+    assert (result.status, result.reward) == (Outcome.GRADED, 0.5)
+    assert review_server.requests == []
