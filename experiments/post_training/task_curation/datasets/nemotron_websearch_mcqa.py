@@ -16,15 +16,17 @@ The frozen offline evidence snapshot built from this pin lives under ``CORPUS_RO
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.answers import mcq_task, source_defect
+from taskcompendium.convert.answers import answer_task, source_defect
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import Controls, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from verifyit.spec import McqExtraction, McqSpec
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -62,7 +64,16 @@ def labeled_choices(question: str) -> tuple[str, ...]:
     return labels
 
 
-def mcqa_contract(row: Mapping[str, Any]) -> tuple[str, str, int] | ImportRejection:
+@dataclass(frozen=True)
+class McqaContract:
+    """The graded contract of one pinned row."""
+
+    question: str
+    expected: str
+    options: int
+
+
+def mcqa_contract(row: Mapping[str, Any]) -> McqaContract | ImportRejection:
     """The question, keyed letter and option count of one pinned row."""
     params = row.get("responses_create_params")
     question = params.get("input") if isinstance(params, Mapping) else None
@@ -76,16 +87,13 @@ def mcqa_contract(row: Mapping[str, Any]) -> tuple[str, str, int] | ImportReject
     letter = answer.strip().upper() if isinstance(answer, str) else None
     if letter not in labels:
         return source_defect("invalid_reference", f"The key must name a listed option: {answer!r}")
-    return question.strip(), letter, len(labels)
+    return McqaContract(question=question.strip(), expected=letter, options=len(labels))
 
 
 def answerable_prompt(question: str, options: int) -> str:
-    """The question with the offline letter convention the in-process grader reads."""
+    """The question with the answer convention the source states and the grader reads."""
     last = chr(ord("A") + options - 1)
-    return (
-        f"{question}\n\nAnswer the multiple choice question. The last line of your response must be "
-        f"'Answer: <letter>', with one letter from A through {last}."
-    )
+    return f"{question}\n\nReturn one option letter from A through {last} inside \\boxed{{}}."
 
 
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -93,10 +101,13 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     contract = mcqa_contract(row.data)
     if isinstance(contract, ImportRejection):
         return contract
-    question, letter, options = contract
-    task = mcq_task(row, prompt=answerable_prompt(question, options), answer=letter, options=options)
-    if isinstance(task, ImportRejection):
-        return task
+    # The source states its answer as one option letter; the final-choice extraction reads that
+    # letter from a reasoning reply instead of requiring the reply to be the letter alone.
+    task = answer_task(
+        row,
+        prompt=answerable_prompt(contract.question, contract.options),
+        spec=McqSpec(contract.expected, options=contract.options, extraction=McqExtraction.FINAL_CHOICE),
+    )
     original = row.data["responses_create_params"]["input"]
     reason = (
         "Replace the source's Google Search and browse tool binding with the offline letter convention; "

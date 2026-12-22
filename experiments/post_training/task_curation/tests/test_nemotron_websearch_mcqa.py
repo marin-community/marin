@@ -17,7 +17,8 @@ from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec, Ver
 from taskcompendium.pipeline.controls import Controls, answer_reply, reference_reply, run_controls
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
-from verifyit.spec import McqSpec
+from verifyit.modes.grade_mcq import grade_mcq_candidate
+from verifyit.spec import McqExtraction, McqSpec
 
 from experiments.post_training.task_curation.datasets import nemotron_websearch_mcqa as declaration
 from experiments.post_training.task_curation.scripts import nemotron_websearch_corpus as corpus
@@ -69,33 +70,49 @@ def test_every_fixture_row_converts_to_a_tool_free_letter_task(index: int) -> No
     assert isinstance(spec, McqSpec)
     assert spec.expected == data["expected_answer"].strip().upper()
     assert spec.options == len(declaration.labeled_choices(data["responses_create_params"]["input"]))
+    assert spec.extraction is McqExtraction.FINAL_CHOICE
     assert task.environment_requirements == EnvironmentRequirements()
     assert set(task.tags) >= {"qa", "mcq", "nemotron", "offline"}
     prompt = task.context.events[0].content
     assert prompt.startswith(data["responses_create_params"]["input"].strip())
-    assert f"one letter from A through {chr(64 + spec.options)}" in prompt
+    assert f"one option letter from A through {chr(64 + spec.options)} inside \\boxed{{}}" in prompt
 
 
 @pytest.mark.parametrize("index", range(len(ROWS)))
-def test_the_reference_reply_scores_one_and_a_wrong_letter_scores_zero(index: int) -> None:
-    task = converted(index, data=ROWS[index])
-    spec = verifyit_spec(task.grader)
+def test_the_spec_scores_the_keyed_letter_and_no_other(index: int) -> None:
+    """The converted spec's key is the source's key, and every other listed letter scores zero."""
+    spec = verifyit_spec(converted(index, data=ROWS[index]).grader)
     assert isinstance(spec, McqSpec)
-    positive = run_controls(task, controls=Controls(golden=reference_reply), machines=None)
+    assert grade_mcq_candidate(spec, spec.expected).reward == 1.0
+    for letter in "ABCDEFGHIJ"[: spec.options]:
+        if letter != spec.expected:
+            assert grade_mcq_candidate(spec, letter).reward == 0.0
+
+
+@pytest.mark.parametrize("index", range(len(ROWS)))
+def test_the_declared_reference_control_passes(index: int) -> None:
+    positive = run_controls(converted(index, data=ROWS[index]), controls=Controls(golden=reference_reply), machines=None)
     assert [check.status.value for check in positive.checks] == ["pass"]
-    assert "reward=1.0" in positive.checks[0].detail
-    wrong = "A" if spec.expected != "A" else "B"
-    negative = run_controls(task, controls=Controls(negative=lambda _: answer_reply(task, wrong)), machines=None)
+
+
+@pytest.mark.parametrize("index", range(len(ROWS)))
+def test_the_documented_boxed_answer_grades_through_a_reasoning_reply(index: int) -> None:
+    """A reply that reasons and then boxes the key scores one; a boxed wrong letter scores zero."""
+    task = converted(index, data=ROWS[index])
+    expected = verifyit_spec(task.grader).expected
+    reasoning = f"Working through the options, option {expected} is the one that holds.\n\n\\boxed{{{expected}}}"
+    correct = run_controls(task, controls=Controls(golden=lambda _: answer_reply(task, reasoning)), machines=None)
+    assert [check.status.value for check in correct.checks] == ["pass"]
+    wrong = "A" if expected != "A" else "B"
+    negative = run_controls(
+        task, controls=Controls(negative=lambda _: answer_reply(task, f"\\boxed{{{wrong}}}")), machines=None
+    )
     assert [check.status.value for check in negative.checks] == ["pass"]
-    assert "reward=0.0" in negative.checks[0].detail
-    assert "expected=0.0" in negative.checks[0].detail
 
 
-def test_an_empty_reply_scores_zero() -> None:
-    task = converted(0, ROWS[0])
-    empty = run_controls(task, controls=Controls(), machines=None)
+def test_an_empty_control_passes_as_zero() -> None:
+    empty = run_controls(converted(0, ROWS[0]), controls=Controls(), machines=None)
     assert [check.status.value for check in empty.checks] == ["pass"]
-    assert "reward=0.0" in empty.checks[0].detail
 
 
 def test_options_that_do_not_start_at_a_reject_typed() -> None:
