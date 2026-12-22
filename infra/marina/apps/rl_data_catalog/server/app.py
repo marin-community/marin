@@ -686,7 +686,7 @@ def create_api(services: AppletServices) -> FastAPI:
             }
             if v2_load is not None:
                 served = overlay_v2_sources_payload(connection, v2_load, payload, lifecycle_rows=lifecycle_rows)
-                return _with_dedup_counts(served, dedup_source_counts(connection, metadata["load_id"]))
+                return _with_dedup_counts(served, dedup_source_counts(connection, str(v2_load["load_id"])))
         # A concurrent input change must not leave a cached mixture of versions.
         # Store at most one payload per projection; HTTP headers are never cached.
         if final_key == input_key:
