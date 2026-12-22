@@ -646,7 +646,8 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
         model=GLM_MODEL,
         candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
-        empty_output=EmptyOutputPolicy.GRADE,
+        max_completion_tokens=32768,
+        empty_output=EmptyOutputPolicy.ZERO,
     )
     package = verifyit_package(
         spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
@@ -741,6 +742,8 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
         strip_reasoning_blocks=True,
         candidate_steps=(StripReasoningBlocks(),),
         label_scan="lines",
+        max_completion_tokens=32768,
+        empty_output=EmptyOutputPolicy.ZERO,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
