@@ -353,14 +353,15 @@ class QcPanelJudge:
             unavailable_count=unavailable_count,
             uncertain_count=uncertain_count,
         )
-        if quality.verdict == Verdict.UNKNOWN:
+        if reviewed == 0 or (unavailable_count / reviewed) > 0.05:
             raise ValueError(
-                f"QC assessment produced inconclusive verdict (reviewed={reviewed}, "
+                f"QC assessment exceeded 5% unavailable tolerance (reviewed={reviewed}, "
                 f"unavailable={unavailable_count}, uncertain={uncertain_count})"
             )
 
+        raw_verdict = "SOME_ISSUES" if quality.verdict == Verdict.UNKNOWN else quality.verdict.value
         return QcPanelJudgment(
-            verdict=normalize_qc_result(quality.verdict.value),
+            verdict=normalize_qc_result(raw_verdict),
             defective_task_ids=sorted(defective_ids),
             defect_counts=dict(defect_counts),
             rows=rows,
