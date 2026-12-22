@@ -113,7 +113,7 @@ from experiments.evals.task_configs import (
 logger = logging.getLogger(__name__)
 
 AA_INDEX_VERSION = "4.1.1"
-EVAL_CORPUS_VERSION = "aa-index-v4.1.1-v6"
+EVAL_CORPUS_VERSION = "aa-index-v4.1.1-v7"
 EVALS_RELATIVE = f"datakit/decontam/evals/{EVAL_CORPUS_VERSION}"
 LMH_EVALS_RELATIVE = f"{EVALS_RELATIVE}/lmh"
 AA_MANIFEST_RELATIVE = "aa/_manifest.json"
@@ -162,6 +162,8 @@ class AARecordType(StrEnum):
     SCICODE_SUBPROBLEM = "scicode_subproblem"
     TAU3_TASK = "tau3_task"
     TERMINAL_BENCH_TASK = "terminal_bench_task"
+    TEXT_ARCHIVE = "text_archive"
+    """One record per text file in a zip archive; the archive holds the prompt documents."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -255,7 +257,28 @@ AA_EVALS: tuple[AAEvalConfig, ...] = (
         split="test",
         text_fields=("question", "answer"),
         coverage_note=(
-            "All public questions and answers. Public source documents are prompt context and are not indexed."
+            "All public questions and answers. The prompt documents are indexed separately by "
+            "``AA-LCR documents``."
+        ),
+    ),
+    AAEvalConfig(
+        name="AA-LCR documents",
+        subdir="aa_lcr_documents",
+        source_revision="bdae010bbce259820c0e34c1d7cce210d966fb75",
+        expected_records=230,
+        official_records=230,
+        hf_id=None,
+        subset=None,
+        split="test",
+        source_url=(
+            "https://huggingface.co/datasets/ArtificialAnalysis/AA-LCR/resolve/"
+            "bdae010bbce259820c0e34c1d7cce210d966fb75/extracted_text/AA-LCR_extracted-text.zip"
+        ),
+        record_type=AARecordType.TEXT_ARCHIVE,
+        text_fields=("text",),
+        coverage_note=(
+            "All 230 report documents AA-LCR publishes as prompt context, extracted from the "
+            "pinned ``extracted_text`` archive."
         ),
     ),
     AAEvalConfig(
@@ -476,6 +499,17 @@ def _iter_aa_rows(cfg: AAEvalConfig) -> Iterator[dict[str, Any]]:
             }
         return
 
+    if cfg.record_type == AARecordType.TEXT_ARCHIVE:
+        if cfg.source_url is None:
+            raise ValueError(f"{cfg.name}: source_url is required")
+        archive = _download(cfg.source_url)
+        with zipfile.ZipFile(io_mod.BytesIO(archive)) as source_zip:
+            for path in sorted(source_zip.namelist()):
+                if path.endswith("/") or not path.lower().endswith((".txt", ".md")):
+                    continue
+                yield {"document": path, "text": source_zip.read(path).decode("utf-8", errors="replace")}
+        return
+
     if cfg.source_url is not None:
         rows = json.loads(_download(cfg.source_url))
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
@@ -562,6 +596,11 @@ def _aa_records(raw_rows: Iterable[dict[str, Any]], cfg: AAEvalConfig) -> list[d
             identifier = row.get("task_name")
             if not isinstance(identifier, str):
                 raise ValueError(f"{cfg.name}: task {index} has no task_name")
+        elif cfg.record_type == AARecordType.TEXT_ARCHIVE:
+            identifier = row.get("document")
+            if not isinstance(identifier, str):
+                raise ValueError(f"{cfg.name}: archive entry {index} has no document path")
+            identifier = identifier.rsplit(".", 1)[0]
         else:
             identifier = _row_identifier(row, index)
         records.append({"id": f"{cfg.subdir}-{identifier}", "text": text})
