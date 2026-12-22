@@ -188,6 +188,18 @@ def _classify_start_probe_error(message: str) -> str:
     return "start_error"
 
 
+def _provider_failure_note(error: BaseException) -> str:
+    """Render a backend failure's provider identity so the wave worker's log names the cause.
+
+    ``machine_errors`` wraps every SDK failure as ``MachineOperationFailed("Machine provider operation
+    failed")``, so the message alone never says what the provider refused; the identity carries the
+    exception type, operation, status code and diagnostics."""
+    failure = getattr(error, "failure", None)
+    if failure is None:
+        return "provider identity: unavailable"
+    return f"provider identity: {failure.model_dump_json()}"
+
+
 class DaytonaStartProber:
     """Measure the admitted Daytona machine through Shellbox and TaskCompendium setup."""
 
@@ -238,6 +250,7 @@ class DaytonaStartProber:
         except (RuntimeError, UnsupportedMachineSpec) as error:
             failure_class = _classify_start_probe_error(str(error))
             if failure_class == "start_error" and not isinstance(error, UnsupportedMachineSpec):
+                error.add_note(_provider_failure_note(error))
                 raise
             return replace(
                 result,
