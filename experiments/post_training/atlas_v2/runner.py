@@ -47,6 +47,7 @@ from experiments.post_training.atlas_v2.stages.commit_db import (
 from experiments.post_training.atlas_v2.stages.convert import RowConverter, run_convert
 from experiments.post_training.atlas_v2.stages.decontaminate import (
     Decontaminator,
+    LocalSmokeDecontaminator,
     decontamination_is_current,
     run_decontaminate,
 )
@@ -281,11 +282,12 @@ def _run_one_stage(
             storage_root=ctx.storage_root,
         )
     if stage == StageName.DECONTAMINATE:
+        decon = LocalSmokeDecontaminator() if source.intended_use == "eval" else deps.decontaminator
         return run_decontaminate(
             db=db,
             store=deps.store,
             source_id=source.source_id,
-            decontaminator=deps.decontaminator,
+            decontaminator=decon,
             run_id=ctx.run_id,
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
