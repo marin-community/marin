@@ -187,6 +187,14 @@ def run_convert(
             expected_sha256=arch.output_ref["manifest_sha256"],
         )
         discovered = _discover_matching_files(manifest, source.converter.source_format)
+        discovery_mode = "declared"
+        if not discovered and row_converter is not None and hasattr(row_converter, "convert_archived_files"):
+            # A recipe that reads its own payload can archive files the declared format does not name, such as
+            # a .lean proof file or a repository tarball the recipe parses itself. Hand those archives to the
+            # recipe's converter instead of excluding a source whose payload is intact; the converter still
+            # decides, and a payload it cannot read is excluded below.
+            discovered = _discover_matching_files(manifest, SourceFormat.GENERATED)
+            discovery_mode = "recipe"
         if not discovered:
             archived_paths = sorted(str(f["relpath"]) for f in manifest.get("files") or () if isinstance(f, dict))
             archived_exts = sorted({Path(p).suffix.lower() or "<none>" for p in archived_paths})
@@ -344,6 +352,7 @@ def run_convert(
                     "converted_uri": converted_uri,
                     "converted_sha256": converted_sha256,
                     "source_format": source.converter.source_format.value,
+                    "discovery": discovery_mode,
                     **counts,
                 },
             )
