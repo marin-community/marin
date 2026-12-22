@@ -5,7 +5,7 @@
 
 The Atlas serves a retained TaskSpec subset of OpenResearcher/OpenResearcher-Dataset
 (283 of the grounded research tasks). Its runtime, tool binding and judge live in
-`taskcompendium.openresearcher`, which `origin/main` does not carry; the published
+`taskcompendium.openresearcher`, which this checkout does not carry; the published
 retained cohort is the served payload, so the declaration imports that cohort and
 keeps the source rebuildable without reinstalling the research runtime.
 """
@@ -56,7 +56,7 @@ def source() -> RlDataSource[PrebuiltCohort]:
         family="offline-search",
         tags=("license:mit", "corpus-license:odc-by"),
         task_format=TaskFormat.TASKCOMPENDIUM,
-        license_receipt=served_license_receipt(SOURCE_ID),
+        license_receipt=served_license_receipt(SOURCE_ID, COHORT.dataset),
         daytona_snapshot_count=1,
         daytona_execution_failures=0,
         daytona_count_basis=DAYTONA_COUNT_BASIS,

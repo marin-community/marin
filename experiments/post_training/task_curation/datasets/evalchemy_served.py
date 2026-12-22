@@ -3,11 +3,11 @@
 
 """Evalchemy harness populations the Atlas serves under their own source ids.
 
-`origin/main` builds these datasets through its evaluation catalog, which keys a
-shot variant to the benchmark's id (`Evalchemy:gsm8k`). The Atlas serves the
-zero-shot gsm8k population and the mmlu smoke population as separate sources, so
-each is declared here at its served identity while reusing main's compiled
-harness recipes instead of installing a second evalchemy implementation.
+The evaluation catalog keys a shot variant to the benchmark's id
+(`Evalchemy:gsm8k`). The Atlas serves the zero-shot gsm8k population and the mmlu
+smoke population as separate sources, so each is declared here at its served
+identity while reusing the catalog's compiled harness recipes instead of
+installing a second evalchemy implementation.
 """
 
 from dataclasses import replace
@@ -35,6 +35,8 @@ def _served_identity(
     source: RlDataSource[EvaluationCorpusRecipe], source_id: str, tags: tuple[str, ...]
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     """Publish a compiled harness source under the Atlas's own identity for it."""
+    dataset = source.dataset
+    assert dataset is not None
     return replace(
         source,
         info=replace(
@@ -42,7 +44,7 @@ def _served_identity(
             upstream_dataset=source_id.partition(":")[2],
             upstream_name=source_id.partition(":")[2],
             tags=tags,
-            license_receipt=served_license_receipt(source_id),
+            license_receipt=served_license_receipt(source_id, dataset),
             task_format=TaskFormat.TASKCOMPENDIUM,
         ),
     )

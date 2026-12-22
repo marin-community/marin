@@ -60,7 +60,7 @@ def source() -> RlDataSource[PrebuiltCohort]:
         family="code-completion",
         tags=("agentic", "single-turn", "eval"),
         task_format=TaskFormat.TASKCOMPENDIUM,
-        license_receipt=served_license_receipt(SOURCE_ID),
+        license_receipt=served_license_receipt(SOURCE_ID, COHORT.dataset),
         daytona_snapshot_count=1,
         daytona_execution_failures=0,
         daytona_count_basis=DAYTONA_COUNT_BASIS,
