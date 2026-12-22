@@ -69,7 +69,7 @@ from experiments.post_training.task_curation.sources import all_sources
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
 SERVE_JOB = os.environ.get("QC_VLLM_IRIS_JOB", "/benfeuer/atlas-qc-qwen36-35b-rno4")
 SERVE_ENDPOINT = os.environ.get("QC_VLLM_ENDPOINT", "/serve/atlas-qc-qwen36-35b-rno4")
-MODEL_ID = "Qwen/Qwen3.6-35B-A3B"
+MODEL_ID = os.environ.get("QC_VLLM_MODEL_ID", "Qwen/Qwen3.6-35B-A3B")
 
 
 def wait_for_llm_endpoint(wait_seconds: float) -> str:
