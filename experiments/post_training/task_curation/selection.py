@@ -64,6 +64,7 @@ from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 from verifyit.json_objects import unique_object
 from zephyr.writers import write_parquet_file
 
+from experiments.post_training.task_curation.cross_source_dedup import DuplicateMapIndex
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
 
@@ -652,8 +653,6 @@ def write_training(
     families = {source.source_id: source.family for source in inputs}
     dropped_duplicates: frozenset[tuple[str, str]] = frozenset()
     if config.duplicate_map_path is not None:
-        from experiments.post_training.task_curation.cross_source_dedup import DuplicateMapIndex  # noqa: PLC0415
-
         selected_source_ids = frozenset(source.source_id for source in inputs)
         dropped_duplicates = DuplicateMapIndex.from_parquet(config.duplicate_map_path).dropped_members_for_sources(
             selected_source_ids
