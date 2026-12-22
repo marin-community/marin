@@ -18,6 +18,7 @@ from experiments.post_training.atlas_v2.adapters.source_specs import convert_rl_
 from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
+    DuplicateGroupMember,
     EnvSpec,
     ExecutionMode,
     QcTier,
@@ -224,6 +225,40 @@ def test_added_and_undeclared_sources_exclude_derived_and_removed_rows(atlas_db:
     assert report.undeclared_sources == ("demo/dropped",)
     assert report.source_drifts == ()
     assert report.has_drift is True
+
+
+def test_a_duplicate_group_member_is_reported_as_collapsed_not_undeclared(atlas_db: LocalAtlasDb) -> None:
+    kept = make_source(source_id="demo/kept")
+    parent = make_source(source_id="demo/near-subset-parent")
+    subset = make_source(source_id="demo/near-subset")
+    _register(atlas_db, kept)
+    _register(atlas_db, parent)
+    _register(atlas_db, subset)
+    with atlas_db.transaction() as tx:
+        tx.upsert_duplicate_group_members(
+            [
+                DuplicateGroupMember(
+                    group_id="overlap:demo-near-subset-parent",
+                    source_id=parent.source_id,
+                    parent_source_id=None,
+                    overlap_fraction=1.0,
+                    relation="canonical_parent",
+                ),
+                DuplicateGroupMember(
+                    group_id="overlap:demo-near-subset-parent",
+                    source_id=subset.source_id,
+                    parent_source_id=parent.source_id,
+                    overlap_fraction=0.96,
+                    relation="cross_source_overlap",
+                ),
+            ]
+        )
+
+    report = _detect(atlas_db, [kept])
+
+    assert report.undeclared_sources == ("demo/near-subset-parent",)
+    assert report.collapsed_sources == ("demo/near-subset",)
+    assert report.to_dict()["collapsed_sources"] == ["demo/near-subset"]
 
 
 def test_undeclared_rows_in_excluded_or_deprecated_status_do_not_report_drift(atlas_db: LocalAtlasDb) -> None:

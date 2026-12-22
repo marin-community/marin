@@ -111,8 +111,10 @@ class SpecDriftReport:
 
     ``new_sources`` are declared on the checked-out main with no registry row.
     ``undeclared_sources`` are in the catalog but not declared on the checked-out main. The bucket
-    excludes derived rows and rows in the ``Removed``, ``Excluded`` or ``Deprecated`` statuses, so it
-    names sources still in service that main no longer declares.
+    excludes derived rows, duplicate-group members, and rows in the ``Removed``, ``Excluded`` or
+    ``Deprecated`` statuses, so it names sources still in service that main no longer declares.
+    ``collapsed_sources`` are the duplicate-group members the catalog folds under a canonical parent;
+    their parent covers them, so they are reported as collapsed rather than as a declaration gap.
     """
 
     git_commit_sha: str
@@ -121,6 +123,7 @@ class SpecDriftReport:
     source_drifts: tuple[SourceDrift, ...] = ()
     new_sources: tuple[str, ...] = ()
     undeclared_sources: tuple[str, ...] = ()
+    collapsed_sources: tuple[str, ...] = ()
 
     @property
     def has_drift(self) -> bool:
@@ -153,6 +156,7 @@ class SpecDriftReport:
             "source_drifts": [source.to_dict() for source in self.source_drifts],
             "new_sources": list(self.new_sources),
             "undeclared_sources": list(self.undeclared_sources),
+            "collapsed_sources": list(self.collapsed_sources),
             "uninitialized_sources": list(self.uninitialized_sources),
         }
 
@@ -214,13 +218,24 @@ def _source_drift(source: RLSource, row: RegistryRow) -> SourceDrift | None:
     )
 
 
-def _is_undeclared_row(row: RegistryRow, desired: Mapping[str, RLSource]) -> bool:
+def _is_undeclared_row(row: RegistryRow, desired: Mapping[str, RLSource], folded: frozenset[str]) -> bool:
     """A registered row is undeclared when main does not declare it and it is neither derived nor retired.
 
     ``Removed``, ``Excluded`` and ``Deprecated`` rows are already out of service, so they never count
-    as a declaration gap and a full sync leaves their status alone.
+    as a declaration gap and a full sync leaves their status alone. A duplicate-group member is
+    covered by its canonical parent, so it is collapsed rather than undeclared.
     """
-    return row.source_id not in desired and row.parent_source_id is None and row.status not in _OUT_OF_SERVICE_STATUSES
+    return (
+        row.source_id not in desired
+        and row.parent_source_id is None
+        and row.source_id not in folded
+        and row.status not in _OUT_OF_SERVICE_STATUSES
+    )
+
+
+def _collapsed_source_ids(db: AtlasDb) -> frozenset[str]:
+    """Registry sources the catalog folds under a canonical parent."""
+    return frozenset(member.source_id for member in db.list_duplicate_groups() if member.parent_source_id is not None)
 
 
 def detect_spec_drift(
@@ -249,7 +264,10 @@ def detect_spec_drift(
         if drift is not None:
             source_drifts.append(drift)
     new_sources = tuple(sorted(source_id for source_id in desired if source_id not in stored))
-    undeclared_sources = tuple(sorted(row.source_id for row in stored.values() if _is_undeclared_row(row, desired)))
+    folded = _collapsed_source_ids(db)
+    undeclared_sources = tuple(
+        sorted(row.source_id for row in stored.values() if _is_undeclared_row(row, desired, folded))
+    )
     return SpecDriftReport(
         git_commit_sha=git_commit_sha,
         detected_at=detected_at if detected_at is not None else datetime.now(UTC),
@@ -257,6 +275,7 @@ def detect_spec_drift(
         source_drifts=tuple(source_drifts),
         new_sources=new_sources,
         undeclared_sources=undeclared_sources,
+        collapsed_sources=tuple(sorted(folded & set(stored))),
     )
 
 
@@ -281,6 +300,8 @@ def format_drift_summary(report: SpecDriftReport) -> str:
         lines.append(f"{source_id}: declared on main, missing from the registry")
     for source_id in report.undeclared_sources:
         lines.append(f"{source_id}: in the catalog, not declared on main")
+    if report.collapsed_sources:
+        lines.append(f"collapsed under a duplicate group: {len(report.collapsed_sources)}")
     if report.uninitialized_sources:
         lines.append(f"unstamped registered sources: {len(report.uninitialized_sources)}")
     return "\n".join(lines)
@@ -349,8 +370,9 @@ def run_spec_sync(
             events.append(event)
 
     if reconcile_removals and desired:
+        folded = _collapsed_source_ids(db)
         for row in db.list_registry_rows():
-            if not _is_undeclared_row(row, desired):
+            if not _is_undeclared_row(row, desired, folded):
                 continue
             with db.transaction() as tx:
                 event = tx.revoke_stages(
