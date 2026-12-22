@@ -6,6 +6,7 @@
 import dataclasses
 
 import pytest
+from levanter.main.train_lm import preserve_hf_runtime_settings
 from levanter.models.snowball import SnowballConfig
 from marin.execution.lazy import ArtifactStep
 
@@ -24,7 +25,7 @@ _MIX_B = PreparedData(ArtifactStep.adopt("documents/mix-b", "2026.12.22", "s3://
 
 
 def _spec(data: PreparedData) -> SFTSpec:
-    # The smoke preset's start model stands in for the step-156,000 export, which is unpublished.
+    # Any arm can name a mixture; the start weights and protocol come from the preset.
     return snowball_lce_spec(
         SNOWBALL_LCE_SMOKE.recipe.model, data, name=f"checkpoints/snowball/{data.step.name}", version="2026.12.22.1"
     )
@@ -43,11 +44,16 @@ def test_arms_differ_only_in_data():
     assert control.model == treatment.model
 
 
-def test_extension_retargets_the_checkpoint_architecture():
+def test_a_checkpoint_architecture_survives_the_reload_unless_the_run_retargets_it():
     # A 65K export carries the attention scale and context window it was trained at.
     checkpoint = SnowballConfig(qk_mult=1.5703274004183786, max_seq_len=65_536)
-    override = LCE_MIX_262K_16NODE.recipe.model.model.hf_arch_override
-    extended = override.apply(checkpoint)
+
+    supervised = preserve_hf_runtime_settings(checkpoint, PACKED_SNOWBALL_262K_16NODE.recipe.model.model)
+    assert (supervised.qk_mult, supervised.max_seq_len) == (checkpoint.qk_mult, checkpoint.max_seq_len)
+
+    # The extension carries its override through the reload and trains at those values.
+    reloaded = preserve_hf_runtime_settings(checkpoint, LCE_MIX_262K_16NODE.recipe.model.model)
+    extended = reloaded.hf_arch_override.apply(reloaded)
     assert (extended.qk_mult, extended.max_seq_len) == (1.75, 262_144)
     # Only those two fields move; the weights the run resumes keep their shapes.
     assert (extended.num_layers, extended.hidden_dim, extended.num_experts) == (
@@ -55,8 +61,6 @@ def test_extension_retargets_the_checkpoint_architecture():
         checkpoint.hidden_dim,
         checkpoint.num_experts,
     )
-    # A supervised preset states no override, so its checkpoint's architecture survives the reload.
-    assert PACKED_SNOWBALL_262K_16NODE.recipe.model.model.hf_arch_override is None
 
 
 def test_lr_schedule_decays_linearly_from_the_cooldown_learning_rate_to_the_floor():

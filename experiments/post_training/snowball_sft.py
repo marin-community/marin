@@ -300,7 +300,8 @@ PACKED_SNOWBALL_262K_16NODE = SFTPreset("packed-snowball-262k-16node", PACKED_SN
 # Pinned to the rno2a region; the coordinator runs there and dispatches the training child to the
 # same controller, the way the Packed Snowball preset does.
 LCE_RESOURCES = replace(PACKED_SNOWBALL_RESOURCES, regions=("RNO2A",))
-LCE_SEQ_LEN = 262_144
+# The 262K length the geometry and the mixture share.
+LCE_SEQ_LEN = MIXTURE_SEQ_LEN
 LCE_BATCH_SIZE = 256
 LCE_STEPS = 1_000
 # The run continues the existing 262K extension: step 157,000 to 158,000. Issue #8977's own arm
@@ -403,7 +404,7 @@ SNOWBALL_LCE_SMOKE = SFTPreset(
     "snowball-lce-smoke-262k-16node",
     snowball_lce_spec(
         LCE_START_MODEL,
-        PreparedData(_PACKED_SNOWBALL_DATA, "data.json", SFT_MIX_TOKENIZER),
+        PACKED_SNOWBALL_SPEC.prepared_data,
         name="checkpoints/snowball/snowball-lce-smoke-262k-16node",
         version="2026.12.22.1",
         steps=LCE_SMOKE_STEPS,

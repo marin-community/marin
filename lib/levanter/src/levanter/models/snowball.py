@@ -253,10 +253,11 @@ class SnowballConfig(HFCompatConfig):
     hf_arch_override: SnowballArchOverride | None = dataclasses.field(
         default=None, metadata={"fingerprint_omit_value": None}
     )
-    """Architecture a long-context extension retrains at, instead of the checkpoint's own.
+    """Architecture the run trains at, instead of the one its checkpoint carries.
 
-    Applied when the architecture is reloaded from a Hugging Face checkpoint. This is a runtime
-    setting omitted from HF metadata."""
+    The init path applies it after it resolves the model config, so a run can resume a checkpoint
+    exported at a shorter context and a smaller attention scale. This is a runtime setting omitted
+    from HF metadata."""
     moe_capacity_factor: Optional[float] = None
     """Expert-parallel capacity. ``None`` (the default) resolves to a dropless factor for the
     active mesh and dispatch backend. A numeric factor uses that backend's capacity rule.
