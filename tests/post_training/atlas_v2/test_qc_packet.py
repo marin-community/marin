@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+import pytest
 from finestore.rl.curation import Verdict
 from taskcompendium.pipeline.assessment_review import TOOL_NAME
 
@@ -220,3 +221,48 @@ def test_qc_panel_judge_allows_high_unknown_verdict_share_when_unavailable_withi
     assert result.uncertain_count == 4
     assert result.verdict == "SOME_ISSUES"  # 1 bad / 6 non-unknown = 16.7%
     assert result.defective_task_ids == ["t-4"]
+
+
+def test_qc_panel_judge_fails_when_unavailable_share_exceeds_tolerance() -> None:
+    """Unanswered assessments above the 5% tolerance abort the panel with no verdict."""
+
+    class _PartiallyUnavailableClient:
+        priority = "bulk"
+
+        def complete(self, body: Mapping[str, Any]) -> dict[str, Any]:
+            tid = json.loads(body["messages"][1]["content"])["task_id"]
+            if tid in {"t-1", "t-2"}:
+                return {"choices": []}
+            return {
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": TOOL_NAME,
+                                        "arguments": json.dumps(
+                                            {
+                                                "task_id": tid,
+                                                "verdict": Verdict.GOOD.value,
+                                                "explanation": "Answerable and unambiguous.",
+                                                "evidence_ids": ["task"],
+                                            }
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+
+    tasks = [_make_task(task_id=f"t-{i}", prompt=f"Task {i}", grader_config={}) for i in range(20)]
+    judge = QcPanelJudge(_PartiallyUnavailableClient(), model_id="Qwen/Qwen3.6-35B-A3B")
+
+    with pytest.raises(ValueError, match="unavailable tolerance"):
+        judge.review_panel(tasks)

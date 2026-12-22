@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any, Protocol
 
-from finestore.rl.curation import Cohort, Verdict
+from finestore.rl.curation import Cohort, SourceQualityResult, Verdict
 from marin.inference.openai_chat import OpenAIChatClient
 from taskcompendium.pipeline.assessment_review import (
     ASSESSMENT_RUBRIC,
@@ -20,7 +20,7 @@ from taskcompendium.pipeline.assessment_review import (
 from taskcompendium.pipeline.chat_requests import ChatClient, chat_output
 
 from experiments.post_training.atlas_v2.models import TaskSpec, TriageClassification, normalize_qc_result
-from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
+from experiments.post_training.atlas_v2.stages.qc_review import MAX_QC_UNAVAILABLE_SHARE, QcPanelJudgment
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
     FailureTriageDecision,
@@ -40,7 +40,6 @@ TRIAGE_SYSTEM_PROMPT = (
 DEFAULT_MAX_PROMPT_CHARS = 700_000
 MAX_GRADER_CONFIG_CHARS = 64_000
 MAX_REFERENCE_PREVIEW_CHARS = 4_000
-MAX_QC_UNAVAILABLE_SHARE = 0.05
 
 TRUNCATION_RUBRIC_ADDENDUM = (
     "\n\nEvidence-packet truncation rule: a truncation marker (such as '...[truncated middle]...') "
@@ -369,13 +368,17 @@ class QcPanelJudge:
 
         reviewed = len(tasks) - unavailable_count - uncertain_count
         if reviewed > 0:
-            issue_rate = len(defective_ids) / reviewed
-            if issue_rate < 0.10:
-                verdict_label = Verdict.GOOD.value
-            elif issue_rate < 0.25:
-                verdict_label = Verdict.SOME_ISSUES.value
-            else:
-                verdict_label = Verdict.BAD.value
+            # The verdict boundaries come from SourceQualityResult so the panel label never drifts
+            # from the served catalog's own quality rule.
+            quality = SourceQualityResult(
+                reviewed=reviewed,
+                issue_count=len(defective_ids),
+                issues=sorted(defect_counts),
+                repair_recommendation="",
+                unavailable_count=unavailable_count,
+                uncertain_count=uncertain_count,
+            )
+            verdict_label = quality.verdict.value
         else:
             # Complete review (<=5% unavailable) where all reviewed items were uncertain: never blocks admission.
             verdict_label = Verdict.SOME_ISSUES.value

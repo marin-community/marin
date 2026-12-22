@@ -26,6 +26,7 @@ from experiments.post_training.atlas_v2.storage import ObjectStore
 
 QC_LEASE_TTL = 1800
 DEFAULT_QC_SAMPLE_SIZE = 100
+MAX_QC_UNAVAILABLE_SHARE = 0.05
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,7 @@ def run_qc_review(
             raise ValueError(f"qc_review for {source_id!r} requires a non-empty judge.model_id")
 
         judgment = judge.review_panel(panel)
-        if judgment.unavailable_count / len(panel) > 0.05:
+        if judgment.unavailable_count / len(panel) > MAX_QC_UNAVAILABLE_SHARE:
             raise ValueError(
                 f"qc_review for {source_id!r} exceeded 5% unavailable tolerance "
                 f"({judgment.unavailable_count}/{len(panel)})"
