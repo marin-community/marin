@@ -701,7 +701,8 @@ The same derivation sets the Daytona accounts from the selected sources'
 `environment_requirements`: a training source that needs a hosted machine
 enables `daytona` with `DAYTONA_RL_API_KEY`, an evaluation source with
 `DAYTONA_EVAL_API_KEY`. It also sets the session turn budget from the largest
-selected `TaskSpec.max_turns`, using the agentic allowance when a
-machine-running source declares none. A recipe setting that disagrees with what
-the sources need fails at launch, and a judge model with no served endpoint
-fails there too, before Iris allocates GPUs.
+`TaskSpec.max_turns` over all selected sources, using the agentic allowance when
+a machine-running source declares none; an explicit budget larger than the
+declared one stays, and a smaller one fails. A recipe that names a different
+judge endpoint or Daytona key than the sources need fails at launch, as does a
+judge model with no served endpoint, before Iris allocates GPUs.

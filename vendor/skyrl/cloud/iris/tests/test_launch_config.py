@@ -224,7 +224,7 @@ def _task_source(tmp_path: Path, tasks: tuple[str, ...], filename: str) -> dict:
             _plain_task,
             _image_task,
             {"evaluation_backend_options": {"daytona": {"api_key_env": "DAYTONA_EVAL_API_KEY"}}},
-            1,
+            128,
         ),
         (_plain_task, None, {}, 1),
         (_long_task, None, {}, 256),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
@@ -17,10 +18,13 @@ from shellbox.machine import Backend
 from taskcompendium.models import TaskSpec, judge_spec
 
 TASK_SPEC_COLUMN = "task_spec"
+REMOTE_JUDGE_SESSION = "remote_judge"
+FACTORY_ORDER = ("shellsim", "daytona", "docker", "local")
 
 # The standard judge for a source whose own judge is not servable is Together
-# GLM-5.3-Flash; experiments/evaluation/judge_config.py records the same endpoint
-# and credential for Marin's evaluation launches.
+# GLM-5.3-Flash. experiments/evaluation/judge_config.py records the same
+# endpoint and credential for Marin's evaluation launches; the launcher cannot
+# import that module, so this table is the launcher's single source.
 STANDARD_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 TOGETHER_BASE_URL = "https://api.together.ai/v1"
 TOGETHER_API_KEY_ENV = "TOGETHER_API_KEY"
@@ -31,18 +35,20 @@ JUDGE_ENDPOINTS: Mapping[str, RemoteJudgeSettings] = MappingProxyType(
     }
 )
 
-REMOTE_JUDGE_SESSION = "remote_judge"
-FACTORY_ORDER = ("shellsim", "daytona", "docker", "local")
 TRAINING_DAYTONA_ENV = ACCOUNT_KEY_ENVS[Account.RL]
 EVALUATION_DAYTONA_ENV = ACCOUNT_KEY_ENVS[Account.EVAL]
-# A source that omits its turn budget gets one turn, or the agentic allowance
-# when it needs a hosted machine and so can hold a multi-turn conversation.
 AGENTIC_SESSION_TURNS = 128
 SINGLE_TURN = 1
-SESSION_PATH = "task_spec.session"
-# A judged grader, a hosted machine requirement and an image all name themselves
-# in a spec; a row without these markers declares nothing this module derives.
+# A judged grader, a hosted machine and an image name themselves in a spec, so a
+# row without these markers cannot raise the session requirements above theirs.
 _REQUIREMENT_MARKERS = ("judge", "daytona", "docker")
+
+
+class SessionRole(StrEnum):
+    """Which session a selected task file feeds."""
+
+    TRAINING = "training"
+    EVALUATION = "evaluation"
 
 
 @dataclass(frozen=True)
@@ -56,21 +62,22 @@ class TaskRequirements:
     declared_turns: int | None = None
 
 
-def _task_files(inputs: Mapping[str, Any]) -> Iterator[tuple[bool, DirectoryDataSource]]:
-    """Yield each selected task file and whether it feeds evaluation sessions."""
-    for entry in inputs.get("train_data") or ():
-        source = data_source(entry)
-        if isinstance(source, DirectoryDataSource):
-            yield False, source
-    for entry in inputs.get("validation_data") or ():
-        source = data_source(entry)
-        if isinstance(source, DirectoryDataSource):
-            yield True, source
+def task_files(inputs: Mapping[str, Any]) -> Iterator[tuple[SessionRole, DirectoryDataSource]]:
+    """Yield each selected task file with the session it feeds."""
+    groups = (
+        ("train_data", SessionRole.TRAINING),
+        ("validation_data", SessionRole.EVALUATION),
+    )
+    for name, role in groups:
+        for entry in inputs.get(name) or ():
+            source = data_source(entry)
+            if isinstance(source, DirectoryDataSource):
+                yield role, source
     for sources in (inputs.get("evaluation_data") or {}).values():
         for entry in sources:
             source = data_source(entry)
             if isinstance(source, DirectoryDataSource):
-                yield True, source
+                yield SessionRole.EVALUATION, source
 
 
 def _selected_tasks(source: DirectoryDataSource) -> Iterator[TaskSpec]:
@@ -111,13 +118,14 @@ def read_task_requirements(inputs: Mapping[str, Any]) -> TaskRequirements:
     Sources are the ones the launch already names, so this adds no input: each
     row carries its TaskSpec, whose grader names a judge model, whose
     environment names the backend it needs, and whose turn budget bounds its
-    conversation.
+    conversation. Turn budgets and machine needs count for every selected file,
+    so an evaluation-only requirement still reaches the session.
     """
     judge_models: set[str] = set()
     training_machines = evaluation_machines = False
     max_turns = SINGLE_TURN
     declared_turns: int | None = None
-    for evaluation, source in _task_files(inputs):
+    for role, source in task_files(inputs):
         for task in _selected_tasks(source):
             judge = judge_spec(task.grader)
             if judge is not None:
@@ -128,13 +136,13 @@ def read_task_requirements(inputs: Mapping[str, Any]) -> TaskRequirements:
                     )
                 judge_models.add(model)
             needs_machine = _needs_machine(task)
-            if evaluation:
+            if role is SessionRole.EVALUATION:
                 evaluation_machines = evaluation_machines or needs_machine
             else:
                 training_machines = training_machines or needs_machine
-                max_turns = max(max_turns, _turn_budget(task))
-                if task.max_turns is not None:
-                    declared_turns = max(declared_turns or 0, task.max_turns)
+            max_turns = max(max_turns, _turn_budget(task))
+            if task.max_turns is not None:
+                declared_turns = max(declared_turns or 0, task.max_turns)
     return TaskRequirements(
         judge_models=frozenset(judge_models),
         training_machines=training_machines,
@@ -173,45 +181,55 @@ def _enabled_order(sessions: Mapping[str, Any]) -> list[str]:
     return [str(backend) for backend in order]
 
 
-def apply_task_requirements(sessions: dict[str, Any], requirements: TaskRequirements) -> None:
-    """Merge the derived requirements into environment.task_sessions in place.
-
-    An explicit setting that disagrees with the sources fails instead of being
-    overridden: the sources decide which endpoints and credentials the run needs.
-    """
+def _apply_judge_session(sessions: dict[str, Any], requirements: TaskRequirements) -> None:
+    """Set the judge endpoint, or reject one the sources cannot use."""
     judge = _judge_endpoint(requirements)
-    if judge is not None:
-        explicit = sessions.get(REMOTE_JUDGE_SESSION)
-        if explicit is None:
-            sessions[REMOTE_JUDGE_SESSION] = {"base_url": judge.base_url, "api_key_env": judge.api_key_env}
-        elif (explicit.get("base_url"), explicit.get("api_key_env")) != (judge.base_url, judge.api_key_env):
-            raise ValueError(
-                f"environment.task_sessions.remote_judge must be {{base_url: {judge.base_url}, "
-                f"api_key_env: {judge.api_key_env}}} for the selected judge-graded sources"
-            )
-    if requirements.training_machines:
-        sessions["factory_order"] = _enabled_order(sessions)
-        training = sessions.setdefault("daytona", {})
-        training.setdefault("api_key_env", TRAINING_DAYTONA_ENV)
-        if training["api_key_env"] != TRAINING_DAYTONA_ENV:
-            raise ValueError(
-                "environment.task_sessions.daytona.api_key_env must be "
-                f"{TRAINING_DAYTONA_ENV} for the selected training sources' machines"
-            )
-    if requirements.evaluation_machines:
-        sessions["factory_order"] = _enabled_order(sessions)
-        evaluation = sessions.setdefault("evaluation_backend_options", {}).setdefault("daytona", {})
-        evaluation.setdefault("api_key_env", EVALUATION_DAYTONA_ENV)
-        if evaluation["api_key_env"] != EVALUATION_DAYTONA_ENV:
-            raise ValueError(
-                "environment.task_sessions.evaluation_backend_options.daytona.api_key_env must be "
-                f"{EVALUATION_DAYTONA_ENV} for the selected evaluation sources' machines"
-            )
+    if judge is None:
+        return
+    explicit = sessions.get(REMOTE_JUDGE_SESSION)
+    if explicit is None:
+        sessions[REMOTE_JUDGE_SESSION] = {"base_url": judge.base_url, "api_key_env": judge.api_key_env}
+    elif (explicit.get("base_url"), explicit.get("api_key_env")) != (judge.base_url, judge.api_key_env):
+        raise ValueError(
+            f"environment.task_sessions.remote_judge must be {{base_url: {judge.base_url}, "
+            f"api_key_env: {judge.api_key_env}}} for the selected judge-graded sources"
+        )
+
+
+def _apply_training_machines(sessions: dict[str, Any]) -> None:
+    """Enable the hosted machine backend for rollouts on the RL account."""
+    sessions["factory_order"] = _enabled_order(sessions)
+    training = sessions.setdefault("daytona", {})
+    training.setdefault("api_key_env", TRAINING_DAYTONA_ENV)
+    if training["api_key_env"] != TRAINING_DAYTONA_ENV:
+        raise ValueError(
+            "environment.task_sessions.daytona.api_key_env must be "
+            f"{TRAINING_DAYTONA_ENV} for the selected training sources' machines"
+        )
+
+
+def _apply_evaluation_machines(sessions: dict[str, Any]) -> None:
+    """Enable the hosted machine backend for evaluation sessions on the evaluation account."""
+    sessions["factory_order"] = _enabled_order(sessions)
+    evaluation = sessions.setdefault("evaluation_backend_options", {}).setdefault("daytona", {})
+    evaluation.setdefault("api_key_env", EVALUATION_DAYTONA_ENV)
+    if evaluation["api_key_env"] != EVALUATION_DAYTONA_ENV:
+        raise ValueError(
+            "environment.task_sessions.evaluation_backend_options.daytona.api_key_env must be "
+            f"{EVALUATION_DAYTONA_ENV} for the selected evaluation sources' machines"
+        )
+
+
+def _apply_turn_budget(sessions: dict[str, Any], requirements: TaskRequirements) -> None:
+    """Set the session turn budget the sources imply.
+
+    A declared budget is a floor: a larger explicit value stands and a smaller
+    one fails. The composed one-turn default is replaced, because a single turn
+    cannot express a machine-running source's allowance.
+    """
     session = sessions.setdefault("task_spec", {}).setdefault("session", {})
     explicit_turns = session.get("max_turns")
     floor = requirements.declared_turns or SINGLE_TURN
-    # A declared budget is a floor; the implied allowance only replaces the
-    # composed one-turn default, so a preset may still choose a smaller budget.
     if explicit_turns not in (None, SINGLE_TURN) and explicit_turns < floor:
         raise ValueError(
             f"environment.task_sessions.task_spec.session.max_turns={explicit_turns} is below the "
@@ -221,3 +239,17 @@ def apply_task_requirements(sessions: dict[str, Any], requirements: TaskRequirem
         session["max_turns"] = requirements.max_turns
     else:
         session["max_turns"] = max(explicit_turns, floor)
+
+
+def apply_task_requirements(sessions: dict[str, Any], requirements: TaskRequirements) -> None:
+    """Merge the derived requirements into environment.task_sessions in place.
+
+    The sources decide which judge endpoint and Daytona credentials the run
+    needs, so a disagreeing explicit value fails instead of being overridden.
+    """
+    _apply_judge_session(sessions, requirements)
+    if requirements.training_machines:
+        _apply_training_machines(sessions)
+    if requirements.evaluation_machines:
+        _apply_evaluation_machines(sessions)
+    _apply_turn_budget(sessions, requirements)

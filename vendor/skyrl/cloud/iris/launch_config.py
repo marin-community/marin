@@ -68,10 +68,15 @@ from marinskyrl.resource_locator import is_cloud_uri, is_hugging_face_repo_id, j
 from marinskyrl.runtime_options import WeightSyncTransport
 from marinskyrl.task_sources import DirectoryDataSource, data_source
 from marinskyrl.agent_harnesses import AgentHarnessSettings
-from marinskyrl.task_requirements import TaskRequirements, apply_task_requirements, read_task_requirements
+from marinskyrl.task_requirements import (
+    REMOTE_JUDGE_SESSION,
+    TaskRequirements,
+    apply_task_requirements,
+    read_task_requirements,
+    task_files,
+)
 
 DEFAULT_DRAFT_MODEL_CACHE_TTL_DAYS = 14
-REMOTE_JUDGE_SESSION = "remote_judge"
 REMOTE_JUDGE_GRADER_KIND = "remote_judge"
 JUDGE_SESSION_FIELDS = "{base_url, api_key_env}"
 
@@ -429,24 +434,18 @@ def _validate_launch_family_pools(
 
 
 def _judged_task_source(inputs: dict[str, Any]) -> str | None:
-    """Name the first declared task file whose graders need a judge endpoint."""
+    """Name the first task file whose declared metadata needs a judge endpoint.
+
+    Derivation reads the rows themselves. This guard covers a selection whose
+    metadata says judge-graded while no row names a judge, as a packed TaskTrove
+    source does, so the launch still fails before Iris allocates GPUs.
+    """
     if inputs["data_kind"] != "tasks":
         return None
-    groups = [
-        ("inputs.train_data", inputs["train_data"]),
-        ("inputs.validation_data", inputs["validation_data"]),
-    ]
-    groups.extend(
-        (f"inputs.evaluation_data.{name}", sources) for name, sources in inputs.get("evaluation_data", {}).items()
-    )
-    for label, entries in groups:
-        for index, entry in enumerate(entries):
-            source = data_source(entry)
-            if not isinstance(source, DirectoryDataSource):
-                continue
-            counts = read_selection_grader_kind_counts(source.uri, source.relative_path)
-            if counts is not None and counts.get(REMOTE_JUDGE_GRADER_KIND):
-                return f"{label}[{index}] ({join_resource_path(source.uri, source.relative_path)})"
+    for role, source in task_files(inputs):
+        counts = read_selection_grader_kind_counts(source.uri, source.relative_path)
+        if counts is not None and counts.get(REMOTE_JUDGE_GRADER_KIND):
+            return f"inputs.{role.value} task file ({join_resource_path(source.uri, source.relative_path)})"
     return None
 
 
