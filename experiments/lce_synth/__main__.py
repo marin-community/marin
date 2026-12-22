@@ -148,10 +148,12 @@ def _load_checker(args: argparse.Namespace, decon_prefix: str) -> decon.DeconChe
 
 
 def _haystack_sources(args: argparse.Namespace, tasks: Sequence[build.ShardTask]) -> tuple[str, ...]:
-    """Longmino for the 256k band and the ranked book/PDF caches below it.
+    """The haystack sources for a job, by band unless overridden.
 
-    A job that spans several bands cannot pick one source set, so it uses the
-    default list; the production jobs are one band each.
+    The 256k band reads Longmino, shorter bands read the default ranked caches
+    (books, filings, CI logs, PDFs). ``--haystack-sources`` wins; a job that spans
+    several bands cannot pick one set and uses the defaults, so production jobs are
+    one band each.
     """
     if args.haystack_sources:
         return tuple(args.haystack_sources)

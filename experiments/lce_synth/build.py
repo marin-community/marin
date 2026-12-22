@@ -77,9 +77,10 @@ BAND_TOKENS: tuple[tuple[int, float], ...] = (
     (131_072, 10.0e9),
     (262_144, 6.0e9),
 )
-# Realized mean length is within ~1% of the target per band (smoke run). A 1%
-# headroom delivers at least the planned token total; the component is consumed
-# at a fixed token budget, so a small overshoot is wasted supply, not a defect.
+# Counts come from the target length because the assembler fills each sample to
+# its target and the band tolerance absorbs the drift. A 1% headroom delivers at
+# least the planned token total; the component is consumed at a fixed token
+# budget, so a small overshoot is wasted supply, not a defect.
 PLAN_HEADROOM = 1.01
 # Tokens of rendered text per written chunk. Small enough that a worker's rows and
 # parquet table fit in a few hundred MB, large enough to amortize a parquet file.
@@ -142,8 +143,9 @@ def component_plan(
 ) -> list[CellPlan]:
     """The component-C cells: family weights times band token budgets.
 
-    Counts are derived from the *target* length, which the smoke run showed to be
-    within ~1% of the realized mean on every band. ``headroom`` covers that drift.
+    The count for a cell is the band's token budget times the family's weight,
+    divided by the target length, because every sample is assembled to its target.
+    ``headroom`` covers the band tolerance's drift.
     """
     chosen = tuple(sorted(families or FAMILY_WEIGHTS))
     unknown = set(chosen) - set(FAMILY_WEIGHTS)
@@ -494,7 +496,7 @@ def stats_path(output_prefix: str, task: ShardTask, split: str) -> str:
     return prefix_join(shard_directory(output_prefix, task), f"{split}-{task.chunk_name}{STATS_SUFFIX}")
 
 
-def write_shard(result: ShardResult, output_prefix: str) -> str:
+def write_shard(result: ShardResult, output_prefix: str, *, preview: str) -> str:
     """Write one chunk's parquet, then its stats sidecar, under ``data/<family>/<bucket>/``."""
     task = result.task
     if result.stats is None:
@@ -505,7 +507,7 @@ def write_shard(result: ShardResult, output_prefix: str) -> str:
         pq.write_table(table, handle, compression="zstd")
     StoragePath(stats_path(output_prefix, task, result.split)).write_text(
         json.dumps(
-            {"stats": asdict(result.stats), "preview": preview_markdown(result), "file": target},
+            {"stats": asdict(result.stats), "preview": preview, "file": target},
             indent=2,
             sort_keys=True,
         )

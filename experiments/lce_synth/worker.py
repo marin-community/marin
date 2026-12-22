@@ -115,8 +115,9 @@ def run_shard(task: build.ShardTask, output_prefix: str) -> ShardReport:
         git_sha=state.git_sha,
         generated_at=dt.datetime.now(dt.UTC).isoformat(),
     )
+    preview = build.preview_markdown(result)
+    path = build.write_shard(result, output_prefix, preview=preview)
     if result.stats is None:
         raise RuntimeError(f"shard {task.chunk_name} produced no statistics")
-    path = build.write_shard(result, output_prefix)
     logger.info("wrote %s (%s samples, %s tokens)", path, len(result.rows), result.stats.tokens.total)
-    return ShardReport(path=path, stats=result.stats, preview=build.preview_markdown(result))
+    return ShardReport(path=path, stats=result.stats, preview=preview)

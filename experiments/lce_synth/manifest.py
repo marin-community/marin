@@ -5,8 +5,8 @@
 
 Aggregation reads only what the shards already wrote -- the per-cell manifests and
 five columns of every chunk -- and produces ``SUMMARY.json`` plus its Markdown
-rendering at the prefix root. The mix lane polls ``SUMMARY.json`` as the
-completion marker, so this is the one file a consumer needs to find.
+rendering at the prefix root. ``SUMMARY.json`` is the completion marker a consumer
+polls and the stable public schema; the per-cell manifests are internal.
 
 Nothing here generates data. The checks are hard failures: a cell whose chunks do
 not tile its index range, whose recorded token total disagrees with its columns, a
@@ -101,8 +101,8 @@ def assert_chunks_tile(cells: Sequence[build.CellManifest]) -> None:
 class CellSummary:
     """One cell in the run manifest, with exact distributions.
 
-    The fields are flat on purpose: ``SUMMARY.json`` is a published artifact the
-    mix lane reads, so its keys do not change when the internal cell manifest does.
+    The fields are flat on purpose: ``SUMMARY.json`` is a published artifact, so its
+    keys do not change when the internal cell manifest does.
     """
 
     family: str
