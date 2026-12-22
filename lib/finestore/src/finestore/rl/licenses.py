@@ -4,6 +4,7 @@
 """Canonical Marin license policy and revision-bound Atlas license receipts."""
 
 import fnmatch
+import re
 from datetime import datetime
 from enum import StrEnum
 
@@ -63,6 +64,30 @@ ALLOWED_LICENSES = DATA_LICENSES | frozenset(
 OPENMDW_LICENSE_PATTERN = "openmdw-[0-9].[0-9]"
 # Card ids that name a license a person must read: custom terms, or no stated terms.
 REVIEW_LICENSES = frozenset({"other", "unknown"})
+# The card id a named permissive license becomes when the terms it adds restrict it.
+OTHER_LICENSE_ID = "other"
+# The card id a readme uses for license text it could not identify.
+CUSTOM_LICENSE_ID = "custom"
+# Named permissive variants: a card's own name for a permissive base license whose
+# added terms grant at least the base license's permissions. The value is the base
+# card id. OpenAI's "Modified MIT" is the MIT grant plus a request to credit GPT-2
+# and an explicit statement that the notice need not accompany generated content.
+NAMED_PERMISSIVE_VARIANTS = {"modified-mit": "mit"}
+# A card's name for a listed license plus added terms: "<base>-with-<terms>".
+NAMED_VARIANT_SEPARATORS = ("-with-", "-plus-", "+")
+# Added terms that restrict a named permissive license: they reserve rights, carve a
+# use out, condition the grant, or defer to terms the card does not state. A clause
+# that only asks for a notice, attribution or copyright line is not restrictive.
+RESTRICTIVE_ADDED_TERMS = re.compile(
+    r"\bsubject to\b[^.]{0,120}\b(?:rights?|owned|reserves?|terms|licen[cs]es)\b"
+    r"|\breserv\w*\b[^.]{0,80}\b(?:rights?|terms)\b"
+    r"|\bexcept\b|\bexclud\w+\b|\bonly for\b|\bprohibit\w*\b|\bforbid\w*\b"
+    r"|\bnot (?:be )?(?:used|use|permitted|allowed|redistributed|commerciali[sz]ed)\b"
+    r"|\bnon[- ]?commercial\b|\bresearch[- ]only\b|\bno (?:derivatives?|commercial)\b"
+    r"|\bprovided that\b|\bon condition\b|\bso long as\b"
+    r"|\bmust comply\b|\bgoverned by\b",
+    re.IGNORECASE,
+)
 # The evidence kind that names the task's own license, not the dataset card's.
 TASK_LICENSE_FILE_KIND = "task_license_file"
 # The evidence kind that names an original upstream's license file at its exact pin.
@@ -95,9 +120,59 @@ def _one_license_verdict(card_id: str) -> LicenseVerdict:
         return LicenseVerdict.REJECTED
     if card_id in REVIEW_LICENSES:
         return LicenseVerdict.NEEDS_REVIEW
+    if card_id in NAMED_PERMISSIVE_VARIANTS:
+        return LicenseVerdict.ALLOWED
     if card_id in ALLOWED_LICENSES or fnmatch.fnmatchcase(card_id, OPENMDW_LICENSE_PATTERN):
         return LicenseVerdict.ALLOWED
     return LicenseVerdict.NEEDS_REVIEW
+
+
+def _listed_license_id(name: str) -> str | None:
+    for candidate in (name, f"{name}-1.0"):
+        if candidate in ALLOWED_LICENSES or fnmatch.fnmatchcase(candidate, OPENMDW_LICENSE_PATTERN):
+            return candidate
+    return None
+
+
+def _normalized_license_name(named_license: str) -> str:
+    return "-".join(named_license.strip().lower().split())
+
+
+def named_permissive_base(named_license: str) -> str | None:
+    """The listed permissive license a card's own license name rests on, or None.
+
+    A card that declares ``license: other`` may still name the license it applies
+    under ``license_name`` or in its readme, either as a known variant
+    ("Modified MIT") or as a listed license plus added terms
+    ("CC0 with an attribution notice").
+    """
+    name = _normalized_license_name(named_license)
+    variant = NAMED_PERMISSIVE_VARIANTS.get(name)
+    if variant is not None:
+        return variant
+    listed = _listed_license_id(name)
+    if listed is not None:
+        return listed
+    for separator in NAMED_VARIANT_SEPARATORS:
+        base, found, _ = name.partition(separator)
+        if found and (listed := _listed_license_id(base.strip("-"))) is not None:
+            return listed
+    return None
+
+
+def added_terms_restrict(named_license: str, added_terms: str) -> bool:
+    """Whether the terms a card adds to a named permissive license restrict that license.
+
+    The named license governs only when its added terms are a notice, attribution or
+    copyright obligation. Text that reserves rights, carves a use out, conditions the
+    grant, or defers to terms the card does not state keeps the card on custom terms.
+    """
+    if named_permissive_base(named_license) is None:
+        return False
+    name = _normalized_license_name(named_license)
+    if any(fragment in name for fragment in REJECTED_LICENSE_FRAGMENTS):
+        return True
+    return bool(RESTRICTIVE_ADDED_TERMS.search(added_terms))
 
 
 LICENSE_RESOLVER_VERSION = "atlas-license-v2"
@@ -129,6 +204,37 @@ class LicenseEvidence(BaseModel):
     quoted_lines: list[str] = Field(min_length=1)
     restrictive_terms: bool = False
     unidentified_third_party_terms: bool = False
+    named_license: str | None = None
+    """The license a card names when it declares `other`, such as `cc0-with-bytedance-notice`."""
+    added_terms: str | None = None
+    """The added terms the card attaches to `named_license`, verbatim."""
+
+
+def evidence_restricts(item: LicenseEvidence) -> bool:
+    """Whether an evidence item's own terms restrict the use it grants."""
+    if item.restrictive_terms:
+        return True
+    return item.named_license is not None and added_terms_restrict(item.named_license, item.added_terms or "")
+
+
+def evidence_license_ids(item: LicenseEvidence) -> tuple[str, ...]:
+    """The license ids an evidence item grants, after its named license's added terms.
+
+    A card that names a permissive license keeps that license only when its added
+    terms do not restrict it. A name that only adds terms over a listed license needs
+    those terms quoted before the resolver credits the license.
+    """
+    if item.named_license is None:
+        return tuple(item.license_ids)
+    if evidence_restricts(item):
+        return (OTHER_LICENSE_ID,)
+    base = named_permissive_base(item.named_license)
+    declared = {card_id.strip().lower() for card_id in item.license_ids} - {MISSING_LICENSE_ID}
+    if base is None or not declared <= {OTHER_LICENSE_ID, CUSTOM_LICENSE_ID}:
+        return tuple(item.license_ids)
+    if item.added_terms or _listed_license_id(_normalized_license_name(item.named_license)) is not None:
+        return (base,)
+    return tuple(item.license_ids)
 
 
 class LicenseDecisionKind(StrEnum):
@@ -277,12 +383,15 @@ class LicenseReceipt(BaseModel):
 
     @property
     def license_ids(self) -> tuple[str, ...]:
-        ids = {item for evidence in self.evidence for item in evidence.license_ids} - {MISSING_LICENSE_ID}
+        ids = {item for evidence in self.evidence for item in evidence_license_ids(evidence)} - {MISSING_LICENSE_ID}
         return tuple(sorted(ids)) or (MISSING_LICENSE_ID,)
 
     @property
     def classification(self) -> LicenseClass:
-        if any(item.restrictive_terms for item in self.evidence):
+        if any(evidence_restricts(item) for item in self.evidence):
+            return LicenseClass.RESTRICTED
+        lineage = self.lineage_receipt
+        if lineage is not None and lineage.upstream_verdict is LicenseVerdict.REJECTED:
             return LicenseClass.RESTRICTED
         licenses = self.license_ids
         verdict = license_verdict(licenses)
@@ -290,7 +399,8 @@ class LicenseReceipt(BaseModel):
             return LicenseClass.RESTRICTED
         if verdict is LicenseVerdict.ALLOWED:
             return LicenseClass.PERMISSIVE
-        lineage = self.lineage_receipt
+        if set(licenses) - {MISSING_LICENSE_ID}:
+            return LicenseClass.UNKNOWN
         if lineage is not None:
             return _CLASSES_BY_VERDICT[lineage.upstream_verdict]
         if licenses == (MISSING_LICENSE_ID,):
@@ -367,6 +477,7 @@ class LicenseCheckRule(StrEnum):
     MISSING = "F2"
     BANNED = "F3"
     LINEAGE_RESTRICTED = "F4"
+    ADDED_TERMS = "F5"
     CUSTOM = "E1"
     CONFLICT = "E2"
     THIRD_PARTY = "E3"
@@ -397,10 +508,13 @@ class LicenseCheck(BaseModel):
 def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> LicenseCheck:
     """Apply the dataset-level rules to the resolver's pinned primary evidence.
 
-    A row whose own card names no usable license follows its declared upstream
-    lineage: a permissive upstream permits the row, a restrictive upstream bans
-    it, and an unresolved upstream escalates to a person. A row with no lineage
-    and no card license escalates too; an absent card license never bans alone.
+    A named permissive license keeps its permissions only when the terms it adds do
+    not restrict it; restrictive added terms fail the row. A row whose own card names
+    no usable license follows its declared upstream lineage: a permissive upstream
+    permits the row, a restrictive one bans it, and an unresolved one escalates to a
+    person. A card's own custom terms escalate before any upstream is followed, so a
+    permissive upstream never overrides them. A row with no lineage and no card
+    license escalates too; an absent card license never bans alone.
     """
     if ban is not None:
         return LicenseCheck(
@@ -417,24 +531,39 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
         (
             item
             for item in evidence
-            if item.restrictive_terms or license_verdict(tuple(item.license_ids)) is LicenseVerdict.REJECTED
+            if evidence_restricts(item) or license_verdict(evidence_license_ids(item)) is LicenseVerdict.REJECTED
         ),
         None,
     )
     terms = next((item for item in evidence if item.unidentified_third_party_terms), None)
-    signals = [item for item in evidence if set(item.license_ids) - {MISSING_LICENSE_ID}]
-    permissive = [item for item in signals if license_verdict(tuple(item.license_ids)) is LicenseVerdict.ALLOWED]
-    unknown = [item for item in signals if license_verdict(tuple(item.license_ids)) is not LicenseVerdict.ALLOWED]
+    signals = [item for item in evidence if set(evidence_license_ids(item)) - {MISSING_LICENSE_ID}]
+    permissive = [item for item in signals if license_verdict(evidence_license_ids(item)) is LicenseVerdict.ALLOWED]
+    unknown = [item for item in signals if license_verdict(evidence_license_ids(item)) is not LicenseVerdict.ALLOWED]
     dataset_permissive = [item for item in permissive if item.kind != TASK_LICENSE_FILE_KIND]
+    dataset_unknown = [item for item in unknown if item.kind != TASK_LICENSE_FILE_KIND]
     lineage = receipt.lineage_receipt
     if restricted is not None:
-        verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.RESTRICTED, restricted
+        verdict = LicenseCheckVerdict.FAIL
+        rule = LicenseCheckRule.RESTRICTED
+        if restricted.named_license is not None and added_terms_restrict(
+            restricted.named_license, restricted.added_terms or ""
+        ):
+            rule = LicenseCheckRule.ADDED_TERMS
+        selected = restricted
     elif terms is not None:
         verdict, rule, selected = LicenseCheckVerdict.ESCALATE, LicenseCheckRule.THIRD_PARTY, terms
     elif dataset_permissive and unknown:
         verdict, rule, selected = LicenseCheckVerdict.ESCALATE, LicenseCheckRule.CONFLICT, unknown[0]
+    elif lineage is not None and lineage.upstream_verdict is LicenseVerdict.REJECTED:
+        verdict, rule, selected = (
+            LicenseCheckVerdict.FAIL,
+            LicenseCheckRule.LINEAGE_RESTRICTED,
+            lineage.upstream.declaration,
+        )
     elif dataset_permissive:
         verdict, rule, selected = LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE, dataset_permissive[0]
+    elif dataset_unknown:
+        verdict, rule, selected = LicenseCheckVerdict.ESCALATE, LicenseCheckRule.CUSTOM, dataset_unknown[0]
     elif lineage is not None:
         verdict, rule = _CHECKS_BY_UPSTREAM_VERDICT[lineage.upstream_verdict]
         selected = lineage.upstream.declaration

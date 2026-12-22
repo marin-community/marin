@@ -26,7 +26,9 @@ from finestore.rl.licenses import (
     LicenseEvidence,
     LicenseReceipt,
     LicenseSourcePin,
+    LicenseVerdict,
     check_license,
+    license_verdict,
     require_license,
 )
 from finestore.store import DataStore
@@ -147,6 +149,92 @@ def test_a_repackagers_own_noncommercial_license_overrides_a_permissive_upstream
     check = check_license(repackager)
     assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "RESTRICTED")
     assert repackager.classification is LicenseClass.RESTRICTED
+
+
+MULTI_SWE_CARD_ADDED_TERMS = (
+    "The dataset is licensed under CC0, subject to any intellectual property rights in the dataset owned by Bytedance. "
+    "The data is adapted from the listed open source projects; your use of that data must comply with their respective "
+    "licenses."
+)
+
+
+def test_a_permissive_license_with_a_notice_keeps_its_permissions():
+    """A card that names CC0 plus a notice obligation grants CC0."""
+    notice = evidence(
+        ("other",),
+        named_license="cc0-with-attribution-notice",
+        added_terms="CC0, with a notice to the original authors. Include the copyright notice with substantial copies.",
+        quoted_lines=["L4: license: other", "L8: license_name: cc0-with-attribution-notice"],
+    )
+    check = check_license(receipt([notice]))
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.PASS, "PERMISSIVE")
+    assert receipt([notice]).classification is LicenseClass.PERMISSIVE
+
+
+def test_a_permissive_license_with_reserved_rights_fails_on_its_added_terms():
+    """A card that names CC0 while reserving rights does not grant CC0."""
+    pinned = evidence(
+        ("cc0-1.0",),
+        named_license="cc0-with-bytedance-notice",
+        added_terms=MULTI_SWE_CARD_ADDED_TERMS,
+        quoted_lines=[
+            "L4: license: other",
+            "L8: license_name: cc0-with-bytedance-notice",
+            "L48: License mirrors upstream: ByteDance licenses the dataset under CC0, subject to any intellectual "
+            "property rights owned by ByteDance; the underlying repositories keep their own licenses.",
+        ],
+    )
+    check = check_license(receipt([pinned]))
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "ADDED_TERMS")
+    assert receipt([pinned]).classification is LicenseClass.RESTRICTED
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        require_license(receipt([pinned]), "nemotron_sft_v3/math_v2/medium", "math", "rev-1", "train", ban=None)
+
+
+def test_a_named_license_escalates_until_its_added_terms_are_quoted():
+    """A name that adds terms over a listed license is not credited without those terms."""
+    unnamed = evidence(
+        ("other",),
+        named_license="cc0-with-bytedance-notice",
+        quoted_lines=["L8: license_name: cc0-with-bytedance-notice"],
+    )
+    check = check_license(receipt([unnamed]))
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "CUSTOM")
+    assert receipt([unnamed]).classification is LicenseClass.UNKNOWN
+
+
+def test_a_named_license_that_reserves_a_commercial_use_is_rejected():
+    noncommercial = evidence(
+        ("other",),
+        named_license="cc0-with-noncommercial-terms",
+        added_terms="CC0 for non-commercial use only.",
+    )
+    check = check_license(receipt([noncommercial]))
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "ADDED_TERMS")
+    assert receipt([noncommercial]).classification is LicenseClass.RESTRICTED
+
+
+def test_a_named_permissive_variant_is_allowed_and_a_custom_license_escalates():
+    """ "Modified MIT" grants MIT; an unnamed custom license never follows a permissive upstream."""
+    modified_mit = evidence(
+        ("custom",),
+        kind="readme_license",
+        named_license="Modified MIT",
+        added_terms=(
+            "We only ask that you use GPT-2 responsibly and clearly indicate your content was created using GPT-2."
+        ),
+        quoted_lines=["L145: License: [Modified MIT](https://github.com/openai/gpt-2/blob/master/LICENSE)"],
+    )
+    allowed = receipt([evidence(("mit",)), modified_mit], lineage=upstream(("mit",)))
+    check = check_license(allowed)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.PASS, "PERMISSIVE")
+    assert allowed.classification is LicenseClass.PERMISSIVE
+    assert license_verdict(("modified-mit",)) is LicenseVerdict.ALLOWED
+
+    custom = receipt([evidence(("custom",), kind="readme_license")], lineage=upstream(("mit",)))
+    escalation = check_license(custom)
+    assert (escalation.verdict, escalation.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "CUSTOM")
+    assert custom.classification is LicenseClass.UNKNOWN
 
 
 def test_a_repackager_without_a_resolved_upstream_escalates_instead_of_banning():

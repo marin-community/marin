@@ -234,7 +234,17 @@ the upstream dataset or repository at an exact pin and the evidence read there.
 The license check then decides the row on that upstream: a permissive upstream
 permits it, a restrictive upstream bans it, and an unresolved upstream escalates
 to a person. A missing card license on its own never bans a source. A restrictive
-license the repackager itself declares still overrides a permissive upstream.
+license the repackager itself declares still overrides a permissive upstream, and
+a card that declares its own custom terms escalates before any upstream is
+followed.
+
+A card that declares `license: other` while naming a permissive license keeps that
+license only when the terms it adds are a notice, attribution or copyright
+obligation. Added terms that reserve rights, carve a use out, condition the grant,
+or defer to terms the card does not state leave the row on custom terms, and the
+check fails it (`F5`). A card whose readme names a permissive variant resolves
+through that variant: "Modified MIT" is the MIT grant plus a request to credit
+GPT-2, so it permits use.
 
 New runnable agentic sources must ingest TaskCompendium or Harbor task
 directories. Selection accepts MarinSkyRL's internal blend format only for the
