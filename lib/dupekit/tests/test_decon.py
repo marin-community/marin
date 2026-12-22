@@ -57,10 +57,10 @@ def test_decon_key_table_scan_batch_string_and_large_string():
     ]
     expected_chars = sum(len(d) for d in docs if d is not None)
     for arr_type in (pa.string(), pa.large_string(), pa.string_view()):
-        matched, long_rows, total_chars = table.scan_batch(pa.array(docs, type=arr_type), 20, 150)
-        assert matched == [(2, [0]), (3, [0])]
-        assert long_rows == [4]
-        assert total_chars == expected_chars
+        scan = table.scan_batch(pa.array(docs, type=arr_type), 20, 150)
+        assert scan.matched == [(2, [0]), (3, [0])]
+        assert scan.long_rows == [4]
+        assert scan.total_chars == expected_chars
 
 
 def test_decon_stream_with_offsets_matches_prefix_search():

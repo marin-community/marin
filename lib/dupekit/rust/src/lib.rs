@@ -9,12 +9,13 @@ mod ops;
 mod pipeline;
 
 use bloom::Bloom;
-use decon::DeconKeyTable;
+use decon::{DeconBatchScan, DeconKeyTable};
 use hashing::HashAlgorithm;
 
 #[pymodule]
 fn dupekit_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Bloom>()?;
+    m.add_class::<DeconBatchScan>()?;
     m.add_class::<DeconKeyTable>()?;
     m.add_class::<HashAlgorithm>()?;
     m.add("DEFAULT_HASH_ALGORITHM", hashing::DEFAULT_HASH_ALGO)?;

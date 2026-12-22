@@ -1,4 +1,4 @@
-use crate::hashing::HashAlgorithm;
+use crate::hashing::{HashAlgorithm, MAX_HEX_LEN};
 use arrow::array::{
     Array, ArrayRef, Int64Builder, LargeStringArray, ListBuilder, RecordBatch, StringArray,
     StringBuilder, StringViewArray, StructArray,
@@ -7,6 +7,9 @@ use arrow::compute::cast;
 use arrow::datatypes::{DataType, Field, Fields, Schema};
 use std::sync::Arc;
 
+const EST_PARAGRAPHS_PER_DOC: usize = 8;
+
+#[derive(Debug)]
 pub enum OpsError {
     InvalidInput(String),
     Runtime(String),
@@ -41,14 +44,14 @@ pub enum StringColumn {
 }
 
 impl StringColumn {
-    pub fn from_batch(batch: &RecordBatch, name: &str) -> Result<Self, String> {
+    pub fn from_batch(batch: &RecordBatch, name: &str) -> Result<Self, OpsError> {
         let col = batch
             .column_by_name(name)
-            .ok_or_else(|| format!("Column '{}' missing", name))?;
+            .ok_or_else(|| OpsError::InvalidInput(format!("Column '{}' missing", name)))?;
         Self::from_array(col, name)
     }
 
-    pub fn from_array(col: &ArrayRef, name: &str) -> Result<Self, String> {
+    pub fn from_array(col: &ArrayRef, name: &str) -> Result<Self, OpsError> {
         if let Some(arr) = col.as_any().downcast_ref::<StringArray>() {
             return Ok(Self::Utf8(arr.clone()));
         }
@@ -58,12 +61,15 @@ impl StringColumn {
         if let Some(arr) = col.as_any().downcast_ref::<StringViewArray>() {
             return Ok(Self::Utf8View(arr.clone()));
         }
-        let casted = cast(col, &DataType::Utf8)
-            .map_err(|e| format!("Failed to cast column '{}': {}", name, e))?;
+        let casted = cast(col, &DataType::Utf8).map_err(|e| {
+            OpsError::InvalidInput(format!("Failed to cast column '{}': {}", name, e))
+        })?;
         let arr = casted
             .as_any()
             .downcast_ref::<StringArray>()
-            .ok_or_else(|| format!("Column '{}' is not Utf8 after cast", name))?;
+            .ok_or_else(|| {
+                OpsError::InvalidInput(format!("Column '{}' is not Utf8 after cast", name))
+            })?;
         Ok(Self::Utf8(arr.clone()))
     }
 
@@ -85,7 +91,8 @@ impl StringColumn {
         }
     }
 
-    /// Approximate total UTF-8 byte length across all rows (for builder pre-allocation).
+    /// Backing buffer byte count used as a capacity hint for output string builders
+    /// (may overcount sliced arrays and excludes inline `Utf8View` strings of <= 12 bytes).
     pub fn approx_data_bytes(&self) -> usize {
         match self {
             Self::Utf8(arr) => arr.values().len(),
@@ -97,7 +104,7 @@ impl StringColumn {
 
 pub fn hash_array(col: &StringColumn, algo: &HashAlgorithm) -> Arc<StringArray> {
     let mut builder = StringBuilder::with_capacity(col.len(), col.len() * algo.hex_len());
-    let mut hex_buf = [0u8; 128];
+    let mut hex_buf = [0u8; MAX_HEX_LEN];
     for i in 0..col.len() {
         if let Some(text) = col.value(i) {
             builder.append_value(algo.hash_to_hex_buf(text.as_bytes(), &mut hex_buf));
@@ -112,7 +119,7 @@ pub fn add_column(
     batch: &RecordBatch,
     name: &str,
     col: Arc<dyn Array>,
-) -> Result<RecordBatch, String> {
+) -> Result<RecordBatch, OpsError> {
     let mut fields: Vec<Arc<Field>> = batch.schema().fields().iter().cloned().collect();
     fields.push(Arc::new(Field::new(name, col.data_type().clone(), true)));
 
@@ -120,7 +127,7 @@ pub fn add_column(
     columns.push(col);
 
     let schema = Arc::new(Schema::new(Fields::from(fields)));
-    RecordBatch::try_new(schema, columns).map_err(|e| e.to_string())
+    RecordBatch::try_new(schema, columns).map_err(|e| OpsError::Runtime(e.to_string()))
 }
 
 pub fn select_columns(batch: &RecordBatch, columns: &[String]) -> Result<RecordBatch, OpsError> {
@@ -138,28 +145,32 @@ pub fn split_paragraphs(
     text_col: &StringColumn,
     id_col: &StringColumn,
 ) -> (Arc<StringArray>, Arc<StructArray>, Arc<StringArray>) {
-    let est_paras = text_col.len().saturating_mul(8);
+    let est_paras = text_col.len().saturating_mul(EST_PARAGRAPHS_PER_DOC);
     let mut para_text_builder =
         StringBuilder::with_capacity(est_paras, text_col.approx_data_bytes());
     let mut span_builder = ListBuilder::with_capacity(
         Int64Builder::with_capacity(est_paras.saturating_mul(2)),
         est_paras,
     );
-    let mut doc_id_builder =
-        StringBuilder::with_capacity(est_paras, id_col.approx_data_bytes().saturating_mul(8));
+    let mut doc_id_builder = StringBuilder::with_capacity(
+        est_paras,
+        id_col
+            .approx_data_bytes()
+            .saturating_mul(EST_PARAGRAPHS_PER_DOC),
+    );
 
     for i in 0..text_col.len() {
         let Some(text) = text_col.value(i) else {
             continue;
         };
-        let doc_id = id_col.value(i).unwrap_or("");
+        let doc_id = id_col.value(i);
 
         for span in split_paragraphs_str(text) {
             if !span.text.is_empty() {
                 para_text_builder.append_value(span.text);
                 span_builder.values().append_slice(&[span.start, span.end]);
                 span_builder.append(true);
-                doc_id_builder.append_value(doc_id);
+                doc_id_builder.append_option(doc_id);
             }
         }
     }
@@ -209,11 +220,13 @@ mod tests {
             Some("alpha\n\nbeta"),
             None,
             Some("gamma"),
+            Some("delta"),
         ]));
         let ids: ArrayRef = Arc::new(StringViewArray::from(vec![
             Some("d0"),
             Some("d1"),
             Some("d2"),
+            None,
         ]));
         let (paras, spans, doc_ids) = split_paragraphs(
             &StringColumn::from_array(&texts, "text").unwrap(),
@@ -221,9 +234,11 @@ mod tests {
         );
 
         let para_vec: Vec<&str> = (0..paras.len()).map(|i| paras.value(i)).collect();
-        let id_vec: Vec<&str> = (0..doc_ids.len()).map(|i| doc_ids.value(i)).collect();
-        assert_eq!(para_vec, vec!["alpha", "beta", "gamma"]);
-        assert_eq!(id_vec, vec!["d0", "d0", "d2"]);
-        assert_eq!(spans.len(), 3);
+        let id_vec: Vec<Option<&str>> = (0..doc_ids.len())
+            .map(|i| doc_ids.is_valid(i).then(|| doc_ids.value(i)))
+            .collect();
+        assert_eq!(para_vec, vec!["alpha", "beta", "gamma", "delta"]);
+        assert_eq!(id_vec, vec![Some("d0"), Some("d0"), Some("d2"), None]);
+        assert_eq!(spans.len(), 4);
     }
 }

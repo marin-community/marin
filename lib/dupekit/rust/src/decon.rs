@@ -1,6 +1,5 @@
-use arrow::array::{
-    Array, ArrayData, LargeStringArray, StringArray, StringViewArray, UInt32Array, UInt64Array,
-};
+use crate::ops::StringColumn;
+use arrow::array::{Array, ArrayData, UInt32Array, UInt64Array};
 use arrow::pyarrow::PyArrowType;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -182,11 +181,8 @@ fn is_ascii_boundary(b: u8) -> bool {
 }
 
 /// Stream every normalized character code point (`u32`) of `text` to `emit`:
-/// NFKC fold, strip LaTeX `\\[a-zA-Z]+`, lowercase, keep Unicode General Category `L*` and `N*`
-/// (matches Python `re.compile(r"[\W_]+")` in `marin.datakit.decon_keys.text_stream`).
-///
-/// Splits non-ASCII documents at ASCII whitespace/punctuation boundaries (excluding `\`) so
-/// pure-ASCII words inside mostly-English Unicode documents stay on the zero-allocation byte path.
+/// Emit normalized stream code points matching `marin.datakit.decon_keys.text_stream`
+/// (NFKC fold, strip LaTeX `\\[a-zA-Z]+`, lowercase, keep Unicode General Category `L*` and `N*`).
 #[inline]
 fn for_each_stream_code<F: FnMut(u32)>(text: &str, mut emit: F) {
     let bytes = text.as_bytes();
@@ -195,10 +191,11 @@ fn for_each_stream_code<F: FnMut(u32)>(text: &str, mut emit: F) {
         return;
     }
 
+    // Split at ASCII separators (excluding `\`) so ASCII runs inside Unicode documents
+    // stay on the zero-allocation byte path.
     let mut scratch = String::new();
     let mut i = 0;
     while i < bytes.len() {
-        // Skip ASCII boundary separators directly.
         while i < bytes.len() && is_ascii_boundary(bytes[i]) {
             i += 1;
         }
@@ -270,26 +267,15 @@ fn preceded_by_tex_backslash(prefix: &[(char, u32)]) -> bool {
     false
 }
 
-/// Emit stream chars and exact 1-based source char offsets for a non-ASCII slice in O(L) time,
-/// tracking each source character index through NFKC decomposition, canonical ordering,
-/// canonical composition, LaTeX stripping, and lowercasing.
-fn emit_unicode_with_offsets(
-    text: &str,
-    base_char: u32,
-    decomposed: &mut Vec<(char, u32)>,
-    composed: &mut Vec<(char, u32)>,
-    folded: &mut String,
-    stream: &mut String,
-    offsets: &mut Vec<u32>,
-) {
-    // 1. Compatible decomposition (NFKD) tagged with 1-based source char offset.
+fn decompose_nfkd_with_offsets(text: &str, base_char: u32, decomposed: &mut Vec<(char, u32)>) {
     decomposed.clear();
     for (idx, ch) in text.chars().enumerate() {
         let src_offset = base_char + idx as u32 + 1;
         decompose_compatible(ch, |d| decomposed.push((d, src_offset)));
     }
+}
 
-    // 2. Canonical ordering of combining-mark runs (ccc > 0).
+fn canonical_reorder_and_compose(decomposed: &mut [(char, u32)], composed: &mut Vec<(char, u32)>) {
     let mut i = 0;
     while i < decomposed.len() {
         if canonical_combining_class(decomposed[i].0) == 0 {
@@ -305,7 +291,6 @@ fn emit_unicode_with_offsets(
         }
     }
 
-    // 3. Canonical composition (NFKC), preserving the starter's source offset.
     composed.clear();
     let mut last_starter: Option<usize> = None;
     let mut last_ccc: u8 = 0;
@@ -334,8 +319,11 @@ fn emit_unicode_with_offsets(
         }
         composed.push((ch, src_offset));
     }
+}
 
-    // 4. Strip LaTeX `\\[a-zA-Z]+` in-place (replace with space for word boundaries).
+/// Replace LaTeX `\\[a-zA-Z]+` runs in place with a space and report whether Greek capital
+/// sigma (`Σ`) remains in `composed`.
+fn strip_latex_commands(composed: &mut Vec<(char, u32)>) -> bool {
     let mut write = 0;
     let mut read = 0;
     let mut has_sigma = false;
@@ -356,8 +344,16 @@ fn emit_unicode_with_offsets(
         }
     }
     composed.truncate(write);
+    has_sigma
+}
 
-    // 5. Lowercase and emit stream chars with exact 1-based source offsets.
+fn emit_lowercased_stream(
+    composed: &[(char, u32)],
+    has_sigma: bool,
+    folded: &mut String,
+    stream: &mut String,
+    offsets: &mut Vec<u32>,
+) {
     if !has_sigma {
         for &(ch, src_offset) in composed.iter() {
             for lc in ch.to_lowercase() {
@@ -370,9 +366,9 @@ fn emit_unicode_with_offsets(
         return;
     }
 
-    // Context-sensitive lowercasing when Greek capital sigma (`Σ`) is present.
-    // Every `char::to_lowercase()` matches `str::to_lowercase()` in length (including `İ` -> `i\u0307`
-    // and `Σ` -> `σ`/`ς`), so stepping `folded.to_lowercase()` in lockstep preserves exact offsets.
+    // Greek capital sigma (`Σ`) lowercases context-sensitively (`σ` vs final `ς`). Every
+    // `char::to_lowercase()` matches `str::to_lowercase()` in char count, so stepping
+    // `folded.to_lowercase()` in lockstep preserves exact source offsets.
     folded.clear();
     for &(ch, _) in composed.iter() {
         folded.push(ch);
@@ -392,9 +388,24 @@ fn emit_unicode_with_offsets(
     }
 }
 
+/// Emit stream chars and exact 1-based source char offsets for a non-ASCII slice.
+fn emit_unicode_with_offsets(
+    text: &str,
+    base_char: u32,
+    decomposed: &mut Vec<(char, u32)>,
+    composed: &mut Vec<(char, u32)>,
+    folded: &mut String,
+    stream: &mut String,
+    offsets: &mut Vec<u32>,
+) {
+    decompose_nfkd_with_offsets(text, base_char, decomposed);
+    canonical_reorder_and_compose(decomposed, composed);
+    let has_sigma = strip_latex_commands(composed);
+    emit_lowercased_stream(composed, has_sigma, folded, stream, offsets);
+}
+
 /// Compute `text_stream(text)` and, for every character position `p` of that stream, the smallest
 /// prefix length `k` of `text` (in Python `str` code points) such that `len(text_stream(text[:k])) > p`.
-/// Runs in strict O(L) linear time with no worst-case fallback.
 #[pyfunction]
 pub fn decon_stream_with_offsets(py: Python<'_>, text: &str) -> (String, PyArrowType<ArrayData>) {
     let (stream, offsets) = py.detach(|| stream_with_offsets_impl(text));
@@ -672,15 +683,17 @@ impl DeconKeyTable {
         hits
     }
 
-    fn scan_str_iter<'a, I>(&self, rows: I, width: usize, max_doc_chars: Option<usize>) -> BatchScan
-    where
-        I: Iterator<Item = Option<&'a str>>,
-    {
+    fn scan_string_column(
+        &self,
+        col: &StringColumn,
+        width: usize,
+        max_doc_chars: Option<usize>,
+    ) -> DeconBatchScan {
         let mut matched = Vec::new();
         let mut long_rows = Vec::new();
         let mut total_chars = 0usize;
-        for (row, maybe_text) in rows.enumerate() {
-            let Some(text) = maybe_text else {
+        for row in 0..col.len() {
+            let Some(text) = col.value(row) else {
                 continue;
             };
             let char_len = if text.is_ascii() {
@@ -698,11 +711,24 @@ impl DeconKeyTable {
                 matched.push((row, hits));
             }
         }
-        (matched, long_rows, total_chars)
+        DeconBatchScan {
+            matched,
+            long_rows,
+            total_chars,
+        }
     }
 }
 
-type BatchScan = (Vec<(usize, Vec<usize>)>, Vec<usize>, usize);
+/// Result of scanning an Arrow string array against a `DeconKeyTable`.
+#[pyclass(module = "dupekit", get_all)]
+pub struct DeconBatchScan {
+    /// `(row_index, matched_key_indices)` for non-oversized rows matching >= 1 key.
+    pub matched: Vec<(usize, Vec<usize>)>,
+    /// Row indices whose character length exceeds `max_doc_chars` (skipped from scan).
+    pub long_rows: Vec<usize>,
+    /// Sum of Unicode scalar lengths across all non-null rows.
+    pub total_chars: usize,
+}
 
 #[pymethods]
 impl DeconKeyTable {
@@ -773,12 +799,7 @@ impl DeconKeyTable {
         }))
     }
 
-    /// Scan an Arrow StringArray, LargeStringArray, or StringViewArray in one GIL-released pass.
-    ///
-    /// Returns `(matched, long_rows, total_chars)`:
-    /// - `matched`: `(row_index, matched_key_indices)` for non-oversized rows matching >= 1 key.
-    /// - `long_rows`: row indices whose character length exceeds `max_doc_chars` (skipped from scan).
-    /// - `total_chars`: sum of Unicode scalar lengths across all non-null rows.
+    /// Scan an Arrow string column in one GIL-released pass.
     #[pyo3(signature = (texts, width = WINDOW, max_doc_chars = None))]
     fn scan_batch(
         &self,
@@ -786,23 +807,13 @@ impl DeconKeyTable {
         texts: PyArrowType<ArrayData>,
         width: usize,
         max_doc_chars: Option<usize>,
-    ) -> PyResult<BatchScan> {
+    ) -> PyResult<DeconBatchScan> {
         if width == 0 {
             return Err(PyValueError::new_err("width must be positive"));
         }
         let array = arrow::array::make_array(texts.0);
-        if let Some(arr) = array.as_any().downcast_ref::<StringArray>() {
-            return Ok(py.detach(|| self.scan_str_iter(arr.iter(), width, max_doc_chars)));
-        }
-        if let Some(arr) = array.as_any().downcast_ref::<LargeStringArray>() {
-            return Ok(py.detach(|| self.scan_str_iter(arr.iter(), width, max_doc_chars)));
-        }
-        if let Some(arr) = array.as_any().downcast_ref::<StringViewArray>() {
-            return Ok(py.detach(|| self.scan_str_iter(arr.iter(), width, max_doc_chars)));
-        }
-        Err(PyValueError::new_err(
-            "texts must be a StringArray, LargeStringArray, or StringViewArray",
-        ))
+        let col = StringColumn::from_array(&array, "texts")?;
+        Ok(py.detach(|| self.scan_string_column(&col, width, max_doc_chars)))
     }
 }
 

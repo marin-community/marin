@@ -1,4 +1,4 @@
-use crate::ops::StringColumn;
+use crate::ops::{OpsError, StringColumn};
 use arrow::array::{Array, ListArray, ListBuilder, StringArray, StringBuilder, UInt64Builder};
 use rand::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
@@ -145,9 +145,11 @@ pub fn compute_minhash(
     num_perms: usize,
     ngram_size: usize,
     seed: u64,
-) -> Result<Arc<dyn Array>, String> {
+) -> Result<Arc<dyn Array>, OpsError> {
     if ngram_size == 0 {
-        return Err("ngram_size must be positive".to_string());
+        return Err(OpsError::InvalidInput(
+            "ngram_size must be positive".to_string(),
+        ));
     }
     let coeffs = permutation_coefficients(num_perms, seed);
 
@@ -242,12 +244,13 @@ fn collect_unique_shingle_hashes(
     }
 }
 
-/// Evaluate all permutations over unique shingle hashes, keeping 4 accumulators and
-/// 4 coefficients in registers per inner pass over `hashes`.
+/// Evaluate all permutations over unique shingle hashes into `signature`.
 fn compute_signature(hashes: &[u64], coeffs: &[u128], signature: &mut [u64]) {
     let (coeff_chunks, coeff_rem) = coeffs.as_chunks::<4>();
     let (sig_chunks, sig_rem) = signature.as_chunks_mut::<4>();
 
+    // Process 4 permutations per pass over `hashes` so the accumulators and coefficients
+    // stay in registers and each shingle hash is loaded once per 4-wide block.
     for (&[c0, c1, c2, c3], s) in coeff_chunks.iter().zip(sig_chunks.iter_mut()) {
         let (mut s0, mut s1, mut s2, mut s3) = (u64::MAX, u64::MAX, u64::MAX, u64::MAX);
         for &h in hashes {
@@ -269,17 +272,19 @@ fn compute_signature(hashes: &[u64], coeffs: &[u128], signature: &mut [u64]) {
     }
 }
 
-pub fn compute_lsh(input_col: &dyn Array, num_bands: usize) -> Result<Arc<dyn Array>, String> {
+pub fn compute_lsh(input_col: &dyn Array, num_bands: usize) -> Result<Arc<dyn Array>, OpsError> {
     let list_arr = input_col
         .as_any()
         .downcast_ref::<ListArray>()
-        .ok_or_else(|| "Input to MinHashLSH must be a ListArray of UInt64".to_string())?;
+        .ok_or_else(|| {
+            OpsError::InvalidInput("Input to MinHashLSH must be a ListArray of UInt64".to_string())
+        })?;
 
     let values_arr = list_arr
         .values()
         .as_any()
         .downcast_ref::<arrow::array::UInt64Array>()
-        .ok_or_else(|| "Inner array must be UInt64".to_string())?;
+        .ok_or_else(|| OpsError::InvalidInput("Inner array must be UInt64".to_string()))?;
 
     let out_values_builder = UInt64Builder::with_capacity(list_arr.len() * num_bands);
     let mut out_list_builder = ListBuilder::new(out_values_builder);
@@ -301,10 +306,10 @@ pub fn compute_lsh(input_col: &dyn Array, num_bands: usize) -> Result<Arc<dyn Ar
         }
 
         if !sig_len.is_multiple_of(num_bands) {
-            return Err(format!(
+            return Err(OpsError::InvalidInput(format!(
                 "Signature length {} is not divisible by num_bands {}",
                 sig_len, num_bands
-            ));
+            )));
         }
 
         let rows_per_band = sig_len / num_bands;

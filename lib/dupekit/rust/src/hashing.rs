@@ -5,6 +5,9 @@ use xxhash_rust::xxh3;
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
+/// Maximum hex-encoded digest length across all `HashAlgorithm` variants (Blake2b-512 = 64 bytes).
+pub const MAX_HEX_LEN: usize = 128;
+
 #[inline]
 fn encode_hex_lower<'a>(bytes: &[u8], out: &'a mut [u8]) -> &'a str {
     let mut j = 0;
@@ -32,7 +35,7 @@ impl HashAlgorithm {
     #[inline]
     pub const fn hex_len(&self) -> usize {
         match self {
-            HashAlgorithm::Blake2b => 128,
+            HashAlgorithm::Blake2b => MAX_HEX_LEN,
             HashAlgorithm::Xxh3_128 => 32,
             HashAlgorithm::Xxh3_64 => 16,
         }
@@ -40,7 +43,7 @@ impl HashAlgorithm {
 
     /// Hash `input` and write lowercase hex into `buf` without heap allocation.
     #[inline]
-    pub fn hash_to_hex_buf<'a>(&self, input: &[u8], buf: &'a mut [u8; 128]) -> &'a str {
+    pub fn hash_to_hex_buf<'a>(&self, input: &[u8], buf: &'a mut [u8; MAX_HEX_LEN]) -> &'a str {
         match self {
             HashAlgorithm::Blake2b => {
                 let mut hasher = Blake2b512::new();
@@ -93,7 +96,7 @@ mod tests {
 
     #[test]
     fn hex_buf_matches_known_vectors_and_format_macros() {
-        let mut buf = [0u8; 128];
+        let mut buf = [0u8; MAX_HEX_LEN];
 
         let h64 = HashAlgorithm::Xxh3_64.hash_to_hex_buf(b"hello", &mut buf);
         assert_eq!(h64, format!("{:016x}", xxh3::xxh3_64(b"hello")));
