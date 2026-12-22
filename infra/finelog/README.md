@@ -15,7 +15,7 @@ PersistentVolumeClaim. The `<config.name>-env` Kubernetes Secret (for example,
 Export the CoreWeave S3 Pulumi backend environment and `PULUMI_CONFIG_PASSPHRASE`
 (see [CoreWeave operations](../../docs/ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3)),
 authenticate to GHCR, and select the target cluster explicitly (`marin-cw` for the
-hub, or `cw-us-east-02a` / `cw-rno2a` / `cw-us-east-08a` / `cw-us-west-01a` for regional senders):
+hub, or `cw-us-east-02a` / `cw-rno2a` / `cw-us-east-08a` for regional senders):
 
 ```bash
 uv sync --all-packages --extra deploy
