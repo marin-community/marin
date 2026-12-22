@@ -33,9 +33,8 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams
 
 from experiments.post_training.task_curation.environment import Environment
-from experiments.post_training.task_curation.judges import JUDGE_TIERS
+from experiments.post_training.task_curation.judges import MEDIUM_JUDGE
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.reviewer_spec import JudgeTier
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 HERE = Path(__file__).parent
@@ -65,6 +64,8 @@ SOURCES = {
 }
 NATIVE_MODULE_PATH = "experiments/post_training/task_curation/datasets"
 FORMAT_MODULE = "nemotron_ultra/scorers/skyrl_gym/envs/nemotron_ultra/format_verification.py"
+ABSTENTION_PROMPT = "nemotron_ultra/scorers/skyrl_gym/envs/nemotron_ultra/abstention_prompt.txt"
+"""The Gym abstention prompt main's Ultra scorers already vendor at this revision."""
 SCORER_PACKAGE_PATHS = (
     "experiments",
     "experiments/post_training",
@@ -154,7 +155,7 @@ def convert_native(row: RawRow, context: ConversionContext) -> TaskSpec | Import
             return source_defect("missing_abstention_target", "Native semantic QA requires its question and target")
         config.update(family="abstention", question=question, answer=answer)
         judge = replace(
-            JUDGE_TIERS[JudgeTier.MEDIUM],
+            MEDIUM_JUDGE,
             question=question,
             references=(answer,),
             sampling=JudgeSamplingParams(temperature=0.0),
@@ -193,12 +194,10 @@ def convert_native(row: RawRow, context: ConversionContext) -> TaskSpec | Import
             f"{NATIVE_MODULE_PATH}/qa_abstention_native.py", (HERE / "qa_abstention_native.py").read_bytes()
         ),
         inline_resource(f"{NATIVE_MODULE_PATH}/{FORMAT_MODULE}", (HERE / FORMAT_MODULE).read_bytes()),
-        inline_resource(
-            f"{NATIVE_MODULE_PATH}/qa_abstention_prompt.txt", (HERE / "qa_abstention_prompt.txt").read_bytes()
-        ),
+        inline_resource(f"{NATIVE_MODULE_PATH}/{ABSTENTION_PROMPT}", (HERE / ABSTENTION_PROMPT).read_bytes()),
         inline_resource("config.json", json.dumps(config, ensure_ascii=False).encode()),
         inline_resource("source-row.json", json.dumps(native, ensure_ascii=False).encode()),
-        inline_resource("GYM-LICENSE", (HERE / "qa_formatting_gym_LICENSE").read_bytes()),
+        inline_resource("GYM-LICENSE", (HERE / "nemotron_gym_LICENSE").read_bytes()),
     )
     task = conversation_task(row, events=request.context.events, package=GraderPackage(grader, resources))
     return task.model_copy(update={"tags": ("train", "native-qa-formatting"), "labels": {"gym_revision": GYM_REVISION}})

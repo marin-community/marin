@@ -26,9 +26,8 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, Normali
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import RUBRIC_CHECKLIST, JudgeSamplingParams
 
-from experiments.post_training.task_curation.judges import JUDGE_TIERS
+from experiments.post_training.task_curation.judges import MEDIUM_JUDGE
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.reviewer_spec import JudgeTier
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 REPO = "ScienceOne-AI/S1-DeepResearch-15k"
@@ -87,7 +86,7 @@ SERVED_NOTES = (
 def _reference_judge(answer: str):
     """The closed-ended contract: the dataset-authored reference answer is the judge's gold."""
     return replace(
-        JUDGE_TIERS[JudgeTier.MEDIUM],
+        MEDIUM_JUDGE,
         question=REFERENCE_JUDGE_QUESTION,
         references=(answer,),
         sampling=JudgeSamplingParams(temperature=0.0),
@@ -98,7 +97,7 @@ def _reference_judge(answer: str):
 def _checklist_judge():
     """The one open-ended contract: prompt-only research-quality checklist, no references."""
     return replace(
-        JUDGE_TIERS[JudgeTier.MEDIUM],
+        MEDIUM_JUDGE,
         rubric=RUBRIC_CHECKLIST,
         criteria=CHECKLIST_CRITERIA,
         context="conversation.json",
@@ -107,7 +106,6 @@ def _checklist_judge():
         system_prompt="",
         prompt_template="",
         label_scores={},
-        exact_gate=False,
     )
 
 

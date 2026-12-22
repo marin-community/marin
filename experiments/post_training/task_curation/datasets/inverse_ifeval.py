@@ -32,9 +32,8 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import EmptyOutputPolicy
 
 from experiments.post_training.task_curation.environment import Environment
-from experiments.post_training.task_curation.judges import JUDGE_TIERS
+from experiments.post_training.task_curation.judges import MEDIUM_JUDGE
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.reviewer_spec import JudgeTier
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 HERE = Path(__file__).parent
@@ -121,7 +120,7 @@ def convert_inverse(row: RawRow, context: ConversionContext) -> TaskSpec | Impor
             )
         identifiers.add(check["uid"])
     judge = replace(
-        JUDGE_TIERS[JudgeTier.MEDIUM],
+        MEDIUM_JUDGE,
         references=("Evaluate each original private check independently; all expected verdicts must match.",),
         max_completion_tokens=10000,
     )
@@ -150,7 +149,7 @@ def convert_inverse(row: RawRow, context: ConversionContext) -> TaskSpec | Impor
             ).encode(),
         ),
         inline_resource("source-row.json", json.dumps(native, ensure_ascii=False).encode()),
-        inline_resource("GYM-LICENSE", (HERE / "inverse_ifeval_gym_LICENSE").read_bytes()),
+        inline_resource("GYM-LICENSE", (HERE / "nemotron_gym_LICENSE").read_bytes()),
     )
     task = conversation_task(
         row, events=(TextMessage(role="user", content=messages[0]["content"]),), package=GraderPackage(grader, resources)

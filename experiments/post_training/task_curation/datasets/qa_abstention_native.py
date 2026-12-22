@@ -9,7 +9,7 @@
 import re
 from pathlib import Path
 
-_DEFAULT_JUDGE_PROMPT_TEMPLATE = Path(__file__).with_name("qa_abstention_prompt.txt").read_text().removesuffix("\n")
+_DEFAULT_JUDGE_PROMPT_TEMPLATE = Path(__file__).with_name("abstention_prompt.txt").read_text().removesuffix("\n")
 
 
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL)

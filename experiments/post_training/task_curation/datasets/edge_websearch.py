@@ -23,9 +23,8 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, Normali
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import RUBRIC_CHECKLIST
 
-from experiments.post_training.task_curation.judges import JUDGE_TIERS
+from experiments.post_training.task_curation.judges import MEDIUM_JUDGE
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.reviewer_spec import JudgeTier
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 REPO = "yatin-superintelligence/Edge-Agent-Reasoning-WebSearch-260K"
@@ -361,7 +360,7 @@ def convert_plan(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
         TextMessage(role="user", content=native["user_prompt"]),
     )
     spec = replace(
-        JUDGE_TIERS[JudgeTier.MEDIUM],
+        MEDIUM_JUDGE,
         rubric=RUBRIC_CHECKLIST,
         criteria=CRITERIA,
         context="conversation.json",
@@ -370,7 +369,6 @@ def convert_plan(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
         system_prompt="",
         prompt_template="",
         label_scores={},
-        exact_gate=False,
     )
     package = verifyit_package(
         spec,

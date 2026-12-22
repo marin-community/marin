@@ -23,9 +23,8 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import RUBRIC_CHECKLIST
 
-from experiments.post_training.task_curation.judges import JUDGE_TIERS
+from experiments.post_training.task_curation.judges import MEDIUM_JUDGE
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
-from experiments.post_training.task_curation.reviewer_spec import JudgeTier
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 REPO = "nvidia/Nemotron-System-User-Instruction-Hierarchy-v1"
@@ -71,7 +70,7 @@ def convert_hierarchy(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
         TextMessage(role="user", content=native["user_query"]),
     )
     spec = replace(
-        JUDGE_TIERS[JudgeTier.MEDIUM],
+        MEDIUM_JUDGE,
         rubric=RUBRIC_CHECKLIST,
         criteria=tuple(entry["criterion"] for entry in entries),
         context=CONTEXT_FILE,

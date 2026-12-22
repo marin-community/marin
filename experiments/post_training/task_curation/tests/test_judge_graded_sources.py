@@ -36,8 +36,6 @@ from experiments.post_training.task_curation.datasets import (
     qa_formatting,
     s1_deepresearch,
 )
-from experiments.post_training.task_curation.judges import JUDGE_TIERS
-from experiments.post_training.task_curation.reviewer_spec import JudgeTier
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 from experiments.post_training.task_curation.tests.conversion import FIXTURE_GRADER_ENVIRONMENT
 
@@ -77,11 +75,6 @@ def test_the_seven_ported_sources_publish_the_served_identity():
         assert source.declaration.status == "Available"
         assert (source.config.name, source.config.version) == (recipe, version)
         assert source.name in runnable
-
-
-def test_every_judge_tier_is_registered():
-    """A tier without a contract is not a name a source can bind."""
-    assert set(JUDGE_TIERS) == set(JudgeTier)
 
 
 def _row(data, *, row="fixture.jsonl:0") -> RawRow:
