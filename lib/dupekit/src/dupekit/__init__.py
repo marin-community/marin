@@ -20,7 +20,6 @@ try:
     from dupekit_native import *  # noqa: F403
     from dupekit_native import (
         Bloom,
-        DeconKeyTable,
         Document,
         HashAlgorithm,
         Transformation,

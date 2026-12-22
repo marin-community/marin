@@ -5,9 +5,12 @@ use arrow::array::{
 };
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Field, Fields, Schema};
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
-use pyo3::prelude::*;
 use std::sync::Arc;
+
+pub enum OpsError {
+    InvalidInput(String),
+    Runtime(String),
+}
 
 pub struct SubSpan<'a> {
     pub text: &'a str,
@@ -38,14 +41,14 @@ pub enum StringColumn {
 }
 
 impl StringColumn {
-    pub fn from_batch(batch: &RecordBatch, name: &str) -> PyResult<Self> {
+    pub fn from_batch(batch: &RecordBatch, name: &str) -> Result<Self, String> {
         let col = batch
             .column_by_name(name)
-            .ok_or_else(|| PyValueError::new_err(format!("Column '{}' missing", name)))?;
+            .ok_or_else(|| format!("Column '{}' missing", name))?;
         Self::from_array(col, name)
     }
 
-    pub fn from_array(col: &ArrayRef, name: &str) -> PyResult<Self> {
+    pub fn from_array(col: &ArrayRef, name: &str) -> Result<Self, String> {
         if let Some(arr) = col.as_any().downcast_ref::<StringArray>() {
             return Ok(Self::Utf8(arr.clone()));
         }
@@ -55,15 +58,12 @@ impl StringColumn {
         if let Some(arr) = col.as_any().downcast_ref::<StringViewArray>() {
             return Ok(Self::Utf8View(arr.clone()));
         }
-        let casted = cast(col, &DataType::Utf8).map_err(|e| {
-            PyValueError::new_err(format!("Failed to cast column '{}': {}", name, e))
-        })?;
+        let casted = cast(col, &DataType::Utf8)
+            .map_err(|e| format!("Failed to cast column '{}': {}", name, e))?;
         let arr = casted
             .as_any()
             .downcast_ref::<StringArray>()
-            .ok_or_else(|| {
-                PyValueError::new_err(format!("Column '{}' is not Utf8 after cast", name))
-            })?;
+            .ok_or_else(|| format!("Column '{}' is not Utf8 after cast", name))?;
         Ok(Self::Utf8(arr.clone()))
     }
 
@@ -95,7 +95,7 @@ impl StringColumn {
     }
 }
 
-pub fn hash_array(col: &StringColumn, algo: &HashAlgorithm) -> PyResult<Arc<StringArray>> {
+pub fn hash_array(col: &StringColumn, algo: &HashAlgorithm) -> Arc<StringArray> {
     let mut builder = StringBuilder::with_capacity(col.len(), col.len() * algo.hex_len());
     let mut hex_buf = [0u8; 128];
     for i in 0..col.len() {
@@ -105,10 +105,14 @@ pub fn hash_array(col: &StringColumn, algo: &HashAlgorithm) -> PyResult<Arc<Stri
             builder.append_null();
         }
     }
-    Ok(Arc::new(builder.finish()))
+    Arc::new(builder.finish())
 }
 
-pub fn add_column(batch: &RecordBatch, name: &str, col: Arc<dyn Array>) -> PyResult<RecordBatch> {
+pub fn add_column(
+    batch: &RecordBatch,
+    name: &str,
+    col: Arc<dyn Array>,
+) -> Result<RecordBatch, String> {
     let mut fields: Vec<Arc<Field>> = batch.schema().fields().iter().cloned().collect();
     fields.push(Arc::new(Field::new(name, col.data_type().clone(), true)));
 
@@ -116,24 +120,24 @@ pub fn add_column(batch: &RecordBatch, name: &str, col: Arc<dyn Array>) -> PyRes
     columns.push(col);
 
     let schema = Arc::new(Schema::new(Fields::from(fields)));
-    RecordBatch::try_new(schema, columns).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    RecordBatch::try_new(schema, columns).map_err(|e| e.to_string())
 }
 
-pub fn select_columns(batch: &RecordBatch, columns: &[String]) -> PyResult<RecordBatch> {
+pub fn select_columns(batch: &RecordBatch, columns: &[String]) -> Result<RecordBatch, OpsError> {
     let indices: Vec<usize> = columns
         .iter()
         .map(|name| batch.schema().index_of(name))
         .collect::<Result<_, _>>()
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(|e| OpsError::InvalidInput(e.to_string()))?;
     batch
         .project(&indices)
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        .map_err(|e| OpsError::Runtime(e.to_string()))
 }
 
 pub fn split_paragraphs(
     text_col: &StringColumn,
     id_col: &StringColumn,
-) -> PyResult<(Arc<StringArray>, Arc<StructArray>, Arc<StringArray>)> {
+) -> (Arc<StringArray>, Arc<StructArray>, Arc<StringArray>) {
     let est_paras = text_col.len().saturating_mul(8);
     let mut para_text_builder =
         StringBuilder::with_capacity(est_paras, text_col.approx_data_bytes());
@@ -166,11 +170,11 @@ pub fn split_paragraphs(
         span_array,
     )]);
 
-    Ok((
+    (
         Arc::new(para_text_builder.finish()),
         Arc::new(span_struct),
         Arc::new(doc_id_builder.finish()),
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -189,12 +193,9 @@ mod tests {
             HashAlgorithm::Xxh3_64,
             HashAlgorithm::Blake2b,
         ] {
-            let expected =
-                hash_array(&StringColumn::from_array(&a_utf8, "t").unwrap(), &algo).unwrap();
-            let got_large =
-                hash_array(&StringColumn::from_array(&a_large, "t").unwrap(), &algo).unwrap();
-            let got_view =
-                hash_array(&StringColumn::from_array(&a_view, "t").unwrap(), &algo).unwrap();
+            let expected = hash_array(&StringColumn::from_array(&a_utf8, "t").unwrap(), &algo);
+            let got_large = hash_array(&StringColumn::from_array(&a_large, "t").unwrap(), &algo);
+            let got_view = hash_array(&StringColumn::from_array(&a_view, "t").unwrap(), &algo);
             assert_eq!(expected.as_ref(), got_large.as_ref());
             assert_eq!(expected.as_ref(), got_view.as_ref());
             assert!(expected.is_null(1));
@@ -217,8 +218,7 @@ mod tests {
         let (paras, spans, doc_ids) = split_paragraphs(
             &StringColumn::from_array(&texts, "text").unwrap(),
             &StringColumn::from_array(&ids, "id").unwrap(),
-        )
-        .unwrap();
+        );
 
         let para_vec: Vec<&str> = (0..paras.len()).map(|i| paras.value(i)).collect();
         let id_vec: Vec<&str> = (0..doc_ids.len()).map(|i| doc_ids.value(i)).collect();

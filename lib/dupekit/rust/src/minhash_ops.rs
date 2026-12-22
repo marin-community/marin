@@ -1,7 +1,5 @@
 use crate::ops::StringColumn;
 use arrow::array::{Array, ListArray, ListBuilder, StringArray, StringBuilder, UInt64Builder};
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 use rand::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 use std::sync::Arc;
@@ -12,7 +10,7 @@ use xxhash_rust::xxh3;
 /// 2. Remove ASCII punctuation
 /// 3. Collapse whitespace runs to a single space
 /// 4. Trim
-pub fn clean_text(col: &StringColumn) -> PyResult<Arc<StringArray>> {
+pub fn clean_text(col: &StringColumn) -> Arc<StringArray> {
     let mut builder = StringBuilder::with_capacity(col.len(), col.approx_data_bytes());
     let mut cleaned = String::new();
 
@@ -27,7 +25,7 @@ pub fn clean_text(col: &StringColumn) -> PyResult<Arc<StringArray>> {
         builder.append_value(&cleaned);
     }
 
-    Ok(Arc::new(builder.finish()))
+    Arc::new(builder.finish())
 }
 
 fn clean_into(text: &str, cleaned: &mut String) {
@@ -147,9 +145,9 @@ pub fn compute_minhash(
     num_perms: usize,
     ngram_size: usize,
     seed: u64,
-) -> PyResult<Arc<dyn Array>> {
+) -> Result<Arc<dyn Array>, String> {
     if ngram_size == 0 {
-        return Err(PyValueError::new_err("ngram_size must be positive"));
+        return Err("ngram_size must be positive".to_string());
     }
     let coeffs = permutation_coefficients(num_perms, seed);
 
@@ -247,11 +245,10 @@ fn collect_unique_shingle_hashes(
 /// Evaluate all permutations over unique shingle hashes, keeping 4 accumulators and
 /// 4 coefficients in registers per inner pass over `hashes`.
 fn compute_signature(hashes: &[u64], coeffs: &[u128], signature: &mut [u64]) {
-    let mut coeff_chunks = coeffs.chunks_exact(4);
-    let mut sig_chunks = signature.chunks_exact_mut(4);
+    let (coeff_chunks, coeff_rem) = coeffs.as_chunks::<4>();
+    let (sig_chunks, sig_rem) = signature.as_chunks_mut::<4>();
 
-    for (c, s) in coeff_chunks.by_ref().zip(sig_chunks.by_ref()) {
-        let (c0, c1, c2, c3) = (c[0], c[1], c[2], c[3]);
+    for (&[c0, c1, c2, c3], s) in coeff_chunks.iter().zip(sig_chunks.iter_mut()) {
         let (mut s0, mut s1, mut s2, mut s3) = (u64::MAX, u64::MAX, u64::MAX, u64::MAX);
         for &h in hashes {
             let h = h as u128;
@@ -260,17 +257,10 @@ fn compute_signature(hashes: &[u64], coeffs: &[u128], signature: &mut [u64]) {
             s2 = s2.min((h.wrapping_mul(c2) >> 64) as u64);
             s3 = s3.min((h.wrapping_mul(c3) >> 64) as u64);
         }
-        s[0] = s0;
-        s[1] = s1;
-        s[2] = s2;
-        s[3] = s3;
+        *s = [s0, s1, s2, s3];
     }
 
-    for (&coeff, sig_val) in coeff_chunks
-        .remainder()
-        .iter()
-        .zip(sig_chunks.into_remainder())
-    {
+    for (&coeff, sig_val) in coeff_rem.iter().zip(sig_rem.iter_mut()) {
         let mut s = u64::MAX;
         for &h in hashes {
             s = s.min(((h as u128).wrapping_mul(coeff) >> 64) as u64);
@@ -279,19 +269,17 @@ fn compute_signature(hashes: &[u64], coeffs: &[u128], signature: &mut [u64]) {
     }
 }
 
-pub fn compute_lsh(input_col: &dyn Array, num_bands: usize) -> PyResult<Arc<dyn Array>> {
+pub fn compute_lsh(input_col: &dyn Array, num_bands: usize) -> Result<Arc<dyn Array>, String> {
     let list_arr = input_col
         .as_any()
         .downcast_ref::<ListArray>()
-        .ok_or_else(|| {
-            PyValueError::new_err("Input to MinHashLSH must be a ListArray of UInt64")
-        })?;
+        .ok_or_else(|| "Input to MinHashLSH must be a ListArray of UInt64".to_string())?;
 
     let values_arr = list_arr
         .values()
         .as_any()
         .downcast_ref::<arrow::array::UInt64Array>()
-        .ok_or_else(|| PyValueError::new_err("Inner array must be UInt64"))?;
+        .ok_or_else(|| "Inner array must be UInt64".to_string())?;
 
     let out_values_builder = UInt64Builder::with_capacity(list_arr.len() * num_bands);
     let mut out_list_builder = ListBuilder::new(out_values_builder);
@@ -313,10 +301,10 @@ pub fn compute_lsh(input_col: &dyn Array, num_bands: usize) -> PyResult<Arc<dyn 
         }
 
         if !sig_len.is_multiple_of(num_bands) {
-            return Err(PyValueError::new_err(format!(
+            return Err(format!(
                 "Signature length {} is not divisible by num_bands {}",
                 sig_len, num_bands
-            )));
+            ));
         }
 
         let rows_per_band = sig_len / num_bands;
@@ -408,7 +396,7 @@ mod tests {
             Some(cases[5]),
             Some(cases[6]),
         ]));
-        let out = clean_text(&arr).unwrap();
+        let out = clean_text(&arr);
         assert!(out.is_null(1));
         for (row, &input) in [0, 2, 3, 4, 5, 6, 7].iter().zip(cases.iter()) {
             assert_eq!(
@@ -478,7 +466,7 @@ mod tests {
             .as_any()
             .downcast_ref::<UInt64Array>()
             .unwrap();
-        for (band_idx, chunk) in sig_vals.values().chunks_exact(4).enumerate() {
+        for (band_idx, chunk) in sig_vals.values().as_chunks::<4>().0.iter().enumerate() {
             let bytes: Vec<u8> = chunk.iter().flat_map(|w| w.to_ne_bytes()).collect();
             assert_eq!(buckets.value(band_idx), xxh3::xxh3_64(&bytes));
         }

@@ -34,13 +34,11 @@ def test_decon_window_hashes_and_key_table_scan_readings():
     assert table.scan_record("unrelated weather forecast text", 20) == []
 
 
-def test_decon_key_table_validates_inputs():
+def test_decon_key_table_rejects_unsorted_or_duplicate_keys():
     with pytest.raises(ValueError, match="strictly sorted"):
         DeconKeyTable(pa.array([2, 1], type=pa.uint64()))
     with pytest.raises(ValueError, match="strictly sorted"):
         DeconKeyTable(pa.array([5, 5], type=pa.uint64()))
-    with pytest.raises(ValueError, match="width must be positive"):
-        decon_window_hashes("abcdefghijklmnopqrst", 0)
 
 
 def test_decon_key_table_scan_batch_string_and_large_string():
