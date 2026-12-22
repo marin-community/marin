@@ -28,14 +28,9 @@ import levanter.tracker
 from levanter.callbacks import ProgressEvent, StepInfo, progress_event_scope
 from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
-from levanter.data.text.examples import (
-    GrugLmExample,
-    LabeledLmExample,
-    LossLabelSpec,
-    named_lm_example_from_grug,
-    named_lm_example_from_labeled,
-)
-from levanter.models.lm_model import LmExample, LmHeadModel
+from levanter.data.text.examples import GrugLmExample, LabeledLmExample, LossLabelSpec
+from levanter.data.text.named_examples import named_lm_example_from_grug, named_lm_example_from_labeled
+from levanter.models.lm_model import ArrayLmLoss, LmExample, LmHeadModel
 from levanter.models.loss import next_token_ids
 from levanter.tokenizers import MarinTokenizer
 from levanter.utils.hf_utils import byte_length_of_token
@@ -223,17 +218,20 @@ def _ensure_named_lm_example(batch: LmEvalExample, *, EvalBatch: hax.Axis, model
     raise ValueError(f"GrugLmExample tokens must be rank-1 or rank-2 for eval, got rank={batch.tokens.ndim}")
 
 
-def _default_lm_eval_loss_fn(
+def lm_eval_loss(
     model: LmHeadModel,
     batch: LmEvalExample,
     *,
     EvalBatch: hax.Axis,
     mp: jmp.Policy | None,
 ) -> LossFnOutput:
+    """Compute per-position losses for tagged evaluation in the model's compute precision."""
     model = inference_mode(model, True)
-    named_batch = _ensure_named_lm_example(batch, EvalBatch=EvalBatch, model_pos=model.Pos)
     if mp is not None:
         model = mp.cast_to_compute(model)
+    if isinstance(batch, GrugLmExample) and isinstance(model, ArrayLmLoss):
+        return model.raw_eval_loss(batch)
+    named_batch = _ensure_named_lm_example(batch, EvalBatch=EvalBatch, model_pos=model.Pos)
     per_pos_loss = model.compute_next_token_loss(named_batch, reduction=None, reduction_axis=()).array
     per_pos_weight = named_batch.loss_weight.array
     per_pos_token_id = next_token_ids(model.Pos.name, named_batch.tokens).array
@@ -322,7 +320,7 @@ def cb_tagged_lm_evaluate(
     if loss_fn is None:
 
         def loss_fn(model: LmHeadModel, batch: LmEvalExample) -> LossFnOutput:
-            return _default_lm_eval_loss_fn(model, batch, EvalBatch=EvalBatch, mp=mp)
+            return lm_eval_loss(model, batch, EvalBatch=EvalBatch, mp=mp)
 
     evaluator = TaggedEvaluator(
         EvalBatch=EvalBatch,
