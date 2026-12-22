@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import pyarrow.parquet as pq
+from finestore.rl.run_records import run_records_root
+from finestore.store import ReadView
 from rigging.filesystem.storage_path import StoragePath
 from transformers import AutoTokenizer
 
@@ -244,14 +246,176 @@ def audit_jsonl(
     }
 
 
+def _extract_from_messages(messages: Any, tokenizer: Any | None) -> tuple[list[int] | None, str | None]:
+    """Extract exact vLLM ``response_token_ids`` and text from ``RolloutConversation.messages``."""
+    if isinstance(messages, str):
+        try:
+            messages = json.loads(messages)
+        except json.JSONDecodeError:
+            return (list(tokenizer.encode(messages, add_special_tokens=False)) if tokenizer else None), messages
+    if not isinstance(messages, list):
+        return None, None
+    token_chunks: list[int] = []
+    text_chunks: list[str] = []
+    has_token_ids = False
+    for entry in messages:
+        if not isinstance(entry, dict):
+            continue
+        generation = entry.get("generation")
+        if isinstance(generation, dict):
+            tids = generation.get("response_token_ids")
+            if isinstance(tids, list) and tids:
+                token_chunks.extend(int(x) for x in tids)
+                has_token_ids = True
+            rtext = generation.get("response_text")
+            if isinstance(rtext, str) and rtext:
+                text_chunks.append(rtext)
+        inner = entry.get("message")
+        if isinstance(inner, dict) and str(inner.get("role") or "").lower() == "assistant":
+            content = inner.get("content")
+            if isinstance(content, str) and content:
+                text_chunks.append(content)
+    text = "\n".join(text_chunks) if text_chunks else None
+    if has_token_ids:
+        return token_chunks, text
+    if text is not None and tokenizer is not None:
+        return list(tokenizer.encode(text, add_special_tokens=False)), text
+    return None, text
+
+
+def _grade_passed(grades: Any) -> bool:
+    if isinstance(grades, str):
+        try:
+            grades = json.loads(grades)
+        except json.JSONDecodeError:
+            return False
+    if isinstance(grades, list):
+        for g in grades:
+            if isinstance(g, dict):
+                if g.get("passed") is True:
+                    return True
+                score = g.get("score")
+                if isinstance(score, (int, float)) and float(score) >= 0.99:
+                    return True
+    if isinstance(grades, dict):
+        if grades.get("passed") is True:
+            return True
+        score = grades.get("score")
+        if isinstance(score, (int, float)) and float(score) >= 0.99:
+            return True
+    return False
+
+
+def audit_run_records(
+    export_root: str,
+    *,
+    domain_map: dict[str, str],
+    tokenizer: Any | None = None,
+    attempt_id: str | None = None,
+    expected_counts: dict[str, dict[str, int]] | None = None,
+) -> list[dict[str, Any]]:
+    """Audit evaluation rollouts in a SkyRL Finestore ``export_root`` grouped by (attempt, step, evaluation)."""
+    view = ReadView(run_records_root(export_root))
+    conv_by_rollout: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in view.iter_rows("rollout_conversations"):
+        if attempt_id and row.get("attempt_id") != attempt_id:
+            continue
+        conv_by_rollout[str(row["rollout_id"])].append(row)
+
+    grouped: dict[tuple[str, int, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in view.iter_rows("rollout_attempts"):
+        aid = str(row.get("attempt_id") or "")
+        if attempt_id and aid != attempt_id:
+            continue
+        evaluation = row.get("evaluation")
+        if not evaluation:
+            continue
+        step = int(row.get("evaluation_step") if row.get("evaluation_step") is not None else row.get("policy_step") or 0)
+        grouped[(aid, step, str(evaluation))].append(row)
+
+    results: list[dict[str, Any]] = []
+    for (aid, step, evaluation), rows in sorted(grouped.items()):
+        budget = 32768 if "32k" in evaluation.lower() else 16384
+        max_period = budget // MINIMUM_OCCURRENCES
+        overall = DomainMetrics()
+        by_domain: dict[str, DomainMetrics] = defaultdict(DomainMetrics)
+        seen_by_domain: Counter[str] = Counter()
+        for row in rows:
+            tid = str(row.get("task_id") or "")
+            domain = domain_map.get(tid, "all")
+            seen_by_domain[domain] += 1
+            buckets = (overall, by_domain[domain])
+            for bucket in buckets:
+                bucket.total += 1
+            convs = sorted(
+                conv_by_rollout.get(str(row["rollout_id"]), ()),
+                key=lambda c: int(c.get("conversation_index") or 0),
+            )
+            token_ids: list[int] | None = None
+            text: str | None = None
+            if convs:
+                token_ids, text = _extract_from_messages(convs[-1].get("messages"), tokenizer)
+            if token_ids is None or row.get("failure") is not None:
+                for bucket in buckets:
+                    bucket.unassessed += 1
+            else:
+                if exact_tail_loop(token_ids, max_period_tokens=max_period, tail_tokens=budget) is not None:
+                    for bucket in buckets:
+                        bucket.tail_loops += 1
+                if text is not None and has_five_word_tail_loop(text):
+                    for bucket in buckets:
+                        bucket.shingle_loops += 1
+            if str(row.get("stop_reason") or "").lower() == "length":
+                for bucket in buckets:
+                    bucket.length_stops += 1
+            if _grade_passed(row.get("grades")):
+                for bucket in buckets:
+                    bucket.passes += 1
+
+        # Add any missing cohort tasks (dropped/unattempted) as unassessed in #9691 conservative UB!
+        eval_key = "panel32k" if "32k" in evaluation.lower() else "math16k"
+        if expected_counts and eval_key in expected_counts:
+            for domain, expected_n in expected_counts[eval_key].items():
+                missing = max(0, expected_n - seen_by_domain[domain])
+                if missing:
+                    for bucket in (overall, by_domain[domain]):
+                        bucket.total += missing
+                        bucket.unassessed += missing
+
+        results.append(
+            {
+                "attempt_id": aid,
+                "step": step,
+                "evaluation": evaluation,
+                "budget": budget,
+                "max_period_tokens": max_period,
+                "overall": overall.to_dict(),
+                "by_domain": {k: v.to_dict() for k, v in sorted(by_domain.items())},
+                "all_domains_pass_9691": all(v.meets_9691_gate for v in by_domain.values()) and overall.total > 0,
+            }
+        )
+    return results
+
+
+def _load_expected_counts(cohort_parquets: list[str]) -> dict[str, dict[str, int]]:
+    counts: dict[str, dict[str, int]] = {}
+    for uri in cohort_parquets:
+        key = "panel32k" if "panel32k" in uri.lower() else "math16k"
+        with StoragePath(uri).open("rb") as handle:
+            table = pq.read_table(handle, columns=["family"])
+        counts[key] = dict(Counter(str(r["family"]) for r in table.to_pylist()))
+    return counts
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--export-root", required=True, help="S3 or local exports root containing dumped_evals/")
+    parser.add_argument("--export-root", required=True, help="S3 or local exports root (run_dir/exports)")
     parser.add_argument(
         "--cohort-parquet", action="append", default=[], help="Cohort parquet(s) for task_id->family map"
     )
+    parser.add_argument("--attempt-id", default=None, help="Optional attempt_id filter")
     parser.add_argument(
-        "--budget", type=int, default=None, help="Override budget (default: 32768 if '32k' in filename else 16384)"
+        "--budget", type=int, default=None, help="Override budget for legacy JSONL mode (default: 32768 if '32k')"
     )
     parser.add_argument(
         "--no-tokenizer", action="store_true", help="Skip loading HF tokenizer if response_token_ids are present"
@@ -259,17 +423,18 @@ def main() -> int:
     args = parser.parse_args()
 
     domain_map = _load_domain_map(args.cohort_parquet)
+    expected_counts = _load_expected_counts(args.cohort_parquet)
     tokenizer = None
     if not args.no_tokenizer:
         tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
 
-    root = StoragePath(args.export_root.rstrip("/")) / "dumped_evals"
-    files = sorted(str(p) for p in root.glob("**/*.jsonl"))
-    results = []
-    for uri in files:
-        lower = uri.lower()
-        budget = args.budget if args.budget is not None else (32768 if "32k" in lower else 16384)
-        results.append(audit_jsonl(uri, budget=budget, domain_map=domain_map, tokenizer=tokenizer))
+    results = audit_run_records(
+        args.export_root,
+        domain_map=domain_map,
+        tokenizer=tokenizer,
+        attempt_id=args.attempt_id,
+        expected_counts=expected_counts,
+    )
     print(json.dumps(results, indent=2))
     return 0
 
