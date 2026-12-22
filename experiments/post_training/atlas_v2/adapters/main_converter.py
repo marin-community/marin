@@ -66,6 +66,7 @@ from experiments.post_training.task_curation.pipeline import (
     placement,
     planned_lock_url,
 )
+from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN, PrebuiltCohort
 from experiments.post_training.task_curation.source import RlDataSource
 
 
@@ -199,6 +200,49 @@ def convert_raw_rows_with_main_recipe(
     )
 
 
+def convert_prebuilt_cohort_rows(
+    *,
+    source: RlDataSource[Any],
+    rows: Sequence[Mapping[str, Any]],
+) -> ConversionResult:
+    """Convert prebuilt TaskCompendium cohort rows (column ``task_spec``) into Atlas TaskSpecs."""
+    cohort = source.config
+    if not isinstance(cohort, PrebuiltCohort):
+        raise ValueError(f"Expected PrebuiltCohort for {source.info.id!r}, got {type(cohort).__name__}")
+    tasks: list[TaskSpec] = []
+    intended_use = source.intended_use.value
+    for row in rows:
+        raw_spec = row.get(TASK_SPEC_COLUMN)
+        if isinstance(raw_spec, str):
+            tc_spec = TaskCompendiumSpec.model_validate_json(raw_spec)
+        elif isinstance(raw_spec, Mapping):
+            tc_spec = TaskCompendiumSpec.model_validate(raw_spec)
+        else:
+            raise ValueError(f"PrebuiltCohort row missing {TASK_SPEC_COLUMN!r} for {source.info.id!r}")
+        grader_type = _classify_grader_type(tc_spec)
+        golden = reference_reply(tc_spec)
+        tasks.append(
+            TaskSpec(
+                task_id=tc_spec.id,
+                prompt=_extract_prompt_text(tc_spec),
+                reference_solution=golden.event.content if isinstance(golden, Reply) else None,
+                grader_type=grader_type,
+                grader_config={
+                    TASKCOMPENDIUM_SPEC_KEY: tc_spec.model_dump(mode="json"),
+                    "recipe_name": cohort.name,
+                    "recipe_version": cohort.version,
+                },
+                intended_use=intended_use,
+                has_golden_control=golden is not None,
+                metadata={
+                    "source_id": source.info.id,
+                    "dataset": cohort.repo,
+                },
+            )
+        )
+    return ConversionResult(tasks=tasks, raw_rows=len(rows), rejection_reasons={})
+
+
 class MainRecipeRowConverter:
     """Convert registered sources from their task-curation recipes."""
 
@@ -214,7 +258,11 @@ class MainRecipeRowConverter:
         stage_commit_sha: str,
     ) -> ConversionResult | None:
         raw_source = self._raw_sources.get(source.source_id)
-        if raw_source is None or _unwrap_curation_recipe(raw_source.config) is None:
+        if raw_source is None:
+            return None
+        if isinstance(raw_source.config, PrebuiltCohort):
+            return convert_prebuilt_cohort_rows(source=raw_source, rows=raw_rows)
+        if _unwrap_curation_recipe(raw_source.config) is None:
             return None
         return convert_raw_rows_with_main_recipe(
             source=raw_source,
