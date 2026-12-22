@@ -316,7 +316,7 @@ def _bake_calibforge_init_deps(tc_spec: TaskCompendiumSpec) -> tuple[TaskCompend
     df_res = df_files[df_idx]
     df_text = base64.b64decode(df_res.source.content_base64).decode("utf-8").rstrip("\n")
     baked_run = " && ".join(baked_cmds)
-    new_df = f"{df_text}\nRUN {baked_run}\n"
+    new_df = f"{df_text}\nRUN mkdir -p /app && {baked_run}\n"
     df_files[df_idx] = df_res.model_copy(
         update={"source": df_res.source.model_copy(update={"content_base64": base64.b64encode(new_df.encode("utf-8")).decode("ascii")})}
     )
