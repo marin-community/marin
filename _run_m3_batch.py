@@ -21,6 +21,7 @@ _venv_bin = str(Path(sys.executable).parent)
 if _venv_bin not in os.environ.get("PATH", "").split(os.pathsep):
     os.environ["PATH"] = f"{_venv_bin}{os.pathsep}{os.environ.get('PATH', '')}"
 
+import botocore.exceptions
 import click
 import fsspec
 from iris.client.client import iris_ctx
@@ -150,10 +151,24 @@ def s3_download(uri: str, dest: Path) -> None:
         dst.write(src.read())
 
 
-def s3_upload_bytes(uri: str, data: bytes) -> None:
-    fs, path = fsspec.core.url_to_fs(uri)
-    with fs.open(path, "wb") as f:
-        f.write(data)
+def s3_upload_bytes(uri: str, data: bytes, *, attempts: int = 4) -> None:
+    """Upload ``data`` to ``uri``, re-minting the pod's credential on a transient storage failure.
+
+    The mounted S3 key is minted per call, and one wave lost its whole DB to a single
+    `NoCredentialsError` on this upload while the same path had worked minutes earlier (§4p), so a
+    short retry keeps a finished batch's receipts.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            fs, path = fsspec.core.url_to_fs(uri)
+            with fs.open(path, "wb") as f:
+                f.write(data)
+            return
+        except (OSError, botocore.exceptions.BotoCoreError) as exc:
+            if attempt == attempts:
+                raise
+            print(f"[m3] upload of {uri} failed ({type(exc).__name__}), retrying ({attempt}/{attempts})", flush=True)
+            time.sleep(2**attempt)
 
 
 @click.command()
