@@ -52,6 +52,7 @@ from levanter.grug.grug_moe import (
     MOE_VALID_ASSIGNMENTS_METRIC,
     MoeImplementation,
 )
+from levanter.grug.mxfp8 import ExpertMxfp8
 from levanter.grug.sharding import _axis_names, compact_grug_mesh
 from levanter.models.lm_model import LmExample
 from levanter.optim.config import AdamConfig, OptimizerConfig
@@ -651,11 +652,17 @@ def _to_dropless_local(
     ``implementation``/``expert_chunks`` are static fields shared across the whole stacked block,
     so one replacement covers every layer. The forward reads ``self.expert_mlp.implementation``
     (not the model config), so this alone routes the eval dropless. Must run on an expert-collapsed
-    mesh: the local backend raises when the mesh expert axis is larger than one.
+    mesh: the local backend raises when the mesh expert axis is larger than one. The local backends have no
+    MXFP8 kernels, so the dropless eval runs the routed experts in bf16 even when training runs them in MXFP8.
     """
     expert_mlp = model.stacked_blocks.stacked.mlp.expert_mlp
     dropless = dataclasses.replace(
-        expert_mlp, implementation=implementation, expert_chunks=1, shadow_experts=None, overflow_rounds=None
+        expert_mlp,
+        implementation=implementation,
+        expert_chunks=1,
+        shadow_experts=None,
+        overflow_rounds=None,
+        mxfp8=ExpertMxfp8.NONE,
     )
     return eqx.tree_at(lambda m: m.stacked_blocks.stacked.mlp.expert_mlp, model, dropless)
 

@@ -114,6 +114,7 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
     with_transport_remat_mode,
 )
 from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
+from experiments.grug.moe_hero_ep.model import Fp8Recipe
 from experiments.grug.moe_hero_ep.small_scale_abl_launch import (
     _EP_CAPACITY_FACTOR,
     SEQ_LEN,
@@ -258,6 +259,9 @@ def build_ladder_run(
     max_grad_norm: float | None = None,
     output_path: str | None = None,
     data_store: str = "2026.08.18",
+    fp8_recipe: Fp8Recipe = Fp8Recipe.NONE,
+    mxfp8_expert_wgrad: bool = False,
+    mxfp8_fused_grad_quant: bool = False,
 ) -> ArtifactStep[HeroThroughputResult]:
     """One scaling-ladder rung at width ``size`` on ``LADDER_RACKS[size]`` GB200 racks.
 
@@ -298,6 +302,8 @@ def build_ladder_run(
     ``max_grad_norm`` clips the global gradient norm (default: no clipping; the d6144 hero always clips at
     ``HERO_MAX_GRAD_NORM``). ``output_path`` pins the run's output root instead of deriving it from the name.
     ``data_store`` names the Harrier cell store in ``HARRIER_STORES`` that the pretraining mix reads.
+    ``fp8_recipe``, ``mxfp8_expert_wgrad`` and ``mxfp8_fused_grad_quant`` set a narrow rung's MXFP8 projections
+    (see ``GrugModelConfig``); the FLOP count and MFU stay in the bf16 convention.
     """
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
@@ -307,6 +313,8 @@ def build_ladder_run(
     hero = size == "d6144"
     if hero and any(v is not None for v in (num_layers, num_experts, racks, batch_size, max_grad_norm)):
         raise ValueError("d6144 keeps the hero's shape, racks, batch and gradient clip")
+    if hero and (fp8_recipe != Fp8Recipe.NONE or mxfp8_expert_wgrad or mxfp8_fused_grad_quant):
+        raise ValueError("d6144 keeps the hero's bf16 projections")
     if data_store not in HARRIER_STORES:
         raise ValueError(f"data_store must be one of {sorted(HARRIER_STORES)}, got {data_store!r}")
     if hero and data_store != "2026.08.18":
@@ -326,6 +334,12 @@ def build_ladder_run(
         model = dataclasses.replace(model, qk_mult=qk_mult)
     if qk_mult_long_scale is not None:
         model = dataclasses.replace(model, qk_mult_long_scale=qk_mult_long_scale)
+    model = dataclasses.replace(
+        model,
+        fp8_recipe=fp8_recipe,
+        mxfp8_expert_wgrad=mxfp8_expert_wgrad,
+        mxfp8_fused_grad_quant=mxfp8_fused_grad_quant,
+    )
     seq_len = model.max_seq_len
     # Past the threshold the hero reads the long-context mix from the end of its history instead of replaying
     # the Harrier history; see harrier_long_context_mix.py. The FLOPs baseline and context checks still use it.
@@ -620,6 +634,19 @@ def build_ladder_run(
     show_default=True,
     help="Harrier cell store the pretraining mix reads.",
 )
+@click.option(
+    "--fp8-recipe",
+    type=click.Choice([recipe.value for recipe in Fp8Recipe]),
+    default=Fp8Recipe.NONE.value,
+    show_default=True,
+    help="Narrow rungs: projections that run MXFP8 on GB200.",
+)
+@click.option("--mxfp8-expert-wgrad", is_flag=True, help="Narrow rungs: MXFP8 routed-expert weight gradients too.")
+@click.option(
+    "--mxfp8-fused-grad-quant",
+    is_flag=True,
+    help="Narrow rungs: quantize each MXFP8 dense output gradient along rows and columns in one pass.",
+)
 @build_options
 def main(
     run_id: str,
@@ -638,6 +665,9 @@ def main(
     max_grad_norm: float | None,
     output_path: str | None,
     data_store: str,
+    fp8_recipe: str,
+    mxfp8_expert_wgrad: bool,
+    mxfp8_fused_grad_quant: bool,
 ) -> ArtifactStep[HeroThroughputResult]:
     return build_ladder_run(
         run_id=run_id,
@@ -656,6 +686,9 @@ def main(
         max_grad_norm=max_grad_norm,
         output_path=output_path,
         data_store=data_store,
+        fp8_recipe=Fp8Recipe(fp8_recipe),
+        mxfp8_expert_wgrad=mxfp8_expert_wgrad,
+        mxfp8_fused_grad_quant=mxfp8_fused_grad_quant,
     )
 
 

@@ -8,6 +8,7 @@ No load-balancing loss; router z-loss only. All layers are MoE (no dense layers)
 """
 
 import dataclasses
+import itertools
 import math
 from dataclasses import dataclass
 from enum import StrEnum
@@ -71,6 +72,7 @@ from levanter.grug.grug_moe import (
     validate_ragged_transport_options,
 )
 from levanter.grug.loss import BlockSizes, fused_linear_softmax_cross_entropy_loss
+from levanter.grug.mxfp8 import ExpertMxfp8
 from levanter.grug.sharding import unshard
 from levanter.kernels.triton.short_conv import short_conv
 from levanter.tracker.histogram import Histogram, SummaryStats
@@ -290,6 +292,30 @@ def _hf_config_attr(config: HfConfig, names: tuple[str, ...], default: Any = Non
     return default
 
 
+class Fp8Recipe(StrEnum):
+    """Which projections run with MXFP8 (e4m3, one power-of-two scale per 32 elements) operands on QuACK's
+    block-scaled SM100 GEMMs. The router, attention gate, GatedNorms and LM head always stay in high precision."""
+
+    NONE = "none"
+    MXFP8_EXPERTS = "mxfp8_experts"
+    """Routed experts only (activation-path GEMMs; the expert weight gradients stay bf16 unless
+    ``mxfp8_expert_wgrad``)."""
+    MXFP8_DENSE = "mxfp8_dense"
+    """Dense projections only: attention q/k/v/o, shared experts, and the LatentMoE down/up projections."""
+    MXFP8 = "mxfp8"
+    """Both."""
+
+
+_EXPERT_FP8 = (Fp8Recipe.MXFP8_EXPERTS, Fp8Recipe.MXFP8)
+_DENSE_FP8 = (Fp8Recipe.MXFP8_DENSE, Fp8Recipe.MXFP8)
+
+
+def _expert_mxfp8(cfg: "GrugModelConfig") -> ExpertMxfp8:
+    if cfg.fp8_recipe not in _EXPERT_FP8:
+        return ExpertMxfp8.NONE
+    return ExpertMxfp8.ALL if cfg.mxfp8_expert_wgrad else ExpertMxfp8.ACTIVATIONS
+
+
 class QbEstimator(StrEnum):
     """How the QB router estimates each expert's threshold beta (the (1-K/E) upper quantile of the
     logit margins ``score - alpha``).
@@ -371,6 +397,13 @@ class GrugModelConfig:
     releases its HBM between forward and backward."""
     rope: RotaryConfig = dataclasses.field(default_factory=RotaryConfig)
     rope_fused: bool = False
+    fp8_recipe: Fp8Recipe = Fp8Recipe.NONE
+    mxfp8_expert_wgrad: bool = False
+    """Also run the routed-expert weight gradients block-scaled (operands quantized along the token axis per
+    expert). Needs an ``fp8_recipe`` with MXFP8 routed experts."""
+    mxfp8_fused_grad_quant: bool = False
+    """MXFP8 dense projections quantize their output gradient along rows and columns in one pass: the same
+    quantized operands, faster, with both copies live at once. Needs an ``fp8_recipe`` with MXFP8 dense projections."""
     ce_grad_in_forward_token_block_size: int | None = None
     """Rows per scan step of a reduced training loss whose forward also computes its gradients:
     3 GEMMs instead of the "xla_fast_bwd" kernel's 4, holding the [B, D] and [D, V] gradients
@@ -378,6 +411,10 @@ class GrugModelConfig:
 
     def __post_init__(self) -> None:
         _ = self.inferred_head_dim
+        if self.mxfp8_expert_wgrad and self.fp8_recipe not in _EXPERT_FP8:
+            raise ValueError(f"mxfp8_expert_wgrad needs MXFP8 routed experts, got fp8_recipe={self.fp8_recipe}")
+        if self.mxfp8_fused_grad_quant and self.fp8_recipe not in _DENSE_FP8:
+            raise ValueError(f"mxfp8_fused_grad_quant needs MXFP8 dense projections, got fp8_recipe={self.fp8_recipe}")
         if self.num_heads % self.stored_kv_heads != 0:
             raise ValueError("num_heads must be divisible by the stored KV-head count")
         if (self.local_kv_heads is None) != (self.global_kv_heads is None):
@@ -575,6 +612,22 @@ def rms_norm(x: jax.Array, eps: float = 1e-6) -> jax.Array:
     return (x * jax.lax.rsqrt(variance + eps)).astype(x.dtype)
 
 
+def _proj(cfg: GrugModelConfig, x: jax.Array, w: jax.Array, out_sharding: P | None = None) -> jax.Array:
+    """``x[..., k] @ w[k, n]`` under ``cfg.fp8_recipe``."""
+    if cfg.fp8_recipe in _DENSE_FP8:
+        # QuACK and CUTLASS DSL are installed only with the CUDA 13 GPU extra.
+        from levanter.grug._moe.quack_mxfp8 import mx_linear  # noqa: PLC0415
+
+        return mx_linear(x, w, out_sharding, cfg.mxfp8_fused_grad_quant)
+    return jnp.einsum("...k,kn->...n", x, w, out_sharding=out_sharding)
+
+
+def _proj_parts(cfg: GrugModelConfig, x: jax.Array, weights: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
+    """``_proj(cfg, x, w)`` for every ``w`` of ``weights``, as one projection onto their concatenation."""
+    fused = _proj(cfg, x, jnp.concatenate(weights, axis=1))
+    return tuple(jnp.split(fused, list(itertools.accumulate(w.shape[1] for w in weights[:-1])), axis=-1))
+
+
 def _apply_rotary_embedding_fused(
     q: Float[Array, "B S H D"],
     k: Float[Array, "B S H D"],
@@ -687,9 +740,13 @@ class CausalSelfAttention(eqx.Module):
         # stay in it, the attention output returns to it, and `w_o` writes it.
         residual_seq_axis = _sequence_axis_of(x)
 
-        q_flat = jnp.einsum("bsh,hd->bsd", x, self.w_q)
-        k_flat = jnp.einsum("bsh,hd->bsd", x, self.w_k)
-        v_flat = jnp.einsum("bsh,hd->bsd", x, self.w_v)
+        if self.cfg.fp8_recipe in _DENSE_FP8:
+            # One MXFP8 projection quantizes x once for all three.
+            q_flat, k_flat, v_flat = _proj_parts(self.cfg, x, (self.w_q, self.w_k, self.w_v))
+        else:
+            q_flat = jnp.einsum("bsh,hd->bsd", x, self.w_q)
+            k_flat = jnp.einsum("bsh,hd->bsd", x, self.w_k)
+            v_flat = jnp.einsum("bsh,hd->bsd", x, self.w_v)
         # SConv: depthwise causal conv after the K projection. segment_ids (packed-document
         # boundaries) come from the mask so the conv never mixes across a document boundary.
         _seg = mask.segment_ids if isinstance(mask, AttentionMask) else None
@@ -815,7 +872,7 @@ class CausalSelfAttention(eqx.Module):
             (*attn_out.shape[:-2], attn_out.shape[-2] * attn_out.shape[-1]),
             out_sharding=P(_BATCH_AXES, residual_seq_axis, "model"),
         )
-        return jnp.einsum("bsh,hd->bsd", attn_out, self.w_o, out_sharding=P(_BATCH_AXES, residual_seq_axis, None))
+        return _proj(self.cfg, attn_out, self.w_o, out_sharding=P(_BATCH_AXES, residual_seq_axis, None))
 
 
 class RMSNorm(eqx.Module):
@@ -896,6 +953,20 @@ class DenseMLP(eqx.Module):
         up = jnp.einsum("td,dm->tm", x_flat, self.w_up)
         out_flat = jnp.einsum("tm,md->td", activation_fn(gate) * up, self.w_down, out_sharding=_token_spec())
         return _unflatten_tokens(out_flat, x)
+
+
+def _shared_experts_fused(
+    cfg: GrugModelConfig, shared: tuple[DenseMLP, ...], x: Float[Array, "B S D"]
+) -> Float[Array, "B S D"]:
+    """The sum of the SwiGLU shared experts as two projections: one onto every expert's gate/up columns, and one
+    from their concatenated hidden activations through the stacked ``w_down``. Same function as summing each
+    ``DenseMLP``; under an MXFP8 dense ``fp8_recipe`` it quantizes ``x`` and the hidden activations once."""
+    x_flat = _flatten_tokens(x)
+    parts = iter(_proj_parts(cfg, x_flat, tuple(w for e in shared for w in (e.w_gate, e.w_up))))
+    hidden = [jax.nn.silu(gate) * up for gate, up in zip(parts, parts, strict=True)]
+    w_down = jnp.concatenate([expert.w_down for expert in shared], axis=0)
+    out_flat = _proj(cfg, jnp.concatenate(hidden, axis=-1), w_down, out_sharding=_token_spec())
+    return _unflatten_tokens(out_flat, x)
 
 
 def _summarize_router_metrics(router_metrics: dict[str, jax.Array]) -> dict[str, jax.Array | SummaryStats]:
@@ -1150,6 +1221,7 @@ class MoEMLP(eqx.Module):
                 num_expert_waves=cfg.num_expert_waves,
                 shadow_experts=cfg.shadow_experts,
                 overflow_rounds=cfg.overflow_rounds,
+                mxfp8=_expert_mxfp8(cfg),
                 pspecs=MoEExpertMlpPspecs(expert=_EXPERT_WEIGHT_AXES),
             ),
             cfg=cfg,
@@ -1247,12 +1319,7 @@ class MoEMLP(eqx.Module):
         # token, and the shared experts in the enclosing block never see this path.
         routed_input = x_flat
         if self.w_latent_down is not None and self.latent_norm is not None:
-            routed_input = jnp.einsum(
-                "td,dl->tl",
-                x_flat,
-                self.w_latent_down.astype(x_flat.dtype),
-                out_sharding=_token_spec(),
-            )
+            routed_input = _proj(self.cfg, x_flat, self.w_latent_down.astype(x_flat.dtype), out_sharding=_token_spec())
             # Keep the expert input scale independent of the down-projection initialization.
             routed_input = self.latent_norm(routed_input)
         moe_out = self.expert_mlp(
@@ -1286,11 +1353,8 @@ class MoEMLP(eqx.Module):
         # Expand after the combine: `expert_mlp` already returns the weight-summed expert output,
         # which is the vector the paper's W_up acts on.
         if self.w_latent_up is not None:
-            routed_flat = jnp.einsum(
-                "tl,ld->td",
-                routed_flat,
-                self.w_latent_up.astype(routed_flat.dtype),
-                out_sharding=_token_spec(),
+            routed_flat = _proj(
+                self.cfg, routed_flat, self.w_latent_up.astype(routed_flat.dtype), out_sharding=_token_spec()
             )
 
         return _unflatten_tokens(routed_flat, x), router_stats
@@ -1365,8 +1429,11 @@ class Block(eqx.Module):
         token_valid = token_validity_from_attention_mask(mask, batch_size=x.shape[0], sequence_length=x.shape[1])
         mlp_out, router_stats = self.mlp(mlp_in, token_valid, replay)
         if self.shared is not None:
-            for shared_expert in self.shared:
-                mlp_out = mlp_out + shared_expert(mlp_in, activation=ActivationFunctionEnum.silu)
+            if self.attn.cfg.fp8_recipe in _DENSE_FP8:
+                mlp_out = mlp_out + _shared_experts_fused(self.attn.cfg, self.shared, mlp_in)
+            else:
+                for shared_expert in self.shared:
+                    mlp_out = mlp_out + shared_expert(mlp_in, activation=ActivationFunctionEnum.silu)
         if self.sconv_mlp is not None:
             mlp_out = self.sconv_mlp(mlp_out, sconv_segment_ids)
         x = x + mlp_out

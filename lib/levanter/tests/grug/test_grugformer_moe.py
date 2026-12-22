@@ -1873,8 +1873,8 @@ def _force_routing_weight_gradient(
     monkeypatch.setattr(
         ep_ragged_all_to_all,
         "_select_expert_mlp",
-        lambda activation_fn, dtype: dataclasses.replace(
-            select_expert_mlp(activation_fn, dtype), routing_weight_gradient=routing_weight_gradient
+        lambda activation_fn, dtype, **kwargs: dataclasses.replace(
+            select_expert_mlp(activation_fn, dtype, **kwargs), routing_weight_gradient=routing_weight_gradient
         ),
     )
 

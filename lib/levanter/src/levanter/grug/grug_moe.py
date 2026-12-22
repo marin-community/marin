@@ -65,6 +65,7 @@ from levanter.grug._moe.ep_ring import (
 )
 from levanter.grug._moe.ep_ring_filtered import _moe_mlp_ep_ring_filtered_local
 from levanter.grug._moe.local import _moe_mlp_local
+from levanter.grug.mxfp8 import ExpertMxfp8
 from levanter.grug.sharding import (
     _axis_names,
     _token_spec_from_x,
@@ -387,9 +388,13 @@ def validate_ragged_transport_options(
 
 
 class MoEExpertMlp(eqx.Module):
-    """Expert MLP weights for routed MoE calls."""
+    """Expert MLP weights for routed MoE calls.
 
-    w_gate: jax.Array
+    ``w_gate=None`` makes the bank ungated: ``activation(x @ w_up) @ w_down``. ``mxfp8`` runs the expert MLP on
+    QuACK's MXFP8 block-scaled kernels (see ``moe_mlp``'s ``expert_mxfp8``).
+    """
+
+    w_gate: jax.Array | None
     w_up: jax.Array
     w_down: jax.Array
     implementation: MoeImplementation = eqx.field(static=True)
@@ -401,6 +406,7 @@ class MoEExpertMlp(eqx.Module):
     combine_in_fp32: bool = eqx.field(static=True, default=False)
     shadow_experts: ShadowExperts | None = eqx.field(static=True, default=None)
     overflow_rounds: OverflowRounds | None = eqx.field(static=True, default=None)
+    mxfp8: ExpertMxfp8 = eqx.field(static=True, default=ExpertMxfp8.NONE)
 
     @staticmethod
     def init(
@@ -420,6 +426,7 @@ class MoEExpertMlp(eqx.Module):
         combine_in_fp32: bool = False,
         shadow_experts: ShadowExperts | None = None,
         overflow_rounds: OverflowRounds | None = None,
+        mxfp8: ExpertMxfp8 = ExpertMxfp8.NONE,
         pspecs: MoEExpertMlpPspecs = MoEExpertMlpPspecs(),
     ) -> "MoEExpertMlp":
         resolved_implementation = resolve_moe_implementation(implementation)
@@ -440,6 +447,7 @@ class MoEExpertMlp(eqx.Module):
             combine_in_fp32=combine_in_fp32,
             shadow_experts=shadow_experts,
             overflow_rounds=overflow_rounds,
+            mxfp8=mxfp8,
         )
 
     @named_call
@@ -453,7 +461,7 @@ class MoEExpertMlp(eqx.Module):
         mesh: jax.sharding.AbstractMesh | None = None,
         report_capacity_overflow: bool = False,
     ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
-        w_gate_up = jnp.concatenate([self.w_gate, self.w_up], axis=-1)
+        w_gate_up = self.w_up if self.w_gate is None else jnp.concatenate([self.w_gate, self.w_up], axis=-1)
         return moe_mlp(
             x,
             selected_experts,
@@ -472,6 +480,7 @@ class MoEExpertMlp(eqx.Module):
             combine_in_fp32=self.combine_in_fp32,
             shadow_experts=self.shadow_experts,
             overflow_rounds=self.overflow_rounds,
+            expert_mxfp8=self.mxfp8,
         )
 
 
@@ -495,6 +504,7 @@ def moe_mlp(
     combine_in_fp32: bool = False,
     shadow_experts: ShadowExperts | None = None,
     overflow_rounds: OverflowRounds | None = None,
+    expert_mxfp8: ExpertMxfp8 = ExpertMxfp8.NONE,
 ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
     """Functional routed MoE MLP core used by Grug modules and benchmarks.
 
@@ -548,6 +558,13 @@ def moe_mlp(
     additional rounds. `OverflowRounds()` reserves one row per token, with a minimum of one
     row per local expert. `OverflowRounds(rows_per_token=4)` reserves four rows per token.
     When reporting dispatch counts, `overflow_round_count` is shared by all expert-parallel groups.
+
+    ``w_up_gate`` of width ``I`` (``w_down``'s contraction width) instead of ``2 * I`` is an ungated bank,
+    ``activation(x @ w_up) @ w_down``; only the ``ragged_all_to_all`` backend runs it.
+
+    `expert_mxfp8` runs the ``ragged_all_to_all`` expert MLP on QuACK's MXFP8 block-scaled SM100 kernels
+    (gated SiLU or ungated ReLU^2 experts): the activation-path GEMMs, and with ``ExpertMxfp8.ALL`` the weight
+    gradients too.
     """
     resolved_implementation = resolve_moe_implementation(implementation)
 
@@ -614,6 +631,14 @@ def moe_mlp(
             raise ValueError(f"shadow_experts requires an expert axis of size two or more, got {expert_axis_size}")
         if shadow_experts.count > num_experts:
             raise ValueError(f"shadow_experts.count={shadow_experts.count} exceeds num_experts={num_experts}")
+    ungated = w_up_gate.shape[-1] == w_down.shape[1]
+    if (ungated or expert_mxfp8 != ExpertMxfp8.NONE) and not (
+        resolved_implementation == "ragged_all_to_all" and has_expert_axis and expert_axis_size > 1
+    ):
+        raise ValueError(
+            "ungated experts and expert_mxfp8 run only on the expert-parallel ragged_all_to_all backend; "
+            f"got implementation={resolved_implementation!r}, expert axis size={expert_axis_size}"
+        )
 
     if mesh is None or mesh.empty:
         out, dropped = _moe_mlp_local(
@@ -692,7 +717,10 @@ def moe_mlp(
             )
         elif resolved_implementation == "ragged_all_to_all":
             shard_local_fn = partial(
-                _moe_mlp_ep_ragged_a2a_local, shadow_experts=shadow_experts, overflow_rounds=overflow_rounds
+                _moe_mlp_ep_ragged_a2a_local,
+                shadow_experts=shadow_experts,
+                overflow_rounds=overflow_rounds,
+                mxfp8=expert_mxfp8,
             )
         elif resolved_implementation == "fixed_all_to_all":
             shard_local_fn = _moe_mlp_ep_fixed_a2a_local
