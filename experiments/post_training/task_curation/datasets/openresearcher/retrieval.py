@@ -18,6 +18,9 @@ TOKENIZER_DIRECTORY = "tokenizer"
 
 
 class Searcher(Protocol):
+    @property
+    def num_docs(self) -> int: ...
+
     def search(self, query: str, k: int) -> list[Any]: ...
 
     def doc(self, docid: str) -> Any: ...

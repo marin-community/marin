@@ -148,18 +148,24 @@ def build(corpus_root: str, output: str, workdir: Path, expected_documents: int,
     return result
 
 
-def verify(index: Path, manifest: str, expected_documents: int) -> dict[str, object]:
-    """Check a downloaded index against its sealed manifest and its document count."""
+def verify_files(index: Path, manifest: str) -> str:
+    """Require every index file to match its sealed digest, and return the manifest's own digest."""
     files = json.loads(StoragePath(manifest).read_bytes())
     mismatched = [
         entry["path"] for entry in files if file_sha256(StoragePath(str(index / entry["path"]))) != entry["sha256"]
     ]
     if mismatched:
         raise ValueError(f"Index files differ from their manifest: {mismatched}")
+    return manifest_sha256(files)
+
+
+def verify(index: Path, manifest: str, expected_documents: int) -> dict[str, object]:
+    """Check a downloaded index against its sealed manifest and its document count."""
+    digest = verify_files(index, manifest)
     count = documents(index)
     if count != expected_documents:
         raise ValueError(f"Index contains {count} documents; its manifest records {expected_documents}")
-    return {"documents": count, "index_manifest_sha256": manifest_sha256(files)}
+    return {"documents": count, "index_manifest_sha256": digest}
 
 
 def main() -> None:
