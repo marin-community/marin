@@ -1,4 +1,6 @@
-use arrow::array::{Array, ArrayData, LargeStringArray, StringArray, UInt32Array, UInt64Array};
+use arrow::array::{
+    Array, ArrayData, LargeStringArray, StringArray, StringViewArray, UInt32Array, UInt64Array,
+};
 use arrow::pyarrow::PyArrowType;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -669,7 +671,38 @@ impl DeconKeyTable {
         hits.dedup();
         hits
     }
+
+    fn scan_str_iter<'a, I>(&self, rows: I, width: usize, max_doc_chars: Option<usize>) -> BatchScan
+    where
+        I: Iterator<Item = Option<&'a str>>,
+    {
+        let mut matched = Vec::new();
+        let mut long_rows = Vec::new();
+        let mut total_chars = 0usize;
+        for (row, maybe_text) in rows.enumerate() {
+            let Some(text) = maybe_text else {
+                continue;
+            };
+            let char_len = if text.is_ascii() {
+                text.len()
+            } else {
+                text.chars().count()
+            };
+            total_chars += char_len;
+            if max_doc_chars.is_some_and(|cap| char_len > cap) {
+                long_rows.push(row);
+                continue;
+            }
+            let hits = self.scan_readings(text, width);
+            if !hits.is_empty() {
+                matched.push((row, hits));
+            }
+        }
+        (matched, long_rows, total_chars)
+    }
 }
+
+type BatchScan = (Vec<(usize, Vec<usize>)>, Vec<usize>, usize);
 
 #[pymethods]
 impl DeconKeyTable {
@@ -740,51 +773,35 @@ impl DeconKeyTable {
         }))
     }
 
-    /// Scan an Arrow StringArray or LargeStringArray of records in a single GIL-released pass.
-    /// Returns `(row_index, matched_key_indices)` only for rows that match at least one key.
-    #[pyo3(signature = (texts, width = WINDOW))]
+    /// Scan an Arrow StringArray, LargeStringArray, or StringViewArray in one GIL-released pass.
+    ///
+    /// Returns `(matched, long_rows, total_chars)`:
+    /// - `matched`: `(row_index, matched_key_indices)` for non-oversized rows matching >= 1 key.
+    /// - `long_rows`: row indices whose character length exceeds `max_doc_chars` (skipped from scan).
+    /// - `total_chars`: sum of Unicode scalar lengths across all non-null rows.
+    #[pyo3(signature = (texts, width = WINDOW, max_doc_chars = None))]
     fn scan_batch(
         &self,
         py: Python<'_>,
         texts: PyArrowType<ArrayData>,
         width: usize,
-    ) -> PyResult<Vec<(usize, Vec<usize>)>> {
+        max_doc_chars: Option<usize>,
+    ) -> PyResult<BatchScan> {
         if width == 0 {
             return Err(PyValueError::new_err("width must be positive"));
         }
         let array = arrow::array::make_array(texts.0);
         if let Some(arr) = array.as_any().downcast_ref::<StringArray>() {
-            return Ok(py.detach(|| {
-                let mut results = Vec::new();
-                for row in 0..arr.len() {
-                    if arr.is_null(row) {
-                        continue;
-                    }
-                    let hits = self.scan_readings(arr.value(row), width);
-                    if !hits.is_empty() {
-                        results.push((row, hits));
-                    }
-                }
-                results
-            }));
+            return Ok(py.detach(|| self.scan_str_iter(arr.iter(), width, max_doc_chars)));
         }
         if let Some(arr) = array.as_any().downcast_ref::<LargeStringArray>() {
-            return Ok(py.detach(|| {
-                let mut results = Vec::new();
-                for row in 0..arr.len() {
-                    if arr.is_null(row) {
-                        continue;
-                    }
-                    let hits = self.scan_readings(arr.value(row), width);
-                    if !hits.is_empty() {
-                        results.push((row, hits));
-                    }
-                }
-                results
-            }));
+            return Ok(py.detach(|| self.scan_str_iter(arr.iter(), width, max_doc_chars)));
+        }
+        if let Some(arr) = array.as_any().downcast_ref::<StringViewArray>() {
+            return Ok(py.detach(|| self.scan_str_iter(arr.iter(), width, max_doc_chars)));
         }
         Err(PyValueError::new_err(
-            "texts must be a StringArray or LargeStringArray",
+            "texts must be a StringArray, LargeStringArray, or StringViewArray",
         ))
     }
 }

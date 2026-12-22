@@ -49,10 +49,20 @@ def test_decon_key_table_scan_batch_string_and_large_string():
     key_hash = decon_window_hashes(stream, 20)[10].as_py()
     table = DeconKeyTable(pa.array([key_hash], type=pa.uint64()))
 
-    docs = ["unrelated text", None, f"prefix {question} suffix", json.dumps({"q": question.replace(" ", "\n")})]
-    for arr_type in (pa.string(), pa.large_string()):
-        hits = table.scan_batch(pa.array(docs, type=arr_type), 20)
-        assert hits == [(2, [0]), (3, [0])]
+    long_doc = "x" * 200
+    docs = [
+        "unrelated text",
+        None,
+        f"prefix {question} suffix",
+        json.dumps({"q": question.replace(" ", "\n")}),
+        long_doc,
+    ]
+    expected_chars = sum(len(d) for d in docs if d is not None)
+    for arr_type in (pa.string(), pa.large_string(), pa.string_view()):
+        matched, long_rows, total_chars = table.scan_batch(pa.array(docs, type=arr_type), 20, 150)
+        assert matched == [(2, [0]), (3, [0])]
+        assert long_rows == [4]
+        assert total_chars == expected_chars
 
 
 def test_decon_stream_with_offsets_matches_prefix_search():
