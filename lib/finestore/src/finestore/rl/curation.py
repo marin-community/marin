@@ -152,6 +152,7 @@ class SourceOrigin(StrEnum):
     ASDIV = "ASDiv"
     ALLENAI = "AllenAI"
     ANTHROPIC = "Anthropic"
+    BASE_LABS = "BaseLabs"
     BYTEDTSINGHUA_SIA = "BytedTsinghua-SIA"
     CHILLED = "ChilleD"
     CODEPARROT = "CodeParrot"
