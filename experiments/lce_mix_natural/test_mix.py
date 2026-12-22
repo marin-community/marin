@@ -3,14 +3,20 @@
 
 """Tests for the §3 band weights and parity accounting."""
 
+import math
+
 import pytest
 from levanter.data.text.length_bucket import BucketLengthStats, DocumentLengthStats
 
+from experiments.lce_mix_natural.build_caches import render_messages
 from experiments.lce_mix_natural.mix import (
     BAND_LOWER_BOUNDS,
     BAND_TARGETS_TOKENS,
     STAGE_TARGET_TOKENS,
+    CODE_SOURCES,
     Cut,
+    PROSE_SOURCES,
+    cuts,
     parity_rows,
     stage_weights,
 )
@@ -95,3 +101,90 @@ def test_replay_cut_is_weighted_in_every_stage():
 def test_missing_band_supply_raises():
     with pytest.raises(ValueError, match="has no cut in stage"):
         stage_weights(_stats({}), [])
+
+
+def test_every_stage_covers_exactly_its_own_cuts():
+    row = _row(1_000_000_000, {32768: 900_000_000, 65536: 800_000_000, 131072: 600_000_000, 262144: 300_000_000})
+    cut_list = cuts()
+    stats = _stats({cut.key: row for cut in cut_list})
+    weights = stage_weights(stats, cut_list)
+    for stage, vector in weights:
+        expected = {cut.key for cut in cut_list if stage in cut.stages}
+        assert set(vector) == expected
+        assert sum(vector.values()) == pytest.approx(1.0)
+
+
+def test_band_cuts_of_one_cache_tile_the_long_range():
+    by_cache: dict[str, list[Cut]] = {}
+    for cut in cuts():
+        if cut.component != "D" and len(cut.stages) == 1:
+            by_cache.setdefault(cut.cache_dir, []).append(cut)
+    tiled = [cache_cuts for cache_cuts in by_cache.values() if len(cache_cuts) == 4]
+    assert tiled
+    for cache_cuts in tiled:
+        ordered = sorted(cache_cuts, key=lambda cut: cut.lower)
+        assert [cut.lower for cut in ordered] == list(BAND_LOWER_BOUNDS)
+        for previous, current in zip(ordered[:3], ordered[1:], strict=True):
+            assert current.lower == previous.upper
+
+
+def test_render_messages_keeps_every_turn():
+    text = render_messages(
+        [
+            {"role": "user", "content": "where is item 3"},
+            {"role": "assistant", "content": "in the fourth turn"},
+        ]
+    )
+    assert text == "user: where is item 3\n\nassistant: in the fourth turn\n"
+    with pytest.raises(ValueError, match="nonempty messages list"):
+        render_messages([])
+
+
+def test_band_builder_joins_chunk_rows_and_keeps_band_members():
+    import numpy as np
+
+    from experiments.lce_mix_natural.build_band_cache import documents_from_rows
+
+    rows = [
+        ("a", [1, 2]),
+        ("a", [3]),
+        ("b", [4]),
+        ("c", [5, 6]),
+    ]
+    documents = documents_from_rows(rows)
+    assert [document_id for document_id, _ in documents] == ["a", "b", "c"]
+    np.testing.assert_array_equal(documents[0][1], np.array([1, 2, 3], dtype=np.int32))
+    with pytest.raises(ValueError, match="not id-grouped"):
+        documents_from_rows([("a", [1]), ("b", [2]), ("a", [3])])
+
+
+def test_plan_skips_a_bands_the_longmino_buckets_already_cover():
+    from experiments.lce_mix_natural.build_band_cache import plan_component
+    from experiments.lce_mix_natural.mix import _manifest_paths
+
+    per_source = {band: 50_000_000_000.0 for band in (0, 1, 2, 3)}
+    per_source[-1] = 10_000_000_000.0
+    estimates = {source: dict(per_source) for source in PROSE_SOURCES}
+    steps = plan_component("A", estimates, paths=_manifest_paths())
+    # Longmino supplies more than the 64k/128k/256k targets, so only the 32k band needs a build.
+    assert {step["band"] for step in steps} == {0}
+    total_supply = 50_000_000_000.0 * len(PROSE_SOURCES)
+    expected_modulus = math.ceil(total_supply / BAND_TARGETS_TOKENS["A"][0])
+    assert {step["modulus"] for step in steps} == {expected_modulus}
+    assert all(step["lower"] == BAND_LOWER_BOUNDS[0] and step["upper"] == BAND_LOWER_BOUNDS[1] for step in steps)
+
+
+def test_collapsed_weights_average_the_curriculum(tmp_path):
+    from experiments.lce_mix_natural.mix import collapsed_stage_weights
+
+    row = _row(1_000_000_000, {32768: 900_000_000, 65536: 800_000_000, 131072: 600_000_000, 262144: 300_000_000})
+    cut_list = cuts()
+    stats = _stats({cut.key: row for cut in cut_list})
+    collapsed = collapsed_stage_weights(stats, cut_list)
+    assert sum(collapsed.values()) == pytest.approx(1.0)
+    by_component: dict[str, float] = {}
+    for cut in cut_list:
+        by_component[cut.component] = by_component.get(cut.component, 0.0) + collapsed[cut.key]
+    # A fixed-length run spends exactly the 200B budget: each component keeps its total share.
+    for component, targets in BAND_TARGETS_TOKENS.items():
+        assert by_component[component] == pytest.approx(sum(targets) / sum(STAGE_TARGET_TOKENS))

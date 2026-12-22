@@ -24,6 +24,7 @@ per-band supply in-region and writes that artifact.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -69,11 +70,14 @@ LONGMINO_MARIN_VERSION = "2026.12.19"
 LONGMINO_BANDS = {"64k-128k": 1, "128k-256k": 2, "256k-512k": 3, "512k-1M": 3, "1M+": 3}
 
 CROSSREPO_CACHE = "s3://marin-us-east-02a/marin/lcemix/caches/crossrepo/prod_v1_topup@2026.12.22"
+SYNTH_ROOT = "s3://marin-us-east-02a/marin/experiments/lcsynth/component-c-2026.12.22"
 SYNTH_CACHE_ROOT = "s3://marin-us-east-02a/marin/lcemix/caches/synth/component-c-2026.12.22"
 SYNTH_FAMILIES = ("instance_recall", "state_tracking", "aggregation", "doc_qa", "structure_queries")
 SYNTH_BUCKETS = ("32k", "64k", "128k", "256k")
 
 DEFAULT_OUTPUT_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22"
+BAND_CACHE_ROOT = "s3://marin-us-east-02a/marin/lcemix/caches"
+BAND_CACHE_VERSION = "2026.12.22"
 
 # English and legal prose for component A. Books, full-text PDFs, filings and CI logs carry the
 # measured 64k+ mass (§2.1); papers and web are diversity, so they are not in the long bands.
@@ -144,6 +148,12 @@ def longmino_cache(bucket: str) -> str:
     return prefix_join(MANIFEST_PREFIX, f"dolma3_longmino_marin/{bucket}/{LONGMINO_MARIN_VERSION}/train")
 
 
+def band_cache_dir(component: str, source: str, band: int) -> str:
+    """Flat cache built by :mod:`experiments.lce_mix_natural.build_band_cache` for one cut."""
+    root = f"{BAND_CACHE_ROOT}/{component.lower()}/{source.replace('/', '_')}"
+    return prefix_join(prefix_join(root, f"{BAND_NAMES[band]}@{BAND_CACHE_VERSION}"), "train")
+
+
 @dataclass(frozen=True)
 class Cut:
     """One disjoint document-length band of one tokenized cache."""
@@ -183,8 +193,7 @@ def cuts(paths: Mapping[str, str] | None = None) -> tuple[Cut, ...]:
     result: list[Cut] = []
     for source in PROSE_SOURCES + MULTILINGUAL_SOURCES:
         name = source.replace("/", "_")
-        cache = tokenized_cache(source, paths)
-        result += [_band_cut(name, cache, "A", band) for band in STAGES]
+        result += [_band_cut(name, band_cache_dir("A", source, band), "A", band) for band in STAGES]
     for bucket, band in LONGMINO_BANDS.items():
         name = f"longmino_{bucket.replace('-', '_')}"
         result.append(
@@ -199,8 +208,7 @@ def cuts(paths: Mapping[str, str] | None = None) -> tuple[Cut, ...]:
         )
     for source in CODE_SOURCES:
         name = source.replace("/", "_")
-        cache = tokenized_cache(source, paths)
-        result += [_band_cut(name, cache, "B1", band) for band in STAGES]
+        result += [_band_cut(name, band_cache_dir("B1", source, band), "B1", band) for band in STAGES]
     result += [
         _band_cut("crossrepo_prod_v1_topup", prefix_join(CROSSREPO_CACHE, "train"), "B2", band)
         for band in STAGES
@@ -212,7 +220,7 @@ def cuts(paths: Mapping[str, str] | None = None) -> tuple[Cut, ...]:
             result.append(
                 Cut(
                     f"synth_{family}__{bucket}",
-                    prefix_join(SYNTH_CACHE_ROOT, f"{family}/{bucket}"),
+                    prefix_join(prefix_join(prefix_join(SYNTH_CACHE_ROOT, family), bucket), "train"),
                     "C",
                     (band,),
                     0,
@@ -225,7 +233,14 @@ def cuts(paths: Mapping[str, str] | None = None) -> tuple[Cut, ...]:
         # phase-1 cluster/quality mixture cannot be reproduced (the store is gone, §2.2), so
         # replay preserves this mix's own short tail instead.
         result.append(
-            Cut(f"{name}_replay", tokenized_cache(source, paths), "D", STAGES, -1, REPLAY_MAX_DOCUMENT_TOKENS)
+            Cut(
+                f"{name}_replay",
+                band_cache_dir("D", source, 0),
+                "D",
+                STAGES,
+                -1,
+                REPLAY_MAX_DOCUMENT_TOKENS,
+            )
         )
     return tuple(result)
 
@@ -264,6 +279,40 @@ def stage_weights(
             raise ValueError(f"Stage {BAND_NAMES[stage]} weights sum to {total}, not 1")
         stages.append((stage, weights))
     return stages
+
+
+def collapsed_stage_weights(stats: BucketLengthStats, cut_list: Sequence[Cut]) -> dict[str, float]:
+    """One weight vector for a run at a fixed sequence length.
+
+    A single-stage run cannot use the curriculum, so a cut's weight is the share of the whole
+    200B budget its stages would have spent on it: its per-stage weights weighted by each
+    stage's token budget, over the total budget.
+    """
+    budget = sum(STAGE_TARGET_TOKENS)
+    collapsed: dict[str, float] = {}
+    for stage, vector in stage_weights(stats, cut_list):
+        for key, weight in vector.items():
+            collapsed[key] = collapsed.get(key, 0.0) + weight * STAGE_TARGET_TOKENS[stage] / budget
+    if abs(sum(collapsed.values()) - 1.0) > 1e-6:
+        raise ValueError(f"Collapsed weights sum to {sum(collapsed.values())}, not 1")
+    return collapsed
+
+
+def manifest(stats_path: str, *, stage_steps: Sequence[int], paths: Mapping[str, str] | None = None) -> dict:
+    """Draccus-encoded data manifests: the four-stage curriculum and its fixed-length collapse."""
+    import draccus
+
+    cut_list = cuts(paths)
+    config = data_config(stats_path, stage_steps=stage_steps, paths=paths)
+    stats = load_stats(stats_path)
+    fixed_stage = collapsed_stage_weights(stats, cut_list)
+    fixed = replace_data_config(config, train_weights=[(0, fixed_stage)])
+    return {"data.json": draccus.encode(config), "data-262k.json": draccus.encode(fixed)}
+
+
+def replace_data_config(config: LmDataConfig, **updates) -> LmDataConfig:
+    """Return a copy of ``config`` with fields replaced; LmDataConfig is a dataclass."""
+    return dataclasses.replace(config, **updates)
 
 
 def parity_rows(stats: BucketLengthStats, cut_list: Sequence[Cut]) -> list[dict]:
@@ -395,7 +444,7 @@ def _write(directory: str, name: str, text: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("cases", "plan", "stats"))
+    parser.add_argument("mode", choices=("cases", "plan", "stats", "manifest", "collapse"))
     parser.add_argument("--stats-path", default=DEFAULT_OUTPUT_PREFIX)
     parser.add_argument("--output-prefix", default=DEFAULT_OUTPUT_PREFIX)
     parser.add_argument("--stage-steps", default="0,600000,1200000,1800000")
@@ -406,6 +455,15 @@ def main() -> None:
         return
 
     configure_coreweave_s3()
+    if args.mode == "collapse":
+        cut_list = cuts()
+        collapsed = collapsed_stage_weights(load_stats(args.stats_path), cut_list)
+        by_component: dict[str, float] = {}
+        for cut in cut_list:
+            by_component[cut.component] = by_component.get(cut.component, 0.0) + collapsed[cut.key]
+        print(json.dumps({"collapsed": collapsed, "by_component": by_component}, indent=2))
+        return
+
     if args.mode == "plan":
         cut_list = cuts()
         rows = parity_rows(load_stats(args.stats_path), cut_list)
@@ -429,6 +487,9 @@ def main() -> None:
             rows_by_key[key] = row
     stats = BucketLengthStats(chunk_rows=DOCUMENT_CHUNK_ROWS, buckets=rows_by_key)
     _write(args.output_prefix, "length_stats.json", stats.model_dump_json())
+    stage_steps = [int(value) for value in args.stage_steps.split(",") if value]
+    for name, payload in manifest(args.output_prefix, stage_steps=stage_steps).items():
+        _write(args.output_prefix, name, json.dumps(payload, indent=2, sort_keys=True))
     cut_list = cuts()
     rows = parity_rows(stats, cut_list)
     summary = "\n".join(
