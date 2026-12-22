@@ -120,7 +120,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "Recover a causal graph from budgeted samples and interventions, from Base Labs' Nibbling "
                     "training set. Whole graph shapes are held out. The dataset card does not name its own 113 "
                     "held-out tasks, so this split differs from theirs. Thousands of tasks share one prompt and "
-                    "differ only in the hidden system."
+                    "differ only in the hidden system, so a selection that lists the held-out source as held out or "
+                    "excluded also drops most training tasks: it compares prompts."
                 ),
             ),
             config=CurationRecipe(
