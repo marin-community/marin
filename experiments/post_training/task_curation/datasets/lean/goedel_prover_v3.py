@@ -15,7 +15,8 @@ byte size that an ``ls -l`` of ``Main.lean`` has printed so far, its own output 
 command. Without a listed size, only a command that prints the file and nothing else, through no
 pipe or partial reader such as ``head``, ``tail``, ``sed`` or ``awk``, counts. The protected
 declaration is named by its full name; the file declares it by its last components inside its
-``namespace`` blocks, and ``statement_contract`` checks that the two agree.
+``namespace`` blocks, so the extractor picks the declaration whose own namespace completes the
+name, and ``statement_contract`` checks that the two agree.
 
 A row without such a read before its first edit freezes no task. That is what keeps a statement
 taken from a truncated or reordered view out of a reference, the defect a QC census found in sixteen
@@ -38,6 +39,7 @@ from experiments.post_training.task_curation.datasets.environments import LEAN_K
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEADING_OPTIONS,
     LEAN_PROOF_CONTROLS,
+    current_namespace,
     proof_task,
     statement_contract,
 )
@@ -93,6 +95,8 @@ LS_SIZE = re.compile(
 """``Main.lean``'s byte size in an ``ls -l`` listing."""
 TRUNCATED = re.compile(r"\[output truncated at \d+ bytes\]")
 SORRY_END = re.compile(r":=\s*(?:by\s+)?sorry\b")
+ROOT_PREFIX = "_root_."
+"""How a declaration names itself outside the namespace it sits in."""
 
 
 def _tool_output(content: Any) -> str | None:
@@ -160,19 +164,45 @@ def _whole_file(command: str, output: str, sizes: list[int]) -> str | None:
     return data[start:].decode()
 
 
+def _full_name(text: str, decl: re.Match[str]) -> str | None:
+    """The name ``decl`` declares, its namespace included, or ``None`` when the scopes before it cannot be read."""
+    written = decl["name"]
+    if written.startswith(ROOT_PREFIX):
+        return written[len(ROOT_PREFIX) :]
+    namespace = current_namespace(text[: decl.start()])
+    if isinstance(namespace, ImportRejection):
+        return None
+    return ".".join([*namespace, written])
+
+
+def _named_declaration(text: str, decls: list[re.Match[str]], target: str) -> re.Match[str]:
+    """The declaration among ``decls`` that ``target`` names in its own namespace.
+
+    The file writes a name without the namespace around it, so the full name decides: the last
+    declaration named exactly ``target``, else the last whose full name ends with it, else the last
+    candidate, which ``statement_contract`` rejects by the full name it found."""
+    named = [(decl, _full_name(text, decl)) for decl in decls]
+    exact = [decl for decl, name in named if name == target]
+    if exact:
+        return exact[-1]
+    resolved = [decl for decl, name in named if name is not None and name.endswith(f".{target}")]
+    return (resolved or decls)[-1]
+
+
 def _slice_statement(text: str, target: str) -> tuple[str, str] | None:
-    """Slice ``(prefix, formal_statement)`` through the ``sorry`` of the last declaration that names ``target``,
-    by its full name or a trailing part of it."""
+    """Slice ``(prefix, formal_statement)`` through the ``sorry`` of the declaration that ``target``
+    names in its namespace, by its full name or a trailing part of it."""
     parts = target.split(".")
     names = "|".join(re.escape(".".join(parts[start:])) for start in range(len(parts)))
     target_decl = re.compile(
-        rf"^[ \t]*{LEADING_OPTIONS}(?:protected\s+)?(?:theorem|lemma)\s+(?:_root_\.)?(?:{names})(?![\w'.!?])",
+        rf"^[ \t]*{LEADING_OPTIONS}(?:protected\s+)?(?:theorem|lemma)\s+"
+        rf"(?P<name>(?:_root_\.)?(?:{names}))(?![\w'.!?])",
         re.MULTILINE,
     )
     decls = list(target_decl.finditer(text))
     if not decls:
         return None
-    decl = decls[-1]
+    decl = _named_declaration(text, decls, target)
     sorry = SORRY_END.search(text, decl.start())
     if sorry is None:
         return None

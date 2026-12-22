@@ -137,6 +137,13 @@ NAMESPACED_FILE = (
     "import Mathlib\n\nnamespace Demo\n\ntheorem problem_42 (n : Nat) : n + 0 = n := by\n  sorry\n\nend Demo\n"
 )
 
+TWO_NAMESPACES_FILE = (
+    "import Mathlib\n\n"
+    "namespace Demo\n\ntheorem problem_42 (n : Nat) : n + 0 = n := by\n  sorry\n\nend Demo\n\n"
+    "namespace Other\n\ntheorem problem_42 (n : Nat) : n * 1 = n := by\n  sorry\n\nend Other\n"
+)
+"""The prompt's target first, a declaration with the same last components in another namespace second."""
+
 
 def _read(command: str, output: dict, target: str = "Demo.problem_42") -> list[dict]:
     return [
@@ -166,6 +173,18 @@ def test_a_target_inside_a_namespace_is_frozen_by_its_full_name():
     assert isinstance(result, TaskSpec)
     config = next(item for item in result.resources.verifier if item.path == "config.json")
     assert json.loads(resource_bytes(config))["target"] == "Demo.problem_42"
+
+
+def test_a_target_is_frozen_in_the_namespace_that_completes_its_name():
+    output = {"output": _listing(TWO_NAMESPACES_FILE) + _numbered(TWO_NAMESPACES_FILE)}
+    result = convert_goedel_prover_v3(_row(_read("cd /work && ls -la && nl -ba Main.lean", output)), _context())
+    assert isinstance(result, TaskSpec)
+    config = next(item for item in result.resources.verifier if item.path == "config.json")
+    contract = json.loads(resource_bytes(config))
+    assert contract["target"] == "Demo.problem_42"
+    assert "n + 0 = n" in contract["statement"]
+    assert "n * 1 = n" not in contract["statement"]
+    assert contract["prefix"].rstrip().endswith("namespace Demo")
 
 
 def test_a_plain_read_at_the_end_of_a_listing_is_the_whole_file():
