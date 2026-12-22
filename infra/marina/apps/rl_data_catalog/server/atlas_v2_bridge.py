@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
-from ._finestore_compat.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from ._finestore_compat.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT, SourceUse
 from ._finestore_compat.status_taxonomy import USABLE_SOURCE_STATUSES, SourceStatus
 from .quality import SAMPLE_MAX_MISSING_FRACTION
 
@@ -126,6 +126,8 @@ CREATE TABLE IF NOT EXISTS atlas_v2_load_sources (
     commit_receipt_id UUID,
     receipts_json JSONB NOT NULL,
     drift_json JSONB,
+    intended_use TEXT,
+    declared_tags_json JSONB,
     PRIMARY KEY (load_id, source_id)
 );
 CREATE TABLE IF NOT EXISTS atlas_v2_release_receipts (
@@ -216,7 +218,8 @@ def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, di
             """
         SELECT source_id, status, exclusion_reason, replacement_source_id,
                duplicate_group_id, parent_source_id, overlap_fraction, relation,
-               final_tasks_uri, final_tasks_sha256, final_task_count, receipts_json, drift_json
+               final_tasks_uri, final_tasks_sha256, final_task_count, receipts_json, drift_json,
+               intended_use, declared_tags_json
         FROM atlas_v2_load_sources
         WHERE load_id = :load_id
         ORDER BY source_id ASC
@@ -228,6 +231,12 @@ def _v2_load_sources_by_id(connection: Connection, load_id: str) -> dict[str, di
 
 
 _USABLE_STATUS_VALUES: frozenset[str] = frozenset(status.value for status in USABLE_SOURCE_STATUSES)
+
+ATLAS_V2_TAG = "atlas-v2"
+"""The provenance tag Atlas v2 derives for every source it publishes."""
+
+_DECLARED_USE_VALUES: frozenset[str] = frozenset({SourceUse.TRAIN.value, SourceUse.EVAL.value})
+"""The uses a catalog declaration can state; the bridge serves no other value."""
 
 
 def _drift_metadata(v2: dict[str, Any]) -> dict[str, Any] | None:
@@ -913,7 +922,7 @@ def v2_source_response(
             "display_name": synth["display_name"],
             "data_restriction": "open",
             "content_withheld": False,
-            "intended_use": synth.get("intended_use", "train"),
+            "intended_use": synth.get("intended_use"),
             "quality_result": synth.get("quality_result"),
             "independent_qc": synth.get("independent_qc"),
         },
@@ -943,6 +952,33 @@ def v2_source_response(
             "admitted": int(v2.get("final_task_count") or 0),
         },
     }
+
+
+def _declared_tags(v2: dict[str, Any], lc: dict[str, Any]) -> list[str]:
+    """The tags the source declaration states, plus the derived ``atlas-v2`` provenance tag.
+
+    The frozen load row is the declaration the release promoted; a load written
+    before it carried tags falls back to the catalog row it came from.
+    """
+    raw = v2.get("declared_tags_json")
+    if isinstance(raw, str) and raw.strip():
+        raw = json.loads(raw)
+    tags = [str(tag) for tag in raw if tag] if isinstance(raw, list) else []
+    if not tags and isinstance(lc.get("tags"), list):
+        tags = [str(tag) for tag in lc["tags"] if tag]
+    return sorted({*tags, ATLAS_V2_TAG})
+
+
+def _declared_use(v2: dict[str, Any], lc: dict[str, Any]) -> str | None:
+    """The frozen load row's declared use, else the catalog row it was promoted from.
+
+    Returns ``None`` when neither row states a training or evaluation use, so an
+    undeclared source serves no use rather than a fabricated one.
+    """
+    for candidate in (v2.get("intended_use"), lc.get("intended_use")):
+        if candidate in _DECLARED_USE_VALUES:
+            return str(candidate)
+    return None
 
 
 def _synthesize_usable_v2_source(
@@ -982,7 +1018,8 @@ def _synthesize_usable_v2_source(
         or _normalize_grader_type(next(iter(grader_counts.keys()), None))
     )
     method_tags = lc.get("method_tags") or ["RL"]
-    intended_use = str(lc.get("intended_use") or "train")
+    intended_use = _declared_use(v2, lc)
+    tags = _declared_tags(v2, lc)
     updated_at = _iso_timestamp(v2_load.get("flipped_at") or v2_load.get("created_at"))
     snapshot_count = int(build_ref.get("unique_envs") or build_ref.get("snapshot_count") or 0)
     daytona_state = "ready" if snapshot_count > 0 else "na"
@@ -1025,11 +1062,11 @@ def _synthesize_usable_v2_source(
         "status": source_status,
         "stage": None,
         "intended_use": intended_use,
-        "is_benchmark": intended_use == "eval",
+        "is_benchmark": "benchmark" in tags,
         "data_restriction": str(lc.get("data_restriction") or "open"),
         "method_tags": method_tags,
         "method_variants": [],
-        "tags": ["atlas-v2"],
+        "tags": tags,
         "notes": str(lc.get("notes") or "Promoted to Available via Atlas v2 pipeline."),
         "task_count": task_count,
         "filtration": _filtration_from_receipts(receipts, task_count, source_status),
@@ -1289,7 +1326,8 @@ def overlay_v2_source_statuses(
                 "exclusion_claims": [{"reason": v2["exclusion_reason"]}] if v2["exclusion_reason"] else [],
                 "pending_claims": pending_claims,
                 "consumer_findings": [],
-                "intended_use": "train",
+                "intended_use": _declared_use(v2, {}),
+                "tags": _declared_tags(v2, {}),
                 "data_restriction": "open",
                 "content_withheld": False,
                 "method_tags": ["RL"],
