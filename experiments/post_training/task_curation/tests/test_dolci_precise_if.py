@@ -101,14 +101,132 @@ def test_port_preserves_released_judge_wire_contract_and_fail_closed_results(pre
         )
         result = grade_remote_judge_answer(task, attempt, connection)
         assert (result.status, result.reward) == expected
-    assert len(requests) == 2
-    assert requests[0] == requests[1]
-    assert requests[1]["model"] == SUBSTITUTE_MODEL
-    assert requests[1]["temperature"] == 0.7 and requests[1]["max_completion_tokens"] == 2048
-    assert requests[1]["chat_template_kwargs"] == {"thinking_mode": "adaptive"}
-    prompt = requests[1]["messages"][-1]["content"]
+    assert len(requests) >= 2
+    assert requests[0]["model"] == requests[-1]["model"] == SUBSTITUTE_MODEL
+    assert requests[-1]["temperature"] == 0.7 and requests[-1]["max_completion_tokens"] == 4096
+    assert requests[-1]["chat_template_kwargs"] == {"thinking_mode": "adaptive"}
+    prompt = requests[-1]["messages"][-1]["content"]
     assert PROMPT in prompt and "CANDIDATE_ONLY" in prompt
     assert SFT_REPLY not in prompt and "PRIVATE_REASONING" not in prompt
+
+
+def test_truncated_judge_reasoning_retries_at_larger_budget_and_fails_closed(precise_if_task):
+    budgets: list[int] = []
+
+    def respond_then_succeed(request):
+        body = json.loads(request.content)
+        budgets.append(body["max_completion_tokens"])
+        if len(budgets) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "id": "judge-trunc",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": SUBSTITUTE_MODEL,
+                    "choices": [
+                        {"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "length"}
+                    ],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "judge-ok",
+                "object": "chat.completion",
+                "created": 0,
+                "model": SUBSTITUTE_MODEL,
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "SCORE: 1"}, "finish_reason": "stop"}
+                ],
+            },
+        )
+
+    attempt = GradingAttempt(
+        ConversationTrace(events=(*precise_if_task.context.events, TextMessage(role="assistant", content="CANDIDATE")))
+    )
+    ok = grade_remote_judge_answer(
+        precise_if_task,
+        attempt,
+        JudgeConnection("https://judge.test/v1", "fixture", transport=httpx.MockTransport(respond_then_succeed)),
+    )
+    assert (ok.status, ok.reward) == (Outcome.GRADED, 1.0)
+    assert budgets == [4096, 8192]
+
+    def always_truncate(_request):
+        return httpx.Response(
+            200,
+            json={
+                "id": "judge-trunc",
+                "object": "chat.completion",
+                "created": 0,
+                "model": SUBSTITUTE_MODEL,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "length"}],
+            },
+        )
+
+    failed = grade_remote_judge_answer(
+        precise_if_task,
+        attempt,
+        JudgeConnection("https://judge.test/v1", "fixture", transport=httpx.MockTransport(always_truncate)),
+    )
+    assert (failed.status, failed.reward) == (Outcome.INFRA_ERROR, None)
+
+
+def test_inline_score_retries_format_and_empty_or_truncated_candidate_scores_zero(precise_if_task):
+    calls = 0
+
+    def respond_inline_then_valid(_request):
+        nonlocal calls
+        calls += 1
+        reply = "The answer is correct. SCORE: 1" if calls == 1 else "All constraints met.\nSCORE: 1"
+        return httpx.Response(
+            200,
+            json={
+                "id": f"judge-{calls}",
+                "object": "chat.completion",
+                "created": 0,
+                "model": SUBSTITUTE_MODEL,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
+            },
+        )
+
+    attempt = GradingAttempt(
+        ConversationTrace(events=(*precise_if_task.context.events, TextMessage(role="assistant", content="CANDIDATE")))
+    )
+    retried = grade_remote_judge_answer(
+        precise_if_task,
+        attempt,
+        JudgeConnection("https://judge.test/v1", "fixture", transport=httpx.MockTransport(respond_inline_then_valid)),
+    )
+    assert (retried.status, retried.reward) == (Outcome.GRADED, 1.0)
+    assert calls == 2
+
+    # Empty or unclosed-think truncated candidate answers fail closed to score 0 without calling the judge.
+    judge_called = False
+
+    def fail_if_called(_request):
+        nonlocal judge_called
+        judge_called = True
+        raise AssertionError("judge must not be called for empty or truncated-reasoning candidates")
+
+    conn = JudgeConnection("https://judge.test/v1", "fixture", transport=httpx.MockTransport(fail_if_called))
+    for bad_reply, expected_outcome in (
+        ("", Outcome.SUBMISSION_FAILURE),
+        ("   ", Outcome.SUBMISSION_FAILURE),
+        ("<think>unclosed reasoning truncated at length cap", Outcome.GRADED),
+    ):
+        res = grade_remote_judge_answer(
+            precise_if_task,
+            GradingAttempt(
+                ConversationTrace(
+                    events=(*precise_if_task.context.events, TextMessage(role="assistant", content=bad_reply))
+                )
+            ),
+            conn,
+        )
+        assert (res.status, res.reward) == (expected_outcome, 0.0)
+    assert not judge_called
 
 
 def test_matching_sft_reply_still_requires_a_judge_verdict(precise_if_task, review_server):
