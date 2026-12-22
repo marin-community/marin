@@ -99,7 +99,7 @@ def test_score_centering_reads_the_sampler_top_k(forkserver_context: BaseContext
     for row in steps:
         assert row["policy/raw_grad_norm"] > 0
         assert 0 < row["policy/score_centering/sampler_tail_mass"] < 1
-        assert row["policy/score_centering/coefficient_l1"] > 0
+        assert row["policy/score_centering/logit_gradient_l1"] > 0
 
 
 class ReadyGroupBeforeFinalCheckpoint(TrainerCallback):

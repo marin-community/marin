@@ -242,7 +242,7 @@ def test_megatron_update_matches_exact_centered_gradient(packing, chunk_size, ca
     settings = dict(packing=packing, chunk_size=chunk_size, cap=cap, temperature=temperature)
     centered, metrics = megatron_update(0, 1, free_port, micro_fields, **settings)
     assert_gradients(centered, expected, chunk_size)
-    assert all(row["score_centering/coefficient_l1"] > 0 for row in metrics)
+    assert all(row["score_centering/logit_gradient_l1"] > 0 for row in metrics)
 
     plain_fields = [{**fields, "sampler_topk": None} for fields in micro_fields]
     plain, _ = megatron_update(0, 1, free_port, plain_fields, **settings)
@@ -263,7 +263,7 @@ def test_context_parallel_ranks_sum_to_the_exact_centered_gradient(ranks, chunk_
     # Every rank scores the whole response, so each reports the same centering statistics.
     for _, metrics in updates[1:]:
         for row, first in zip(metrics, updates[0][1], strict=True):
-            assert row["score_centering/coefficient_l1"] == pytest.approx(first["score_centering/coefficient_l1"])
+            assert row["score_centering/logit_gradient_l1"] == pytest.approx(first["score_centering/logit_gradient_l1"])
 
 
 def assert_gradients(actual, expected, chunk_size):
@@ -284,7 +284,7 @@ def test_centering_vanishes_when_the_sampler_matches_the_trainer():
             log_p.gather(-1, sampled).squeeze(-1), torch.ones(2, 3), ScoreCenteringBatch(sampler, gaps, cap)
         )
         torch.testing.assert_close(values, torch.zeros(2, 3), atol=1e-5, rtol=0)
-        assert metrics["score_centering/coefficient_l1"] < 1e-5
+        assert metrics["score_centering/logit_gradient_l1"] < 1e-5
 
 
 def test_importance_weights_leave_only_truncated_tokens_to_center():
@@ -296,7 +296,26 @@ def test_importance_weights_leave_only_truncated_tokens_to_center():
         head = sampler_head(torch.tensor([[sampler]]).log(), 2, torch.ones(1, 1))
         gaps = trainer.gather(-1, head.token_ids) - trainer.gather(-1, sampled.unsqueeze(-1))
         _, metrics = score_centering_loss(log_probs, torch.ones(1, 1), ScoreCenteringBatch(head, gaps, CAP))
-        assert (metrics["score_centering/coefficient_l1"] > 1e-3) is drifts
+        assert (metrics["score_centering/logit_gradient_l1"] > 1e-3) is drifts
+
+
+@pytest.mark.parametrize(
+    ("sampler", "trainer"),
+    [
+        pytest.param([0.75, 0.2, 0.05], [0.55, 0.2, 0.25], id="spread"),
+        pytest.param([1 - 2e-5, 1e-5, 1e-5], [1 - 1.1e-4, 1e-5, 1e-4], id="nearly certain"),
+    ],
+)
+def test_reported_size_is_the_drift_gradient_on_the_logits(sampler, trainer):
+    """A nearly certain token has large coefficients but almost no gradient."""
+    logits = torch.tensor([[trainer]]).log().requires_grad_()
+    head = SamplerTopK(torch.tensor([[[0, 1]]]), torch.tensor([[sampler[:2]]]).log())
+    gaps = logits[..., :2] - logits[..., :1]
+    values, metrics = score_centering_loss(
+        logits.log_softmax(-1)[..., 0], torch.ones(1, 1), ScoreCenteringBatch(head, gaps, CAP)
+    )
+    values.sum().backward()
+    assert metrics["score_centering/logit_gradient_l1"] == pytest.approx(logits.grad.abs().sum().item(), rel=2e-2)
 
 
 def test_a_head_holding_all_probability_stays_finite():

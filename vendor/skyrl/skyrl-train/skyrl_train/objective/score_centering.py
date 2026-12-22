@@ -104,7 +104,8 @@ def score_centering_loss(
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Return per-token loss values whose gradient adds back ``A * drift``.
 
-    Importance weights are already inside the drift, so callers must not apply them again.
+    Importance weights are already inside the drift, so callers must not apply them again. ``logit_gradient_l1`` is
+    the mean L1 size of the drift's gradient on the logits, before the advantage. It lies between 0 and 2.
     """
     present = batch.sampler.token_ids != INVALID_TOPK_INDEX
     head_log_probs = torch.where(present, log_probs.float().unsqueeze(-1) + batch.logit_gaps, 0)
@@ -121,10 +122,14 @@ def score_centering_loss(
             weighted_q = torch.minimum(p, batch.ratio_cap * q)
             alpha = torch.minimum(p_tail, batch.ratio_cap * q_tail) / p_tail
         coefficients = weighted_q - alpha * p
+        # Through the softmax, head logit v receives c_v - p_v * sum(c) and the tail receives -p_tail * sum(c).
+        # The coefficients alone overstate the drift where p is nearly one token: c = p / 2 moves almost nothing.
+        total = coefficients.sum(-1, keepdim=True)
+        logit_gradient_l1 = (coefficients - p * total).abs().sum(-1) + (p_tail * total.abs()).squeeze(-1)
         scored = present.any(-1)
         count = scored.sum().clamp(min=1)
         metrics = {
             "score_centering/sampler_tail_mass": ((q_tail.squeeze(-1) * scored).sum() / count).item(),
-            "score_centering/coefficient_l1": (coefficients.abs().sum() / count).item(),
+            "score_centering/logit_gradient_l1": ((logit_gradient_l1 * scored).sum() / count).item(),
         }
     return advantages * (coefficients * head_log_probs).sum(-1), metrics
