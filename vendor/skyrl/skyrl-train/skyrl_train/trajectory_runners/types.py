@@ -21,6 +21,7 @@ REWARD_SHAPING_COMPONENT_NAMES = (
     "non_termination",
     "overlong",
     "successful_length",
+    "length_penalty",
     "reasoning_span",
     "loop_judge",
     "loop",
@@ -78,6 +79,7 @@ class RewardShapingComponents(TypedDict):
     non_termination: float
     overlong: float
     successful_length: float
+    length_penalty: float
     reasoning_span: float
     loop: float
 

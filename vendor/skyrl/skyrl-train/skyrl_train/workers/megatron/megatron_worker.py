@@ -797,6 +797,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                         correction_weights=experience.correction_weights,
                         response_span_tags=experience.response_span_tags,
                         distillation=experience.distillation,
+                        sampler_topk=experience.sampler_topk,
                         ftpo=experience.ftpo,
                         rollout_routed_experts=experience.rollout_routed_experts,
                     )

@@ -416,6 +416,10 @@ class Algorithm(Section):
         None
     )
     off_policy_correction_rules: tuple[CorrectionRule, ...] | None = field(None)
+    score_centering: bool = field(False)
+    """Subtract the expected score under the sampler from each token's policy gradient (arXiv 2609.20807), using the
+    top generator.sampling_params.logprobs sampler tokens. Requires policy_loss_type=importance_sampling and one
+    optimizer step per batch."""
     enable_token_reward_channel: bool = field(False)
     think_token_weight: int | float = field(1.0)
     sapo: Sapo = Field(default_factory=Sapo)
@@ -728,6 +732,18 @@ class SuccessfulLength(Section):
     max_penalty: int | float = field(0.2)
 
 
+class LengthPenalty(Section):
+    penalty_per_token: int | float = field(0.0)
+    "Subtract this much reward per generated token from every scored trajectory, passing or failing."
+    penalty_per_token_by_family: NumberMap = field({})
+    "Task families whose price replaces penalty_per_token."
+    budget_tokens: NonNegativeInt | None = field(None)
+    "Ramp a passing trajectory's reward linearly to zero between this length and limit_tokens. null disables it."
+    budget_tokens_by_family: NumberMap = field({})
+    "Task families whose budget replaces budget_tokens."
+    limit_tokens: int = unset_field()
+
+
 class ReasoningSpan(Section):
     penalty: int | float = field(0.0)
     "Charged for a malformed reasoning span in any chat turn."
@@ -754,6 +770,7 @@ class TrajectoryRewardShaping(Section):
     non_termination: NonTermination = Field(default_factory=NonTermination)
     overlong: Overlong = Field(default_factory=Overlong)
     successful_length: SuccessfulLength = Field(default_factory=SuccessfulLength)
+    length_penalty: LengthPenalty = Field(default_factory=LengthPenalty)
     reasoning_span: ReasoningSpan = Field(default_factory=ReasoningSpan)
     closure_compiler: ClosureCompiler = Field(default_factory=ClosureCompiler)
 

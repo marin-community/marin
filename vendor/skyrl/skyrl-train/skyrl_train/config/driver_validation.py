@@ -186,6 +186,7 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
         ("the configured loss and estimator", not supported_loss),
         ("colocated placement", cfg.trainer.placement.colocate_all),
         ("distillation", algorithm.get("distillation") is not None),
+        ("score centering", algorithm.get("score_centering", False)),
         ("trajectory selection", cfg.trainer.trajectory_selector.type is not None),
         ("step-wise training", cfg.trainer.step_wise_training),
         ("advantage batch normalization", algorithm.advantage_batch_normalize),

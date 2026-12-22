@@ -159,6 +159,7 @@ class TaskDataset(PromptDataset):
                             metric_class=environment,
                             data_source=extra_info.get("data_source") or extras.get("data_source"),
                             teacher_route=extras.get("teacher_route"),
+                            family=extras.get(FAMILY_COLUMN),
                             metric_tags=metric_tags,
                             task_id=lowered.task.id,
                             subset_id=subset,

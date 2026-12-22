@@ -1,7 +1,7 @@
 """Configuration for trajectory reward shaping."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 import math
 from typing import Any
 
@@ -64,6 +64,41 @@ class SuccessfulLengthPenaltyConfig:
 
 
 @dataclass(frozen=True)
+class LengthPenaltyConfig:
+    """Linear price per generated token, and a reward ramp for passing trajectories over a token budget."""
+
+    penalty_per_token: float = 0.0
+    """Reward subtracted per generated token from every scored trajectory, whether it passed or failed."""
+
+    penalty_per_token_by_family: Mapping[str, float] = field(default_factory=dict)
+    """Task families whose price replaces ``penalty_per_token``."""
+
+    budget_tokens: int | None = None
+    """Tokens a passing trajectory may spend before its reward ramps down; None disables the ramp."""
+
+    budget_tokens_by_family: Mapping[str, int] = field(default_factory=dict)
+    """Task families whose budget replaces ``budget_tokens``."""
+
+    limit_tokens: int = 0
+    """Trajectory length at which the ramp reaches zero reward."""
+
+    @property
+    def uses_families(self) -> bool:
+        return bool(self.penalty_per_token_by_family or self.budget_tokens_by_family)
+
+    def charge(self, tokens: int, *, reward: float, passed: bool, family: str | None) -> float:
+        """Return the non-positive reward adjustment for one trajectory."""
+        if self.uses_families and family is None:
+            raise ValueError("length_penalty family overrides require a task family on every trajectory")
+        price = self.penalty_per_token_by_family.get(family, self.penalty_per_token)
+        budget = self.budget_tokens_by_family.get(family, self.budget_tokens)
+        adjustment = -price * tokens
+        if passed and budget is not None and tokens > budget:
+            adjustment -= max(0.0, reward) * min(1.0, (tokens - budget) / (self.limit_tokens - budget))
+        return adjustment
+
+
+@dataclass(frozen=True)
 class OverlongPenaltyConfig:
     """DAPO soft-overlong parameters, named to match the paper's formula."""
 
@@ -86,6 +121,7 @@ class TrajectoryRewardShapingConfig:
     non_termination: NonTerminationPenaltyConfig = NonTerminationPenaltyConfig()
     overlong: OverlongPenaltyConfig = OverlongPenaltyConfig()
     successful_length: SuccessfulLengthPenaltyConfig = SuccessfulLengthPenaltyConfig()
+    length_penalty: LengthPenaltyConfig = LengthPenaltyConfig()
     reasoning_span: ReasoningSpanPenaltyConfig = ReasoningSpanPenaltyConfig()
     closure_compiler: ClosureCompilerConfig = ClosureCompilerConfig()
 
@@ -99,6 +135,40 @@ def _section(config: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     return value
 
 
+def _parse_length_penalty(section: Mapping[str, Any]) -> LengthPenaltyConfig:
+    unknown = set(section).difference(entry.name for entry in fields(LengthPenaltyConfig))
+    if unknown:
+        raise ValueError(f"unknown length_penalty settings: {', '.join(sorted(unknown))}")
+    budget = section.get("budget_tokens")
+    return LengthPenaltyConfig(
+        penalty_per_token=float(section.get("penalty_per_token", 0.0)),
+        penalty_per_token_by_family={
+            str(family): float(price) for family, price in (section.get("penalty_per_token_by_family") or {}).items()
+        },
+        budget_tokens=None if budget is None else int(budget),
+        budget_tokens_by_family={
+            str(family): int(tokens) for family, tokens in (section.get("budget_tokens_by_family") or {}).items()
+        },
+        limit_tokens=int(section.get("limit_tokens") or 0),
+    )
+
+
+def _validate_length_penalty(config: LengthPenaltyConfig) -> None:
+    prices = {"penalty_per_token": config.penalty_per_token} | {
+        f"penalty_per_token_by_family.{family}": price for family, price in config.penalty_per_token_by_family.items()
+    }
+    for name, price in prices.items():
+        if not math.isfinite(price) or price < 0:
+            raise ValueError(f"length_penalty.{name} must be non-negative and finite")
+    budgets = {} if config.budget_tokens is None else {"budget_tokens": config.budget_tokens}
+    budgets |= {f"budget_tokens_by_family.{family}": tokens for family, tokens in config.budget_tokens_by_family.items()}
+    for name, tokens in budgets.items():
+        if not 0 <= tokens < config.limit_tokens:
+            raise ValueError(
+                f"length_penalty.{name} must be within [0, length_penalty.limit_tokens={config.limit_tokens})"
+            )
+
+
 def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> TrajectoryRewardShapingConfig:
     """Parse and validate the runner-independent reward-shaping configuration."""
     if config is None:
@@ -107,12 +177,12 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
         raise ValueError("generator.trajectory_reward_shaping must be a mapping")
 
     loop = _section(config, "loop")
-    allowed_loop_keys = {field.name for field in fields(LoopCreditConfig)}
+    allowed_loop_keys = {entry.name for entry in fields(LoopCreditConfig)}
     unknown_loop_keys = set(loop).difference(allowed_loop_keys)
     if unknown_loop_keys:
         raise ValueError(f"unknown loop settings: {', '.join(sorted(unknown_loop_keys))}")
     family = _section(loop, "family")
-    allowed_family_keys = {field.name for field in fields(LoopFamilyConfig)}
+    allowed_family_keys = {entry.name for entry in fields(LoopFamilyConfig)}
     unknown_family_keys = set(family).difference(allowed_family_keys)
     if unknown_family_keys:
         raise ValueError(f"unknown loop.family settings: {', '.join(sorted(unknown_family_keys))}")
@@ -176,6 +246,7 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
             ),
             max_penalty=float(successful_length.get("max_penalty", defaults.successful_length.max_penalty)),
         ),
+        length_penalty=_parse_length_penalty(_section(config, "length_penalty")),
         reasoning_span=ReasoningSpanPenaltyConfig.from_section(_section(config, "reasoning_span")),
         closure_compiler=ClosureCompilerConfig.from_section(_section(config, "closure_compiler")),
     )
@@ -194,6 +265,7 @@ def _validate_config(config: TrajectoryRewardShapingConfig) -> None:
         raise ValueError("loop.tail_tokens must cover max_period_tokens * minimum_occurrences")
     if config.loop.minimum_occurrences < 2:
         raise ValueError("loop.minimum_occurrences must be at least 2")
+    _validate_length_penalty(config.length_penalty)
     if config.successful_length.free_tokens < 0:
         raise ValueError("successful_length.free_tokens must be non-negative")
     if config.closure_compiler.charges_tokens and config.reasoning_span.charges_tokens:

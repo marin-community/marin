@@ -184,6 +184,10 @@ trainer:
     clip_ratio_c: 3.0
     off_policy_correction: null
     off_policy_correction_rules: null
+    # Subtract the expected score under the sampler from each token's policy gradient (arXiv 2609.20807), using the
+    # top generator.sampling_params.logprobs sampler tokens. Requires policy_loss_type=importance_sampling and one
+    # optimizer step per batch.
+    score_centering: false
     enable_token_reward_channel: false
     think_token_weight: 1.0
     sapo:
@@ -500,6 +504,16 @@ generator:
       free_tokens: 0
       penalty_per_token: 0.0
       max_penalty: 0.2
+    length_penalty:
+      # Subtract this much reward per generated token from every scored trajectory, passing or failing.
+      penalty_per_token: 0.0
+      # Task families whose price replaces penalty_per_token.
+      penalty_per_token_by_family: {}
+      # Ramp a passing trajectory's reward linearly to zero between this length and limit_tokens. null disables it.
+      budget_tokens: null
+      # Task families whose budget replaces budget_tokens.
+      budget_tokens_by_family: {}
+      limit_tokens: ${generator.sampling_params.max_generate_length}
     reasoning_span:
       # Charged for a malformed reasoning span in any chat turn.
       penalty: 0.0

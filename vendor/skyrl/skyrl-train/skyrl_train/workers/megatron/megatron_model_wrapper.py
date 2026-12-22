@@ -21,9 +21,9 @@ from skyrl_train.distributed.megatron.model_utils import (
 )
 from skyrl_train.distributed.megatron.megatron_utils import get_model_config
 from skyrl_train.ftpo import FTPOTargets, FTPOInputs, boundary_values, compact_boundary_logits, ftpo_counts
-from skyrl_train.distillation import TopKEvidence, compact_student_topk_logprobs
+from skyrl_train.distillation import INVALID_TOPK_INDEX, TopKEvidence, compact_student_topk_logprobs
 from skyrl_train.models.megatron_router_replay import MegatronRouterReplay
-from skyrl_train.config.objective_spec import topk_loss_params
+from skyrl_train.config.objective_spec import score_centering_ratio_cap, topk_loss_params
 from skyrl_train.config.ftpo import ftpo_config
 from skyrl_train.objective.objective import (
     FTPOAuxiliaryBatch,
@@ -33,6 +33,12 @@ from skyrl_train.objective.objective import (
     megatron_loss_scale,
 )
 from skyrl_train.objective.reduction import policy_data_weights, step_counts
+from skyrl_train.objective.score_centering import (
+    SamplerTopK,
+    ScoreCenteringBatch,
+    predictor_head_ids,
+    select_logit_gaps,
+)
 from skyrl_train.utils.profiler import Profiler
 from skyrl_train.timing_observability import PhaseBreakdown
 from skyrl_train.projected_softmax import projected_token_statistics
@@ -101,6 +107,7 @@ class MegatronPolicyMicroBatch:
     distillation: Optional[TopKEvidence] = None
     ftpo: FTPOTargets | None = None
     correction_weights: Optional[torch.Tensor] = None
+    sampler_topk: SamplerTopK | None = None
     rollout_routed_experts: Optional[torch.Tensor] = None
 
 
@@ -153,20 +160,25 @@ class MegatronModelWrapper:
             )
         else:
             if config.context_parallel_size != 1:
-                raise ValueError("Chunked CP output projection requires sample packing")
+                raise ValueError("Context-parallel token targets require sample packing")
             targets = compact_left_padded_tokens(sequences, attention_mask).roll(-1, dims=-1)
-        return targets.transpose(0, 1).reshape(-1)
+        return targets
 
     def _output_statistics(self, *, hidden_states, output_layer, output_weight, context, config, scale_logits, **_):
-        """Return per-token log probabilities and entropy in place of full vocabulary logits."""
-        sequences, attention_mask, packed_seq_params, temperature = context
+        """Return per-token log probabilities, entropy and any sampler-head logit gaps in place of full logits."""
+        sequences, attention_mask, packed_seq_params, temperature, sampler = context
         if config.tensor_model_parallel_size != 1 or config.sequence_parallel:
             raise ValueError("Chunked output projection currently requires TP1 without sequence parallelism")
         if config.defer_embedding_wgrad_compute or config.delay_wgrad_compute:
             raise ValueError("Chunked output projection requires immediate weight-gradient computation")
         assert self._output_projection_chunk_size is not None
         weight = output_layer.weight if output_weight is None else output_weight
-        target_rows = self._projection_targets(sequences, attention_mask, packed_seq_params, config)
+        # Hidden states are sequence-major; targets and head IDs are laid out batch-first.
+        targets = self._projection_targets(sequences, attention_mask, packed_seq_params, config)
+        target_rows = targets.transpose(0, 1).reshape(-1)
+        head_ids = None
+        if sampler is not None:
+            head_ids = self._head_ids(sampler, attention_mask, packed_seq_params).transpose(0, 1).flatten(0, 1)
         flat_hidden = hidden_states.reshape(-1, hidden_states.shape[-1])
         if target_rows.shape[0] != flat_hidden.shape[0]:
             raise ValueError("Output projection target order does not match the decoder hidden states")
@@ -186,11 +198,12 @@ class MegatronModelWrapper:
             entropy_gradient=self.cfg.trainer.algorithm.use_entropy_loss,
             project=project,
             fused_weight_gradient=config.gradient_accumulation_fusion,
+            head_ids=head_ids,
         )
-        return statistics.reshape(*hidden_states.shape[:-1], 2).transpose(0, 1).contiguous()
+        return statistics.reshape(*hidden_states.shape[:-1], statistics.shape[-1]).transpose(0, 1).contiguous()
 
     def _unpack_statistics(self, statistics, attention_mask, packed_seq_params):
-        logprobs, entropy = statistics.unbind(-1)
+        logprobs, entropy = statistics[..., 0], statistics[..., 1]
         if packed_seq_params is not None:
             logprobs = unpack_packed_token_values(logprobs, packed_seq_params, attention_mask)
             entropy = unpack_packed_token_values(entropy, packed_seq_params, attention_mask)
@@ -370,6 +383,7 @@ class MegatronModelWrapper:
         num_actions: Optional[int] = None,
         record_recompute: bool = False,
         temperature: float = 1.0,
+        sampler_topk: SamplerTopK | None = None,
     ):
         """Run the shared packed or left-unpadded Megatron model boundary.
 
@@ -424,7 +438,7 @@ class MegatronModelWrapper:
             if self._output_projection_chunk_size is not None:
                 precision_kwargs.update(
                     output_processor=self._output_statistics,
-                    output_processor_context=(sequences, attention_mask, packed_seq_params, temperature),
+                    output_processor_context=(sequences, attention_mask, packed_seq_params, temperature, sampler_topk),
                 )
             outputs = model(
                 model_sequences,
@@ -552,6 +566,46 @@ class MegatronModelWrapper:
             raise ValueError("selected-ID distillation on Megatron requires a tensor-parallel top-K gather")
         return compact_student_topk_logprobs(logits, token_ids, data.attention_mask)
 
+    def _head_ids(self, sampler: SamplerTopK, attention_mask, packed_seq_params) -> torch.Tensor:
+        """Lay out the sampler's head like the model's logits: padding removed, packed, and split across CP ranks."""
+        attention_mask = attention_mask.to(bool)
+        # The layout transforms fill gaps with zero, so shift IDs to make zero mean absent.
+        shifted = predictor_head_ids(sampler, attention_mask) - INVALID_TOPK_INDEX
+        if packed_seq_params is not None:
+            local, _ = preprocess_packed_seqs(shifted, attention_mask, pre_process=True)
+        else:
+            position_ids = torch.zeros_like(attention_mask, dtype=torch.long)
+            local, _, _ = remove_left_padding(shifted, attention_mask, position_ids, pre_process=True)
+        return local + INVALID_TOPK_INDEX
+
+    def _score_centering(
+        self, output: torch.Tensor, data: MegatronPolicyMicroBatch, packed_seq_params
+    ) -> tuple[torch.Tensor, ScoreCenteringBatch | None]:
+        """Return the model output for later terms to read, and the sampler head's logit gaps per response token."""
+        if data.sampler_topk is None:
+            return output, None
+        attention_mask = data.attention_mask.to(bool)
+        if self._output_projection_chunk_size is not None:
+            gaps = output[..., 2:]
+        else:
+            # The returned logits carry the selection's gradient.
+            output, gaps = select_logit_gaps(
+                output,
+                self._head_ids(data.sampler_topk, attention_mask, packed_seq_params),
+                self._projection_targets(
+                    data.sequences, attention_mask, packed_seq_params, get_model_config(self.actor_module[0])
+                ),
+            )
+        if packed_seq_params is not None:
+            gaps = unpack_packed_token_values(gaps, packed_seq_params, attention_mask)
+        else:
+            gaps = scatter_token_values(gaps, attention_mask, drop_last=False)
+        return output, ScoreCenteringBatch(
+            data.sampler_topk,
+            gaps[:, -data.num_actions - 1 : -1],
+            score_centering_ratio_cap(self.cfg.trainer.algorithm),
+        )
+
     def forward_backward_mini_batch(
         self,
         micro_batches: List[MegatronPolicyMicroBatch],
@@ -638,6 +692,7 @@ class MegatronModelWrapper:
             # FTPO's logit margin and reference tether use unscaled model logits.
             if self._output_projection_chunk_size is None and data.ftpo is None and temperature != 1.0:
                 logits.div_(temperature)
+            logits, centering = self._score_centering(logits, data, packed_seq_params)
 
             if self._output_projection_chunk_size is not None:
                 token_logprobs, token_entropies = self._unpack_statistics(
@@ -690,6 +745,7 @@ class MegatronModelWrapper:
                 teacher=teacher,
                 ftpo=ftpo_inputs,
                 structural=structural,
+                centering=centering,
             )
             objective = compute_policy_objective(
                 batch,
@@ -736,6 +792,7 @@ class MegatronModelWrapper:
                     num_actions=batch.num_actions,
                     record_recompute=True,
                     temperature=temperature,
+                    sampler_topk=batch.sampler_topk,
                 )
 
             return outputs, partial(loss_func, data=batch, packed_seq_params=packed_seq_params)

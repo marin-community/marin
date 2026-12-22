@@ -10,6 +10,7 @@ from skyrl_train.config.ftpo import FTPOConfig
 from skyrl_train.ftpo import FTPOInputs, ftpo_loss
 from skyrl_train.objective.losses import PolicyLoss, PolicyLossInputs, TokenLoss, complete_clip_metrics
 from skyrl_train.objective.reduction import StepCounts, policy_data_weights, reduce_to_step
+from skyrl_train.objective.score_centering import ScoreCenteringBatch, score_centering_loss
 from skyrl_train.objective.teacher import TopKEvidence, mask_teacher_evidence, topk_teacher_loss
 from skyrl_train.utils.policy_math import differentiable_approx_kl
 
@@ -42,6 +43,7 @@ class ObjectiveMicroBatch:
     teacher: TopKTeacherBatch | None
     correction_weights: torch.Tensor | None = None
     structural: FTPOAuxiliaryBatch | None = None
+    centering: ScoreCenteringBatch | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,7 @@ def build_objective_micro_batch(
     ftpo: FTPOInputs | None = None,
     correction_weights: torch.Tensor | None = None,
     structural: FTPOAuxiliaryBatch | None = None,
+    centering: ScoreCenteringBatch | None = None,
 ) -> ObjectiveMicroBatch:
     """Prepare finite values at masked positions before objective formulas run."""
     valid = loss_mask > 0
@@ -105,6 +108,7 @@ def build_objective_micro_batch(
         teacher=teacher,
         correction_weights=None if correction_weights is None else sanitize(correction_weights).detach(),
         structural=structural,
+        centering=centering,
     )
 
 
@@ -149,6 +153,13 @@ def compute_policy_objective(
     if config.use_entropy_loss:
         combined = combined - config.entropy_loss_coef * entropy
     metrics = complete_clip_metrics(policy.metrics)
+    if batch.centering is not None:
+        values, centering_metrics = score_centering_loss(
+            batch.policy.log_probs, batch.policy.advantages, batch.centering
+        )
+        # The correction weights are already inside the centered drift.
+        combined = combined + reduce_to_step(values, batch.policy_data_weights, counts.policy, mode, **common)
+        metrics.update(centering_metrics)
     structural_row = None
     if batch.structural is not None:
         structural = batch.structural

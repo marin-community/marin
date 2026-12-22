@@ -6,6 +6,7 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+from skyrl_train.objective.score_centering import head_logit_gaps
 from skyrl_train.stable_softmax import token_entropy, token_logprobs
 
 Projection = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
@@ -29,14 +30,16 @@ class _ProjectedSoftmax(torch.autograd.Function):
         temperature: float,
         entropy_gradient: bool,
         fused_weight_gradient: bool,
+        head_ids: torch.Tensor | None,
     ) -> torch.Tensor:
-        ctx.save_for_backward(hidden, weight, targets)
+        ctx.save_for_backward(hidden, weight, targets, *(() if head_ids is None else (head_ids,)))
         ctx.project = project
         ctx.chunk_size = chunk_size
         ctx.temperature = temperature
         ctx.entropy_gradient = entropy_gradient
         ctx.fused_weight_gradient = fused_weight_gradient
-        output = torch.empty((hidden.shape[0], 2), device=hidden.device, dtype=torch.float32)
+        width = 2 if head_ids is None else 2 + head_ids.shape[-1]
+        output = torch.empty((hidden.shape[0], width), device=hidden.device, dtype=torch.float32)
         for start in range(0, hidden.shape[0], chunk_size):
             stop = start + chunk_size
             logits = project(hidden[start:stop], weight)
@@ -44,11 +47,13 @@ class _ProjectedSoftmax(torch.autograd.Function):
             logprobs, entropy = _statistics(logits, targets[start:stop])
             output[start:stop, 0] = logprobs
             output[start:stop, 1] = entropy
+            if head_ids is not None:
+                output[start:stop, 2:] = head_logit_gaps(logits, head_ids[start:stop], targets[start:stop])
         return output
 
     @staticmethod
     def backward(ctx: Any, grad_output: torch.Tensor) -> tuple:
-        hidden, weight, targets = ctx.saved_tensors
+        hidden, weight, targets, *head_ids = ctx.saved_tensors
         hidden_gradient = torch.empty_like(hidden)
         # Megatron/TE's fused projection accumulates directly into the existing fp32 main_grad.
         # For ordinary torch layers, accumulate chunk wgrads in fp32 before casting once.
@@ -66,6 +71,9 @@ class _ProjectedSoftmax(torch.autograd.Function):
                 if ctx.entropy_gradient:
                     outputs += (token_entropy(logits.unsqueeze(0), None).squeeze(0),)
                     gradients += (grad_output[start:stop, 1],)
+                if head_ids:
+                    outputs += (head_logit_gaps(logits, head_ids[0][start:stop], targets[start:stop]),)
+                    gradients += (grad_output[start:stop, 2:],)
                 dh, dw = torch.autograd.grad(outputs, (chunk, weight), gradients)
             hidden_gradient[start:stop] = dh
             if ctx.fused_weight_gradient:
@@ -76,7 +84,7 @@ class _ProjectedSoftmax(torch.autograd.Function):
                 assert weight_gradient is not None
                 weight_gradient.add_(dw)
         dw = dummy_gradient if ctx.fused_weight_gradient else weight_gradient.to(weight.dtype)
-        return hidden_gradient, dw, None, None, None, None, None, None
+        return hidden_gradient, dw, None, None, None, None, None, None, None
 
 
 def projected_token_statistics(
@@ -89,8 +97,12 @@ def projected_token_statistics(
     entropy_gradient: bool = True,
     project: Projection = F.linear,
     fused_weight_gradient: bool = False,
+    head_ids: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Return [tokens, 2] logprobs/entropy without a full token-by-vocabulary tensor.
+    """Return per-token statistics without a full token-by-vocabulary tensor.
+
+    The result is [tokens, 2] logprobs/entropy. With ``head_ids`` of shape [tokens, K] it is [tokens, 2 + K], where
+    the added columns hold each listed token's logit minus the target's logit.
 
     ``project`` must be token-local and return model-dtype logits; with ``fused_weight_gradient``
     it accumulates weight gradients into fp32 main-grad buffers instead of returning them.
@@ -102,5 +114,5 @@ def projected_token_statistics(
     if chunk_size <= 0 or temperature <= 0:
         raise ValueError("Projection chunk size and temperature must be positive")
     return _ProjectedSoftmax.apply(
-        hidden, weight, targets, project, chunk_size, temperature, entropy_gradient, fused_weight_gradient
+        hidden, weight, targets, project, chunk_size, temperature, entropy_gradient, fused_weight_gradient, head_ids
     )

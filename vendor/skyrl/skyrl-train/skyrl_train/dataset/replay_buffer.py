@@ -8,6 +8,7 @@ import torch
 
 from skyrl_train.ftpo import FTPOTargets
 from skyrl_train.distillation import TopKEvidence
+from skyrl_train.objective.score_centering import SamplerTopK
 
 
 BasicType = Union[int, float, str, bool]
@@ -69,6 +70,7 @@ class Experience:
     distillation: Optional[TopKEvidence] = None
     ftpo: FTPOTargets | None = None
     correction_weights: Optional[Float[torch.Tensor, "batch response_len"]] = None
+    sampler_topk: SamplerTopK | None = None
 
     @torch.no_grad()
     def to_device(self, device: torch.device) -> None:
@@ -96,6 +98,8 @@ class Experience:
             self.ftpo = self.ftpo.to(device)
         if self.distillation is not None:
             self.distillation = self.distillation.to(device)
+        if self.sampler_topk is not None:
+            self.sampler_topk = self.sampler_topk.to(device)
 
     def pin_memory(self):
         self.sequences = pin_memory(self.sequences)
@@ -122,4 +126,6 @@ class Experience:
             self.ftpo = self.ftpo.pin_memory()
         if self.distillation is not None:
             self.distillation = self.distillation.pin_memory()
+        if self.sampler_topk is not None:
+            self.sampler_topk = self.sampler_topk.pin_memory()
         return self

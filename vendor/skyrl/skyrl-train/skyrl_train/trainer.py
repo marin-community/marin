@@ -2394,6 +2394,12 @@ class RayPPOTrainer:
                         training_input.get("ftpo_repair_mask"),
                     )
                 )
+        if self.cfg.trainer.algorithm.score_centering:
+            head = collate_response_topk(
+                trajectory_batch, response_masks_tensor.shape, self.cfg.generator.sampling_params.logprobs
+            )
+            training_input["centering_topk_indices"] = head.indices
+            training_input["centering_topk_logprobs"] = head.logprobs
         if self.cfg.trainer.step_wise_training:
             assert "trajectory_ids" in trajectory_batch, (
                 "Expected `trajectory_ids` in trajectory batch for step wise training"

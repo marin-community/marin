@@ -86,6 +86,22 @@ def test_worker_batches_match_two_driver_updates(forkserver_context: BaseContext
     assert all(row["generate/avg_num_tokens"] > 0 for row in steps)
 
 
+def test_score_centering_reads_the_sampler_top_k(forkserver_context: BaseContext, tmp_path: Path, tiny_policy: Path):
+    cfg = _worker_batch_config(tmp_path, tiny_policy, "driver")
+    # Without a correction, the sampler's lower precision alone leaves a drift to center.
+    cfg.trainer.algorithm.update(
+        {"policy_loss_type": "importance_sampling", "off_policy_correction": "none", "score_centering": True}
+    )
+    cfg.generator.sampling_params.logprobs = 8
+    _run_worker_batch_case(forkserver_context, cfg)
+    steps = _trained_steps(tmp_path)
+    assert [row["trainer/global_step"] for row in steps] == [1, 2]
+    for row in steps:
+        assert row["policy/raw_grad_norm"] > 0
+        assert 0 < row["policy/score_centering/sampler_tail_mass"] < 1
+        assert row["policy/score_centering/coefficient_l1"] > 0
+
+
 class ReadyGroupBeforeFinalCheckpoint(TrainerCallback):
     """Hold the final checkpoint until the rollout state it saves holds a trainable group.
 
