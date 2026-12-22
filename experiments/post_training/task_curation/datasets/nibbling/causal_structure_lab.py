@@ -23,8 +23,10 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets.harbor_cohorts import lower_directory
 from experiments.post_training.task_curation.datasets.nibbling.packages import (
+    BUILD_PATH,
     REPO,
     REVISION,
+    UPSTREAM_DATASET,
     package_config,
     package_rows,
     unpack,
@@ -109,11 +111,11 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 origin=SourceOrigin.BASE_LABS,
-                upstream_dataset="nibbling-environments",
+                upstream_dataset=UPSTREAM_DATASET,
                 upstream_name="Nibbling causal-structure-lab",
                 subset="causal-structure-lab",
                 variant=variant,
-                build_path="Nibbling environments",
+                build_path=BUILD_PATH,
                 family="causal-discovery",
                 task_format=TaskFormat.HARBOR,
                 tags=("agentic", "harbor", "tool-use", "license:apache-2.0"),
