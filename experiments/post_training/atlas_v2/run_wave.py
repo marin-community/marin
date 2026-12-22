@@ -66,12 +66,16 @@ QC_PLACEHOLDER_BASE_URL = "http://atlas-qc-standby.invalid/v1"
 
 
 def _s3_download(uri: str, dest: Path) -> None:
+    # A stage can replace the fsspec S3 config (``configure_coreweave_s3`` clears the instance cache and
+    # rewrites the credentials found at startup), so each transfer re-asserts the job's own credentials.
+    configure_coreweave_s3()
     fs, path = fsspec.core.url_to_fs(uri)
     with fs.open(path, "rb") as src, dest.open("wb") as dst:
         dst.write(src.read())
 
 
 def _s3_write(uri: str, payload: bytes) -> None:
+    configure_coreweave_s3()
     fs, path = fsspec.core.url_to_fs(uri)
     with fs.open(path, "wb") as dst:
         dst.write(payload)
