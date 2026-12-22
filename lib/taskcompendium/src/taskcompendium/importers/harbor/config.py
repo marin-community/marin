@@ -268,8 +268,8 @@ def require_supported(config: HarborTaskConfig, *, setup_timeout: float | None =
         raise UnsupportedHarborFeature("environment setup timeout does not match the deployment")
     if config.verifier.user not in ROOT_USERS:
         raise UnsupportedHarborFeature(f"verifier runs as user {config.verifier.user!r}; only root is supported")
-    if any(hook.user is not None for hook in config.verifier.collect):
-        raise UnsupportedHarborFeature("verifier collect hooks with their own users are not supported")
+    if any(hook.user not in ROOT_USERS for hook in config.verifier.collect):
+        raise UnsupportedHarborFeature("verifier collect hooks that run as a user other than root are not supported")
     # Harbor runs healthchecks and MCP servers only for the agent, even in a copied verifier environment.
     verifier = config.verifier.environment
     if verifier is not None:

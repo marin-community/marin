@@ -19,6 +19,8 @@ from shellbox.machine import (
     Result,
 )
 
+ROOT = "0"
+
 
 @dataclass(frozen=True)
 class _UserMachine(Machine):
@@ -66,7 +68,7 @@ class _UserProcessMachine(_UserMachine, ProcessMachine):
 
 def setup_user(spec: MachineSpec) -> str | None:
     """Use the default account for host and package environments and root for images."""
-    return None if isinstance(spec.source, HostImage | PackageSpec) else "0"
+    return None if isinstance(spec.source, HostImage | PackageSpec) else ROOT
 
 
 def with_user(machine: Machine, user: str | None) -> Machine:

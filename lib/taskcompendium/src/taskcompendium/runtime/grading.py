@@ -31,7 +31,7 @@ from shellbox.context import ShellboxContext
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
 from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result, finish_setup
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
-from shellbox.users import setup_user, with_user
+from shellbox.users import ROOT, setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, apply_judge_extra_body, render_spec
 
@@ -91,7 +91,6 @@ _JUDGE_RELAY_APIS = MappingProxyType({path: api for path, (_, api) in _JUDGE_REL
 STATE_PATH = "/app/state.json"
 STAGING_ARCHIVE = "/tmp/taskcompendium-grading.tar"
 DIAGNOSTIC_OUTPUT_BYTES = 16_384
-ROOT = "0"
 MISSING_CAPTURE_EXIT_CODE = 44
 LINKED_ARTIFACT_EXIT = 45
 MAX_ARTIFACT_EXPANDED_BYTES = 1024**3
@@ -166,6 +165,7 @@ async def _download_artifact(machine: Machine, artifact: VerifierArtifact, targe
                 artifact.source,
             ),
             timeout=timeout,
+            user=artifact.user,
         )
     )
     if result.reason == ExitReason.TIMED_OUT:
@@ -231,6 +231,7 @@ async def _download_artifact(machine: Machine, artifact: VerifierArtifact, targe
                     "." if kind == ArtifactKind.DIRECTORY else PurePosixPath(artifact.source).name,
                 ),
                 timeout=timeout,
+                user=artifact.user,
             ),
             f"Cannot archive grading artifact {artifact.source}",
         )
