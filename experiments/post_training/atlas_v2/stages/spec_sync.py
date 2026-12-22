@@ -95,8 +95,14 @@ def run_spec_sync(
             events.append(event)
 
     if reconcile_removals and desired:
+        folded = {member.source_id for member in db.list_overlap_group_members() if member.parent_source_id is not None}
         for row in db.list_registry_rows():
-            if row.source_id in desired or row.status == SourceStatus.REMOVED or row.parent_source_id is not None:
+            if (
+                row.source_id in desired
+                or row.status == SourceStatus.REMOVED
+                or row.parent_source_id is not None
+                or row.source_id in folded
+            ):
                 continue
             with db.transaction() as tx:
                 event = tx.revoke_stages(

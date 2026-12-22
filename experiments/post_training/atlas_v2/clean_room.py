@@ -732,23 +732,29 @@ def _audit_snapshot_counts(
     db: AtlasDb,
     *,
     load_id: str,
-    rec_counts: Counter[str],
 ) -> list[str]:
-    """Verify snapshot_db receipt counts match the registry status distribution."""
+    """Verify snapshot_db receipt counts match the registry minus the sources a group folds."""
+    rows = db.list_registry_rows()
+    rec_counts = Counter(row.status.value for row in rows)
+    folded = {member.source_id for member in db.list_overlap_group_members() if member.parent_source_id is not None}
+    expected = {
+        "available_sources": (
+            rec_counts[SourceStatus.AVAILABLE.value]
+            - sum(1 for row in rows if row.source_id in folded and row.status == SourceStatus.AVAILABLE)
+        ),
+        "pending_sources": rec_counts[SourceStatus.PENDING.value],
+        "excluded_sources": rec_counts[SourceStatus.EXCLUDED.value],
+        "deprecated_sources": rec_counts[SourceStatus.DEPRECATED.value],
+    }
     errors: list[str] = []
     snap_receipt = db.get_valid_release_receipt(load_id=load_id, stage=ReleaseStageName.SNAPSHOT_DB)
     if snap_receipt is None:
         errors.append(f"missing valid snapshot_db receipt for load_id={load_id}")
         return errors
     out = snap_receipt.output_ref
-    for status_enum, key in (
-        (SourceStatus.AVAILABLE, "available_sources"),
-        (SourceStatus.PENDING, "pending_sources"),
-        (SourceStatus.EXCLUDED, "excluded_sources"),
-        (SourceStatus.DEPRECATED, "deprecated_sources"),
-    ):
-        if int(out.get(key, -1)) != rec_counts[status_enum.value]:
-            errors.append(f"snapshot_db {key}={out.get(key)} != registry count={rec_counts[status_enum.value]}")
+    for key, count in expected.items():
+        if int(out.get(key, -1)) != count:
+            errors.append(f"snapshot_db {key}={out.get(key)} != registry count={count}")
     return errors
 
 
@@ -795,8 +801,7 @@ def verify_clean_room_parity(
     if src_locks != 0 or rel_locks != 0:
         invariant_errors.append(f"dangling locks remaining: source_locks={src_locks}, release_locks={rel_locks}")
 
-    rec_counts = Counter(r.status.value for r in recreated_rows)
-    invariant_errors.extend(_audit_snapshot_counts(db, load_id=load_id, rec_counts=rec_counts))
+    invariant_errors.extend(_audit_snapshot_counts(db, load_id=load_id))
 
     live_status_counts = dict(sorted(Counter(s.status.value for s in reference).items()))
     recreated_status_counts = dict(sorted(Counter(r.status.value for r in recreated_rows).items()))

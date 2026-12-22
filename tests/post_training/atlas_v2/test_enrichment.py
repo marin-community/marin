@@ -311,9 +311,10 @@ def test_cross_source_overlap_and_projection_roundtrip(
         source["duplicate_group"] is None for source in project_api_sources(atlas_db, original.load_id)["sources"]
     )
 
+    # The folded subset is not a separate Available row, so the snapshot counts only its parent.
     meta = project_api_load_meta(atlas_db, load_id)
-    assert meta["available_sources"] == 2
-    assert meta["total_tasks"] == 5
+    assert meta["available_sources"] == 1
+    assert meta["total_tasks"] == 3
 
     sources_api = project_api_sources(atlas_db, load_id)
     by_id = {s["id"]: s for s in sources_api["sources"]}

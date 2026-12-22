@@ -6,7 +6,7 @@
 import json
 import logging
 import threading
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -585,6 +585,10 @@ class AtlasTx(Protocol):
 
     def replace_overlap_group_members(self, members: Sequence[DuplicateGroupMember]) -> None: ...
 
+    def list_overlap_group_members(self) -> list[DuplicateGroupMember]:
+        """Return every stored overlap-group row, canonical parents included."""
+        ...
+
 
 class AtlasDb(Protocol):
     """Database protocol for Atlas v2."""
@@ -643,6 +647,8 @@ class AtlasDb(Protocol):
     def get_registry_row(self, source_id: str) -> RegistryRow | None: ...
 
     def list_registry_rows(self) -> list[RegistryRow]: ...
+
+    def list_overlap_group_members(self) -> list[DuplicateGroupMember]: ...
 
     def count_active_locks(self) -> tuple[int, int]: ...
 
@@ -1257,15 +1263,7 @@ class _SqlAtlasTx:
         run_id: UUID,
     ) -> dict[str, int]:
         sources = snapshot_inputs.sources
-        counts = {
-            "available_sources": sum(source.status == SourceStatus.AVAILABLE for source in sources),
-            "pending_sources": sum(source.status == SourceStatus.PENDING for source in sources),
-            "excluded_sources": sum(source.status == SourceStatus.EXCLUDED for source in sources),
-            "deprecated_sources": sum(source.status == SourceStatus.DEPRECATED for source in sources),
-            "total_tasks": sum(
-                source.final_task_count or 0 for source in sources if source.status == SourceStatus.AVAILABLE
-            ),
-        }
+        counts = top_level_source_counts(sources)
         self._conn.execute(
             insert(TABLES["loads"]).values(
                 load_id=load_id,
@@ -1432,6 +1430,14 @@ class _SqlAtlasTx:
         if members:
             now_iso = _to_iso(self._now())
             self._conn.execute(insert(t), [dict(asdict(member), computed_at=now_iso) for member in members])
+
+    def list_overlap_group_members(self) -> list[DuplicateGroupMember]:
+        t = TABLES["dup_groups"]
+        return _overlap_group_members(
+            self._conn.execute(
+                select(t).where(t.c.group_id.startswith(OVERLAP_GROUP_PREFIX)).order_by(t.c.group_id, t.c.source_id)
+            ).mappings()
+        )
 
 
 class SqlAtlasDb:
@@ -1655,6 +1661,21 @@ class SqlAtlasDb:
             with self._engine.connect() as conn:
                 rows = conn.execute(select(t).order_by(t.c.source_id.asc())).mappings().all()
                 return [_decode_registry_row(r) for r in rows]
+
+    def list_overlap_group_members(self) -> list[DuplicateGroupMember]:
+        t = TABLES["dup_groups"]
+        with self._mutex:
+            with self._engine.connect() as conn:
+                rows = (
+                    conn.execute(
+                        select(t)
+                        .where(t.c.group_id.startswith(OVERLAP_GROUP_PREFIX))
+                        .order_by(t.c.group_id, t.c.source_id)
+                    )
+                    .mappings()
+                    .all()
+                )
+        return _overlap_group_members(rows)
 
     def count_active_locks(self) -> tuple[int, int]:
         src_t = TABLES["source_locks"]
@@ -1959,3 +1980,30 @@ def deprecate_source(
 def compute_load_id(snapshot_inputs: SnapshotInputs) -> str:
     """Deterministic content-addressed load_id over current DB snapshot inputs."""
     return sha256_json(asdict(snapshot_inputs))
+
+
+def top_level_source_counts(sources: Sequence[SnapshotSourceInput]) -> dict[str, int]:
+    """Count each status and the Available tasks no duplicate group folds under a canonical parent."""
+    top_level = [
+        source for source in sources if source.status == SourceStatus.AVAILABLE and source.parent_source_id is None
+    ]
+    return {
+        "available_sources": len(top_level),
+        "pending_sources": sum(source.status == SourceStatus.PENDING for source in sources),
+        "excluded_sources": sum(source.status == SourceStatus.EXCLUDED for source in sources),
+        "deprecated_sources": sum(source.status == SourceStatus.DEPRECATED for source in sources),
+        "total_tasks": sum(source.final_task_count or 0 for source in top_level),
+    }
+
+
+def _overlap_group_members(rows: Iterable[Mapping[str, Any]]) -> list[DuplicateGroupMember]:
+    return [
+        DuplicateGroupMember(
+            group_id=str(row["group_id"]),
+            source_id=str(row["source_id"]),
+            parent_source_id=row["parent_source_id"],
+            overlap_fraction=float(row["overlap_fraction"]),
+            relation=str(row["relation"]),
+        )
+        for row in rows
+    ]

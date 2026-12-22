@@ -14,6 +14,7 @@ from typing import Any
 from uuid import uuid4
 
 import click
+from taskcompendium.source_fingerprints import CONTAINMENT_COLLAPSE_THRESHOLD
 
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
@@ -55,6 +56,10 @@ from experiments.post_training.atlas_v2.enrichment.qc_drop import (
     DEFAULT_DROP_VERDICTS,
     QcDropApproach,
     run_qc_drop,
+)
+from experiments.post_training.atlas_v2.enrichment.subset_collapse import (
+    collapse_report,
+    run_subset_collapse,
 )
 from experiments.post_training.atlas_v2.iris_worker import (
     NoopEnvBuilder,
@@ -313,6 +318,32 @@ def enrich_overlap_cmd(dsn: str, storage_root: str, exact_threshold: float, jacc
                     }
                     for o in overlaps
                 ],
+            },
+            sort_keys=True,
+        )
+    )
+
+
+@cli.command(name="enrich-collapse")
+@click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
+@click.option("--prefix", required=True, help="Verified cross-source dedup snapshot directory (s3://... or a path).")
+@click.option("--duplicate-map-sha256", required=True, help="Digest the duplicate map must have.")
+@click.option("--threshold", type=float, default=CONTAINMENT_COLLAPSE_THRESHOLD, show_default=True)
+def enrich_collapse_cmd(dsn: str, prefix: str, duplicate_map_sha256: str, threshold: float) -> None:
+    """Fold subset sources the verified cross-source duplicate map already covers into their parent."""
+    db = _open_db(dsn)
+    collapsed = run_subset_collapse(
+        db=db,
+        prefix=prefix,
+        duplicate_map_sha256=duplicate_map_sha256,
+        threshold=threshold,
+    )
+    click.echo(
+        json.dumps(
+            {
+                "collapsed_sources": len(collapsed),
+                "duplicate_groups": len({source.parent_source_id for source in collapsed}),
+                "collapsed": collapse_report(collapsed),
             },
             sort_keys=True,
         )
