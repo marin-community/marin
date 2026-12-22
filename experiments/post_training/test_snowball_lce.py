@@ -6,12 +6,14 @@
 import dataclasses
 
 import pytest
+from levanter.models.snowball import SnowballConfig
 from marin.execution.lazy import ArtifactStep
 
 from experiments.post_training.snowball_sft import (
     LCE_MIX_262K_16NODE,
     LCE_RESOURCES,
     SNOWBALL_LCE_SMOKE,
+    SNOWBALL_SFT,
     snowball_lce_spec,
 )
 from experiments.sft.launcher import PreparedData, SFTSpec
@@ -73,3 +75,20 @@ def test_h100_placement_keeps_the_packed_snowball_sequence_per_device():
     # The microbatch the mesh implies must divide the update's batch exactly.
     batch_shards = dcn["data"] * ici["expert"]
     assert spec.batch_size % (batch_shards * spec.per_device_parallelism) == 0
+
+
+def test_only_the_extension_overrides_the_checkpoint_architecture():
+    # A 65K export carries the attention scale and context window it was trained at.
+    checkpoint = SnowballConfig(qk_mult=1.5703274004183786, max_seq_len=65_536)
+    extension = LCE_MIX_262K_16NODE.recipe
+    reloaded = extension.snowball_arch_override.apply(checkpoint)
+    assert (reloaded.qk_mult, reloaded.max_seq_len) == (1.75, 262_144)
+    assert (reloaded.hidden_dim, reloaded.num_layers) == (checkpoint.hidden_dim, checkpoint.num_layers)
+
+    # Every other Snowball preset keeps the architecture its checkpoint was exported with.
+    extensions = [preset for preset in SNOWBALL_SFT if preset.name.startswith("snowball-lce")]
+    supervised = [preset for preset in SNOWBALL_SFT if not preset.name.startswith("snowball-lce")]
+    assert {preset.name for preset in extensions} == {"snowball-lce-mix-262k-16node", "snowball-lce-smoke-262k-16node"}
+    assert supervised
+    assert all(preset.recipe.snowball_arch_override == extension.snowball_arch_override for preset in extensions)
+    assert all(preset.recipe.snowball_arch_override is None for preset in supervised)

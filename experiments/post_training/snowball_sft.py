@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 from fray.types import ResourceConfig
 from levanter.checkpoint import CheckpointerConfig
-from levanter.models.snowball import SnowballConfig
+from levanter.models.snowball import SnowballArchOverride, SnowballConfig
 from levanter.optim.config import AdamConfig
 from levanter.utils.mesh import MeshConfig
 from marin.execution.artifact import Artifact
@@ -331,9 +331,10 @@ LCE_CHECKPOINTER = CheckpointerConfig(
     keep=[{"every": 250}],
     keep_last_temporary_checkpoints=1,
 )
-# The starting export must carry the extension's architecture (max_position_embeddings=262144,
-# qk_mult 1.75): Levanter re-derives the architecture from the checkpoint under
-# use_hf_model_config, and a 65K export rejects a 262,144-token train_seq_len.
+# The extension resumes a 65K checkpoint at 262,144 tokens with qk_mult 1.75. An HF init takes its
+# architecture from the checkpoint, so the run states those two fields explicitly; without them a
+# 65K export rejects a 262,144-token train_seq_len.
+LCE_ARCH = SnowballArchOverride(qk_mult=1.75, max_seq_len=LCE_SEQ_LEN)
 LCE_START_EXPORT = "s3://marin-rno2a/marin/models/snowball-67b-a2b-base-262k-qk175-step156000-export"
 _LCE_START_MODEL = PreparedModel(
     step=ArtifactStep.adopt("models/snowball-lce-step156000", "2026.12.22", LCE_START_EXPORT, read_only=True),
@@ -362,6 +363,7 @@ def snowball_lce_spec(
         name=name,
         version=version,
         model=replace(start_model, tokenizer_path=prepared_data.tokenizer),
+        snowball_arch_override=LCE_ARCH,
         chat_template=MARIN_CHAT_TEMPLATE,
         datasets=(),
         prepared_data=prepared_data,

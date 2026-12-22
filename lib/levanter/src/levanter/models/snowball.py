@@ -70,11 +70,9 @@ from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.logging import silence_transformer_nag
 from levanter.utils.profiling import named_call
 
-
 silence_transformer_nag()
 from transformers import AutoConfig  # noqa: E402
 from transformers import PretrainedConfig as HfConfig  # noqa: E402
-
 
 # --- Pinned recipe constants (June 67B A2B production choices) ---------------------------------
 
@@ -197,6 +195,26 @@ def rms_norm(x: jax.Array, eps: float = _QK_RMS_NORM_EPS) -> jax.Array:
 
 
 # --- Config ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SnowballArchOverride:
+    """Architecture fields a long-context extension deliberately changes on resume.
+
+    An HF checkpoint carries the architecture it was trained with, and ``use_hf_model_config``
+    prefers it. Extending context on the same weights changes two of those fields: the query/key
+    attention scale and the maximum sequence length. Stating them here overrides the checkpoint's
+    metadata for that run instead of editing the export before loading it.
+    """
+
+    qk_mult: float
+    """Query/key attention scale applied to every layer."""
+
+    max_seq_len: int
+    """Sequence length the extended run trains at."""
+
+    def apply(self, config: "SnowballConfig") -> "SnowballConfig":
+        return dataclasses.replace(config, qk_mult=self.qk_mult, max_seq_len=self.max_seq_len)
 
 
 @LmConfig.register_subclass("snowball")
@@ -1465,6 +1483,7 @@ __all__ = [
     "GRUG_MOE_ARCHITECTURE",
     "GRUG_MOE_MODEL_TYPE",
     "GrugMoeHfConfig",
+    "SnowballArchOverride",
     "SnowballConfig",
     "SnowballLMHeadModel",
     "snowball_from_state_dict",
