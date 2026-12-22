@@ -1,0 +1,2 @@
+# Dockerfile.cluster does not copy any files from the build context.
+*

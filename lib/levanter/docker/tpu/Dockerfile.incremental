@@ -33,9 +33,38 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=lib/haliax/pyproject.toml,target=lib/haliax/pyproject.toml \
     --mount=type=bind,source=lib/fray/pyproject.toml,target=lib/fray/pyproject.toml \
     --mount=type=bind,source=lib/zephyr/pyproject.toml,target=lib/zephyr/pyproject.toml \
+    --mount=type=bind,source=lib/iris/pyproject.toml,target=lib/iris/pyproject.toml \
+    --mount=type=bind,source=lib/rigging/pyproject.toml,target=lib/rigging/pyproject.toml \
+    --mount=type=bind,source=lib/finestore/pyproject.toml,target=lib/finestore/pyproject.toml \
+    --mount=type=bind,source=lib/finelog/pyproject.toml,target=lib/finelog/pyproject.toml \
     uv sync --frozen --no-install-workspace --package marin-levanter --extra serve --extra tpu
 
-ADD . /opt/marin
+# Copy only the workspace manifests and sources required to build and run
+# marin-levanter (must stay in sync with Dockerfile.incremental.dockerignore).
+COPY uv.lock pyproject.toml ./
+COPY config/ ./config/
+COPY lib/haliax/pyproject.toml lib/haliax/README.md ./lib/haliax/
+COPY lib/haliax/src/ ./lib/haliax/src/
+COPY lib/fray/pyproject.toml ./lib/fray/
+COPY lib/fray/src/ ./lib/fray/src/
+COPY lib/zephyr/pyproject.toml lib/zephyr/README.md ./lib/zephyr/
+COPY lib/zephyr/src/ ./lib/zephyr/src/
+COPY lib/rigging/pyproject.toml ./lib/rigging/
+COPY lib/rigging/src/ ./lib/rigging/src/
+COPY lib/finestore/pyproject.toml ./lib/finestore/
+COPY lib/finestore/src/ ./lib/finestore/src/
+COPY lib/finelog/pyproject.toml ./lib/finelog/
+COPY lib/finelog/src/ ./lib/finelog/src/
+COPY lib/finelog/config/ ./lib/finelog/config/
+COPY lib/iris/pyproject.toml lib/iris/hatch_build.py ./lib/iris/
+COPY lib/iris/src/ ./lib/iris/src/
+COPY lib/iris/config/ ./lib/iris/config/
+COPY lib/levanter/pyproject.toml lib/levanter/README.md ./lib/levanter/
+COPY lib/levanter/src/ ./lib/levanter/src/
+COPY lib/levanter/config/ ./lib/levanter/config/
+COPY lib/levanter/scripts/ ./lib/levanter/scripts/
+COPY lib/levanter/tests/ ./lib/levanter/tests/
+COPY infra/ci/pytest_timeout_guard.py ./infra/ci/
 
 # Make python -m levanter.main.train_lm work:
 RUN --mount=type=cache,target=/root/.cache/uv \

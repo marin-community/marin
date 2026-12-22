@@ -15,6 +15,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=lib/haliax/pyproject.toml,target=lib/haliax/pyproject.toml \
     --mount=type=bind,source=lib/fray/pyproject.toml,target=lib/fray/pyproject.toml \
     --mount=type=bind,source=lib/zephyr/pyproject.toml,target=lib/zephyr/pyproject.toml \
+    --mount=type=bind,source=lib/iris/pyproject.toml,target=lib/iris/pyproject.toml \
+    --mount=type=bind,source=lib/rigging/pyproject.toml,target=lib/rigging/pyproject.toml \
+    --mount=type=bind,source=lib/finestore/pyproject.toml,target=lib/finestore/pyproject.toml \
+    --mount=type=bind,source=lib/finelog/pyproject.toml,target=lib/finelog/pyproject.toml \
     uv sync --frozen --no-install-workspace --package marin-levanter --extra serve --extra tpu
 
 FROM python:3.12

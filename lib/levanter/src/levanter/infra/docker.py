@@ -7,6 +7,10 @@ import pty
 import shlex
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
+
+from rigging.image_scan import scan_build_context
 
 GCP_CLEANUP_POLICY = [
     {
@@ -53,11 +57,19 @@ def _run(argv):
 
 
 def configure_gcp_docker(project_id, region, repository):
-    """Setup Artifact registry repository and configure permissions to enable TPU access."""
+    """Set up the Artifact Registry repository and configure local Docker auth."""
     # check if the repository already exists
     try:
         _run(
-            ["gcloud", "artifacts", "repositories", "describe", f"--location={region}", repository],
+            [
+                "gcloud",
+                "artifacts",
+                "repositories",
+                "describe",
+                f"--project={project_id}",
+                f"--location={region}",
+                repository,
+            ],
         )
         print(f"Found existing artifact registry repository `{repository}`, skipping setup.")
         return
@@ -66,7 +78,7 @@ def configure_gcp_docker(project_id, region, repository):
             raise
 
     # Activate artifact registry and setup the repository.
-    _run(["gcloud", "services", "enable", "artifactregistry.googleapis.com"])
+    _run(["gcloud", "services", "enable", f"--project={project_id}", "artifactregistry.googleapis.com"])
 
     try:
         _run(
@@ -76,6 +88,7 @@ def configure_gcp_docker(project_id, region, repository):
                 "repositories",
                 "create",
                 repository,
+                f"--project={project_id}",
                 f"--location={region}",
                 "--repository-format=docker",
             ],
@@ -86,58 +99,29 @@ def configure_gcp_docker(project_id, region, repository):
             print("Error creating repository: ", e.output)
             raise
 
-    with open("/tmp/cleanup-policy.json", "w") as f:
-        json.dump(GCP_CLEANUP_POLICY, f, indent=2)
-
-    _run(
-        [
-            "gcloud",
-            "artifacts",
-            "repositories",
-            "set-cleanup-policies",
-            f"--location={region}",
-            "--policy=/tmp/cleanup-policy.json",
-            repository,
-        ]
-    )
-
-    # Grant public read access ('allUsers') for TPU VMs
-    _run(
-        [
-            "gcloud",
-            "artifacts",
-            "repositories",
-            "add-iam-policy-binding",
-            "--member=allUsers",
-            "--role=roles/artifactregistry.reader",
-            f"--location={region}",
-            repository,
-        ]
-    )
-
-    _run(
-        [
-            "gcloud",
-            "--project",
-            project_id,
-            "artifacts",
-            "repositories",
-            "add-iam-policy-binding",
-            repository,
-            "--location",
-            region,
-            "--member",
-            "allUsers",
-            "--role",
-            "roles/artifactregistry.reader",
-        ]
-    )
+    with tempfile.NamedTemporaryFile("w", prefix="cleanup-policy-", suffix=".json") as policy_file:
+        json.dump(GCP_CLEANUP_POLICY, policy_file, indent=2)
+        policy_file.flush()
+        _run(
+            [
+                "gcloud",
+                "artifacts",
+                "repositories",
+                "set-cleanup-policies",
+                f"--project={project_id}",
+                f"--location={region}",
+                f"--policy={policy_file.name}",
+                repository,
+            ]
+        )
 
     _run(["gcloud", "auth", "configure-docker", "--quiet", f"{region}-docker.pkg.dev"])
 
 
 def build_docker(docker_file, image_name, tag, build_args=None, context=".") -> str:
-    """Builds a Docker image, enables artifact access, and pushes to Artifact Registry."""
+    """Scan the build context for secrets and build a local Docker image."""
+    scan_build_context(Path(docker_file), Path(context), allowed_paths=())
+
     args = [
         "docker",
         "buildx",
