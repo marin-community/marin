@@ -204,6 +204,11 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     )
 
 
+def _pin_uri(upstream: UpstreamPin) -> str:
+    """The immutable reference stage 1 examined, recorded on a source that carries no receipt."""
+    return f"{upstream.host.value}://{upstream.repo}@{upstream.revision}"
+
+
 class DeclarationLicenseFetcher:
     """Read each source's pinned curation receipt without inferring grants from tags."""
 
@@ -213,7 +218,7 @@ class DeclarationLicenseFetcher:
     def fetch(self, upstream: UpstreamPin, *, source_id: str) -> LicenseEvidence:
         receipt = self._sources[source_id].info.license_receipt
         if receipt is None or (receipt.dataset_id, receipt.revision) != (upstream.repo, upstream.revision):
-            return LicenseEvidence((), None, requires_receipt=True)
+            return LicenseEvidence((), _pin_uri(upstream), requires_receipt=True)
         return LicenseEvidence(
             receipt.license_ids,
             receipt.evidence[0].url if receipt.evidence else None,
