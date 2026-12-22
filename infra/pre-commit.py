@@ -60,6 +60,8 @@ EXCLUDE_PATTERNS = [
     "experiments/post_training/task_curation/datasets/*/scorers/**",
     # Harbor package fixtures retain their source bytes, which a dataset's package edits must match.
     "experiments/evaluation/fixtures/harbor/**",
+    # Published PDBThink prompts, gold and verifiers retain their upstream bytes.
+    "experiments/post_training/task_curation/tests/fixtures/pdbthink-rl/**",
     ".git/**",
     ".github/**",
     "tests/snapshots/**",

@@ -4,20 +4,30 @@
 r"""
 PDBThink coordinate-reasoning RL tasks.
 
-These were generated using the same question groups as the PDBThink benchmark. The prompts are
-slightly reworded compared to the benchmark to make sure we are measuring generalization.
-The tasks were all generated using DeepSeek v4.1 Flash.
+These tasks use the benchmark's 19 question families with separately sampled structures
+and questions. Programmatic coordinate oracles supply gold answers; DeepSeek v4.1 Flash
+authors the model-visible prose. The RL validation/test splits belong to this generated
+release and are separate from the published PDBThink evaluation panel.
+
+The pinned release's validation found zero duplicate questions or overlap between splits
+by source entry, source group, sequence or recorded RCSB 30% sequence cluster. It also
+checked exclusion against the recorded benchmark inventory. All 68 structure hashes in
+Marin's benchmark manifest at PDBThink revision 1bf06a464b2eab2f1e16c4dd16714314f225e196
+are in that exclusion inventory. These checks cover the recorded inventories; a changed
+benchmark panel needs another overlap check. See the published evidence:
+https://huggingface.co/datasets/timodonnell/pdbthink-rl/blob/7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74/release/validation.json
+https://huggingface.co/datasets/timodonnell/pdbthink-rl/blob/7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74/release/audits/exclusion.json
 
 Use `pdbthink-rl` for all 19 groups in the training split, with catalog ID
 `timodonnell:pdbthink-rl/train`. Validation and test remain separate sources.
-Both combined training sources require an explicit `--source` selection. A curation
-run without `--source` processes the 19 individual training sources once each.
 
 Use `pdbthink-rl-train-mochi-sft-screened` to select the 11 question groups accepted by
 the Mochi-SFT sequential screening run, informally called the "30% threshold":
 https://github.com/marin-community/marin/pull/13611#issuecomment-7872763497
 This preset freezes that run's pass decisions. They apply to step 400407, at most
 16 rollouts per task and a 16,384-token output budget.
+Both combined training sources require an explicit `--source` selection. A curation
+run without `--source` processes the 19 individual training sources once each.
 
 Print a conversion plan with:
 

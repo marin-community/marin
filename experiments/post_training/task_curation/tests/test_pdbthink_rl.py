@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import base64
+import hashlib
 import io
 import json
 import os
@@ -27,13 +27,39 @@ from experiments.post_training.task_curation.datasets.pdbthink_rl import (
     sources,
 )
 from experiments.post_training.task_curation.pipeline import source_files, source_recipe
-from experiments.post_training.task_curation.tests.conversion import fixture_context
+from experiments.post_training.task_curation.tests.conversion import fixture_context, tasktrove_row
 
-FIXTURE = Path(__file__).with_name("fixtures") / "pdbthink-rl.json"
-ROWS = [
-    {**row, **{key: base64.b64decode(row[key]) for key in ("task_binary", "solution_binary")}}
-    for row in json.loads(FIXTURE.read_text())
-]
+FIXTURE = Path(__file__).with_name("fixtures") / "pdbthink-rl"
+
+
+def fixture_rows():
+    common = {
+        str(p.relative_to(FIXTURE / "common")): p.read_bytes() for p in (FIXTURE / "common").rglob("*") if p.is_file()
+    }
+    rows = []
+    for row in json.loads((FIXTURE / "rows.json").read_text()):
+        directory = FIXTURE / row["family"]
+        files = {
+            **common,
+            **{str(p.relative_to(directory)): p.read_bytes() for p in directory.rglob("*") if p.is_file()},
+        }
+        prompt = {key: files.pop(f"{key}.txt").decode() for key in ("system_prompt", "user_prompt")}
+        files["prompt.json"] = json.dumps(prompt).encode()
+        files["instruction.md"] = (prompt["system_prompt"] + "\n\n" + prompt["user_prompt"]).encode()
+        task = tasktrove_row({k: v for k, v in files.items() if not k.startswith("solution/")}, path=row["path"])
+        solution = tasktrove_row({k: v for k, v in files.items() if k.startswith("solution/")})
+        rows.append(
+            {
+                **row,
+                **task,
+                "task_sha256": hashlib.sha256(task["task_binary"]).hexdigest(),
+                "solution_binary": solution["task_binary"],
+            }
+        )
+    return rows
+
+
+ROWS = fixture_rows()
 
 
 def convert_published_row(data, split, *, group=None):
