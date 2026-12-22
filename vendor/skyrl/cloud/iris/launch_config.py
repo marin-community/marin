@@ -68,6 +68,7 @@ from marinskyrl.resource_locator import is_cloud_uri, is_hugging_face_repo_id, j
 from marinskyrl.runtime_options import WeightSyncTransport
 from marinskyrl.task_sources import DirectoryDataSource, data_source
 from marinskyrl.agent_harnesses import AgentHarnessSettings
+from marinskyrl.task_requirements import TaskRequirements, apply_task_requirements, read_task_requirements
 
 DEFAULT_DRAFT_MODEL_CACHE_TTL_DAYS = 14
 REMOTE_JUDGE_SESSION = "remote_judge"
@@ -320,6 +321,7 @@ def load_launch_config(path: Path) -> DictConfig:
         if config.run.mode != RunMode.TRAIN:
             raise ValueError("checkpoint_export launch configs must already contain a composed SkyRL subtree")
         config = _compose_source_recipe(config)
+        derive_task_sessions(config)
     probe = config.skyrl.get("trainer", {}).get("mismatch_probe", {})
     if probe.get("enabled") and not probe.get("archive_uri"):
         artifact_root = posixpath.dirname(str(config.artifacts.resolved_config_uri))
@@ -428,6 +430,8 @@ def _validate_launch_family_pools(
 
 def _judged_task_source(inputs: dict[str, Any]) -> str | None:
     """Name the first declared task file whose graders need a judge endpoint."""
+    if inputs["data_kind"] != "tasks":
+        return None
     groups = [
         ("inputs.train_data", inputs["train_data"]),
         ("inputs.validation_data", inputs["validation_data"]),
@@ -505,6 +509,27 @@ def derive_launch_topology(config: dict[str, Any]) -> LaunchTopology:
         gpu_variant=validated.gpu_variant,
         role_topology=role_topology,
     )
+
+
+def derive_task_sessions(config: DictConfig) -> None:
+    """Derive each task session's judge endpoint and machine credentials from the selected sources.
+
+    The selected task specs decide which judge endpoint and which Daytona
+    accounts the run needs, so the launch declares none of them by hand. An
+    explicit setting must match what the sources need, or this fails.
+    """
+    if config.run.mode == RunMode.CHECKPOINT_EXPORT:
+        return
+    if config.inputs.data_kind != "tasks":
+        # Only task-kind inputs carry TaskSpecs; a raw parquet mix declares no grader or machine.
+        return
+    requirements = read_task_requirements(OmegaConf.to_container(config.inputs, resolve=True))
+    if requirements == TaskRequirements():
+        return
+    sessions = OmegaConf.to_container(config.skyrl.environment.get("task_sessions", {})) or {}
+    apply_task_requirements(sessions, requirements)
+    with open_dict(config.skyrl.environment):
+        config.skyrl.environment.task_sessions = sessions
 
 
 def validate_launch_config(config: DictConfig) -> LaunchTopology:

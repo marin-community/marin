@@ -691,11 +691,17 @@ its verdicts.
 ## Judge-graded task mix
 
 A task whose grader declares a judge mode grades through the same judge
-endpoint as rollout workers. Launch validation therefore refuses a launch whose
-task mix contains judge-graded tasks while
-`environment.task_sessions.remote_judge` is unset, and names the fix: set
-`environment.task_sessions.remote_judge` `{base_url, api_key_env}`. The check
-reads the selection's declared grader kinds (the summary's per-file counts, or
-the active `grader_kind` manifest column) and loads no task rows. Without the
-session, a judged task fails its first graded attempt inside the run instead of
-at submit time.
+endpoint as rollout workers. A launch therefore derives
+`environment.task_sessions.remote_judge` from the selected task files' declared
+graders instead of requiring it in the recipe: each row's `TaskSpec` names its
+judge model through `JudgeSpec.model`, and one registry maps a served model to
+its `{base_url, api_key_env}`. Sources that declare no judge derive none.
+
+The same derivation sets the Daytona accounts from the selected sources'
+`environment_requirements`: a training source that needs a hosted machine
+enables `daytona` with `DAYTONA_RL_API_KEY`, an evaluation source with
+`DAYTONA_EVAL_API_KEY`. It also sets the session turn budget from the largest
+selected `TaskSpec.max_turns`, using the agentic allowance when a
+machine-running source declares none. A recipe setting that disagrees with what
+the sources need fails at launch, and a judge model with no served endpoint
+fails there too, before Iris allocates GPUs.

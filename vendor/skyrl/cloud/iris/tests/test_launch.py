@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from datetime import datetime, timezone
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import yaml
 from finestore.rl.run_records import read_attempt
@@ -71,11 +73,14 @@ def _config_path(tmp_path: Path, *, submission: str = "wait") -> Path:
         resolved_config_uri=str(tmp_path / "resolved.yaml"),
         terminal_manifest_uri=str(tmp_path / "terminal.json"),
     )
+    selection = tmp_path / "selection"
+    selection.mkdir()
+    pq.write_table(pa.table({"task_spec": []}), selection / "train.parquet")
     config["inputs"]["train_data"] = [
         {
-            "uri": str(tmp_path / "selection"),
+            "uri": str(selection),
             "identity": "sha256:gsm8k",
-            "local_path": str(tmp_path / "selection"),
+            "local_path": str(selection),
             "relative_path": "train.parquet",
             "kind": "directory",
         }
