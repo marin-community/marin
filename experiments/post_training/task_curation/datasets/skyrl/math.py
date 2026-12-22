@@ -13,6 +13,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from finestore.rl.licenses import UPSTREAM_LICENSE_FILE_KIND, LicenseEvidence, LicenseSourcePin
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import (
@@ -41,6 +42,25 @@ HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
 HARDMATH_SYMBOLIC_TYPE = "nondimensionalization_symbolic"
 HARDMATH_SYMBOLIC_COEFFICIENTS = ("a_1", "a_2", "a_3")
 HARDMATH_POSITIVE_PREMISE = "Assume $a_1$, $a_2$, and $a_3$ are positive."
+HARDMATH_UPSTREAM_REVISION = "9ade062a80b7d475666b11ae13a2fb0d7b7f0341"
+# `pafitis/HARDMath_processed_training` repackages the HARDMath problems and ships no
+# license on its card. Every one of its 702 training questions appears verbatim in the
+# original repository's `data/HARDMath.json`, whose LICENSE is MIT at this pin.
+HARDMATH_UPSTREAM = LicenseSourcePin(
+    dataset_id="sarahmart/HARDMath",
+    revision=HARDMATH_UPSTREAM_REVISION,
+    url=f"https://github.com/sarahmart/HARDMath/tree/{HARDMATH_UPSTREAM_REVISION}",
+    declaration=LicenseEvidence(
+        url=f"https://raw.githubusercontent.com/sarahmart/HARDMath/{HARDMATH_UPSTREAM_REVISION}/LICENSE",
+        kind=UPSTREAM_LICENSE_FILE_KIND,
+        sha256="f3421821278074a4cd7e50c5bcf523648ce908f5a729e12e1a0bfde940569377",
+        license_ids=["mit"],
+        quoted_lines=[
+            "MIT License",
+            "Copyright (c) 2024 Jingxuan Fan, Sarah Martinson, Erik Y. Wang, Kaylie Hausknecht, Michael P. Brenner",
+        ],
+    ),
+)
 
 REFERENCE_CHECK = (
     "Check that the reference answer solves the complete public problem. Difficulty alone is not a quality defect."
@@ -540,6 +560,7 @@ SOURCES = (
             origin=SourceOrigin.PAFITIS,
             family="math-answer",
             tags=("rlvr", "single-turn", "gym/aime"),
+            license_lineage=HARDMATH_UPSTREAM,
         ),
     ),
     MathSource(

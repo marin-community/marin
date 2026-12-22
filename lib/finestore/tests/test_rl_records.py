@@ -17,12 +17,15 @@ from finestore.rl.curation import (
 )
 from finestore.rl.licenses import (
     LICENSE_RESOLVER_VERSION,
+    UPSTREAM_LICENSE_FILE_KIND,
     LicenseBan,
     LicenseCheckVerdict,
+    LicenseClass,
     LicenseDecision,
     LicenseDecisionKind,
     LicenseEvidence,
     LicenseReceipt,
+    LicenseSourcePin,
     check_license,
     require_license,
 )
@@ -43,7 +46,24 @@ def evidence(license_ids: tuple[str, ...], **overrides) -> LicenseEvidence:
     return LicenseEvidence(**fields)
 
 
-def receipt(evidence_items: list[LicenseEvidence], decisions: list[LicenseDecision] | None = None) -> LicenseReceipt:
+def upstream(license_ids: tuple[str, ...]) -> LicenseSourcePin:
+    return LicenseSourcePin(
+        dataset_id="sarahmart/HARDMath",
+        revision="9ade062a80b7d475666b11ae13a2fb0d7b7f0341",
+        url="https://github.com/sarahmart/HARDMath/tree/9ade062a80b7d475666b11ae13a2fb0d7b7f0341",
+        declaration=evidence(
+            license_ids,
+            url="https://raw.githubusercontent.com/sarahmart/HARDMath/9ade062a80b7d475666b11ae13a2fb0d7b7f0341/LICENSE",
+            kind=UPSTREAM_LICENSE_FILE_KIND,
+        ),
+    )
+
+
+def receipt(
+    evidence_items: list[LicenseEvidence],
+    decisions: list[LicenseDecision] | None = None,
+    lineage: LicenseSourcePin | None = None,
+) -> LicenseReceipt:
     return LicenseReceipt(
         source_id="nemotron_sft_v3/math_v2/medium",
         dataset_id="math",
@@ -54,6 +74,7 @@ def receipt(evidence_items: list[LicenseEvidence], decisions: list[LicenseDecisi
         bundled_third_party=False,
         model_generated_outputs=False,
         decisions=decisions or [],
+        lineage=lineage,
     )
 
 
@@ -92,14 +113,48 @@ def test_check_license_applies_the_dataset_rules():
     assert (allowed.verdict, allowed.rule_id.name) == (LicenseCheckVerdict.PASS, "PERMISSIVE")
     restricted = check_license(receipt([evidence(("mit",), restrictive_terms=True)]))
     assert (restricted.verdict, restricted.rule_id.name) == (LicenseCheckVerdict.FAIL, "RESTRICTED")
-    missing = check_license(receipt([evidence(("missing",))]))
-    assert (missing.verdict, missing.rule_id.name) == (LicenseCheckVerdict.FAIL, "MISSING")
     third_party = check_license(
         receipt([evidence(("mit",)), evidence(("missing",), unidentified_third_party_terms=True)])
     )
     assert (third_party.verdict, third_party.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "THIRD_PARTY")
     conflicting = check_license(receipt([evidence(("mit",)), evidence(("made-up-license",))]))
     assert (conflicting.verdict, conflicting.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "CONFLICT")
+
+
+def test_a_repackager_with_no_card_license_follows_a_permissive_upstream():
+    repackager = receipt([evidence(("missing",), kind="readme_notice")], lineage=upstream(("mit",)))
+    check = check_license(repackager)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.PASS, "LINEAGE")
+    assert check.evidence_url == upstream(("mit",)).declaration.url
+    assert repackager.classification is LicenseClass.PERMISSIVE
+    assert repackager.lineage_receipt.upstream.revision == "9ade062a80b7d475666b11ae13a2fb0d7b7f0341"
+    require_license(repackager, "nemotron_sft_v3/math_v2/medium", "math", "rev-1", "train", ban=None)
+
+
+def test_a_repackager_with_no_card_license_is_banned_by_a_noncommercial_upstream():
+    repackager = receipt(
+        [evidence(("missing",)), evidence(("other",), kind="readme_license")], lineage=upstream(("cc-by-nc-4.0",))
+    )
+    check = check_license(repackager)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "LINEAGE_RESTRICTED")
+    assert repackager.classification is LicenseClass.RESTRICTED
+    with pytest.raises(ValueError, match="blocks ingest and admission"):
+        require_license(repackager, "nemotron_sft_v3/math_v2/medium", "math", "rev-1", "train", ban=None)
+
+
+def test_a_repackagers_own_noncommercial_license_overrides_a_permissive_upstream():
+    repackager = receipt([evidence(("cc-by-nc-4.0",))], lineage=upstream(("mit",)))
+    check = check_license(repackager)
+    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "RESTRICTED")
+    assert repackager.classification is LicenseClass.RESTRICTED
+
+
+def test_a_repackager_without_a_resolved_upstream_escalates_instead_of_banning():
+    no_card_license = check_license(receipt([evidence(("missing",))]))
+    unresolved = check_license(receipt([evidence(("missing",))], lineage=upstream(("other",))))
+    assert (no_card_license.verdict, no_card_license.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "MISSING")
+    assert (unresolved.verdict, unresolved.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "LINEAGE_UNRESOLVED")
+    assert receipt([evidence(("missing",))]).classification is LicenseClass.MISSING
 
 
 def test_check_license_reports_a_recorded_ban():
