@@ -37,10 +37,10 @@ def report(db_path: Path, source_ids: list[str]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for sid in source_ids:
         rows = conn.execute(
-            "SELECT stage, status, output_ref, revoked_at FROM stage_receipts WHERE source_id = ? ORDER BY created_at",
+            "SELECT stage, status, output_ref, revoked_at FROM atlas_v2_stage_receipts WHERE source_id = ? ORDER BY created_at",
             (sid,),
         ).fetchall()
-        row = conn.execute("SELECT status, exclusion_reason FROM registry WHERE source_id = ?", (sid,)).fetchone()
+        row = conn.execute("SELECT status, exclusion_reason FROM atlas_v2_source_registry WHERE source_id = ?", (sid,)).fetchone()
         kept: dict[str, Any] = {}
         for stage, status, output_ref, revoked_at in rows:
             if status != "valid" or revoked_at:
