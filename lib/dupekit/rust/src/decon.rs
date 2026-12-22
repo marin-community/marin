@@ -257,17 +257,23 @@ fn emit_ascii_with_offsets(
     }
 }
 
-#[inline]
-fn preceded_by_tex_backslash(prefix: &[(char, u32)]) -> bool {
-    for &(c, _) in prefix.iter().rev() {
-        if c == '\\' {
-            return true;
+/// Return the earliest source offset in `marks` (in source order) at which an unblocked
+/// combining mark canonically composes with `orig`, pulling it out of a `\\[a-zA-Z]+` run.
+fn earliest_tex_compose_offset(orig: char, marks: &[(char, u32)]) -> Option<u32> {
+    let mut seen_ccc = [0u64; 4];
+    for &(ch, src_offset) in marks {
+        let ccc = canonical_combining_class(ch);
+        let word = (ccc >> 6) as usize;
+        let bit = 1u64 << (ccc & 63);
+        if (seen_ccc[word] & bit) != 0 {
+            continue;
         }
-        if !c.is_ascii_alphabetic() {
-            return false;
+        if compose(orig, ch).is_some() {
+            return Some(src_offset);
         }
+        seen_ccc[word] |= bit;
     }
-    false
+    None
 }
 
 fn decompose_nfkd_with_offsets(text: &str, base_char: u32, decomposed: &mut Vec<(char, u32)>) {
@@ -280,8 +286,11 @@ fn decompose_nfkd_with_offsets(text: &str, base_char: u32, decomposed: &mut Vec<
 
 fn canonical_reorder_and_compose(decomposed: &mut [(char, u32)], composed: &mut Vec<(char, u32)>) {
     let mut i = 0;
+    let mut in_tex_cmd = false;
     while i < decomposed.len() {
-        if canonical_combining_class(decomposed[i].0) == 0 {
+        let ch = decomposed[i].0;
+        if canonical_combining_class(ch) == 0 {
+            in_tex_cmd = ch == '\\' || (in_tex_cmd && ch.is_ascii_alphabetic());
             i += 1;
             continue;
         }
@@ -289,6 +298,14 @@ fn canonical_reorder_and_compose(decomposed: &mut [(char, u32)], composed: &mut 
         while i < decomposed.len() && canonical_combining_class(decomposed[i].0) != 0 {
             i += 1;
         }
+        if in_tex_cmd && start > 0 && decomposed[start - 1].0.is_ascii_alphabetic() {
+            if let Some(emit_offset) =
+                earliest_tex_compose_offset(decomposed[start - 1].0, &decomposed[start..i])
+            {
+                decomposed[start - 1].1 = emit_offset;
+            }
+        }
+        in_tex_cmd = false;
         if i - start > 1 {
             decomposed[start..i].sort_by_key(|&(c, _)| canonical_combining_class(c));
         }
@@ -296,37 +313,19 @@ fn canonical_reorder_and_compose(decomposed: &mut [(char, u32)], composed: &mut 
 
     composed.clear();
     let mut last_starter: Option<usize> = None;
-    let mut tex_ascii_starter: Option<char> = None;
     let mut last_ccc: u8 = 0;
     for &(ch, src_offset) in decomposed.iter() {
         let ccc = canonical_combining_class(ch);
         if let Some(si) = last_starter {
             if last_ccc == 0 || last_ccc < ccc {
                 if let Some(merged) = compose(composed[si].0, ch) {
-                    // An ASCII letter after `\\[a-zA-Z]*` was swallowed by the LaTeX command until
-                    // composition turned it non-ASCII. Track the earliest source prefix whose mark
-                    // would already compose with the original ASCII starter.
-                    if let Some(orig) = tex_ascii_starter {
-                        if composed[si].0 == orig {
-                            composed[si].1 = src_offset;
-                        } else if compose(orig, ch).is_some() {
-                            composed[si].1 = composed[si].1.min(src_offset);
-                        }
-                    }
                     composed[si].0 = merged;
                     continue;
-                }
-                if let Some(orig) = tex_ascii_starter {
-                    if composed[si].0 != orig && compose(orig, ch).is_some() {
-                        composed[si].1 = composed[si].1.min(src_offset);
-                    }
                 }
             }
         }
         if ccc == 0 {
             last_starter = Some(composed.len());
-            tex_ascii_starter =
-                (ch.is_ascii_alphabetic() && preceded_by_tex_backslash(composed)).then_some(ch);
             last_ccc = 0;
         } else {
             last_ccc = ccc;
@@ -986,6 +985,7 @@ mod tests {
             "\\e\u{0301}\u{0323}x",
             "\\e\u{030b}\u{0323}x",
             "\\e\u{030b}\u{0301}\u{0323}x",
+            "\\l\u{0304}\u{0301}\u{0323}x",
             "\\a\u{0302}\u{0323}x",
             "\u{0391}\u{03a3}.\u{0391}",
             "\\aaaaaaaaa Which planet?",

@@ -75,7 +75,7 @@ def test_decon_key_table_scan_batch_string_and_large_string():
 def test_decon_stream_with_offsets_matches_prefix_search():
     text = (
         "Intro: \\frac{1}{2} e\u0301 \u1100\u1161\u11a8 "
-        "\uff3c\uff46\uff52\uff41\uff43e\u0301 \\e\u0301\u0323x \u0391\u03a3.\u0391 "
+        "\uff3c\uff46\uff52\uff41\uff43e\u0301 \\e\u0301\u0323x \\l\u0304\u0301\u0323x \u0391\u03a3.\u0391 "
         "\ufb01x \u0391\u03a3 \u0130 plain 123!"
     )
     stream, offsets = decon_stream_with_offsets(text)
