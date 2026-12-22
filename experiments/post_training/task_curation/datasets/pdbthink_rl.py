@@ -64,7 +64,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET = "pdbthink-rl"
 REPO = f"timodonnell/{DATASET}"
 REVISION = "7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74"
-VERSION = "2026.12.21.3"
+VERSION = "2026.12.22.1"
 FAMILIES = (
     "G01",
     "G02",
@@ -131,24 +131,44 @@ def select(row: dict[str, Any], _context: ConversionContext, *, split: str, fami
     return row["split"] == split and row["family"] in families
 
 
-def convert(
-    row: RawRow, context: ConversionContext, *, split: str, families: tuple[str, ...]
-) -> TaskSpec | ImportRejection:
-    if row.data["split"] != split:
-        raise ValueError(f"PDBThink row belongs to another split: {row.data['path']}")
-    if row.data["family"] not in families:
-        raise ValueError(f"PDBThink row belongs to another question group: {row.data['path']}")
-    if row.data["dataset_version"] != "1.5.0":
+def decode(row: dict[str, Any], context: ConversionContext) -> dict[str, Any]:
+    """Keep source metadata and private answers in the JSON-safe row used by admission."""
+    data = unpack_task_binary(row, context)
+    with tarfile.open(fileobj=io.BytesIO(row["solution_binary"]), mode="r:gz") as archive:
+        stream = archive.extractfile(SOLUTION_PATH)
+        assert stream is not None
+        solution = stream.read().decode()
+    return {
+        **{key: value for key, value in row.items() if key not in ("task_binary", "solution_binary")},
+        **data,
+        "solution": solution,
+    }
+
+
+def validated_prompt(data: dict[str, Any], *, split: str, families: tuple[str, ...]) -> dict[str, str]:
+    """Bind the displayed input to the corrected release and the requested population."""
+    if data["split"] != split:
+        raise ValueError(f"PDBThink row belongs to another split: {data['path']}")
+    if data["family"] not in families:
+        raise ValueError(f"PDBThink row belongs to another question group: {data['path']}")
+    if data["dataset_version"] != "1.5.0":
         raise ValueError("PDBThink RL requires the corrected v1.5.0 release")
-    data = unpack_task_binary(row.data, context)
-    if data["archive_sha256"] != row.data["task_sha256"]:
+    if data["archive_sha256"] != data["task_sha256"]:
         raise ValueError("PDBThink task archive checksum mismatch")
     prompt_file = archive_file(data, "prompt.json")
     assert prompt_file is not None
     prompt = json.loads(prompt_file)
     digest = hashlib.sha256((prompt["system_prompt"] + "\n" + prompt["user_prompt"]).encode()).hexdigest()
-    if digest != row.data["prompt_sha256"]:
+    if digest != data["prompt_sha256"]:
         raise ValueError("PDBThink model input checksum mismatch")
+    return prompt
+
+
+def convert(
+    row: RawRow, context: ConversionContext, *, split: str, families: tuple[str, ...]
+) -> TaskSpec | ImportRejection:
+    data = row.data
+    prompt = validated_prompt(data, split=split, families=families)
     grader = archive_script_grader(
         data,
         required=("tests/gold.json", "tests/verify.py", "tests/coordinate_scoring/scorers.py"),
@@ -159,21 +179,17 @@ def convert(
         return grader
     grader = grader.model_copy(update={"argv": ("python3", f"/tests/{STATUS_ADAPTER_PATH}")})
     resources = archive_resources(data)
-    with tarfile.open(fileobj=io.BytesIO(row.data["solution_binary"]), mode="r:gz") as archive:
-        stream = archive.extractfile(SOLUTION_PATH)
-        assert stream is not None
-        solution = inline_resource(SOLUTION_PATH, stream.read())
+    solution = inline_resource(SOLUTION_PATH, data["solution"].encode())
     task = conversation_task(
         row,
         events=(
             TextMessage(role="system", content=prompt["system_prompt"]),
             TextMessage(role="user", content=prompt["user_prompt"]),
         ),
-        package=GraderPackage(grader, (*resources.verifier, STATUS_ADAPTER)),
+        package=GraderPackage(grader, (*resources.verifier, STATUS_ADAPTER, solution)),
     )
     return task.model_copy(
         update={
-            "resources": task.resources.model_copy(update={"oracle": (solution,)}),
             "tags": ("protein", "coordinate-reasoning", "single-turn", "tool-free", row.data["family"]),
             "labels": {"family": row.data["family"], "split": split, "source_group": row.data["source_group"]},
         }
@@ -181,7 +197,7 @@ def convert(
 
 
 def original_solution(task: TaskSpec) -> Reply:
-    solution = next(resource for resource in task.resources.oracle if resource.path == SOLUTION_PATH)
+    solution = next(resource for resource in task.resources.verifier if resource.path == SOLUTION_PATH)
     return Reply(TextMessage(role="assistant", content=resource_bytes(solution).decode()))
 
 
@@ -216,6 +232,7 @@ def _source(
                 (f"release/data/{split}-*.parquet",),
                 SourceFormat.PARQUET,
                 select=partial(select, split=split, families=families),
+                decode=decode,
             ),
             convert=partial(convert, split=split, families=families),
             rubric=RUBRIC,
@@ -232,7 +249,7 @@ def _source(
             data_restriction=DataRestriction.OPEN,
             task_format=TaskFormat.TASKCOMPENDIUM,
             family="protein-coordinate-reasoning",
-            tags=("single-turn", "tool-free", "protein", "synthetic", "license:apache-2.0")
+            tags=("rlvr", "single-turn", "tool-free", "protein", "synthetic", "license:apache-2.0")
             + (("eval",) if use is IntendedUse.EVAL else ()),
             notes=(
                 "Corrected v1.5.0 coordinate questions with deterministic gold and DeepSeek-authored prose. "

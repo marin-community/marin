@@ -13,20 +13,20 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from taskcompendium.models import Source, grader_environment
-from taskcompendium.pipeline.conversion import convert_row
-from taskcompendium.pipeline.models import NormalizedTask, RawRow
-from taskcompendium.pipeline.sources import conversion_shards, staged_raw_file_rows
+from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
+from rolloutengine.models import TraceMode
+from rolloutengine.test_support import ReplayModel, engine, rollout_limits, rollout_spec
+from taskcompendium.models import NoGrader, TaskSpec, grader_environment
+from taskcompendium.pipeline.sources import conversion_shards, decode_staged_row, staged_raw_file_rows
+from taskcompendium.pipeline.transforms import normalize_row
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.pdbthink_rl import (
     FAMILIES,
-    REPO,
-    REVISION,
     original_solution,
     sources,
 )
-from experiments.post_training.task_curation.pipeline import source_files
+from experiments.post_training.task_curation.pipeline import source_files, source_recipe
 from experiments.post_training.task_curation.tests.conversion import fixture_context
 
 FIXTURE = Path(__file__).with_name("fixtures") / "pdbthink-rl.json"
@@ -39,14 +39,13 @@ ROWS = [
 def convert_published_row(data, split, *, group=None):
     subset = f"{split}/{group or data['family']}"
     source = next(source for source in sources() if source.info.subset == subset)
-    row = RawRow(
-        f"atlas-{data['path']}",
-        Source(dataset=REPO, revision=REVISION, row=data["path"], importer_revision=source.version),
-        data,
-    )
-    converted = convert_row(row, source.config.convert, fixture_context(source.config))
-    assert isinstance(converted, NormalizedTask)
-    return converted.task
+    context = fixture_context(source.config)
+    recipe = source_recipe(source.config, {}, context.grader_environment)
+    record = decode_staged_row({"locator": "fixture.parquet:0", "data": data}, recipe.source, context)
+    admitted = normalize_row(record, recipe)
+    # Admission persists the entire decoded row, including its hashes and private answer.
+    persisted = json.loads(json.dumps(admitted))
+    return TaskSpec.model_validate(persisted["audit"]["normalized"])
 
 
 def test_sources_select_groups_and_splits_before_sampling(tmp_path):
@@ -63,6 +62,8 @@ def test_sources_select_groups_and_splits_before_sampling(tmp_path):
     expected["train/mochi-sft-screened"] = {("train", family) for family in screened}
     selected = {}
     for source in sources():
+        expected_type = "RLVR" if source.info.subset.split("/")[0] == "train" else "eval"
+        assert source.declaration.type == expected_type
         spec = source_files(source.config.source)
         records = [
             record["data"]
@@ -92,7 +93,7 @@ def test_conversion_preserves_tool_free_input_and_private_scorer(data):
     source = next(source for source in sources() if source.info.subset == f"{data['split']}/{data['family']}")
     assert grader_environment(task.grader) == fixture_context(source.config).grader_environment
     assert task.labels["family"] == data["family"] and task.labels["split"] == data["split"]
-    assert not task.resources.worker and not task.resources.all
+    assert not task.resources.worker and not task.resources.all and not task.resources.oracle
     assert not task.final_tools and not task.interaction_tools
     verifier = {resource.path: resource_bytes(resource) for resource in task.resources.verifier}
     assert {name: verifier[name] for name in private_files} == private_files
@@ -108,10 +109,29 @@ def test_training_recipe_refuses_heldout_questions(data):
 
 def test_screened_source_preserves_selected_tasks_and_refuses_other_groups():
     data = next(row for row in ROWS if row["family"] == "G01")
-    assert convert_published_row(data, "train", group="mochi-sft-screened") == convert_published_row(data, "train")
+    screened = convert_published_row(data, "train", group="mochi-sft-screened")
+    individual = convert_published_row(data, "train")
+    assert screened.model_dump(exclude={"id", "source"}) == individual.model_dump(exclude={"id", "source"})
     # Bypassing the raw selector must not admit an excluded group into this source.
     with pytest.raises(ValueError, match="another question group"):
         convert_published_row({**data, "family": "G04"}, "train", group="mochi-sft-screened")
+
+
+async def test_exact_chat_sends_only_the_original_conversation():
+    data = next(row for row in ROWS if row["family"] == "G01")
+    task = convert_published_row(data, "train")
+    harness = ExactChatHarness()
+    harness.check(task, rollout_limits())
+    model = ReplayModel([{"role": "assistant", "content": original_solution(task).event.content}])
+    # Native grading is exercised below; this rollout checks the solver-facing boundary.
+    ungraded = task.model_copy(update={"grader": NoGrader(reason="Inspect the model input")})
+    await engine(model, harnesses={EXACT_CHAT_HARNESS: harness}).run_task(
+        rollout_spec(ungraded, harness=EXACT_CHAT_HARNESS, trace=TraceMode.MESSAGES)
+    )
+    assert len(model.requests) == 1
+    assert model.requests[0].messages == tuple(
+        {"role": event.role, "content": event.content} for event in task.context.events
+    )
 
 
 @pytest.fixture
