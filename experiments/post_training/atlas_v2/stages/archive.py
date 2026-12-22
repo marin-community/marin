@@ -11,6 +11,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import BinaryIO, Protocol
 from uuid import UUID
 
@@ -25,11 +26,13 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     StageName,
     StageReceipt,
+    UpstreamHost,
     UpstreamPin,
     sha256_bytes,
     slug,
 )
 from experiments.post_training.atlas_v2.storage import ObjectStore
+from experiments.post_training.task_curation.harbor_packages import stage_repository_packages
 
 ARCHIVE_LEASE_TTL = 300
 _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -108,6 +111,45 @@ def _copy_one(remote: RemoteFile, raw_prefix: str, store: ObjectStore) -> dict[s
     }
 
 
+def _copy_entries(
+    remote_files: Sequence[RemoteFile], raw_prefix: str, store: ObjectStore, max_workers: int
+) -> list[dict[str, object]]:
+    if max_workers <= 1 or len(remote_files) <= 1:
+        return [_copy_one(file, raw_prefix, store) for file in remote_files]
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(remote_files))) as pool:
+        return list(pool.map(lambda file: _copy_one(file, raw_prefix, store), remote_files))
+
+
+def _harbor_package_root(source: RLSource) -> str | None:
+    """The directory a Harbor repository keeps its task packages in, when the source is one."""
+    if source.upstream.host is not UpstreamHost.HF:
+        return None
+    root = source.converter.config.get("source_root")
+    return None if root is None else str(root)
+
+
+def _copy_harbor_packages(source: RLSource, root: str, raw_prefix: str, store: ObjectStore, max_workers: int) -> list:
+    """Stage each task package under ``root`` as one archive, then mirror it like any other raw file."""
+    revision = source.upstream.revision.lower()
+    if not _SHA40_RE.match(revision):
+        raise IntegrityError(f"Harbor repository needs a full commit, got {source.upstream.revision!r}")
+    with TemporaryDirectory(prefix="atlas-harbor-packages-") as directory:
+        stage_repository_packages(source.upstream.repo, revision, StoragePath(directory), root=root)
+        packages = sorted((Path(directory) / "tasks").glob("*.tar.gz"))
+        if not packages:
+            raise IntegrityError(f"{source.upstream.repo}@{revision} staged no task packages under {root!r}")
+        remote_files = [
+            RemoteFile(
+                relpath=f"tasks/{package.name}",
+                open=partial(package.open, "rb"),
+                expected_sha256=hashlib.file_digest(package.open("rb"), "sha256").hexdigest(),
+                expected_bytes=package.stat().st_size,
+            )
+            for package in packages
+        ]
+        return _copy_entries(remote_files, raw_prefix, store, max_workers)
+
+
 def run_archive(
     *,
     db: AtlasDb,
@@ -137,49 +179,66 @@ def run_archive(
 
         try:
             declared_files = [str(f) for f in source.converter.config.get("files") or [] if str(f).strip()]
-            resolved_rev, remote_files = fetcher.resolve_and_list(source.upstream, files=declared_files or None)
-            if not _SHA40_RE.match(resolved_rev):
-                raise IntegrityError(f"resolved_revision must be 40-char hex SHA, got {resolved_rev!r}")
-
-            seen: set[str] = set()
-            for remote in remote_files:
-                name = PurePosixPath(remote.relpath)
-                if (
-                    name.is_absolute()
-                    or ".." in name.parts
-                    or str(name) != remote.relpath
-                    or str(name) in {".", "manifest.json"}
-                    or remote.relpath in seen
-                ):
-                    raise IntegrityError(f"Invalid or duplicate archive path {remote.relpath!r}")
-                seen.add(remote.relpath)
-
-            raw_prefix = str(StoragePath.parse(storage_root) / "raw" / slug(source.source_id) / resolved_rev)
-            if max_workers <= 1 or len(remote_files) <= 1:
-                copied_entries = [_copy_one(f, raw_prefix, store) for f in remote_files]
+            harbor_root = _harbor_package_root(source)
+            if harbor_root is not None:
+                resolved_rev = source.upstream.revision.lower()
+                if not _SHA40_RE.match(resolved_rev):
+                    raise IntegrityError(f"resolved_revision must be 40-char hex SHA, got {resolved_rev!r}")
+                raw_prefix = str(StoragePath.parse(storage_root) / "raw" / slug(source.source_id) / resolved_rev)
+                copied_entries = _copy_harbor_packages(source, harbor_root, raw_prefix, store, max_workers)
+                copied_entries.sort(key=lambda e: str(e["relpath"]))
+                total_bytes = sum(int(e["bytes"]) for e in copied_entries)
+                manifest = {
+                    "source_id": source.source_id,
+                    "upstream_host": source.upstream.host.value,
+                    "upstream_repo": source.upstream.repo,
+                    "resolved_revision": resolved_rev,
+                    "files": copied_entries,
+                    "total_bytes": total_bytes,
+                }
+                manifest_uri, manifest_sha256 = store.write_json_immutable(
+                    prefix_join(raw_prefix, "manifest.json"), manifest
+                )
             else:
-                with ThreadPoolExecutor(max_workers=min(max_workers, len(remote_files))) as pool:
-                    copied_entries = list(pool.map(lambda f: _copy_one(f, raw_prefix, store), remote_files))
+                resolved_rev, remote_files = fetcher.resolve_and_list(source.upstream, files=declared_files or None)
+                if not _SHA40_RE.match(resolved_rev):
+                    raise IntegrityError(f"resolved_revision must be 40-char hex SHA, got {resolved_rev!r}")
 
-            copied_entries.sort(key=lambda e: str(e["relpath"]))
-            total_bytes = sum(int(e["bytes"]) for e in copied_entries)
-            manifest = {
-                "source_id": source.source_id,
-                "upstream_host": source.upstream.host.value,
-                "upstream_repo": source.upstream.repo,
-                "resolved_revision": resolved_rev,
-                "files": copied_entries,
-                "total_bytes": total_bytes,
-            }
-            manifest_name = (
-                f"manifest-{sha256_bytes(chr(10).join(sorted(declared_files)).encode())[:12]}.json"
-                if declared_files
-                else "manifest.json"
-            )
-            manifest_uri, manifest_sha256 = store.write_json_immutable(
-                prefix_join(raw_prefix, manifest_name),
-                manifest,
-            )
+                seen: set[str] = set()
+                for remote in remote_files:
+                    name = PurePosixPath(remote.relpath)
+                    if (
+                        name.is_absolute()
+                        or ".." in name.parts
+                        or str(name) != remote.relpath
+                        or str(name) in {".", "manifest.json"}
+                        or remote.relpath in seen
+                    ):
+                        raise IntegrityError(f"Invalid or duplicate archive path {remote.relpath!r}")
+                    seen.add(remote.relpath)
+
+                raw_prefix = str(StoragePath.parse(storage_root) / "raw" / slug(source.source_id) / resolved_rev)
+                copied_entries = _copy_entries(remote_files, raw_prefix, store, max_workers)
+
+                copied_entries.sort(key=lambda e: str(e["relpath"]))
+                total_bytes = sum(int(e["bytes"]) for e in copied_entries)
+                manifest = {
+                    "source_id": source.source_id,
+                    "upstream_host": source.upstream.host.value,
+                    "upstream_repo": source.upstream.repo,
+                    "resolved_revision": resolved_rev,
+                    "files": copied_entries,
+                    "total_bytes": total_bytes,
+                }
+                manifest_name = (
+                    f"manifest-{sha256_bytes(chr(10).join(sorted(declared_files)).encode())[:12]}.json"
+                    if declared_files
+                    else "manifest.json"
+                )
+                manifest_uri, manifest_sha256 = store.write_json_immutable(
+                    prefix_join(raw_prefix, manifest_name),
+                    manifest,
+                )
         except IntegrityError as exc:
             return commit_stage_exclusion(
                 db=db,

@@ -27,7 +27,7 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.stages.license_check import LicenseEvidence
 from experiments.post_training.task_curation.images.build import identity_digest
-from experiments.post_training.task_curation.pipeline import CurationRecipe, UrlSource
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, UrlSource
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -152,6 +152,9 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
         converter_config["module_sha256"] = sha256_bytes(Path(inspect.getfile(converter_module)).read_bytes())
         if recipe.grader is not None:
             grader_config["environment"] = recipe.grader.image or identity_digest(recipe.grader)
+        if isinstance(recipe.source, HarborRepoSource):
+            # A Harbor repository keeps its task packages under a directory, so stage 2 names it explicitly.
+            converter_config["source_root"] = recipe.source.root
         if recipe.controls is not None:
             grader_config["controls"] = {
                 "memory_mb": recipe.controls.memory_mb,
