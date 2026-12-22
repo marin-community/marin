@@ -171,19 +171,29 @@ def test_a_permissive_license_with_a_notice_keeps_its_permissions():
     assert receipt([notice]).classification is LicenseClass.PERMISSIVE
 
 
-def test_a_permissive_license_with_reserved_rights_fails_on_its_added_terms():
-    """A card that names CC0 while reserving rights does not grant CC0."""
-    pinned = evidence(
-        ("cc0-1.0",),
-        named_license="cc0-with-bytedance-notice",
-        added_terms=MULTI_SWE_CARD_ADDED_TERMS,
-        quoted_lines=[
-            "L4: license: other",
-            "L8: license_name: cc0-with-bytedance-notice",
-            "L48: License mirrors upstream: ByteDance licenses the dataset under CC0, subject to any intellectual "
-            "property rights owned by ByteDance; the underlying repositories keep their own licenses.",
-        ],
-    )
+@pytest.mark.parametrize(
+    "named_license, added_terms, quoted_lines",
+    [
+        (
+            "cc0-with-bytedance-notice",
+            MULTI_SWE_CARD_ADDED_TERMS,
+            [
+                "L4: license: other",
+                "L8: license_name: cc0-with-bytedance-notice",
+                "L48: License mirrors upstream: ByteDance licenses the dataset under CC0, subject to any "
+                "intellectual property rights owned by ByteDance; the underlying repositories keep their own licenses.",
+            ],
+        ),
+        (
+            "cc0-with-noncommercial-terms",
+            "CC0 for non-commercial use only.",
+            ["L8: license_name: cc0-with-noncommercial-terms"],
+        ),
+    ],
+)
+def test_a_permissive_license_with_restrictive_added_terms_fails(named_license, added_terms, quoted_lines):
+    """A card that names CC0 while reserving rights or a commercial use does not grant CC0."""
+    pinned = evidence(("cc0-1.0",), named_license=named_license, added_terms=added_terms, quoted_lines=quoted_lines)
     check = check_license(receipt([pinned]))
     assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "ADDED_TERMS")
     assert receipt([pinned]).classification is LicenseClass.RESTRICTED
@@ -201,17 +211,6 @@ def test_a_named_license_escalates_until_its_added_terms_are_quoted():
     check = check_license(receipt([unnamed]))
     assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.ESCALATE, "CUSTOM")
     assert receipt([unnamed]).classification is LicenseClass.UNKNOWN
-
-
-def test_a_named_license_that_reserves_a_commercial_use_is_rejected():
-    noncommercial = evidence(
-        ("other",),
-        named_license="cc0-with-noncommercial-terms",
-        added_terms="CC0 for non-commercial use only.",
-    )
-    check = check_license(receipt([noncommercial]))
-    assert (check.verdict, check.rule_id.name) == (LicenseCheckVerdict.FAIL, "ADDED_TERMS")
-    assert receipt([noncommercial]).classification is LicenseClass.RESTRICTED
 
 
 def test_a_named_permissive_variant_is_allowed_and_a_custom_license_escalates():

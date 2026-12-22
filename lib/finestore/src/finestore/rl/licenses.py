@@ -211,7 +211,6 @@ class LicenseEvidence(BaseModel):
 
 
 def evidence_restricts(item: LicenseEvidence) -> bool:
-    """Whether an evidence item's own terms restrict the use it grants."""
     if item.restrictive_terms:
         return True
     return item.named_license is not None and added_terms_restrict(item.named_license, item.added_terms or "")
