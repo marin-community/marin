@@ -78,6 +78,7 @@ ones stay out of `final/`.
 | [bixbench_instruction_following_fixes.py](bixbench_instruction_following_fixes.py) | Synthetic file-delivery tasks targeting failures observed in Mochi-SFT's BixBench traces, with separate training and held-out splits. |
 | [pdbthink_rl.py](pdbthink_rl.py) | Tool-free protein coordinate questions designed to improve performance at the PDBThink benchmark |
 | [nemo_tool_calls.py](nemo_tool_calls.py) | Evaluation-only next actions from the pinned NeMo conversational tool-use source; verifyit matches function names and strict JSON arguments in process. |
+| [harbor_cohorts.py](harbor_cohorts.py) | Harbor packages from the FWeindel validated-task releases (FACET v2 and v3, FineEnvs v2 and v3), PDBThink's coordinate training split and laion's RTS-1K, lowered by `taskcompendium.importers.harbor` with each package's own tests. Scale-SWE-Verified rows become the package its harness describes: a per-task repository image, the parent commit's state and the released test ids. |
 | [tasktrove/code.py](tasktrove/code.py) | TaskTrove competitive programming (Code Contests, Codeforces, Nemotron competitive coding, TACO), graded by stdio cases with `COMPILER_GRADER_PACKAGES`. |
 | [tasktrove/python_tests.py](tasktrove/python_tests.py) | TaskTrove Python unit-test sources as one table, graded by pytest. |
 | [tasktrove/nl2bash.py](tasktrove/nl2bash.py) | TaskTrove shell tasks, graded by an output checker. |
