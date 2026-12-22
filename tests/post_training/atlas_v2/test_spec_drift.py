@@ -226,6 +226,29 @@ def test_added_and_undeclared_sources_exclude_derived_and_removed_rows(atlas_db:
     assert report.has_drift is True
 
 
+def test_undeclared_rows_in_excluded_or_deprecated_status_do_not_report_drift(atlas_db: LocalAtlasDb) -> None:
+    kept = make_source(source_id="demo/kept")
+    available = make_source(source_id="demo/available")
+    excluded = make_source(source_id="demo/excluded")
+    deprecated = make_source(source_id="demo/deprecated")
+    _register(atlas_db, kept)
+    _register(atlas_db, available)
+    _register(atlas_db, excluded, status=SourceStatus.EXCLUDED)
+    _register(atlas_db, deprecated, status=SourceStatus.DEPRECATED)
+
+    # A catalog row that is still in service but declared nowhere is a declaration gap.
+    report = _detect(atlas_db, [kept])
+    assert report.undeclared_sources == (available.source_id,)
+    assert report.has_drift is True
+
+    # Once main declares that row, only out-of-service rows are left, and they report nothing.
+    report = _detect(atlas_db, [kept, available])
+    assert report.undeclared_sources == ()
+    assert report.new_sources == ()
+    assert report.source_drifts == ()
+    assert report.has_drift is False
+
+
 def test_drift_report_cli_prints_json_without_mutating_the_database(tmp_path: Path) -> None:
     db_path = tmp_path / "atlas.db"
     db = LocalAtlasDb(db_path)
