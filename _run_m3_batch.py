@@ -70,12 +70,18 @@ SERVE_ENDPOINT = os.environ.get("QC_VLLM_ENDPOINT", "/serve/atlas-qc-qwen36-35b-
 MODEL_ID = "Qwen/Qwen3.6-35B-A3B"
 
 
-def wait_for_llm_endpoint() -> str:
-    """Wait until the self-hosted vLLM server responds 200 on /v1/models (no artificial timeout)."""
+def wait_for_llm_endpoint(wait_seconds: float) -> str:
+    """Wait for the self-hosted vLLM server to answer 200 on /v1/models.
+
+    Runtime triage cannot decide a control failure without the judge, so a wave parks here until the
+    orchestrator's shared QC server resolves. The wait is bounded (``--llm-wait-seconds``, 0 waits
+    indefinitely for the QC run) and fails with the endpoint it wanted rather than stalling silently.
+    """
     client = iris_ctx().client
     if client is None:
         raise RuntimeError("Iris client unavailable inside task")
     resolver = client.resolver_for_job(JobName.from_string(SERVE_JOB))
+    started = time.time()
     last_log = 0.0
     while True:
         try:
@@ -90,8 +96,14 @@ def wait_for_llm_endpoint() -> str:
                         return base_v1
         except Exception as exc:
             if time.time() - last_log >= 60:
-                print(f"[m3] Waiting for {SERVE_ENDPOINT} ({type(exc).__name__}: {exc})", flush=True)
+                waited = int(time.time() - started)
+                print(f"[m3] Waiting {waited}s for {SERVE_ENDPOINT} ({type(exc).__name__}: {exc})", flush=True)
                 last_log = time.time()
+        if wait_seconds and time.time() - started >= wait_seconds:
+            raise RuntimeError(
+                f"LLM endpoint {SERVE_ENDPOINT} did not answer within {int(wait_seconds)}s; "
+                f"runtime triage needs the shared QC server (QC_VLLM_IRIS_JOB / QC_VLLM_ENDPOINT)"
+            )
         time.sleep(15)
 
 
@@ -100,8 +112,9 @@ class _LazyOpenAIChatClient:
 
     priority = "bulk"
 
-    def __init__(self, timeout: float = GLM_REQUEST_TIMEOUT) -> None:
+    def __init__(self, timeout: float = GLM_REQUEST_TIMEOUT, wait_seconds: float = 0) -> None:
         self._timeout = timeout
+        self._wait_seconds = wait_seconds
         self._lock = threading.Lock()
         self._client: OpenAIChatClient | None = None
         self.base_url: str | None = None
@@ -111,7 +124,7 @@ class _LazyOpenAIChatClient:
             return self._client
         with self._lock:
             if self._client is None:
-                self.base_url = wait_for_llm_endpoint()
+                self.base_url = wait_for_llm_endpoint(self._wait_seconds)
                 self._client = OpenAIChatClient(base_url=self.base_url, token="not-needed", timeout=self._timeout)
             return self._client
 
@@ -153,6 +166,13 @@ def s3_upload_bytes(uri: str, data: bytes) -> None:
 @click.option("--worker-commit-sha", required=True)
 @click.option("--worker-branch", required=True)
 @click.option("--max-sandboxes", default=8, show_default=True, type=int)
+@click.option(
+    "--llm-wait-seconds",
+    default=7200,
+    show_default=True,
+    type=float,
+    help="Bound the wait for the shared QC vLLM endpoint; 0 waits indefinitely for the QC run.",
+)
 @click.option("--stop-after", default="commit_db", show_default=True)
 def main(
     batch_name: str,
@@ -165,6 +185,7 @@ def main(
     worker_commit_sha: str,
     worker_branch: str,
     max_sandboxes: int,
+    llm_wait_seconds: float,
     stop_after: str,
 ) -> None:
     gc.callbacks.clear()  # Prevent jax _xla_gc_callback from swallowing math_verify SIGALRM TimeoutException
@@ -193,7 +214,7 @@ def main(
         if stop_stage in (StageName.DECONTAMINATE, StageName.COMMIT_DB)
         else None
     )
-    chat_client = _LazyOpenAIChatClient(timeout=GLM_REQUEST_TIMEOUT)
+    chat_client = _LazyOpenAIChatClient(timeout=GLM_REQUEST_TIMEOUT, wait_seconds=llm_wait_seconds)
     llm_client = OpenAICompatibleLlmClient(
         base_url="http://lazy-serve-endpoint/v1",
         api_key="not-needed",
