@@ -215,16 +215,18 @@ def lower_environment(dockerfile: str, bases: Mapping[str, str]) -> LoweredEnvir
     )
 
 
-def archive_environment(dockerfile: bytes | None):
+def archive_environment(dockerfile: bytes | None, bases: Mapping[str, str] | None = None):
     """A TaskTrove archive's own environment, lowered onto a pinned base.
 
     The archive defines how the task's machine is built; using anything else would run the
     task somewhere it never specified. A recipe the lowering cannot express raises, so the
     row is refused rather than quietly given a different environment.
+
+    ``bases`` replaces the shared pin table when a source ships its own digest-pinned base.
     """
     if dockerfile is None:
         raise ValueError("archive defines no environment/Dockerfile")
-    lowered = lower_environment(_utf8_dockerfile(dockerfile), PINNED_BASES)
+    lowered = lower_environment(_utf8_dockerfile(dockerfile), bases or PINNED_BASES)
     return EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=lowered.base_ref,

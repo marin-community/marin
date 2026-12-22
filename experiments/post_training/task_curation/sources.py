@@ -21,15 +21,20 @@ from experiments.post_training.task_curation.datasets import (
     unconverted,
     workplace,
 )
+from experiments.post_training.task_curation.datasets import rst as rst_tasks
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
+from experiments.post_training.task_curation.datasets.facet import tasks as facet
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
+from experiments.post_training.task_curation.datasets.fineenvs import tasks as fineenvs
 from experiments.post_training.task_curation.datasets.lean import goedel as lean_goedel
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
+from experiments.post_training.task_curation.datasets.pdbthink import tasks as pdbthink
+from experiments.post_training.task_curation.datasets.prime_intellect import swe as prime_swe
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
 from experiments.post_training.task_curation.datasets.skyrl import ifeval as skyrl_ifeval
@@ -98,6 +103,11 @@ def all_sources() -> dict[str, RlDataSource]:
         *workplace.sources(),
         *facet_terminal.sources(),
         *fweindel.sources(),
+        *facet.sources(),
+        *fineenvs.sources(fineenvs.PUBLISHED_IMAGES),
+        *pdbthink.sources(),
+        prime_swe.scale_swe_source(),
+        *rst_tasks.sources(),
         *genomeqa.sources(),
         *swe_rebench_sealed.sources(),
         *terminus_pivot.sources(),

@@ -6,7 +6,7 @@
 from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PROTECTED_ROOT = "/opt/taskcompendium-shared"
 BOOTSTRAP_DIRECTORY = f"{PROTECTED_ROOT}-bootstrap"
@@ -25,6 +25,60 @@ DEPENDENCY_AUDIT_PROBES = ("dependencies-diff.json", STARTUP_HOOKS_REPORT)
 
 class SharedDependencyState(StrEnum):
     AGENT_MUTABLE = "agent_mutable"
+
+
+class DeliveredVerifierFile(BaseModel):
+    """Recorded name, mode, and digest of a private verifier file."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    mode: int
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class MultiSweDeliveryContract(BaseModel):
+    """Read-only provenance for Multi-SWE delivered-pipeline sources.
+
+    ``archive_sha256`` identifies the archive of captured ``/home`` artifacts that
+    the upstream parser uses to read the reward. ``undeclared_deadline`` records
+    sources with no verifier deadline.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: Literal[1] = 1
+    id: Literal["multi-swe-delivery"] = "multi-swe-delivery"
+    dependency_state: SharedDependencyState
+    agent_user: str | None = None
+    archive_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    undeclared_deadline: bool = False
+    known_open_gaps: tuple[str, ...] = (
+        "Agent-installed build tools and imports in the shared image environment",
+        "Candidate-produced test-output injection",
+    )
+
+
+class RootDeliveryContract(BaseModel):
+    """Read-only provenance for private verifier files in a root-actor source.
+
+    ``verifier_files`` records source modes and digests. ``undeclared_deadline``
+    records that the source supplies no verifier deadline.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: Literal[1] = 1
+    id: Literal["root-delivery"] = "root-delivery"
+    dependency_state: SharedDependencyState
+    agent_user: str | None = None
+    """The source image's agent identity, if specified."""
+    verifier_files: tuple[DeliveredVerifierFile, ...] = Field(min_length=1)
+    undeclared_deadline: bool = False
+    known_open_gaps: tuple[str, ...] = (
+        "Agent-installed pytest plugins and imports in the shared image environment",
+        "Candidate-produced test-output injection",
+    )
 
 
 class SharedSourceFamily(StrEnum):

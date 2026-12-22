@@ -74,6 +74,7 @@ class TaskFormat(StrEnum):
     """
 
     TASKCOMPENDIUM = "taskcompendium"
+    TASKSPEC = "taskspec"
     HARBOR = "harbor"
     MARINSKYRL = "marinskyrl"
 
