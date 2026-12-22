@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gc
 import json
+import logging
 import os
 import sys
 import threading
@@ -189,6 +190,8 @@ def main(
     stop_after: str,
 ) -> None:
     gc.callbacks.clear()  # Prevent jax _xla_gc_callback from swallowing math_verify SIGALRM TimeoutException
+    # Shellbox logs why a backend declines a spec at INFO, which is the only record of an admission refusal.
+    logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(name)s] %(message)s")
     iris_job_id = os.environ.get("IRIS_JOB_ID")
     local_db_path = Path(f"/tmp/{batch_name}_atlas_v2.db")
     batches_local = Path(f"/tmp/{batch_name}_batches.json")
