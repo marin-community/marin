@@ -102,8 +102,8 @@ def test_cross_source_dedup_separates_exact_and_subset_matches_and_elects_upstre
     assert by_member[(sources[1].source_id, "fw-1")].match_type == DuplicateMatchType.SUBSET_CONTENT_HASH
 
     manifest = write_duplicate_map_artifacts(result, tmp_path / "dedup_out")
-    assert manifest["unique_total_tasks"] == 2
-    idx = DuplicateMapIndex.from_parquet(manifest["duplicate_map_uri"])
+    assert manifest.unique_total_tasks == 2
+    idx = DuplicateMapIndex.from_parquet(manifest.duplicate_map_uri)
 
     dropped = idx.dropped_members_for_sources(frozenset({sources[0].source_id, sources[1].source_id}))
     assert dropped == frozenset({(sources[1].source_id, "fw-1")})
@@ -145,21 +145,31 @@ def test_scan_parquet_source_reads_both_published_task_payload_shapes(tmp_path: 
     assert scan_parquet_source("Example:broken", str(broken_path)).rejections == {"read/JSONDecodeError": 1}
 
 
-def test_subset_content_hash_reads_a_verifyit_grader_mode() -> None:
-    spec = TaskCompendiumSpec.model_validate(
-        {
-            "id": "verifyit-task",
-            "source": {"dataset": "test", "revision": "0" * 40, "row": "0", "importer_revision": "1"},
-            "context": {"events": [{"type": "message", "role": "user", "content": "Add the numbers."}]},
-            "grader": {"kind": "verifyit", "mode": "structured_exact", "parameters": {"expected": {"a": 1}}},
-            "environment_requirements": {},
-            "answer_type": "text",
-            "answer_format": {"kind": "plain_text"},
-        }
-    )
-    record = fingerprint_task_spec(source_id="Example:verifyit", task_id="verifyit-task", tc_spec=spec)
-    assert record.exact_dedup_key
-    assert record.subset_content_hash
+def _verifyit_document(mode: str, *, expected: dict[str, object], docker_image: str) -> dict[str, object]:
+    return {
+        "id": "verifyit-task",
+        "source": {"dataset": "test", "revision": "0" * 40, "row": "0", "importer_revision": "1"},
+        "context": {"events": [{"type": "message", "role": "user", "content": "Add the numbers."}]},
+        "grader": {"kind": "verifyit", "mode": mode, "parameters": {"expected": expected}},
+        "environment_requirements": {"docker_image": docker_image, "command_semantics": "linux_process"},
+        "answer_type": "text",
+        "answer_format": {"kind": "plain_text"},
+    }
+
+
+def test_subset_content_hash_ignores_packaging_and_reads_the_verifier() -> None:
+    """A repackager changes the environment; the subset key covers instruction text and verifier only."""
+    original = _verifyit_document("math", expected={"a": 1}, docker_image="ubuntu@sha256:" + "a" * 64)
+    repackaged = _verifyit_document("math", expected={"a": 1}, docker_image="python@sha256:" + "b" * 64)
+    other_expectation = _verifyit_document("math", expected={"a": 2}, docker_image="ubuntu@sha256:" + "a" * 64)
+    other_mode = _verifyit_document("mcq", expected={"a": 1}, docker_image="ubuntu@sha256:" + "a" * 64)
+
+    def subset(document: dict[str, object]) -> str:
+        return fingerprint_document(source_id="Example:verifyit", task_id="t", document=document).subset_content_hash
+
+    assert subset(original) == subset(repackaged)
+    assert subset(original) != subset(other_expectation)
+    assert subset(original) != subset(other_mode)
 
 
 def test_document_exact_key_matches_the_published_deduplication_key() -> None:

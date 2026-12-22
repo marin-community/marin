@@ -328,9 +328,8 @@ class Candidate:
     task_id: str
     task_json: str
     source_id: str
-    # Semantic deduplication key, including private grader inputs for opaque contracts; None when a
-    # standalone cross-source duplicate map supplies the dropped members instead.
-    contract: str | None
+    # Semantic deduplication key, including private grader inputs for opaque contracts.
+    contract: str
 
 
 @dataclass
@@ -680,18 +679,18 @@ def write_training(
                 if not excluded_keys.isdisjoint(exclusion):
                     source_counts.excluded += 1
                     continue
-                contract = None if config.duplicate_map_path is not None else deduplication_key(task)
+                contract = deduplication_key(task)
                 if (
                     (source.source_id, task.id) in dropped_duplicates
                     or task.id in selected_ids
+                    or contract in selected_contracts
                     or task.id in seen_ids
-                    or (contract is not None and (contract in selected_contracts or contract in seen_contracts))
+                    or contract in seen_contracts
                 ):
                     source_counts.duplicate += 1
                     continue
                 seen_ids.add(task.id)
-                if contract is not None:
-                    seen_contracts.add(contract)
+                seen_contracts.add(contract)
                 source_counts.eligible += 1
                 yield Candidate(task.id, task_json, source.source_id, contract)
 
@@ -715,8 +714,7 @@ def write_training(
                     raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
             for row in sample:
                 selected_ids.add(row.task_id)
-                if row.contract is not None:
-                    selected_contracts.add(row.contract)
+                selected_contracts.add(row.contract)
                 if row.task_id in config.recipe.skip or (
                     excluded_digests and stored_task_digest(row.task_json) in excluded_digests
                 ):

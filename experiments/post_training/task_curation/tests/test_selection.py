@@ -1154,7 +1154,7 @@ def test_selection_consumes_cross_source_duplicate_map(tmp_path):
     mapped_step = task_selection_step(
         curated,
         mapped_settings,
-        ArtifactStep.adopt("cross-source-dedup/fixture", "2026.12.22.1", duplicate_map["duplicate_map_uri"]),
+        ArtifactStep.adopt("cross-source-dedup/fixture", "2026.12.22.1", duplicate_map.duplicate_map_uri),
     )
     map_output = Path(run(mapped_step)[0].path)
     assert {task.id for task in read_tasks(map_output / TRAIN_FILENAME)} == {"mapped"}
@@ -1164,7 +1164,7 @@ def test_selection_consumes_cross_source_duplicate_map(tmp_path):
         != task_selection_step(
             curated,
             mapped_settings,
-            ArtifactStep.adopt("cross-source-dedup/fixture", "2026.12.22.1", duplicate_map["duplicate_map_uri"]),
+            ArtifactStep.adopt("cross-source-dedup/fixture", "2026.12.22.1", duplicate_map.duplicate_map_uri),
         ).fingerprint()
     )
 

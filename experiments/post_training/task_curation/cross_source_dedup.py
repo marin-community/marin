@@ -33,15 +33,15 @@ import posixpath
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-import fsspec
 import pyarrow as pa
 import pyarrow.parquet as pq
+from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import SUBSET_LABEL
 from taskcompendium.models import (
@@ -281,16 +281,12 @@ def fingerprint_task_spec(
     source_id: str,
     task_id: str,
     tc_spec: TaskCompendiumSpec,
-    prompt_override: str | None = None,
-    fallback_reference: str | None = None,
 ) -> TaskFingerprintRecord:
     """Compute both keys for one validated TaskSpec."""
     return fingerprint_document(
         source_id=source_id,
         task_id=task_id,
         document=tc_spec.model_dump(mode="json"),
-        prompt_override=prompt_override,
-        fallback_reference=fallback_reference,
     )
 
 
@@ -376,21 +372,13 @@ def _canonical_sort_key(
     )
 
 
-def build_duplicate_map(
-    *,
-    load_id: str,
-    sources: Sequence[SourceInput],
-    records: Iterable[TaskFingerprintRecord],
-) -> CrossSourceDedupResult:
-    """Cluster duplicate tasks by exact_dedup_key and subset_content_hash and elect canonical copies."""
-    source_meta = {s.source_id: s for s in sources}
-    all_records = list(records)
-    raw_by_source: Counter[str] = Counter(r.source_id for r in all_records)
-    n = len(all_records)
+def _duplicate_clusters(records: Sequence[TaskFingerprintRecord]) -> list[list[int]]:
+    """Group record indices into duplicate clusters under either key.
 
-    # Union-Find over record indices so exact_dedup_key and subset_content_hash form consistent
-    # clusters: a repackaged task shares one key with its original and the other with its copies.
-    parent = list(range(n))
+    A union-find over record indices keeps both keys consistent: a repackaged task shares one key
+    with its original and the other with its copies, so the three belong to one cluster.
+    """
+    parent = list(range(len(records)))
 
     def find(x: int) -> int:
         while parent[x] != x:
@@ -403,17 +391,31 @@ def build_duplicate_map(
         if ra != rb:
             parent[rb] = ra
 
-    exact_first: dict[str, int] = {}
-    subset_first: dict[str, int] = {}
-    for idx, rec in enumerate(all_records):
-        if (first := exact_first.setdefault(rec.exact_dedup_key, idx)) != idx:
+    first_by_key: dict[str, int] = {}
+    second_by_key: dict[str, int] = {}
+    for idx, rec in enumerate(records):
+        if (first := first_by_key.setdefault(rec.exact_dedup_key, idx)) != idx:
             union(first, idx)
-        if (first := subset_first.setdefault(rec.subset_content_hash, idx)) != idx:
+        if (first := second_by_key.setdefault(rec.subset_content_hash, idx)) != idx:
             union(first, idx)
 
     clusters_by_root: dict[int, list[int]] = defaultdict(list)
-    for idx in range(n):
+    for idx in range(len(records)):
         clusters_by_root[find(idx)].append(idx)
+    return list(clusters_by_root.values())
+
+
+def build_duplicate_map(
+    *,
+    load_id: str,
+    sources: Sequence[SourceInput],
+    records: Iterable[TaskFingerprintRecord],
+) -> CrossSourceDedupResult:
+    """Cluster duplicate tasks by exact_dedup_key and subset_content_hash and elect canonical copies."""
+    source_meta = {s.source_id: s for s in sources}
+    all_records = list(records)
+    raw_by_source: Counter[str] = Counter(r.source_id for r in all_records)
+    n = len(all_records)
 
     members: list[DuplicateMemberRow] = []
     exact_dup_by_source: Counter[str] = Counter()
@@ -424,7 +426,7 @@ def build_duplicate_map(
     exact_dup_total = 0
     subset_dup_total = 0
 
-    for indices in clusters_by_root.values():
+    for indices in _duplicate_clusters(all_records):
         if len(indices) < 2:
             continue
         group = sorted((all_records[idx] for idx in indices), key=lambda r: _canonical_sort_key(r, source_meta))
@@ -433,7 +435,7 @@ def build_duplicate_map(
             :24
         ]
 
-        # Track exact_dedup_key counts inside this cluster so any member matching an earlier
+        # Track the exact keys already seen inside this cluster so any member matching an earlier
         # exact_dedup_key in the cluster is classified as exact_dedup_key rather than subset_content_hash.
         seen_exact_keys = {canonical.exact_dedup_key}
         cluster_sources_exact: dict[str, set[str]] = defaultdict(set)
@@ -516,7 +518,7 @@ def build_duplicate_map(
             )
         )
 
-    # Top pairwise overlaps.
+    # Every overlapping pair, most shared first.
     all_pairs = set(pair_exact.keys()) | set(pair_subset.keys())
     pair_overlaps: list[SourcePairOverlap] = []
     for sa, sb in all_pairs:
@@ -551,11 +553,41 @@ def build_duplicate_map(
     )
 
 
-def write_duplicate_map_artifacts(result: CrossSourceDedupResult, out_dir: str | Path) -> dict[str, Any]:
-    """Write durable versioned duplicate_map.parquet, source_stats.parquet, pair_overlaps.parquet, and manifest.json."""
-    out_str = str(out_dir).rstrip("/")
-    fs, base_path = fsspec.core.url_to_fs(out_str)
-    fs.makedirs(base_path, exist_ok=True)
+@dataclass(frozen=True)
+class DuplicateMapManifest:
+    """``manifest.json``: the totals, digest and artifact locations of one duplicate map."""
+
+    load_id: str
+    created_at: str
+    canonical_rule_version: str
+    raw_total_tasks: int
+    unique_total_tasks: int
+    total_duplicate_tasks: int
+    exact_duplicate_tasks: int
+    subset_duplicate_tasks: int
+    duplicate_map_uri: str
+    duplicate_map_sha256: str
+    source_stats_uri: str
+    pair_overlaps_uri: str
+    sources_scanned: int
+    cluster_member_rows: int
+    overlapping_source_pairs: int
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, payload: Mapping[str, Any]) -> DuplicateMapManifest:
+        return cls(**{name: payload[name] for name in cls.__dataclass_fields__})
+
+
+def write_duplicate_map_artifacts(result: CrossSourceDedupResult, out_dir: str | Path) -> DuplicateMapManifest:
+    """Write the duplicate map, per-source stats, pair overlaps and manifest under ``out_dir``."""
+    base = StoragePath(str(out_dir))
+    base.mkdirs()
+    duplicate_map_path = base / "duplicate_map.parquet"
+    source_stats_path = base / "source_stats.parquet"
+    pair_overlaps_path = base / "pair_overlaps.parquet"
 
     members_table = pa.Table.from_pylist(
         [
@@ -586,13 +618,11 @@ def write_duplicate_map_artifacts(result: CrossSourceDedupResult, out_dir: str |
             ]
         ),
     )
-    map_path = f"{base_path}/duplicate_map.parquet"
     buf = pa.BufferOutputStream()
     pq.write_table(members_table, buf, compression="zstd")
     map_bytes = buf.getvalue().to_pybytes()
     map_sha256 = sha256_bytes(map_bytes)
-    with fs.open(map_path, "wb") as f:
-        f.write(map_bytes)
+    duplicate_map_path.write_bytes(map_bytes)
 
     stats_table = pa.Table.from_pylist(
         [
@@ -608,7 +638,7 @@ def write_duplicate_map_artifacts(result: CrossSourceDedupResult, out_dir: str |
             for s in result.source_stats
         ]
     )
-    with fs.open(f"{base_path}/source_stats.parquet", "wb") as f:
+    with source_stats_path.open("wb") as f:
         pq.write_table(stats_table, f, compression="zstd")
 
     pairs_table = pa.Table.from_pylist(
@@ -624,28 +654,27 @@ def write_duplicate_map_artifacts(result: CrossSourceDedupResult, out_dir: str |
             for p in result.pair_overlaps
         ]
     )
-    with fs.open(f"{base_path}/pair_overlaps.parquet", "wb") as f:
+    with pair_overlaps_path.open("wb") as f:
         pq.write_table(pairs_table, f, compression="zstd")
 
-    manifest = {
-        "load_id": result.load_id,
-        "created_at": datetime.now(UTC).isoformat(),
-        "canonical_rule_version": result.canonical_rule_version,
-        "raw_total_tasks": result.raw_total_tasks,
-        "unique_total_tasks": result.unique_total_tasks,
-        "total_duplicate_tasks": result.total_duplicate_tasks,
-        "exact_duplicate_tasks": result.exact_duplicate_tasks,
-        "subset_duplicate_tasks": result.subset_duplicate_tasks,
-        "duplicate_map_uri": f"{out_str}/duplicate_map.parquet",
-        "duplicate_map_sha256": map_sha256,
-        "source_stats_uri": f"{out_str}/source_stats.parquet",
-        "pair_overlaps_uri": f"{out_str}/pair_overlaps.parquet",
-        "sources_scanned": len(result.source_stats),
-        "cluster_member_rows": len(result.members),
-        "overlapping_source_pairs": len(result.pair_overlaps),
-    }
-    with fs.open(f"{base_path}/manifest.json", "wb") as f:
-        f.write(json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"))
+    manifest = DuplicateMapManifest(
+        load_id=result.load_id,
+        created_at=datetime.now(UTC).isoformat(),
+        canonical_rule_version=result.canonical_rule_version,
+        raw_total_tasks=result.raw_total_tasks,
+        unique_total_tasks=result.unique_total_tasks,
+        total_duplicate_tasks=result.total_duplicate_tasks,
+        exact_duplicate_tasks=result.exact_duplicate_tasks,
+        subset_duplicate_tasks=result.subset_duplicate_tasks,
+        duplicate_map_uri=str(duplicate_map_path),
+        duplicate_map_sha256=map_sha256,
+        source_stats_uri=str(source_stats_path),
+        pair_overlaps_uri=str(pair_overlaps_path),
+        sources_scanned=len(result.source_stats),
+        cluster_member_rows=len(result.members),
+        overlapping_source_pairs=len(result.pair_overlaps),
+    )
+    (base / "manifest.json").write_text(json.dumps(manifest.to_json(), indent=2, sort_keys=True))
     return manifest
 
 
@@ -654,15 +683,10 @@ class DuplicateMapIndex:
 
     def __init__(self, clusters: Mapping[str, tuple[tuple[str, str], ...]]) -> None:
         self._clusters = clusters
-        self._member_to_cluster: dict[tuple[str, str], str] = {}
-        for cid, ordered_members in clusters.items():
-            for member in ordered_members:
-                self._member_to_cluster[member] = cid
 
     @classmethod
     def from_parquet(cls, path: str | Path) -> DuplicateMapIndex:
-        fs, fs_path = fsspec.core.url_to_fs(str(path))
-        with fs.open(fs_path, "rb") as f:
+        with StoragePath(str(path)).open("rb") as f:
             table = pq.read_table(
                 f,
                 columns=["cluster_id", "member_source_id", "member_task_id", "is_canonical"],
@@ -702,18 +726,6 @@ class SourceScan:
     rejections: dict[str, int]
 
 
-def scan_task_specs(source_id: str, specs: Iterable[tuple[str, TaskCompendiumSpec]]) -> SourceScan:
-    """Fingerprint converted (task_id, spec) pairs, tallying rows the fingerprint cannot read."""
-    records: list[TaskFingerprintRecord] = []
-    rejections: Counter[str] = Counter()
-    for task_id, tc_spec in specs:
-        try:
-            records.append(fingerprint_task_spec(source_id=source_id, task_id=task_id, tc_spec=tc_spec))
-        except ValueError as error:
-            rejections[f"fingerprint/{type(error).__name__}"] += 1
-    return SourceScan(tuple(records), len(records) + sum(rejections.values()), dict(sorted(rejections.items())))
-
-
 FINGERPRINT_COLUMNS: tuple[str, ...] = (
     "id",
     "task_id",
@@ -726,17 +738,14 @@ FINGERPRINT_COLUMNS: tuple[str, ...] = (
 
 
 def scan_parquet_source(source_id: str, parquet_uri: str, *, batch_size: int = 8) -> SourceScan:
-    """Fingerprint one published parquet of task rows, tallying rows without a readable spec.
-
-    A row can embed a whole research document, so the scan projects only the fingerprint columns,
-    reads a small batch without worker threads, and materializes one row at a time: a whole-batch
-    ``to_pylist`` multiplies a large document by the batch size on every worker.
-    """
+    """Fingerprint one published parquet of task rows, tallying rows without a readable spec."""
     records: list[TaskFingerprintRecord] = []
     rejections: Counter[str] = Counter()
     raw_rows = 0
-    fs, path = fsspec.core.url_to_fs(parquet_uri)
-    with fs.open(path, "rb") as f:
+    # A row can embed a whole research document, so read a small batch without worker threads and
+    # materialize one row at a time: a whole-batch to_pylist multiplies a large document by the
+    # batch size on every worker.
+    with StoragePath(parquet_uri).open("rb") as f:
         pf = pq.ParquetFile(f)
         available = set(pf.schema_arrow.names)
         columns = [column for column in FINGERPRINT_COLUMNS if column in available]
