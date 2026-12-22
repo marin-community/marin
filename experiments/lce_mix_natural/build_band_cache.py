@@ -172,7 +172,7 @@ def main() -> None:
     if not args.source_dir or not args.output:
         raise ValueError("--source-dir and --output are required outside the plan mode")
     root = args.source_dir if "://" in args.source_dir else prefix_join("s3://marin-us-east-02a/marin", args.source_dir)
-    shards = sorted(str(entry) for entry in StoragePath(prefix_join(root, "train", "*.parquet")).glob())
+    shards = sorted(str(entry) for entry in StoragePath(prefix_join(prefix_join(root, "train"), "*.parquet")).glob())
     if args.max_shards:
         shards = shards[: args.max_shards]
     if not shards:
