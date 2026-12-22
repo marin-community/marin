@@ -43,6 +43,7 @@ from experiments.post_training.atlas_v2.db import (
     AtlasDb,
     LocalAtlasDb,
     deprecate_source,
+    exclude_source_by_ruling,
     open_atlas_db,
     revoke_source,
 )
@@ -272,6 +273,47 @@ def deprecate_cmd(dsn: str, source_id: str, replacement_source_id: str | None, r
                 "previous_status": event.previous_status.value,
                 "status": "Deprecated",
                 "replacement_source_id": event.replacement_source_id,
+                "reason": event.reason,
+                "created_at": event.created_at.isoformat(),
+            },
+            sort_keys=True,
+        )
+    )
+
+
+@cli.command(name="exclude-by-ruling")
+@click.option("--dsn", required=True, help="Postgres DSN or SQLite path.")
+@click.option("--source", "source_id", required=True, help="Source ID to exclude.")
+@click.option(
+    "--exclusion-reason",
+    default="consumer-rejected",
+    show_default=True,
+    help="Typed ExclusionReason value.",
+)
+@click.option("--reason", required=True, help="Mandatory user ruling text and date.")
+def exclude_by_ruling_cmd(dsn: str, source_id: str, exclusion_reason: str, reason: str) -> None:
+    """Exclude a source under an explicit user ruling with an audit record."""
+    from finestore.rl.status_taxonomy import ExclusionReason  # noqa: PLC0415
+
+    db = _open_db(dsn)
+    try:
+        typed_reason = ExclusionReason(exclusion_reason)
+        event = exclude_source_by_ruling(
+            db,
+            source_id=source_id,
+            reason=reason,
+            exclusion_reason=typed_reason,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        json.dumps(
+            {
+                "event_id": str(event.event_id),
+                "source_id": event.source_id,
+                "previous_status": event.previous_status.value,
+                "status": "Excluded",
+                "exclusion_reason": event.exclusion_reason,
                 "reason": event.reason,
                 "created_at": event.created_at.isoformat(),
             },

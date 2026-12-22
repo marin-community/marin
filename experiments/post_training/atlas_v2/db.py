@@ -51,6 +51,7 @@ from experiments.post_training.atlas_v2.models import (
     DeprecationEvent,
     DuplicateGroupMember,
     DuplicateValidReceiptError,
+    ExclusionRulingEvent,
     InfraActionItem,
     LoadMetadata,
     LoadSourceRecord,
@@ -521,6 +522,14 @@ class AtlasTx(Protocol):
         replacement_source_id: str | None = None,
         reason: str,
     ) -> DeprecationEvent: ...
+
+    def exclude_source_by_ruling(
+        self,
+        *,
+        source_id: str,
+        reason: str,
+        exclusion_reason: ExclusionReason = ExclusionReason.CONSUMER_REJECTED,
+    ) -> ExclusionRulingEvent: ...
 
     def record_source_audit_event(
         self,
@@ -999,6 +1008,61 @@ class _SqlAtlasTx:
             created_at=now,
         )
 
+    def exclude_source_by_ruling(
+        self,
+        *,
+        source_id: str,
+        reason: str,
+        exclusion_reason: ExclusionReason = ExclusionReason.CONSUMER_REJECTED,
+    ) -> ExclusionRulingEvent:
+        """Atomically transition source_id to Excluded under a user ruling with an audit event."""
+        if not reason.strip():
+            raise ValueError("exclusion ruling reason must be non-empty")
+
+        reg_t = TABLES["registry"]
+        audit_t = TABLES["source_audit_events"]
+
+        src_row = self._conn.execute(select(reg_t).where(reg_t.c.source_id == source_id)).mappings().first()
+        if src_row is None:
+            raise ValueError(f"Unknown source_id: {source_id!r}")
+
+        now = self._now()
+        now_iso = _to_iso(now)
+        previous_status = SourceStatus(str(src_row["status"]))
+        event_id = uuid4()
+
+        self._conn.execute(
+            update(reg_t)
+            .where(reg_t.c.source_id == source_id)
+            .values(
+                status=SourceStatus.EXCLUDED.value,
+                exclusion_reason=exclusion_reason.value,
+                replacement_source_id=None,
+                drift_json=None,
+                updated_at=now_iso,
+            )
+        )
+        self._conn.execute(
+            insert(audit_t).values(
+                event_id=str(event_id),
+                event_type="exclude_by_ruling",
+                source_id=source_id,
+                previous_status=previous_status.value,
+                new_status=SourceStatus.EXCLUDED.value,
+                replacement_source_id=None,
+                reason=reason.strip(),
+                created_at=now_iso,
+            )
+        )
+        return ExclusionRulingEvent(
+            event_id=event_id,
+            source_id=source_id,
+            previous_status=previous_status,
+            exclusion_reason=exclusion_reason.value,
+            reason=reason.strip(),
+            created_at=now,
+        )
+
     def record_source_audit_event(
         self,
         *,
@@ -1425,6 +1489,15 @@ class _SqlAtlasTx:
         run_id: UUID,
     ) -> dict[str, int]:
         sources = snapshot_inputs.sources
+        missing_qc = [
+            source.source_id
+            for source in sources
+            if source.status == SourceStatus.AVAILABLE and StageName.QC_REVIEW.value not in source.pinned_receipts
+        ]
+        if missing_qc:
+            raise ValueError(
+                f"Admission invariant violated: Available source(s) missing valid qc_review receipt: {missing_qc}"
+            )
         counts = {
             "available_sources": sum(source.status == SourceStatus.AVAILABLE for source in sources),
             "pending_sources": sum(source.status == SourceStatus.PENDING for source in sources),
@@ -2153,6 +2226,22 @@ def deprecate_source(
             source_id=source_id,
             replacement_source_id=replacement_source_id,
             reason=reason,
+        )
+
+
+def exclude_source_by_ruling(
+    db: AtlasDb,
+    *,
+    source_id: str,
+    reason: str,
+    exclusion_reason: ExclusionReason = ExclusionReason.CONSUMER_REJECTED,
+) -> ExclusionRulingEvent:
+    """Atomically exclude source_id under a recorded user ruling with an audit event."""
+    with db.transaction() as tx:
+        return tx.exclude_source_by_ruling(
+            source_id=source_id,
+            reason=reason,
+            exclusion_reason=exclusion_reason,
         )
 
 

@@ -664,6 +664,16 @@ class DeprecationEvent:
 
 
 @dataclass(frozen=True)
+class ExclusionRulingEvent:
+    event_id: UUID
+    source_id: str
+    previous_status: SourceStatus
+    exclusion_reason: str
+    reason: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
 class InfraActionItem:
     signature: str
     diagnosis: str
