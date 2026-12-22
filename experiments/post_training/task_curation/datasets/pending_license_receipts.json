@@ -162,6 +162,51 @@
     "source_id": "Evalchemy:humaneval@10shot",
     "wrapper_chain": []
   },
+  "Evalchemy:lambada_openai": {
+    "bundled_third_party": false,
+    "dataset_id": "EleutherAI/lambada_openai",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "L5: license: mit"
+        ],
+        "restrictive_terms": false,
+        "sha256": "2a7f96fbf8fa6859e3d0dd1bb165611b57319b21b7ac442b6a1e1a53410f51f9",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/EleutherAI/lambada_openai/resolve/900124bf3b8235c6daf21033af9948b3f07346c4/README.md"
+      },
+      {
+        "added_terms": "License: [Modified MIT](https://github.com/openai/gpt-2/blob/master/LICENSE)",
+        "kind": "readme_license",
+        "license_ids": [
+          "modified-mit"
+        ],
+        "named_license": "modified-mit",
+        "quoted_lines": [
+          "License: [Modified MIT](https://github.com/openai/gpt-2/blob/master/LICENSE)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "2a7f96fbf8fa6859e3d0dd1bb165611b57319b21b7ac442b6a1e1a53410f51f9",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/EleutherAI/lambada_openai/resolve/900124bf3b8235c6daf21033af9948b3f07346c4/README.md"
+      }
+    ],
+    "lineage": null,
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T19:43:19.932992+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "900124bf3b8235c6daf21033af9948b3f07346c4",
+    "source_id": "Evalchemy:lambada_openai",
+    "wrapper_chain": []
+  },
   "Evalchemy:lexam-mcq-4-de": {
     "bundled_third_party": false,
     "dataset_id": "LEXam-Benchmark/LEXam",
@@ -1054,6 +1099,153 @@
     "resolver_version": "atlas-license-v2",
     "revision": "670fd81f270314d0f8f82b34fcfe2187fd28f699",
     "source_id": "ScaleAI:multichallenge",
+    "wrapper_chain": []
+  },
+  "TRL:kto_mix/argilla/distilabel-capybara-dpo-7k-binarized": {
+    "bundled_third_party": true,
+    "dataset_id": "trl-lib/kto-mix-14k",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "missing"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "592409bda03fad40930efd665d260bd1f1eabbb5084319956736fcfd770fbc96",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/trl-lib/kto-mix-14k/resolve/4470f033f33364e7d064c9f920c3df54d0cce767/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "argilla/dpo-mix-7k",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "L4: license: mit"
+        ],
+        "restrictive_terms": false,
+        "sha256": "1b2da6df08ba6458dc050af85aefe316eaed51ad566c2f241b556ece5b9f83db",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/argilla/dpo-mix-7k/resolve/f8869fc91bde5c71a104667292addcbbfd15985d/README.md"
+      },
+      "revision": "f8869fc91bde5c71a104667292addcbbfd15985d",
+      "url": "https://huggingface.co/datasets/argilla/dpo-mix-7k/tree/f8869fc91bde5c71a104667292addcbbfd15985d"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T19:43:19.932992+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "4470f033f33364e7d064c9f920c3df54d0cce767",
+    "source_id": "TRL:kto_mix/argilla/distilabel-capybara-dpo-7k-binarized",
+    "wrapper_chain": []
+  },
+  "TRL:kto_mix/argilla/distilabel-intel-orca-dpo-pairs": {
+    "bundled_third_party": true,
+    "dataset_id": "trl-lib/kto-mix-14k",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "missing"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "592409bda03fad40930efd665d260bd1f1eabbb5084319956736fcfd770fbc96",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/trl-lib/kto-mix-14k/resolve/4470f033f33364e7d064c9f920c3df54d0cce767/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "argilla/dpo-mix-7k",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "L4: license: mit"
+        ],
+        "restrictive_terms": false,
+        "sha256": "1b2da6df08ba6458dc050af85aefe316eaed51ad566c2f241b556ece5b9f83db",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/argilla/dpo-mix-7k/resolve/f8869fc91bde5c71a104667292addcbbfd15985d/README.md"
+      },
+      "revision": "f8869fc91bde5c71a104667292addcbbfd15985d",
+      "url": "https://huggingface.co/datasets/argilla/dpo-mix-7k/tree/f8869fc91bde5c71a104667292addcbbfd15985d"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T19:43:19.932992+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "4470f033f33364e7d064c9f920c3df54d0cce767",
+    "source_id": "TRL:kto_mix/argilla/distilabel-intel-orca-dpo-pairs",
+    "wrapper_chain": []
+  },
+  "TRL:kto_mix/argilla/ultrafeedback-binarized-preferences-cleaned": {
+    "bundled_third_party": true,
+    "dataset_id": "trl-lib/kto-mix-14k",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "missing"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "592409bda03fad40930efd665d260bd1f1eabbb5084319956736fcfd770fbc96",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/trl-lib/kto-mix-14k/resolve/4470f033f33364e7d064c9f920c3df54d0cce767/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "argilla/dpo-mix-7k",
+      "declaration": {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "L4: license: mit"
+        ],
+        "restrictive_terms": false,
+        "sha256": "1b2da6df08ba6458dc050af85aefe316eaed51ad566c2f241b556ece5b9f83db",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/argilla/dpo-mix-7k/resolve/f8869fc91bde5c71a104667292addcbbfd15985d/README.md"
+      },
+      "revision": "f8869fc91bde5c71a104667292addcbbfd15985d",
+      "url": "https://huggingface.co/datasets/argilla/dpo-mix-7k/tree/f8869fc91bde5c71a104667292addcbbfd15985d"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T19:43:19.932992+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "4470f033f33364e7d064c9f920c3df54d0cce767",
+    "source_id": "TRL:kto_mix/argilla/ultrafeedback-binarized-preferences-cleaned",
     "wrapper_chain": []
   },
   "TaskTrove:DCAgent__code-contests-noblock": {
@@ -2329,6 +2521,56 @@
     "resolver_version": "atlas-license-v2",
     "revision": "08d4c516eb92d2c1442612a1e5afd5d25d86f4e4",
     "source_id": "marcusm117:ProofNet-Verified/eval",
+    "wrapper_chain": []
+  },
+  "pafitis:hardmath": {
+    "bundled_third_party": true,
+    "dataset_id": "pafitis/HARDMath_processed_training",
+    "decisions": [],
+    "evidence": [
+      {
+        "added_terms": null,
+        "kind": "dataset_card",
+        "license_ids": [
+          "missing"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "(no license statement in this document)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "875a40f3f6f49bca8c9f4a02324bbb462101bd1434a78bf323b6397b99ed3e52",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/pafitis/HARDMath_processed_training/resolve/937e9f10356e31e854f6efb9a2507f1e200c8b25/README.md"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "sarahmart/HARDMath",
+      "declaration": {
+        "added_terms": null,
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "mit"
+        ],
+        "named_license": null,
+        "quoted_lines": [
+          "MIT License",
+          "Copyright (c) 2024 Jingxuan Fan, Sarah Martinson, Erik Y. Wang, Kaylie Hausknecht, Michael P. Brenner"
+        ],
+        "restrictive_terms": false,
+        "sha256": "f3421821278074a4cd7e50c5bcf523648ce908f5a729e12e1a0bfde940569377",
+        "unidentified_third_party_terms": false,
+        "url": "https://raw.githubusercontent.com/sarahmart/HARDMath/9ade062a80b7d475666b11ae13a2fb0d7b7f0341/LICENSE"
+      },
+      "revision": "9ade062a80b7d475666b11ae13a2fb0d7b7f0341",
+      "url": "https://github.com/sarahmart/HARDMath/tree/9ade062a80b7d475666b11ae13a2fb0d7b7f0341"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T19:43:19.932992+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "937e9f10356e31e854f6efb9a2507f1e200c8b25",
+    "source_id": "pafitis:hardmath",
     "wrapper_chain": []
   },
   "timodonnell:bixbench-instruction-following-fixes/calibration": {
