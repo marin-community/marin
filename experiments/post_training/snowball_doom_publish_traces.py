@@ -15,6 +15,7 @@ from typing import Any
 from finestore.rl.run_records import run_records_root
 from finestore.store import ReadView
 from huggingface_hub import HfApi
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.snowball_doom_audit import (
     MINIMUM_OCCURRENCES,
@@ -192,6 +193,7 @@ def _select_single_subset(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-id", default=DEFAULT_REPO_ID)
+    parser.add_argument("--s3-output-root", default=None, help="If set, write traces to S3 instead of HF Hub")
     parser.add_argument("--stage-folder", required=True, help="Folder inside repo, e.g. stage1-math-v3")
     parser.add_argument("--before-export-root", required=True)
     parser.add_argument("--before-step", type=int, default=-1)
@@ -215,6 +217,18 @@ def main() -> int:
         records = _select_single_subset(before)
         filename = "traces.jsonl"
 
+    path_in_repo = f"{args.stage_folder.strip('/')}/{filename}"
+    if args.s3_output_root:
+        dest = StoragePath(f"{args.s3_output_root.rstrip('/')}/{path_in_repo}")
+        with dest.open("w", encoding="utf-8") as handle:
+            for rec in records:
+                handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        print(f"Uploaded {len(records)} records to {dest}", flush=True)
+        if args.readme_text:
+            readme_dest = StoragePath(f"{args.s3_output_root.rstrip('/')}/README.md")
+            readme_dest.write_text(args.readme_text)
+        return 0
+
     api = HfApi()
     api.create_repo(repo_id=args.repo_id, repo_type="dataset", private=True, exist_ok=True)
 
@@ -223,7 +237,6 @@ def main() -> int:
         with out_path.open("w", encoding="utf-8") as handle:
             for rec in records:
                 handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        path_in_repo = f"{args.stage_folder.strip('/')}/{filename}"
         api.upload_file(
             path_or_fileobj=str(out_path),
             path_in_repo=path_in_repo,
