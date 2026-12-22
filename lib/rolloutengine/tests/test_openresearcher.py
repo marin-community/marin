@@ -83,38 +83,50 @@ def research_requirement(**overrides) -> ProviderRequirement:
     )
 
 
-def echo_producer(*, document_fixture: Path | None = None) -> str:
-    """A producer that echoes the request it read, or writes a document fixture to a requested path."""
-    source = [
-        "import json, os, sys",
-        "from pathlib import Path",
-        "request = json.load(sys.stdin)",
-        "assert request['state'] == json.loads(os.environ['PINNED_STATE'])",
-    ]
-    if document_fixture is None:
-        source.append("json.dump({'request': request}, sys.stdout, ensure_ascii=False)")
-    else:
-        source += [
-            "assert request['name'] == 'get_document'",
-            f"sys.stdout.buffer.write(Path({str(document_fixture)!r}).read_bytes())",
-        ]
-    return "\n".join(source) + "\n"
+def search_producer(captured: Path) -> str:
+    """A producer that records the request it read and answers with one search hit."""
+    return (
+        "\n".join(
+            [
+                "import json, sys",
+                "from pathlib import Path",
+                "request = json.load(sys.stdin)",
+                f"Path({str(captured)!r}).write_text(json.dumps(request))",
+                "json.dump({'docid': '39012345', 'score': 12.5, 'snippet': 'Intimal hyperplasia narrows the vessel.'}, "
+                "sys.stdout, ensure_ascii=False)",
+            ]
+        )
+        + "\n"
+    )
 
 
-@pytest.fixture
-def document_fixture(tmp_path, monkeypatch):
-    path = tmp_path / "document.json"
-    monkeypatch.setenv("PINNED_STATE", json.dumps(PINNED_STATE))
-    return path
+def document_producer(document: Path) -> str:
+    """A producer that writes the document fixture as one observation."""
+    return (
+        "\n".join(
+            [
+                "import sys",
+                "from pathlib import Path",
+                f"sys.stdout.buffer.write(Path({str(document)!r}).read_bytes())",
+            ]
+        )
+        + "\n"
+    )
+
+
+def never_run_producer() -> str:
+    """A producer that fails the command if the provider reaches the machine at all."""
+    return "import sys\nsys.exit('the provider ran an undeclared tool')\n"
 
 
 @pytest.mark.asyncio
-async def test_search_returns_the_producer_observation_and_its_requested_state(tmp_path, monkeypatch):
-    monkeypatch.setenv("PINNED_STATE", json.dumps(PINNED_STATE))
-    machine = fixture_machine(tmp_path, echo_producer())
+async def test_search_sends_the_pinned_request_and_returns_the_observation(tmp_path):
+    captured = tmp_path / "request.json"
+    machine = fixture_machine(tmp_path, search_producer(captured))
     session = await OpenResearcherProvider(command_timeout=30).open(ToolContext(machine, research_requirement()))
     result = json.loads((await session.call("search", {"query": "intimal hyperplasia"})).content)
-    assert result["request"] == {
+    assert result == {"docid": "39012345", "score": 12.5, "snippet": "Intimal hyperplasia narrows the vessel."}
+    assert json.loads(captured.read_text()) == {
         "name": "search",
         "arguments": {"query": "intimal hyperplasia"},
         "state": PINNED_STATE,
@@ -122,8 +134,8 @@ async def test_search_returns_the_producer_observation_and_its_requested_state(t
 
 
 @pytest.mark.asyncio
-async def test_an_undeclared_tool_or_argument_shape_never_runs_the_producer(tmp_path, document_fixture):
-    machine = fixture_machine(tmp_path, echo_producer(document_fixture=document_fixture))
+async def test_an_undeclared_tool_or_argument_shape_never_runs_the_producer(tmp_path):
+    machine = fixture_machine(tmp_path, never_run_producer())
     session = await OpenResearcherProvider(command_timeout=30).open(ToolContext(machine, research_requirement()))
     assert json.loads((await session.call("browse", {"url": "https://example.com"})).content)["error"]
     assert json.loads((await session.call("search", {"query": "q", "docid": "1"})).content)["error"]
@@ -133,10 +145,11 @@ async def test_an_undeclared_tool_or_argument_shape_never_runs_the_producer(tmp_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("repetitions", [1, 900_000], ids=["normal", "over-16MiB"])
-async def test_a_document_larger_than_the_capture_limit_arrives_complete(tmp_path, document_fixture, repetitions):
+async def test_a_document_larger_than_the_capture_limit_arrives_complete(tmp_path, repetitions):
+    document = tmp_path / "document.json"
     text = "Cedar evidence with café.\n" * repetitions
-    document_fixture.write_bytes(json.dumps({"docid": "fixture", "text": text}, ensure_ascii=False).encode())
-    machine = fixture_machine(tmp_path, echo_producer(document_fixture=document_fixture))
+    document.write_bytes(json.dumps({"docid": "fixture", "text": text}, ensure_ascii=False).encode())
+    machine = fixture_machine(tmp_path, document_producer(document))
     session = await OpenResearcherProvider(command_timeout=30).open(ToolContext(machine, research_requirement()))
     result = json.loads((await session.call("get_document", {"docid": "fixture"})).content)
     assert result["docid"] == "fixture"
@@ -146,9 +159,10 @@ async def test_a_document_larger_than_the_capture_limit_arrives_complete(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_malformed_document_aborts_and_removes_the_machines_copy(tmp_path, document_fixture):
-    document_fixture.write_bytes(b'{"text":')
-    machine = fixture_machine(tmp_path, echo_producer(document_fixture=document_fixture))
+async def test_a_malformed_document_aborts_and_removes_the_machines_copy(tmp_path):
+    document = tmp_path / "document.json"
+    document.write_bytes(b'{"text":')
+    machine = fixture_machine(tmp_path, document_producer(document))
     session = await OpenResearcherProvider(command_timeout=30).open(ToolContext(machine, research_requirement()))
     with pytest.raises(json.JSONDecodeError):
         await session.call("get_document", {"docid": "fixture"})
