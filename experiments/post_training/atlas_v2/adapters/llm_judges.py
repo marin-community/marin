@@ -49,6 +49,16 @@ TRUNCATION_RUBRIC_ADDENDUM = (
 )
 
 
+def _truncate_nested(obj: Any, max_str: int = 4_000) -> Any:
+    if isinstance(obj, str):
+        return obj if len(obj) <= max_str else obj[:max_str] + f"...[truncated {len(obj) - max_str} chars]"
+    if isinstance(obj, Mapping):
+        return {k: _truncate_nested(v, max_str) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_truncate_nested(v, max_str) for v in obj[:64]]
+    return obj
+
+
 def _compact_grader_config(grader_config: Mapping[str, Any]) -> dict[str, Any]:
     """Return grader_config preserving verifyit grader spec and answer_format within budget."""
     raw = json.dumps(grader_config, ensure_ascii=False, sort_keys=True)
@@ -57,13 +67,16 @@ def _compact_grader_config(grader_config: Mapping[str, Any]) -> dict[str, Any]:
     compact: dict[str, Any] = {}
     for key, value in grader_config.items():
         if key == "taskcompendium_spec" and isinstance(value, Mapping):
-            compact[key] = {
+            sub: dict[str, Any] = {
                 k: value[k]
                 for k in ("grader", "answer_format", "answer_type", "final_tools", "intended_use")
                 if k in value
             }
+            if isinstance(sub.get("grader"), Mapping):
+                sub["grader"] = {k: v for k, v in sub["grader"].items() if k != "placement"}
+            compact[key] = _truncate_nested(sub)
         else:
-            compact[key] = value
+            compact[key] = _truncate_nested(value)
     return compact
 
 
