@@ -212,7 +212,12 @@ def source() -> RlDataSource[CurationRecipe]:
             "question, its labeled options, the keyed letter and the search-and-browse tool shape, and binds "
             "retrieval to the pinned offline OpenResearcher corpus instead of a live search key. The frozen "
             f"evidence snapshot, its per-task retrieval records and the measured coverage are at "
-            f"{CORPUS_ROOT}/{CORPUS_VERSION}/manifest.json."
+            f"{CORPUS_ROOT}/{CORPUS_VERSION}/manifest.json. The corpus answers this population weakly: every "
+            "question retrieves five documents, the keyed option clears 60% distinctive-term support in "
+            "1215 of 2929 tasks, and it is the best-supported option in only 429, because its mean support "
+            "(0.4968) does not exceed an offered alternative's (0.5001). The tasks are therefore tool-dependent "
+            "as written only for the minority the corpus discriminates; selecting or replacing the corpus is a "
+            "separate decision from this repair."
         ),
     )
     return RlDataSource(
