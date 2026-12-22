@@ -65,13 +65,12 @@ def sources() -> list[RlDataSource]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
-                tags=("agentic", "multi-turn", "license:cc-by-4.0", EXCLUDED_TAG),
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "deprecated"),
                 notes=(
                     "Native Harbor tasks retained with original graders; snapshot-unsafe dependencies "
-                    "explicitly accepted. Excluded: TaskTrove:smartie-calibforge-rebuilt-v1 rebuilds "
+                    "explicitly accepted. Deprecated: TaskTrove:smartie-calibforge-rebuilt-v1 rebuilds "
                     "these candidates, admitting 1,294 tasks across 17 snapshot identities and recording "
-                    "the deferred remainder in its release README. Use that source; this pointer is not "
-                    "converted separately."
+                    "the deferred remainder in its release README."
                 ),
                 dataset=TASKTROVE_RELEASE,
             )

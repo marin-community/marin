@@ -22,28 +22,28 @@ MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identi
 
 RESOLVED_TASK_TROVE_POINTERS = {
     # Pointer -> (terminal status, text its notes must carry)
-    "TaskTrove:AweAI-Team__CalibForge": ("Excluded", "TaskTrove:smartie-calibforge-rebuilt-v1"),
+    "TaskTrove:AweAI-Team__CalibForge": ("Deprecated", "TaskTrove:smartie-calibforge-rebuilt-v1"),
     "TaskTrove:smartie-calibforge-admitted": ("Deprecated", "TaskTrove:smartie-calibforge-rebuilt-v1"),
-    "TaskTrove:smartie-swesmith-staged-v1": ("Excluded", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
-    "TaskTrove:smartie-swesmith-staged-v2": ("Excluded", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
+    "TaskTrove:smartie-swesmith-staged-v1": ("Deprecated", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
+    "TaskTrove:smartie-swesmith-staged-v2": ("Deprecated", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
     "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__code": ("Excluded", "FWeindel:validated-tasks/mimo_v1"),
     "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__cyber": ("Excluded", "separate operating-system users"),
     "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__webdev": ("Excluded", "scalar verifier exits 1"),
 }
-"""TaskTrove pointers resolved to their converted source or a reviewed exclusion."""
+"""TaskTrove pointers resolved to their superseding release or a reviewed exclusion."""
 
-SERVED_SUCCESSORS = {
+SUPERSEDING_RELEASES = {
     "TaskTrove:AweAI-Team__CalibForge": "TaskTrove:smartie-calibforge-rebuilt-v1",
     "TaskTrove:smartie-calibforge-admitted": "TaskTrove:smartie-calibforge-rebuilt-v1",
     "TaskTrove:smartie-swesmith-staged-v1": "TaskTrove:laion__swesmith-oracle-filtered-v2",
     "TaskTrove:smartie-swesmith-staged-v2": "TaskTrove:laion__swesmith-oracle-filtered-v2",
     "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__code": "FWeindel:validated-tasks/mimo_v1",
 }
-"""Pointers whose population a declared, Available source converts."""
+"""Pointers whose notes name the declared, Available release that replaces their population."""
 
 
 def test_a_resolved_pointer_is_terminal_names_its_successor_and_is_not_runnable():
-    """No TaskTrove pointer is left unconverted: each says what serves its population, or why nothing can."""
+    """No TaskTrove pointer is left unconverted: each names its replacement release or why it has none."""
     sources = all_sources()
     runnable_sources_by_id = runnable_sources()
     runnable = {source.info.id for source in runnable_sources_by_id.values()}
@@ -53,11 +53,11 @@ def test_a_resolved_pointer_is_terminal_names_its_successor_and_is_not_runnable(
         assert declaration.status == status, source_id
         assert reason in declaration.notes, source_id
         assert source_id not in runnable, source_id
-    for pointer, successor in SERVED_SUCCESSORS.items():
+    for pointer, successor in SUPERSEDING_RELEASES.items():
         assert successor in sources[pointer].declaration.notes, pointer
-        served = sources[successor]
-        assert served.declaration.status == "Available", successor
-        assert served.name in runnable_sources_by_id, successor
+        replacement = sources[successor]
+        assert replacement.declaration.status == "Available", successor
+        assert replacement.name in runnable_sources_by_id, successor
 
 
 def test_non_agentic_sources_are_daytona_safe_without_an_authored_value():
