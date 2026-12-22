@@ -387,6 +387,42 @@ source row, and trial to avoid counting retries twice. Terminal rows have
 `phase="started"` have no terminal result. Exhausted infrastructure
 failures preserve evidence and raise `EvaluationInfrastructureError`.
 
+## Seed-task shards
+
+A seed-task pool is one Parquet of task rows; a shard manifest assigns each source's tasks to a
+teacher in groups of about 2,000. `marin.rollouts.shards` runs one manifest row through this same
+rollout path and writes that shard's rollout Parquet. The plan that uses it is
+`logbooks/155-seed-task-rollouts` in `marin-community/marin-logbooks`.
+
+The shard manifest row the driver reads carries `shard_id`, `source`, `teacher`, `teacher_repo`,
+`teacher_revision`, `teacher_license`, `region`, `agentic`, `harness`, `task_ids`, `pool`,
+`pool_revision`, and optionally `atlas_source_id`, `license_lineage` and `sandbox_org`. The driver
+reads each task's text, environment, harness and license from the pool row itself, so a shard cannot
+drift from the pool.
+
+```bash
+uv run --package marin-core --group test python -m marin.rollouts.shards \
+  --shard SHARD_ID --manifest MANIFEST.parquet \
+  --corpus-root s3://BUCKET/corpora --archive-root s3://BUCKET/archives \
+  --rollout-parquet s3://BUCKET/rollouts/SHARD_ID.parquet \
+  --config run-config.json
+```
+
+The run needs an `EVALUATION_SOLVER_ENDPOINT` and `EVALUATION_SOLVER_API_KEY` in its Iris secrets.
+`--dry-run` prints the shard's pending task count.
+
+Each agentic task keeps the environment its row declares: a digest-pinned image, or a Dockerfile and
+its setup files. The shard protocol has one trial and no judge. Seed rollouts carry `NoGrader`, so
+grading runs in a later pass; the pool's grading terms stay in the task's grader contract. Harness
+`pi` is the only agent harness this path runs, and `opencode` rows need the Harbor-package path.
+
+The driver publishes the shard once as an immutable corpus under `--corpus-root` and runs it into a
+FineStore archive under `--archive-root`, both named by a digest of the shard's tasks, protocol, model
+and rollout settings. A rerun reuses both, and the archive keeps every finished attempt. The parquet
+holds the plan's rollout columns plus `outcome`; task ids whose rows record `infra_error` or
+`unavailable` stay pending, so a later shard retries them instead of scoring them zero. The parquet is
+replaced from a staged object after each pass and merged over the rows it already holds.
+
 ## Regrade stored model responses
 
 A grader correction publishes a new corpus, which an existing result root

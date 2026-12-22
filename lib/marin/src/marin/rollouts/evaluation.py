@@ -115,6 +115,7 @@ from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
+    NoGrader,
     ScriptGrader,
     TaskSpec,
     VerifyitGrader,
@@ -1051,6 +1052,9 @@ async def _score_rollout(
     try:
         result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
+        if isinstance(task.grader, NoGrader):
+            # A task that declares no grader has nothing to score: its rollout is complete when the harness ends.
+            grade = dataclasses.replace(grade, status=Outcome.GRADED, reward=None, error=None)
     except UnsupportedTask as error:
         # The harness rejected the task before any machine started.
         rollout = Rollout("", (), "error")

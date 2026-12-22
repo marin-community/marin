@@ -1,0 +1,796 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Drive one seed-task shard through the TaskSpec rollout path and write its rollout parquet.
+
+A shard row names one source, one teacher and the task ids assigned to that pair (see the seed-task
+rollout plan). The driver materializes the shard as an immutable evaluation corpus, runs it through
+``run_evaluation`` with the pool's own environment and agent harness, and writes one parquet whose
+rows carry the plan's rollout columns. Task ids already written to that parquet are left out of the
+next corpus, so a preemption only loses the shard in flight; the FineStore archive under the same
+root resumes every attempt that was finished.
+"""
+
+import argparse
+import asyncio
+import base64
+import json
+import logging
+import time
+from collections.abc import Collection, Mapping, Sequence
+from types import MappingProxyType
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+from evalrecords.rollout_attempts import ATTEMPTS_TABLE
+from finestore.reader import ReadView
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import get_secret, require_secret
+from rolloutengine.agents.model_relay import VllmTokenizer
+from rolloutengine.chat import ChatModel
+from rolloutengine.completion import CompletionModel
+from rolloutengine.models import Model, RolloutLimits
+from shellbox.context import ShellboxContext
+from shellbox.image import DOCKERFILE, DockerBuildContext, InlineFile, TaskResource
+from shellbox.machine import CommandSemantics, NetworkPolicy
+from taskcompendium.evaluation.corpus import (
+    MANIFEST_FILENAME,
+    PROTOCOL_FILENAME,
+    CorpusFile,
+    EvaluationCase,
+    EvaluationCorpus,
+    EvaluationManifest,
+    EvaluationShard,
+    file_sha256,
+    parquet_rows,
+)
+from taskcompendium.evaluation.spec import (
+    AgentEpisode,
+    EvaluationItem,
+    EvaluationProtocol,
+    EpisodeInputs,
+    EpisodeLimits,
+    Metric,
+    MetricKind,
+    PiAgent,
+    Sampling,
+    SummaryKind,
+    TextGeneration,
+    TrialPolicy,
+)
+from taskcompendium.identity import canonical_sha256
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    NoGrader,
+    PlainText,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
+from taskcompendium.pipeline.conversion import normalization_columns
+
+from marin.evaluation.task_worker import (
+    DEFAULT_MAX_ATTEMPTS,
+    JUDGE_ENDPOINT,
+    OUTAGE_WAIT,
+    RETRY_WAIT,
+    SOLVER_API_KEY,
+    SOLVER_ENDPOINT,
+    episode_harnesses,
+    execution_config,
+    model_client,
+)
+from marin.rollouts.evaluation import (
+    EvaluationInfrastructureError,
+    EvaluationRunConfig,
+    HarnessFactory,
+    run_evaluation,
+)
+
+logger = logging.getLogger(__name__)
+
+CORPUS_DIRECTORY = "normalize"
+SIDECAR_DIRECTORY = "evaluation"
+CONVERSION_FILENAME = "manifest.json"
+TASK_FILENAME = "tasks.parquet"
+ITEM_FILENAME = "items.parquet"
+# Bump when a seed row's TaskSpec or item changes meaning, so every shard's corpus and archive get new identities.
+SEED_CONVERSION_REVISION = "2026.12.22.1"
+SEED_TASK_TAG = "eval"
+NO_GRADER_REASON = "Seed-task grading runs as a separate pass after generation"
+HARNESS_PI = "pi"
+HARNESS_OPENCODE = "opencode"
+HARNESS_CHAT = "chat"
+# Outcomes that retry in a later shard instead of counting as a written task.
+RETRYABLE_OUTCOMES = frozenset({"infra_error", "unavailable"})
+# Metric the shard protocol declares; the separate grading pass fills the parquet's grade column.
+SHARD_METRIC = "score"
+# The rollout table's columns, in the plan's order.
+ROLLOUT_COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
+    ("task_id", pa.string()),
+    ("source", pa.string()),
+    ("atlas_source_id", pa.string()),
+    ("task_license", pa.string()),
+    ("license_lineage", pa.string()),
+    ("teacher_repo", pa.string()),
+    ("teacher_revision", pa.string()),
+    ("teacher_license", pa.string()),
+    ("harness", pa.string()),
+    ("environment_spec", pa.string()),
+    ("sandbox_org", pa.string()),
+    ("transcript", pa.string()),
+    ("stop_reason", pa.string()),
+    ("prompt_tokens", pa.int64()),
+    ("completion_tokens", pa.int64()),
+    ("turns", pa.int64()),
+    ("wall_seconds", pa.float64()),
+    ("error_class", pa.string()),
+    ("grade", pa.float64()),
+    ("grader_version", pa.string()),
+    ("shard_id", pa.string()),
+    ("run_id", pa.string()),
+    ("outcome", pa.string()),
+)
+ROLLOUT_SCHEMA = pa.schema(ROLLOUT_COLUMNS)
+ROLLOUT_COLUMN_NAMES = tuple(name for name, _ in ROLLOUT_COLUMNS)
+ITEM_SCHEMA = pa.schema([("task_id", pa.string()), ("source_row", pa.string()), ("evaluation_json", pa.string())])
+NO_HARNESSES: Mapping[str, HarnessFactory] = MappingProxyType({})
+
+
+class ShardRow(BaseModel):
+    """One shard of the manifest: a source, a teacher and the task ids assigned to that pair.
+
+    The pool-filter lane writes these rows. ``task_ids`` hold the pool's ``TASK_ID`` values, and the
+    driver reads every other task field from the pool parquet so the shard cannot drift from it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    shard_id: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    teacher: str = Field(min_length=1)
+    teacher_repo: str = Field(min_length=1)
+    teacher_revision: str = Field(min_length=1)
+    teacher_license: str = Field(min_length=1)
+    region: str = Field(min_length=1)
+    agentic: bool
+    harness: str = Field(min_length=1)
+    task_ids: tuple[str, ...] = Field(min_length=1)
+    atlas_source_id: str | None = None
+    license_lineage: str | None = None
+    sandbox_org: str | None = None
+    pool: str = Field(min_length=1)
+    pool_revision: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def check_shard(self) -> "ShardRow":
+        if ":" in self.shard_id:
+            raise ValueError("A shard id must not contain ':', which separates a corpus source row")
+        if len(set(self.task_ids)) != len(self.task_ids):
+            raise ValueError(f"Shard {self.shard_id} repeats a task id")
+        harnesses = {HARNESS_PI, HARNESS_OPENCODE} if self.agentic else {HARNESS_CHAT}
+        if self.harness not in harnesses:
+            raise ValueError(f"Shard {self.shard_id} has harness {self.harness!r}, not one of {sorted(harnesses)}")
+        return self
+
+
+def _read_parquet(path: StoragePath, columns: Sequence[str] | None = None) -> list[dict[str, Any]]:
+    with path.open("rb") as stream:
+        return pq.read_table(stream, columns=columns).to_pylist()
+
+
+def read_shard_manifest(path: str) -> tuple[ShardRow, ...]:
+    """Read every shard row of a manifest parquet, refusing duplicate shard ids."""
+    table = _read_parquet(StoragePath(path))
+    rows = tuple(ShardRow.model_validate(row) for row in table)
+    shard_ids = [row.shard_id for row in rows]
+    if len(set(shard_ids)) != len(shard_ids):
+        raise ValueError(f"Shard manifest {path} repeats a shard id")
+    return rows
+
+
+def read_seed_rows(pool: str, task_ids: Collection[str]) -> dict[str, dict[str, Any]]:
+    """Read the pool rows of ``task_ids``, keeping the pool's own field values.
+
+    The pool is the single source of a task's text, environment, harness and license, so the driver
+    never copies them into the manifest. A shard's tasks sit in a source's row groups, and the second
+    pass reads only the rows those ids name.
+    """
+    path = StoragePath(pool)
+    wanted = frozenset(task_ids)
+    positions: dict[str, int] = {}
+    for position, row in enumerate(parquet_rows(path, columns=("TASK_ID",))):
+        if row["TASK_ID"] in wanted and row["TASK_ID"] not in positions:
+            positions[row["TASK_ID"]] = position
+    if missing := wanted - positions.keys():
+        raise KeyError(f"The pool has no row for {len(missing)} task ids, such as {sorted(missing)[:5]}")
+    found = {row["TASK_ID"]: row for row in parquet_rows(path, positions=sorted(positions.values()))}
+    if missing := wanted - found.keys():
+        raise KeyError(f"The pool's row positions did not yield {len(missing)} task ids")
+    return found
+
+
+def written_task_ids(parquet: str) -> frozenset[str]:
+    """Task ids the parquet records as written; infrastructure failures stay pending for a later shard."""
+    path = StoragePath(parquet)
+    if not path.exists():
+        return frozenset()
+
+    rows = _read_parquet(path, columns=["task_id", "outcome"])
+    return frozenset(row["task_id"] for row in rows if row["outcome"] not in RETRYABLE_OUTCOMES)
+
+
+def _environment_document(environment: str) -> dict[str, Any]:
+    """The pool stores a JSON environment spec, and some sources store only their Dockerfile text."""
+    text = environment.strip()
+    if not text:
+        raise ValueError("An agentic task requires an environment")
+    if text.startswith("{"):
+        document = json.loads(text)
+        if not isinstance(document, dict):
+            raise ValueError("The environment spec must be a JSON object")
+        return document
+    return {"type": "dockerfile", "dockerfile": text}
+
+
+def _inline_file(path: str, payload: str) -> TaskResource:
+    content = payload.strip()
+    if content.startswith("base64:"):
+        content = content[len("base64:") :]
+    base64.b64decode(content, validate=True)
+    return TaskResource(path=path, source=InlineFile(content_base64=content))
+
+
+def environment_requirements(
+    environment: str, environment_files: str | None, workdir: str | None
+) -> EnvironmentRequirements:
+    """Translate the pool's own environment spec into Shellbox requirements without resizing it."""
+    document = _environment_document(environment)
+    kind = document.get("type")
+    files: dict[str, str] = {}
+    if environment_files and environment_files.strip():
+        parsed = json.loads(environment_files)
+        if not isinstance(parsed, dict):
+            raise ValueError("ENVIRONMENT_FILES must be a JSON object of path to content")
+        files = parsed
+    common: dict[str, Any] = {
+        "command_semantics": CommandSemantics.LINUX_PROCESS,
+        "network": NetworkPolicy.ALLOW,
+        "working_directory": workdir or None,
+    }
+    for name in ("cpus", "memory_mb", "storage_mb"):
+        if document.get(name) is not None:
+            common[name] = document[name]
+    if kind == "image":
+        image = document.get("image")
+        if not image:
+            raise ValueError("An image environment requires an image reference")
+        return EnvironmentRequirements(docker_image=image, **common)
+    if kind == "dockerfile":
+        dockerfile = document.get("dockerfile")
+        if not dockerfile:
+            raise ValueError("A Dockerfile environment requires its Dockerfile text")
+        staged = [_inline_file(name, payload) for name, payload in sorted(files.items())]
+        if any(resource.path == DOCKERFILE for resource in staged):
+            raise ValueError("ENVIRONMENT_FILES must not replace the environment's Dockerfile")
+        build = DockerBuildContext(
+            files=(
+                TaskResource(
+                    path=DOCKERFILE,
+                    source=InlineFile(content_base64=base64.b64encode(dockerfile.encode()).decode()),
+                ),
+                *staged,
+            )
+        )
+        return EnvironmentRequirements(docker_build=build, **common)
+    raise ValueError(f"An agentic task needs a runnable environment, not {kind!r}: {document.get('notes')}")
+
+
+def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
+    """Build the TaskSpec of one pool row, keeping the pool's task text, environment and grading terms."""
+    environment = row["ENVIRONMENT"] if shard.agentic else ""
+    labels = {
+        "source": row["SOURCE"],
+        "atlas_source_id": shard.atlas_source_id or "",
+        "task_license": row["LICENSE"],
+        "license_lineage": shard.license_lineage or "",
+        "harness": shard.harness,
+        "backend": row["BACKEND"] or "",
+        "grader": row["GRADER"] or "",
+        "pool_task_id": row["TASK_ID"],
+    }
+    return TaskSpec(
+        id=row["TASK_ID"],
+        source=Source(
+            dataset=shard.pool,
+            revision=shard.pool_revision,
+            row=source_row,
+            importer_revision=SEED_CONVERSION_REVISION,
+        ),
+        context=ConversationInput(events=(TextMessage(role="user", content=row["TASK"]),)),
+        environment_requirements=(
+            environment_requirements(environment, row["ENVIRONMENT_FILES"], row["WORKDIR"])
+            if shard.agentic
+            else EnvironmentRequirements()
+        ),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=NoGrader(reason=NO_GRADER_REASON, contract={"grader": row["GRADER"] or ""}),
+        tags=(SEED_TASK_TAG,),
+        labels=labels,
+    )
+
+
+def shard_protocol(shard: ShardRow) -> EvaluationProtocol:
+    """The shard's benchmark settings: one trial per task and the metric the grading pass fills in."""
+    return EvaluationProtocol(
+        benchmark=f"seed-rollout-{shard.shard_id}",
+        version=SEED_CONVERSION_REVISION,
+        operation="agent_episode" if shard.agentic else "text_generation",
+        sampling=(
+            None
+            if shard.agentic
+            else Sampling(temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={})
+        ),
+        trials=TrialPolicy(count=1, seed=None),
+        metrics=(Metric(name=SHARD_METRIC, kind=MetricKind.CONTINUOUS, higher_is_better=True),),
+        primary_metric=SHARD_METRIC,
+        summary=SummaryKind.MEAN,
+    )
+
+
+def agent_limits(limits: RolloutLimits) -> EpisodeLimits:
+    """Episode limits from the run's rollout limits, without a verifier budget for the grading pass."""
+    return EpisodeLimits(
+        max_turns=limits.max_turns,
+        max_total_tokens=limits.max_total_tokens,
+        model_turn_timeout=limits.model_turn_timeout,
+        total_turn_timeout=limits.total_turn_timeout,
+        verifier_timeout=None,
+        attempt_timeout=limits.attempt_timeout,
+    )
+
+
+def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -> EvaluationCase:
+    """One corpus case: the task and how this shard runs it."""
+    if not shard.agentic:
+        return EvaluationCase(task=task, item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=TextGeneration()))
+    if shard.harness != HARNESS_PI:
+        raise ValueError(f"Shard {shard.shard_id} needs the {shard.harness} harness, which this path cannot run")
+    if config.pi_thinking_format is None:
+        raise ValueError("Pi episodes require the model's pi_thinking_format")
+    operation = AgentEpisode(
+        harness=PiAgent(kind=HARNESS_PI, thinking=None, compaction_reserve_tokens=None, setup_timeout=None),
+        limits=agent_limits(config.limits),
+    )
+    return EvaluationCase(
+        task=task,
+        item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=operation, episode=EpisodeInputs()),
+    )
+
+
+def _parquet_bytes(rows: Sequence[Mapping[str, Any]], schema: pa.Schema) -> bytes:
+    sink = pa.BufferOutputStream()
+    pq.write_table(pa.Table.from_pylist(list(rows), schema=schema), sink, compression="zstd")
+    return sink.getvalue().to_pybytes()
+
+
+def publish_shard_corpus(
+    root: str,
+    cases: Sequence[EvaluationCase],
+    protocol: EvaluationProtocol,
+    *,
+    shard: ShardRow,
+) -> None:
+    """Write the shard's immutable evaluation corpus in the published corpus layout.
+
+    The corpus is the driver's input contract with ``run_evaluation``: verified task and sidecar
+    parquets, the protocol bound to them, and the conversion provenance that names the pool.
+    """
+    destination = StoragePath(root)
+    if (destination / MANIFEST_FILENAME).exists():
+        raise FileExistsError(f"Shard corpus already published: {root}")
+    if not cases:
+        raise ValueError("A shard corpus requires at least one task")
+    source_rows = [case.task.source.row for case in cases]
+    if len(set(source_rows)) != len(source_rows):
+        raise ValueError("A shard corpus repeats a source row")
+    tasks = []
+    for case in cases:
+        raw = canonical_sha256(
+            {
+                "task_id": case.task.id,
+                "source": shard.pool,
+                "revision": shard.pool_revision,
+                "source_row": case.task.source.row,
+            }
+        )
+        tasks.append(
+            {
+                **normalization_columns(case.task.id, case.task.source, case.task, None, (), None),
+                "source_locator": case.task.id,
+                "raw_input_sha256": raw,
+                "raw_sha256": raw,
+            }
+        )
+    items = [
+        {
+            "task_id": case.item.task_id,
+            "source_row": case.item.source_row,
+            "evaluation_json": case.item.model_dump_json(),
+        }
+        for case in cases
+    ]
+    task_file = f"{CORPUS_DIRECTORY}/{shard.shard_id}.parquet"
+    item_file = f"{SIDECAR_DIRECTORY}/{shard.shard_id}.parquet"
+    destination.mkdirs()
+    (destination / CORPUS_DIRECTORY).mkdirs()
+    (destination / SIDECAR_DIRECTORY).mkdirs()
+    (destination / task_file).write_bytes(_parquet_bytes(tasks, NORMALIZED_SCHEMA))
+    (destination / item_file).write_bytes(_parquet_bytes(items, ITEM_SCHEMA))
+    conversion = {
+        "source": shard.source,
+        "source_dataset": shard.pool,
+        "source_revision": shard.pool_revision,
+        "recipe_revision": SEED_CONVERSION_REVISION,
+        "intended_use": "eval",
+        "status": "completed",
+        "mode": "quick",
+        "input_rows": len(cases),
+        "converted_rows": len(cases),
+        "rejections": [],
+        "full_expansion": True,
+        "unprocessed_rows": 0,
+    }
+    (destination / CONVERSION_FILENAME).write_text(json.dumps(conversion, indent=2, sort_keys=True))
+    (destination / PROTOCOL_FILENAME).write_text(protocol.model_dump_json(indent=2))
+    manifest = EvaluationManifest(
+        source_dataset=shard.pool,
+        source_revision=shard.pool_revision,
+        importer_revision=SEED_CONVERSION_REVISION,
+        protocol_hash=protocol.fingerprint,
+        conversion_manifest_sha256=file_sha256(destination / CONVERSION_FILENAME),
+        rows=len(cases),
+        shards=(
+            EvaluationShard(
+                tasks=CorpusFile(path=task_file, sha256=file_sha256(destination / task_file)),
+                items=CorpusFile(path=item_file, sha256=file_sha256(destination / item_file)),
+                rows=len(cases),
+                first_source_row=source_rows[0],
+                last_source_row=source_rows[-1],
+            ),
+        ),
+    )
+    (destination / MANIFEST_FILENAME).write_text(manifest.model_dump_json(indent=2))
+
+
+def shard_corpus(
+    root: str,
+    cases: Sequence[EvaluationCase],
+    protocol: EvaluationProtocol,
+    *,
+    shard: ShardRow,
+) -> str:
+    """Return the shard's corpus root, publishing it on first use and verifying it afterwards."""
+    destination = StoragePath(root)
+    if not (destination / MANIFEST_FILENAME).exists():
+        publish_shard_corpus(root, cases, protocol, shard=shard)
+        return root
+    corpus = EvaluationCorpus(root)
+    if corpus.protocol.fingerprint != protocol.fingerprint:
+        raise ValueError(f"Shard corpus {root} was published under a different protocol")
+    if {row.task_id for row in corpus.rows()} != {case.task.id for case in cases}:
+        raise ValueError(f"Shard corpus {root} covers a different task set")
+    return root
+
+
+def _transcript(raw: Mapping[str, Any]) -> str:
+    conversations = raw.get("conversations") or ()
+    if not conversations:
+        return "[]"
+    return json.dumps(list(conversations[-1].get("messages") or ()), ensure_ascii=False)
+
+
+def rollout_row(
+    attempt: Mapping[str, Any],
+    raw: Mapping[str, Any],
+    row: Mapping[str, Any],
+    *,
+    shard: ShardRow,
+    run_id: str,
+) -> dict[str, Any]:
+    """One rollout table row from a finished attempt, its evidence blob and the pool row it ran."""
+    grade = raw.get("grade") or {}
+    failure = raw.get("failure") or {}
+    metrics = raw.get("rollout_metrics") or {}
+    outcome = attempt.get("outcome")
+    # An error class marks an attempt that did not finish its work, so a later shard retries it.
+    error_class = (
+        (failure.get("exception_type") or outcome) if outcome in RETRYABLE_OUTCOMES or outcome == "invalid_task" else None
+    )
+    return {
+        "task_id": row["TASK_ID"],
+        "source": row["SOURCE"],
+        "atlas_source_id": shard.atlas_source_id,
+        "task_license": row["LICENSE"],
+        "license_lineage": shard.license_lineage,
+        "teacher_repo": shard.teacher_repo,
+        "teacher_revision": shard.teacher_revision,
+        "teacher_license": shard.teacher_license,
+        "harness": shard.harness,
+        "environment_spec": row["ENVIRONMENT"] or None,
+        "sandbox_org": shard.sandbox_org,
+        "transcript": _transcript(raw),
+        "stop_reason": raw.get("stop_reason") or attempt.get("stop_reason"),
+        "prompt_tokens": attempt.get("prompt_tokens"),
+        "completion_tokens": attempt.get("completion_tokens"),
+        "turns": sum(len(conversation.get("steps") or ()) for conversation in raw.get("conversations") or ()),
+        "wall_seconds": metrics.get("timing/attempt"),
+        "error_class": error_class,
+        "grade": grade.get("reward"),
+        "grader_version": None,
+        "shard_id": shard.shard_id,
+        "run_id": run_id,
+        "outcome": outcome,
+    }
+
+
+def collect_rollout_rows(
+    archive: str,
+    *,
+    shard: ShardRow,
+    seed_rows: Mapping[str, Mapping[str, Any]],
+    run_id: str,
+) -> list[dict[str, Any]]:
+    """One row per task from the archive's latest finished attempt, in shard order."""
+    reader = ReadView(archive)
+    latest: dict[str, Mapping[str, Any]] = {}
+    for row in reader.iter_rows(ATTEMPTS_TABLE):
+        if row["phase"] != "finished" or row["task_id"] not in seed_rows:
+            continue
+        previous = latest.get(row["task_id"])
+        if previous is None or (row["trial"], row["retry"]) > (previous["trial"], previous["retry"]):
+            latest[row["task_id"]] = row
+    rows = []
+    for task_id in shard.task_ids:
+        attempt = latest.get(task_id)
+        if attempt is None or not attempt["result_blob"]:
+            continue
+        blob = reader.read_blob(attempt["result_blob"])
+        if blob is None:
+            continue
+        rows.append(rollout_row(attempt, json.loads(blob), seed_rows[task_id], shard=shard, run_id=run_id))
+    return rows
+
+
+def merge_rollout_rows(path: str, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Join freshly collected rows over the parquet's existing ones, keeping one row per task id."""
+    existing = _read_parquet(StoragePath(path)) if StoragePath(path).exists() else []
+    merged = {row["task_id"]: row for row in existing}
+    merged.update({row["task_id"]: row for row in rows})
+    return list(merged.values())
+
+
+def write_rollout_parquet(path: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Replace the shard's parquet from a staged object, so a reader never pages a partial shard."""
+    destination = StoragePath(path)
+    destination.parent.mkdirs()
+    staged = StoragePath(f"{path}.staging-{time.time_ns()}")
+    staged.write_bytes(_parquet_bytes(rows, ROLLOUT_SCHEMA))
+    if destination.exists():
+        destination.rm()
+    staged.rename(destination)
+
+
+def rollout_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, float | int | None]:
+    """The shard's measurements: rollout length, failure rate, and completion tokens per second of work."""
+    if not rows:
+        return {
+            "rollouts": 0,
+            "mean_prompt_tokens": None,
+            "mean_completion_tokens": None,
+            "mean_turns": None,
+            "mean_wall_seconds": None,
+            "failure_rate": None,
+            "completion_tokens_per_second": None,
+        }
+    completions = [row["completion_tokens"] or 0 for row in rows]
+    walls = [row["wall_seconds"] for row in rows if row["wall_seconds"] is not None]
+    seconds = sum(walls)
+    return {
+        "rollouts": len(rows),
+        "mean_prompt_tokens": sum(row["prompt_tokens"] or 0 for row in rows) / len(rows),
+        "mean_completion_tokens": sum(completions) / len(rows),
+        "mean_turns": sum(row["turns"] or 0 for row in rows) / len(rows),
+        "mean_wall_seconds": (sum(walls) / len(walls)) if walls else None,
+        "failure_rate": sum(1 for row in rows if row["outcome"] in RETRYABLE_OUTCOMES) / len(rows),
+        "completion_tokens_per_second": (sum(completions) / seconds) if seconds else None,
+    }
+
+
+def shard_identity(
+    shard: ShardRow, task_ids: Collection[str], protocol: EvaluationProtocol, config: EvaluationRunConfig
+) -> str:
+    """The digest that names a shard run: its tasks, protocol, model and rollout settings."""
+    return canonical_sha256(
+        {
+            "shard": shard.model_dump(mode="json"),
+            "task_ids": sorted(task_ids),
+            "protocol": protocol.fingerprint,
+            "conversion": SEED_CONVERSION_REVISION,
+            "config": config.model_dump(mode="json"),
+        }
+    )
+
+
+def build_cases(
+    shard: ShardRow,
+    seed_rows: Mapping[str, Mapping[str, Any]],
+    *,
+    config: EvaluationRunConfig,
+    task_ids: Sequence[str],
+) -> list[EvaluationCase]:
+    """The shard's cases in manifest order, with corpus source rows ``<shard_id>:<position>``."""
+    cases = []
+    for position, task_id in enumerate(task_ids):
+        task = seed_task_spec(seed_rows[task_id], shard=shard, source_row=f"{shard.shard_id}:{position}")
+        cases.append(seed_case(task, shard=shard, config=config))
+    return cases
+
+
+async def run_shard(
+    shard: ShardRow,
+    *,
+    corpus_root: str,
+    archive_root: str,
+    rollout_parquet: str,
+    config: EvaluationRunConfig,
+    model: Model,
+    machines: ShellboxContext,
+    harnesses: Mapping[str, HarnessFactory] = NO_HARNESSES,
+    completion_model: Model | None = None,
+    tokenizer: Any = None,
+) -> None:
+    """Run the shard's unwritten tasks and rewrite its parquet from the archive.
+
+    A preemption loses only the tasks in flight: the corpus and archive are named by the shard's
+    content, so the next run reuses both and ``run_evaluation`` keeps every finished attempt.
+    """
+    seed_rows = read_seed_rows(shard.pool, shard.task_ids)
+    done = written_task_ids(rollout_parquet)
+    pending = [task_id for task_id in shard.task_ids if task_id not in done]
+    if not pending:
+        logger.info("Shard %s is complete: %d tasks written", shard.shard_id, len(shard.task_ids))
+        return
+    protocol = shard_protocol(shard)
+    cases = build_cases(shard, seed_rows, config=config, task_ids=pending)
+    identity = shard_identity(shard, pending, protocol, config)
+    corpus = shard_corpus(str(StoragePath(corpus_root) / identity), cases, protocol, shard=shard)
+    archive = str(StoragePath(archive_root) / identity)
+    await run_evaluation(
+        (corpus,),
+        archive,
+        config,
+        model,
+        machines=machines,
+        harnesses=harnesses,
+        tokenizer=tokenizer,
+        completion_model=completion_model,
+        # A pass seals what it finished: ungraded tasks keep their class and retry in a later shard.
+        max_infra_failure_fraction=1.0,
+    )
+    rows = collect_rollout_rows(archive, shard=shard, seed_rows=seed_rows, run_id=identity)
+    write_rollout_parquet(rollout_parquet, merge_rollout_rows(rollout_parquet, rows))
+    logger.info("Shard %s wrote %d of %d tasks", shard.shard_id, len(rows), len(pending))
+
+
+def execute_shard(
+    shard: ShardRow,
+    *,
+    corpus_root: str,
+    archive_root: str,
+    rollout_parquet: str,
+    config: EvaluationRunConfig,
+    endpoint: str,
+    api_key: str,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+) -> None:
+    """Run the shard against a served model, resuming transiently failed passes."""
+    config = execution_config(config)
+
+    async def attempt() -> None:
+        deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
+        async with model_client(endpoint, api_key, config.limits.model_turn_timeout) as client, deployment as machines:
+            await run_shard(
+                shard,
+                corpus_root=corpus_root,
+                archive_root=archive_root,
+                rollout_parquet=rollout_parquet,
+                config=config,
+                model=ChatModel(client, config.model.name, max_tokens=None),
+                machines=machines,
+                harnesses=episode_harnesses(config, client),
+                completion_model=CompletionModel(client, config.model.name),
+                tokenizer=VllmTokenizer(client, config.model.name),
+            )
+
+    for passes_left in reversed(range(max_attempts)):
+        try:
+            asyncio.run(attempt())
+            return
+        except EvaluationInfrastructureError as failure:
+            if not passes_left:
+                raise
+            wait = OUTAGE_WAIT if 2 * failure.transient_failures > failure.attempts else RETRY_WAIT
+            logger.warning("%s; resuming in %.0f seconds, %d passes left", failure, wait, passes_left)
+            time.sleep(wait)
+
+
+def run_shard_worker(
+    shard_id: str,
+    manifest: str,
+    *,
+    corpus_root: str,
+    archive_root: str,
+    rollout_parquet: str,
+    config_path: str,
+    max_attempts: int,
+) -> None:
+    """Execute one manifest row using the connection secrets an Iris job supplies."""
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    shards = {row.shard_id: row for row in read_shard_manifest(manifest)}
+    if shard_id not in shards:
+        raise KeyError(f"No shard {shard_id!r} in {manifest}")
+    if get_secret(JUDGE_ENDPOINT):
+        raise ValueError("Seed-task shard rollouts grade in a separate pass and need no judge")
+    config = EvaluationRunConfig.model_validate_json(StoragePath(config_path).read_text())
+    execute_shard(
+        shards[shard_id],
+        corpus_root=corpus_root,
+        archive_root=archive_root,
+        rollout_parquet=rollout_parquet,
+        config=config,
+        endpoint=require_secret(SOLVER_ENDPOINT),
+        api_key=require_secret(SOLVER_API_KEY),
+        max_attempts=max_attempts,
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shard", required=True, help="Shard id to run; it must be in the manifest.")
+    parser.add_argument("--manifest", required=True, help="Shard manifest parquet.")
+    parser.add_argument("--corpus-root", required=True, help="Root for the shard's immutable corpora.")
+    parser.add_argument("--archive-root", required=True, help="Root for the shard's FineStore archives.")
+    parser.add_argument("--rollout-parquet", required=True, help="The shard's rollout table, written atomically.")
+    parser.add_argument("--config", required=True, help="EvaluationRunConfig JSON with the teacher's identity.")
+    parser.add_argument(
+        "--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS, help="Total passes over infrastructure failures."
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Print the shard's pending task count and stop.")
+    arguments = parser.parse_args()
+    if arguments.dry_run:
+        shard = {row.shard_id: row for row in read_shard_manifest(arguments.manifest)}[arguments.shard]
+        done = written_task_ids(arguments.rollout_parquet)
+        print(json.dumps({"shard": shard.shard_id, "tasks": len(shard.task_ids), "written": len(done)}, indent=2))
+        return
+    run_shard_worker(
+        arguments.shard,
+        arguments.manifest,
+        corpus_root=arguments.corpus_root,
+        archive_root=arguments.archive_root,
+        rollout_parquet=arguments.rollout_parquet,
+        config_path=arguments.config,
+        max_attempts=arguments.max_attempts,
+    )
+
+
+if __name__ == "__main__":
+    main()
