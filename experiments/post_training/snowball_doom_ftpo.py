@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import sys
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
@@ -32,6 +33,7 @@ from experiments.post_training import rl
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
     STOP_TOKEN_IDS,
+    BatchMix,
     Evaluation,
     Generation,
     Layout,
@@ -47,13 +49,26 @@ from experiments.post_training.task_sets import task_set_ref
 DEFAULT_CHECKPOINT_PATH = (
     "s3://marin-rno2a/marin/checkpoints/snowball/packed-snowball-262k-16node/2026.12.17.2/hf/step-654"
 )
+ARM_A_CHECKPOINT_PATH = (
+    "s3://marin-rno2a/marin/checkpoints/snowball/packed-longctx-swap-262k-16node/2026.12.19.1/hf/step-654"
+)
 RENO_CLUSTER = "cw-rno2a"
 MAX_PROMPT_TOKENS = 2048
 MINIMUM_LOOP_OCCURRENCES = 8
 
 _SMOKE_TASKS = task_set_ref("snowball-2k")
-_FULL_TASKS = task_set_ref("snowball-100k")
+_ARM_A_MATH_TASKS = "arm-a-doom-math@2026.12.22.1"
+_ARM_A_MIXED_TASKS = "arm-a-doom-mixed@2026.12.22.1"
 _HELD_OUT = task_set_ref("eval-lite", "eval_lite")
+_ARM_A_BATCH_MIX = BatchMix(
+    {
+        "math": Fraction(20, 64),
+        "science": Fraction(16, 64),
+        "instruction": Fraction(12, 64),
+        "reasoning": Fraction(10, 64),
+        "coding": Fraction(6, 64),
+    }
+)
 
 
 def adopt_snowball_checkpoint(
@@ -161,11 +176,19 @@ _EVAL_LAYOUT = replace(
 )
 
 
-def _greedy_eval(name: str, budget: int, *, every: int | None = None, at_start: bool = False) -> Evaluation:
+def _greedy_eval(
+    name: str,
+    budget: int,
+    *,
+    file: str = Path(VALIDATION_FILENAME).stem,
+    source: str = "tasks",
+    every: int | None = None,
+    at_start: bool = False,
+) -> Evaluation:
     return Evaluation(
         name=name,
-        file=Path(VALIDATION_FILENAME).stem,
-        source="held_out",
+        file=file,
+        source=source,
         every=every,
         at_start=at_start,
         profile=EvaluationProfile(
@@ -326,8 +349,7 @@ _PRESETS = (
     ),
     Preset(
         name="doom-math-16k",
-        tasks=_FULL_TASKS,
-        held_out_tasks=_HELD_OUT,
+        tasks=_ARM_A_MATH_TASKS,
         model=_DEFAULT_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
@@ -336,24 +358,24 @@ _PRESETS = (
         tasks_input="optional",
         accepts_init=True,
         checkpoints="latest",
-        checkpoint_every=3,
-        keep_every=3,
+        checkpoint_every=5,
+        keep_every=5,
         export="latest",
         temporary_output=True,
-        updates=12,
-        measured=range(1, 13),
-        evaluations=(_greedy_eval("pilot_16k", 16384, every=3, at_start=True),),
+        updates=15,
+        measured=range(1, 16),
+        evaluations=(_greedy_eval("math16k", 16384, file="validation", source="tasks", every=5, at_start=False),),
         recipe=Recipe(
             layout=_FULL_LAYOUT,
             fixed_reply_tokens=None,
             config=_ftpo_config(16384, 1e-6, batch_size=64, cpu_offload=False),
         ),
-        budget="40 H100s (cw-rno2a); 12 updates @ 16K, LR 1e-6",
+        budget="40 H100s (cw-rno2a); 15 math-only updates @ 16K, LR 1e-6",
     ),
     Preset(
         name="doom-mixed-16k",
-        tasks=_FULL_TASKS,
-        held_out_tasks=_HELD_OUT,
+        tasks=_ARM_A_MIXED_TASKS,
+        batch_mix=_ARM_A_BATCH_MIX,
         model=_DEFAULT_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
@@ -362,24 +384,24 @@ _PRESETS = (
         tasks_input="optional",
         accepts_init=True,
         checkpoints="latest",
-        checkpoint_every=3,
-        keep_every=3,
+        checkpoint_every=5,
+        keep_every=5,
         export="latest",
         temporary_output=True,
-        updates=12,
-        measured=range(1, 13),
-        evaluations=(_greedy_eval("pilot_16k", 16384, every=3, at_start=True),),
+        updates=15,
+        measured=range(1, 16),
+        evaluations=(_greedy_eval("math16k", 16384, file="validation", source="tasks", every=5, at_start=False),),
         recipe=Recipe(
             layout=_FULL_LAYOUT,
             fixed_reply_tokens=None,
             config=_ftpo_config(16384, 1e-6, batch_size=64, cpu_offload=False),
         ),
-        budget="40 H100s (cw-rno2a); 12 mixed updates @ 16K, LR 1e-6",
+        budget="40 H100s (cw-rno2a); 15 Arm-A mixed updates @ 16K, LR 1e-6",
     ),
     Preset(
         name="doom-long-32k",
-        tasks=_FULL_TASKS,
-        held_out_tasks=_HELD_OUT,
+        tasks=_ARM_A_MIXED_TASKS,
+        batch_mix=_ARM_A_BATCH_MIX,
         model=_DEFAULT_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
@@ -394,18 +416,20 @@ _PRESETS = (
         temporary_output=True,
         updates=4,
         measured=range(1, 5),
-        evaluations=(_greedy_eval("pilot_32k", 32768, every=1, at_start=True),),
+        evaluations=(
+            _greedy_eval("panel32k", 32768, file="panel32k", source="tasks", every=1, at_start=False),
+            _greedy_eval("math16k", 16384, file="validation", source="tasks"),
+        ),
         recipe=Recipe(
             layout=_FULL_LAYOUT,
             fixed_reply_tokens=None,
             config=_ftpo_config(32768, 2e-7, batch_size=64, cpu_offload=False),
         ),
-        budget="40 H100s (cw-rno2a); 4 updates @ 32K, LR 2e-7",
+        budget="40 H100s (cw-rno2a); 4 mixed updates @ 32K, LR 2e-7",
     ),
     Preset(
         name="doom-eval-32k",
-        tasks=_SMOKE_TASKS,
-        held_out_tasks=_HELD_OUT,
+        tasks=_ARM_A_MIXED_TASKS,
         model=_DEFAULT_MODEL,
         seed=SEED,
         sample_namespace="datasets/snowball-doom-ftpo",
@@ -415,16 +439,20 @@ _PRESETS = (
         accepts_init=True,
         checkpoints="none",
         export="none",
+        temporary_output=True,
         updates=0,
         measured=range(1),
-        evaluations=(_greedy_eval("eval_32k", 32768),),
+        evaluations=(
+            _greedy_eval("math16k", 16384, file="validation", source="tasks"),
+            _greedy_eval("panel32k", 32768, file="panel32k", source="tasks"),
+        ),
         recipe=Recipe(
             layout=_EVAL_LAYOUT,
             fixed_reply_tokens=None,
             config=_eval_config(32768),
             training_plan=_SMOKE_PLAN,
         ),
-        budget="8 H100s (BATCH, cw-rno2a); greedy 32K loop audit",
+        budget="8 H100s (cw-rno2a); greedy math16k@16K + panel32k@32K loop audit",
     ),
 )
 
