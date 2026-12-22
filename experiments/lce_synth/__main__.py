@@ -373,7 +373,7 @@ class CellMeasurements:
 
     actual_tokens: dict[str, np.ndarray]
     answer_tokens: dict[str, np.ndarray]
-    duplicate_conversations: int
+    duplicates: dict[str, int]
     duplicate_ids: int
 
 
@@ -381,9 +381,9 @@ def _scan_columns(cells: Sequence[build.CellManifest]) -> CellMeasurements:
     """Read only the columns aggregation needs: lengths, answers and duplicate keys."""
     actual: dict[str, list[np.ndarray]] = {}
     answers: dict[str, list[np.ndarray]] = {}
-    seen_conversations: set[bytes] = set()
+    seen_conversations: dict[str, set[bytes]] = {}
+    duplicates: dict[str, int] = {}
     seen_ids: set[str] = set()
-    duplicate_conversations = 0
     duplicate_ids = 0
     for cell in cells:
         for chunk in cell.chunks:
@@ -393,6 +393,7 @@ def _scan_columns(cells: Sequence[build.CellManifest]) -> CellMeasurements:
                 )
             actual.setdefault(cell.name, []).append(np.asarray(table["actual_tokens"], dtype=np.int64))
             answers.setdefault(cell.name, []).append(np.asarray(table["answer_tokens"], dtype=np.int64))
+            seen = seen_conversations.setdefault(cell.name, set())
             for sample_id, question, answer in zip(
                 table["sample_id"].to_pylist(), table["question"].to_pylist(), table["answer"].to_pylist(), strict=True
             ):
@@ -402,13 +403,13 @@ def _scan_columns(cells: Sequence[build.CellManifest]) -> CellMeasurements:
                 digest = hashlib.blake2b(
                     (question + "\x00" + answer[:DUPLICATE_ANSWER_PREFIX]).encode(), digest_size=16
                 ).digest()
-                if digest in seen_conversations:
-                    duplicate_conversations += 1
-                seen_conversations.add(digest)
+                if digest in seen:
+                    duplicates[cell.name] = duplicates.get(cell.name, 0) + 1
+                seen.add(digest)
     return CellMeasurements(
         actual_tokens={name: np.concatenate(parts) for name, parts in actual.items()},
         answer_tokens={name: np.concatenate(parts) for name, parts in answers.items()},
-        duplicate_conversations=duplicate_conversations,
+        duplicates=duplicates,
         duplicate_ids=duplicate_ids,
     )
 
@@ -445,6 +446,7 @@ class CellSummary:
     chunks: int
     files: list[str]
     decon_hits: int
+    duplicate_conversations: int
     haystack_sources: list[str]
     generator_git_sha: str
 
@@ -463,9 +465,12 @@ class RunManifest:
     generator_git_sha: str
     decon_manifests: list[str]
     aggregate_generated_at: str
-    duplicate_conversations: int
     duplicate_sample_ids: int
     cells: list[CellSummary]
+
+    @property
+    def duplicate_conversations(self) -> int:
+        return sum(cell.duplicate_conversations for cell in self.cells)
 
     @property
     def samples(self) -> int:
@@ -506,19 +511,19 @@ class RunManifest:
             f"{self.samples} samples · {self.tokens:,} tokens · planned {self.planned_tokens:,} "
             f"({self.tokens / max(1, self.planned_tokens):.3f} parity) · generator {self.generator_git_sha}",
             f"decon manifests: {', '.join(self.decon_manifests)}",
-            f"duplicate conversations: {self.duplicate_conversations} · "
+            f"duplicate conversations (question + answer prefix): {self.duplicate_conversations} · "
             f"duplicate sample ids: {self.duplicate_sample_ids}",
             "",
             "| cell | samples | tokens | mean | p50 | p90 | max | answer p50 | answer p90 "
-            "| answer max | decon | chunks |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| answer max | decon | dup | chunks |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for cell in sorted(self.cells, key=lambda item: (item.target_tokens, item.family)):
             mean = cell.tokens // max(1, cell.samples)
             lines.append(
                 f"| {cell.name} | {cell.samples} | {cell.tokens:,} | {mean:,} | {cell.tokens_p50:,} "
                 f"| {cell.tokens_p90:,} | {cell.tokens_maximum:,} | {cell.answer_p50} | {cell.answer_p90} "
-                f"| {cell.answer_maximum} | {cell.decon_hits} | {cell.chunks} |"
+                f"| {cell.answer_maximum} | {cell.decon_hits} | {cell.duplicate_conversations} | {cell.chunks} |"
             )
         return "\n".join(lines) + "\n"
 
@@ -548,6 +553,7 @@ def _run_manifest(prefix: str, cells: Sequence[build.CellManifest], measurements
                 chunks=len(cell.chunks),
                 files=[chunk.file for chunk in cell.chunks],
                 decon_hits=cell.decon_hits,
+                duplicate_conversations=measurements.duplicates.get(cell.name, 0),
                 haystack_sources=cell.haystack_sources,
                 generator_git_sha=cell.generator_git_sha,
             )
@@ -564,7 +570,6 @@ def _run_manifest(prefix: str, cells: Sequence[build.CellManifest], measurements
         generator_git_sha=cells[0].generator_git_sha,
         decon_manifests=cells[0].decon_manifests,
         aggregate_generated_at=dt.datetime.now(dt.UTC).isoformat(),
-        duplicate_conversations=measurements.duplicate_conversations,
         duplicate_sample_ids=measurements.duplicate_ids,
         cells=summaries,
     )
