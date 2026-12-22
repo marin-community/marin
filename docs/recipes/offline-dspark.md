@@ -61,7 +61,10 @@ Marin input directory ends in its fixed version.
 `draft_layers` and `draft_intermediate_size` set the draft's shape and are required;
 a `null` width uses 1.5 times the teacher's hidden size. The recipe also accepts
 `markov_rank` (default 256), `max_sequence_length` (default 32,768 tokens),
-`max_anchors` (default 12,288) and `seed` (default 42). Set `MARIN_PREFIX` to a
+`max_anchors` (default 12,288) and `seed` (default 42). `feature_taps` lists the teacher layers whose
+hidden states feed the draft, in increasing order and before the final layer; it defaults to the family's
+taps, `[2, 12, 22]` for Snowball and `[2, 24, 45]` for Mochi. Each tap widens the draft's input projection
+and the hidden states extracted per token. Set `MARIN_PREFIX` to a
 durable regional output prefix and `RECIPE_URI` to the stored recipe.
 
 ```bash

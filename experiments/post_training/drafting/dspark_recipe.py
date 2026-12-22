@@ -73,9 +73,11 @@ class OfflineDSpark:
     seed: int = DEFAULT_DRAFT_SEED
     mochi_sample: mochi.Sample = mochi.Sample.ALL
     markov_rank: int = 256
+    # Teacher layers whose hidden states feed the draft; None uses the family's default taps.
+    feature_taps: tuple[int, ...] | None = None
 
     def training_recipe(self) -> DraftRecipe:
-        shape, taps = _TARGETS[self.teacher.family]
+        shape, default_taps = _TARGETS[self.teacher.family]
         return DraftRecipe(
             data=DraftDataConfig(
                 shape=shape,
@@ -85,7 +87,7 @@ class OfflineDSpark:
             draft_layers=self.draft_layers,
             draft_intermediate_size=self.draft_intermediate_size,
             markov_rank=self.markov_rank,
-            feature_taps=taps,
+            feature_taps=self.feature_taps or default_taps,
             max_anchors=self.max_anchors,
             max_steps=self.max_steps,
             trainer_ranks=self.trainer_ranks,
