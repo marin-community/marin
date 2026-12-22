@@ -537,11 +537,13 @@ def test_task_machine_empty_control_reports_setup_failure_and_unavailable_machin
     }
 
 
-def test_controls_run_a_task_that_needs_network_only_for_setup_and_refuse_one_that_stays_online():
+def test_controls_run_a_grader_that_declares_network_access_under_its_declared_policy():
     image = {"docker_image": "fixture@sha256:" + "a" * 64, "command_semantics": CommandSemantics.LINUX_PROCESS}
     online = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW)
-    with pytest.raises(UnsupportedMachineSpec, match="network access denied"):
-        control_machine_spec(online, Controls())
+
+    spec = control_machine_spec(online, Controls())
+
+    assert spec.network is NetworkPolicy.ALLOW and not spec.offline_after_setup
     setup_only = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW, offline_after_setup=True)
     spec = control_machine_spec(setup_only, Controls())
     assert spec.offline_after_setup and spec.network is NetworkPolicy.ALLOW
