@@ -1,0 +1,1831 @@
+{
+ "captured_at": "2026-11-30T13:40:00.461020Z",
+ "counts": {
+  "Available": 303,
+  "Deprecated": 13,
+  "Drifted": 0,
+  "Excluded": 67,
+  "Pending": 12
+ },
+ "load_id": "9fa5787d34ec298e6a98034e909270d372373ba0e3cdcc9dfa1f85ac2c51add1",
+ "sources": [
+  {
+   "id": "AI-MO:numina_math",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/AI-MO/NuminaMath-CoT/tree/9d8d210c9f6a36c8f3cd84045668c9b7800ef517"
+  },
+  {
+   "id": "AllenAI:Dolci-Think-SFT-Clean-v2/precise-if",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/allenai/Dolci-Think-SFT-Clean-v2/tree/b83abf4073b66569ba788ba25f4a092f9ad2a116"
+  },
+  {
+   "id": "AllenAI:IF_multi_constraints_upto5",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/allenai/IF_multi_constraints_upto5/tree/2e3a77407b7fce69f95b248d64a884e3ae1c2423"
+  },
+  {
+   "id": "AllenAI:rlvr_ifeval",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/allenai/RLVR-IFeval/tree/47c03c73621c4aab2b824b7818681117d662770e"
+  },
+  {
+   "id": "BytedTsinghua-SIA:dapo_math",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/BytedTsinghua-SIA/DAPO-Math-17k/tree/65877096c24ffa7abc4e4fa5edb95cf3413a5674"
+  },
+  {
+   "id": "ChilleD:svamp",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/ChilleD/SVAMP/tree/5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef"
+  },
+  {
+   "id": "CodeParrot:apps",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/codeparrot/apps/tree/21e74ddf8de1a21436da12e3e653065c5213e9d1"
+  },
+  {
+   "id": "EleutherAI:hendrycks_math",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/EleutherAI/hendrycks_math/tree/21a5633873b6a120296cce3e2df9d5550074f4a3"
+  },
+  {
+   "id": "Evalchemy:JEEBench",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/daman1209arora/jeebench/tree/d070d1113ce365df05903763a2017ec2d0d56118"
+  },
+  {
+   "id": "Evalchemy:NUPA-Loose",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/HaotongYang/NUPA_text/tree/01e3831ec00dfd618a77d9f6fe7fc0d327ad16d7"
+  },
+  {
+   "id": "Evalchemy:NUPA5K-Loose",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/HaotongYang/NUPA_text/tree/01e3831ec00dfd618a77d9f6fe7fc0d327ad16d7"
+  },
+  {
+   "id": "Evalchemy:arc_challenge",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/allenai/ai2_arc/tree/210d026faf9955653af8916fad021475a3f00453"
+  },
+  {
+   "id": "Evalchemy:arc_easy",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/allenai/ai2_arc/tree/210d026faf9955653af8916fad021475a3f00453"
+  },
+  {
+   "id": "Evalchemy:cruxeval",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cruxeval-org/cruxeval/tree/b96af0450242eb4da433032b90998f25588a5d0f"
+  },
+  {
+   "id": "Evalchemy:drop",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/EleutherAI/drop/tree/619386fc7ffe6dace3cc6d3483c69b164ebf6bf3"
+  },
+  {
+   "id": "Evalchemy:gpqa-diamond",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/Idavidrein/gpqa/tree/83022cefff930aea54f654c0b282e74b9eeda5c6"
+  },
+  {
+   "id": "Evalchemy:graphwalks",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/openai/graphwalks/tree/be6cc6ecf9b4d495b07d1ff53d2a16598e90fed7"
+  },
+  {
+   "id": "Evalchemy:gsm8k",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/openai/gsm8k/tree/740312add88f781978c0658806c59bc2815b9866"
+  },
+  {
+   "id": "Evalchemy:gsm8k-0shot",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/openai/gsm8k/tree/740312add88f781978c0658806c59bc2815b9866"
+  },
+  {
+   "id": "Evalchemy:humaneval",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/openai/openai_humaneval/tree/7dce6050a7d6d172f3cc5c32aa97f52fa1a2e544"
+  },
+  {
+   "id": "Evalchemy:humanevalplus",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/evalplus/humanevalplus/tree/d32357cf319e50e9c8d8dab5ea876c72b0fd321b"
+  },
+  {
+   "id": "Evalchemy:ifbench",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/allenai/IFBench_test/tree/2e8a48de45ff3bf41242f927254ca81b59ca3ae2"
+  },
+  {
+   "id": "Evalchemy:ifeval",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/google/IFEval/tree/966cd89545d6b6acfd7638bc708b98261ca58e84"
+  },
+  {
+   "id": "Evalchemy:mbppplus",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/evalplus/mbppplus/tree/b2d74c91837c3f2a20c1299ae98133cbe7cfa077"
+  },
+  {
+   "id": "Evalchemy:mmlu-abstract_algebra",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-anatomy",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-astronomy",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-business_ethics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-clinical_knowledge",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-college_biology",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-college_chemistry",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-college_computer_science",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-college_mathematics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-college_medicine",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-college_physics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-computer_security",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-conceptual_physics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-econometrics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-electrical_engineering",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-elementary_mathematics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-formal_logic",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-global_facts",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_biology",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_chemistry",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_computer_science",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_european_history",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_geography",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_government_and_politics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_macroeconomics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_mathematics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_microeconomics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_physics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_psychology",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_statistics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_us_history",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-high_school_world_history",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-human_aging",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-human_sexuality",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-international_law",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-jurisprudence",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-logical_fallacies",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-machine_learning",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-management",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-marketing",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-medical_genetics",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-miscellaneous",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-moral_disputes",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-moral_scenarios",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-nutrition",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-philosophy",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-prehistory",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-pro",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/TIGER-Lab/MMLU-Pro/tree/b189ec765aa7ed75c8acfea42df31fdae71f97be"
+  },
+  {
+   "id": "Evalchemy:mmlu-professional_accounting",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-professional_law",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-professional_medicine",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-professional_psychology",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-public_relations",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-security_studies",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-smoke",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-sociology",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-us_foreign_policy",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-virology",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mmlu-world_religions",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/cais/mmlu/tree/c30699e8356da336a370243923dbaf21066bb9fe"
+  },
+  {
+   "id": "Evalchemy:mrcr",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/openai/mrcr/tree/f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"
+  },
+  {
+   "id": "Evalchemy:mrcr-32k",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/openai/mrcr/tree/f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"
+  },
+  {
+   "id": "Evalchemy:mrcr-65k",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/openai/mrcr/tree/f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"
+  },
+  {
+   "id": "Evalchemy:nq_open",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/google-research-datasets/nq_open/tree/5dd9790a83002ad084ddeb7c420dc716852c6f28"
+  },
+  {
+   "id": "Evalchemy:simpleqa",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/basicv8vc/SimpleQA/tree/e319282ab125c3dbd0c7fd00be2e4dd54e7e8f94"
+  },
+  {
+   "id": "Evalchemy:simpleqa-mini",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/basicv8vc/SimpleQA/tree/e319282ab125c3dbd0c7fd00be2e4dd54e7e8f94"
+  },
+  {
+   "id": "Evalchemy:truthfulqa_mc2",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/truthfulqa/truthful_qa/tree/741b8276f2d1982aa3d5b832d3ee81ed3b896490"
+  },
+  {
+   "id": "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "FWeindel:validated-tasks/facet_v2",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/FWeindel/validated-tasks/tree/317659ac88c8b706d318020c5fc3813a931fb6ec/facet_v2"
+  },
+  {
+   "id": "FWeindel:validated-tasks/facet_v3",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/FWeindel/validated-tasks/tree/317659ac88c8b706d318020c5fc3813a931fb6ec/facet_v3"
+  },
+  {
+   "id": "FWeindel:validated-tasks/fineenvs_v2",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/FWeindel/validated-tasks/tree/317659ac88c8b706d318020c5fc3813a931fb6ec/fineenvs_v2"
+  },
+  {
+   "id": "FWeindel:validated-tasks/fineenvs_v3",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/FWeindel/validated-tasks/tree/317659ac88c8b706d318020c5fc3813a931fb6ec/fineenvs_v3"
+  },
+  {
+   "id": "GPQA:gpqa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/Idavidrein/gpqa/tree/83022cefff930aea54f654c0b282e74b9eeda5c6"
+  },
+  {
+   "id": "Gretel:gretel_text_to_sql",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/gretelai/synthetic_text_to_sql/tree/740ab236e64503fba51be1101df7a1be83bf455d"
+  },
+  {
+   "id": "Lego-X:Terminal-Lego-15k",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/Lego-X/Terminal-Lego-15k"
+  },
+  {
+   "id": "Lite-Coder:LiteCoder-Terminal-RL-preview",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/Lite-Coder/LiteCoder-Terminal-RL-preview"
+  },
+  {
+   "id": "Marin:forge-main-20261117",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "Marin:thoughtcrime",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/open-athena/Marin-Thoughtcrime/tree/5ebd362eec2a6beab7898ea7a717a32a55d164bd"
+  },
+  {
+   "id": "Nemotron:Nemotron-Cascade-2-RL-data/MOPD",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-Cascade-2-RL-data/tree/05bbaf03bac608e804efc86c5f8bf99844f2d197"
+  },
+  {
+   "id": "Nemotron:Nemotron-Cascade-2-RL-data/multi-domain-RL",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-Cascade-2-RL-data/tree/05bbaf03bac608e804efc86c5f8bf99844f2d197"
+  },
+  {
+   "id": "Nemotron:Nemotron-RL-instruction_following-structured_outputs",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "Nemotron:Nemotron-RL-knowledge-mcqa",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-knowledge-mcqa"
+  },
+  {
+   "id": "Nemotron:nemotron_if",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Llama-Nemotron-Post-Training-Dataset/tree/ab2a40d258a6a4d9d4c277d702aeea445081766c"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/SWE-Gym/SWE-Gym",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/nebius/SWE-rebench-V2",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_abstention",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_calendar_v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_comp_coding",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_instruction_following",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_jailbreak",
+   "status": "Available",
+   "type": "Alignment",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_lean",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_math_cot",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_multichallenge_len40k",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_nvarc_inductive",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_nvarc_transductive",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_rdkit",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_reasoning_gym",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_stem_mcqa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_stem_mcqa_cot_rima_new",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_structured_outputs_v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_toolcall_schema",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_citation_format_v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_freeform_text_v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_structured_outputs_v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/language_mixing_hs3_ultra_genrm_fmt",
+   "status": "Available",
+   "type": "Alignment",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_abstention",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_calendar_v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_comp_coding",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_instruction_following",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_jailbreak",
+   "status": "Available",
+   "type": "Alignment",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_lean",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_cot",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_multichallenge_len40k",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_nvarc_inductive",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_nvarc_transductive",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_stem_mcqa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_stem_mcqa_cot_rima_new",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_structured_outputs_v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_tau_pivot",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-athena/tau-pivot-rlvr1-taskcompendium-20261113/tree/1c274f93ce0dde4b2697108f5242ecdeb80f4092"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_toolcall_schema",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/language_mixing_hs3_ultra_genrm_fmt",
+   "status": "Available",
+   "type": "Alignment",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_abstention",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_calendar_v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_comp_coding",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_ds2_freeform",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_ds3_citation",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_instruction_following",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_jailbreak",
+   "status": "Available",
+   "type": "Alignment",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_lean",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_cot",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_multichallenge_len40k",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_nvarc_inductive",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_nvarc_transductive",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_rdkit",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_reasoning_gym",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_structured_outputs_v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_structured_outputs_v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_tau_pivot",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-athena/tau-pivot-rlvr2-taskcompendium-20261113/tree/b290f14c7cda51bd398b6964e184f2cb83b11f66"
+  },
+  {
+   "id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_toolcall_schema",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Ultra-Training-Blends/tree/482392c14c6418e26804ea2e5d10359df9877df4"
+  },
+  {
+   "id": "Nemotron:openscience",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/nvidia/OpenScience/tree/7bd0437e4756f761768fe7e5cebeaa75480a4fd6"
+  },
+  {
+   "id": "Newfacade:LeetCodeDataset",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/newfacade/LeetCodeDataset/tree/215604aeed660029df7de2fea5a4d7b6ed476a08"
+  },
+  {
+   "id": "Nvidia:Nemotron-RL-Instruction-Following-Citation-Formatting-v1",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Instruction-Following-Citation-Formatting-v1/tree/06ef53e2f2ddbac6b7c45dba9f522e3ce3b02584"
+  },
+  {
+   "id": "Nvidia:Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1/tree/cc50bed77acc58bd710499402c8903c873db3577"
+  },
+  {
+   "id": "Nvidia:Nemotron-RL-InverseIFEval-v1",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-InverseIFEval-v1/tree/6958020c40dc3df170ed3ef90f88d6c290427148"
+  },
+  {
+   "id": "Nvidia:Nemotron-RL-QA-Abstention-v1",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-QA-Abstention-v1/tree/7c2ead1dcfd549874c106c0da8a24554cc4dc746"
+  },
+  {
+   "id": "Nvidia:Nemotron-RL-litmus-bench-v0.2/train",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "Nvidia:Nemotron-System-User-Instruction-Hierarchy-v1",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/nvidia/Nemotron-System-User-Instruction-Hierarchy-v1/tree/7f4939cdafbcc7d67aa643157a106f5f96866237"
+  },
+  {
+   "id": "OpenAI:gsm8k",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/openai/gsm8k/tree/740312add88f781978c0658806c59bc2815b9866"
+  },
+  {
+   "id": "OpenAthena:pdbthink-coordinate-tasks",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-athena/pdbthink-coordinate-tasks"
+  },
+  {
+   "id": "OpenAthena:structure-closure",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/open-athena/snowballv01-structure-closure-d9e5f81a-retained-20261113-v1/tree/0062f4f286d4e4f1568436f5e9c7749fcdd8fa69"
+  },
+  {
+   "id": "OpenAthena:structure-closure/validation",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/open-athena/snowballv01-structure-closure-validation-abaae0c5-retained-20261113-v1/tree/787917a504e14d59e2c4532ae7da083f6868c529"
+  },
+  {
+   "id": "OpenResearcher:OpenResearcher-Dataset",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/OpenResearcher/OpenResearcher-Dataset/tree/1edca18c5d7c9c105762da4f3c5c2b83855b3c6e"
+  },
+  {
+   "id": "POLARIS-Project:Polaris-Dataset-53K",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/POLARIS-Project/Polaris-Dataset-53K/tree/296f8e34132e63f4a1d70e0dcc8bddebb43f03e4"
+  },
+  {
+   "id": "PRIME-RL:eurus2_code",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/PRIME-RL/Eurus-2-RL-Data/tree/9776b13264b5aaa0b16495fcf086a0a8d86fd655"
+  },
+  {
+   "id": "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "RST:laion/rts-1k-rootless-apptainer",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/laion/rts-1k-rootless-apptainer/tree/6dbb24eedc0d7ffe5431e1b052b0de8e19eaf6fe"
+  },
+  {
+   "id": "Reasoning Gym:reasoning_gym",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://files.pythonhosted.org/packages/42/21/bb9f6d2f76424f8b516fe83f8026e52e466b0202341bb4ee7a9861e06277/reasoning_gym-0.1.25-py3-none-any.whl"
+  },
+  {
+   "id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "ScienceOne:S1-DeepResearch-15k",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/ScienceOne-AI/S1-DeepResearch-15k/tree/1e9685c7c7277514a7eac1ba286a5b941cfca312"
+  },
+  {
+   "id": "SynthLabs:Big-Math-RL-Verified",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/SynthLabsAI/Big-Math-RL-Verified/tree/c75d2f117cddfecb6bd08756e61e508e59732b21"
+  },
+  {
+   "id": "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rle_adversarial-v6",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/dcagent__exp_rle_adversarial-v6-36115e18-taskspec-20261124g/tree/b7030315a2b8bdcc1f25937ef50d3e44803619db"
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_curriculum-easy",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_curriculum-medium-v2",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_e2egit-large",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_e2egit-v2",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_multifile-v3",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_nemotron-cpp",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/dcagent__exp_rpt_nemotron-cpp-6900d67a-taskspec-20261124g/tree/0889ee9d6b8804c01c17522691cd692e226853e5"
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_stack-pytest-v2",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:DCAgent__exp_rpt_unitsyn-python-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:DCAgent__mix_h4_binary_easy",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/task-trove-dcagent-selfinstruct-naive-sandboxes-2-verified-v3-fe3a228d-taskcompendium-20261112/tree/c2dbc82c8e7e57c0966fba7a63a6e13e36305b79"
+  },
+  {
+   "id": "TaskTrove:GAIR__OpenSWE__openswe_oss",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:SWE-Gym__SWE-Gym",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:SankalpKJ__nemotron-code-oracle-filtered",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__general",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__music",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__all-puzzles-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__codeelo-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__codeforces-v3",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_bugsinpy-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_codenet-python-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_crosscodeeval-csharp-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_crosscodeeval-java-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_crosscodeeval-python-v2",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_crosscodeeval-typescript-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_ghactions-v3",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/laion__exp_rpt_ghactions-v3-461f3304-taskspec-20261124g/tree/f9bafd4fec61823f419317b79df642caad2ae583"
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_methods2test-large-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_nemotron-junit-v6",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_scaffold-v3",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/laion__exp_rpt_scaffold-v3-ecbc76ed-taskspec-20261124g/tree/34e49d94dcbfafdbb35d96ef34f695c0d4e25116"
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_stack-cpp-v4",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/laion__exp_rpt_stack-cpp-v4-ff303e2f-taskspec-20261124g/tree/39d668b34234d1cac7a024cb8d6edbef95152a20"
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_stack-dockerfile-gpt5mini-v7",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/laion__exp_rpt_stack-dockerfile-gpt5mini-v7-244c9e9b-taskspec-20261124g/tree/ca695b15cdd885cfd8f24698f2cbd9ea8708ef23"
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_stack-go-v5",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/laion__exp_rpt_stack-go-v5-af6f8a71-taskspec-20261124g/tree/d9fb75357d82e19ae86bbcd4d68c664926c04fb8"
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_stack-jest-v5",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/laion__exp_rpt_stack-jest-v5-644a7439-taskspec-20261124g/tree/b42246e1b7a4ad8d0e821efbb296c4e5a65d6e56"
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_stack-junit-v6",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_stack-php-large-v9",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_stack-pytest-large-v3",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/laion__exp_rpt_stack-pytest-large-v3-17c76b90-taskspec-20261124g/tree/e25b7a9d6fe263371b38e762203a4897fd70dbfc"
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_stack-rspec-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__exp_rpt_taco-v2",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/taco-laion-ede8bc2f-oracle-filter-20261114-v1/tree/77909f8c8049f881c0b6d33f536347eec88bbc4b"
+  },
+  {
+   "id": "TaskTrove:laion__magicoder-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__mix_h10_reward_proportional-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__mix_h11_single_skill_only-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__mix_h8_original_tests-v2",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/task-trove-laion-mix-h8-original-tests-v2-0a779549-taskcompendium-20261112/tree/e0f2098e30198a8611bcca6372555a98a44596e6"
+  },
+  {
+   "id": "TaskTrove:laion__nemo-prism-math-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-agent-calendar-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-agentic-function-calling-pivot-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-agentic-indirect-prompt-injection-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-agentic-swe-pivot-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-arc-agi-transductive-v3",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-cfbench-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-competitive-coding-v2",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-identity-following-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-instruction-following-adversarial-v5",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-instruction-following-structured-v3",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-instruction-following-v3",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-inverse-ifeval-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-knowledge-openqa-v4",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-knowledge-web-search-mcqa-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-litmus-bench-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-math-advanced-calculations-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-math-openmathreasoning-v2",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-math-stack-overflow-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-multichallenge-advanced-v4",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-multichallenge-vanilla-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-qa-abstention-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-reasoning-gym-v2",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-safety-v3",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-science-so-openq-v3",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-structured-outputs-v4",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:laion__nemotron-gym-sysbench-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__openswe-tasks-patched-v7-oracle-success",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__r2egym-patched-full-oracle-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__swegym-tasks-patched-validated-v5",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__toolscale-v4",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:laion__tulu3-sft-personas-math-sandboxes-verified-v3",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:smartie-calibforge-rebuilt-v1",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-athena/campaign-release-smartie-calibforge-rebuilt-v1-a179f723-retained-20261116-v1/tree/93f73c7fe618dc57a5527116044384515124fa18"
+  },
+  {
+   "id": "TaskTrove:tasktrove-codeforces-rebuilt-v1",
+   "status": "Available",
+   "type": "Agentic",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:tasktrove-competitive-coding-rebuilt-v1",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-curriculum-easy-rebuilt-v1",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-e2egit-v2-rebuilt",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-knowledge-openqa-qa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:tasktrove-math_gym-qa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:tasktrove-math_openreasoning-qa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-math_oracle-qa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-math_prism-qa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-math_stack-qa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-nl2bash-rebuilt-v1",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-puzzles-qa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-pymethods2test-rebuilt-v1",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-safety-qa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:tasktrove-science-openqa-qa",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/02923004846e4e73862c20962f823a6d05100e7a"
+  },
+  {
+   "id": "TaskTrove:tasktrove-taco-built-image",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "TerminalWorld:TerminalWorld",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/terminalworld/TerminalWorld/tree/364549435c0fc130eaf0ccfc047a8a698c72643c"
+  },
+  {
+   "id": "Tiger-lab:AceCode-89K",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/TIGER-Lab/AceCode-89K/tree/13216309a9f6cb40b60cb1a9750071efeac414ad"
+  },
+  {
+   "id": "Tiger-lab:StructEval",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/open-athena/tiger-lab-structeval-7e2568fe-retained-20261127-b-structeval-v1/tree/c1e37fa3909cd58bc8ef3726e8a2acc09479c9bd"
+  },
+  {
+   "id": "Yatin:Edge-Agent-Reasoning-WebSearch-260K",
+   "status": "Available",
+   "type": "",
+   "url": "https://huggingface.co/datasets/yatin-superintelligence/Edge-Agent-Reasoning-WebSearch-260K/tree/7e8e455fff52e6d21dce4ce4a5a1bddd13031e1a"
+  },
+  {
+   "id": "agentica-org:deepscaler",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/agentica-org/DeepScaleR-Preview-Dataset/tree/b6ae8c60f5c1f2b594e2140b91c49c9ad0949e29"
+  },
+  {
+   "id": "di-zhang-fdu:aime_1983_2024",
+   "status": "Available",
+   "type": "RLVR",
+   "url": "https://huggingface.co/datasets/di-zhang-fdu/AIME_1983_2024/tree/3e2cc86390666c5c756622afc0eeb9e6194496bc"
+  },
+  {
+   "id": "marcusm117:ProofNet-Verified",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  },
+  {
+   "id": "marin-community:mcp-atlas-easy",
+   "status": "Available",
+   "type": "eval",
+   "url": "https://huggingface.co/datasets/marin-community/mcp-atlas-easy"
+  },
+  {
+   "id": "project-numina:NuminaMath-LEAN",
+   "status": "Available",
+   "type": "RLVR",
+   "url": null
+  }
+ ]
+}
