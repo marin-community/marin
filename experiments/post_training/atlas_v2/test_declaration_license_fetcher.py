@@ -17,7 +17,7 @@ from experiments.post_training.atlas_v2.stages.license_check import run_license_
 from experiments.post_training.task_curation.datasets.license_receipts import PINNED_LICENSE_RECEIPTS
 from experiments.post_training.task_curation.sources import all_sources
 
-NO_RECEIPT_SOURCE = "lm-eval:bbh_cot_fewshot-boolean_expressions"
+NO_RECEIPT_SOURCE = "lm-eval:copa"
 
 
 @pytest.fixture(scope="module")
