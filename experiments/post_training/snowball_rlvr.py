@@ -57,6 +57,13 @@ SNOWBALL_RLVR_PATCH = RecipePatch(
                 "base_url": "https://api.together.ai/v1",
                 "api_key_env": "TOGETHER_API_KEY",
             },
+            # default.yaml sets task_spec.session.max_turns=1; allow full 128-turn Pi agent
+            # trajectories on agentic (SWE-Smith) tasks while keeping nonagentic single-turn.
+            "task_spec": {
+                "by_family": {
+                    "agentic": {"session": {"max_turns": 128}},
+                },
+            },
         },
     ),
 )
