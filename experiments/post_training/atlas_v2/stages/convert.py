@@ -69,7 +69,8 @@ def _discover_matching_files(
     if source_format == SourceFormat.PARQUET:
         return [f for f in files if str(f["relpath"]).endswith(".parquet")]
     if source_format == SourceFormat.HARBOR:
-        return [f for f in files if str(f["relpath"]).endswith("task.json")]
+        # Harbor payloads arrive either as an unpacked task.json or as one package archive per task.
+        return [f for f in files if str(f["relpath"]).endswith(("task.json", ".tar.gz"))]
     if source_format == SourceFormat.CSV:
         return [f for f in files if str(f["relpath"]).endswith(".csv")]
     if source_format == SourceFormat.GENERATED:

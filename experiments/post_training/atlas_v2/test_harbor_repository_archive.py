@@ -12,9 +12,10 @@ import pytest
 from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
 from experiments.post_training.atlas_v2.adapters.source_specs import convert_rl_data_source
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
-from experiments.post_training.atlas_v2.models import RunVerb
+from experiments.post_training.atlas_v2.models import RunVerb, SourceFormat
 from experiments.post_training.atlas_v2.stages import archive as archive_module
 from experiments.post_training.atlas_v2.stages.archive import run_archive
+from experiments.post_training.atlas_v2.stages.convert import _discover_matching_files
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher, run_license_check
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -104,3 +105,17 @@ def test_a_harbor_repository_with_no_staged_packages_fails_closed(tmp_path, monk
     )
 
     assert "staged no task packages under 'tasks'" in receipt.output_ref["error"]
+
+
+def test_harbor_conversion_accepts_one_package_archive_per_task():
+    manifest = {
+        "files": [
+            {"relpath": "tasks/task_001.tar.gz"},
+            {"relpath": "task.json"},
+            {"relpath": "README.md"},
+        ]
+    }
+
+    discovered = _discover_matching_files(manifest, SourceFormat.HARBOR)
+
+    assert [entry["relpath"] for entry in discovered] == ["tasks/task_001.tar.gz", "task.json"]
