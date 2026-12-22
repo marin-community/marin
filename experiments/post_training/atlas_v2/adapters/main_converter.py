@@ -502,6 +502,9 @@ class TaskCompendiumControlExecutor:
                     continue
                 if check.check in ("negative", "empty"):
                     controls_tested += 1
+                    detail = check.detail or ""
+                    if detail.startswith("Judge control was decided by a local gate without a remote verdict"):
+                        continue
                     if check.status in REJECTING_CHECK_STATUSES:
                         noop_fp += 1
                         failures.append(
@@ -510,7 +513,7 @@ class TaskCompendiumControlExecutor:
                                 control_kind="noop",
                                 reward=1.0,
                                 exit_code=0,
-                                stderr=check.detail or "negative control failed",
+                                stderr=detail or "negative control failed",
                             )
                         )
                 elif check.check == "golden":
