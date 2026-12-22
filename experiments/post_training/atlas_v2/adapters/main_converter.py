@@ -110,6 +110,14 @@ def _ensure_lock_materialized(grader: Environment, lock_url: str) -> None:
             dst.write(lock_file.read_bytes())
 
 
+_PREBUILT_DOCKERFILE_IMAGES: dict[str, str] = {
+    # nemotron_ultra/lean.Dockerfile (LEAN_TOOLCHAIN=leanprover/lean4:v4.12.0, built at edd4c3a560)
+    "3dfd0279e4d73a91": "ghcr.io/marin-community/rollout-images@sha256:e837693d946a154e2d8d31d450f1631c1c5b288428ed0b6efcb8406938a4c834",
+    # lean/lean.Dockerfile (LEAN_TOOLCHAIN=leanprover/lean4:v4.34.1, built at ca147c474f)
+    "a3949bb04754fe61": "ghcr.io/marin-community/rollout-images@sha256:f6a9282ebf0b853e36a2509cc338126a6a8f843e8101eab28c4169033ff9badb",
+}
+
+
 def _resolve_grader_environment(grader: Environment | None) -> EnvironmentRequirements | None:
     """Resolve ConversionContext.grader_environment for both image-backed and uv-lock environments."""
     if grader is None:
@@ -123,6 +131,13 @@ def _resolve_grader_environment(grader: Environment | None) -> EnvironmentRequir
             command_semantics=CommandSemantics.LINUX_PROCESS,
             packages_lock=lock_url,
         )
+    if grader.dockerfile is not None:
+        df_prefix = hashlib.sha256(grader.dockerfile.read_bytes()).hexdigest()[:16]
+        if built_image := _PREBUILT_DOCKERFILE_IMAGES.get(df_prefix):
+            return EnvironmentRequirements(
+                docker_image=built_image,
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+            )
     return None
 
 
