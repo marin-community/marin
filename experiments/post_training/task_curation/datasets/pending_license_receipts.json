@@ -358,6 +358,33 @@
     "source_id": "Harbor:swebench-science-pi-xhigh",
     "wrapper_chain": []
   },
+  "Harbor:terminal-bench-2.0": {
+    "bundled_third_party": false,
+    "dataset_id": "DCAgent2/terminal_bench_2",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "licence_file",
+        "license_ids": [
+          "apache-2.0"
+        ],
+        "quoted_lines": [
+          "Licensed under the Apache License, Version 2.0 (the \"License\");"
+        ],
+        "restrictive_terms": false,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/DCAgent2/terminal_bench_2/blob/693231ec029249e7c91ed2e414bcc9c45d7cd879/LICENSE"
+      }
+    ],
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-22T14:59:54.587942+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "693231ec029249e7c91ed2e414bcc9c45d7cd879",
+    "source_id": "Harbor:terminal-bench-2.0",
+    "wrapper_chain": []
+  },
   "HuggingFaceBio:FineDNA/genomeqa": {
     "bundled_third_party": false,
     "dataset_id": "HuggingFaceBio/FineDNA",
