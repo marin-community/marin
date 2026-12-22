@@ -3,8 +3,15 @@
 
 """Contract tests for the CoreWeave control-plane, OpenBao, and Cloudflare Access stack."""
 
+import http.server
 import json
+import os
 import re
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
 from typing import Any
 
 import pulumi
@@ -47,7 +54,6 @@ from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_ACTIVE_SERVICE_URL,
     OPENBAO_API_TLS_CERTIFICATE_NAME,
     OPENBAO_API_TLS_SECRET_NAME,
-    OPENBAO_BACKUP_R2_SECRET_NAME,
     OPENBAO_BACKUP_SERVICE_ACCOUNT,
     OPENBAO_CW_SPOKES_MIDDLEWARE_NAME,
     OpenBaoPublicRoutes,
@@ -659,26 +665,99 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     assert vault_conn["spec"]["address"] == OPENBAO_ACTIVE_SERVICE_URL
 
     cronjob = build_raft_backup_cronjob_manifest(
-        r2_endpoint="https://example.r2.cloudflarestorage.com",
-        snapshot_s3_uri="s3://marin-na/openbao-snapshots/",
+        s3_endpoint="https://cwobject.com",
+        snapshot_s3_uri="s3://marin-us-east-02a/openbao-snapshots/",
     )
     assert cronjob["spec"]["schedule"] == "0 */6 * * *"
     pod_spec = cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     assert pod_spec["serviceAccountName"] == OPENBAO_BACKUP_SERVICE_ACCOUNT
     assert pod_spec["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
+    assert pod_spec["securityContext"]["runAsNonRoot"] is True
+    assert pod_spec["securityContext"]["runAsUser"] > 0
 
-    # Init container captures Raft snapshot and never receives R2 upload secrets.
-    init_env = {e["name"]: e for e in pod_spec["initContainers"][0]["env"]}
-    assert "AWS_ACCESS_KEY_ID" not in init_env
-    assert "AWS_SECRET_ACCESS_KEY" not in init_env
-    assert "bao operator raft snapshot save" in pod_spec["initContainers"][0]["command"][2]
+    # Credential isolation across stages: take-snapshot never mounts AWS creds,
+    # mint-s3-creds never mounts snapshots, and upload-snapshot uses only the
+    # minted credentials file (no static K8s Secret references).
+    take_snapshot, mint_s3_creds = pod_spec["initContainers"]
+    assert {m["name"] for m in take_snapshot["volumeMounts"]} == {"snapshots", "oidc-token"}
+    assert {m["name"] for m in mint_s3_creds["volumeMounts"]} == {"oidc-token", "aws-creds"}
 
-    # Upload container holds only R2 secret references and uploads to the R2 bucket path.
     upload_container = pod_spec["containers"][0]
     upload_env = {e["name"]: e for e in upload_container["env"]}
-    assert upload_env["AWS_ACCESS_KEY_ID"]["valueFrom"]["secretKeyRef"]["name"] == OPENBAO_BACKUP_R2_SECRET_NAME
-    assert upload_env["AWS_SECRET_ACCESS_KEY"]["valueFrom"]["secretKeyRef"]["name"] == OPENBAO_BACKUP_R2_SECRET_NAME
-    assert "s3://marin-na/openbao-snapshots/" in upload_container["command"][2]
+    assert upload_env["AWS_SHARED_CREDENTIALS_FILE"]["value"] == "/aws/credentials"
+    assert all("valueFrom" not in env_entry for env_entry in upload_container["env"])
+    assert {m["name"] for m in upload_container["volumeMounts"]} == {"snapshots", "aws-creds"}
+    assert "s3://marin-us-east-02a/openbao-snapshots/" in upload_container["command"][2]
+
+
+def test_raft_backup_mint_s3_creds_script_exchanges_oidc_token(tmp_path: Path) -> None:
+    """Execute the CronJob's mint-s3-creds script against a local OIDC exchange stub."""
+    cronjob = build_raft_backup_cronjob_manifest(
+        s3_endpoint="https://cwobject.com",
+        snapshot_s3_uri="s3://marin-us-east-02a/openbao-snapshots/",
+    )
+    mint_container = cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]["initContainers"][1]
+    script = mint_container["command"][2]
+
+    captured: dict[str, Any] = {}
+
+    class _ExchangeHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers["Content-Length"])
+            captured["path"] = self.path
+            captured["body"] = json.loads(self.rfile.read(length).decode("utf-8"))
+            response = json.dumps(
+                {
+                    "credentials": {
+                        "accessKeyId": "CW-TEMP-AKID",
+                        "secretKey": "CW-TEMP-SECRET",
+                        "sessionToken": "CW-TEMP-SESSION",
+                    }
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _ExchangeHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        token_file = tmp_path / "token"
+        token_file.write_text("eyJ.fake.oidc\n", encoding="utf-8")
+        creds_file = tmp_path / "credentials"
+
+        env = {
+            **os.environ,
+            "CW_OIDC_TOKEN_PATH": str(token_file),
+            "CW_OIDC_EXCHANGE_URL": f"http://127.0.0.1:{server.server_port}/v1/cwobject/temporary-credentials/oidc",
+            "CW_ORG_ID": "208261",
+            "CW_CRED_TTL": "3600",
+            "AWS_SHARED_CREDENTIALS_FILE": str(creds_file),
+        }
+        subprocess.run([sys.executable, "-c", script], env=env, check=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert captured["path"] == "/v1/cwobject/temporary-credentials/oidc"
+    assert captured["body"] == {
+        "oidcToken": "eyJ.fake.oidc",
+        "orgId": "208261",
+        "durationSeconds": 3600,
+    }
+    assert stat.S_IMODE(creds_file.stat().st_mode) == 0o600
+    assert creds_file.read_text(encoding="utf-8") == (
+        "[default]\n"
+        "aws_access_key_id = CW-TEMP-AKID\n"
+        "aws_secret_access_key = CW-TEMP-SECRET\n"
+        "aws_session_token = CW-TEMP-SESSION\n"
+    )
 
 
 @pytest.mark.parametrize(
