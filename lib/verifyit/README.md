@@ -46,6 +46,14 @@ process exit after a verdict has been written.
 `structure_closure` preserves trailing-output diagnostics separately from its first-region reward.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
 
+`verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
+violations by decoding prefixes of the sampled token IDs. It requires the `schema` extra and
+checks raw JSON submissions only when given an explicit schema. It reports EOF violations only
+when the finish reason is `stop`. SkyRL's
+`trajectory_reward_shaping.closure_compiler` charges failed trajectories through
+`loop_advantages`, with per-layer weights and one cap per trajectory. A response that passes
+after the production parser repairs it receives zero compiler penalty.
+
 The `pytest` mode scores startup and collection errors attributed to editable candidate code as failed attempts.
 `PytestSpec.candidate_modules` names modules the task asks the candidate to implement.
 Missing imports of those modules score zero, including an empty submission.
@@ -204,7 +212,10 @@ The rubric decides how the prepared answer is scored:
 - `labels`: an answer equal to one of `exact_gate_answers` scores as `exact_gate_label` without a
   model call. Otherwise `system_prompt` and `prompt_template` are filled with `{question}`,
   `{reference}` (the single entry of `references`) and `{candidate}`, and the score is the
-  `label_scores` entry for the label the judge replies with.
+  `label_scores` entry for the label the judge replies with. With `prompt_format = "json"` and no
+  `prompt_template`, the user message is instead one JSON object with `question`, `reference` and
+  `candidate` keys, plus `context` when the task has a context file, so candidate text cannot close a
+  delimiter or impersonate another field; `system_prompt` is still a template.
 - `answers` requests one JSON verdict per reference in a single reply. It scores 1 when every
   reference is matched and reports the fraction matched as `detail.partial_credit`.
 - `pairwise`: ports Arena-Hard's comparison with the single baseline answer in `references`. The

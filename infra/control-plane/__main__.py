@@ -66,6 +66,7 @@ class ControlPlaneConfig:
     iris_hub_image: str
     iris_allowed_email_domain: str
     iris_allowed_principals: tuple[str, ...]
+    marina_allowed_principals: tuple[str, ...]
     iris_allowed_idps: tuple[str, ...]
 
     @classmethod
@@ -92,6 +93,7 @@ class ControlPlaneConfig:
             iris_hub_image=cfg.get("irisHubImage") or DEFAULT_IRIS_HUB_IMAGE,
             iris_allowed_email_domain=cfg.get("irisAllowedEmailDomain") or "openathena.ai",
             iris_allowed_principals=tuple(cfg.require_object("irisAllowedPrincipals")),
+            marina_allowed_principals=tuple(cfg.require_object("marinaAllowedPrincipals")),
             iris_allowed_idps=tuple(str(idp) for idp in cfg.require_object("irisAllowedIdps")),
         )
 
@@ -163,6 +165,7 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
             traefik_target=config.traefik_target,
             iris_allowed_email_domain=config.iris_allowed_email_domain,
             iris_allowed_emails=iris_access_emails(config.kube_context, config.iris_allowed_principals),
+            marina_allowed_emails=iris_access_emails(config.kube_context, config.marina_allowed_principals),
             iris_allowed_idps=config.iris_allowed_idps,
             enable_dns_cutover=config.enable_dns_cutover,
             enable_grafana_cutover=config.enable_grafana_cutover,

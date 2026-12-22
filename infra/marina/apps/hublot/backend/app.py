@@ -74,6 +74,7 @@ ARCHIVE_STARTUP_WINDOW_MS = 20 * MINUTE_MS
 INDEX_WAIT = 20
 MAX_ROLLOUT_ID_LENGTH = 1024
 MAX_ROLLOUT_PAGE_SIZE = 100
+BUFFER_PAGE_SIZE = 2048
 MAX_SAFE_INTEGER = 2**53 - 1
 # Finelog reserves negative sequence numbers for migrated telemetry.
 MIN_SEQ = -(2**63)
@@ -387,6 +388,14 @@ def _phase_cursor(value: str, visible: Window) -> tuple[int, int]:
     raise RunError(400, "Use Hublot's next phase cursor to continue reading the timeline.")
 
 
+def _trim_page(rows: list[dict[str, Any]], size: int) -> tuple[int, int] | None:
+    """Drop the extra row and return the last included row's cursor when more follow."""
+    if len(rows) <= size:
+        return None
+    rows.pop()
+    return rows[-1]["timestamp_ms"], rows[-1]["seq"]
+
+
 def _read_telemetry(
     read: ReadRows, execution: Execution, visible: Window, card: str | None, after: tuple[int, int] | None = None
 ) -> TelemetryRead:
@@ -412,13 +421,10 @@ def _read_telemetry(
             continue
         if len(samples) > remaining:
             raise _window_too_large()
-        if len(samples) < limit:
-            rows.extend(samples)
-            return TelemetryRead(rows)
-        samples.pop()
+        after = _trim_page(samples, limit - 1)
         rows.extend(samples)
-        last = samples[-1]
-        after = (last["timestamp_ms"], last["seq"])
+        if after is None:
+            return TelemetryRead(rows)
         if card == queries.PHASES_VIEW:
             return TelemetryRead(rows, f"{after[0]}:{after[1]}")
     raise _window_too_large()
@@ -908,6 +914,27 @@ def hublot_api(
                 },
                 headers=NO_STORE,
             )
+
+    @api.get("/buffer")
+    def get_buffer(
+        run: str = "",
+        start: str | None = Query(None, alias="from"),
+        end: str | None = Query(None, alias="to"),
+        cursor: str | None = None,
+    ) -> JSONResponse:
+        execution, visible = _metrics_scope(run, start, end, None, run_archive)
+        after = _phase_cursor(cursor, visible) if cursor is not None else None
+        with finelog_reader() as read:
+            page = read(queries.buffer_sql(execution, visible, BUFFER_PAGE_SIZE + 1, after), BUFFER_PAGE_SIZE + 1)
+        following = _trim_page(page, BUFFER_PAGE_SIZE)
+        return _window_response(
+            {
+                "rows": [row["body_json"] for row in page if not row["ended"]],
+                "through": page[-1]["timestamp_ms"] if page else None,
+                "next": f"{following[0]}:{following[1]}" if following else None,
+                "ended": any(row["ended"] for row in page),
+            }
+        )
 
     @api.get("/window")
     def get_window(
