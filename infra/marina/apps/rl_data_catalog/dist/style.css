@@ -142,3 +142,8 @@ dialog h2 { font-size: 23px; margin: 26px 0 12px; overflow-wrap: anywhere; }
   dialog { padding: 22px; }
   .field { grid-template-columns: 125px 1fr; gap: 12px; }
 }
+.duplicate-toggle { padding: 0 6px 0 0; min-width: 1.2em; }
+.duplicate-marker { color: var(--muted); margin-right: 6px; }
+tr.duplicate-member td { background: #fbfcfb; }
+tr.duplicate-member td:first-child { padding-left: 42px; }
+tr.duplicate-member .source-name { font-weight: 500; }

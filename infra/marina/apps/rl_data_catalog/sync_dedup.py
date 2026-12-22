@@ -4,11 +4,12 @@
 """Load one verified cross-source dedup snapshot into the served catalog database.
 
 The catalog reports unique task counts only for a load whose dedup snapshot it
-holds. This command verifies a snapshot against the digest recorded in its own
-manifest and an expected digest, cross-checks its totals against the per-source
-rows, and stores the result for one load. Every statement also runs on a local
-SQLite copy, so the same command proves itself against a throwaway database
-before it touches the served catalog.
+holds, and folds subset or near-subset sources under the canonical parent the
+duplicate map elected. This command verifies a snapshot against the digest
+recorded in its own manifest and an expected digest, cross-checks its totals
+against the per-source rows, and stores the result for one load. Every statement
+also runs on a local SQLite copy, so the same command proves itself against a
+throwaway database before it touches the served catalog.
 
     uv run python -m infra.marina.apps.rl_data_catalog.sync_dedup \
         --dsn "$ATLAS_DSN" --load-id "$LOAD_ID" \
@@ -25,11 +26,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from typing import Any
 
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from sqlalchemy import create_engine
+from taskcompendium.source_fingerprints import (
+    CollapsedSource,
+    SourceContainment,
+    collapse_contained_sources,
+)
 
+from .server.collapse import apply_collapse_schema, collapse_counts, collapse_members, load_collapse_groups
 from .server.dedup import DedupTotals, SourceDedupCounts, apply_dedup_schema, load_dedup_snapshot
 
 LOGGER = logging.getLogger(__name__)
@@ -46,10 +54,12 @@ TOTAL_COLUMN: dict[str, str] = {
 
 @dataclass(frozen=True)
 class DedupSnapshot:
-    """One verified snapshot: the totals and every per-source row."""
+    """One verified snapshot: the totals, every per-source row, and the sources the map collapses."""
 
     totals: DedupTotals
     source_stats: tuple[SourceDedupCounts, ...]
+    containments: tuple[SourceContainment, ...]
+    collapsed: tuple[CollapsedSource, ...]
 
 
 def _file_sha256(path: StoragePath) -> str:
@@ -63,6 +73,35 @@ def _file_sha256(path: StoragePath) -> str:
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
+
+
+def read_duplicate_owners(path: StoragePath) -> dict[str, dict[str, int]]:
+    """Count each source's duplicate tasks by the canonical source that already holds them.
+
+    Args:
+        path: The snapshot's ``duplicate_map.parquet``.
+
+    Returns:
+        Every member source's duplicate tasks keyed by canonical owner source id.
+
+    Raises:
+        ValueError: The map carries no rows or lacks a column the map contract requires.
+    """
+    with path.open("rb") as f:
+        table = pq.read_table(f, columns=["member_source_id", "canonical_source_id", "is_canonical"])
+    _require(table.num_rows > 0, f"{path} has no rows")
+    members = table.filter(pc.invert(pc.fill_null(table["is_canonical"], False)))
+    grouped = (
+        members.select(["member_source_id", "canonical_source_id"])
+        .group_by(["member_source_id", "canonical_source_id"])
+        .aggregate([("canonical_source_id", "count")])
+    )
+    owners: dict[str, dict[str, int]] = {}
+    for row in grouped.to_pylist():
+        member = str(row["member_source_id"])
+        owner = str(row["canonical_source_id"])
+        owners.setdefault(member, {})[owner] = int(row["canonical_source_id_count"])
+    return owners
 
 
 def read_snapshot(prefix: str, expected_sha256: str) -> DedupSnapshot:
@@ -110,16 +149,34 @@ def read_snapshot(prefix: str, expected_sha256: str) -> DedupSnapshot:
             measured == getattr(totals, total),
             f"manifest {total} is {getattr(totals, total)}, but source_stats.parquet sums to {measured}",
         )
-    return DedupSnapshot(totals=totals, source_stats=source_stats)
+    owners = read_duplicate_owners(base / "duplicate_map.parquet")
+    containments = tuple(
+        SourceContainment(
+            source_id=row.source_id,
+            raw_task_count=row.raw_task_count,
+            duplicate_owner_counts=owners.get(row.source_id, {}),
+        )
+        for row in source_stats
+    )
+    return DedupSnapshot(
+        totals=totals,
+        source_stats=source_stats,
+        containments=containments,
+        collapsed=collapse_contained_sources(containments),
+    )
 
 
 def sync(snapshot: DedupSnapshot, *, dsn: str, load_id: str, dry_run: bool) -> dict[str, Any]:
     """Store one verified snapshot for ``load_id``; with ``dry_run`` prove the database accepts it."""
     engine = create_engine(dsn)
+    summary: dict[str, Any] = {}
     try:
         with engine.begin() as connection:
             apply_dedup_schema(connection)
+            apply_collapse_schema(connection)
             load_dedup_snapshot(connection, load_id=load_id, totals=snapshot.totals, source_stats=snapshot.source_stats)
+            load_collapse_groups(connection, collapse_members(snapshot.collapsed))
+            summary = collapse_counts(connection)
             if dry_run:
                 connection.rollback()
     finally:
@@ -130,6 +187,8 @@ def sync(snapshot: DedupSnapshot, *, dsn: str, load_id: str, dry_run: bool) -> d
         "sources": len(snapshot.source_stats),
         **{name: getattr(snapshot.totals, name) for name in TOTAL_COLUMN},
         "dedup_map_uri": snapshot.totals.duplicate_map_uri,
+        "collapsed_sources": summary["collapsed"],
+        "duplicate_groups": summary["groups"],
     }
 
 

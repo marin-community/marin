@@ -6,6 +6,7 @@ const useLabels = {train: 'Training', eval: 'Evaluation', unprocessed: 'Not proc
 const oracleValidationLabels = {executed: 'Oracle executed', verifier_executed: 'Verifier executed', skipped: 'Skipped'};
 const columns = [['display_name', 'Source'], ['examples', 'Examples'], ['use', 'Use'], ['quality', 'Quality'], ['independent', 'Independent QC'], ['daytona', 'Daytona safe'], ['area', 'Top curriculum area']];
 const state = {sources: [], sort: 'examples', direction: -1, daytonaSnapshotLimit: null};
+const expandedGroups = new Set();
 
 function grade(row) {
   return row.assessment.status === 'complete' ? row.assessment.admitted.grade : 'unassessed';
@@ -38,6 +39,26 @@ function curriculumLink(row, area) {
   if (area) { params.set('subject_id', area.subject_id); params.set('parent_id', area.node_id); }
   return `curriculum.html#${params}`;
 }
+// A source the duplicate map folded keeps its own row, nested under the canonical parent that covers it.
+function folded(rows) {
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const groups = new Map();
+  for (const row of rows) {
+    const group = row.duplicate_group;
+    if (!group || !byId.has(group.canonical_source_id)) continue;
+    if (!groups.has(group.group_id)) groups.set(group.group_id, {row: byId.get(group.canonical_source_id), members: []});
+    if (row.id !== group.canonical_source_id) groups.get(group.group_id).members.push(row);
+  }
+  const grouped = new Map([...groups.values()].map(entry => [entry.row.id, entry]));
+  for (const entry of grouped.values()) {
+    entry.members.sort((a, b) => (overlap(b) ?? 0) - (overlap(a) ?? 0));
+  }
+  const nested = new Set([...grouped.values()].flatMap(entry => entry.members.map(member => member.id)));
+  return rows.filter(row => !nested.has(row.id)).map(row => grouped.get(row.id) || {row, members: []});
+}
+function overlap(row) {
+  return row.duplicate_group?.members.find(member => member.source_id === row.id)?.overlap_with_canonical;
+}
 function render() {
   const headings = columns.map(([key, title]) => {
     const th = node('th'), button = node('button', title);
@@ -53,12 +74,37 @@ function render() {
   });
   $('headers').replaceChildren(...headings);
   const rows = filtered();
-  $('rows').replaceChildren(...rows.map(row => {
-    const tr = node('tr'); tr.dataset.sourceId = row.id;
+  const entries = folded(rows);
+  let displayed = 0;
+  $('rows').replaceChildren(...entries.flatMap(({row, members}) => {
+    const groupId = row.duplicate_group?.group_id;
+    const open = groupId && expandedGroups.has(groupId);
+    displayed += 1 + (open ? members.length : 0);
+    return [sourceRow(row, members), ...(open ? members.map(member => sourceRow(member, [], row)) : [])];
+  }));
+  $('empty').hidden = rows.length > 0;
+  const nested = rows.length - entries.length;
+  $('visible-count').textContent = `${number.format(displayed)} displayed sources` +
+    (nested ? ` · ${number.format(nested)} duplicate/subset members folded` : '') +
+    ` · ${number.format(state.sources.length)} in the catalog`;
+}
+function sourceRow(row, members = [], parent = null) {
+    const tr = node('tr', undefined, parent ? 'duplicate-member' : ''); tr.dataset.sourceId = row.id;
     const name = node('td');
+    if (members.length) {
+      const groupId = row.duplicate_group.group_id, open = expandedGroups.has(groupId);
+      const toggle = node('button', open ? '▾' : '▸', 'text-button duplicate-toggle');
+      toggle.type = 'button';
+      toggle.title = `${members.length} duplicate/subset member${members.length === 1 ? '' : 's'}`;
+      toggle.setAttribute('aria-expanded', String(Boolean(open)));
+      toggle.setAttribute('aria-label', `${open ? 'Collapse' : 'Expand'} duplicates and subsets of ${row.display_name}`);
+      toggle.addEventListener('click', () => { if (open) expandedGroups.delete(groupId); else expandedGroups.add(groupId); render(); });
+      name.append(toggle);
+    }
+    if (parent) name.append(node('span', '↳', 'duplicate-marker'));
     const open = node('button', row.display_name, 'source-name');
     open.title = row.display_name; open.addEventListener('click', () => details(row));
-    name.append(open, node('span', row.origin, 'source-subtitle'));
+    name.append(open, node('span', parent ? `duplicate of ${parent.display_name}` : row.origin, 'source-subtitle'));
     const examples = node('td', row.coverage ? number.format(row.coverage.example_count) : '—', 'num');
     if (row.coverage && row.coverage.basis === 'declared') {
       examples.title = 'Declared examples in the pinned release; no curriculum placement';
@@ -102,9 +148,6 @@ function render() {
       area.append(anchor);
     } else area.append(node('span', '—', 'muted'));
     tr.append(name, examples, use, quality, independent, daytona, area); return tr;
-  }));
-  $('empty').hidden = rows.length > 0;
-  $('visible-count').textContent = `${number.format(rows.length)} of ${number.format(state.sources.length)} sources`;
 }
 function details(row) {
   $('detail-name').textContent = row.display_name; $('detail-notes').textContent = row.notes;
@@ -116,6 +159,7 @@ function details(row) {
     ['Daytona safe', daytonaLabels[row.daytona_safety]],
     ['Top curriculum area', row.coverage?.top_area?.name],
     ['Input rows', row.task_count ?? 'not measured'], ['Source ID', row.id], ['Dataset revision', row.dataset_revision],
+    ['Duplicate group', row.duplicate_group && `${row.duplicate_group.group_id} · canonical ${row.duplicate_group.canonical_source_id}`],
     ['Pipeline', row.pipeline?.name], ['Curation', row.curation?.status],
     ['Assessment model', row.assessment.model?.model], ['Assessment note', row.assessment.reason],
     ['Admission counts', row.curation?.admission_counts], ['Control status', controls?.status], ['Control counts', controls?.counts],
