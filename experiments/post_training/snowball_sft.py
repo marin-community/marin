@@ -298,7 +298,9 @@ PACKED_SNOWBALL_262K_16NODE = SFTPreset("packed-snowball-262k-16node", PACKED_SN
 # scale, optimizer and update count and ports only the placement: the local-expert mesh shards
 # context inside each node and data across the 16 nodes, so seq_per_device is 262,144 / 8 =
 # 32,768 as in the Packed Snowball run.
-LCE_RESOURCES = replace(PACKED_SNOWBALL_RESOURCES, regions=("RNO2A",), target_cluster="cw-rno2a")
+# Pinned to the rno2a region; the coordinator runs there and dispatches the training child to the
+# same controller, the way the Packed Snowball preset does.
+LCE_RESOURCES = replace(PACKED_SNOWBALL_RESOURCES, regions=("RNO2A",))
 LCE_SEQ_LEN = 262_144
 LCE_BATCH_SIZE = 256
 LCE_STEPS = 1_000
