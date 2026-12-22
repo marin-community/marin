@@ -18,8 +18,9 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REVISION = "05bbaf03bac608e804efc86c5f8bf99844f2d197"
 SCORER_REVISION = "39d2bde61e426f93e4bc00c0255fc1d839f859e6"
-# Atlas v49 tracks only these Cascade-2 subsets.
-ATLAS_V49_SUBSETS = ("IF-RL", "SWE-RL")
+# The Cascade-2 subsets the Atlas serves: the agentic pair, plus the two mixed
+# subsets whose supported components share this module's verifier contracts.
+ATLAS_V49_SUBSETS = ("IF-RL", "SWE-RL", "MOPD", "multi-domain-RL")
 SUPPORTED_AGENTS = (MCQA_AGENT, STRUCTURED_OUTPUTS_AGENT, MATH_AGENT)
 RUBRIC = """
 Assess the full public conversation against the original hidden scoring contract. Check missing inputs,
