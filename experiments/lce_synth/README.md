@@ -16,7 +16,7 @@ manifests.
 | `structure_queries` | latent structure queries over relations | reachability, closure size, set intersection, set difference |
 
 The component-C weights and band budgets are policy in `build.py` (`FAMILY_WEIGHTS`, `BAND_TOKENS`)
-and mirror MIX-PROPOSAL §3 and §5.3. Counting, ordering and structure answers are integers, booleans
+and mirror the LCE mix proposal (marin-logbooks#162). Counting, ordering and structure answers are integers, booleans
 or short id lists; every answer stops.
 
 ## Guarantees

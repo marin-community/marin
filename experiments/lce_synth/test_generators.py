@@ -81,8 +81,8 @@ def test_answers_are_derivable_from_the_serialized_manifest(family: str, subfami
 
 def test_doc_qa_fills_its_budget_from_a_pool_of_short_excerpts() -> None:
     counter = WhitespaceCounter()
-    # One long excerpt plus many short ones: a needed-count taken from the first
-    # excerpt (the old approach) falls far short of the budget.
+    # One long excerpt plus many short ones: a count taken from one excerpt's
+    # length would fall far short of the budget.
     excerpts = [NaturalExcerpt(doc_id="doc-long", text=" ".join(["word"] * 2_000), tokens=2_000)]
     excerpts.extend(
         NaturalExcerpt(doc_id=f"doc-{index}", text=" ".join(["word"] * 100), tokens=100) for index in range(40)

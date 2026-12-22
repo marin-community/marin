@@ -60,9 +60,10 @@ PREVIEW_COUNT = 3
 # Two samples count as the same record when the question and this answer prefix match.
 DUPLICATE_ANSWER_PREFIX = 96
 
-# Component C of the LCE mix: 30B tokens at the family weights chosen in
-# MIX-PROPOSAL §5.3, split across the curriculum's four length bands (§3).
-# These are policy, not measurement: change them only with a recorded decision.
+# Component C of the LCE mix: 30B tokens at the family weights chosen in the
+# LCE mix proposal (marin-logbooks#162, component C), split across that
+# curriculum's four length bands. These are policy, not measurement: change them
+# only with a recorded decision.
 FAMILY_WEIGHTS: dict[str, float] = {
     "instance_recall": 0.40,
     "state_tracking": 0.15,
@@ -86,6 +87,16 @@ CHUNK_TOKENS = 32_000_000
 STATS_SUFFIX = ".stats.json"
 
 
+def bucket_label(target_tokens: int) -> str:
+    """The short length label used in paths, names and manifests, e.g. ``65536 -> "64k"``."""
+    return f"{target_tokens // 1024}k"
+
+
+def cell_name(family: str, target_tokens: int) -> str:
+    """The ``family-bucket`` label a cell, its chunks and its directory share."""
+    return f"{family}-{bucket_label(target_tokens)}"
+
+
 @dataclass(frozen=True)
 class ShardTask:
     """One chunk of a ``(family, target length)`` cell: what a worker builds and writes."""
@@ -99,7 +110,7 @@ class ShardTask:
 
     @property
     def name(self) -> str:
-        return f"{self.family}-{self.target_tokens // 1024}k"
+        return cell_name(self.family, self.target_tokens)
 
     @property
     def chunk_name(self) -> str:
@@ -116,7 +127,7 @@ class CellPlan:
 
     @property
     def name(self) -> str:
-        return f"{self.family}-{self.target_tokens // 1024}k"
+        return cell_name(self.family, self.target_tokens)
 
     @property
     def planned_tokens(self) -> int:
@@ -471,7 +482,7 @@ def _stats(
 
 def shard_directory(output_prefix: str, task: ShardTask) -> str:
     """The cell directory a chunk writes into."""
-    return prefix_join(output_prefix, f"data/{task.family}/{task.target_tokens // 1024}k")
+    return prefix_join(output_prefix, f"data/{task.family}/{bucket_label(task.target_tokens)}")
 
 
 def shard_path(output_prefix: str, task: ShardTask, split: str) -> str:
@@ -502,7 +513,16 @@ def write_shard(result: ShardResult, output_prefix: str) -> str:
     return target
 
 
-def load_stats(output_prefix: str, task: ShardTask, split: str) -> tuple[ShardStats, str, str] | None:
+@dataclass(frozen=True)
+class StoredChunk:
+    """A finished chunk read back from its stats sidecar."""
+
+    stats: ShardStats
+    preview: str
+    file: str
+
+
+def load_stats(output_prefix: str, task: ShardTask, split: str) -> StoredChunk | None:
     """The stored stats, preview and parquet path for a finished chunk, if any."""
     marker = stats_path(output_prefix, task, split)
     if not StoragePath(marker).exists():
@@ -511,7 +531,7 @@ def load_stats(output_prefix: str, task: ShardTask, split: str) -> tuple[ShardSt
     parquet = stored["file"]
     if not StoragePath(parquet).exists():
         return None
-    return _stats_from_dict(stored["stats"]), stored["preview"], parquet
+    return StoredChunk(stats=_stats_from_dict(stored["stats"]), preview=stored["preview"], file=parquet)
 
 
 def _stats_from_dict(stored: dict[str, Any]) -> ShardStats:
@@ -595,7 +615,7 @@ class CellManifest:
 
     @property
     def name(self) -> str:
-        return f"{self.family}-{self.target_tokens // 1024}k"
+        return cell_name(self.family, self.target_tokens)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2, sort_keys=True)

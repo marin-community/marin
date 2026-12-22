@@ -34,9 +34,9 @@ HERO_DATA_PATHS = "experiments/datakit/hero_data_paths.json"
 DEFAULT_MARIN_PREFIX = "s3://marin-us-east-02a/marin"
 # Ranked by measured long-token supply (logbooks/162-lce-mix-natural).
 DEFAULT_HAYSTACK_SOURCES = ("institutional_books", "sec-edgar", "ghalogs/public", "dolma4pdfs")
-# The 256k band draws its haystack from Longmino's long buckets (MIX-PROPOSAL §5.3
-# addendum): at that length a sample should be built from documents that are
-# themselves long, not from a book re-split at paragraph boundaries.
+# The 256k band draws its haystack from Longmino's long buckets (the LCE mix
+# proposal's addendum): at that length a sample should be built from documents
+# that are themselves long, not from a book re-split at paragraph boundaries.
 LONGMINO_MARIN_VERSION = "2026.12.19"
 LONGMINO_LONG_BUCKETS = ("256k-512k", "512k-1M")
 LONGMINO_MIN_TARGET_TOKENS = 262_144

@@ -61,11 +61,11 @@ class NaturalPool:
         self.source = source
 
     def fill(self, rng: random.Random, *, budget_tokens: int) -> list[NaturalExcerpt]:
-        """Excerpts totalling at least ``budget_tokens``, without repeats while the pool allows.
+        """Excerpts totalling at least ``budget_tokens``, drawn without replacement.
 
-        The excerpt count is derived from the budget, not from one excerpt's length:
-        pools mix paragraphs from a few hundred to a couple of thousand tokens, and a
-        count taken from one sample of them can fall far short of the budget.
+        The pool is reshuffled and drawn again when the budget needs more excerpts
+        than the pool holds, so a pool of short paragraphs still fills a long
+        document and a pool of long ones does not overshoot the count.
         """
         if budget_tokens <= 0:
             raise ValueError("budget_tokens must be positive")

@@ -33,7 +33,6 @@ class Verification:
 
     answer_tokens: int
     flattened_tokens: int
-    span_hits: int
 
 
 def verify_sample(plan: SamplePlan, counter: TokenCounter, *, token_ids: Sequence[int] | None = None) -> Verification:
@@ -90,7 +89,6 @@ def verify_sample(plan: SamplePlan, counter: TokenCounter, *, token_ids: Sequenc
     return Verification(
         answer_tokens=answer_tokens,
         flattened_tokens=counter.count(text) if token_ids is None else len(token_ids),
-        span_hits=span_hits,
     )
 
 

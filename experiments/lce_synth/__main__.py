@@ -54,7 +54,6 @@ RUN_MANIFEST = "SUMMARY.json"
 CELL_MANIFEST = "manifest.json"
 PLAN_SMOKE = "smoke"
 PLAN_COMPONENT_C = "component-c"
-DUPLICATE_ANSWER_PREFIX = 96
 
 
 def _configure_storage(prefix: str) -> None:
@@ -144,7 +143,7 @@ def _run_name(args: argparse.Namespace, tasks: Sequence[build.ShardTask]) -> str
     targets = sorted({task.target_tokens for task in tasks})
     if len(targets) != 1:
         raise ValueError("a component-c job spans one length band; pass --run-name for a multi-band run")
-    return f"band-{targets[0] // 1024}k"
+    return f"band-{build.bucket_label(targets[0])}"
 
 
 def _load_checker(args: argparse.Namespace, decon_prefix: str) -> decon.DeconChecker | None:
@@ -213,13 +212,12 @@ def _collect_stored(prefix: str, tasks: Sequence[build.ShardTask], split: str) -
     """Load the chunks a previous attempt already finished."""
     done = Completed()
     for task in tasks:
-        loaded = build.load_stats(prefix, task, split)
-        if loaded is None:
+        stored = build.load_stats(prefix, task, split)
+        if stored is None:
             continue
-        stats, preview, parquet = loaded
-        done.stats.append(stats)
-        done.files[stats.chunk] = parquet
-        done.previews.append(preview)
+        done.stats.append(stored.stats)
+        done.files[stored.stats.chunk] = stored.file
+        done.previews.append(stored.preview)
         done.resumed += 1
     return done
 
@@ -269,42 +267,80 @@ def run_generate(args: argparse.Namespace) -> None:
         planned_tokens=run.planned_tokens,
         git_sha=git_sha,
     )
+    summary = build.summary_json(
+        stats,
+        extra=_run_metadata(
+            args,
+            prefix=prefix,
+            run_name=run_name,
+            run=run,
+            git_sha=git_sha,
+            natural_source=natural_source,
+            decon_prefix=decon_prefix,
+            resumed=completed.resumed,
+            manifests=manifests,
+        ),
+    )
+    run_prefix = _write_run_outputs(prefix, run_name, manifests, completed, summary)
+    print(summary)
+    print(render_summary_markdown(manifests))
+    logger.info("wrote cell manifests, %s/%s and previews under %s", run_prefix, SUMMARY_JSON, prefix)
+
+
+def _run_metadata(
+    args: argparse.Namespace,
+    *,
+    prefix: str,
+    run_name: str,
+    run: PlannedRun,
+    git_sha: str,
+    natural_source: str,
+    decon_prefix: str,
+    resumed: int,
+    manifests: Sequence[build.CellManifest],
+) -> dict:
+    """The job-level record: plan policy, provenance, and what this attempt did."""
+    return {
+        "version": prefix.rsplit("/", 1)[-1],
+        "run_name": run_name,
+        "plan": args.plan,
+        "family_weights": build.FAMILY_WEIGHTS if args.plan == PLAN_COMPONENT_C else {},
+        "band_tokens": dict(build.BAND_TOKENS) if args.plan == PLAN_COMPONENT_C else {},
+        "chunk_tokens": args.chunk_tokens,
+        "seed": args.seed,
+        "generated_at": dt.datetime.now(dt.UTC).isoformat(),
+        "tokenizer": MARIN_TOKENIZER,
+        "vocab_version": vocab.VOCAB_VERSION,
+        "generator_git_sha": git_sha,
+        "haystack_source": natural_source or GENERATED_HAYSTACK.provider,
+        "haystack_sources": list(_haystack_sources(args, run.tasks)),
+        "decon_source_prefix": decon_prefix,
+        "chunks_resumed": resumed,
+        "cells": [manifest.name for manifest in manifests],
+    }
+
+
+def _write_run_outputs(
+    prefix: str,
+    run_name: str,
+    manifests: Sequence[build.CellManifest],
+    completed: Completed,
+    summary: str,
+) -> str:
+    """Write each cell manifest and this job's summary, table and previews."""
     for manifest in manifests:
         build.write_text(
             prefix,
-            f"cells/{manifest.family}/{manifest.target_tokens // 1024}k/{CELL_MANIFEST}",
+            f"cells/{manifest.family}/{build.bucket_label(manifest.target_tokens)}/{CELL_MANIFEST}",
             manifest.to_json(),
         )
-    summary = build.summary_json(
-        stats,
-        extra={
-            "version": prefix.rsplit("/", 1)[-1],
-            "run_name": run_name,
-            "plan": args.plan,
-            "family_weights": build.FAMILY_WEIGHTS if args.plan == PLAN_COMPONENT_C else {},
-            "band_tokens": dict(build.BAND_TOKENS) if args.plan == PLAN_COMPONENT_C else {},
-            "chunk_tokens": args.chunk_tokens,
-            "seed": args.seed,
-            "generated_at": dt.datetime.now(dt.UTC).isoformat(),
-            "tokenizer": MARIN_TOKENIZER,
-            "vocab_version": vocab.VOCAB_VERSION,
-            "generator_git_sha": git_sha,
-            "haystack_source": natural_source or GENERATED_HAYSTACK.provider,
-            "haystack_sources": list(_haystack_sources(args, run.tasks)),
-            "decon_source_prefix": decon_prefix,
-            "chunks_resumed": completed.resumed,
-            "cells": [manifest.name for manifest in manifests],
-        },
-    )
     run_prefix = f"runs/{run_name}"
     build.write_text(prefix, f"{run_prefix}/{SUMMARY_JSON}", summary)
     build.write_text(prefix, f"{run_prefix}/{SUMMARY_MARKDOWN}", render_summary_markdown(manifests))
     build.write_text(
         prefix, f"{run_prefix}/{PREVIEWS_MARKDOWN}", "\n\n".join(_one_preview_per_cell(manifests, completed))
     )
-    print(summary)
-    print(render_summary_markdown(manifests))
-    logger.info("wrote cell manifests, %s/%s and previews under %s", run_prefix, SUMMARY_JSON, prefix)
+    return run_prefix
 
 
 def _one_preview_per_cell(manifests: Sequence[build.CellManifest], completed: Completed) -> list[str]:
@@ -401,7 +437,7 @@ def _scan_columns(cells: Sequence[build.CellManifest]) -> CellMeasurements:
                     duplicate_ids += 1
                 seen_ids.add(sample_id)
                 digest = hashlib.blake2b(
-                    (question + "\x00" + answer[:DUPLICATE_ANSWER_PREFIX]).encode(), digest_size=16
+                    (question + "\x00" + answer[: build.DUPLICATE_ANSWER_PREFIX]).encode(), digest_size=16
                 ).digest()
                 if digest in seen:
                     duplicates[cell.name] = duplicates.get(cell.name, 0) + 1
@@ -452,7 +488,7 @@ class CellSummary:
 
     @property
     def name(self) -> str:
-        return f"{self.family}-{self.target_tokens // 1024}k"
+        return build.cell_name(self.family, self.target_tokens)
 
 
 @dataclass(frozen=True)
