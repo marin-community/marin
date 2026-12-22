@@ -8,7 +8,6 @@ use xxhash_rust::xxh3;
 #[pyclass(eq, eq_int, from_py_object)]
 pub enum HashAlgorithm {
     Blake2b,
-    Blake3,
     Xxh3_128,
     Xxh3_64,
 }
@@ -23,7 +22,6 @@ impl HashAlgorithm {
                 hasher.update(input);
                 hex::encode(hasher.finalize())
             }
-            HashAlgorithm::Blake3 => hex::encode(blake3::hash(input).as_bytes()),
             HashAlgorithm::Xxh3_128 => format!("{:032x}", xxh3::xxh3_128(input)),
             HashAlgorithm::Xxh3_64 => format!("{:016x}", xxh3::xxh3_64(input)),
         }
@@ -35,12 +33,6 @@ pub fn hash_blake2(text: &[u8]) -> Vec<u8> {
     let mut hasher = Blake2b512::new();
     hasher.update(text);
     hasher.finalize().to_vec()
-}
-
-#[pyfunction]
-pub fn hash_blake3(text: &[u8]) -> [u8; 32] {
-    // Dereference to copy the bytes from the helper struct into a pure array
-    *blake3::hash(text).as_bytes()
 }
 
 #[pyfunction]
