@@ -65,7 +65,7 @@ def evidence_records(data: bytes) -> tuple[list[EvidenceRecord], Counter]:
     context = ConversionContext({}, None)
     records: list[EvidenceRecord] = []
     rejected: Counter = Counter()
-    for index, line in enumerate(data.decode().splitlines()):
+    for index, line in enumerate(data.splitlines()):
         raw = json.loads(line)
         source = row_source(recipe, f"{declaration.FILE}:{index}")
         row = RawRow(id=row_task_id(recipe, source), source=source, data=raw)
@@ -87,7 +87,7 @@ def evidence_records(data: bytes) -> tuple[list[EvidenceRecord], Counter]:
             EvidenceRecord(
                 task_id=task.id,
                 row=row.source.row,
-                row_sha256=file_sha256(line.encode()),
+                row_sha256=file_sha256(line),
                 options=spec.options,
                 expected=spec.expected,
                 difficulty=raw.get("task_difficulty_qwen3_32b_avg_8"),
