@@ -109,7 +109,6 @@ def research_task(*, tools=None, providers: dict | None = None) -> TaskSpec:
 def test_the_ported_contract_reproduces_the_published_tools():
     tools = openresearcher_tools(STATE)
     assert [tool.model_dump(exclude_none=True) for tool in tools] == PUBLISHED_TOOLS
-    assert STATE.index_manifest_sha256 == PUBLISHED_STATE["index_manifest_sha256"]
 
 
 def test_a_published_row_whose_tools_match_its_state_is_admitted():

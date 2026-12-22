@@ -7,6 +7,9 @@ A task declares ``openresearcher-bm25:v1`` and pins the implementation, corpus, 
 manifest of the corpus its actor image serves. The image contains the frozen Lucene index and the
 tool runtime; the requirement's initial state only names them, so every environment byte stays in
 the pinned image and no retrieval request leaves the task machine.
+
+``search`` returns ranked hits with a docid, a score and a snippet bounded by the state's snippet
+budget; ``get_document`` returns one complete document by docid.
 """
 
 from typing import Literal
@@ -14,7 +17,6 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from taskcompendium.models import FunctionDefinition, ProviderRequirement
-from taskcompendium.offline_search import offline_search_tools
 
 OPENRESEARCHER_ACTION_INTERFACE = "openresearcher-bm25:v1"
 OPENRESEARCHER_MODULE = "openresearcher.tool"
@@ -42,4 +44,30 @@ def openresearcher_state(requirement: ProviderRequirement) -> OpenResearcherStat
 
 
 def openresearcher_tools(state: OpenResearcherState) -> tuple[FunctionDefinition, ...]:
-    return offline_search_tools(state)
+    """The corpus's ``search`` tool, and ``get_document`` when the state advertises it."""
+    search = FunctionDefinition(
+        name="search",
+        description=f"Perform a search on a knowledge source. Returns top-{state.top_k} hits with docid, score, "
+        "and snippet. The snippet contains the document's contents (may be truncated based on token limits).",
+        parameters={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    )
+    if not state.include_get_document:
+        return (search,)
+    return (
+        search,
+        FunctionDefinition(
+            name="get_document",
+            description="Retrieve a full document by its docid.",
+            parameters={
+                "type": "object",
+                "properties": {"docid": {"type": "string"}},
+                "required": ["docid"],
+                "additionalProperties": False,
+            },
+        ),
+    )

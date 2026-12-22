@@ -60,7 +60,5 @@ the corpus and index must stay in the region that holds them.
 
 ## Sandbox constraints
 
-The 55.19 GB full-index snapshot exceeds DATA Daytona's 20 GB account maximum, so these tasks need a
-backend that accepts the full image; the full-index actor passed image-local provider QA in an Iris
-gVisor sandbox on `cw-rno2a`. A provider request costs one JVM and index open per tool call, which is
-the price of keeping the index inside the actor rather than on the rollout host.
+These tasks pin the full-index image, so they need a backend that accepts it as a snapshot and can
+serve a tool call from inside the actor machine.
