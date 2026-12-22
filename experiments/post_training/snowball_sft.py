@@ -341,12 +341,12 @@ _LCE_START_MODEL = PreparedModel(
     model=SnowballConfig(moe_implementation="sonic", moe_capacity_factor=None),
     eos_token_ids=LLAMA3_CHAT_EOS_TOKEN_IDS,
 )
-# The long-context mixture, published as a trainable LmDataConfig manifest whose tokenizer is the
-# Marin tokenizer the mixture's caches were built with.
+# The long-context mixture at a fixed 262,144 tokens: its four-stage band curriculum collapsed into
+# one weight vector, so a band's share is set by document sampling instead of sequence length.
 LCE_MIX_PREFIX = "s3://marin-us-east-02a/marin/lcemix/mix/2026.12.22"
 LCE_MIX = PreparedData(
     ArtifactStep.adopt("documents/lce-mix-natural/262k", "2026.12.22", LCE_MIX_PREFIX, read_only=True),
-    "data.json",
+    "data-262k.json",
     marin_tokenizer,
 )
 
