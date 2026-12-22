@@ -7,6 +7,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
+from skyrl_train.inference_engines.response_topk import CHAT_TOPK_WIDTH_KEY, CHOICE_TOPK_KEY, ResponseTopK
 from skyrl_train.trajectory_runners.routed_experts import normalize_routed_experts
 
 
@@ -92,3 +93,46 @@ async def test_chat_completion_retry_keeps_exact_ids_and_optional_routes(capture
             normalize_routed_experts(choice["routed_experts"], response["prompt_token_ids"], choice["token_ids"]),
             [[[2]], [[3]], [[4]]],
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_width", [2, 1])
+async def test_chat_completion_retry_joins_candidates_from_both_requests(second_width):
+    """A weight sync can abort a response; the continuation must extend the same candidate rows."""
+
+    def reply(prompt, tokens, finish, first_id, width):
+        ids = np.arange(first_id, first_id + len(tokens) * width, dtype=np.int32).reshape(-1, width)
+        return {
+            "prompt_token_ids": prompt,
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": "x"},
+                    "finish_reason": finish,
+                    "token_ids": tokens,
+                    CHOICE_TOPK_KEY: ResponseTopK([-1.0 * token for token in tokens], ids, -ids.astype(np.float32)),
+                }
+            ],
+            "usage": {"prompt_tokens": len(prompt), "completion_tokens": len(tokens), "total_tokens": 0},
+        }
+
+    class Engine:
+        def __init__(self):
+            self.widths = []
+            self.replies = [reply([1], [11, 12], "abort", 20, 2), reply([1, 11, 12], [13], "stop", 30, second_width)]
+
+        async def chat_completion(self, request):
+            self.widths.append(request.get(CHAT_TOPK_WIDTH_KEY))
+            return self.replies.pop(0)
+
+    engine = Engine()
+    client = InferenceEngineClient([engine], object(), _make_min_cfg())
+    request = {"json": {"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 3}, CHAT_TOPK_WIDTH_KEY: 2}
+    if second_width != 2:
+        with pytest.raises(ValueError, match="incomplete across chat retries"):
+            await client.chat_completion(request)
+        return
+    captured = (await client.chat_completion(request))["choices"][0][CHOICE_TOPK_KEY]
+    assert engine.widths == [2, 2]
+    assert captured.sampled_logprobs == [-11.0, -12.0, -13.0]
+    np.testing.assert_array_equal(captured.topk_indices, [[20, 21], [22, 23], [30, 31]])
+    np.testing.assert_array_equal(captured.topk_logprobs, [[-20, -21], [-22, -23], [-30, -31]])

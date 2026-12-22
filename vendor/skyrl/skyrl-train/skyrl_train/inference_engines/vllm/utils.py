@@ -122,8 +122,26 @@ def ensure_token_ids_in_sse_chunk(sse_chunk: str) -> str:
     return sse_chunk
 
 
+def response_sampling_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Use flat storage for natural response top-K only.
+
+    Leave rescoring requests alone. They rely on the first prompt logprob
+    being None and on explicit token IDs staying in request order.
+    """
+    result = dict(params)
+    if (params.get("logprobs") or 0) > 0 and all(
+        params.get(key) is None for key in ("prompt_logprobs", "prompt_logprob_token_ids", "logprob_token_ids")
+    ):
+        result.setdefault("flat_logprobs", True)
+    return result
+
+
 def apply_openai_sampling(
-    body: Mapping[str, Any], sampling_params: Mapping[str, Any], validate_rollout_logprob_sampling: bool
+    body: Mapping[str, Any],
+    sampling_params: Mapping[str, Any],
+    validate_rollout_logprob_sampling: bool,
+    *,
+    capture_width: int | None = None,
 ) -> dict[str, Any]:
     """Return a request with sampling defaults and validated training probabilities."""
     defaults = {
@@ -138,7 +156,9 @@ def apply_openai_sampling(
             resolved_body[key] = value
     # Completion logprobs=0 requests sampled-token probabilities; False disables chat logprobs.
     logprobs = resolved_body.get("logprobs")
-    if validate_rollout_logprob_sampling and logprobs is not None and logprobs is not False:
+    if validate_rollout_logprob_sampling and (
+        capture_width is not None or (logprobs is not None and logprobs is not False)
+    ):
         validate_behavior_logprob_sampling(resolved_body)
         if resolved_body["temperature"] != defaults["temperature"]:
             raise ValueError("Behavior-logprob request temperature must match the configured training temperature")

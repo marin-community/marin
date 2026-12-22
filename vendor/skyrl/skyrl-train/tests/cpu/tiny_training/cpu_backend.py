@@ -11,6 +11,7 @@ import os
 import time
 from typing import Any, NamedTuple
 
+import numpy as np
 import torch
 import torch.distributed as dist
 from marinskyrl.runtime_options import POLICY_MODEL_ID
@@ -26,6 +27,7 @@ from skyrl_train.inference_engines.base import (
 )
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from skyrl_train.inference_engines.policy_steps import PolicyStepStamps
+from skyrl_train.inference_engines.response_topk import CHAT_TOPK_WIDTH_KEY, CHOICE_TOPK_KEY, ResponseTopK
 from skyrl_train.inference_engines.vllm.stats import (
     IntervalReadMode,
     VLLMCumulativeStats,
@@ -447,11 +449,12 @@ class CPUInferenceEngine(InferenceEngineInterface):
         prompt = body.get(EXACT_PROMPT_TOKEN_IDS_KEY)
         if prompt is None:
             prompt = (await self.tokenize({"json": {**body, "add_generation_prompt": True}}))["tokens"]
+        top_k = request_payload.get(CHAT_TOPK_WIDTH_KEY)
         sampling = {
             "temperature": body.get("temperature", 1.0),
             "max_tokens": body["max_completion_tokens"],
-            # vLLM's chat route takes a flag and a candidate count; the engine takes one count, 0 for sampled scores only.
-            "logprobs": body.get("top_logprobs", 0) if body.get("logprobs") else None,
+            # Numeric capture asks for K candidates; the public flag asks for sampled scores only.
+            "logprobs": top_k if top_k is not None else 0 if body.get("logprobs") else None,
             **{key: body[key] for key in (*NEUTRAL_SAMPLING_PARAMS, "min_tokens", "stop", "ignore_eos") if key in body},
         }
         result = await self.generate(
@@ -463,14 +466,13 @@ class CPUInferenceEngine(InferenceEngineInterface):
         )
         tokens = result["response_ids"][0]
         logprobs = result["response_logprobs"]
-        heads = [
-            [{"token": f"token_id:{token}", "logprob": score} for token, score in zip(ids, scores, strict=True)]
-            for ids, scores in zip(
-                result.get("student_topk_indices", [[[]] * len(tokens)])[0],
-                result.get("behavior_topk_logprobs", [[[]] * len(tokens)])[0],
-                strict=True,
+        capture = {}
+        if top_k is not None:
+            capture[CHOICE_TOPK_KEY] = ResponseTopK(
+                logprobs[0],
+                np.asarray(result["student_topk_indices"][0], dtype=np.int32).reshape(-1, top_k),
+                np.asarray(result["behavior_topk_logprobs"][0], dtype=np.float32).reshape(-1, top_k),
             )
-        ]
         return {
             "id": request_payload.get("headers", {}).get("x-request-id", "cpu-completion"),
             "object": "chat.completion",
@@ -483,13 +485,14 @@ class CPUInferenceEngine(InferenceEngineInterface):
                     CHOICE_POLICY_STEPS_KEY: result["response_policy_steps"][0],
                     "finish_reason": result["stop_reasons"][0],
                     "logprobs": None
-                    if logprobs is None
+                    if logprobs is None or top_k is not None
                     else {
                         "content": [
-                            {"token": self.tokenizer.decode([token]), "logprob": score, "top_logprobs": head}
-                            for token, score, head in zip(tokens, logprobs[0], heads, strict=True)
+                            {"token": self.tokenizer.decode([token]), "logprob": score, "top_logprobs": []}
+                            for token, score in zip(tokens, logprobs[0], strict=True)
                         ]
                     },
+                    **capture,
                 }
             ],
             "usage": {
