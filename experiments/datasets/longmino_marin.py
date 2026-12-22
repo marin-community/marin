@@ -22,11 +22,12 @@ LONGMINO_RAW_VERSION = "2026.06.28"
 LONGMINO_MARIN_VERSION = "2026.12.19"
 LONGMINO_LONG_BUCKETS = ("64k-128k", "128k-256k", "256k-512k", "512k-1M", "1M+")
 
-# The 1M+ bucket holds single documents of up to millions of tokens, which exceed the default
-# tokenize worker footprint (10 GiB, 16,384 buffered records). It needs a larger worker and a much
-# smaller flush batch; the shorter buckets keep the defaults they were first built with.
-HUGE_DOCUMENT_WORKER = ResourceConfig(ram="48g", disk="20g")
-HUGE_DOCUMENT_BATCH = 128
+# The 1M+ bucket holds single documents of millions of tokens (measured mean 1.75M tokens/doc). The
+# default tokenize worker (10 GiB, 16,384-record flush batch) buffers ~200M tokens and is OOM-killed,
+# so this bucket needs a larger worker and a flush batch small enough that a handful of huge documents
+# fit in memory. Documents are tokenized whole: nothing is truncated or dropped.
+HUGE_DOCUMENT_WORKER = ResourceConfig(ram="32g", disk="20g")
+HUGE_DOCUMENT_BATCH = 8
 HUGE_DOCUMENT_BUCKETS = frozenset({"1M+"})
 
 

@@ -151,6 +151,25 @@ def cell_length_stats(store: str, cells: Sequence[tuple[int, int, str, int]], th
     return {name: stats.model_dump() for name, stats in measured.items()}
 
 
+def _resolve_cache_path(prefix: str, path: str) -> str:
+    """Resolve a tokenized cache directory, tolerating a fingerprint suffix and the split subdir."""
+    resolved = path if "://" in path else prefix_join(prefix, path)
+    if not StoragePath(resolved).exists():
+        parent, _, version = resolved.rstrip("/").rpartition("/")
+        if parent:
+            candidates = sorted(
+                str(entry).rstrip("/")
+                for entry in StoragePath(parent).ls()
+                if str(entry).split("/")[-1].startswith(f"{version}_")
+            )
+            if len(candidates) == 1:
+                resolved = candidates[0]
+    train = prefix_join(resolved, "train")
+    if StoragePath(train).exists():
+        return train
+    return resolved
+
+
 def named_cache_length_stats(
     caches: Sequence[tuple[str, str]], thresholds: Sequence[int]
 ) -> dict[str, dict]:
@@ -317,9 +336,9 @@ def _markdown_table_cells(cells: dict, thresholds: Sequence[int]) -> str:
     ]
     for name in sorted(cells):
         row = cells[name]
+        above_counts = {int(threshold): count for threshold, count in row["tokens_above"].items()}
         above = " | ".join(
-            f"{row['tokens_above'][str(t)] / 1e9:.1f}B ({row['tokens_above'][str(t)] / row['total_tokens']:.2%})"
-            for t in thresholds
+            f"{above_counts[t] / 1e9:.1f}B ({above_counts[t] / row['total_tokens']:.2%})" for t in thresholds
         )
         lines.append(f"| {name} | {row['num_documents']:,} | {row['total_tokens'] / 1e9:.1f}B | {above} |")
     return "\n".join(lines)
@@ -372,7 +391,7 @@ def write_outputs(output_prefix: str, name: str, payload: dict, summary: str) ->
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("probe", "cells", "sources"))
+    parser.add_argument("mode", choices=("probe", "cells", "caches", "sources"))
     parser.add_argument("--store", default=DEFAULT_STORE)
     parser.add_argument("--prefix", default="s3://marin-us-east-02a/marin")
     parser.add_argument("--output-prefix", default="s3://marin-us-east-02a/marin/lcemix/inventory/2026.12.19")
@@ -430,9 +449,10 @@ def main() -> None:
 
     if args.mode == "caches":
         cases = json.loads(StoragePath(args.cases).read_text())
-        caches = [(name, path if "://" in path else prefix_join(args.prefix, path)) for name, path in cases.items()]
+        caches = [(name, _resolve_cache_path(args.prefix, path)) for name, path in cases.items()]
         buckets = named_cache_length_stats(caches, thresholds)
-        payload = {"chunk_rows": DOCUMENT_CHUNK_ROWS, "buckets": buckets, "cases": args.cases}
+        payload = {"chunk_rows": DOCUMENT_CHUNK_ROWS, "buckets": buckets, "cases": args.cases,
+                   "resolved_paths": dict(caches)}
         summary = "\n".join(
             [
                 "# Long-token supply of named tokenized caches",
