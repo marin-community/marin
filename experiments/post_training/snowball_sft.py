@@ -31,7 +31,6 @@ from experiments.sft.launcher import (
     HFModel,
     ModelSource,
     PreparedData,
-    PreparedModel,
     SFTPreset,
     SFTSpec,
     main,
@@ -304,7 +303,9 @@ LCE_RESOURCES = replace(PACKED_SNOWBALL_RESOURCES, regions=("RNO2A",))
 LCE_SEQ_LEN = 262_144
 LCE_BATCH_SIZE = 256
 LCE_STEPS = 1_000
-LCE_START_STEP = 156_000
+# The run continues the existing 262K extension: step 157,000 to 158,000. Issue #8977's own arm
+# extended the 65K cooldown from step 156,000; those weights are GCS-only (#13741).
+LCE_START_STEP = 157_000
 
 # The extension joins the 65K cooldown's schedule at its last learning rate, 5% of the source
 # peak (0.005281 * 0.05 = 0.000264), and decays linearly to 1% of that peak (0.0000528) over the
@@ -313,10 +314,10 @@ LCE_LR = 0.000264
 LCE_MIN_LR_RATIO = 0.2
 # The May Recipe ties the MuonH and AdamH rates at 13/3.
 LCE_ADAMH_RATIO = 13.0 / 3.0
-# epsilon = epsilon_coeff * sqrt(tokens / tokens_per_batch), with the heuristic's token count for
-# the resumed run (157,000 steps) and 256 x 262,144 tokens per batch.
+# epsilon = epsilon_coeff * sqrt(tokens / tokens_per_batch), with the #8977 schedule's token count
+# (its extension ran through step 157,000, where this run starts) and 256 x 262,144 tokens per
+# batch. The schedule stays pinned to that anchor so this run keeps the recipe's value.
 _LCE_EPSILON_COEFF = 9.676e-18
-_LCE_TOTAL_STEPS = LCE_START_STEP + LCE_STEPS
 _LCE_OPTIMIZER = GrugMoeMuonHConfig(
     learning_rate=LCE_LR,
     adam_lr=LCE_LR / LCE_ADAMH_RATIO,
@@ -324,23 +325,23 @@ _LCE_OPTIMIZER = GrugMoeMuonHConfig(
     warmup=0.0,
     lr_schedule="linear",
     beta1=0.9062,
-    epsilon=_LCE_EPSILON_COEFF * math.sqrt(_LCE_TOTAL_STEPS),
+    epsilon=_LCE_EPSILON_COEFF * math.sqrt(LCE_START_STEP),
     max_grad_norm=None,
 )
-# 4 permanent checkpoints (156,250 / 156,500 / 156,750 / 157,000), matching the run's eval cadence.
+# 4 permanent checkpoints over the run, matching the #8977 cadence.
 LCE_CHECKPOINTER = CheckpointerConfig(
     save_interval=timedelta(minutes=60),
     keep=[{"every": 250}],
     keep_last_temporary_checkpoints=1,
 )
-# The extension resumes a 65K checkpoint at 262,144 tokens with qk_mult 1.75. An HF init takes its
-# architecture from the checkpoint, so the run states those two fields explicitly; without them a
-# 65K export rejects a 262,144-token train_seq_len.
+# The extension trains at 262,144 tokens with qk_mult 1.75. An HF init takes its architecture from
+# the checkpoint, so the run states both fields: they are already the starting export's values, and
+# they let the preset resume a 65K checkpoint unchanged.
 LCE_ARCH = SnowballArchOverride(qk_mult=1.75, max_seq_len=LCE_SEQ_LEN)
-LCE_START_EXPORT = "s3://marin-rno2a/marin/models/snowball-67b-a2b-base-262k-qk175-step156000-export"
-_LCE_START_MODEL = PreparedModel(
-    step=ArtifactStep.adopt("models/snowball-lce-step156000", "2026.12.22", LCE_START_EXPORT, read_only=True),
+LCE_START_MODEL = HFModel(
+    model_ref=f"{HF_MODEL}@{HF_REVISION}",
     model=SnowballConfig(moe_implementation="sonic", moe_capacity_factor=None, hf_arch_override=LCE_ARCH),
+    tokenizer_path=SFT_MIX_TOKENIZER,
     eos_token_ids=LLAMA3_CHAT_EOS_TOKEN_IDS,
 )
 # The long-context mixture at a fixed 262,144 tokens: its four-stage band curriculum collapsed into
@@ -388,27 +389,20 @@ def snowball_lce_spec(
 LCE_MIX_262K_16NODE = SFTPreset(
     "snowball-lce-mix-262k-16node",
     snowball_lce_spec(
-        _LCE_START_MODEL,
+        LCE_START_MODEL,
         LCE_MIX,
         name="checkpoints/snowball/snowball-lce-mix-262k-16node",
         version="2026.12.22.1",
     ),
     LCE_RESOURCES,
 )
-# Full-shape protocol smoke over Packed Snowball's 262K mixture, initialized from the 157K
-# extension export because step 156,000 is not published. It exercises the geometry, precision,
-# optimizer and schedule, not the extension itself.
+# Full-shape protocol smoke over Packed Snowball's 262K mixture: three updates at 262,144 tokens,
+# which exercises the geometry, precision, optimizer and schedule rather than the mixture.
 LCE_SMOKE_STEPS = 3
-_LCE_SMOKE_MODEL = HFModel(
-    model_ref=f"{HF_MODEL}@{HF_REVISION}",
-    model=SnowballConfig(moe_implementation="sonic", moe_capacity_factor=None),
-    tokenizer_path=SFT_MIX_TOKENIZER,
-    eos_token_ids=LLAMA3_CHAT_EOS_TOKEN_IDS,
-)
 SNOWBALL_LCE_SMOKE = SFTPreset(
     "snowball-lce-smoke-262k-16node",
     snowball_lce_spec(
-        _LCE_SMOKE_MODEL,
+        LCE_START_MODEL,
         PreparedData(_PACKED_SNOWBALL_DATA, "data.json", SFT_MIX_TOKENIZER),
         name="checkpoints/snowball/snowball-lce-smoke-262k-16node",
         version="2026.12.22.1",
