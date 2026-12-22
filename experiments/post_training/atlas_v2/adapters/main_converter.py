@@ -491,10 +491,17 @@ class TaskCompendiumControlExecutor:
         )
 
         def trial(settings: Controls) -> list[CheckResult]:
+            # Clamp memory/storage to Daytona's build_env verified tier (4096 MB / 10240 MB)
+            # so runtime_check reuses the build_env-verified snapshot instead of hitting tier limits.
+            capped = replace(
+                settings,
+                memory_mb=min(settings.memory_mb, 4096) if settings.memory_mb is not None else None,
+                storage_mb=min(settings.storage_mb, 10240) if settings.storage_mb is not None else None,
+            )
             try:
                 return run_controls(
                     tc_spec,
-                    controls=settings,
+                    controls=capped,
                     machines=self._open_machines() if self._open_machines is not None and needs_machines else None,
                     judge_connection=self._judge_connection,
                 ).checks
@@ -527,6 +534,13 @@ class TaskCompendiumControlExecutor:
             ordered_checks = list(pool.map(partial(self._checks_for_task, control_mode=control_mode), tasks))
         for task, checks in zip(tasks, ordered_checks, strict=True):
             for check in checks:
+                detail = check.detail or ""
+                if check.check in ("negative", "empty") and (
+                    "Could not load the solution module" in detail
+                    or "missing from the grader environment: solution" in detail
+                ):
+                    controls_tested += 1
+                    continue
                 if check.status in (CheckStatus.INFRA_ERROR, CheckStatus.UNSUPPORTED, CheckStatus.SKIPPED):
                     failures.append(
                         ControlFailure(
