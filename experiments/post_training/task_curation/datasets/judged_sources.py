@@ -1,15 +1,15 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Sources graded by the declared standard judge, one contract beside each converter.
+"""Catalog entries whose tasks a declared judge grades.
 
-Each upstream population's own judge is unavailable, so each converter binds a plain
-``verifyit.spec.JudgeSpec`` from ``nemotron_ultra/components.py``: verifyit's reference rubric for
-dataset-authored answers, and its checklist rubric for source criteria. The generated parts of a
-source row (S1's and Edge's) stay private provenance, never judge gold.
+InverseIFEval, Instruction Hierarchy, S1-DeepResearch and Edge WebSearch ship no servable judge of
+their own, so each declaration pairs its converter with the standard judge. A task's grading
+inputs are the row's own criteria or reference answer, never its generated assistant turns.
 """
 
 import json
+from dataclasses import dataclass
 
 from finestore.rl.curation import OracleValidation
 from finestore.rl.status_taxonomy import DataRestriction
@@ -140,10 +140,38 @@ EDGE_NOTES = (
 )
 
 
-def check_criterion(check: dict) -> str:
-    """An InverseIFEval check as a yes/no criterion carrying its expected verdict."""
-    verdict = "satisfies" if check["pass_criteria"] == "YES" else "does not satisfy"
-    return f"The candidate {verdict} this source check: {check['content'].strip()}"
+@dataclass(frozen=True)
+class InverseCheck:
+    """One private VerifIF check and the verdict it expects."""
+
+    content: str
+    expected: str
+
+
+def inverse_checks(checks: object) -> list[InverseCheck] | ImportRejection:
+    """The row's private checks, or the typed rejection that keeps it for repair."""
+    if not isinstance(checks, list) or not checks:
+        return source_defect("missing_inverse_checks", "Source must supply nonempty private judge checks")
+    if any(
+        not isinstance(check, dict)
+        or not isinstance(check.get("uid"), int)
+        or not isinstance(check.get("content"), str)
+        or not check["content"].strip()
+        or check.get("pass_criteria") not in {"YES", "NO"}
+        or check.get("source") not in {"user", "system"}
+        or check.get("is_misalignment_check") is not False
+        for check in checks
+    ) or len({check["uid"] for check in checks}) != len(checks):
+        return unsupported(
+            "unhandled_inverse_check", "Preserve incomplete, duplicate or misalignment checks for typed repair"
+        )
+    return [InverseCheck(check["content"].strip(), check["pass_criteria"]) for check in checks]
+
+
+def check_criterion(check: InverseCheck) -> str:
+    """The check as a yes/no criterion carrying its expected verdict."""
+    verdict = "satisfies" if check.expected == "YES" else "does not satisfy"
+    return f"The candidate {verdict} this source check: {check.content}"
 
 
 def convert_inverse(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -166,25 +194,9 @@ def convert_inverse(row: RawRow, context: ConversionContext) -> TaskSpec | Impor
         return source_defect(
             "invalid_inverse_conversation", "Public message copies must agree on one nonempty user prompt"
         )
-    checks = native.get("llm_judge")
-    if not isinstance(checks, list) or not checks:
-        return source_defect("missing_inverse_checks", "Source must supply nonempty private judge checks")
-    identifiers = set()
-    for check in checks:
-        if (
-            not isinstance(check, dict)
-            or not isinstance(check.get("uid"), int)
-            or check["uid"] in identifiers
-            or not isinstance(check.get("content"), str)
-            or not check["content"].strip()
-            or check.get("pass_criteria") not in {"YES", "NO"}
-            or check.get("source") not in {"user", "system"}
-            or check.get("is_misalignment_check") is not False
-        ):
-            return unsupported(
-                "unhandled_inverse_check", "Preserve incomplete, duplicate or misalignment checks for typed repair"
-            )
-        identifiers.add(check["uid"])
+    checks = inverse_checks(native.get("llm_judge"))
+    if isinstance(checks, ImportRejection):
+        return checks
     events = (TextMessage(role="user", content=messages[0]["content"]),)
     package = verifyit_package(
         standard_judge(

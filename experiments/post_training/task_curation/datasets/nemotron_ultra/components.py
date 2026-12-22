@@ -1372,8 +1372,6 @@ def _source(blend: str, path: str) -> RlDataSource:
 
 @dataclass(frozen=True)
 class Standalone:
-    """A standalone Nvidia dataset that grades with one blend component's converter."""
-
     recipe: str
     dataset: str
     revision: str
