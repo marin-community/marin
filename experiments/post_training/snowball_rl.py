@@ -64,6 +64,7 @@ MODEL_REVISION = "fe666478454e79fe6027a0bab0388d9abd68f51a"
 MODEL_URI = "s3://marin-us-east-02a/models/open-athena--Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
 EVAL_REPLY_TOKENS = 8192
 _RENO_CLUSTER = "cw-rno2a"
+_INTERACTIVE_PRIORITY = "interactive"
 _DEFAULT_TASKS = task_set_ref("snowball-100k")
 _DEFAULT_EVAL_LITE = task_set_ref("eval-lite", "eval_lite")
 
@@ -188,7 +189,7 @@ P40 = Layout(
     gpu_variant="H100",
     host_cpu=32,
     host_disk="2TB",
-    priority="interactive",
+    priority=_INTERACTIVE_PRIORITY,
     coordinator_timeout_hours=72,
     job_timeout_seconds=12 * 3600,
 )
@@ -443,7 +444,7 @@ _ABLATION_LAYOUT = replace(
     name="h100x112",
     workload=Training(_ABLATION_PLAN),
     host_cpu=120,
-    priority="interactive",
+    priority=_INTERACTIVE_PRIORITY,
 )
 _ABLATION_ROLLOUT_WORKERS = sections.RolloutWorkers(
     num_workers=16,
@@ -485,7 +486,7 @@ _TRAIN_MEDIUM_AGENTIC = replace(
             _AGENTIC_LAYOUT,
             name="h100x88",
             workload=Training(replace(_AGENTIC_PLAN, num_inference_engines=1)),
-            priority="interactive",
+            priority=_INTERACTIVE_PRIORITY,
         ),
     ),
 )

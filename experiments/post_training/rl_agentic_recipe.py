@@ -83,7 +83,7 @@ def agentic_limits(
     )
 
 
-# The rollout timeout default: one 30-minute attempt is the only clock, including grading.
+# The rollout timeout default: each 30-minute trial attempt is the only clock, including grading.
 ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT = 1800
 ROLLOUT_DEFAULT_STALL_TIMEOUT = 3600
 ROLLOUT_DEFAULT_LIMITS = agentic_limits(

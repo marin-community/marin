@@ -4,7 +4,7 @@
 """Run reinforcement learning from the production Mochi SFT export."""
 
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -348,19 +348,29 @@ _BIG_MOCHI_BATCH_MIX = BatchMix(
 )
 
 
+@dataclass(frozen=True)
+class _CalibforgeSession:
+    total_turn_timeout: int
+    attempt_timeout: int
+
+
 def _mochi_agentic_preset(
     core: Preset,
     *,
     name: str,
     limits: RecipePatch,
-    calibforge_session: dict[str, int] | None = None,
+    calibforge_session: _CalibforgeSession | None = None,
 ) -> Preset:
     base = agentic_preset(core, name=name, limits=limits)
     turn_limit = base.recipe.config.context_budget.max_turns
     task_spec: dict[str, object] = {}
     if calibforge_session is not None:
         task_spec["by_dataset"] = {
-            "smartie-calibforge-rebuilt": {"max_turns": turn_limit, **calibforge_session},
+            "smartie-calibforge-rebuilt": {
+                "max_turns": turn_limit,
+                "total_turn_timeout": calibforge_session.total_turn_timeout,
+                "attempt_timeout": calibforge_session.attempt_timeout,
+            },
         }
     task_spec.update(
         {
@@ -413,7 +423,7 @@ _BIG_MOCHI = _mochi_agentic_preset(
     _BIG_MOCHI_CORE,
     name=_BIG_MOCHI_CORE.name,
     limits=_AGENTIC_LIMITS,
-    calibforge_session={"total_turn_timeout": 45 * 60, "attempt_timeout": 60 * 60},
+    calibforge_session=_CalibforgeSession(total_turn_timeout=45 * 60, attempt_timeout=60 * 60),
 )
 
 _RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"

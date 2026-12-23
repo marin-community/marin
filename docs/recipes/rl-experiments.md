@@ -46,7 +46,7 @@ A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-chec
 | `train-long-3rack` | One-turn training with dedicated racks for training and inference. | 48 nodes × 4 GB200s, three racks | CPU plan only |
 | `train-long-agentic` | Mixed training and held-out evaluation with a single-rack allocation. | 15 nodes × 4 GB200s, one rack | CPU plan only |
 | `train-long-agentic-3rack` | Mixed training and held-out evaluation across three racks. | 48 nodes × 4 GB200s, three racks | CPU plan only |
-| `rl-ablations-mochi-default` | Big Mochi with no step deadlines and one 30-minute attempt per trial. | 48 nodes × 4 GB200s, three racks | CPU plan only |
+| `rl-ablations-mochi-default` | Big Mochi with no step deadlines and a 30-minute deadline on each trial attempt. | 48 nodes × 4 GB200s, three racks | CPU plan only |
 
 Mochi saves no checkpoint or HF export by default. Scheduled evaluation scores the live policy.
 Enable checkpointing if you need to resume. The default Mochi run path is under the cluster's
