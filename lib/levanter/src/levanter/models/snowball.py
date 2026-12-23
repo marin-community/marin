@@ -22,6 +22,7 @@ guards against drift.
 import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, Literal, NamedTuple, Optional, Type, cast
 
 import equinox as eqx
@@ -975,6 +976,12 @@ class SnowballTransformer(eqx.Module):
 # --- LmHeadModel adapter -----------------------------------------------------------------------
 
 
+class _DecodeMode(StrEnum):
+    SCAN = "scan"
+    UNROLL = "unroll"
+    SPLIT_CACHE = "split_cache"
+
+
 class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[SnowballConfig]):
     """Levanter ``LmHeadModel`` boundary over the array-first Snowball transformer.
 
@@ -985,8 +992,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     transformer: SnowballTransformer
     _config: SnowballConfig = eqx.field(static=True)
     _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
-    _unroll_decode: bool = eqx.field(static=True, default=False)
-    _split_decode_cache: bool = eqx.field(static=True, default=False)
+    _decode_mode: _DecodeMode = eqx.field(static=True, default=_DecodeMode.SCAN)
 
     def with_paged_attention(self, implementation: PagedAttentionImplementation) -> "SnowballLMHeadModel":
         """Select the attention backend for cache-based generation."""
@@ -994,11 +1000,13 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     def with_unrolled_decode(self) -> "SnowballLMHeadModel":
         """Return a model that unrolls its layer loop during token decode."""
-        return dataclasses.replace(self, _unroll_decode=True)
+        if self._decode_mode is _DecodeMode.SPLIT_CACHE:
+            return self
+        return dataclasses.replace(self, _decode_mode=_DecodeMode.UNROLL)
 
     def with_split_decode_cache(self) -> "SnowballLMHeadModel":
         """Keep one KV buffer per layer for unrolled token decode."""
-        return dataclasses.replace(self, _unroll_decode=True, _split_decode_cache=True)
+        return dataclasses.replace(self, _decode_mode=_DecodeMode.SPLIT_CACHE)
 
     @property
     def config(self) -> SnowballConfig:
@@ -1163,7 +1171,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         # Interleaved K/V heads stay adjacent within each tensor-parallel shard.
         stacked = hax.named(reshard(stacked.array, _STACKED_CACHE_SHARDING), stacked.axes)
         cache = StackedKvPageCache(stacked)
-        return _split_layer_cache(cache) if self._split_decode_cache else cache
+        return _split_layer_cache(cache) if self._decode_mode is _DecodeMode.SPLIT_CACHE else cache
 
     @named_call
     def decode(
@@ -1217,7 +1225,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                 hidden, cache, batch_info, pos_ids.array, use_long, token_valid, implementation=self._paged_attention
             )
 
-        unroll = self._unroll_decode and batch_info.is_decode
+        unroll = self._decode_mode is not _DecodeMode.SCAN and batch_info.is_decode
         if isinstance(kv_cache, ListCache) and unroll:
             layers = []
             for layer_index, (block, cache) in enumerate(zip(self.transformer.blocks, kv_cache, strict=True)):
