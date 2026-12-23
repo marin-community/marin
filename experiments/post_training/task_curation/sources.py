@@ -46,6 +46,7 @@ from experiments.post_training.task_curation.datasets.lean import numina as lean
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
+from experiments.post_training.task_curation.datasets.nibbling import exact_math as nibbling_exact_math
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
 from experiments.post_training.task_curation.datasets.skyrl import ifeval as skyrl_ifeval
@@ -139,6 +140,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *pdbthink_rl.sources(),
         *nemo_tool_calls.sources(),
         *campaign_releases.sources(),
+        *nibbling_exact_math.sources(),
         *judged_sources.sources(),
         *unconverted.sources(),
     ]

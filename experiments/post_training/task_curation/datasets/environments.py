@@ -154,11 +154,15 @@ CURRICULUM_EASY_GRADER_PACKAGES = replace(
 )
 """A separate grader lock preserves the environment identity of the other sources."""
 
+NIBBLING_EXACT_MATH_GRADER = Environment(requirements=("sympy==1.14.0",))
+"""The only dependency of the Nibbling exact-math verifier, at the version its package pins."""
+
 BUILDABLE_ENVIRONMENTS = (
     GRADER_PACKAGES,
     COMPILER_GRADER_PACKAGES,
     LEAN_GRADER_PACKAGES,
     LEAN_KERNEL_GRADER_PACKAGES,
     CURRICULUM_EASY_GRADER_PACKAGES,
+    NIBBLING_EXACT_MATH_GRADER,
 )
 """Explicit environment registrations for the images build CLI."""
