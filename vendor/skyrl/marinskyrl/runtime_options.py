@@ -4,15 +4,57 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlparse
 
 from shellbox.deployment import ShellboxConfig
 from skyrlrecipe.declared import shellbox_options
 
 
+IRIS_SCHEME = "iris"
+
+
 @dataclass(frozen=True)
-class RemoteJudgeSettings:
+class JudgeEndpoint:
+    """One judge server and the environment variable that holds its key.
+
+    ``base_url`` is an HTTP URL, or ``iris:///<endpoint name>`` for a server registered with the job's own cluster.
+    Workers look up an Iris name for each batch, so they follow a server that restarts at a new address.
+    """
+
     base_url: str
     api_key_env: str
+
+    def __post_init__(self) -> None:
+        if self.iris_endpoint is None and not self.external_host:
+            raise ValueError("A remote judge base_url must contain a hostname, or name an endpoint as iris:///<name>")
+
+    @property
+    def iris_endpoint(self) -> str | None:
+        url = urlparse(self.base_url)
+        return url.path if url.scheme == IRIS_SCHEME and not url.netloc and url.path.strip("/") else None
+
+    @property
+    def external_host(self) -> str | None:
+        url = urlparse(self.base_url)
+        return None if url.scheme == IRIS_SCHEME else url.hostname
+
+
+@dataclass(frozen=True)
+class RemoteJudgeSettings:
+    """The judge server for each judge model that a run's tasks name."""
+
+    default: JudgeEndpoint
+    by_model: Mapping[str, JudgeEndpoint]
+
+    @classmethod
+    def from_config(cls, config: Mapping[str, Any]) -> "RemoteJudgeSettings":
+        fields = dict(config)
+        by_model = fields.pop("by_model", None) or {}
+        return cls(JudgeEndpoint(**fields), {model: JudgeEndpoint(**entry) for model, entry in by_model.items()})
+
+    @property
+    def endpoints(self) -> tuple[JudgeEndpoint, ...]:
+        return (self.default, *self.by_model.values())
 
 
 def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, ShellboxConfig]:

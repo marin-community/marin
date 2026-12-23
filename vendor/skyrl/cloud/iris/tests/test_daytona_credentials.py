@@ -103,7 +103,11 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
             "factory_order": ["daytona"],
             "daytona": {"api_key_env": "TRAIN_TEST_KEY"},
             "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_TEST_KEY"}},
-            "remote_judge": {"base_url": "https://api.together.ai/v1", "api_key_env": "JUDGE_TEST_KEY"},
+            "remote_judge": {
+                "base_url": "https://api.together.ai/v1",
+                "api_key_env": "JUDGE_TEST_KEY",
+                "by_model": {"lab/judge": {"base_url": "iris:///serve/judge", "api_key_env": "CLUSTER_JUDGE_TEST_KEY"}},
+            },
         }
     }
     config_path = tmp_path / "launch.yaml"
@@ -111,6 +115,7 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     monkeypatch.setenv("TRAIN_TEST_KEY", "train-test")
     monkeypatch.setenv("EVAL_TEST_KEY", "eval-test")
     monkeypatch.setenv("JUDGE_TEST_KEY", "judge-test")
+    monkeypatch.setenv("CLUSTER_JUDGE_TEST_KEY", "cluster-judge-test")
     submitted = {}
 
     def submit(**kwargs):
