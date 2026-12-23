@@ -33,6 +33,7 @@ from taskcompendium.models import (
     BaseAnswerFormat,
     Boxed,
     ConversationEvent,
+    ConversationTranscript,
     FinalAction,
     FunctionDefinition,
     GradingAttempt,
@@ -47,6 +48,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
     TextSubmission,
+    ToolCallArgument,
     VerifyitGrader,
     format_conversation,
     verifyit_spec,
@@ -214,6 +216,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
         case PlainText(instruction=instruction):
             return instruction or "Give your answer as plain text."
         case StatedFormat():
+            return ""
+        case ToolCallArgument() | ConversationTranscript():
             return ""
         case Boxed():
             return "Put your final answer within \\boxed{}."

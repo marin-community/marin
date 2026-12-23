@@ -48,7 +48,9 @@ from rolloutengine.agents.pi.agent import PiOptions, PiThinking, PiThinkingForma
 from rolloutengine.agents.pi.install import PiInstall
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
+from rolloutengine.harness.conversational import CONVERSATIONAL_HARNESS, ConversationalToolUseHarness
 from rolloutengine.harness.core import Harness
+from rolloutengine.harness.providers import default_tool_providers
 from rolloutengine.harness.shell import ShellHarness
 from taskcompendium.runtime.shell import ShellToolConfig
 from rolloutengine.models import RolloutLimits
@@ -187,6 +189,11 @@ def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict
         "shell": lambda _agent, _budget: ShellHarness(
             command_timeout=None,
             shell_tool=ShellToolConfig(name="bash", command_parameter="command"),
+            tools=default_tool_providers(client=client, model=config.model.name),
+        ),
+        CONVERSATIONAL_HARNESS: lambda _agent, _budget: ConversationalToolUseHarness(
+            client=client,
+            model=config.model.name,
         ),
     }
 
