@@ -212,6 +212,8 @@ class SourceOrigin(StrEnum):
     OPENGCUA = "OpenGCUA"
     PAFITIS = "pafitis"
     DLAB_SPP = "dlab-spp"
+    SCIENCE_ONE = "ScienceOne"
+    YATIN = "Yatin"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:

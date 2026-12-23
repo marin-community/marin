@@ -45,7 +45,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from levanter._debug_logging import flush_debug_output
 from levanter.checkpoint_manifest import CheckpointArray, build_manifest, read_manifest, write_manifest
-from levanter.utils import jax_utils
+from levanter.utils import jax_utils, multihost
 from levanter.utils.byte_budget import HostByteBudget
 
 logger = logging.getLogger(__name__)
@@ -487,7 +487,7 @@ def _prepare_file_io_locking(
     if file_io_locking == "lockfile" and jax.process_index() == 0:
         lease = _claim_writer_lease(checkpoint_dir)
     if file_io_locking == "lockfile":
-        jax_utils.barrier_sync()
+        multihost.barrier_sync()
     return file_io_locking, lease
 
 
@@ -576,7 +576,7 @@ def _prepare_commit_order(checkpoint_dir: str) -> _CommitOrder | None:
         if os.path.lexists(abandoned):
             logger.warning("Removing commit lock %s abandoned by an interrupted save", abandoned)
             os.unlink(abandoned)
-    jax_utils.barrier_sync()
+    multihost.barrier_sync()
     return _CommitOrder(directory)
 
 
@@ -1310,7 +1310,7 @@ def _publish_array_metadata(
             context=context,
         ).result()
         _commit_array_metadata(base, context, tspecs, commit_order)
-    jax_utils.barrier_sync()
+    multihost.barrier_sync()
 
 
 def _write_each_chunk(
@@ -1459,7 +1459,7 @@ def _write_in_manifest_waves(
         if share_metadata:
             if jax.process_index() == 0:
                 _commit_array_metadata(await open_base(), context, tspecs, commit_order)
-            jax_utils.barrier_sync()
+            multihost.barrier_sync()
         if not jobs:
             return
         waves = _ManifestWaves(

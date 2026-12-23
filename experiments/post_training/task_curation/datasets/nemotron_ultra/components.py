@@ -30,6 +30,7 @@ from taskcompendium.convert.nemotron_ultra import PLACEHOLDER_FIELD, blend_compo
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, IntendedUse
 from taskcompendium.pipeline.sources import prepared_component_path, prepared_manifest_path
+from verifyit.spec import RUBRIC_CHECKLIST, JudgeSamplingParams, JudgeSpec, StripReasoningBlocks
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
 from zephyr.input_file import InputFileSpec
@@ -391,6 +392,29 @@ SWE_NEXT_ACTION = scored(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTR
 TAU_PIVOT = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
 TOOLCALL_SCHEMA = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
 
+STANDARD_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
+"""The standard judge for a source whose own judge is not servable: Together GLM-5.3-Flash."""
+
+
+def standard_judge(rubric: str = RUBRIC_CHECKLIST, **fields: Any) -> JudgeSpec:
+    """The declared standard judge, with the source's own question, references or criteria bound."""
+    declared: dict[str, Any] = {
+        "rubric": rubric,
+        "model": STANDARD_JUDGE_MODEL,
+        "exact_gate": False,
+        "sampling": JudgeSamplingParams(temperature=0.7),
+        "max_completion_tokens": 2048,
+        "chat_template_kwargs": {"thinking_mode": "adaptive"},
+        "request_timeout": 300.0,
+        "transport_attempts": 6,
+        "transport_budget": 1800,
+        "parse_attempts": 1,
+        "strip_reasoning_blocks": True,
+        "candidate_steps": (StripReasoningBlocks(),),
+    }
+    return JudgeSpec(**{**declared, **fields})
+
+
 HS3_EN = Component(
     convert_ungraded,
     preference_rubric(
@@ -474,16 +498,15 @@ COMPONENTS: dict[str, Component] = {
 
 BASE_RECIPE_VERSION = "4"
 REPAIRED_RECIPE_VERSION = "5"
-ABSTENTION_FILTER_RECIPE_VERSION = "11"
 TOOLCALL_SCHEMA_RECIPE_VERSION = "7"
 EXECUTABLE_GRADER_RECIPE_VERSION = "7"
 REASONING_GYM_RECIPE_VERSION = "11"
 REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
-MCQA_RECIPE_VERSION = "7"
+ANSWER_FORMAT_RECIPE_VERSION = "13"
+"""The recipe variant carried by every source whose converter declares its answer format."""
 RECIPE_VERSIONS = {
-    "ultra_sft_step3200_abstention": ABSTENTION_FILTER_RECIPE_VERSION,
-    "ultra_sft_step3200_nvarc_transductive": REPAIRED_RECIPE_VERSION,
+    "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
     "ultra_v3_agentic_rl_step73_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
@@ -492,8 +515,12 @@ RECIPE_VERSIONS = {
     "ultra_sft_step3200_comp_coding": PARENT_COMPARISON_RECIPE_VERSION,
     "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
-    "ultra_sft_step3200_stem_mcqa": MCQA_RECIPE_VERSION,
-    "ultra_sft_step3200_stem_mcqa_cot_rima_new": MCQA_RECIPE_VERSION,
+    "ultra_sft_step3200_abstention": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_nvarc_inductive": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa_cot_rima_new": ANSWER_FORMAT_RECIPE_VERSION,
 }
 """Recipe revisions for components with calibrated or deterministic graders; a repaired component
 re-mints under its bumped version."""
@@ -1343,5 +1370,76 @@ def _source(blend: str, path: str) -> RlDataSource:
     )
 
 
+@dataclass(frozen=True)
+class Standalone:
+    recipe: str
+    dataset: str
+    revision: str
+    files: tuple[str, ...]
+    component_name: str
+    family: str
+
+
+STANDALONE_VERSION = "nemotron-standalone-component-v1"
+STANDALONE = (
+    Standalone(
+        "nemotron-standalone-citation",
+        "Nemotron-RL-Instruction-Following-Citation-Formatting-v1",
+        "06ef53e2f2ddbac6b7c45dba9f522e3ce3b02584",
+        ("ds3_citation_train.jsonl",),
+        "ultra_sft_step3200_ds3_citation",
+        "instruction-following",
+    ),
+    Standalone(
+        "nemotron-standalone-freeform",
+        "Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1",
+        "cc50bed77acc58bd710499402c8903c873db3577",
+        ("ds2_freeform_train.jsonl",),
+        "ultra_sft_step3200_ds2_freeform",
+        "instruction-following",
+    ),
+    Standalone(
+        "nemotron-standalone-abstention",
+        "Nemotron-RL-QA-Abstention-v1",
+        "7c2ead1dcfd549874c106c0da8a24554cc4dc746",
+        ("data/train.jsonl",),
+        "ultra_sft_step3200_abstention",
+        "qa-abstention",
+    ),
+)
+"""The standalone releases of three blend components, each at its own pinned repository revision."""
+
+
+def standalone_sources() -> list[RlDataSource]:
+    return [_standalone_source(standalone) for standalone in STANDALONE]
+
+
+def _standalone_source(standalone: Standalone) -> RlDataSource:
+    component = COMPONENTS[standalone.component_name]
+    return RlDataSource(
+        pipeline=process_rows,
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=standalone.dataset,
+            upstream_name=standalone.dataset,
+            build_path="nemotron_ultra_standalone",
+            origin=SourceOrigin.NVIDIA,
+            family=standalone.family,
+            tags=("rlvr", "single-turn", "gym/nemotron_ultra"),
+            task_format=TaskFormat.TASKCOMPENDIUM,
+        ),
+        config=CurationRecipe(
+            name=standalone.recipe,
+            source=HfSource(f"nvidia/{standalone.dataset}", standalone.revision, standalone.files, SourceFormat.JSONL),
+            convert=component.convert,
+            version=STANDALONE_VERSION,
+            intended_use=IntendedUse.TRAIN,
+            rubric=component.rubric,
+            controls=component.controls,
+            grader=component.grader,
+        ),
+    )
+
+
 def sources() -> list[RlDataSource]:
-    return [_source(blend, path) for blend, paths in BLENDS.items() for path in paths]
+    return [*standalone_sources(), *(_source(blend, path) for blend, paths in BLENDS.items() for path in paths)]

@@ -21,8 +21,8 @@ hero every grouped GEMM in the expert MLP is one kernel family.
 import jax
 import jax.numpy as jnp
 import numpy as np
-from haliax.jax_utils import tree_checkpoint_name
-from haliax.nn.ragged_dot import ragged_dot
+from levanter.layers.stacked import tree_checkpoint_name
+from levanter.kernels.ragged_dot import ragged_dot
 from jaxtyping import Array, Bool, Float, Int
 
 from levanter.grug._moe.common import (

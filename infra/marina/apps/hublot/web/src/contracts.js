@@ -397,6 +397,7 @@ export const METRIC_POINTS = 360;
 export const SAMPLE_SLICE_MS = 30_000;
 export const FIRST_SAMPLE_BATCH_SIZE = 4;
 export const SAMPLE_BATCH_SIZE = 12;
+export const RUN_POLL_MS = 15_000;
 export const BACKGROUND_READ_PAUSE_MS = 2_000;
 export const GRAPH_SAMPLE_LIMIT = 12;
 export const OVERVIEW_SAMPLE_LIMIT = 72;

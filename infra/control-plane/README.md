@@ -49,7 +49,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      ServiceAccount (`snapshot-backup` policy) to take Raft snapshots and upload them to
      S3 (`s3://marin-us-east-02a/openbao-snapshots/` via `https://cwobject.com` in
      `Pulumi.cw-us-east-02a.yaml`, or Cloudflare R2).
-   - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`) authenticate to
+   - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`, `cw-us-west-01a`) authenticate to
      OpenBao via stateless `jwt` auth against each cluster's public CKS OIDC issuer
      (`https://oidc.cks.coreweave.com/id/<uuid>`) rather than Kubernetes TokenReview.
    - OpenBao Identity OIDC (`https://openbao.oa.dev/v1/identity/oidc`) mints RS256 JWTs
@@ -89,9 +89,10 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      Traefik restricts it to allowlisted HTTPS machine/CLI paths while UI and admin APIs require
      `kubectl port-forward`.
    - Control-plane DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`,
-     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`); `grafana.oa.dev` is
-     independently gated by `enableGrafanaCutover: false`, and Marina's 7 proxied hosts
-     (`marina.oa.dev`, `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`,
+     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`). `grafana.oa.dev`
+     has its own gate, `enableGrafanaCutover`, which is `true` on `cw-us-east-02a`: the proxied
+     CNAME was set in the Cloudflare dashboard and imported into the stack state. Marina's 7
+     proxied hosts (`marina.oa.dev`, `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`,
      `filer.marina.oa.dev`, `public.applets.marina.oa.dev`, `atlas.oa.dev`) are independently
      gated by `enableMarinaCutover: false` until explicit cutover.
 
