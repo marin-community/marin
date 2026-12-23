@@ -14,6 +14,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
+from vendor.skyrl.marinskyrl.resource_locator import validate_export_source_revision
 
 MANIFEST_FILENAME = "export-manifest.json"
 REQUEST_FILENAME = "export-request.json"
@@ -46,7 +47,10 @@ class ExportImplementation(StrEnum):
 def export_identity(config: dict) -> dict:
     """An encoded export configuration without the model fields added after exports were pinned."""
     model = {key: value for key, value in config["model"].items() if key not in POST_PIN_MODEL_KEYS}
-    return {**config, "model": model}
+    identity = {**config, "model": model}
+    if not identity.get("stored_router_bias"):
+        identity.pop("stored_router_bias", None)
+    return identity
 
 
 def artifact_config(config: dict) -> dict:
@@ -105,8 +109,7 @@ def export_request(implementation: ExportImplementation, config: dict, hf_config
 
 def prepare_export(destination: str, request: dict) -> HFShardResume:
     """Write or verify the artifact request, rejecting completed or unrelated output."""
-    if re.fullmatch(r"[0-9a-f]{40}", request["config"]["source_revision"]) is None:
-        raise ValueError("source_revision must be a 40-character lowercase hexadecimal Marin commit")
+    validate_export_source_revision(request["config"]["source_revision"])
     root = StoragePath(destination)
     if (root / MANIFEST_FILENAME).exists():
         raise FileExistsError(f"Export already complete: {root}")
