@@ -3,10 +3,12 @@
 
 """Publish bounded metadata samples only when every selected row has upstream coordinates."""
 
+import hashlib
 import json
+import re
 import tempfile
-from dataclasses import asdict
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -30,9 +32,51 @@ SOURCE_ROW_TYPE = pa.struct(
     ]
 )
 RELEASE_SCHEMA = pa.schema(
-    [field for field in METADATA_SCHEMA if field.name not in {"normalized_shard", "normalized_row", "store_task_id"}]
+    [
+        METADATA_SCHEMA.field(name)
+        for name in (
+            "marin_source",
+            "id",
+            "cluster_id",
+            "quality_bucket",
+            "quality_score",
+            "content_type",
+            "harrier_embedding",
+        )
+    ]
     + [pa.field("source_rows", pa.list_(pa.field("item", SOURCE_ROW_TYPE, nullable=False)), nullable=False)]
 )
+
+
+def _check_public_reference(value: str) -> None:
+    # Catalog entries name provider files or model revisions. Access URLs stay internal.
+    if (
+        not value
+        or urlsplit(value).scheme
+        or value.startswith("/")
+        or any(c in value for c in "?#@")
+        or ".." in Path(value).parts
+    ):
+        raise ValueError("Expected a public identifier or relative file path without credentials")
+
+
+def _public_embedding_report(coverage: dict) -> dict:
+    provenance = coverage["provenance"]
+    if coverage["status"] == "not_requested":
+        return {**coverage, "provenance": None}
+    _check_public_reference(provenance["model_name"])
+    _check_public_reference(provenance["model_revision"])
+    return {
+        **coverage,
+        "provenance": {
+            "artifact_reference_sha256": hashlib.sha256(provenance["artifact"].encode()).hexdigest(),
+            "model_name": provenance["model_name"],
+            "model_revision": provenance["model_revision"],
+            "embedding_dim": provenance["embedding_dim"],
+            "quantization_scale": provenance["quantization_scale"],
+            "quantization_range": provenance["quantization_range"],
+        },
+    }
 
 
 def export_release_metadata_shard(
@@ -52,6 +96,7 @@ def export_release_metadata_shard(
     order. This validates recorded coordinates against pinned file manifests;
     it does not prove that a transform supplied every necessary input row.
     """
+    _check_public_reference(manifest.marin_source)
     destination_fs, destination = filesystem_for(output_dir)
     if destination_fs.exists(destination):
         raise FileExistsError(f"Use a fresh release output directory: {output_dir}")
@@ -62,16 +107,20 @@ def export_release_metadata_shard(
         result = export_metadata_shard(
             manifest, temporary, cluster_view=cluster_view, max_rows=max_rows, max_embedding_bytes=max_embedding_bytes
         )
-        if result["harrier_embedding"]["unresolved_occurrences"]:
-            raise ValueError("Embedding read budget left selected occurrences unresolved; release is incomplete")
+        if result["harrier_embedding"]["budget_exhausted"]:
+            raise ValueError("Embedding read budget exhausted before every candidate row group was checked")
+        embedding = _public_embedding_report(result["harrier_embedding"])
         buckets = []
         selected = {}
         for output in result["outputs"]:
             rows = pq.ParquetFile(output["path"]).read().to_pylist()
             buckets.append((output, rows))
             for row in rows:
+                if not re.fullmatch("[0-9a-f]{32}", row["id"]):
+                    raise ValueError("Expected a normalized document hash in public metadata")
                 selected[(row["id"], row["normalized_row"])] = row
         matched = set()
+        referenced = set()
         fs, path = filesystem_for(upstream_rows)
         with fs.open(path, "rb") as stream:
             parquet = pq.ParquetFile(stream)
@@ -89,10 +138,21 @@ def export_release_metadata_shard(
                         if not locator or locator.get("source_ref") not in source_manifests:
                             raise ValueError(f"Missing or unknown upstream source reference for {key}")
                         validate_locator_mapping(source_manifests[locator["source_ref"]], locator)
+                        referenced.add(locator["source_ref"])
                     selected[key]["source_rows"] = locators
                     matched.add(key)
         if missing := selected.keys() - matched:
             raise ValueError(f"Missing upstream coordinates for {len(missing)} selected occurrences")
+        catalog = {}
+        for key in sorted(referenced):
+            source = source_manifests[key]
+            ref = source.source_ref
+            for value in (ref.dataset, ref.config, ref.split, ref.revision):
+                _check_public_reference(value)
+            for file in source.files:
+                _check_public_reference(file.path)
+            catalog[key] = source.public_record()
+
         # No public files are written until the whole selected sample passes.
         outputs = []
         for original, rows in buckets:
@@ -101,19 +161,23 @@ def export_release_metadata_shard(
             destination_fs.makedirs(str(Path(target).parent), exist_ok=True)
             with destination_fs.open(target, "wb") as stream:
                 pq.write_table(pa.Table.from_pylist(rows, schema=RELEASE_SCHEMA), stream, compression="zstd")
-            outputs.append({**original, "path": prefix_join(output_dir, relative)})
+            outputs.append({**original, "path": relative})
         report = {
             "status": "passed",
             "selected_occurrences": len(selected),
-            "harrier_embedding": result["harrier_embedding"],
+            "harrier_embedding": embedding,
             "outputs": outputs,
-            "source_manifests": sorted(source_manifests),
-            "source_catalog": prefix_join(output_dir, "sources.json"),
+            "source_manifests": sorted(catalog),
+            "source_catalog": "sources.json",
             "validation": "coordinates checked; independent upstream transform replay required",
         }
         destination_fs.makedirs(destination, exist_ok=True)
         with destination_fs.open(prefix_join(destination, "sources.json"), "w") as stream:
-            json.dump({key: asdict(value) for key, value in source_manifests.items()}, stream, indent=2)
+            json.dump(catalog, stream, indent=2)
         with destination_fs.open(prefix_join(destination, "_complete.json"), "w") as stream:
             json.dump(report, stream, indent=2)
-        return report
+        return {
+            **report,
+            "outputs": [{**item, "path": prefix_join(output_dir, item["path"])} for item in outputs],
+            "source_catalog": prefix_join(output_dir, "sources.json"),
+        }

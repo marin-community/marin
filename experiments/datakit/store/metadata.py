@@ -290,7 +290,7 @@ def export_metadata_shard(
         unmatched_occurrences = null_occurrences if manifest.harrier_embedding else 0
         embedding_status = "not_requested"
         if manifest.harrier_embedding:
-            embedding_status = "incomplete" if null_occurrences else "complete"
+            embedding_status = "incomplete" if null_occurrences or embedding_scan["budget_exhausted"] else "complete"
         embedding_report = {
             "status": embedding_status,
             "selected_occurrences": stats.records_out,

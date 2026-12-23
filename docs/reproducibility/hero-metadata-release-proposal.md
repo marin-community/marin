@@ -23,7 +23,6 @@ and token chunking:
 | --- | --- |
 | `marin_source` | The source name in Marin's catalog. |
 | `id` | Our existing hash of the normalized text. |
-| `source_id` | The upstream ID retained by normalization, when available. Stored as a JSON-encoded string because its type varies across sources. |
 | `source_rows` | A nonempty, ordered list of upstream row locators: `source_ref`, `row_offset`, `file`, and `file_row_offset`. These identify the source-manifest entry, zero-based split row, provider file, and zero-based row within that file. None may be null. |
 | `cluster_id` | The document's topic cluster. |
 | `harrier_embedding` | The stored 1,024-dimensional Harrier vector as `int8`, or null when no stored vector is available. |
@@ -35,12 +34,11 @@ The canonical `id` is the 32-character hexadecimal `xxh3_128` hash of the
 normalized UTF-8 text, after whitespace compaction. We do not need a second
 text hash.
 
-`source_id` is useful for finding a document, but it is optional and its meaning
-varies. Stack v3 retains a repository ID; some SWE transforms put a text hash
-in this field. FineTranslations and Institutional Books discard upstream
-fields while constructing the text. Every released document must therefore
-have upstream row coordinates even when `source_id` is absent. The text hash
-checks that reconstruction produced the expected document.
+Provider IDs can contain arbitrary structured metadata. The exporter keeps
+`source_id` in the internal ledger. Every released document carries upstream
+row coordinates and the normalized text hash for checking reconstruction.
+The public catalog includes only referenced manifests. It commits to private
+ordering notes and embedding artifact references with SHA-256 digests.
 
 Some sources retain repeated documents. The index must preserve those
 occurrences, and the reconstruction tool must respect their counts. Treating
@@ -264,8 +262,8 @@ Multirow sources must pass with all their contributing rows. Harrier vectors
 must match the stored embedding rows, carry their frozen model and quantization
 provenance, and have measured coverage for every source. The release must
 distinguish confirmed missing vectors from a trial scan that stopped at its
-read budget. A public export must stop if requested embedding lookups remain
-unresolved.
+read budget. A public export must check every candidate row group, even
+after finding a vector for every ID. A later group may contain a conflict.
 We need to recover and document
 transform provenance where artifacts came from dirty working trees or older
 metadata records; the store's commit alone does not pin those transforms.

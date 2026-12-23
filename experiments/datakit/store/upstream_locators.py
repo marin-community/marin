@@ -51,9 +51,18 @@ class SourceManifest:
         if len({file.path for file in self.files}) != len(self.files):
             raise ValueError("Repeated file paths make physical row locators ambiguous")
 
+    def public_record(self) -> dict:
+        """Bind the ordered coordinates to their evidence without publishing private notes."""
+        return {
+            "source_ref": asdict(self.source_ref),
+            "files": [asdict(file) for file in self.files],
+            "offset_namespace": self.offset_namespace,
+            "ordering_evidence_sha256": hashlib.sha256(self.ordering_evidence.encode()).hexdigest(),
+        }
+
     @property
     def sha256(self) -> str:
-        encoded = json.dumps(asdict(self), sort_keys=True, separators=(",", ":")).encode()
+        encoded = json.dumps(self.public_record(), sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()
 
 
