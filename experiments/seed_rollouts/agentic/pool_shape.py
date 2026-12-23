@@ -43,7 +43,7 @@ def machine_shape(environment: str | None) -> dict:
 
 def main() -> None:
     configure_coreweave_s3()
-    held = {row["POOL_TASK_KEY"] for row in parquet_rows(StoragePath(HELD), columns=("POOL_TASK_KEY",))}
+    held = {row["pool_task_key"] for row in parquet_rows(StoragePath(HELD), columns=("pool_task_key",))}
     agentic = 0
     shapes: Counter = Counter()
     over: Counter = Counter()
