@@ -1,0 +1,26 @@
+{
+  "agent_extra_body": {
+    "reasoning_effort": "max"
+  },
+  "chat_template_kwargs": {},
+  "context_window": 262144,
+  "endpoints": {
+    "cw-rno2a": [
+      "/serve/teacher-mistral"
+    ],
+    "cw-us-west-01a": [
+      "/serve/teacher-mistral-west"
+    ]
+  },
+  "extra_gen_kwargs": {
+    "reasoning_effort": "max"
+  },
+  "interleaved_thinking": true,
+  "label": "mistral-5-flash-preview",
+  "license": "mistral-open-weight-license",
+  "repo": "mistralai/NemoChonk-Flash-422B-A24B-Preview",
+  "revision": "418b84aa0a1f4c912fe220f544f515a44b259389",
+  "served_model": "teacher-mistral-5-flash-preview",
+  "thinking_format": "chat-template",
+  "thinking_off_template_kwargs": {}
+}

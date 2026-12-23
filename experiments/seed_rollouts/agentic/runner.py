@@ -1,0 +1,314 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run one teacher's agentic seed-task shard queue in one region against one served endpoint.
+
+The plan gives every (task, teacher) pair one rollout in eight passes, and each teacher works through
+its own shard queue at its own speed. One runner holds one subset of that queue: a strided slice when a
+teacher's queue is split across several replicas, so every replica stays in the same pass. Each shard
+is resumable through ``marin.rollouts.shards``, so a preemption loses only the shard in flight, and a
+finished shard's rows are left alone.
+
+Every shard's ledger row is written under ``<out-root>/ledger/<shard-id>.json`` as it finishes, which
+is what the coordinator's check-ins read.
+
+    uv run --no-sync python experiments/seed_rollouts/agentic/runner.py \
+      --manifest s3://.../agentic/manifest.parquet --teacher deepseek-v4.1-flash-1214 \
+      --region cw-rno2a --endpoint /serve/teacher-deepseek --concurrency 24
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import random
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+import pyarrow.parquet as pq
+from iris.client.client import iris_ctx
+from levanter.compat.hf_checkpoints import load_tokenizer
+from marin.evaluation.task_worker import execution_config, model_client
+from marin.rollouts import shards
+from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.agents.model_relay import VllmTokenizer
+from rolloutengine.agents.pi.agent import PiOptions, PiThinkingFormat, pi_harness
+from rolloutengine.agents.pi.install import PiInstall
+from rolloutengine.chat import ChatModel
+from rolloutengine.completion import CompletionModel
+from rolloutengine.models import RolloutLimits
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend, NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
+
+from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
+
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+logger = logging.getLogger("seed-agentic-runner")
+
+# The pinned Pi bundle the harness installs into task images that ship none: pool environments carry
+# the task's own toolchain, never Pi or Node.
+PI_INSTALL = PiInstall(
+    node_url="https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
+    node_sha256="d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+    package="@earendil-works/pi-coding-agent@0.87.0",
+    version="0.87.0",
+)
+# The provider's per-sandbox maximum, which a larger request is refused for.
+SANDBOX_CPUS = 4
+SANDBOX_MEMORY_MB = 8192
+SANDBOX_DISK_MB = 10 * 1024
+DEFAULT_MAX_TOKENS = 32768
+MODEL_TURN_TIMEOUT = 3600.0
+"""A single model reply's deadline: long enough for maximum reasoning effort on a long prompt."""
+EPISODE_TIMEOUT = 7200.0
+"""How long one agent episode may run; a task that needs longer is rare, and this bounds a stuck agent."""
+ATTEMPT_TIMEOUT = EPISODE_TIMEOUT + 600.0
+SANDBOX_ORG_KEYS = {"data": "DAYTONA_DATA_API_KEY", "rl": "DAYTONA_RL_API_KEY"}
+
+
+@dataclass(frozen=True)
+class QueueRow:
+    """One manifest row with the queue position that orders it."""
+
+    shard: shards.ShardRow
+    pass_number: int
+    queue_position: int
+
+
+def read_queue(manifest: str, teacher: str, region: str, stream: int) -> list[QueueRow]:
+    """The shards one runner owns, in queue order."""
+    with StoragePath(manifest).open("rb") as handle:
+        rows = pq.read_table(handle).to_pylist()
+    queue = []
+    for row in rows:
+        if row["teacher"] != teacher or row["region"] != region or int(row["runner_stream"]) != stream:
+            continue
+        shard = shards.ShardRow.model_validate(row)
+        queue.append(QueueRow(shard=shard, pass_number=int(row["pass"]), queue_position=int(row["queue_position"])))
+    queue.sort(key=lambda item: (item.pass_number, item.queue_position))
+    return queue
+
+
+def run_config(teacher: Teacher, *, org: str, concurrency: int) -> EvaluationRunConfig:
+    """The run's identity and limits for one teacher, one sandbox account and one replica's rate."""
+    return EvaluationRunConfig(
+        model=ModelIdentity(
+            name=teacher.served_model,
+            revision=teacher.revision,
+            tokenizer=teacher.repo,
+            tokenizer_revision=teacher.revision,
+            context_window=teacher.context_window,
+            serving={"max_model_len": str(teacher.context_window)},
+        ),
+        max_tokens=min(DEFAULT_MAX_TOKENS, max(1024, teacher.context_window // 8)),
+        generation_extra_body=dict(teacher.extra_gen_kwargs),
+        chat_template_kwargs=dict(teacher.chat_template_kwargs),
+        thinking_off_template_kwargs=dict(teacher.thinking_off_template_kwargs),
+        agent_extra_body=dict(teacher.agent_extra_body),
+        pi_thinking_format=PiThinkingFormat(teacher.thinking_format),
+        terminus_interleaved_thinking=teacher.interleaved_thinking,
+        concurrency=concurrency,
+        limits=RolloutLimits(
+            max_turns=None,
+            max_total_tokens=None,
+            model_turn_timeout=MODEL_TURN_TIMEOUT,
+            tool_turn_timeout=None,
+            total_turn_timeout=EPISODE_TIMEOUT,
+            attempt_timeout=ATTEMPT_TIMEOUT,
+            verifier_timeout=None,
+            cleanup_timeout=60,
+        ),
+        deployment=ShellboxConfig(
+            order=(Backend.DAYTONA,),
+            options={Backend.DAYTONA: {"api_key_env": SANDBOX_ORG_KEYS[org], "image_build": "declarative"}},
+        ),
+        task_machine=MachineRuntimeSpec(
+            network=NetworkPolicy.DENY,
+            cpus=SANDBOX_CPUS,
+            memory_mb=SANDBOX_MEMORY_MB,
+            storage_mb=SANDBOX_DISK_MB,
+            gpus=0,
+            startup_timeout=900,
+            cleanup_timeout=60,
+        ),
+    )
+
+
+def harnesses(config: EvaluationRunConfig, client) -> dict[str, Any]:
+    """The Pi harness with its pinned install, which a pool image never provides itself."""
+    tokenizer = VllmTokenizer(client, config.model.name)
+    assert config.pi_thinking_format is not None
+    options = PiOptions(
+        model=config.model.name,
+        thinking_format=config.pi_thinking_format,
+        max_input_tokens=config.model.context_window,
+        max_output_tokens=config.max_tokens,
+        install=PI_INSTALL,
+    )
+    return {"pi": lambda _agent, _budget: pi_harness(options, tokenizer)}
+
+
+def resolve_endpoint(name: str, wait: float) -> str:
+    """The OpenAI base URL of a registered endpoint in this cluster, waiting for it to answer."""
+    client = iris_ctx().client
+    deadline = time.monotonic() + wait
+    while not (instances := client.list_endpoint_instances(name)):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"Endpoint {name} did not register within {wait:.0f} seconds")
+        time.sleep(30)
+    return random.choice(instances).address.rstrip("/") + "/v1"
+
+
+def current_root() -> str:
+    """The root job that owns this task, for the ledger."""
+    parts = str(iris_ctx().job_id).strip("/").split("/")
+    return "/" + "/".join(parts[:2])
+
+
+def write_ledger(out_root: str, entry: dict[str, Any]) -> None:
+    """Record one shard's state where the coordinator's check-ins read it."""
+    path = StoragePath(f"{out_root}/ledger/{entry['shard_id']}.json")
+    path.parent.mkdirs()
+    path.write_text(json.dumps({**entry, "updated_at": datetime.now(UTC).isoformat()}, indent=1, sort_keys=True))
+
+
+def written_rows(rollout_parquet: str) -> list[dict[str, Any]]:
+    """The shard's rollout rows as the parquet holds them."""
+    path = StoragePath(rollout_parquet)
+    if not path.exists():
+        return []
+    with path.open("rb") as handle:
+        return pq.read_table(handle).to_pylist()
+
+
+def run_one(
+    queue_row: QueueRow,
+    *,
+    teacher: Teacher,
+    org: str,
+    concurrency: int,
+    endpoint_name: str,
+    corpus_root: str,
+    archive_root: str,
+    rollout_parquet: str,
+    endpoint: str,
+) -> dict[str, Any]:
+    """Run one shard to its current end and report what it wrote."""
+    shard = queue_row.shard
+    config = execution_config(run_config(teacher, org=org, concurrency=concurrency))
+    tokenizer = load_tokenizer(
+        config.model.tokenizer,
+        revision=config.model.tokenizer_revision,
+        trust_remote_code=teacher.trust_remote_code,
+    )
+    failure: Exception | None = None
+    started = time.monotonic()
+
+    async def run() -> None:
+        deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
+        async with model_client(endpoint, "unused", config.limits.model_turn_timeout) as client, deployment as machines:
+            await shards.run_shard(
+                shard,
+                corpus_root=corpus_root,
+                archive_root=archive_root,
+                rollout_parquet=rollout_parquet,
+                config=config,
+                model=ChatModel(client, config.model.name, max_tokens=None),
+                machines=machines,
+                harnesses=harnesses(config, client),
+                completion_model=CompletionModel(client, config.model.name),
+                tokenizer=tokenizer,
+            )
+
+    try:
+        asyncio.run(run())
+    except EvaluationInfrastructureError as error:
+        # A shard that finished some tasks keeps them; the rest retry in a later shard.
+        failure = error
+    rows = written_rows(rollout_parquet)
+    summary = shards.rollout_summary(rows)
+    complete = len(rows) == len(shard.task_keys) and failure is None
+    return {
+        "shard_id": shard.shard_id,
+        "teacher": shard.teacher,
+        "region": shard.region,
+        "endpoint": endpoint_name,
+        "org": org,
+        "pass": queue_row.pass_number,
+        "tasks": len(shard.task_keys),
+        "rows_written": len(rows),
+        "failures": round(summary.failure_rate * len(rows)) if rows else 0,
+        "wall_seconds": round(time.monotonic() - started, 1),
+        "state": "complete" if complete else "partial",
+        "error": None if failure is None else str(failure)[:400],
+        "root": current_root(),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, help="Agentic shard manifest parquet.")
+    parser.add_argument("--teacher", required=True, help="Teacher label, as the manifest names it.")
+    parser.add_argument("--region", required=True, help="Cluster this runner works in.")
+    parser.add_argument("--endpoint", required=True, help="Endpoint name serving the teacher in this region.")
+    parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this runner.")
+    parser.add_argument("--out-root", required=True, help="Root for the shards' corpora, archives and ledger.")
+    parser.add_argument("--stream", type=int, required=True, help="This runner's slot in its teacher's placement.")
+    parser.add_argument("--max-shards", type=int, default=None, help="Stop after this many shards.")
+    parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
+    arguments = parser.parse_args()
+    configure_coreweave_s3()
+    teacher = teachers()[arguments.teacher]
+    queue = read_queue(arguments.manifest, arguments.teacher, arguments.region, arguments.stream)
+    if arguments.max_shards is not None:
+        queue = queue[: arguments.max_shards]
+    logger.info(
+        "%s %s stream %d on %s: %d shards, %d tasks",
+        arguments.teacher,
+        arguments.region,
+        arguments.stream,
+        arguments.endpoint,
+        len(queue),
+        sum(len(row.shard.task_keys) for row in queue),
+    )
+    endpoint = resolve_endpoint(arguments.endpoint, arguments.wait_endpoint)
+    for queue_row in queue:
+        shard = queue_row.shard
+        if shard.sandbox_org not in SANDBOX_ORG_KEYS:
+            raise ValueError(f"Shard {shard.shard_id} names no sandbox account")
+        write_ledger(
+            arguments.out_root,
+            {
+                "shard_id": shard.shard_id,
+                "teacher": shard.teacher,
+                "region": shard.region,
+                "root": current_root(),
+                "state": "running",
+                "rows_written": None,
+                "failures": None,
+            },
+        )
+        entry = run_one(
+            queue_row,
+            teacher=teacher,
+            org=shard.sandbox_org,
+            concurrency=arguments.concurrency,
+            endpoint_name=arguments.endpoint,
+            corpus_root=f"{arguments.out_root}/corpora",
+            archive_root=f"{arguments.out_root}/archives",
+            rollout_parquet=f"{arguments.out_root}/rollouts/{shard.shard_id}.parquet",
+            endpoint=endpoint,
+        )
+        write_ledger(arguments.out_root, entry)
+        print(json.dumps(entry, sort_keys=True), flush=True)
+
+
+if __name__ == "__main__":
+    main()

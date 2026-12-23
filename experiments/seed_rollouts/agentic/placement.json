@@ -1,0 +1,118 @@
+{
+  "note": "Agentic shard placement, 2026-12-23 03:40 UTC. One entry per (teacher, region). 'streams' is the region's share of that teacher's replicas; a region with more streams than endpoints cycles through them. Sandbox accounts are 'data' (up to three quarters of its quota) and 'rl' (overflow, up to half). Muse and Inkling are on west-01a against their off-home replicas until 02a's sandbox path is repaired.",
+  "teachers": {
+    "deepseek-v4.1-flash-1214": [
+      {
+        "region": "cw-rno2a",
+        "org": "data",
+        "streams": 1,
+        "endpoints": ["/serve/teacher-deepseek"],
+        "concurrency": 16
+      },
+      {
+        "region": "cw-us-west-01a",
+        "org": "data",
+        "streams": 1,
+        "endpoints": ["/serve/teacher-deepseek-west"],
+        "concurrency": 8
+      }
+    ],
+    "amazon-ergo-1.0": [
+      {
+        "region": "cw-rno2a",
+        "org": "data",
+        "streams": 1,
+        "endpoints": ["/serve/teacher-ergo"],
+        "concurrency": 16
+      },
+      {
+        "region": "cw-us-west-01a",
+        "org": "data",
+        "streams": 3,
+        "endpoints": [
+          "/serve/teacher-ergo-w1",
+          "/serve/teacher-ergo-w2",
+          "/serve/teacher-ergo-w3"
+        ],
+        "concurrency": 8
+      }
+    ],
+    "mistral-5-flash-preview": [
+      {
+        "region": "cw-rno2a",
+        "org": "data",
+        "streams": 1,
+        "endpoints": ["/serve/teacher-mistral"],
+        "concurrency": 16
+      },
+      {
+        "region": "cw-us-west-01a",
+        "org": "data",
+        "streams": 2,
+        "endpoints": ["/serve/teacher-mistral-west"],
+        "concurrency": 8
+      }
+    ],
+    "kimi-k3.1-pro-reap50-h100": [
+      {
+        "region": "cw-rno2a",
+        "org": "data",
+        "streams": 1,
+        "endpoints": ["/serve/teacher-kimi"],
+        "concurrency": 16
+      },
+      {
+        "region": "cw-us-west-01a",
+        "org": "data",
+        "streams": 4,
+        "endpoints": [
+          "/serve/teacher-kimi-w1",
+          "/serve/teacher-kimi-w2",
+          "/serve/teacher-kimi-w3",
+          "/serve/teacher-kimi-w4"
+        ],
+        "concurrency": 8
+      }
+    ],
+    "muse-spark-open-816b-a42b-nvfp4-h100": [
+      {
+        "region": "cw-us-west-01a",
+        "org": "data",
+        "streams": 3,
+        "endpoints": [
+          "/serve/teacher-muse-w1",
+          "/serve/teacher-muse-w2",
+          "/serve/teacher-muse-w3"
+        ],
+        "concurrency": 8
+      }
+    ],
+    "inkling-2-small-h100": [
+      {
+        "region": "cw-us-west-01a",
+        "org": "data",
+        "streams": 1,
+        "endpoints": ["/serve/teacher-inkling-west"],
+        "concurrency": 24
+      }
+    ],
+    "glm-5.3-awq-int4": [
+      {
+        "region": "cw-us-west-01a",
+        "org": "data",
+        "streams": 1,
+        "endpoints": ["/serve/teacher-glm"],
+        "concurrency": 32
+      }
+    ],
+    "hy4-nvfp4-h100": [
+      {
+        "region": "cw-us-west-01a",
+        "org": "data",
+        "streams": 1,
+        "endpoints": ["/serve/teacher-hy4"],
+        "concurrency": 24
+      }
+    ]
+  }
+}

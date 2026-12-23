@@ -44,19 +44,18 @@ async def report(account: str, key_env: str) -> dict:
         {
             "name": snapshot.name,
             "state": str(snapshot.state),
+            "failed": snapshot.state in FAILED_SNAPSHOT_STATES,
             "class": classes[snapshot.name],
             "general": bool(snapshot.general),
             "cpu": snapshot.cpu,
-            "memory": snapshot.memory,
-            "disk": snapshot.disk,
+            "mem_gib": snapshot.mem,
+            "disk_gib": snapshot.disk,
             "last_used": snapshot_last_used(snapshot).isoformat() if snapshot_last_used(snapshot) else None,
             "error_reason": (snapshot.error_reason or "")[:600] or None,
         }
         for snapshot in snapshots
     ]
-    failed = [
-        row for row in rows if str(row["state"]).lower() in {str(state).lower() for state in FAILED_SNAPSHOT_STATES}
-    ]
+    failed = [row for row in rows if row["failed"]]
     return {
         "account": account,
         "total": len(rows),

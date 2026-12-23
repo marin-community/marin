@@ -1,0 +1,132 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Submit one runner job per placement slot, detached, and keep a shard ledger beside the lane's status.
+
+A slot is one (teacher, region, endpoint, stream); its runner works through its own share of the
+teacher's shard queue at its own speed. Every job is submitted with ``--no-wait`` so that an interrupted
+local command cannot cancel it, and every job keeps Daytona's cluster egress and the account's key.
+
+    python experiments/seed_rollouts/agentic/dispatch.py --dry-run
+    python experiments/seed_rollouts/agentic/dispatch.py --teacher muse-spark-open-816b-a42b-nvfp4-h100
+"""
+
+import argparse
+import json
+import subprocess
+from pathlib import Path
+
+from experiments.seed_rollouts.agentic.placement import Slot, placements
+
+MANIFEST = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic/manifest.parquet"
+OUT_ROOT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic"
+CLUSTER = "marin"
+RUNNER = "experiments/seed_rollouts/agentic/runner.py"
+REPO = Path(__file__).resolve().parents[3]
+# The Daytona accounts' keys and the tokenizer's, as OpenBao entries the launcher injects.
+SECRET_REFS = ("secret/tasks/users/me/daytona", "secret/tasks/users/me/rl", "secret/tasks/users/me/hf")
+WORKER_CPU = 8
+WORKER_MEMORY = "32GB"
+WORKER_DISK = "100GB"
+PRIORITY = {"cw-us-west-01a": "batch", "cw-rno2a": "interactive", "cw-us-east-02a": "interactive"}
+
+
+def job_name(teacher: str, slot: Slot) -> str:
+    """A short stable name for one slot's runner."""
+    endpoint = slot.endpoint.rsplit("/", 1)[-1]
+    return f"seed-agentic-{endpoint}-s{slot.stream}"
+
+
+def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str) -> list[str]:
+    """The detached submission of one slot's runner."""
+    return [
+        "uv",
+        "run",
+        "iris",
+        "--cluster",
+        CLUSTER,
+        "job",
+        "run",
+        "--target-cluster",
+        slot.region,
+        "--job-name",
+        job_name(teacher, slot),
+        "--cpu",
+        str(WORKER_CPU),
+        "--memory",
+        WORKER_MEMORY,
+        "--disk",
+        WORKER_DISK,
+        "--enable-extra-resources",
+        "--priority",
+        PRIORITY[slot.region],
+        "--egress-policy",
+        "egress_policy_cluster",
+        "--secret-behavior",
+        "isolate",
+        *[part for ref in SECRET_REFS for part in ("--secret-ref", ref)],
+        "--extra",
+        "daytona",
+        "--tracking-category",
+        "development",
+        "--tracking-gh-issue",
+        "https://github.com/marin-community/marin-logbooks/issues/155",
+        "--description",
+        f"Seed-task agentic shards for {teacher} on {slot.region} stream {slot.stream}",
+        "--no-wait",
+        "--",
+        "uv",
+        "--no-sync",
+        "python",
+        RUNNER,
+        "--manifest",
+        manifest,
+        "--teacher",
+        teacher,
+        "--region",
+        slot.region,
+        "--endpoint",
+        slot.endpoint,
+        "--concurrency",
+        str(slot.concurrency),
+        "--stream",
+        str(slot.stream),
+        "--out-root",
+        out_root,
+    ]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--teacher", action="append", help="Only these teachers; default every one.")
+    parser.add_argument("--manifest", default=MANIFEST, help="Dispatchable manifest parquet.")
+    parser.add_argument("--out-root", default=OUT_ROOT, help="Root for rollouts, archives and the ledger.")
+    parser.add_argument("--dry-run", action="store_true", help="Print the submissions without running them.")
+    arguments = parser.parse_args()
+    submitted = []
+    for teacher, placement in placements().items():
+        if arguments.teacher and teacher not in arguments.teacher:
+            continue
+        for slot in placement.slots:
+            command = submit_arguments(teacher, slot, arguments.manifest, arguments.out_root)
+            if arguments.dry_run:
+                submitted.append({"teacher": teacher, "slot": slot.stream, "command": " ".join(command)})
+                continue
+            result = subprocess.run(command, cwd=REPO, capture_output=True, text=True, check=False)
+            root = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+            submitted.append(
+                {
+                    "teacher": teacher,
+                    "slot": slot.stream,
+                    "endpoint": slot.endpoint,
+                    "root": root,
+                    "exit": result.returncode,
+                }
+            )
+            print(json.dumps(submitted[-1], sort_keys=True), flush=True)
+    if arguments.dry_run:
+        print(json.dumps(submitted, indent=1))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,30 @@
+{
+  "agent_extra_body": {
+    "chat_template_kwargs": {
+      "drop_thinking": false,
+      "enable_thinking": true,
+      "reasoning_effort": "max"
+    }
+  },
+  "chat_template_kwargs": {
+    "reasoning_effort": "max"
+  },
+  "context_window": 262144,
+  "endpoints": {
+    "cw-rno2a": [
+      "/serve/teacher-deepseek"
+    ],
+    "cw-us-west-01a": [
+      "/serve/teacher-deepseek-west"
+    ]
+  },
+  "extra_gen_kwargs": {},
+  "interleaved_thinking": true,
+  "label": "deepseek-v4.1-flash-1214",
+  "license": "mit",
+  "repo": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+  "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+  "served_model": "teacher-deepseek-v4.1-flash-1214",
+  "thinking_format": "chat-template",
+  "thinking_off_template_kwargs": {}
+}
