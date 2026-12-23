@@ -36,6 +36,7 @@ from experiments.evaluation.knotmeter.workload import check_native_cache, restor
 
 logger = logging.getLogger(__name__)
 _TPU_CHIPS = 4
+_TOKENS_PER_ROUND = 32
 _PREFILL_BUCKETS = (256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 49152)
 _DECODE_BUCKETS = (4, 8, 16)
 
@@ -60,6 +61,58 @@ def _warmup(server: InferenceServer, capture_routes: bool) -> None:
         ctx.engine.reset()
 
 
+def _load_server(bundle: Path, series: dict, weights: str, concurrency: int, max_rounds: int) -> InferenceServer:
+    config = InferenceEngineConfig(
+        max_seq_len=series["max_context"],
+        max_seqs=concurrency,
+        max_pages=49152,
+        window_cache_max_pages=5120,
+        window_cache_retained_spans=2,
+        max_retained_prompts=512,
+        max_queued_tokens=max(_TOKENS_PER_ROUND, concurrency),
+        max_seqs_in_prefill=min(4, concurrency),
+        max_prefill_size=series["max_context"],
+        max_rounds=max_rounds,
+        max_tokens_per_round=_TOKENS_PER_ROUND,
+        prefill_bucket_sizes=_PREFILL_BUCKETS,
+        decode_bucket_sizes=tuple(size for size in _DECODE_BUCKETS if size < concurrency),
+        compute_dtype=jnp.bfloat16,
+        logprob_mode=LogprobMode.POLICY,
+    )
+    trainer = TrainerConfig(
+        mp=jmp.get_policy("p=bf16,c=bf16"),
+        mesh=MeshConfig(axes={"replica": 1, "data": 1, "model": 1, "expert": _TPU_CHIPS, "context": 1}),
+        use_explicit_mesh_axes=True,
+    )
+    server_config = InferenceServerConfig(
+        trainer=trainer, model_name=series["model"], service=config, batch_timeout=0.001, initial_policy_id=weights
+    )
+    revision = series["model_revision"] if weights == series["model"] else None
+    ref = RepoRef(weights, revision)
+    converter = HFCheckpointConverter.from_hf(ref)
+    model_config = converter.default_config
+    if not isinstance(model_config, SnowballConfig):
+        raise ValueError(f"Expected a Snowball checkpoint, got {type(model_config).__name__}")
+    repo = "models--" + series["tokenizer"].replace("/", "--")
+    snapshot = bundle / "hf" / "hub" / repo / "snapshots" / series["tokenizer_revision"]
+    tokenizer = load_tokenizer(str(snapshot))
+    started = time.monotonic()
+    with trainer.use_device_mesh():
+        model = load_snowball_serving_model(
+            converter,
+            ref,
+            model_config,
+            dtype=trainer.mp.compute_dtype,
+            axis_mapping=trainer.parameter_axis_mapping,
+            pack_expert_weights=True,
+        )
+        model = model.with_paged_attention("tpu_v3").with_split_decode_cache()
+        model = model.with_expert_sharded_kv().with_selected_ep_decode()
+        server = InferenceServer.create(server_config, model, tokenizer)
+    logger.info("Loaded Snowball and KV in %.1f seconds", time.monotonic() - started)
+    return server
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--weights", required=True)
@@ -82,58 +135,11 @@ def main(argv: list[str] | None = None) -> None:
     output = Path(os.environ["IRIS_OUTPUT_DIR"])
     output.mkdir(parents=True, exist_ok=True)
     receipt = read_record(args.workload)
-    config = InferenceEngineConfig(
-        max_seq_len=series["max_context"],
-        max_seqs=args.concurrency,
-        max_pages=49152,
-        window_cache_max_pages=5120,
-        window_cache_retained_spans=2,
-        max_retained_prompts=512,
-        max_queued_tokens=max(32, args.concurrency),
-        max_seqs_in_prefill=min(4, args.concurrency),
-        max_prefill_size=series["max_context"],
-        max_rounds=args.max_rounds,
-        max_tokens_per_round=32,
-        prefill_bucket_sizes=_PREFILL_BUCKETS,
-        decode_bucket_sizes=tuple(size for size in _DECODE_BUCKETS if size < args.concurrency),
-        compute_dtype=jnp.bfloat16,
-        logprob_mode=LogprobMode.POLICY,
-    )
-    trainer = TrainerConfig(
-        mp=jmp.get_policy("p=bf16,c=bf16"),
-        mesh=MeshConfig(axes={"replica": 1, "data": 1, "model": 1, "expert": _TPU_CHIPS, "context": 1}),
-        use_explicit_mesh_axes=True,
-    )
-    server_config = InferenceServerConfig(
-        trainer=trainer, model_name=series["model"], service=config, batch_timeout=0.001, initial_policy_id=args.weights
-    )
     with tempfile.TemporaryDirectory(prefix="snowball-agentx-") as directory:
         bundle = Path(directory) / "bundle"
         restore_workload(receipt, bundle)
         check_native_cache(bundle, SERIES_PATH, output / "workload-check.log")
-        revision = series["model_revision"] if args.weights == series["model"] else None
-        ref = RepoRef(args.weights, revision)
-        converter = HFCheckpointConverter.from_hf(ref)
-        model_config = converter.default_config
-        if not isinstance(model_config, SnowballConfig):
-            raise ValueError(f"Expected a Snowball checkpoint, got {type(model_config).__name__}")
-        repo = "models--" + series["tokenizer"].replace("/", "--")
-        snapshot = bundle / "hf" / "hub" / repo / "snapshots" / series["tokenizer_revision"]
-        tokenizer = load_tokenizer(str(snapshot))
-        started = time.monotonic()
-        with trainer.use_device_mesh():
-            model = load_snowball_serving_model(
-                converter,
-                ref,
-                model_config,
-                dtype=trainer.mp.compute_dtype,
-                axis_mapping=trainer.parameter_axis_mapping,
-                pack_expert_weights=True,
-            )
-            model = model.with_paged_attention("tpu_v3").with_split_decode_cache()
-            model = model.with_expert_sharded_kv().with_selected_ep_decode()
-            server = InferenceServer.create(server_config, model, tokenizer)
-        logger.info("Loaded Snowball and KV in %.1f seconds", time.monotonic() - started)
+        server = _load_server(bundle, series, args.weights, args.concurrency, args.max_rounds)
         try:
             warmup_started = time.monotonic()
             _warmup(server, args.capture_routes)
@@ -152,7 +158,7 @@ def main(argv: list[str] | None = None) -> None:
                     "devices": [device.device_kind for device in devices],
                     "concurrency": args.concurrency,
                     "capture_routes": args.capture_routes,
-                    "rounds": config.max_rounds,
+                    "rounds": args.max_rounds,
                     "bucket_warmup_seconds": time.monotonic() - warmup_started,
                     "command": command,
                 }

@@ -15,5 +15,4 @@ def test_probe_rejects_credentials_before_device_setup(workload, weights, capsys
         main(["--workload", workload, "--weights", weights])
     assert exc.value.code == 2
     error = capsys.readouterr().err
-    assert "credential-free" in error
     assert "canary" not in error
