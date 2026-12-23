@@ -92,6 +92,10 @@ def llama_model_config(local_gpt2_tokenizer_path):
 
 @pytest.fixture(scope="module")
 def generated_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer):
+    return _init_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer)
+
+
+def _init_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer):
     tokenizer = local_gpt2_tokenizer.with_chat_template(TEST_CHAT_TEMPLATE)
 
     with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
@@ -840,8 +844,11 @@ def test_openai_rejects_stop_sequences_that_exceed_engine_capacity(test_client):
     assert response.status_code == 400
 
 
-def test_oversized_choices_do_not_interrupt_grpc_generation(inference_server_config, generated_model_and_tokenizer):
-    model, tokenizer = generated_model_and_tokenizer
+def test_oversized_choices_do_not_interrupt_grpc_generation(
+    inference_server_config, trainer_config, llama_model_config, local_gpt2_tokenizer
+):
+    # CPU mesh tests can reset JAX's backend while the module-scoped model is still cached.
+    model, tokenizer = _init_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer)
     service = dataclasses.replace(inference_server_config.service, max_pages=3)
     server = InferenceServer.create(dataclasses.replace(inference_server_config, service=service), model, tokenizer)
     try:

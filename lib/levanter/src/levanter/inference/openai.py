@@ -101,6 +101,11 @@ class InferenceServerConfig:
     """Optional exact-token gRPC listener on the same host. Use 0 for an ephemeral port."""
 
 
+def _total_token_limit(prompt_tokens: list[int], max_new_tokens: int) -> int:
+    """Convert the API generation budget to the scheduler's prompt-inclusive limit."""
+    return len(prompt_tokens) + max_new_tokens
+
+
 @dataclass
 class InferenceRequest:
     """Internal request structure for the inference thread"""
@@ -145,7 +150,7 @@ class InferenceBatch(list):
         return sum(req.n_generations for req in self)
 
     def total_tokens(self) -> int:
-        return sum(len(req.prompt_tokens) + req.max_tokens for req in self)
+        return sum(_total_token_limit(req.prompt_tokens, req.max_tokens) for req in self)
 
 
 # A callback which replaces the current model.
@@ -318,7 +323,8 @@ class InferenceContext:
             for r in requests:
                 if (
                     batch.num_seqs() + r.n_generations <= self.engine.config.max_seqs
-                    and batch.total_tokens() + (len(r.prompt_tokens) + r.max_tokens) <= max_tokens_per_batch
+                    and batch.total_tokens() + _total_token_limit(r.prompt_tokens, r.max_tokens)
+                    <= max_tokens_per_batch
                 ):
                     batch.append(r)
                 else:
@@ -404,7 +410,7 @@ class InferenceContext:
         if seed is None:
             seed = np.random.default_rng().integers(np.iinfo(np.uint32).max, endpoint=True, dtype=np.uint32)
         params = SeqDecodingParams(
-            max_num_tokens=jnp.asarray(len(request.prompt_tokens) + request.max_tokens, dtype=jnp.int32),
+            max_num_tokens=jnp.asarray(_total_token_limit(request.prompt_tokens, request.max_tokens), dtype=jnp.int32),
             stop_tokens=stop_ids,
             temperature=jnp.asarray(request.temperature, dtype=jnp.float32),
             top_p=jnp.asarray(1.0 if request.top_p is None else request.top_p, dtype=jnp.float32),
@@ -611,10 +617,10 @@ def _stop_tokens_error(config: InferenceEngineConfig, stops: list[list[int]] | N
 
 
 def _validate_http_request_size(
-    config: InferenceEngineConfig, prompt_length: int, num_choices: int, max_tokens: int
+    config: InferenceEngineConfig, prompt_length: int, num_choices: int, total_token_limit: int
 ) -> None:
     try:
-        config.validate_request_size(prompt_length, num_choices, prompt_length + max_tokens)
+        config.validate_request_size(prompt_length, num_choices, total_token_limit)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -643,7 +649,7 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
         for prompt in prompts:
             # Tokenize prompt
             prompt_tokens = ctx.tokenizer.encode(prompt, add_special_tokens=False)
-            scored_token_budget = len(prompt_tokens) + request.max_tokens
+            scored_token_budget = _total_token_limit(prompt_tokens, request.max_tokens)
             if echo_logprobs_top_k is not None and scored_token_budget > ctx.config.service.max_seq_len:
                 raise HTTPException(
                     status_code=400,
@@ -652,7 +658,7 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
                         f"max_seq_len={ctx.config.service.max_seq_len}"
                     ),
                 )
-            _validate_http_request_size(ctx.engine.config, len(prompt_tokens), num_choices, request.max_tokens)
+            _validate_http_request_size(ctx.engine.config, len(prompt_tokens), num_choices, scored_token_budget)
             prompt_token_lists.append(prompt_tokens)
             total_prompt_tokens += len(prompt_tokens)
 
@@ -823,7 +829,9 @@ async def _create_chat_completion(ctx: InferenceContext, request: ChatCompletion
         if error := _stop_tokens_error(ctx.config.service, stop_tokens, ctx.model.Vocab.size):
             raise HTTPException(status_code=400, detail=error)
 
-        _validate_http_request_size(ctx.engine.config, len(prompt_tokens), num_choices, request.max_tokens)
+        _validate_http_request_size(
+            ctx.engine.config, len(prompt_tokens), num_choices, _total_token_limit(prompt_tokens, request.max_tokens)
+        )
 
         # Create future and submit request
         future: asyncio.Future = asyncio.Future()
@@ -932,11 +940,12 @@ class _GrpcInference:
         )
         if request.expected_logprob_mode not in (inference_pb2.LOGPROB_MODE_UNSPECIFIED, score_mode):
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "The server uses a different logprob mode")
+        total_token_limit = _total_token_limit(prompt, max_tokens)
         try:
-            config.validate_request_size(len(prompt), num_choices, len(prompt) + max_tokens)
+            config.validate_request_size(len(prompt), num_choices, total_token_limit)
         except ValueError as exc:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
-        if not max_tokens or len(prompt) + max_tokens > config.max_seq_len:
+        if not max_tokens or total_token_limit > config.max_seq_len:
             await context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT, "Prompt and generation must fit the configured context"
             )
