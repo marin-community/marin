@@ -15,7 +15,8 @@ import sys
 from dataclasses import fields, replace
 
 from marin.execution.lazy import run as run_artifacts
-from marin.rl.skyrl import ArtifactHfModel, ResolvedModelLocator, read_skyrl_launch_config
+from marin.rl.skyrl import ArtifactHfModel, ResolvedModelLocator
+from marin.rl.skyrl_records import read_skyrl_launch_config
 from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch, sections
 
