@@ -96,9 +96,12 @@ def tally(root: str) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, help="The lane's data root.")
+    parser.add_argument("--out", required=True, help="Where to write the report, so a check-in can read it.")
     arguments = parser.parse_args()
     configure_coreweave_s3()
-    print(json.dumps({"teachers": tally(arguments.root)}, indent=1, sort_keys=True))
+    report = json.dumps({"teachers": tally(arguments.root)}, indent=1, sort_keys=True)
+    StoragePath(arguments.out).write_text(report)
+    print(report)
 
 
 if __name__ == "__main__":
