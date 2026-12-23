@@ -26,10 +26,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE
 from finestore.reader import ReadView
+from iris.client.client import IrisClient, Job
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
+from iris.rpc import job_pb2
 from levanter.compat.hf_checkpoints import load_tokenizer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret, require_secret
+from rigging.timing import Duration
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
 from rolloutengine.models import Model, RolloutLimits
@@ -86,6 +90,8 @@ from marin.evaluation.task_worker import (
     episode_harnesses,
     execution_config,
     model_client,
+    worker_container_profile,
+    worker_setup_script,
 )
 from marin.rollouts.evaluation import (
     NO_HARNESSES,
@@ -743,6 +749,51 @@ def execute_shard(
             )
 
     asyncio.run(run())
+
+
+def submit_shard(
+    client: IrisClient,
+    shard_id: str,
+    manifest: str,
+    *,
+    corpus_root: str,
+    archive_root: str,
+    rollout_parquet: str,
+    config_path: str,
+    name: str,
+    resources: ResourceSpec,
+    timeout: int,
+    secrets: Mapping[str, str],
+) -> Job:
+    """Submit one shard as an Iris CPU worker whose job may reach its provider and model endpoints.
+
+    The job's egress is the cluster network, which Daytona sandbox creation and any served model
+    need; the worker installs the Shellbox extras its deployment declares.
+    """
+    roots = (manifest, corpus_root, archive_root, rollout_parquet, config_path)
+    if any(not StoragePath(root).is_remote for root in roots if not root.startswith("http")):
+        raise ValueError("A submitted shard requires shared object-storage roots; run the driver locally otherwise")
+    config = EvaluationRunConfig.model_validate_json(StoragePath(config_path).read_text())
+    config = execution_config(config)
+    return client.submit(
+        entrypoint=Entrypoint.from_callable(
+            run_shard_worker,
+            shard_id,
+            manifest,
+            corpus_root=corpus_root,
+            archive_root=archive_root,
+            rollout_parquet=rollout_parquet,
+            config_path=config_path,
+        ),
+        name=name,
+        resources=resources,
+        environment=EnvironmentSpec(setup_scripts=(worker_setup_script(config),), secrets=secrets),
+        egress_policy=job_pb2.EGRESS_POLICY_CLUSTER,
+        container_profile=worker_container_profile(config.deployment),
+        timeout=Duration.from_seconds(timeout),
+        max_retries_failure=0,
+        tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
+    )
 
 
 def run_shard_worker(
