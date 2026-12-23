@@ -18,6 +18,7 @@ The job that applies these is ``env_blueprints/build_graders.py``.
 import inspect
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -340,13 +341,15 @@ def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
 
     def page(offset: int, config: str, split: str) -> dict[str, Any] | None:
         query = f"dataset={rule.repo}&config={config}&split={split}&offset={offset}&length={SERVER_PAGE}"
-        for attempt in range(2):
+        for attempt in range(4):
             try:
                 return json.loads(urllib.request.urlopen(f"{SERVER}/rows?{query}", timeout=30).read())
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as error:
-                if attempt == 1:
+                # The server rate-limits a burst of page reads, so a refusal backs off and retries.
+                if attempt == 3:
                     logger.warning("%s %s/%s page %d unreadable: %s", rule.source, config, split, offset, error)
                     return None
+                time.sleep(3 * (attempt + 1))
         return None
 
     def walk(config: str, split: str) -> list[dict[str, Any]]:
@@ -364,7 +367,7 @@ def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
             offset += SERVER_PAGE
         return kept
 
-    with ThreadPoolExecutor(max_workers=12) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         for chunk in pool.map(lambda pair: walk(*pair), pairs):
             yield from chunk
 
