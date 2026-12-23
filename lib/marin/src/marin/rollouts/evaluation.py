@@ -356,8 +356,12 @@ def generation_options(protocol: EvaluationProtocol, config: EvaluationRunConfig
     sampling = protocol.sampling
     assert sampling is not None
     extra: dict[str, Any] = {}
-    if protocol.operation in CHAT_OPERATIONS and sampling.chat_template_kwargs:
-        extra["chat_template_kwargs"] = sampling.chat_template_kwargs
+    if protocol.operation in CHAT_OPERATIONS:
+        chat_template_kwargs = served_chat_template_kwargs(
+            sampling.chat_template_kwargs, config.chat_template_kwargs, config.thinking_off_template_kwargs
+        )
+        if chat_template_kwargs:
+            extra["chat_template_kwargs"] = chat_template_kwargs
     if sampling.top_k is not None:
         extra["top_k"] = sampling.top_k
     extra.update(config.generation_extra_body)

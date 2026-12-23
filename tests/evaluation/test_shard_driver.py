@@ -19,7 +19,7 @@ from shellbox.context import ShellboxContext
 from shellbox.image import DOCKERFILE, DockerBuildContext
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.evaluation.corpus import EvaluationCorpus
-from taskcompendium.models import NoGrader
+from taskcompendium.models import NoGrader, VerifyitGrader
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
@@ -53,7 +53,13 @@ IMAGE_ENVIRONMENT = {
 
 
 def pool_row(
-    task_id: str, *, environment: object = "", files: object = "", harness: str = "", task_key: str | None = None
+    task_id: str,
+    *,
+    environment: object = "",
+    files: object = "",
+    harness: str = "",
+    task_key: str | None = None,
+    grader: str = "exact-match verifier",
 ) -> dict:
     return {
         "POOL_TASK_KEY": task_key or task_id,
@@ -62,7 +68,7 @@ def pool_row(
         "MODEL": "",
         "HARNESS": harness,
         "RESPONSE": "",
-        "GRADER": "exact-match verifier",
+        "GRADER": grader,
         "LICENSE": "cc-by-4.0",
         "TASK_ID": task_id,
         "BACKEND": "daytona:data" if harness else "chat",
@@ -285,7 +291,7 @@ def test_shard_corpus_round_trips_through_the_published_reader(tmp_path):
     assert corpus.protocol == protocol
     loaded = list(corpus.cases())
     assert [case.task.id for case in loaded] == ["fixture:a", "fixture:b"]
-    assert [case.item.operation.kind for case in loaded] == ["text_generation", "text_generation"]
+    assert [case.item.operation.kind for case in loaded] == ["chat_generation", "chat_generation"]
     assert shards.shard_corpus(root, cases, protocol, shard=fixture) == root
     other = shards.build_cases(fixture, rows, config=config, task_keys=["fixture:a"])
     with pytest.raises(ValueError, match="different task set"):
@@ -363,6 +369,7 @@ async def constant_reply(_request):
         response_token_ids=(),
         logprobs=None,
         stop_reason="stop",
+        metadata={"reasoning": "thinking through the answer"},
     )
 
 
@@ -388,6 +395,7 @@ async def test_a_text_shard_writes_its_parquet_and_skips_written_ids(tmp_path):
     assert [row["task_id"] for row in rows] == ["fixture:a", "fixture:b"]
     assert {row["stop_reason"] for row in rows} == {"stop"}
     assert all(row["harness"] == "chat" for row in rows)
+    assert all(json.loads(row["transcript"])[-1]["reasoning"] == "thinking through the answer" for row in rows)
 
     evidence = shards.evidence_path(str(tmp_path / "archive"), fixture)
     packed = pq.read_table(evidence).to_pylist()
@@ -572,3 +580,64 @@ def test_execute_shard_runs_a_teachers_tokenizer_code_only_when_its_model_declar
 
     assert marker.exists()
     assert type(loaded[1]).__name__ == "CustomTokenizer"
+
+
+def test_declared_verifyit_grader_and_per_task_mode_are_used(tmp_path):
+    declared = json.dumps({"kind": "verifyit", "mode": "exact", "parameters": {"expected": ["hello"]}})
+    row = {**pool_row("fixture:g", grader=declared), "MODE": "chat", "MODE_BASIS": "no_executor"}
+    task = shards.seed_task_spec(row, shard=shard("s3://bucket/pool.parquet", ("fixture:g",)), source_row="s:0")
+    assert isinstance(task.grader, VerifyitGrader)
+    assert task.grader.mode == "exact"
+    assert task.labels["mode"] == "chat"
+    assert task.labels["mode_basis"] == "no_executor"
+
+    wrong_mode = {**row, "MODE": "agentic"}
+    with pytest.raises(ValueError, match="disagrees with shard"):
+        shards.seed_task_spec(wrong_mode, shard=shard("s3://bucket/pool.parquet", ("fixture:g",)), source_row="s:0")
+
+
+@pytest.mark.asyncio
+async def test_chat_shard_forwards_config_chat_template_kwargs_and_grades_declared_grader(tmp_path):
+    declared = json.dumps({"kind": "verifyit", "mode": "exact", "parameters": {"expected": ["hello"]}})
+    pool = write_pool(tmp_path / "pool.parquet", [pool_row("fixture:a", grader=declared)])
+    fixture = shard(pool, ("fixture:a",))
+    seen_extra: list[dict] = []
+
+    async def capture_model(request):
+        seen_extra.append(dict(request.options.get("extra_body", {})))
+        return await constant_reply(request)
+
+    cfg_with = run_config().model_copy(update={"chat_template_kwargs": {"reasoning_effort": "max"}})
+    out = str(tmp_path / "r1.parquet")
+    async with ShellboxContext(()) as machines:
+        await shards.run_shard(
+            fixture,
+            corpus_root=str(tmp_path / "c1"),
+            archive_root=str(tmp_path / "a1"),
+            rollout_parquet=out,
+            config=cfg_with,
+            model=capture_model,
+            machines=machines,
+        )
+
+    cfg_mistral = run_config().model_copy(
+        update={"chat_template_kwargs": {}, "generation_extra_body": {"reasoning_effort": "max"}}
+    )
+    async with ShellboxContext(()) as machines:
+        await shards.run_shard(
+            fixture,
+            corpus_root=str(tmp_path / "c2"),
+            archive_root=str(tmp_path / "a2"),
+            rollout_parquet=str(tmp_path / "r2.parquet"),
+            config=cfg_mistral,
+            model=capture_model,
+            machines=machines,
+        )
+
+    assert seen_extra[0] == {"chat_template_kwargs": {"reasoning_effort": "max"}}
+    assert seen_extra[1] == {"reasoning_effort": "max"}
+    assert "chat_template_kwargs" not in seen_extra[1]
+    (row,) = pq.read_table(out).to_pylist()
+    assert row["grade"] == 1.0
+    assert row["grader_version"] == "verifyit:exact"
+    assert json.loads(row["transcript"])[-1]["reasoning"] == "thinking through the answer"

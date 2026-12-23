@@ -57,16 +57,17 @@ from taskcompendium.evaluation.corpus import (
 from taskcompendium.evaluation.selection import EvaluationTokenizer
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
+    ChatGeneration,
     EpisodeInputs,
     EpisodeLimits,
     EvaluationItem,
     EvaluationProtocol,
     Metric,
     MetricKind,
+    OperationKind,
     PiAgent,
     Sampling,
     SummaryKind,
-    TextGeneration,
     TrialPolicy,
 )
 from taskcompendium.grading_result import Outcome
@@ -75,18 +76,23 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
+    Grader,
     NoGrader,
     PlainText,
     ResourceGroups,
+    ScriptGrader,
     Source,
     TaskSpec,
     TextMessage,
+    VerifyitGrader,
 )
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
 from taskcompendium.pipeline.evaluation import ITEM_SCHEMA
+from verifyit.modes.grade_judge import JudgeConnection
 
 from marin.evaluation.task_worker import (
+    JUDGE_API_KEY,
     JUDGE_ENDPOINT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
@@ -112,9 +118,9 @@ CONVERSION_FILENAME = "manifest.json"
 TASK_FILENAME = "tasks.parquet"
 ITEM_FILENAME = "items.parquet"
 # Bump when a seed row's TaskSpec or item changes meaning, so every shard's corpus and archive get new identities.
-SEED_CONVERSION_REVISION = "2026.12.22.1"
+SEED_CONVERSION_REVISION = "2026.12.23.1"
 SEED_TASK_TAG = "eval"
-NO_GRADER_REASON = "Seed-task grading runs as a separate pass after generation"
+NO_GRADER_REASON = "Pool row declares no runnable TaskSpec grader"
 HARNESS_PI = "pi"
 POOL_TASK_KEY = "POOL_TASK_KEY"
 HARNESS_OPENCODE = "opencode"
@@ -340,8 +346,42 @@ def disk_gb(environment: str | None) -> tuple[int | None, int]:
     return declared, math.ceil(applied_mb / 1024)
 
 
+def _declared_grader(row: Mapping[str, Any]) -> Grader:
+    """Use the runnable TaskSpec grader declared in the pool row's GRADER column, if any."""
+    grader_text = str(row.get("GRADER") or "").strip()
+    if grader_text.startswith("{"):
+        try:
+            document = json.loads(grader_text)
+        except json.JSONDecodeError:
+            document = None
+        if isinstance(document, dict):
+            kind = document.get("kind")
+            if kind == "verifyit":
+                return VerifyitGrader.model_validate(document)
+            if kind == "script":
+                return ScriptGrader.model_validate(document)
+    return NoGrader(reason=NO_GRADER_REASON, contract={"grader": grader_text})
+
+
+def _grader_version(grader: Mapping[str, Any] | None) -> str | None:
+    if not grader or grader.get("kind") == "none":
+        return None
+    kind = grader.get("kind")
+    if kind == "verifyit":
+        mode = grader.get("mode")
+        return f"verifyit:{mode}" if mode else "verifyit"
+    return str(kind) if kind else None
+
+
 def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
-    """Build the TaskSpec of one pool row, keeping the pool's task text, environment and grading terms."""
+    """Build the TaskSpec of one pool row, keeping its task text, environment, mode and declared grader."""
+    expected_mode = "agentic" if shard.agentic else "chat"
+    row_mode = (row.get("MODE") or "").strip().lower()
+    if row_mode and row_mode != expected_mode:
+        raise ValueError(
+            f"Task {row[POOL_TASK_KEY]!r} declares MODE={row_mode!r}, which disagrees with "
+            f"shard {shard.shard_id!r} ({expected_mode!r})"
+        )
     environment = row["ENVIRONMENT"] if shard.agentic else ""
     declared_disk, applied_disk = disk_gb(environment)
     labels = {
@@ -355,6 +395,8 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         "pool_task_id": row["TASK_ID"],
         "declared_disk_gb": "" if declared_disk is None else str(declared_disk),
         "applied_disk_gb": str(applied_disk),
+        "mode": row_mode or expected_mode,
+        "mode_basis": str(row.get("MODE_BASIS") or "legacy"),
     }
     _, uploaded = setup_files(row["ENVIRONMENT_FILES"]) if shard.agentic else ({}, {})
     return TaskSpec(
@@ -376,19 +418,19 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         ),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
-        grader=NoGrader(reason=NO_GRADER_REASON, contract={"grader": row["GRADER"] or ""}),
+        grader=_declared_grader(row),
         tags=(SEED_TASK_TAG,),
         labels=labels,
     )
 
 
 def shard_protocol(shard: ShardRow) -> EvaluationProtocol:
-    """The shard's benchmark settings: one trial per task and the metric the grading pass fills in."""
+    """The shard's benchmark settings: one trial per task, graded inline when a grader is declared."""
     return EvaluationProtocol(
         benchmark=f"seed-rollout-{shard.shard_id}",
         version=SEED_CONVERSION_REVISION,
-        operation="agent_episode" if shard.agentic else "text_generation",
-        # Both operations are generation operations; a harness that sends its own requests ignores these settings.
+        operation=OperationKind.AGENT_EPISODE if shard.agentic else OperationKind.CHAT_GENERATION,
+        # Both operations are chat operations; effective_protocol merges the model's chat_template_kwargs.
         sampling=Sampling(temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={}),
         trials=TrialPolicy(count=1, seed=None),
         metrics=(Metric(name=SHARD_METRIC, kind=MetricKind.CONTINUOUS, higher_is_better=True),),
@@ -413,7 +455,12 @@ def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -
     """One corpus case: the task and how this shard runs it."""
     if not shard.agentic:
         return EvaluationCase(
-            task=task, item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=TextGeneration())
+            task=task,
+            item=EvaluationItem(
+                task_id=task.id,
+                source_row=task.source.row,
+                operation=ChatGeneration(response_selection="final_only"),
+            ),
         )
     if shard.harness != HARNESS_PI:
         raise ValueError(f"Shard {shard.shard_id} needs the {shard.harness} harness, which this path cannot run")
@@ -585,7 +632,7 @@ def rollout_row(
         "wall_seconds": metrics.get("timing/attempt"),
         "error_class": error_class,
         "grade": grade.get("reward"),
-        "grader_version": None,
+        "grader_version": _grader_version((raw.get("task") or {}).get("grader")),
         "shard_id": shard.shard_id,
         "run_id": run_id,
         "outcome": outcome,
@@ -802,6 +849,7 @@ async def run_shard(
     harnesses: Mapping[str, HarnessFactory] = NO_HARNESSES,
     completion_model: Model | None = None,
     tokenizer: EvaluationTokenizer | None = None,
+    judge_connection: JudgeConnection | None = None,
 ) -> None:
     """Run the shard's unwritten tasks and rewrite its parquet from the archive.
 
@@ -835,6 +883,7 @@ async def run_shard(
             harnesses=harnesses,
             tokenizer=tokenizer,
             completion_model=completion_model,
+            judge_connection=judge_connection,
             final_pass=True,
             max_infra_failure_fraction=1.0,
         )
@@ -870,6 +919,7 @@ def execute_shard(
     config: EvaluationRunConfig,
     endpoint: str,
     api_key: str,
+    judge_connection: JudgeConnection | None = None,
 ) -> None:
     """Run the shard once against a served model; unfinished attempts retry in a later shard."""
     config = execution_config(config)
@@ -893,6 +943,7 @@ def execute_shard(
                 harnesses=episode_harnesses(config, client),
                 completion_model=CompletionModel(client, config.model.name),
                 tokenizer=tokenizer,
+                judge_connection=judge_connection,
             )
 
     asyncio.run(run())
@@ -959,8 +1010,10 @@ def run_shard_worker(
     shards = {row.shard_id: row for row in read_shard_manifest(manifest)}
     if shard_id not in shards:
         raise KeyError(f"No shard {shard_id!r} in {manifest}")
-    if get_secret(JUDGE_ENDPOINT):
-        raise ValueError("Seed-task shard rollouts grade in a separate pass and need no judge")
+    judge_endpoint = get_secret(JUDGE_ENDPOINT)
+    judge_connection = (
+        JudgeConnection(base_url=judge_endpoint, api_key=require_secret(JUDGE_API_KEY)) if judge_endpoint else None
+    )
     config = EvaluationRunConfig.model_validate_json(StoragePath(config_path).read_text())
     execute_shard(
         shards[shard_id],
@@ -970,6 +1023,7 @@ def run_shard_worker(
         config=config,
         endpoint=require_secret(SOLVER_ENDPOINT),
         api_key=require_secret(SOLVER_API_KEY),
+        judge_connection=judge_connection,
     )
 
 
