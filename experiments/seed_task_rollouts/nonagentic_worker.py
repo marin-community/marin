@@ -18,6 +18,7 @@ The lane's launcher, placement and ledger live in marin-logbooks,
 """
 
 import argparse
+import asyncio
 import json
 import logging
 import time
@@ -26,16 +27,23 @@ from datetime import UTC, datetime
 
 import pyarrow.parquet as pq
 from iris.client.client import iris_ctx
+from levanter.compat.hf_checkpoints import load_tokenizer
+from marin.evaluation.task_worker import episode_harnesses, execution_config, model_client
 from marin.rollouts import shards
 from marin.rollouts.evaluation import EvaluationRunConfig
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.chat import ChatModel
+from rolloutengine.completion import CompletionModel
 
 logger = logging.getLogger("seed-rollout-nonagentic")
 
 # An endpoint that a preemption or a replica restart has left unregistered gets this long to come back.
 ENDPOINT_WAIT_SECONDS = 3600
 ENDPOINT_POLL_SECONDS = 30
+# A configuration fault fails every shard in seconds; stop the slot instead of marking the queue failed.
+FAST_FAILURE_LIMIT = 3
+FAST_FAILURE_SECONDS = 120
 
 
 def read_json(path: str) -> dict:
@@ -82,6 +90,46 @@ def shard_totals(rollout_parquet: str) -> dict[str, int]:
     }
 
 
+def execute_shard(
+    shard: shards.ShardRow,
+    *,
+    corpus_root: str,
+    archive_root: str,
+    rollout_parquet: str,
+    config: EvaluationRunConfig,
+    endpoint: str,
+    trust_remote_code: bool,
+) -> None:
+    """Run one shard against its served teacher.
+
+    This mirrors ``marin.rollouts.shards.execute_shard``, which pins ``trust_remote_code`` to False; a
+    teacher whose tokenizer ships custom code (Kimi's does) needs it loaded. The flag travels in the
+    slot's queue rather than the run config, which refuses fields the driver does not declare.
+    """
+    config = execution_config(config)
+    tokenizer = load_tokenizer(
+        config.model.tokenizer, revision=config.model.tokenizer_revision, trust_remote_code=trust_remote_code
+    )
+
+    async def run() -> None:
+        deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
+        async with model_client(endpoint, "unused", config.limits.model_turn_timeout) as client, deployment as machines:
+            await shards.run_shard(
+                shard,
+                corpus_root=corpus_root,
+                archive_root=archive_root,
+                rollout_parquet=rollout_parquet,
+                config=config,
+                model=ChatModel(client, config.model.name, max_tokens=None),
+                machines=machines,
+                harnesses=episode_harnesses(config, client),
+                completion_model=CompletionModel(client, config.model.name),
+                tokenizer=tokenizer,
+            )
+
+    asyncio.run(run())
+
+
 def run_shard_once(
     shard: shards.ShardRow,
     config: EvaluationRunConfig,
@@ -90,16 +138,17 @@ def run_shard_once(
     corpus_root: str,
     archive_root: str,
     rollout_root: str,
+    trust_remote_code: bool,
 ) -> str:
     rollout_parquet = str(StoragePath(rollout_root) / f"{shard.shard_id}.parquet")
-    shards.execute_shard(
+    execute_shard(
         shard,
         corpus_root=corpus_root,
         archive_root=archive_root,
         rollout_parquet=rollout_parquet,
         config=config,
         endpoint=endpoint,
-        api_key="unused",
+        trust_remote_code=trust_remote_code,
     )
     return rollout_parquet
 
@@ -178,6 +227,7 @@ def run_slot(
                 corpus_root=corpus_root,
                 archive_root=archive_root,
                 rollout_root=rollout_root,
+                trust_remote_code=bool(slot_queue.get("trust_remote_code", False)),
             )
         except Exception as error:
             logger.warning("shard %s failed: %s", shard_id, traceback.format_exc(limit=3))
@@ -220,7 +270,23 @@ def run_slot(
         )
         return pending == 0
 
-    incomplete = [entry for entry in slot_queue["shards"] if not work(entry, 1)]
+    fast_failures = 0
+    incomplete = []
+    for entry in slot_queue["shards"]:
+        done = work(entry, 1)
+        seconds = read_json(str(StoragePath(shard_state_root) / f"{entry['shard_id']}.json")).get("wall_seconds") or 0
+        fast_failures = 0 if done else fast_failures + (1 if seconds < FAST_FAILURE_SECONDS else 0)
+        if not done:
+            incomplete.append(entry)
+        if fast_failures >= FAST_FAILURE_LIMIT:
+            logger.error(
+                "slot %s: %d shards failed in a row in under %d s; stopping the queue instead of marking "
+                "the rest failed. Fix the fault, then requeue the slot.",
+                slot,
+                fast_failures,
+                FAST_FAILURE_SECONDS,
+            )
+            return
     for entry in incomplete:
         work(entry, 2)
     remaining = [
