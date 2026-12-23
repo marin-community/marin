@@ -98,8 +98,12 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
     teardown = asyncio.Event()
     refill_failed = asyncio.Event()
     started = asyncio.Queue()
+    committed = []
+    snapshots = []
+    buffer: RolloutBuffer
 
     def local_buffer(config):
+        nonlocal buffer
         buffer = RolloutBuffer(config)
 
         async def acquire():
@@ -109,7 +113,6 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
             return lease
 
         return SimpleNamespace(
-            local=buffer,
             publish=SimpleNamespace(remote=buffer.publish),
             acquire_lease=SimpleNamespace(remote=acquire),
         )
@@ -127,6 +130,7 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
             refill_failed.set()
             raise RuntimeError("Next-batch rollout failed")
         await commit_group(buffer, task.lease)
+        committed.append(task.lease.lease_id)
         started.put_nowait((task.lease.policy_step, task.lease.batch_id))
         return 1
 
@@ -142,7 +146,7 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
     events = []
 
     async def snapshot(state):
-        events.append(("snapshot", context.policy_step))
+        snapshots.append(buffer.snapshot())
 
     async def evaluate(*, evaluation_pool):
         events.append(("evaluation", context.policy_step))
@@ -156,7 +160,6 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
 
     trainer._save_intermediate_checkpoint = snapshot
     trainer.eval = evaluate
-    buffer = context._buffer.local
     async with asyncio.timeout(5):
         if refill_at == "early_stop":
             trainer._inference_policy_step = 0
@@ -175,6 +178,10 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
     refill = refill_at is not None
     if refill_at == "early_stop":
         assert logged[-1]["eval/score_improvement"] == 1.0
-    assert events == [("snapshot", step), ("session", step), ("evaluation", step + int(refill))]
+    (saved,) = snapshots
+    # The first lease was consumed. A refill belongs to the next policy.
+    assert [group.payload for group in saved.ready] == committed[1:8]
+    assert not saved.leases
+    assert events == [("session", step), ("evaluation", step + int(refill))]
     assert trainer.all_metrics["rollout/in_flight_groups_at_eval"] == 0
     assert trainer.all_metrics["rollout/groups_dispatched_during_eval"] == int(refill)
