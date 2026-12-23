@@ -161,6 +161,8 @@ def run_slot(
         rollout_parquet = str(StoragePath(rollout_root) / f"{shard_id}.parquet")
         done, pending = shard_progress(shard, rollout_parquet)
         if pending == 0:
+            # A restart re-records finished shards; keep the totals the earlier run measured by reading
+            # them back from the parquet, and keep its wall clock.
             write_json(
                 state_path,
                 {
@@ -168,8 +170,8 @@ def run_slot(
                     "state": "complete",
                     "rows_written": done,
                     "pending": 0,
-                    "failures": 0,
                     "wall_seconds": previous.get("wall_seconds"),
+                    **shard_totals(rollout_parquet),
                 },
             )
             return True
