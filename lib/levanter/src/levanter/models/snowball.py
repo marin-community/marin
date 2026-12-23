@@ -595,8 +595,8 @@ def _fixed_shared_attention(
     q: jax.Array, k: jax.Array, v: jax.Array, mask: AttentionMask, *, cfg: SnowballConfig
 ) -> jax.Array:
     """Run the bounded four-slot fixed forward with a reference reverse mode."""
-    if not mask.is_causal or mask.segment_ids is not None:
-        raise ValueError("Snowball fixed shared attention requires an unsegmented causal mask")
+    if not mask.is_causal or mask.segment_ids is not None or mask.fa4_bounds is not None:
+        raise ValueError("Snowball fixed shared attention requires an unsegmented causal mask without custom bounds")
     return _fixed_shared_attention_with_vjp(q, k, v, mask, cfg)
 
 
@@ -825,8 +825,13 @@ def _validate_fixed_shared_attention_config(cfg: SnowballConfig) -> None:
 
 
 def _validate_fixed_shared_attention_public_mask(mask: AttentionMask) -> None:
-    if not mask.is_causal or mask.sliding_window is not None or mask.segment_ids is not None:
-        raise ValueError("Snowball fixed shared attention requires an unsegmented causal mask")
+    if (
+        not mask.is_causal
+        or mask.sliding_window is not None
+        or mask.segment_ids is not None
+        or mask.fa4_bounds is not None
+    ):
+        raise ValueError("Snowball fixed shared attention requires an unsegmented causal mask without custom bounds")
 
 
 def _partition_match(aligned_v: jax.Array, attn_out: jax.Array) -> jax.Array:
