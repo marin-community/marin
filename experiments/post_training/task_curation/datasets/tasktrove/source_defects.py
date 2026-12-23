@@ -122,6 +122,16 @@ SOURCE_DEFECTS: dict[tuple[str, str], str] = {
         "e2egit-0433",
     ): "instruction requires JavaScript or TypeScript but tests import Python and assume isolated state",
     (
+        "DCAgent__exp_rpt_multifile-v3",
+        "multifile-0776",
+    ): (
+        "instruction places the modules at /app/core.py, /app/processor.py and /app/integration.py but states "
+        "the package-qualified imports from app.core and from app.processor; the hidden fixture resolves /app "
+        "at import through its parents[1] / 'app' candidate and imports the top-level core, processor and "
+        "integration modules, so a submission that follows the stated import block fails collection with "
+        "ModuleNotFoundError: No module named 'app'"
+    ),
+    (
         "DCAgent__exp_rpt_pymethods2test-large-v2",
         "pymethods2test-2067",
     ): "tests require a recurrence that the instruction does not define",
