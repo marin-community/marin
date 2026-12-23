@@ -80,10 +80,11 @@ async def probe(
         environment = json.dumps({"type": "dockerfile", "image": blueprint.image, "dockerfile": blueprint.dockerfile})
     requirements = shard_driver.environment_requirements(environment, None, "/workspace")
     runtime = MachineRuntimeSpec(
-        network=NetworkPolicy.ALLOW,
+        network=NetworkPolicy.DENY if backend == "local" else NetworkPolicy.ALLOW,
         cpus=SANDBOX_CPUS,
         memory_mb=SANDBOX_MEMORY_MB,
-        storage_mb=SANDBOX_DISK_MB,
+        # The local bwrap backend does not quota disk; the Daytona one caps it at the provider maximum.
+        storage_mb=None if backend == "local" else SANDBOX_DISK_MB,
         gpus=0,
         startup_timeout=BUILD_TIMEOUT,
         cleanup_timeout=60,
