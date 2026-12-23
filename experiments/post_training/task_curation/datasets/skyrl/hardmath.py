@@ -9,8 +9,11 @@ public question text, derives the leading-order answer for the families where a 
 exists, and names the reason for every row whose reference cannot be derived.
 """
 
+import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from fractions import Fraction
 
 # Answer-contract instructions. The comparator splits a list reference at its top-level commas
@@ -34,6 +37,11 @@ NONDIMENSIONALIZATION = re.compile(
     r"\$\\epsilon y\^\{([0-9]+)\} \\pm y\^\{([0-9]+)\} \\pm 1[^$]*\$",
     re.S,
 )
+EPSILON_MONOMIAL = re.compile(r"\\epsilon x\^(?:\{(?P<braced>[0-9]+)\}|(?P<bare>[0-9]+))")
+SYMBOLIC_BRACKET_POLYNOMIAL = re.compile(r"\\\[(.*?)\\\]", re.S)
+SYMBOLIC_INLINE_POLYNOMIAL = re.compile(r"\$([^$]+)\$")
+SYMBOLIC_TARGET = re.compile(r"\\epsilon\s*y\^\{([0-9]+)\}\s*\+\s*y\^\{([0-9]+)\}\s*\+\s*1")
+SYMBOLIC_UNIT = re.compile(r"a_\{[123]\}")
 
 _SPACE = re.compile(r"\s+")
 _SIGNED_TERM = re.compile(r"[+-]?[^+-]+")
@@ -41,12 +49,68 @@ _MONOMIAL = re.compile(
     r"(?P<coefficient>[0-9]+(?:\.[0-9]+)?)?x(?:\^(?:\{(?P<braced>-?[0-9]+(?:\.[0-9]+)?)\}|(?P<bare>-?[0-9]+)))?$"
 )
 _CONSTANT = re.compile(r"[0-9]+(?:\.[0-9]+)?$")
+_REPORTED_NUMBER = re.compile(r"[-+]?[0-9]*\.?[0-9]+")
 
 MINIMUM_INTEGRAL_EXPONENT = 2
 """``int_0^L dx/(epsilon + a x^q)`` needs ``q > 1``; otherwise the small-epsilon integral diverges."""
 
 DECIMAL_PLACES = 2
 """The source reports its fitted epsilon to two decimals; a repaired reference keeps that precision."""
+
+DECIMAL_TOLERANCE = 0.5 * 10**-DECIMAL_PLACES + 1e-9
+"""Half of the last reported decimal place, the tolerance the source's own rounding implies."""
+
+SCALE_RANK = 0
+"""Order of a root that grows as epsilon tends to zero; the stated contract lists it first."""
+
+CONSTANT_RANK = 1
+"""Order of a root that stays finite as epsilon tends to zero."""
+
+
+class Rejection(StrEnum):
+    """Why a row's reference cannot be derived from the printed question."""
+
+    INTEGRAL_SMALL_LIMIT_IS_CONSTANT = "integral_small_epsilon_limit_is_constant"
+    INTEGRAL_NOT_DERIVABLE = "integral_reference_not_derivable"
+    LAPLACE_NOT_DERIVABLE = "laplace_reference_not_derivable"
+    ODE_NOT_DERIVABLE = "ode_large_x_reference_not_derivable"
+    NONDIMENSIONALIZATION_TARGET_MISMATCH = "nondimensionalization_target_exponent_mismatch"
+    NONDIMENSIONALIZATION_NOT_DERIVABLE = "nondimensionalization_reference_not_derivable"
+    NONDIMENSIONALIZATION_DISAGREES = "nondimensionalization_reference_disagrees"
+    ROOTS_NOT_DERIVABLE = "polynomial_roots_reference_not_derivable"
+    DUPLICATE_MEMBERS = "duplicate_reference_members"
+    UNSUPPORTED_QUESTION = "unsupported_question_type"
+
+
+REJECTION_DETAILS: Mapping[Rejection, str] = {
+    Rejection.INTEGRAL_SMALL_LIMIT_IS_CONSTANT: (
+        "The small-epsilon limit is the finite constant int_0^L dx/P(x), not a power of epsilon, so the "
+        "requested regime formula does not exist"
+    ),
+    Rejection.INTEGRAL_NOT_DERIVABLE: "The integral's leading terms cannot be read from the printed prompt",
+    Rejection.LAPLACE_NOT_DERIVABLE: (
+        "The Laplace-method maximum of the transcendental exponent has no closed form, so the shipped fit "
+        "cannot be replaced by an exact leading term"
+    ),
+    Rejection.ODE_NOT_DERIVABLE: (
+        "The large-x expression crosses the ODE's singularities with no continuation condition, and the "
+        "shipped pair joins unrelated fits"
+    ),
+    Rejection.NONDIMENSIONALIZATION_TARGET_MISMATCH: (
+        "The target form's exponents do not match the printed polynomial's exponents, so no real scaling "
+        "maps the polynomial onto the target"
+    ),
+    Rejection.NONDIMENSIONALIZATION_NOT_DERIVABLE: "The nondimensionalization scale is not real and nonzero",
+    Rejection.NONDIMENSIONALIZATION_DISAGREES: (
+        "The derived epsilon does not reproduce the shipped value at the source's own precision"
+    ),
+    Rejection.ROOTS_NOT_DERIVABLE: "The polynomial is outside the eps*x^p + s_2*x^q + s_3 family",
+    Rejection.DUPLICATE_MEMBERS: "The reference repeats a list member, which the list grader cannot satisfy",
+    Rejection.UNSUPPORTED_QUESTION: "The row's question_type is outside the repaired HARDMath families",
+}
+
+UNSUPPORTED_REJECTIONS = frozenset({Rejection.UNSUPPORTED_QUESTION})
+"""Rejections that describe a contract this converter does not support rather than a source defect."""
 
 
 @dataclass(frozen=True)
@@ -55,6 +119,29 @@ class Derivation:
 
     reference: str
     detail: str
+
+
+@dataclass(frozen=True)
+class RootTerm:
+    """One leading-order root: its argument fixes the order, its rank breaks ties at equal arguments."""
+
+    argument: Fraction
+    rank: int
+    latex: str
+
+
+@dataclass(frozen=True)
+class Polynomial:
+    """Coefficients of ``P(x)`` keyed by exponent; exponent ``0`` holds the constant term."""
+
+    coefficients: dict[int, Fraction]
+
+    def term(self, exponent: int) -> Fraction:
+        return self.coefficients.get(exponent, Fraction(0))
+
+    @property
+    def exponents(self) -> frozenset[int]:
+        return frozenset(exponent for exponent, value in self.coefficients.items() if value != 0)
 
 
 def _latex_number(value: Fraction) -> str:
@@ -81,20 +168,6 @@ def _integer(text: str | None) -> int | None:
     if value is None or value.denominator != 1:
         return None
     return value.numerator
-
-
-@dataclass(frozen=True)
-class Polynomial:
-    """Coefficients of ``P(x)`` keyed by exponent; exponent ``0`` holds the constant term."""
-
-    coefficients: dict[int, Fraction]
-
-    def term(self, exponent: int) -> Fraction:
-        return self.coefficients.get(exponent, Fraction(0))
-
-    @property
-    def exponents(self) -> frozenset[int]:
-        return frozenset(exponent for exponent, value in self.coefficients.items() if value != 0)
 
 
 def parse_polynomial(body: str) -> Polynomial | None:
@@ -150,56 +223,54 @@ def _integral_monomial(limit: Fraction, coefficient: Fraction, exponent: int) ->
     )
 
 
-def derive_integral(question: str) -> Derivation | str:
+def derive_integral(question: str) -> Derivation | Rejection:
     """The two power-law regimes of ``int_0^L dx/(epsilon + a x^q)``, or the rejection reason."""
     match = INTEGRAL_POWER.search(question)
     if match is None:
         # The remaining integral prompts are Laplace-type integrals over a transcendental exponent.
-        return "laplace_reference_not_derivable"
+        return Rejection.LAPLACE_NOT_DERIVABLE
     limit = _fraction(match.group(1))
     denominator = _SPACE.sub("", match.group(2))
     if limit is None or limit <= 0 or "\\epsilon" not in denominator:
-        return "integral_reference_not_derivable"
+        return Rejection.INTEGRAL_NOT_DERIVABLE
     polynomial = parse_polynomial(denominator.replace("\\epsilon", "", 1).lstrip("+"))
     if polynomial is None or not polynomial.exponents:
-        return "integral_reference_not_derivable"
+        return Rejection.INTEGRAL_NOT_DERIVABLE
     exponents = polynomial.exponents
     if len(exponents) > 1:
         # The epsilon -> 0 limit is the finite constant int_0^L dx/P(x), not a power of epsilon, so the
         # requested regime formula does not exist and no solver can reproduce an unstable fit.
-        return "integral_small_epsilon_limit_is_constant"
+        return Rejection.INTEGRAL_SMALL_LIMIT_IS_CONSTANT
     (exponent,) = exponents
     derivation = _integral_monomial(limit, polynomial.term(exponent), exponent)
-    return derivation if derivation is not None else "integral_reference_not_derivable"
+    return derivation if derivation is not None else Rejection.INTEGRAL_NOT_DERIVABLE
 
 
-def derive_nondimensionalization(question: str, shipped: str) -> Derivation | str:
+def derive_nondimensionalization(question: str, shipped: str) -> Derivation | Rejection:
     """The exact ``epsilon`` of a well-posed numeric nondimensionalization, or the rejection reason."""
     match = NONDIMENSIONALIZATION.search(question)
     if match is None:
-        return "nondimensionalization_reference_not_derivable"
+        return Rejection.NONDIMENSIONALIZATION_NOT_DERIVABLE
     leading, middle = int(match.group(2)), int(match.group(3))
     polynomial = parse_polynomial(match.group("body"))
     if polynomial is None:
-        return "nondimensionalization_reference_not_derivable"
+        return Rejection.NONDIMENSIONALIZATION_NOT_DERIVABLE
     # The printed target form assumes the third term is a constant; a third monomial cannot be scaled
     # onto it, so the stored reference answers a different polynomial than the one printed.
     if polynomial.exponents != frozenset({0, leading, middle}):
-        return "nondimensionalization_target_exponent_mismatch"
+        return Rejection.NONDIMENSIONALIZATION_TARGET_MISMATCH
     constant, middle_coefficient, leading_coefficient = (
         polynomial.term(0),
         polynomial.term(middle),
         polynomial.term(leading),
     )
-    if constant == 0 or middle_coefficient == 0 or leading_coefficient == 0:
-        return "nondimensionalization_reference_not_derivable"
     # x = c y with c^q = |c_0/c_q| makes the middle term +-y^q; dividing by |c_0| leaves
     # epsilon = |c_p/c_0| |c_0/c_q|^(p/q), and the printed target form absorbs the signs into its +-.
     scale = abs(constant / middle_coefficient)
     epsilon = abs(float(leading_coefficient) / float(constant)) * float(scale) ** (leading / middle)
     repaired = f"{epsilon:.{DECIMAL_PLACES}f}"
     if not _agrees_with_source(shipped, float(repaired)):
-        return "nondimensionalization_reference_disagrees"
+        return Rejection.NONDIMENSIONALIZATION_DISAGREES
     return Derivation(
         reference=repaired,
         detail=f"epsilon = |c_p/c_0| (c_0/c_q)^(p/q) = {leading_coefficient}/{constant} "
@@ -209,29 +280,17 @@ def derive_nondimensionalization(question: str, shipped: str) -> Derivation | st
 
 def _agrees_with_source(shipped: str, repaired: float) -> bool:
     """Whether the source reports ``repaired`` at its own two-decimal precision."""
-    reported = _reported_number(shipped)
-    return reported is not None and abs(reported - repaired) <= 0.5 * 10**-DECIMAL_PLACES + 1e-9
+    reported = _REPORTED_NUMBER.search(shipped)
+    return reported is not None and abs(float(reported.group()) - repaired) <= DECIMAL_TOLERANCE
 
 
-def _reported_number(text: str) -> float | None:
-    match = re.search(r"[-+]?[0-9]*\.?[0-9]+", text)
-    return float(match.group()) if match is not None else None
-
-
-def _root_terms(
-    modulus: Fraction, exponent: int, negative: bool, root_scale: int, rank: int
-) -> list[tuple[Fraction, int, str]]:
-    """Roots of ``x^exponent = +/- modulus / epsilon^root_scale`` as ``(argument, rank, LaTeX)`` triples.
-
-    ``rank`` orders roots that share an argument; the stated contract lists an epsilon-scaled root before a
-    constant one, which keeps the order reproducible without comparing moduli that depend on epsilon.
-    """
+def _root_terms(modulus: Fraction, exponent: int, negative: bool, root_scale: int, rank: int) -> list[RootTerm]:
+    """Roots of ``x^exponent = +/- modulus / epsilon^root_scale`` at the given tie-breaking ``rank``."""
     offset = 1 if negative else 0
     roots = []
     for index in range(exponent):
         numerator = 2 * index + offset
-        argument = Fraction(numerator, exponent)
-        common = _gcd(numerator, exponent)
+        common = math.gcd(numerator, exponent)
         reduced_numerator, reduced_denominator = numerator // common, exponent // common
         if reduced_denominator == 1:
             phase = "1" if reduced_numerator % 2 == 0 else "-1"
@@ -241,30 +300,16 @@ def _root_terms(
             phase = f"e^{{\\frac{{{reduced_numerator}i\\pi}}{{{reduced_denominator}}}}}"
         coefficient = "" if modulus == 1 else f"{_latex_base(modulus)} "
         if root_scale:
-            numerator_text = f"{coefficient}{phase}".strip()
-            term = f"\\frac{{{numerator_text}}}{{\\epsilon^{{\\frac{{1}}{{{root_scale}}}}}}}"
-            roots.append((argument, rank, term.replace("\\frac{-", "-\\frac{")))
+            term = f"\\frac{{{coefficient}{phase}}}{{\\epsilon^{{\\frac{{1}}{{{root_scale}}}}}}}"
+            latex = term.replace("\\frac{-", "-\\frac{")
         else:
-            roots.append((argument, rank, f"{coefficient}{phase}".strip()))
+            latex = f"{coefficient}{phase}"
+        roots.append(RootTerm(Fraction(numerator, exponent), rank, latex))
     return roots
 
 
-def _gcd(left: int, right: int) -> int:
-    while right:
-        left, right = right, left % right
-    return left or 1
-
-
-def _root_list(roots: list[tuple[Fraction, int, str]]) -> str:
-    return "[" + ", ".join(term for _, _, term in sorted(roots)) + "]"
-
-
-EPSILON_MONOMIAL = re.compile(r"\\epsilon x\^(?:\{(?P<braced>[0-9]+)\}|(?P<bare>[0-9]+))")
-
-SYMBOLIC_BRACKET_POLYNOMIAL = re.compile(r"\\\[(.*?)\\\]", re.S)
-SYMBOLIC_INLINE_POLYNOMIAL = re.compile(r"\$([^$]+)\$")
-SYMBOLIC_TARGET = re.compile(r"\\epsilon\s*y\^\{([0-9]+)\}\s*\+\s*y\^\{([0-9]+)\}\s*\+\s*1")
-SYMBOLIC_UNIT = re.compile(r"a_\{[123]\}")
+def _root_list(roots: list[RootTerm]) -> str:
+    return "[" + ", ".join(root.latex for root in sorted(roots, key=lambda root: (root.argument, root.rank))) + "]"
 
 
 def _symbolic_polynomial_body(question: str) -> str | None:
@@ -285,41 +330,37 @@ def symbolic_target_matches(question: str) -> bool:
     polynomial = parse_polynomial(SYMBOLIC_UNIT.sub("1", body))
     if polynomial is None:
         return False
-    leading, middle = int(target.group(1)), int(target.group(2))
-    return polynomial.exponents == frozenset({0, leading, middle})
+    return polynomial.exponents == frozenset({0, int(target.group(1)), int(target.group(2))})
 
 
-
-def derive_polynomial_roots(question: str) -> Derivation | str:
+def derive_polynomial_roots(question: str) -> Derivation | Rejection:
     """Both ``epsilon`` regimes of ``epsilon x^p + s_2 x^q + s_3`` as root sets, small first."""
     match = POLYNOMIAL_ROOTS.search(question)
     if match is None:
-        return "polynomial_roots_reference_not_derivable"
+        return Rejection.ROOTS_NOT_DERIVABLE
     body = match.group("body")
     epsilon_term = EPSILON_MONOMIAL.search(body)
     if epsilon_term is None:
-        return "polynomial_roots_reference_not_derivable"
+        return Rejection.ROOTS_NOT_DERIVABLE
     leading = int(epsilon_term.group("braced") or epsilon_term.group("bare"))
     polynomial = parse_polynomial(body.replace("\\epsilon", ""))
     if polynomial is None:
-        return "polynomial_roots_reference_not_derivable"
+        return Rejection.ROOTS_NOT_DERIVABLE
     exponents = sorted(exponent for exponent in polynomial.exponents if exponent != 0)
     if len(exponents) != 2 or polynomial.term(0) == 0 or leading not in exponents:
-        return "polynomial_roots_reference_not_derivable"
+        return Rejection.ROOTS_NOT_DERIVABLE
     if polynomial.term(leading) != 1:
         # The derivation below assumes a unit coefficient on epsilon x^p.
-        return "polynomial_roots_reference_not_derivable"
+        return Rejection.ROOTS_NOT_DERIVABLE
     middle = exponents[0] if exponents[1] == leading else exponents[1]
     if middle >= leading:
-        return "polynomial_roots_reference_not_derivable"
+        return Rejection.ROOTS_NOT_DERIVABLE
     middle_coefficient, constant = polynomial.term(middle), polynomial.term(0)
     # Small epsilon: epsilon x^p balances s_2 x^q, giving p-q roots, and s_2 x^q + s_3 = 0 gives the rest.
-    outer = _root_terms(
-        abs(middle_coefficient), leading - middle, middle_coefficient > 0, leading - middle, rank=0
-    )
-    inner = _root_terms(abs(constant / middle_coefficient), middle, constant / middle_coefficient > 0, 0, rank=1)
+    outer = _root_terms(abs(middle_coefficient), leading - middle, middle_coefficient > 0, leading - middle, SCALE_RANK)
+    inner = _root_terms(abs(constant / middle_coefficient), middle, constant / middle_coefficient > 0, 0, CONSTANT_RANK)
     # Large epsilon: every root approaches epsilon x^p + s_3 = 0.
-    dominant = _root_terms(abs(constant), leading, constant > 0, leading, rank=0)
+    dominant = _root_terms(abs(constant), leading, constant > 0, leading, SCALE_RANK)
     return Derivation(
         reference=f"[{_root_list([*outer, *inner])}, {_root_list(dominant)}]",
         detail=(
@@ -330,7 +371,7 @@ def derive_polynomial_roots(question: str) -> Derivation | str:
     )
 
 
-def _top_level_members(text: str) -> list[str]:
+def top_level_members(text: str) -> list[str]:
     """Comma-separated members of a bracketed LaTeX list, ignoring commas nested in brackets."""
     if not (text.startswith("[") and text.endswith("]")):
         return [text]
@@ -351,32 +392,31 @@ def _top_level_members(text: str) -> list[str]:
     return members
 
 
-def _duplicates_reference(reference: str) -> bool:
+def duplicates_reference(reference: str) -> bool:
     """Whether a list reference repeats a member, which ``_members_match`` can never satisfy."""
-    members = _top_level_members(reference)
+    members = top_level_members(reference)
     return len(members) != len(set(members))
 
 
-def repair(kind: str, question: str, shipped: str, extracted: str = "") -> Derivation | str:
-    """Dispatch one row by its upstream ``question_type``; a ``str`` is the rejection reason."""
+def repair(kind: str, question: str, shipped: str, extracted: str = "") -> Derivation | Rejection:
+    """Dispatch one row by its upstream ``question_type``; a ``Rejection`` names why it was dropped."""
     if kind == "integral":
         derivation = derive_integral(question)
     elif kind == "polynomial_roots":
         derivation = derive_polynomial_roots(question)
     elif kind == "nondimensionalization_numeric":
         derivation = derive_nondimensionalization(question, shipped)
-        if derivation == "nondimensionalization_reference_disagrees" and extracted:
+        if derivation is Rejection.NONDIMENSIONALIZATION_DISAGREES and extracted:
             # A few rows ship a truncated reference whose value survives in the extracted answer.
             derivation = derive_nondimensionalization(question, extracted)
     elif kind == "ODE":
         # The ODE prompts ask for a large-x expression past singularities that the ODE supplies no
         # continuation for, so the shipped pairs are unrelated fits joined together.
-        return "ode_large_x_reference_not_derivable"
+        return Rejection.ODE_NOT_DERIVABLE
     else:
-        return "unsupported_question_type"
-    if isinstance(derivation, str):
+        return Rejection.UNSUPPORTED_QUESTION
+    if isinstance(derivation, Rejection):
         return derivation
-    if _duplicates_reference(derivation.reference):
-        return "duplicate_reference_members"
+    if duplicates_reference(derivation.reference):
+        return Rejection.DUPLICATE_MEMBERS
     return derivation
-

@@ -42,32 +42,6 @@ HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
 HARDMATH_SYMBOLIC_TYPE = "nondimensionalization_symbolic"
 HARDMATH_SYMBOLIC_COEFFICIENTS = ("a_1", "a_2", "a_3")
 HARDMATH_POSITIVE_PREMISE = "Assume $a_1$, $a_2$, and $a_3$ are positive."
-HARDMATH_DROP_DETAILS = {
-    "integral_small_epsilon_limit_is_constant": (
-        "The small-epsilon limit is the finite constant int_0^L dx/P(x), not a power of epsilon, so the "
-        "requested regime formula does not exist"
-    ),
-    "laplace_reference_not_derivable": (
-        "The Laplace-method maximum of the transcendental exponent has no closed form, so the shipped fit "
-        "cannot be replaced by an exact leading term"
-    ),
-    "integral_reference_not_derivable": "The integral's leading terms cannot be derived from the printed prompt",
-    "ode_large_x_reference_not_derivable": (
-        "The large-x expression crosses the ODE's singularities with no continuation condition, and the "
-        "shipped pair joins unrelated fits"
-    ),
-    "nondimensionalization_target_exponent_mismatch": (
-        "The target form's exponents do not match the printed polynomial's exponents, so no scaling exists"
-    ),
-    "nondimensionalization_reference_not_derivable": "The nondimensionalization scale is not real and nonzero",
-    "nondimensionalization_reference_disagrees": (
-        "The derived epsilon does not reproduce the shipped value at the source's own precision"
-    ),
-    "polynomial_roots_reference_not_derivable": "The polynomial is outside the eps*x^p + s2*x^q + s3 family",
-    "duplicate_reference_members": "The reference repeats a list member, which the list grader cannot satisfy",
-    "unsupported_question_type": "The row's question_type is outside the repaired HARDMath families",
-}
-HARDMATH_UNSUPPORTED_REASONS = frozenset({"unsupported_question_type"})
 
 
 REFERENCE_CHECK = (
@@ -325,8 +299,8 @@ def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | Imp
             return source_defect("invalid_question", "Symbolic nondimensionalization requires the three coefficients")
         if not hardmath.symbolic_target_matches(question):
             return source_defect(
-                "nondimensionalization_target_exponent_mismatch",
-                "The target form's exponents do not match the printed polynomial's exponents",
+                hardmath.Rejection.NONDIMENSIONALIZATION_TARGET_MISMATCH,
+                hardmath.REJECTION_DETAILS[hardmath.Rejection.NONDIMENSIONALIZATION_TARGET_MISMATCH],
             )
         boxed = extract_boxed(answer)
         if not boxed or not boxed.startswith(r"\epsilon="):
@@ -342,9 +316,9 @@ def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | Imp
         return source_defect("invalid_question", "Symbolic nondimensionalization requires the poly1_train source")
     extracted = row.data.get("extracted_answer")
     derivation = hardmath.repair(kind, question, shipped, extracted if isinstance(extracted, str) else "")
-    if isinstance(derivation, str):
-        reject = unsupported if derivation in HARDMATH_UNSUPPORTED_REASONS else source_defect
-        return reject(derivation, HARDMATH_DROP_DETAILS[derivation])
+    if isinstance(derivation, hardmath.Rejection):
+        reject = unsupported if derivation in hardmath.UNSUPPORTED_REJECTIONS else source_defect
+        return reject(derivation.value, hardmath.REJECTION_DETAILS[derivation])
     # The shipped answer is a numerical fit over a finite window, so it is kept as evidence only.
     evidence = {**_fields(row, SOLUTION_FIELDS), "shipped_reference": shipped, "derived_reference": derivation.detail}
     if kind == "nondimensionalization_numeric":
@@ -352,7 +326,7 @@ def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | Imp
             row,
             prompt=question,
             answer=derivation.reference,
-            tolerance_abs=0.5 * 10**-hardmath.DECIMAL_PLACES,
+            tolerance_abs=hardmath.DECIMAL_TOLERANCE,
             tolerance_rel=0.0,
             evidence=evidence,
         )

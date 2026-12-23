@@ -24,6 +24,15 @@ INTEGRAL_QUESTION = (
     r"Consider the integral $I(\epsilon) = \int_0^{96.00} \frac{1}{\epsilon + 7.0 x^{8.0}} dx$. "
     r"Develop analytical formulas that approximate $I(\epsilon)$ for different regimes of $\epsilon$."
 )
+UNRELATED_ANSWERS = {
+    "integral": r"\boxed{[\frac{\pi}{8\sin\left(\frac{\pi}{8}\right)},\frac{96}{\epsilon}]}",
+    "polynomial_roots": r"\boxed{[[1, -1], [1, -1]]}",
+    "nondimensionalization_numeric": r"\boxed{0.55}",
+}
+REVERSED_REFERENCE = (
+    r"\boxed{[\frac{96}{\epsilon}, \frac{\pi}{8\sin\left(\frac{\pi}{8}\right)}"
+    r"7^{-\frac{1}{8}}\epsilon^{-\frac{7}{8}}]}"
+)
 INTEGRAL_REFERENCE = (
     r"[\frac{\pi}{8\sin\left(\frac{\pi}{8}\right)}7^{-\frac{1}{8}}\epsilon^{-\frac{7}{8}}, \frac{96}{\epsilon}]"
 )
@@ -81,21 +90,27 @@ def rejection(result) -> ImportRejection:
 
 
 def test_hardmath_derives_a_single_monomial_integrals_two_regimes():
-    row = hardmath_row(INTEGRAL_QUESTION, r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$",
-                       question_type="integral")
+    row = hardmath_row(
+        INTEGRAL_QUESTION,
+        r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$",
+        question_type="integral",
+    )
     task = converted_task(RECIPE, row)
 
     assert source_evidence(task)["shipped_reference"].startswith(r"$\boxed{[\frac{0.78}")
     assert task.answer_format.instruction == hardmath.REGIME_ANSWER_INSTRUCTION
     assert grade(task, rf"\boxed{{{INTEGRAL_REFERENCE}}}").reward == 1.0
-    # The large-epsilon asymptote alone, or the source's fit, matches neither regime list.
-    assert grade(task, r"\boxed{[\frac{96}{\epsilon}, \frac{\pi}{8\sin\left(\frac{\pi}{8}\right)}7^{-\frac{1}{8}}\epsilon^{-\frac{7}{8}}]}").reward == 0.0
+    # Reversed regimes, or the source's degenerate fit, are not the answer the prompt asks for.
+    assert grade(task, REVERSED_REFERENCE).reward == 0.0
     assert grade(task, r"\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}").reward == 0.0
 
 
 def test_hardmath_accepts_an_equivalent_regrouping_of_the_integral_answer():
-    row = hardmath_row(INTEGRAL_QUESTION, r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$",
-                       question_type="integral")
+    row = hardmath_row(
+        INTEGRAL_QUESTION,
+        r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$",
+        question_type="integral",
+    )
     task = converted_task(RECIPE, row)
     regrouped = r"\boxed{[\frac{\pi 7^{-1/8}}{8\sin(\pi/8)}\epsilon^{-7/8}, \frac{96}{\epsilon}]}"
 
@@ -103,8 +118,14 @@ def test_hardmath_accepts_an_equivalent_regrouping_of_the_integral_answer():
 
 
 def test_hardmath_refuses_a_multinomial_integral_whose_small_limit_is_not_a_power():
-    result = convert_row(RECIPE, hardmath_row(MULTINOMIAL_QUESTION, r"$\boxed{[\frac{0.9}{\epsilon^{0.94}}, \frac{0.77}{\epsilon^{0.86}}]}$",
-                                              question_type="integral"))
+    result = convert_row(
+        RECIPE,
+        hardmath_row(
+            MULTINOMIAL_QUESTION,
+            r"$\boxed{[\frac{0.9}{\epsilon^{0.94}}, \frac{0.77}{\epsilon^{0.86}}]}$",
+            question_type="integral",
+        ),
+    )
     rejected = rejection(result)
 
     assert rejected.kind is ImportFailureKind.SOURCE_DEFECT
@@ -112,22 +133,28 @@ def test_hardmath_refuses_a_multinomial_integral_whose_small_limit_is_not_a_powe
 
 
 def test_hardmath_refuses_a_laplace_integral_without_a_closed_form_maximum():
-    result = convert_row(RECIPE, hardmath_row(LAPLACE_QUESTION, r"$\boxed{I(x) \approx \frac{0.19 e^{2.91 x}}{x}}$",
-                                              question_type="integral"))
+    result = convert_row(
+        RECIPE,
+        hardmath_row(LAPLACE_QUESTION, r"$\boxed{I(x) \approx \frac{0.19 e^{2.91 x}}{x}}$", question_type="integral"),
+    )
     assert rejection(result).reason == "laplace_reference_not_derivable"
 
 
 def test_hardmath_refuses_an_ode_regime_pair():
-    result = convert_row(RECIPE, hardmath_row(ODE_QUESTION, r"$\boxed{[y = x^{3} + 3 x + 2, y = -2]$",
-                                              question_type="ODE"))
+    result = convert_row(
+        RECIPE, hardmath_row(ODE_QUESTION, r"$\boxed{[y = x^{3} + 3 x + 2, y = -2]$", question_type="ODE")
+    )
     assert rejection(result).reason == "ode_large_x_reference_not_derivable"
 
 
 def test_hardmath_refuses_a_nondimensionalization_whose_third_term_is_not_constant():
     result = convert_row(
         RECIPE,
-        hardmath_row(UNSATISFIABLE_NONDIMENSIONALIZATION_QUESTION, r"$\boxed{\epsilon \approx0.12}$",
-                     question_type="nondimensionalization_numeric"),
+        hardmath_row(
+            UNSATISFIABLE_NONDIMENSIONALIZATION_QUESTION,
+            r"$\boxed{\epsilon \approx0.12}$",
+            question_type="nondimensionalization_numeric",
+        ),
     )
     assert rejection(result).reason == "nondimensionalization_target_exponent_mismatch"
 
@@ -149,8 +176,9 @@ def test_hardmath_grades_a_numeric_nondimensionalization_at_the_sources_precisio
 
 
 def test_hardmath_grades_a_numeric_nondimensionalization_from_the_printed_polynomial():
-    row = hardmath_row(NONDIMENSIONALIZATION_QUESTION, r"$\boxed{\epsilon \approx0.99}$",
-                       question_type="nondimensionalization_numeric")
+    row = hardmath_row(
+        NONDIMENSIONALIZATION_QUESTION, r"$\boxed{\epsilon \approx0.99}$", question_type="nondimensionalization_numeric"
+    )
     task = converted_task(RECIPE, row)
 
     assert task.answer_format.__class__.__name__ == "PlainText"
@@ -162,14 +190,16 @@ def test_hardmath_grades_a_numeric_nondimensionalization_from_the_printed_polyno
 def test_hardmath_orders_polynomial_roots_small_regime_first():
     row = hardmath_row(ROOTS_QUESTION, r"$\boxed{[[-1, 1], [-1, 1]]}$", question_type="polynomial_roots")
     task = converted_task(RECIPE, row)
-    reference = source_evidence(task)["derived_reference"]
-    small, large = hardmath._top_level_members(task.grader.parameters["expected"])
+    small, large = hardmath.top_level_members(task.grader.parameters["expected"])
 
-    assert len(hardmath._top_level_members(small)) == 9
-    assert len(hardmath._top_level_members(large)) == 9
+    assert len(hardmath.top_level_members(small)) == 9
+    assert len(hardmath.top_level_members(large)) == 9
+    # Small regime: two epsilon-scaled roots, then the seven roots of x^7 = -1 by increasing argument.
     assert small.startswith(r"[\frac{1}{\epsilon^{\frac{1}{2}}}, e^{\frac{i\pi}{7}}")
+    assert small.endswith(
+        r", -\frac{1}{\epsilon^{\frac{1}{2}}}, -1, e^{\frac{9i\pi}{7}}, " r"e^{\frac{11i\pi}{7}}, e^{\frac{13i\pi}{7}}]"
+    )
     assert large.startswith(r"[\frac{1}{\epsilon^{\frac{1}{9}}},")
-    assert "9 roots of x^9" in reference or "large epsilon: 9 roots" in reference
     assert task.answer_format.instruction == hardmath.ROOT_ANSWER_INSTRUCTION
     assert grade(task, rf"\boxed{{[{small}, {large}]}}").reward == 1.0
     # The prompt asks for the small-epsilon roots first; the source lists the large regime first.
@@ -177,10 +207,10 @@ def test_hardmath_orders_polynomial_roots_small_regime_first():
 
 
 def test_hardmath_rejects_a_reference_that_repeats_a_list_member():
-    assert hardmath._duplicates_reference(r"[\frac{0.87}{\epsilon^{0.9}}, \frac{0.87}{\epsilon^{0.9}}]")
-    assert hardmath._duplicates_reference(r"[[1, 2], [1, 2]]")
-    assert not hardmath._duplicates_reference(r"[\frac{96}{\epsilon}, \frac{48}{\epsilon}]")
-    assert not hardmath._duplicates_reference(r"[[1, 2], [3, 4]]")
+    assert hardmath.duplicates_reference(r"[\frac{0.87}{\epsilon^{0.9}}, \frac{0.87}{\epsilon^{0.9}}]")
+    assert hardmath.duplicates_reference(r"[[1, 2], [1, 2]]")
+    assert not hardmath.duplicates_reference(r"[\frac{96}{\epsilon}, \frac{48}{\epsilon}]")
+    assert not hardmath.duplicates_reference(r"[[1, 2], [3, 4]]")
 
 
 @pytest.mark.parametrize(
@@ -191,10 +221,12 @@ def test_hardmath_rejects_a_reference_that_repeats_a_list_member():
         (NONDIMENSIONALIZATION_QUESTION, "nondimensionalization_numeric"),
     ],
 )
-def test_hardmath_regrades_a_correct_reference_and_refuses_an_unrelated_one(question, question_type):
+def test_hardmath_grades_its_own_reference_and_refuses_an_unrelated_answer(question, question_type):
     row = hardmath_row(question, r"$\boxed{0}$", question_type=question_type)
     if question_type == "integral":
-        row["ground_truths"] = row["extracted_answer"] = r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$"
+        row["ground_truths"] = row["extracted_answer"] = (
+            r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$"
+        )
     elif question_type == "polynomial_roots":
         row["ground_truths"] = row["extracted_answer"] = r"$\boxed{[1, 2]}$"
     else:
@@ -203,3 +235,4 @@ def test_hardmath_regrades_a_correct_reference_and_refuses_an_unrelated_one(ques
     expected = task.grader.parameters["expected"]
 
     assert grade(task, rf"\boxed{{{expected}}}").reward == 1.0
+    assert grade(task, UNRELATED_ANSWERS[question_type]).reward == 0.0
