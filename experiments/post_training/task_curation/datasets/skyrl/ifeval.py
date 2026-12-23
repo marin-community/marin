@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import BaseAnswerFormat, ConversationInput, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.adapters.open_instruct_ifeval import constraints_from_descriptors, normalize_ground_truth
@@ -102,14 +102,16 @@ def _messages(value: Any) -> tuple[TextMessage, ...]:
     return messages
 
 
-def _ifeval_package_task(
+def partial_credit_task(
     row: RawRow,
     events: Sequence[TextMessage],
     constraints: Sequence[Constraint],
     evidence: Mapping[str, Any],
+    answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
+    """Grade the fraction of a conversation's IFEval constraints the reply satisfies."""
     package = verifyit_package(IfevalSpec(tuple(constraints), partial_credit=True))
-    return conversation_task(row, events=events, package=package, evidence=evidence)
+    return conversation_task(row, events=events, package=package, evidence=evidence, answer_format=answer_format)
 
 
 def ifeval_task(
@@ -125,7 +127,8 @@ def ifeval_task(
         return unsupported("unsupported_ifeval_constraint", str(error))
     if any(constraint.name == "language:response_language" for constraint in converted):
         return unsupported("unsupported_ifeval_constraint", "Response language requires a detector")
-    return _ifeval_package_task(row, events, converted, evidence)
+    # The prompt itself specifies the required format, such as a JSON wrapper or Markdown bullets.
+    return partial_credit_task(row, events, converted, evidence, answer_format=StatedFormat())
 
 
 def convert_nemotron_if(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -142,7 +145,7 @@ def convert_nemotron_if(row: RawRow, _context: ConversionContext) -> TaskSpec | 
     except (ValueError, InvalidTask) as error:
         return unsupported("unsupported_ifeval_constraint", str(error))
     evidence = {key: value for key, value in row.data.items() if key not in {"input", "args", "path"}}
-    return _ifeval_package_task(row, events, constraints, evidence)
+    return partial_credit_task(row, events, constraints, evidence)
 
 
 def convert_rlvr_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -208,7 +211,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_rlvr_ifeval,
-                version="5",
+                version="6",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=CONTROLS,

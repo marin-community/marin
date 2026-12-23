@@ -426,7 +426,12 @@ jobs:
           docker buildx build "${build_args[@]}" \
             --output "type=oci,tar=false,dest=$RUNNER_TEMP/image,compression=zstd,compression-level=3" \
             infra/postgres
-          uv run --frozen --package marin-rigging python -m rigging.image_scan "$RUNNER_TEMP/image"
+          # The upstream CNPG Debian base layer includes Debian's auto-generated
+          # ssl-cert-snakeoil placeholder key (deleted from the final image in
+          # infra/postgres/Dockerfile and unused at runtime).
+          uv run --frozen --package marin-rigging python -m rigging.image_scan \
+            --allow-path '^etc/ssl/private/ssl-cert-snakeoil\.key$' \
+            "$RUNNER_TEMP/image"
           rm -rf "$RUNNER_TEMP/image"
           docker buildx build "${build_args[@]}" \
             --output type=image,compression=zstd,compression-level=3,push=true \

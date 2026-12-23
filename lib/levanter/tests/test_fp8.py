@@ -1,5 +1,4 @@
 # Copyright The Levanter Authors
-#
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
@@ -15,13 +14,12 @@ import pytest
 from chex import assert_trees_all_close
 
 import haliax as hax
-from haliax._src.fp8 import compute_scale, fp8_scaled_dot_general
+from levanter.kernels.fp8 import compute_scale, fp8_scaled_dot_general
 from haliax.nn import Linear
-from haliax.quantization import (
+from levanter.gradients import apply_updates, partition_for_grad_overwrite
+from levanter.quantization import (
     Fp8DotGeneralOp,
     QuantizationConfig,
-    apply_updates,
-    partition_for_grad_overwrite,
     quantize_linear_layers,
 )
 
@@ -138,7 +136,10 @@ def test_fp8_emits_fp8_kernels_on_gpu():
     params, static = eqx.partition(fp8_linear, eqx.is_array)
 
     def loss(params, x):
-        return hax.sum(eqx.combine(params, static)(x) ** 2).scalar()
+        # A nonlinear activation keeps the forward output and the backward FP8
+        # cast separate. A squared loss lets XLA fuse the cast into the forward
+        # GEMM and request an unsupported E5M2 output from cuBLASLt.
+        return hax.sum(hax.tanh(eqx.combine(params, static)(x))).scalar()
 
     # Differentiate w.r.t. both the weight and the input so both grad GEMMs
     # (wgrad needs d/d weight, dgrad needs d/d input) stay live; the forward dot
