@@ -76,13 +76,14 @@ async def test_evaluation_overlaps_both_active_and_new_requests_or_drains_first(
     ],
 )
 async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monkeypatch, overlap, step, refill_at):
+    window = 8
     cfg = get_default_config()
     with open_dict(cfg):
         cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = 1
         cfg.trainer.placement.colocate_all = False
         cfg.trainer.rollout_buffer.batch_policy = "rolling"
         cfg.trainer.rollout_buffer.max_staleness_steps = 16
-        cfg.trainer.rollout_buffer.dispatch_batches = 8
+        cfg.trainer.rollout_buffer.dispatch_batches = window
         cfg.trainer.overlap_eval_with_rollouts = overlap
         cfg.trainer.callbacks = [
             {"type": "checkpoint", "save_steps": 5},
@@ -97,7 +98,7 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
 
     teardown = asyncio.Event()
     refill_failed = asyncio.Event()
-    started = asyncio.Queue()
+    completed_groups = asyncio.Queue()
     committed = []
     snapshots = []
     buffer: RolloutBuffer
@@ -123,7 +124,7 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
     async def stop_session():
         if refill_at == "teardown":
             teardown.set()
-            assert await context.wait(started.get()) == (step + 1, step + 8)
+            assert await context.wait(completed_groups.get()) == (step + 1, step + window)
 
     async def run_task(task, writer):
         if refill_at == "early_stop" and task.lease.policy_step == step + 1:
@@ -131,7 +132,7 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
             raise RuntimeError("Next-batch rollout failed")
         await commit_group(buffer, task.lease)
         committed.append(task.lease.lease_id)
-        started.put_nowait((task.lease.policy_step, task.lease.batch_id))
+        completed_groups.put_nowait((task.lease.policy_step, task.lease.batch_id))
         return 1
 
     monkeypatch.setattr("skyrl_train.rollouts.context.start_rollout_buffer", local_buffer)
@@ -153,7 +154,7 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
         if trainer.global_step == 0:
             return {"eval/score": 0.0}
         if refill_at == "evaluation":
-            assert await context.wait(started.get()) == (step + 1, step + 8)
+            assert await context.wait(completed_groups.get()) == (step + 1, step + window)
         elif refill_at == "early_stop":
             await refill_failed.wait()
         return {"eval/score": 1.0}
@@ -169,8 +170,8 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
         context.start()
         try:
             await trainer._publish(step)
-            for _ in range(8):
-                await context.wait(started.get())
+            for _ in range(window):
+                await context.wait(completed_groups.get())
             assert (await buffer.admit(1)).selection is not None
             await trainer._run_step_end_callbacks(trainer._create_trainer_state(epoch=0))
         finally:
@@ -178,9 +179,10 @@ async def test_full_rolling_window_refills_after_snapshot_during_evaluation(monk
     refill = refill_at is not None
     if refill_at == "early_stop":
         assert logged[-1]["eval/score_improvement"] == 1.0
+        assert trainer._control.should_training_stop
     (saved,) = snapshots
     # The first lease was consumed. A refill belongs to the next policy.
-    assert [group.payload for group in saved.ready] == committed[1:8]
+    assert [group.payload for group in saved.ready] == committed[1:window]
     assert not saved.leases
     assert events == [("session", step), ("evaluation", step + int(refill))]
     assert trainer.all_metrics["rollout/in_flight_groups_at_eval"] == 0
