@@ -33,6 +33,7 @@ from skyrl_train.inference_engines.vllm.online_eagle_trainer import (
     per_worker_capture_token_credit,
 )
 from skyrl_train.inference_engines.vllm.route_capture import response_routes
+from skyrl_train.inference_engines.vllm import tool_parsers  # noqa: F401  (registers SkyRL's tool parsers)
 from skyrl_train.io import io
 
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest, ChatCompletionResponse

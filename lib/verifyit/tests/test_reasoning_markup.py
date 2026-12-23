@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from verifyit.reasoning_markup import ReasoningViolation, reasoning_span_violation
+from verifyit.reasoning_markup import ReasoningViolation, reasoning_span_violation, text_after_reasoning
 
 
 @pytest.mark.parametrize(
@@ -44,3 +44,16 @@ def test_a_leading_closer_is_stray_when_the_prompt_opens_no_span(text, violation
 
 def test_repetition_cutoff_excuses_an_open_reasoning_span():
     assert reasoning_span_violation("<|start_think|>Consider the case.", "repetition", prompt_opens_span=False) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "answer"),
+    [
+        ("<|start_think|>A<|end_think|>B<|end_think|>C", "C"),
+        ("<think>A</think>", ""),
+        ("<|start_think|>Never closed", "<|start_think|>Never closed"),
+        ("4", "4"),
+    ],
+)
+def test_text_after_reasoning_follows_the_last_closing_marker(text, answer):
+    assert text_after_reasoning(text) == answer
