@@ -17,6 +17,8 @@ The job that applies these is ``env_blueprints/build_graders.py``.
 
 import inspect
 import json
+import logging
+import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -35,6 +37,8 @@ try:
 except ImportError:  # The job that builds the SMILES graders installs rdkit.
     RdkitChem = None
     RdkitLogger = None
+
+logger = logging.getLogger("blueprint-grader-sources")
 
 GRADER_TIMEOUT = 1800.0
 ANSWER_PATH = "/workspace/answer.txt"
@@ -290,7 +294,13 @@ def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
             while True:
                 query = f"dataset={rule.repo}&config={config}&split={split}&offset={offset}&length={SERVER_PAGE}"
                 url = f"{SERVER}/rows?{query}"
-                page = json.loads(urllib.request.urlopen(url, timeout=120).read())
+                try:
+                    page = json.loads(urllib.request.urlopen(url, timeout=120).read())
+                except urllib.error.HTTPError as error:
+                    # A shard the server cannot page has no index; its rows stay ungradeable rather than
+                    # failing the whole source.
+                    logger.warning("%s %s/%s cannot be paged: %s", rule.source, config, split, error.code)
+                    break
                 for entry in page["rows"]:
                     yield {field: entry["row"].get(field) for field in rule.reference_fields}
                 if len(page["rows"]) < SERVER_PAGE:
