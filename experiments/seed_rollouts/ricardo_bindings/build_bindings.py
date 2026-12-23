@@ -35,7 +35,12 @@ from experiments.seed_rollouts.agentic.teachers import teachers
 from experiments.seed_rollouts.ricardo_bindings.classify import _files_by_split
 from experiments.seed_rollouts.ricardo_bindings.config import PREFIX, SCAN_DIR, TARGET_SPLITS
 from experiments.seed_rollouts.ricardo_bindings.environments import environment_document
-from experiments.seed_rollouts.ricardo_bindings.scan_upstream import RICARDO_REPO, RICARDO_REVISION, _split_offsets, _user_text
+from experiments.seed_rollouts.ricardo_bindings.scan_upstream import (
+    RICARDO_REPO,
+    RICARDO_REVISION,
+    _split_offsets,
+    _user_text,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ricardo-bindings")
@@ -58,7 +63,7 @@ PROOF_TASKS: dict[str, dict[str, dict[str, Any]]] = {
         "ricardo_stage_3:67274": {"group": "ricardo-office", "output_paths": ["/home/user/outputs"]},
     },
     "paperbench": {
-        "ricardo_stage_3:199078": {"group": "ricardo-ml", "paper": True, "output_paths": ["/home/submission"]},
+        "ricardo_stage_3:199072": {"group": "ricardo-ml", "paper": True, "output_paths": ["/home/submission"]},
         "ricardo_stage_3:199140": {"group": "ricardo-ml", "paper": True, "output_paths": ["/home/submission"]},
     },
     "tb_science_lite": {
@@ -109,6 +114,7 @@ PROOF_TASKS: dict[str, dict[str, dict[str, Any]]] = {
             "repo_dir": "/app/source",
             "snapshot": "bmtk375",
             "pythonpath": "/app/source",
+            "extra_pip": ["six"],
             "setup_commands": ["cd /app/fixtures && python3 build_fixtures.py"],
         },
     },
@@ -131,15 +137,21 @@ def judge_grader(final_answer: str) -> dict[str, Any]:
     return grader
 
 
-def _collect_proof_rows(fs: AbstractFileSystem, proof_keys: dict[str, dict[str, str]]) -> dict[str, list[dict[str, Any]]]:
+def _collect_proof_rows(
+    fs: AbstractFileSystem, proof_keys: dict[str, dict[str, str]]
+) -> dict[str, list[dict[str, Any]]]:
     """Read only the upstream rows of the proof tasks, grouped by (split, upstream task id)."""
-    wanted = {(split, task_id) for split, entries in proof_keys.items() for task_id in {v["upstream"] for v in entries.values()}}
+    wanted = {
+        (split, task_id)
+        for split, entries in proof_keys.items()
+        for task_id in {v["upstream"] for v in entries.values()}
+    }
     offsets = _split_offsets(fs)
     files_by_split = _files_by_split()
     token = get_secret("HF_TOKEN")
     found: dict[tuple[str, str], list[dict[str, Any]]] = collections.defaultdict(list)
     for split in sorted(TARGET_SPLITS):
-        base_offset, expected_rows = offsets[split]
+        _, expected_rows = offsets[split]
         split_ids = {task_id for s, task_id in wanted if s == split}
         if not split_ids:
             continue
@@ -148,8 +160,16 @@ def _collect_proof_rows(fs: AbstractFileSystem, proof_keys: dict[str, dict[str, 
             local = hf_hub_download(RICARDO_REPO, name, repo_type="dataset", revision=RICARDO_REVISION, token=token)
             try:
                 pf = pq.ParquetFile(local)
-                cols = [c for c in ("prompt", "instruction", "question", "messages", "input", "text", "task_id", "record_type") if c in pf.schema_arrow.names]
-                prompt_col = next(c for c in ("prompt", "instruction", "question", "messages", "input", "text") if c in pf.schema_arrow.names)
+                cols = [
+                    c
+                    for c in ("prompt", "instruction", "question", "messages", "input", "text", "task_id", "record_type")
+                    if c in pf.schema_arrow.names
+                ]
+                prompt_col = next(
+                    c
+                    for c in ("prompt", "instruction", "question", "messages", "input", "text")
+                    if c in pf.schema_arrow.names
+                )
                 for batch in pf.iter_batches(batch_size=2048, columns=cols):
                     for row in batch.to_pylist():
                         text = _user_text(row.get(prompt_col))
@@ -201,7 +221,7 @@ def _tool_calls(rows: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], s
                 raw = function.get("arguments")
                 try:
                     args = json.loads(raw) if isinstance(raw, str) else raw
-                except Exception:  # noqa: BLE001
+                except Exception:
                     args = {}
                 if not isinstance(args, dict):
                     args = {}
@@ -314,7 +334,9 @@ def _extract_snapshot(rows: list[dict[str, Any]], snapshot: str) -> dict[str, st
             (
                 out
                 for name, args, out in calls
-                if name == "bash" and "cat reproduce.py" in str(args.get("command") or "") and "fixtures/models.json" in str(args.get("command") or "")
+                if name == "bash"
+                and "cat reproduce.py" in str(args.get("command") or "")
+                and "fixtures/models.json" in str(args.get("command") or "")
             ),
             "",
         )
@@ -354,7 +376,9 @@ def _extract_snapshot(rows: list[dict[str, Any]], snapshot: str) -> dict[str, st
             (
                 out
                 for name, args, out in calls
-                if name == "bash" and "cat notes/method.md" in str(args.get("command") or "") and "cat reproduce.py" in str(args.get("command") or "")
+                if name == "bash"
+                and "cat notes/method.md" in str(args.get("command") or "")
+                and "cat reproduce.py" in str(args.get("command") or "")
             ),
             "",
         )
@@ -365,7 +389,9 @@ def _extract_snapshot(rows: list[dict[str, Any]], snapshot: str) -> dict[str, st
             (
                 out
                 for name, args, out in calls
-                if name == "bash" and "build_fixtures.py" in str(args.get("command") or "") and "model_params" in str(args.get("command") or "")
+                if name == "bash"
+                and "build_fixtures.py" in str(args.get("command") or "")
+                and "model_params" in str(args.get("command") or "")
             ),
             "",
         )
@@ -469,7 +495,7 @@ def main() -> None:
         if group != "gpu":
             try:
                 environment = json.dumps(environment_document(group), sort_keys=True)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 environment = None
         bindings.append(
             {
@@ -523,12 +549,25 @@ def main() -> None:
             )
             if spec.get("pythonpath"):
                 document["environment_variables"] = {"PYTHONPATH": spec["pythonpath"]}
+            if spec.get("extra_pip"):
+                # Public repo dependencies missing from the shared science image (e.g. bmtk imports six).
+                packages = " ".join(spec["extra_pip"])
+                document["dockerfile"] = (
+                    document["dockerfile"].rstrip("\n") + f"\nRUN pip install --no-cache-dir {packages}\n"
+                )
             if spec.get("setup_commands"):
                 document["setup_commands"] = list(spec["setup_commands"])
             if spec.get("output_paths"):
                 document["working_directory"] = document.get("working_directory") or "/app"
             proof_environments[key] = json.dumps(document, sort_keys=True)
-            log.info("proof %s %s: group=%s files=%d env_chars=%d", split, key, spec["group"], len(files), len(proof_environments[key]))
+            log.info(
+                "proof %s %s: group=%s files=%d env_chars=%d",
+                split,
+                key,
+                spec["group"],
+                len(files),
+                len(proof_environments[key]),
+            )
 
     # Publish the binding table.
     with fs.open(args.bindings, "wb") as stream:
@@ -551,7 +590,9 @@ def main() -> None:
             base.update(
                 {
                     "ENVIRONMENT": proof_environments[key],
-                    "ENVIRONMENT_FILES": json.dumps(proof_assets.get(key, {}), sort_keys=True) if proof_assets.get(key) else None,
+                    "ENVIRONMENT_FILES": (
+                        json.dumps(proof_assets.get(key, {}), sort_keys=True) if proof_assets.get(key) else None
+                    ),
                     "GRADER": json.dumps(judge_grader(final), sort_keys=True) if final else None,
                     "TASK": str(base["TASK"]),
                     "MODE": "agentic",
@@ -643,9 +684,13 @@ def main() -> None:
             "rows": len(split_rows),
             "classes": dict(sorted(collections.Counter(row["ROW_CLASS"] for row in split_rows).items())),
             "image_groups": dict(sorted(collections.Counter(row["IMAGE_GROUP"] for row in split_rows).items())),
-            "assets": dict(sorted(collections.Counter(row["ASSET_KIND"] for row in split_rows if row["ASSET_KIND"]).items())),
+            "assets": dict(
+                sorted(collections.Counter(row["ASSET_KIND"] for row in split_rows if row["ASSET_KIND"]).items())
+            ),
             "asset_fetchable": dict(
-                sorted(collections.Counter(str(row["ASSET_FETCHABLE"]) for row in split_rows if row["ASSET_KIND"]).items())
+                sorted(
+                    collections.Counter(str(row["ASSET_FETCHABLE"]) for row in split_rows if row["ASSET_KIND"]).items()
+                )
             ),
             "gpu_rows": sum(1 for row in split_rows if row["NEEDS_GPU"]),
             "judged_rows": sum(1 for row in split_rows if row["UNGRADEABLE_REASON"] is None),
