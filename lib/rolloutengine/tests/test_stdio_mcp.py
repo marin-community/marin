@@ -4,6 +4,7 @@
 import asyncio
 import json
 import sys
+import tempfile
 
 import pytest
 from shellbox.machine import ExitReason, Result
@@ -14,8 +15,9 @@ from rolloutengine.harness.shell import ToolContext
 from rolloutengine.harness.stdio_mcp import StdioMcpProvider
 
 SERVER = """
-import json, sys
+import json, os, stat, sys
 
+assert stat.S_ISFIFO(os.fstat(0).st_mode), "a server may read its input asynchronously, which needs a pipe"
 print("starting")
 initialized = False
 for line in sys.stdin:
@@ -43,13 +45,16 @@ pytestmark = pytest.mark.asyncio
 
 
 class SubprocessMachine:
-    """Runs commands on the host, which is all the provider needs of a machine."""
+    """Runs commands on the host and redirects their input from a file, as the Daytona machine does."""
 
     async def run(self, command):
-        process = await asyncio.create_subprocess_exec(
-            *command.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-        stdout, stderr = await process.communicate(command.stdin)
+        with tempfile.TemporaryFile() as stdin:
+            stdin.write(command.stdin)
+            stdin.seek(0)
+            process = await asyncio.create_subprocess_exec(
+                *command.argv, stdin=stdin, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            stdout, stderr = await process.communicate()
         return Result(process.returncode, stdout, stderr, False, False, ExitReason.EXITED)
 
 

@@ -16,6 +16,8 @@ from rolloutengine.harness.shell import ToolCallResult, ToolContext
 
 PROTOCOL_VERSION = "2025-06-18"
 CALL_ID = 2
+# A server may read its input asynchronously, which fails on the regular file that some machines redirect from.
+PIPED_INPUT = ("sh", "-c", 'cat | "$@"', "sh")
 ERROR_TAIL_CHARS = 2000
 
 
@@ -75,7 +77,9 @@ class StdioMcpSession:
 
     async def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallResult:
         # The harness's turn limits bound the call.
-        result = await self.machine.run(Command(self.server.command, stdin=_call_input(name, arguments)))
+        result = await self.machine.run(
+            Command((*PIPED_INPUT, *self.server.command), stdin=_call_input(name, arguments))
+        )
         return ToolCallResult(_observation(result))
 
     async def close(self) -> None:
