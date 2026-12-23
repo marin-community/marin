@@ -406,16 +406,28 @@ _AGENTIC_PATCH = RecipePatch(
     ),
 )
 
-_TRAIN_LONG_AGENTIC = agentic_preset(
-    replace(
-        _TRAIN_LONG.with_updates(10_000),
-        recipe=replace(_TRAIN_LONG.recipe, layout=_AGENTIC_LAYOUT),
-        data_settings=frozenset({"shuffle"}),
-        evaluations=(replace(_TASK_SET, every=2),),
-        checkpoint_every=2,
-        gaps=tuple(gap for gap in _TRAIN_LONG.gaps if gap != NO_AGENTIC_TASKS),
-    ),
+_LONG_AGENTIC_UPDATES = 10_000
+
+
+def _train_long_agentic_preset(*, name: str, layout: Layout, cadence: int, limits: RecipePatch) -> Preset:
+    return agentic_preset(
+        replace(
+            _TRAIN_LONG.with_updates(_LONG_AGENTIC_UPDATES),
+            recipe=replace(_TRAIN_LONG.recipe, layout=layout),
+            data_settings=frozenset({"shuffle"}),
+            evaluations=(replace(_TASK_SET, every=cadence),),
+            checkpoint_every=cadence,
+            gaps=tuple(gap for gap in _TRAIN_LONG.gaps if gap != NO_AGENTIC_TASKS),
+        ),
+        name=name,
+        limits=limits,
+    )
+
+
+_TRAIN_LONG_AGENTIC = _train_long_agentic_preset(
     name="train-long-agentic",
+    layout=_AGENTIC_LAYOUT,
+    cadence=2,
     # The sandbox covers one 90-minute trial; admission covers the trial and one retry.
     limits=agentic_limits(
         trial_timeout=5400,
@@ -455,19 +467,14 @@ _ABLATION_PATCH = RecipePatch(
 )
 _ABLATION_CADENCE = 3
 
-# Snowball on the 112-H100 layout under the rollout timeout default.
-_RL_ABLATIONS_SNOWBALL_DEFAULT = agentic_preset(
-    replace(
-        _TRAIN_LONG.with_updates(10_000),
-        recipe=replace(_TRAIN_LONG.recipe, layout=_ABLATION_LAYOUT),
-        data_settings=frozenset({"shuffle"}),
-        evaluations=(replace(_TASK_SET, every=_ABLATION_CADENCE),),
-        checkpoint_every=_ABLATION_CADENCE,
-        gaps=tuple(gap for gap in _TRAIN_LONG.gaps if gap != NO_AGENTIC_TASKS),
-        budget="112 H100; 170.4 s per update at 64 groups, about 5.2 GPU-hours per update",
+_RL_ABLATIONS_SNOWBALL_DEFAULT = replace(
+    _train_long_agentic_preset(
+        name="rl-ablations-snowball-default",
+        layout=_ABLATION_LAYOUT,
+        cadence=_ABLATION_CADENCE,
+        limits=ROLLOUT_DEFAULT_LIMITS.merge(_AGENTIC_PATCH).merge(_ABLATION_PATCH),
     ),
-    name="rl-ablations-snowball-default",
-    limits=ROLLOUT_DEFAULT_LIMITS.merge(_AGENTIC_PATCH).merge(_ABLATION_PATCH),
+    budget="112 H100; 170.4 s per update at 64 groups, about 5.2 GPU-hours per update",
 )
 _TRAIN_MEDIUM_AGENTIC = replace(
     _TRAIN_LONG_AGENTIC.with_updates(10),

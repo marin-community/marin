@@ -83,37 +83,29 @@ def agentic_limits(
     )
 
 
-# The rollout timeout default: no deadline on a turn, tool call, or command; one 30-minute attempt.
+# The rollout timeout default: one 30-minute attempt is the only clock, including grading.
 ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT = 1800
 ROLLOUT_DEFAULT_STALL_TIMEOUT = 3600
-_SWESMITH_TASK_MACHINE = SWESMITH_MACHINE.model_dump(include={"network", "cpus", "storage_mb", "gpus"}, mode="json")
-ROLLOUT_DEFAULT_LIMITS = RecipePatch(
-    environment=sections.Environment(
-        task_sessions={
-            "daytona": {"ttl_minutes": (ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT + 59) // 60},
-            "task_spec": {
-                "session": {
-                    "attempt_timeout": ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT,
-                    "model_turn_timeout": None,
-                    "tool_turn_timeout": None,
-                    "total_turn_timeout": None,
-                    "command_timeout": None,
-                    "verifier_timeout": None,
-                },
-                "task_machine": {
-                    "startup_timeout": SWESMITH_MACHINE.startup_timeout,
-                    "cleanup_timeout": SWESMITH_MACHINE.cleanup_timeout,
-                    **_SWESMITH_TASK_MACHINE,
-                    "memory_mb": None,
-                },
-            },
-        }
-    ),
-    trainer=sections.Trainer(
-        algorithm=sections.Algorithm(
-            group_admission=sections.GroupAdmission(stall_timeout=ROLLOUT_DEFAULT_STALL_TIMEOUT)
+ROLLOUT_DEFAULT_LIMITS = agentic_limits(
+    trial_timeout=ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT,
+    agent_timeout=ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT,
+    stall_timeout=ROLLOUT_DEFAULT_STALL_TIMEOUT,
+).merge(
+    RecipePatch(
+        environment=sections.Environment(
+            task_sessions={
+                "task_spec": {
+                    "session": {
+                        "model_turn_timeout": None,
+                        "tool_turn_timeout": None,
+                        "total_turn_timeout": None,
+                        "command_timeout": None,
+                        "verifier_timeout": None,
+                    }
+                }
+            }
         )
-    ),
+    )
 )
 
 
