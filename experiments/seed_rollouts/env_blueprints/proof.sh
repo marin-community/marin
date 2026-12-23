@@ -39,4 +39,4 @@ uv run --no-sync iris --cluster=marin job run \
     --out-root "${ROOT}/proofs/${KEY}${ATTEMPT}" \
     --stream 0 \
     --max-shards 1 \
-    "${RUNNER_BACKEND[@]}"
+    ${RUNNER_BACKEND[@]+"${RUNNER_BACKEND[@]}"}
