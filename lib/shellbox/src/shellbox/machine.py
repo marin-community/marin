@@ -28,6 +28,8 @@ from shellbox.image import (
 
 DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES = 1_048_576
 DEFAULT_MACHINE_WORKDIR = "/workspace"
+# The largest sandbox disk Daytona accepts; it rejects a bigger request with a permanent validation error.
+DAYTONA_MAX_SANDBOX_DISK_MB = 10 * 1024
 
 
 class NetworkPolicy(StrEnum):

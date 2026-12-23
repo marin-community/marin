@@ -298,6 +298,8 @@ class ModelIdentity(RunModel):
     revision: str
     tokenizer: str
     tokenizer_revision: str
+    trust_remote_code: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether the tokenizer's repository ships custom code, which loading it must run (Kimi's does)."""
     context_window: int = Field(gt=0)
     serving: dict[str, str]
     chat_template: str | None = Field(default=None, exclude_if=lambda value: value is None)
