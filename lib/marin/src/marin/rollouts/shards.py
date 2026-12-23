@@ -374,6 +374,30 @@ def _declared_grader(row: Mapping[str, Any]) -> tuple[Grader, tuple[TaskResource
     return NoGrader(reason=NO_GRADER_REASON, contract={"grader": grader_text}), ()
 
 
+def _row_modalities(row: Mapping[str, Any]) -> frozenset[str]:
+    raw = row.get("MODALITIES")
+    if raw is None:
+        return frozenset({"text"})
+    if isinstance(raw, str):
+        tokens = {tok.strip().lower() for tok in raw.split(",") if tok.strip()}
+        return frozenset(tokens) if tokens else frozenset({"text"})
+    if isinstance(raw, Sequence):
+        tokens = {str(tok).strip().lower() for tok in raw if str(tok).strip()}
+        return frozenset(tokens) if tokens else frozenset({"text"})
+    raise ValueError(f"Unsupported MODALITIES value: {raw!r}")
+
+
+def teacher_supports_image(config: EvaluationRunConfig) -> bool:
+    """Return True only when the served model config explicitly enables image inputs."""
+    serving = config.model.serving or {}
+    raw_limit = serving.get("limit_mm_per_prompt")
+    if raw_limit is not None:
+        parsed = json.loads(raw_limit) if isinstance(raw_limit, str) else raw_limit
+        if isinstance(parsed, Mapping):
+            return int(parsed.get("image") or 0) > 0
+    return str(serving.get("vision", "")).strip().lower() in {"1", "true", "yes"}
+
+
 def _grader_version(grader: Mapping[str, Any] | None) -> str | None:
     if not grader or grader.get("kind") == "none":
         return None
@@ -877,6 +901,17 @@ async def run_shard(
     seed_rows = read_seed_rows(shard.pool, shard.task_keys)
     done = written_task_keys(rollout_parquet)
     pending = [task_key for task_key in shard.task_keys if task_key not in done]
+    if not teacher_supports_image(config):
+        text_only = [task_key for task_key in pending if "image" not in _row_modalities(seed_rows[task_key])]
+        skipped = len(pending) - len(text_only)
+        if skipped:
+            logger.info(
+                "Shard %s skipped %d multimodal (image) tasks for text-only teacher %s",
+                shard.shard_id,
+                skipped,
+                config.model.name,
+            )
+        pending = text_only
     if not pending:
         logger.info("Shard %s is complete: %d tasks written", shard.shard_id, len(shard.task_keys))
         return

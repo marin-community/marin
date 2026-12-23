@@ -80,7 +80,8 @@ def pool_row(
 
 
 def write_pool(path: Path, rows: list[dict]) -> str:
-    table = pa.Table.from_pylist(rows, schema=pa.schema([(name, pa.string()) for name in POOL_COLUMNS]))
+    extra = [k for k in dict.fromkeys(k for r in rows for k in r) if k not in POOL_COLUMNS]
+    table = pa.Table.from_pylist(rows, schema=pa.schema([(name, pa.string()) for name in (*POOL_COLUMNS, *extra)]))
     pq.write_table(table, path)
     return str(path)
 
@@ -641,3 +642,44 @@ async def test_chat_shard_forwards_config_chat_template_kwargs_and_grades_declar
     assert row["grade"] == 1.0
     assert row["grader_version"] == "verifyit:exact"
     assert json.loads(row["transcript"])[-1]["reasoning"] == "thinking through the answer"
+
+
+@pytest.mark.asyncio
+async def test_chat_shard_skips_multimodal_rows_for_text_only_teachers_and_runs_them_for_vision(tmp_path):
+    declared = json.dumps({"kind": "verifyit", "mode": "exact", "parameters": {"expected": ["hello"]}})
+    rows = [
+        {**pool_row("fixture:text", grader=declared), "MODALITIES": "text"},
+        {**pool_row("fixture:img", grader=declared), "MODALITIES": "text,image"},
+    ]
+    pool = write_pool(tmp_path / "pool.parquet", rows)
+    fixture = shard(pool, ("fixture:text", "fixture:img"))
+
+    text_only_model = run_config().model.model_copy(update={"serving": {"limit_mm_per_prompt": '{"image":0}'}})
+    text_only_cfg = run_config().model_copy(update={"model": text_only_model})
+    out_text = str(tmp_path / "text_only.parquet")
+    async with ShellboxContext(()) as machines:
+        await shards.run_shard(
+            fixture,
+            corpus_root=str(tmp_path / "ct"),
+            archive_root=str(tmp_path / "at"),
+            rollout_parquet=out_text,
+            config=text_only_cfg,
+            model=constant_reply,
+            machines=machines,
+        )
+    assert [r["pool_task_key"] for r in pq.read_table(out_text).to_pylist()] == ["fixture:text"]
+
+    vision_model = run_config().model.model_copy(update={"serving": {"limit_mm_per_prompt": '{"image":1}'}})
+    vision_cfg = run_config().model_copy(update={"model": vision_model})
+    out_vision = str(tmp_path / "vision.parquet")
+    async with ShellboxContext(()) as machines:
+        await shards.run_shard(
+            fixture,
+            corpus_root=str(tmp_path / "cv"),
+            archive_root=str(tmp_path / "av"),
+            rollout_parquet=out_vision,
+            config=vision_cfg,
+            model=constant_reply,
+            machines=machines,
+        )
+    assert sorted(r["pool_task_key"] for r in pq.read_table(out_vision).to_pylist()) == ["fixture:img", "fixture:text"]
