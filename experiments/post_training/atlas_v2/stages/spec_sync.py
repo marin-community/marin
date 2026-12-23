@@ -60,6 +60,9 @@ _MODE_REASONS: dict[StageName, str] = {
 
 _SHORT_DIGEST_CHARS = 12
 
+# Statuses that already take a source out of service, so its row is not a declaration gap to chase.
+_OUT_OF_SERVICE_STATUSES = frozenset({SourceStatus.REMOVED, SourceStatus.EXCLUDED, SourceStatus.DEPRECATED})
+
 
 class DigestDriftKind(StrEnum):
     """Why a stored component digest differs from the digest declared on main."""
@@ -108,25 +111,31 @@ class SourceDrift:
 
 @dataclass(frozen=True)
 class SpecDriftReport:
-    """Report-only result of comparing main's declarations against the stored registry digests."""
+    """Report-only result of comparing main's declarations against the stored registry digests.
+
+    ``new_sources`` are declared on the checked-out main with no registry row.
+    ``undeclared_sources`` are in the catalog but not declared on the checked-out main. The bucket
+    excludes derived rows and rows in the ``Removed``, ``Excluded`` or ``Deprecated`` statuses, so it
+    names sources still in service that main no longer declares.
+    """
 
     git_commit_sha: str
     detected_at: datetime
     sources_checked: int
     source_drifts: tuple[SourceDrift, ...] = ()
     new_sources: tuple[str, ...] = ()
-    removed_sources: tuple[str, ...] = ()
+    undeclared_sources: tuple[str, ...] = ()
 
     @property
     def has_drift(self) -> bool:
-        """True when a stored digest changed, or a source was added to or removed from main.
+        """True when a stored digest changed, or the catalog and main disagree about which sources exist.
 
         Unstamped digests are reported for visibility but do not count as drift: they carry no
         baseline, so they cannot show that main moved away from what was ingested.
         """
         return bool(
             self.new_sources
-            or self.removed_sources
+            or self.undeclared_sources
             or any(
                 change.kind == DigestDriftKind.CHANGED
                 for source in self.source_drifts
@@ -147,7 +156,7 @@ class SpecDriftReport:
             "sources_checked": self.sources_checked,
             "source_drifts": [source.to_dict() for source in self.source_drifts],
             "new_sources": list(self.new_sources),
-            "removed_sources": list(self.removed_sources),
+            "undeclared_sources": list(self.undeclared_sources),
             "uninitialized_sources": list(self.uninitialized_sources),
         }
 
@@ -209,9 +218,13 @@ def _source_drift(source: RLSource, row: RegistryRow) -> SourceDrift | None:
     )
 
 
-def _is_removal_candidate(row: RegistryRow, desired: Mapping[str, RLSource]) -> bool:
-    """A registered row is a removal candidate when main no longer declares it."""
-    return row.source_id not in desired and row.parent_source_id is None and row.status != SourceStatus.REMOVED
+def _is_undeclared_row(row: RegistryRow, desired: Mapping[str, RLSource]) -> bool:
+    """A registered row is undeclared when main does not declare it and it is neither derived nor retired.
+
+    ``Removed``, ``Excluded`` and ``Deprecated`` rows are already out of service, so they never count
+    as a declaration gap and a full sync leaves their status alone.
+    """
+    return row.source_id not in desired and row.parent_source_id is None and row.status not in _OUT_OF_SERVICE_STATUSES
 
 
 def detect_spec_drift(
@@ -240,14 +253,14 @@ def detect_spec_drift(
         if drift is not None:
             source_drifts.append(drift)
     new_sources = tuple(sorted(source_id for source_id in desired if source_id not in stored))
-    removed_sources = tuple(sorted(row.source_id for row in stored.values() if _is_removal_candidate(row, desired)))
+    undeclared_sources = tuple(sorted(row.source_id for row in stored.values() if _is_undeclared_row(row, desired)))
     return SpecDriftReport(
         git_commit_sha=git_commit_sha,
         detected_at=detected_at if detected_at is not None else datetime.now(UTC),
         sources_checked=len(desired),
         source_drifts=tuple(source_drifts),
         new_sources=new_sources,
-        removed_sources=removed_sources,
+        undeclared_sources=undeclared_sources,
     )
 
 
@@ -270,8 +283,8 @@ def format_drift_summary(report: SpecDriftReport) -> str:
             )
     for source_id in report.new_sources:
         lines.append(f"{source_id}: declared on main, missing from the registry")
-    for source_id in report.removed_sources:
-        lines.append(f"{source_id}: registered, no longer declared on main")
+    for source_id in report.undeclared_sources:
+        lines.append(f"{source_id}: in the catalog, not declared on main")
     if report.uninitialized_sources:
         lines.append(f"unstamped registered sources: {len(report.uninitialized_sources)}")
     return "\n".join(lines)
@@ -289,7 +302,8 @@ def run_spec_sync(
 
     No-op fast path performs zero DB writes when stored digests match desired specs.
     When ``reconcile_removals`` is True (for full-catalog syncs like ``snapshot_db``),
-    non-derived registry rows absent from ``specs`` are marked ``Removed`` and revoked.
+    non-derived registry rows absent from ``specs`` that are still in service are marked
+    ``Removed`` and revoked.
     """
     desired = {source.source_id: source for source in specs}
     stored = db.get_registry_digests(list(desired))
@@ -340,7 +354,7 @@ def run_spec_sync(
 
     if reconcile_removals and desired:
         for row in db.list_registry_rows():
-            if not _is_removal_candidate(row, desired):
+            if not _is_undeclared_row(row, desired):
                 continue
             with db.transaction() as tx:
                 event = tx.revoke_stages(

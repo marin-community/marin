@@ -120,7 +120,7 @@ def test_unchanged_digests_report_no_drift_and_write_nothing(atlas_db: LocalAtla
     assert report.has_drift is False
     assert report.source_drifts == ()
     assert report.new_sources == ()
-    assert report.removed_sources == ()
+    assert report.undeclared_sources == ()
     assert report.uninitialized_sources == ()
     assert _db_state(atlas_db, [source.source_id]) == before
 
@@ -184,7 +184,7 @@ def test_changed_component_reports_old_new_digest_and_affected_stages(
 
     assert report.has_drift is True
     assert report.new_sources == ()
-    assert report.removed_sources == ()
+    assert report.undeclared_sources == ()
     assert len(report.source_drifts) == 1
     drift = report.source_drifts[0]
     assert (drift.source_id, drift.status, drift.uninitialized) == (source_id, SourceStatus.PENDING, False)
@@ -215,7 +215,7 @@ def test_converter_change_reports_no_drift_and_leaves_the_catalog_untouched(
     assert report.has_drift is False
     assert report.source_drifts == ()
     assert report.new_sources == ()
-    assert report.removed_sources == ()
+    assert report.undeclared_sources == ()
     assert _db_state(atlas_db, [source_id]) == before
 
 
@@ -327,7 +327,7 @@ def test_unstamped_registry_row_reports_uninitialized_digests_not_drift(atlas_db
     assert _db_state(atlas_db, [source.source_id]) == before
 
 
-def test_added_and_removed_sources_exclude_derived_and_removed_rows(atlas_db: LocalAtlasDb) -> None:
+def test_added_and_undeclared_sources_exclude_derived_and_removed_rows(atlas_db: LocalAtlasDb) -> None:
     kept = make_source(source_id="demo/kept")
     added = make_source(source_id="demo/added")
     dropped = make_source(source_id="demo/dropped")
@@ -341,9 +341,32 @@ def test_added_and_removed_sources_exclude_derived_and_removed_rows(atlas_db: Lo
     report = _detect(atlas_db, [kept, added])
 
     assert report.new_sources == ("demo/added",)
-    assert report.removed_sources == ("demo/dropped",)
+    assert report.undeclared_sources == ("demo/dropped",)
     assert report.source_drifts == ()
     assert report.has_drift is True
+
+
+def test_undeclared_rows_in_excluded_or_deprecated_status_do_not_report_drift(atlas_db: LocalAtlasDb) -> None:
+    kept = make_source(source_id="demo/kept")
+    available = make_source(source_id="demo/available")
+    excluded = make_source(source_id="demo/excluded")
+    deprecated = make_source(source_id="demo/deprecated")
+    _register(atlas_db, kept)
+    _register(atlas_db, available)
+    _register(atlas_db, excluded, status=SourceStatus.EXCLUDED)
+    _register(atlas_db, deprecated, status=SourceStatus.DEPRECATED)
+
+    # A catalog row that is still in service but declared nowhere is a declaration gap.
+    report = _detect(atlas_db, [kept])
+    assert report.undeclared_sources == (available.source_id,)
+    assert report.has_drift is True
+
+    # Once main declares that row, only out-of-service rows are left, and they report nothing.
+    report = _detect(atlas_db, [kept, available])
+    assert report.undeclared_sources == ()
+    assert report.new_sources == ()
+    assert report.source_drifts == ()
+    assert report.has_drift is False
 
 
 def test_drift_report_cli_prints_json_without_mutating_the_database(tmp_path: Path) -> None:
@@ -377,6 +400,7 @@ def test_drift_report_cli_prints_json_without_mutating_the_database(tmp_path: Pa
     assert datetime.fromisoformat(report["detected_at"]).tzinfo is not None
     assert report["drift"] is False
     assert report["source_drifts"] == []
+    assert report["undeclared_sources"] == []
 
     reopened = LocalAtlasDb(db_path)
     try:
