@@ -299,6 +299,12 @@ def main() -> None:
         help="Stop the stream after this many consecutive shards that write no rows.",
     )
     parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
+    parser.add_argument(
+        "--start-delay",
+        type=float,
+        default=0.0,
+        help="Seconds to wait before the first shard, so a fleet restart does not burst the provider's create rate.",
+    )
     arguments = parser.parse_args()
     configure_coreweave_s3()
     teacher = teachers()[arguments.teacher]
@@ -315,6 +321,9 @@ def main() -> None:
         sum(len(row.shard.task_keys) for row in queue),
     )
     endpoint = resolve_endpoint(arguments.endpoint, arguments.wait_endpoint)
+    if arguments.start_delay > 0:
+        logger.info("%s: waiting %.0f s before its first shard", arguments.endpoint, arguments.start_delay)
+        time.sleep(arguments.start_delay)
     pending: list[QueueRow] = []
     empty = 0
     for queue_row in queue:

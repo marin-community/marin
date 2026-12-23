@@ -29,6 +29,9 @@ WORKER_CPU = 8
 WORKER_MEMORY = "32GB"
 WORKER_DISK = "100GB"
 PRIORITY = {"cw-us-west-01a": "batch", "cw-rno2a": "interactive", "cw-us-east-02a": "interactive"}
+# Daytona allows 30 sandbox creations a second (x-ratelimit-limit-sandbox-create) and answers a burst
+# with a 400 that Shellbox treats as permanent, so a fleet restart spaces its streams out.
+START_GAP_SECONDS = 20
 
 
 def job_name(teacher: str, slot: Slot) -> str:
@@ -37,7 +40,7 @@ def job_name(teacher: str, slot: Slot) -> str:
     return f"seed-agentic-{endpoint}-s{slot.stream}"
 
 
-def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str) -> list[str]:
+def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str, start_delay: float = 0.0) -> list[str]:
     """The detached submission of one slot's runner."""
     return [
         "uv",
@@ -94,6 +97,8 @@ def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str) -> 
         str(slot.stream),
         "--out-root",
         out_root,
+        "--start-delay",
+        str(int(start_delay)),
     ]
 
 
@@ -135,6 +140,7 @@ def main() -> None:
     arguments = parser.parse_args()
     running = running_roots() if arguments.only_missing else None
     submitted = []
+    launched = 0
     for teacher, placement in placements().items():
         if arguments.teacher and teacher not in arguments.teacher:
             continue
@@ -143,7 +149,14 @@ def main() -> None:
                 continue
             if running is not None and job_name(teacher, slot) in running:
                 continue
-            command = submit_arguments(teacher, slot, arguments.manifest, arguments.out_root)
+            command = submit_arguments(
+                teacher,
+                slot,
+                arguments.manifest,
+                arguments.out_root,
+                start_delay=launched * START_GAP_SECONDS,
+            )
+            launched += 1
             if arguments.dry_run:
                 submitted.append({"teacher": teacher, "slot": slot.stream, "command": " ".join(command)})
                 continue
