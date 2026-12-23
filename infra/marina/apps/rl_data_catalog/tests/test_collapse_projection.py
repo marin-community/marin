@@ -17,6 +17,12 @@ from marina.db import UrlDatabase, engine_for
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from starlette.testclient import TestClient
+from taskcompendium.source_fingerprints import (
+    CollapseRule,
+    SourceContainment,
+    collapse_contained_sources,
+    duplicate_group_id,
+)
 
 from infra.marina.apps.rl_data_catalog.server.app import create_api, migrate
 from infra.marina.apps.rl_data_catalog.server.collapse import (
@@ -28,12 +34,6 @@ from infra.marina.apps.rl_data_catalog.server.collapse import (
 )
 from infra.marina.apps.rl_data_catalog.server.dedup import SourceDedupCounts, load_dedup_snapshot
 from infra.marina.apps.rl_data_catalog.sync_dedup import read_snapshot, sync
-from taskcompendium.source_fingerprints import (
-    CollapseRule,
-    SourceContainment,
-    collapse_contained_sources,
-    duplicate_group_id,
-)
 
 APP = "rl_data_catalog"
 
@@ -97,7 +97,9 @@ def stage_load(engine: Engine, sources: dict[str, str]) -> str:
             ),
             {"load_id": load_id, "snapshot_id": f"snapshot-{load_id}"},
         )
-        connection.execute(text("UPDATE atlas_current SET load_id = :load_id WHERE name = 'latest'"), {"load_id": load_id})
+        connection.execute(
+            text("UPDATE atlas_current SET load_id = :load_id WHERE name = 'latest'"), {"load_id": load_id}
+        )
         for source_id, status in sources.items():
             connection.execute(
                 text(
@@ -109,9 +111,7 @@ def stage_load(engine: Engine, sources: dict[str, str]) -> str:
                 {
                     "load_id": load_id,
                     "source_id": source_id,
-                    "declaration": json.dumps(
-                        {"id": source_id, "display_name": source_id, "status": status}
-                    ),
+                    "declaration": json.dumps({"id": source_id, "display_name": source_id, "status": status}),
                 },
             )
     return load_id
@@ -121,9 +121,7 @@ def stage_snapshot(engine: Engine, load_id: str, prefix: Path) -> str:
     """Read a fixture snapshot and apply exactly what the sync command stores for one load."""
     snapshot = read_snapshot(str(prefix), _digest(prefix))
     with engine.begin() as connection:
-        load_dedup_snapshot(
-            connection, load_id=load_id, totals=snapshot.totals, source_stats=snapshot.source_stats
-        )
+        load_dedup_snapshot(connection, load_id=load_id, totals=snapshot.totals, source_stats=snapshot.source_stats)
         load_collapse_groups(connection, collapse_members(snapshot.collapsed))
     return load_id
 
