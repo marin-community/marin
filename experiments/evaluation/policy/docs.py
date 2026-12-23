@@ -100,6 +100,7 @@ _HARNESS_TARGETS: Mapping[str, str] = {
     "shell": "rolloutengine.harness.shell:ShellHarness",
     "terminus-2": "rolloutengine.agents.terminus.agent:terminus_harness",
     "pi": "rolloutengine.agents.pi.agent:pi_harness",
+    "opencode": "rolloutengine.agents.opencode.agent:opencode_harness",
     "mini-swe-agent": "rolloutengine.agents.mini_swe.agent:mini_swe_harness",
 }
 
