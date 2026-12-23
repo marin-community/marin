@@ -54,16 +54,29 @@ Retrieved documents from the offline corpus:
 
 
 @dataclass(frozen=True)
+class Completion:
+    """One chat completion: its final answer, its reasoning, and why it stopped."""
+
+    reply: str
+    finish_reason: str
+
+
+@dataclass(frozen=True)
 class Answer:
     task_id: str
     condition: str
     expected: str
     letter: str | None
     reply: str
+    finish_reason: str
 
     @property
     def correct(self) -> bool:
         return self.letter == self.expected
+
+    @property
+    def truncated(self) -> bool:
+        return self.finish_reason == "length"
 
 
 def evidence_block(hits: list[dict]) -> str:
@@ -101,8 +114,12 @@ def served_model(base_url: str, timeout: int) -> str:
     return models["data"][0]["id"]
 
 
-def complete(base_url: str, model: str, text: str, timeout: int) -> str:
-    """One deterministic chat completion from an OpenAI-compatible endpoint, with reasoning on."""
+def complete(base_url: str, model: str, text: str, timeout: int) -> Completion:
+    """One deterministic chat completion from an OpenAI-compatible endpoint, with reasoning on.
+
+    The budget covers the reasoning the served model writes before its answer: a reply that stops on
+    length has not answered, and the comparison counts it as no letter rather than retrying it.
+    """
     request = urllib.request.Request(
         f"{base_url}/chat/completions",
         data=json.dumps(
@@ -110,7 +127,7 @@ def complete(base_url: str, model: str, text: str, timeout: int) -> str:
                 "model": model,
                 "messages": [{"role": "user", "content": text}],
                 "temperature": 0,
-                "max_tokens": 4096,
+                "max_tokens": 8192,
                 "chat_template_kwargs": {"enable_thinking": True},
             }
         ).encode(),
@@ -118,7 +135,8 @@ def complete(base_url: str, model: str, text: str, timeout: int) -> str:
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         answer = json.loads(response.read())
-    return answer["choices"][0]["message"]["content"] or ""
+    choice = answer["choices"][0]
+    return Completion(reply=choice["message"]["content"] or "", finish_reason=choice.get("finish_reason") or "")
 
 
 def retrieve(root: Path, runtime: Path, queries: list[str]) -> list[list[dict]]:
@@ -156,6 +174,7 @@ def summarize(answers: list[Answer]) -> dict[str, object]:
             "tasks": len(given),
             "correct": sum(answer.correct for answer in given),
             "letters": sum(answer.letter is not None for answer in given),
+            "truncated": sum(answer.truncated for answer in given),
             "accuracy": round(sum(answer.correct for answer in given) / len(given), 4),
         }
     return summary
@@ -190,8 +209,10 @@ def main() -> None:
 
     def answer(item: tuple[str, str, str, str]) -> Answer:
         task_id, condition, expected, text = item
-        reply = complete(base_url, model, text, args.timeout)
-        return Answer(task_id, condition, expected, extract_letter(reply), reply)
+        completion = complete(base_url, model, text, args.timeout)
+        return Answer(
+            task_id, condition, expected, extract_letter(completion.reply), completion.reply, completion.finish_reason
+        )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         answers = list(pool.map(answer, pending))
