@@ -24,6 +24,14 @@ OPENRESEARCHER_ACTION_INTERFACE = "openresearcher-bm25:v1"
 OPENRESEARCHER_MODULE = "openresearcher.tool"
 """The image-local module that answers one retrieval request on stdin with one observation on stdout."""
 
+OPENRESEARCHER_SEARCH_TOOL = "search"
+OPENRESEARCHER_DOCUMENT_TOOL = "get_document"
+OPENRESEARCHER_TOOL_ARGUMENTS = {
+    OPENRESEARCHER_SEARCH_TOOL: "query",
+    OPENRESEARCHER_DOCUMENT_TOOL: "docid",
+}
+"""The one argument each tool takes, which its request carries and its declaration requires."""
+
 
 class OpenResearcherState(BaseModel):
     """Public retrieval settings; the declared actor image contains the frozen index."""
@@ -45,29 +53,28 @@ def openresearcher_state(requirement: ProviderRequirement) -> OpenResearcherStat
     return OpenResearcherState.model_validate(requirement.initial_state)
 
 
-def openresearcher_tools(state: OpenResearcherState) -> tuple[FunctionDefinition, ...]:
-    """The pinned corpus's ``search`` and ``get_document`` tools."""
-    search = FunctionDefinition(
-        name="search",
-        description=f"Perform a search on a knowledge source. Returns top-{state.top_k} hits with docid, score, "
-        "and snippet. The snippet contains the document's contents (may be truncated based on token limits).",
+def _declared_tool(name: str, description: str) -> FunctionDefinition:
+    """One tool with the single string argument its request carries."""
+    argument = OPENRESEARCHER_TOOL_ARGUMENTS[name]
+    return FunctionDefinition(
+        name=name,
+        description=description,
         parameters={
             "type": "object",
-            "properties": {"query": {"type": "string"}},
-            "required": ["query"],
+            "properties": {argument: {"type": "string"}},
+            "required": [argument],
             "additionalProperties": False,
         },
     )
+
+
+def openresearcher_tools(state: OpenResearcherState) -> tuple[FunctionDefinition, ...]:
+    """The pinned corpus's ``search`` and ``get_document`` tools."""
     return (
-        search,
-        FunctionDefinition(
-            name="get_document",
-            description="Retrieve a full document by its docid.",
-            parameters={
-                "type": "object",
-                "properties": {"docid": {"type": "string"}},
-                "required": ["docid"],
-                "additionalProperties": False,
-            },
+        _declared_tool(
+            OPENRESEARCHER_SEARCH_TOOL,
+            f"Perform a search on a knowledge source. Returns top-{state.top_k} hits with docid, score, "
+            "and snippet. The snippet contains the document's contents (may be truncated based on token limits).",
         ),
+        _declared_tool(OPENRESEARCHER_DOCUMENT_TOOL, "Retrieve a full document by its docid."),
     )

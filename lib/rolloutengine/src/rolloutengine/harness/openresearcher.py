@@ -21,7 +21,9 @@ from pydantic import JsonValue
 from shellbox.machine import Command, Machine, Result
 from taskcompendium.models import FunctionDefinition, ProviderRequirement
 from taskcompendium.openresearcher import (
+    OPENRESEARCHER_DOCUMENT_TOOL,
     OPENRESEARCHER_MODULE,
+    OPENRESEARCHER_TOOL_ARGUMENTS,
     OpenResearcherState,
     openresearcher_state,
     openresearcher_tools,
@@ -29,7 +31,6 @@ from taskcompendium.openresearcher import (
 
 from rolloutengine.harness.shell import ToolCallResult, ToolContext
 
-DOCUMENT_TOOL = "get_document"
 OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024
 """The most bytes a captured stream may carry, which bounds one search answer."""
 INVALID_ARGUMENTS = json.dumps({"error": "Invalid offline search tool or arguments"})
@@ -57,8 +58,8 @@ class OfflineSearchSession:
 
     def request_command(self, name: str, arguments: dict[str, JsonValue]) -> Command | None:
         """The image-local command for one call, or ``None`` when the call is not a declared tool use."""
-        parameter = "query" if name == "search" else "docid"
-        if name not in {tool.name for tool in self.tools}:
+        parameter = OPENRESEARCHER_TOOL_ARGUMENTS.get(name)
+        if parameter is None or name not in {tool.name for tool in self.tools}:
             return None
         if set(arguments) != {parameter} or not isinstance(arguments.get(parameter), str):
             return None
@@ -75,7 +76,7 @@ class OfflineSearchSession:
         command = self.request_command(name, arguments)
         if command is None:
             return ToolCallResult(INVALID_ARGUMENTS)
-        if name == DOCUMENT_TOOL:
+        if name == OPENRESEARCHER_DOCUMENT_TOOL:
             return await self.document(command)
         observation = json.loads(retrieval_output(await self.machine.run(command)))
         return ToolCallResult(json.dumps(observation, ensure_ascii=False))
