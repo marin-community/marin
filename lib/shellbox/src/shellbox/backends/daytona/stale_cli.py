@@ -23,6 +23,7 @@ from shellbox.backends.daytona.stale import (
     OWNING_JOB_LABEL,
     DeletionState,
     JobLiveness,
+    JobMonitor,
     SandboxActivity,
     SandboxDecision,
     select_idle_sandboxes,
@@ -55,11 +56,8 @@ def _activity(sandbox: AsyncSandbox) -> SandboxActivity:
     )
 
 
-def job_liveness(cluster: str | None, controller_url: str | None) -> JobLiveness:
-    """Decide whether a sandbox's owning Iris job still runs, reading the controller the job ran on.
-
-    The optional Iris dependency is imported here so a purge that reclaims only by idleness needs none of it.
-    """
+def job_monitor(cluster: str | None, controller_url: str | None) -> JobMonitor:
+    """Report whether a sandbox's owning Iris job still runs, reading the controller the job ran on."""
     # Iris is an optional Shellbox dependency; only a purge that checks owning jobs needs it.
     from connectrpc.code import Code  # noqa: PLC0415
     from connectrpc.errors import ConnectError  # noqa: PLC0415
@@ -70,27 +68,27 @@ def job_liveness(cluster: str | None, controller_url: str | None) -> JobLiveness
 
     endpoint = connect_controller(cluster_name=cluster, controller_url=controller_url)
     client = IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
-    known: dict[str, bool | None] = {}
+    known: dict[str, JobLiveness] = {}
 
-    def alive(job: str) -> bool | None:
+    def monitor(job: str) -> JobLiveness:
         if job in known:
             return known[job]
         try:
             state = client.job_state(JobName.from_wire(job))
         except ConnectError as error:
             # A job the controller no longer knows has ended; any other refusal leaves it undecided.
-            decided = False if error.code is Code.NOT_FOUND else None
+            decided = JobLiveness.ENDED if error.code is Code.NOT_FOUND else JobLiveness.UNKNOWN
         else:
             if state in TERMINAL_JOB_STATES:
-                decided = False
+                decided = JobLiveness.ENDED
             elif state is JobState.UNSPECIFIED:
-                decided = None
+                decided = JobLiveness.UNKNOWN
             else:
-                decided = True
+                decided = JobLiveness.RUNNING
         known[job] = decided
         return decided
 
-    return alive
+    return monitor
 
 
 def _record(ledger: TextIO, account: str, decision: SandboxDecision, outcome: str) -> None:
@@ -116,7 +114,7 @@ async def _delete_candidates(
     candidates: tuple[SandboxDecision, ...],
     minimum_idle: timedelta,
     ledger: TextIO,
-    job_alive: JobLiveness | None,
+    job_monitor: JobMonitor | None,
 ) -> PurgeCounts:
     """Recheck candidate IDs and return confirmed deletions, skips and errors."""
     deleted = skipped = errors = 0
@@ -128,7 +126,7 @@ async def _delete_candidates(
             if sandbox.id != decision.id:
                 raise DaytonaError("Daytona returned a different sandbox ID")
             rechecked = select_idle_sandboxes(
-                [_activity(sandbox)], now=datetime.now(UTC), minimum_idle=minimum_idle, job_alive=job_alive
+                [_activity(sandbox)], now=datetime.now(UTC), minimum_idle=minimum_idle, job_monitor=job_monitor
             )
             if not rechecked.candidates:
                 skipped += 1
@@ -156,13 +154,13 @@ async def _account_error_count(
     connection: DaytonaConnection,
     minimum_idle: timedelta,
     ledger: TextIO | None,
-    job_alive: JobLiveness | None,
+    job_monitor: JobMonitor | None,
 ) -> int:
     """Report one account, optionally purge idle IDs, and return its error count."""
     async with connection.client_factory()() as client:
         sandboxes = await inventory_sandboxes(client)
         selection = select_idle_sandboxes(
-            map(_activity, sandboxes), now=datetime.now(UTC), minimum_idle=minimum_idle, job_alive=job_alive
+            map(_activity, sandboxes), now=datetime.now(UTC), minimum_idle=minimum_idle, job_monitor=job_monitor
         )
         print(
             f"{account}: total={len(sandboxes)} idle_candidates={len(selection.candidates)} "
@@ -175,7 +173,7 @@ async def _account_error_count(
             for row in selection.candidates:
                 print(f"  candidate {row.id}: {row.reason}, last_used_at={row.last_used_at}", flush=True)
             return 0
-        counts = await _delete_candidates(client, account, selection.candidates, minimum_idle, ledger, job_alive)
+        counts = await _delete_candidates(client, account, selection.candidates, minimum_idle, ledger, job_monitor)
         print(
             f"{account}: deleted={counts.deleted} skipped={len(selection.skipped) + counts.skipped} "
             f"errors={counts.errors}",
@@ -186,9 +184,9 @@ async def _account_error_count(
 
 async def _run(arguments: argparse.Namespace, ledger: TextIO | None) -> int:
     accounts = ACCOUNT_KEY_ENVS.items() if arguments.all else ((arguments.api_key_env, arguments.api_key_env),)
-    job_alive = None
+    monitor = None
     if arguments.iris_cluster is not None or arguments.iris_controller is not None:
-        job_alive = job_liveness(arguments.iris_cluster, arguments.iris_controller)
+        monitor = job_monitor(arguments.iris_cluster, arguments.iris_controller)
     errors = 0
     for account, name in accounts:
         api_key = get_secret(name)
@@ -199,7 +197,7 @@ async def _run(arguments: argparse.Namespace, ledger: TextIO | None) -> int:
         connection = DaytonaConnection(api_key=api_key)
         try:
             errors += await _account_error_count(
-                account, connection, timedelta(minutes=arguments.threshold), ledger, job_alive
+                account, connection, timedelta(minutes=arguments.threshold), ledger, monitor
             )
         except DaytonaError as error:
             print(f"{account}: inventory error: {type(error).__name__}", flush=True)

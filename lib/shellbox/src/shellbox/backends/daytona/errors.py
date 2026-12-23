@@ -105,7 +105,6 @@ which sets ``x-amz-cf-id``; the toolbox proxy sets neither."""
 
 # A rate-limit reset above this is an epoch timestamp rather than a relative wait in seconds.
 _EPOCH_TIMESTAMP_FLOOR = 1_000_000_000
-_RATE_LIMIT_PREFIXES = ("x-ratelimit-", "retry-after")
 
 _ERROR_CODE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:=-]{1,128}")
@@ -118,22 +117,37 @@ class DaytonaErrorDiagnostics(TypedDict):
     provider_request_id: NotRequired[str]
 
 
-def response_headers(error: BaseException) -> Mapping[str, Any]:
-    """The response headers of an error or the outermost wrapped cause that carried some."""
+def error_causes(error: BaseException) -> list[BaseException]:
+    """The error and the causes it wraps, without repeats.
+
+    The SDK translates HTTP errors with ``raise ... from None``, which suppresses the context it would
+    otherwise record, so a suppressed context is the wrapped cause to follow.
+    """
+    causes = []
     seen = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        headers = getattr(current, "headers", None)
+        causes.append(current)
+        current = current.__cause__ or (current.__context__ if current.__suppress_context__ else None)
+    return causes
+
+
+def response_headers(error: BaseException) -> Mapping[str, Any]:
+    """The response headers of an error or the first wrapped cause that carried some."""
+    for cause in error_causes(error):
+        headers = getattr(cause, "headers", None)
         if isinstance(headers, Mapping) and headers:
             return headers
-        current = current.__cause__ or current.__context__
     return {}
 
 
 def daytona_rate_limited(error: BaseException) -> bool:
     """Whether an error is the provider's rate limit, which its create limit answers with HTTP 400."""
-    return any(str(name).lower().startswith(_RATE_LIMIT_PREFIXES) for name in response_headers(error))
+    status = getattr(error, "status_code", None)
+    if status is not None and status != HTTPStatus.BAD_REQUEST:
+        return False
+    return any(str(name).lower() in DAYTONA_RATE_LIMIT_HEADERS for name in response_headers(error))
 
 
 def daytona_rate_limit_delay(headers: Mapping[str, Any], *, now: float | None = None) -> float | None:
@@ -189,24 +203,17 @@ def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
     if rate_limits:
         diagnostics["provider_rate_limits"] = rate_limits
     # This identifies an SDK call, not the HTTP phase of a compound operation.
-    nested_error: BaseException | None = error
-    seen = set()
-    while nested_error is not None and id(nested_error) not in seen:
-        seen.add(id(nested_error))
-        nested_headers = getattr(nested_error, "headers", None)
+    for cause in error_causes(error):
+        nested_headers = getattr(cause, "headers", None)
         if "provider_request_id" not in diagnostics and isinstance(nested_headers, Mapping):
             request_id = _request_id(nested_headers)
             if request_id is not None:
                 diagnostics["provider_request_id"] = request_id
-        traceback = nested_error.__traceback__
+        traceback = cause.__traceback__
         while traceback is not None:
             frame = traceback.tb_frame
             call = (frame.f_globals.get("__name__"), frame.f_code.co_name)
             if call in DAYTONA_DIAGNOSTIC_CALLS:
                 diagnostics["provider_sdk_call"] = ".".join(call)
             traceback = traceback.tb_next
-        # The SDK translates HTTP errors with `raise ... from None`.
-        nested_error = nested_error.__cause__ or (
-            nested_error.__context__ if nested_error.__suppress_context__ else None
-        )
     return diagnostics

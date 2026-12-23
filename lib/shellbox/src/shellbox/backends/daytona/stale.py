@@ -11,8 +11,17 @@ from enum import StrEnum
 OWNING_JOB_LABEL = "marin-job"
 """The sandbox label naming the Iris job that owns it; the purge reclaims a sandbox whose job has ended."""
 
-JobLiveness = Callable[[str], bool | None]
-"""Whether the Iris job named by a wire job id still runs; None when that cannot be decided."""
+
+class JobLiveness(StrEnum):
+    """Whether the Iris job that owns a sandbox still runs. ``UNKNOWN`` leaves the idle rule in charge."""
+
+    RUNNING = "running"
+    ENDED = "ended"
+    UNKNOWN = "unknown"
+
+
+JobMonitor = Callable[[str], JobLiveness]
+"""What the purge learns about the job named by a sandbox's owning-job label."""
 
 
 class DeletionState(StrEnum):
@@ -48,14 +57,14 @@ def select_idle_sandboxes(
     *,
     now: datetime,
     minimum_idle: timedelta,
-    job_alive: JobLiveness | None = None,
+    job_monitor: JobMonitor | None = None,
 ) -> IdleSelection:
     """Select sandboxes idle for at least the threshold, or whose owning job has ended; skip the rest.
 
     Use the freshest timezone-aware activity or update timestamp. Creation time does not establish
     inactivity. Sandboxes already being deleted or destroyed are skipped regardless of their timestamps.
-    ``job_alive`` decides a sandbox with an ``owning_job`` label: the provider refreshes a live runner's
-    activity, so only its job ending makes the sandbox stale, and an undecidable job falls back to the idle rule.
+    ``job_monitor`` decides a sandbox with an ``owning_job`` label: the provider refreshes a live runner's
+    activity, so only its job ending makes the sandbox stale, and an undecided job falls back to the idle rule.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must include a timezone")
@@ -78,7 +87,11 @@ def select_idle_sandboxes(
             if timestamp.tzinfo is not None and timestamp.utcoffset() is not None:
                 timestamps.append(timestamp.astimezone(UTC))
         last_used = max(timestamps) if timestamps else None
-        if sandbox.owning_job is not None and job_alive is not None and job_alive(sandbox.owning_job) is False:
+        if (
+            sandbox.owning_job is not None
+            and job_monitor is not None
+            and job_monitor(sandbox.owning_job) is JobLiveness.ENDED
+        ):
             candidates.append(SandboxDecision(sandbox.id, "owning job is no longer running", last_used))
             continue
         if last_used is None:
