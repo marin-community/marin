@@ -648,7 +648,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
         candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         max_completion_tokens=32768,
-        empty_output=EmptyOutputPolicy.ZERO,
+        empty_output=EmptyOutputPolicy.GRADE,
     )
     package = verifyit_package(
         spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
