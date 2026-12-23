@@ -79,7 +79,7 @@ backs off between retries, and the session's model-turn timeout bounds them all.
 # not carry them.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
     {
-        "shell": "2026.12.04.4",
+        "shell": "2026.12.23.1",
         CONVERSATIONAL_HARNESS: "2026.12.23.1",
         "terminus-2": "2026.12.17.1",
         PI_HARNESS: "2026.12.10.1",

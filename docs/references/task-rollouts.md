@@ -522,7 +522,9 @@ provider contracts require a registered tool provider or another harness.
 A tool provider serves host tools for one action interface. Register providers with the shell harness,
 `ShellHarness(command_timeout=30, tools={"checker:v1": provider})`; the key matches
 `ProviderRequirement.action_interface` in `environment_requirements.tool_providers`.
-No provider is registered by default.
+The evaluation worker's shell harness registers the pinned offline retrieval provider
+(`openresearcher-bm25:v1`) because a research task's corpus travels inside its actor image; every
+other action interface still needs an explicit registration.
 
 ```python
 from rolloutengine.harness.shell import ToolCallResult, ToolContext
