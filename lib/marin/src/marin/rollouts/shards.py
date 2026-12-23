@@ -452,24 +452,16 @@ def publish_shard_corpus(
     source_rows = [case.task.source.row for case in cases]
     if len(set(source_rows)) != len(source_rows):
         raise ValueError("A shard corpus repeats a source row")
-    tasks = []
-    for case in cases:
-        raw = canonical_sha256(
-            {
-                "task_id": case.task.id,
-                "source": shard.pool,
-                "revision": shard.pool_revision,
-                "source_row": case.task.source.row,
-            }
-        )
-        tasks.append(
-            {
-                **normalization_columns(case.task.id, case.task.source, case.task, None, (), None),
-                "source_locator": case.task.id,
-                "raw_input_sha256": raw,
-                "raw_sha256": raw,
-            }
-        )
+    tasks = [
+        {
+            **normalization_columns(case.task.id, case.task.source, case.task, None, (), None),
+            "source_locator": case.task.id,
+            # The corpus carries the normalized task's audit identity, not the pool row's bytes.
+            "raw_input_sha256": None,
+            "raw_sha256": None,
+        }
+        for case in cases
+    ]
     items = [
         {
             "task_id": case.item.task_id,
