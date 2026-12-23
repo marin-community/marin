@@ -42,6 +42,7 @@ from marin.rollouts.evaluation import (
 )
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import get_secret
 from rolloutengine.agents.model_relay import VllmTokenizer
 from rolloutengine.agents.opencode.agent import OPENCODE_HARNESS, OPENCODE_INSTALL, OpencodeOptions, opencode_harness
 from rolloutengine.agents.pi.agent import PiOptions, PiThinking, PiThinkingFormat, pi_harness
@@ -85,6 +86,8 @@ EPISODE_TIMEOUT = 7200.0
 """How long one agent episode may run; a task that needs longer is rare, and this bounds a stuck agent."""
 ATTEMPT_TIMEOUT = EPISODE_TIMEOUT + 600.0
 SANDBOX_ORG_KEYS = {"data": "DAYTONA_DATA_API_KEY", "rl": "DAYTONA_RL_API_KEY"}
+TOGETHER_JUDGE_BASE_URL = "https://api.together.xyz/v1"
+TOGETHER_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 
 
 @dataclass(frozen=True)
@@ -131,10 +134,18 @@ def run_config(teacher: Teacher, *, org: str, concurrency: int, backend: str = "
         chat_template_kwargs=dict(teacher.chat_template_kwargs),
         thinking_off_template_kwargs=dict(teacher.thinking_off_template_kwargs),
         agent_extra_body=dict(teacher.agent_extra_body),
-        judge=JudgeIdentity(
-            deployment="in-cluster-vllm",
-            default_model=teacher.served_model,
-            models={teacher.served_model: teacher.revision},
+        judge=(
+            JudgeIdentity(
+                deployment="together",
+                default_model=TOGETHER_JUDGE_MODEL,
+                models={TOGETHER_JUDGE_MODEL: TOGETHER_JUDGE_MODEL},
+            )
+            if get_secret("TOGETHER_API_KEY")
+            else JudgeIdentity(
+                deployment="in-cluster-vllm",
+                default_model=teacher.served_model,
+                models={teacher.served_model: teacher.revision},
+            )
         ),
         pi_thinking_format=PiThinkingFormat(teacher.thinking_format),
         terminus_interleaved_thinking=teacher.interleaved_thinking,
@@ -266,6 +277,20 @@ def run_one(
     started = time.monotonic()
 
     async def run() -> None:
+        together_key = get_secret("TOGETHER_API_KEY")
+        judge_conn = (
+            JudgeConnection(
+                base_url=TOGETHER_JUDGE_BASE_URL,
+                api_key=together_key,
+                default_model=TOGETHER_JUDGE_MODEL,
+            )
+            if together_key
+            else JudgeConnection(
+                base_url=endpoint,
+                api_key="unused",
+                default_model=config.model.name,
+            )
+        )
         deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
         async with model_client(endpoint, "unused", config.limits.model_turn_timeout) as client, deployment as machines:
             await shards.run_shard(
@@ -279,11 +304,7 @@ def run_one(
                 harnesses=harnesses(config, client, teacher.thinking),
                 completion_model=CompletionModel(client, config.model.name),
                 tokenizer=tokenizer,
-                judge_connection=JudgeConnection(
-                    base_url=endpoint,
-                    api_key="unused",
-                    default_model=config.model.name,
-                ),
+                judge_connection=judge_conn,
             )
 
     try:

@@ -23,8 +23,13 @@ OUT_ROOT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-ag
 CLUSTER = "marin"
 RUNNER = "experiments/seed_rollouts/agentic/runner.py"
 REPO = Path(__file__).resolve().parents[3]
-# The Daytona accounts' keys and the tokenizer's, as OpenBao entries the launcher injects.
-SECRET_REFS = ("secret/tasks/users/me/daytona", "secret/tasks/users/me/rl", "secret/tasks/users/me/hf")
+# The Daytona accounts' keys, HF tokenizer token, and Together judge key, as OpenBao entries.
+SECRET_REFS = (
+    "secret/tasks/users/me/daytona",
+    "secret/tasks/users/me/rl",
+    "secret/tasks/users/me/hf",
+    "secret/tasks/users/me/together",
+)
 WORKER_CPU = 8
 WORKER_MEMORY = "32GB"
 WORKER_DISK = "100GB"
