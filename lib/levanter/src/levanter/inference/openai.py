@@ -898,17 +898,14 @@ def _format_chat_completion(
     completion_id: str,
     created: int,
 ) -> ChatCompletion:
-    # Format response
     choices = []
     total_completion_tokens = 0
 
     for i, generation in enumerate(results):
-        # Format logprobs if available
         logprobs = None
         if request.logprobs:
             generated_tokens = generation.tokens
 
-            # Create content logprobs in OpenAI format
             content_logprobs = []
             assert generation.logprobs is not None, "Logprobs requested but missing in generation result"
             for token_id, lp in zip(generated_tokens, generation.logprobs, strict=True):
@@ -969,6 +966,22 @@ async def _create_chat_completion(ctx: InferenceContext, request: ChatCompletion
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@dataclass
+class _StreamingChoice:
+    index: int
+    decode: collections.abc.Callable[[list[int]], str | None]
+    pieces: list[str] = field(default_factory=list)
+
+    def event(self, header: ChatCompletionChunk, tokens: list[int]) -> str | None:
+        text = self.decode(tokens)
+        if not text:
+            return None
+        delta = ChoiceDelta(role=None if self.pieces else "assistant", content=text)
+        self.pieces.append(text)
+        chunk = header.model_copy(update={"choices": [ChatCompletionChunkChoice(index=self.index, delta=delta)]})
+        return _sse_event(chunk.model_dump_json())
+
+
 async def _stream_chat_completion(
     ctx: InferenceContext, request: ChatCompletionRequest, tokenizer: HfMarinTokenizer, *, include_usage: bool
 ) -> StreamingResponse:
@@ -1009,30 +1022,22 @@ async def _stream_chat_completion(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     async def events() -> collections.abc.AsyncIterator[str]:
-        decoders: dict[int, collections.abc.Callable[[list[int]], str | None]] = {}
-        emitted: dict[int, list[str]] = {}
+        choices: dict[int, _StreamingChoice] = {}
         update = first
         try:
             while update is not None:
-                choice, tokens = update
-                if choice not in decoders:
-                    decoders[choice] = tokenizer.streaming_decoder()
-                text = decoders[choice](tokens)
-                if text:
-                    pieces = emitted.setdefault(choice, [])
-                    delta = ChoiceDelta(role=None if pieces else "assistant", content=text)
-                    pieces.append(text)
-                    chunk = header.model_copy(
-                        update={"choices": [ChatCompletionChunkChoice(index=choice, delta=delta)]}
-                    )
-                    yield _sse_event(chunk.model_dump_json())
+                index, tokens = update
+                if index not in choices:
+                    choices[index] = _StreamingChoice(index, tokenizer.streaming_decoder())
+                if event := choices[index].event(header, tokens):
+                    yield event
                 update = await updates.get()
             completion = _format_chat_completion(
                 ctx, request, prompt, future.result(), completion_id=header.id, created=header.created
             )
             yield_events = _chat_completion_events(
                 completion,
-                emitted_text={choice: "".join(pieces) for choice, pieces in emitted.items()},
+                emitted_text={index: "".join(choice.pieces) for index, choice in choices.items()},
                 include_usage=include_usage,
             )
             for event in yield_events:
