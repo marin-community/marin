@@ -65,6 +65,7 @@ from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transie
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, RegistryImage, TaskResource, stage_image
 from shellbox.machine import (
+    DAYTONA_MAX_SANDBOX_DISK_MB,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
@@ -88,8 +89,6 @@ from shellbox.process_session import finish_owned, own_cleanup
 from shellbox.task import MachineFactory
 from shellbox.transfer import upload_resource_archive
 
-# The provider rejects a sandbox whose disk request exceeds this, with a permanent validation error.
-DAYTONA_MAX_SANDBOX_DISK_MB = 10 * 1024
 DEFAULT_SANDBOX_TTL_MINUTES = 360
 DEFAULT_AUTO_STOP_MINUTES = 30
 DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60

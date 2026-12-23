@@ -55,7 +55,6 @@ from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_operation_failure
 from shellbox.backends.daytona.machine import (
-    DAYTONA_MAX_SANDBOX_DISK_MB,
     PROVIDER_DIAGNOSTIC_CHAR_LIMIT,
     DaytonaImageBuild,
     DaytonaMachine,
@@ -79,6 +78,7 @@ from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, InlineFile, RegistryImage, TaskResource
 from shellbox.machine import (
+    DAYTONA_MAX_SANDBOX_DISK_MB,
     LINUX_PROCESS_CAPABILITIES,
     Command,
     CommandOutputLost,
