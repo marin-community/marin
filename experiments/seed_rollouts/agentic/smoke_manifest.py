@@ -47,11 +47,17 @@ def stagers(pool: str, wanted: frozenset[str]) -> dict[str, bool]:
     return verdicts
 
 
-def candidates(shard_row: dict, excluded: frozenset[str], count: int, stageable: dict[str, bool]) -> list[tuple]:
-    """The first ``count`` tasks of a shard that are neither held nor unstageable, with their ids."""
+def candidates(
+    shard_row: dict, excluded: frozenset[str], count: int, stageable: dict[str, bool], offset: int
+) -> list[tuple]:
+    """``count`` tasks of a shard, from ``offset`` on, that are neither held nor unstageable, with their ids."""
     kept = []
+    skipped = 0
     for task_id, task_key in zip(shard_row["task_ids"], shard_row["task_keys"], strict=True):
         if task_key in excluded or not stageable.get(task_key, False):
+            continue
+        if skipped < offset:
+            skipped += 1
             continue
         kept.append((task_id, task_key))
         if len(kept) == count:
@@ -63,6 +69,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, help="Where to publish the smoke manifest.")
     parser.add_argument("--tasks", type=int, default=3, help="Tasks per smoked shard.")
+    parser.add_argument("--task-offset", type=int, default=0, help="Skip this many stageable tasks per shard.")
     parser.add_argument(
         "--region",
         default=None,
@@ -85,7 +92,7 @@ def main() -> None:
         rows.sort(key=lambda row: (int(row["pass"]), int(row["queue_position"])))
         for row in rows:
             wanted = frozenset(key for key in row["task_keys"] if key not in held)
-            kept = candidates(row, held, arguments.tasks, stagers(POOL, wanted))
+            kept = candidates(row, held, arguments.tasks, stagers(POOL, wanted), arguments.task_offset)
             if len(kept) == arguments.tasks:
                 chosen.append((row, kept))
                 break
