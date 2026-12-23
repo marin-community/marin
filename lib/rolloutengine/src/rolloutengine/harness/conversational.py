@@ -1,5 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: E501
 
 """Multi-turn conversational tool-use harness for NeMo-Gym's simulation environment.
 
@@ -17,14 +18,13 @@ from typing import Any
 from taskcompendium.chat import assistant_message
 from taskcompendium.models import (
     AssistantToolCalls,
-    ConversationInput,
     FunctionDefinition,
-    ProviderRequirement,
     TaskSpec,
 )
+from taskcompendium.submission import conversation_messages
 
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
-from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits, Transition
+from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
 
 CONVERSATIONAL_REQUIREMENT = "conversational_tool_use"
 CONVERSATIONAL_ACTION_INTERFACE = "nemo-gym:conversational_tool_use_simulation"
@@ -166,7 +166,10 @@ class ConversationalToolUseHarness(Harness):
         )
         try:
             text = await self._simulate(
-                [{"role": "system", "content": system}, {"role": "user", "content": "Start the conversation with your request."}]
+                [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": "Start the conversation with your request."},
+                ]
             )
         except Exception:
             text = ""
@@ -256,8 +259,6 @@ class ConversationalToolUseHarness(Harness):
         tool_definitions = "\n".join(_tool_definition_text(tool) for tool in tool_specs)
         tool_names = {function.name for function in task.interaction_tools}
         first_user = await self._first_user_message(scenario)
-        from taskcompendium.submission import conversation_messages
-
         history: list[dict[str, Any]] = list(conversation_messages(task.context.events))
         history.append({"role": "user", "content": first_user})
         prompt = Prompt(

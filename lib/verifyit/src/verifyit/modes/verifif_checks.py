@@ -165,6 +165,7 @@ def _target_check(name: str):
             if name == "first_letter_cap_target" and not raw.istitle():
                 return False, f"'{raw}' is not first-letter capitalized."
         return True, "No error"
+
     return check
 
 
@@ -232,7 +233,9 @@ def _check_nested_list(text: str, params: dict) -> tuple[bool, str]:
 def _check_number_paragraphs(text: str, params: dict) -> tuple[bool, str]:
     count = len([part for part in _clean_paragraphs(text) if part.strip()]) if text.strip() else 0
     ok, _ = _relation(count, params["relation"], params["num_paragraphs"])
-    return ok, "No error." if ok else f"Found {count} paragraphs, expected {params['relation']} {params['num_paragraphs']}"
+    return ok, (
+        "No error." if ok else f"Found {count} paragraphs, expected {params['relation']} {params['num_paragraphs']}"
+    )
 
 
 def _check_numbered_list(text: str, params: dict) -> tuple[bool, str]:

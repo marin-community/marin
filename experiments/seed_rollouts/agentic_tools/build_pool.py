@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Rebuild the five agentic tool-calling sources with runnable TaskSpec graders and tools.
 
 Sources: Finance-Tool-Calling-v1, Agentic-Finance-v1, SysBench-v1, litmus-bench-v0.3 and
@@ -23,31 +26,9 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
+from pydantic import TypeAdapter
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from pydantic import TypeAdapter
-from shellbox.machine import CommandSemantics
-from taskcompendium.grader import verifyit_package
-from taskcompendium.models import (
-    AnswerType,
-    ConversationInput,
-    ConversationTranscript,
-    EnvironmentRequirements,
-    FunctionDefinition,
-    Grader,
-    NoGrader,
-    PlainText,
-    ProviderRequirement,
-    ResourceGroups,
-    Source,
-    StatedFormat,
-    TaskSpec,
-    TextMessage,
-    ToolCallArgument,
-)
-from verifyit.modes.grade_judge import JudgeSpec
-from verifyit.spec import Constraint, LitmusSpec, RUBRIC_CHECKLIST, RUBRIC_LABELS
-
 from rolloutengine.harness.conversational import (
     CONVERSATIONAL_ACTION_INTERFACE,
     CONVERSATIONAL_REQUIREMENT,
@@ -59,6 +40,26 @@ from rolloutengine.harness.finance import (
     FINANCE_INTERACTION_TOOLS,
     FINANCE_SEC_SEARCH_INTERFACE,
 )
+from shellbox.machine import CommandSemantics
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    ConversationTranscript,
+    EnvironmentRequirements,
+    FunctionDefinition,
+    Grader,
+    NoGrader,
+    ProviderRequirement,
+    ResourceGroups,
+    Source,
+    StatedFormat,
+    TaskSpec,
+    TextMessage,
+    ToolCallArgument,
+)
+from verifyit.modes.grade_judge import JudgeSpec
+from verifyit.spec import RUBRIC_CHECKLIST, RUBRIC_LABELS, Constraint, LitmusSpec
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("agentic-tools-pool")
@@ -107,8 +108,12 @@ UPSTREAM: dict[str, tuple[str, str, str]] = {
 }
 
 HARNESS_CONVERSATIONAL = "conversational-tool-use"
-IMAGE_LITMUS = "cr.hf.co/open-athena/seedtasks-envs@sha256:1250ffd9bb5121f91a80210430c4aa279bdd0c5d30405f598ab9d2cc4b795de7"
-IMAGE_FINANCE = "cr.hf.co/open-athena/seedtasks-envs@sha256:6da210319635bcc9094acb90e1ecc7fb9927f7bfc94cce697417a9c1f3805408"
+IMAGE_LITMUS = (
+    "cr.hf.co/open-athena/seedtasks-envs@sha256:1250ffd9bb5121f91a80210430c4aa279bdd0c5d30405f598ab9d2cc4b795de7"
+)
+IMAGE_FINANCE = (
+    "cr.hf.co/open-athena/seedtasks-envs@sha256:6da210319635bcc9094acb90e1ecc7fb9927f7bfc94cce697417a9c1f3805408"
+)
 NO_GRADER_REVISION = "seed-tools-v1"
 
 TEACHER = {
@@ -297,9 +302,12 @@ def _conversational_judge(requirement: dict[str, Any]) -> JudgeSpec:
     policy = requirement["policy"]
     scenario = requirement["customer_scenario"]
     tools = requirement["tools"]
+    tool_block = "\n".join(_tool_definition_text(tool) for tool in tools if isinstance(tool, dict))
+    scenario_block = _scenario_string(scenario, include_domain=True)
     reference = (
-        f"<policy>\n{policy}\n</policy>\n\n<scenario>\n{_scenario_string(scenario, include_domain=True)}\n</scenario>\n\n"
-        "<tools>\n" + "\n".join(_tool_definition_text(tool) for tool in tools if isinstance(tool, dict)) + "\n</tools>"
+        f"<policy>\n{policy}\n</policy>\n\n"
+        f"<scenario>\n{scenario_block}\n</scenario>\n\n"
+        f"<tools>\n{tool_block}\n</tools>"
     )
     return JudgeSpec(
         references=(reference,),
@@ -449,7 +457,11 @@ def _sysbench_update(row: dict[str, Any], source: str, task_key: str) -> dict[st
         grader=grader,
     )
     task_text = "\n\n".join(event.content for event in events if event.role == "user")
-    return {"TASK": task_text or _stringify(row.get("responses_create_params")), "GRADER": _grader_json(grader), "task_spec": task.model_dump_json()}
+    return {
+        "TASK": task_text or _stringify(row.get("responses_create_params")),
+        "GRADER": _grader_json(grader),
+        "task_spec": task.model_dump_json(),
+    }
 
 
 def _litmus_update(row: dict[str, Any], source: str, task_key: str) -> dict[str, Any]:
@@ -505,7 +517,9 @@ def _conversational_update(row: dict[str, Any], source: str, task_key: str) -> d
     messages = rcp.get("input") or []
     events = _text_events(messages)
     system_messages = [message for message in messages if isinstance(message, dict) and message.get("role") == "system"]
-    task_text = _message_content(system_messages[0]) if system_messages else "\n\n".join(event.content for event in events)
+    task_text = (
+        _message_content(system_messages[0]) if system_messages else "\n\n".join(event.content for event in events)
+    )
     policy = str(row.get("policy") or "")
     scenario = row.get("customer_scenario") if isinstance(row.get("customer_scenario"), dict) else {}
     tool_specs = row.get("tools") if isinstance(row.get("tools"), list) else []
@@ -567,7 +581,9 @@ def _download_upstream(source: str, upstream_dir: Path | None, tmp_dir: Path) ->
         if candidate.exists():
             return candidate
     log.info("Downloading %s:%s @ %s", repo, filename, revision[:12])
-    return Path(hf_hub_download(repo_id=repo, filename=filename, repo_type="dataset", revision=revision, local_dir=tmp_dir))
+    return Path(
+        hf_hub_download(repo_id=repo, filename=filename, repo_type="dataset", revision=revision, local_dir=tmp_dir)
+    )
 
 
 def _hash_matches(source: str, row: dict[str, Any]) -> str:
@@ -714,11 +730,7 @@ def _select_proof_rows(
             ]
             selected[source] = candidates[:2]
         elif source == SYSBENCH_SOURCE:
-            preferred = [
-                key
-                for key in keys
-                if str(pool_task_ids.get(key, "")).endswith((":55316", ":55270"))
-            ]
+            preferred = [key for key in keys if str(pool_task_ids.get(key, "")).endswith((":55316", ":55270"))]
             selected[source] = (preferred or keys)[:2]
         elif source == CONVERSATIONAL_SOURCE:
             selected[source] = keys[:2]
@@ -797,7 +809,9 @@ def main() -> None:
             harness = HARNESS_CONVERSATIONAL if source == CONVERSATIONAL_SOURCE else "shell"
             manifest_rows.append(
                 {
-                    "shard_id": f"agentic-tools-{position}-{source.split('/')[-1].lower().replace('_', '-')[:40]}-deepseek",
+                    "shard_id": (
+                        f"agentic-tools-{position}-{source.split('/')[-1].lower().replace('_', '-')[:40]}-deepseek"
+                    ),
                     "source": source,
                     "teacher": TEACHER["teacher"],
                     "teacher_repo": TEACHER["teacher_repo"],
