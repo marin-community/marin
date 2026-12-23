@@ -27,6 +27,7 @@ from marinskyrl.runtime_options import (
 from skyrl_train.config.behavior_logprobs import configure_behavior_logprob_sampling
 from skyrl_train.config.callbacks import validate_hf_export_config
 from skyrl_train.config.mismatch_probe import validate_mismatch_probe_config
+from skyrl_train.deception_probe import validate_deception_probe_config
 from skyrl_train.config.objective_spec import BUILTIN_LOSS_SPECS, rollout_logprobs_required, validate_objective
 from skyrl_train.config.progress import ProgressSettings
 from skyrl_train.config.query_bias import resolve_grug_query_bias_update
@@ -230,6 +231,7 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
         require_worker_batch_config(cfg, check_runtime_resources=check_runtime_resources)
     validate_training_settings(cfg)
     validate_mismatch_probe_config(cfg)
+    validate_deception_probe_config(cfg)
     distillation_plan = compile_distillation_plan_from_config(cfg)
     validate_distillation_runtime_support(distillation_plan)
     validate_nemotron_ultra_grading(cfg, distillation_plan)

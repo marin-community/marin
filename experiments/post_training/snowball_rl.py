@@ -297,9 +297,13 @@ _LEARNING_MEDIUM = _snowball(
         config=_REPORTING_P40.config.merge(
             RecipePatch(
                 trainer=sections.Trainer(
+                    deception_probe=sections.DeceptionProbe(
+                        enabled=True,
+                        unsupported_layout_policy="raise",
+                    ),
                     policy=sections.Policy(
                         megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024)
-                    )
+                    ),
                 )
             )
         ),
