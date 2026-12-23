@@ -361,7 +361,10 @@ evaluator records messages. SkyRL runs the same harness through its exact-token 
 
 `pi_harness(options, tokenize)` from `rolloutengine.agents.pi.agent` runs Harbor's installed Pi agent in the task
 machine. The task image provides Pi, Node.js and `python3`; with `PiOptions.version` set, setup fails unless the
-image's `pi --version` matches. The task context must be one user instruction, which can start with a dash.
+image's `pi --version` matches. A task image that ships no Pi can name a `PiOptions.install`, a pinned Node
+distribution and npm package that the runner builds into one tarball and uploads into the machine, where setup
+extracts it at `/opt/harbor-pi` and puts its `bin` first on the agent's `PATH`. The task context must be one user
+instruction, which can start with a dash.
 The agent uses Harbor's provider and compaction configuration, context-budget extension, and endpoint staging.
 The harness sets Pi's `httpIdleTimeoutMs` to zero so that the rollout's model-turn deadline governs slow requests.
 Pi's output goes to `/logs/agent/pi.txt` in the task machine.
