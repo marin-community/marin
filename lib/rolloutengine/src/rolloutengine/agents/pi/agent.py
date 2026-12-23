@@ -31,6 +31,7 @@ from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
+from rolloutengine.agents.pi.install import INSTALLED_PI_DIR, PiInstall, install_pi_bundle
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
@@ -326,7 +327,8 @@ class PiOptions:
     window are free, by default ``max_output_tokens``, and keeps half of the rest. ``version``, when set, must
     equal the version of the image's Pi. ``thinking`` sets Pi's ``--thinking`` level, and ``mcp_excluded_tools``
     hides tools of the task's MCP servers. ``setup_timeout`` bounds the version check, Harbor's agent setup.
-    ``relay_port`` is the model relay's loopback port in the task machine.
+    ``relay_port`` is the model relay's loopback port in the task machine. ``install`` provides Pi when the
+    task image ships none, and its pinned version then has to match ``version``.
     """
 
     model: str
@@ -339,6 +341,7 @@ class PiOptions:
     mcp_excluded_tools: tuple[str, ...] = ()
     setup_timeout: float | None = None
     relay_port: int = RELAY_PORT
+    install: PiInstall | None = None
 
     def __post_init__(self) -> None:
         if not self.model:
@@ -351,6 +354,10 @@ class PiOptions:
             raise ValueError("compaction_reserve_tokens must be at least max_output_tokens")
         if self.reserve_tokens >= self.max_input_tokens:
             raise ValueError("compaction_reserve_tokens must be less than max_input_tokens")
+        if self.install is not None and self.version is not None and self.version != self.install.version:
+            raise ValueError(
+                f"Pi's pinned install provides {self.install.version}, but the options require {self.version}"
+            )
 
     @property
     def reserve_tokens(self) -> int:
@@ -584,19 +591,25 @@ class PiAgent:
             "OPENAI_API_BASE": options.api_base,
             "OPENAI_API_KEY": API_KEY,
         }
+        if options.install is not None:
+            # An installed Pi brings its own Node, which the shell must find before any image copy.
+            self.extra_env["PATH"] = f"{INSTALLED_PI_DIR}/bin:/usr/local/bin:/usr/bin:/bin"
+            self.version = options.version or options.install.version
 
     async def setup(self) -> None:
-        """Create the agent directories, and check that the image's Pi has the pinned version."""
+        """Create the agent directories, install Pi when the options pin one, and check its version."""
         try:
             async with asyncio.timeout(self.options.setup_timeout):
                 await self.environment.exec(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}", user="root")
                 await self.environment.exec(command=f"mkdir -p {INSTALLED_AGENT_DIR}", user="root")
+                if self.options.install is not None:
+                    await install_pi_bundle(self.options.install, self.environment)
                 await self.check_version()
         except TimeoutError as error:
             raise TimeoutError(f"Pi setup timed out after {self.options.setup_timeout} seconds") from error
 
     async def check_version(self) -> None:
-        """Check that the environment image's Pi has the pinned version, and record that version."""
+        """Check that the image's or the installed Pi has the pinned version, and record that version."""
         result = await self.exec_as_agent(command="pi --version")
         installed_version = result.stdout.strip().splitlines()[-1].strip()
         if self.version is not None and installed_version != self.version:
