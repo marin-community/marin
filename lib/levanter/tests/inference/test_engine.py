@@ -136,7 +136,10 @@ def test_trace_prefill_with_more_packed_tokens_than_one_sequence(tmp_path):
         engine.write_kernel_jaxprs(str(tmp_path), log_artifacts=False)
 
     with gzip.open(tmp_path / "run_prefill.hlo.txt.gz", "rt") as stream:
-        assert "tensor<2x8xi32>" in stream.read()
+        signature = next(line for line in stream if "func.func public @main(" in line)
+    # Only the prompt buffer has one row per primary request and one column per sequence token.
+    inputs = signature.partition(") ->")[0]
+    assert inputs.count(": tensor<2x8xi32>") == 1
 
 
 def test_generate_admits_waiting_requests_with_reused_pages():
