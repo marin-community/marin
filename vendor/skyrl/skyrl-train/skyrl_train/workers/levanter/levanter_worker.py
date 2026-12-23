@@ -13,11 +13,11 @@ from omegaconf import OmegaConf
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from marin.rl.levanter_worker_protocol import LearnerProcess
+from skyrl_train.config.trajectory_selection import optimization_samples_per_prompt
+from skyrl_train.config.validation import validate_levanter_algorithm
 from skyrl_train.distributed.dispatch import ActorInfo, MeshRank, concatenate_outputs_after_mesh_dispatch
 from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
-from skyrl_train.trajectory_selection import optimization_samples_per_prompt
 from skyrl_train.weight_sync.expert_block.levanter_sender import LevanterExpertBlockSender
-from skyrl_train.config.validation import validate_levanter_algorithm
 from skyrl_train.workers.levanter_batch import forward_payload, policy_payload
 
 
@@ -157,6 +157,14 @@ class LevanterHostWorker:
             raise ValueError("The native learner requires expert-block publication")
 
     def expert_block_rpc(self, method: str, *args):
+        replies = self._expert_block_replies(method, *args)
+        # Ray's single-return RPC wraps the entire result in one ObjectRef.
+        if self.local_device_count == 1:
+            (reply,) = replies
+            return reply
+        return replies
+
+    def _expert_block_replies(self, method: str, *args):
         if method == "inventory":
             return self.sender.inventory()
         if method == "trainer_init":
@@ -247,9 +255,8 @@ class LevanterRayActorGroup:
     def async_run_ray_method(self, dispatch_type: str, method_name: str, *args, **kwargs):
         if dispatch_type not in ("mesh", "pass_through"):
             raise ValueError(f"Unknown learner dispatch {dispatch_type}")
-        if method_name == "expert_block_rpc":
-            # Each host owns eight logical GPU publishers. Ray's multiple return
-            # values preserve the existing ExpertBlockSync per-rank contract.
+        if method_name == "expert_block_rpc" and self.local_device_count > 1:
+            # ExpertBlockSync expects one ObjectRef per GPU publisher.
             return [
                 reference
                 for actor in self._actor_handlers

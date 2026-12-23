@@ -863,7 +863,9 @@ def _validate_levanter_geometry(config: dict[str, object], plan: SkyRLRolePlan) 
         raise ValueError("Levanter mesh must consume exactly the policy GPUs")
     if any(mesh[name] != 1 for name in ("replica_dcn", "replica", "model", "context")):
         raise ValueError("The Levanter Snowball worker supports data and expert sharding with other axes set to one")
-    rows = plan.policy_mini_batch_size * plan.n_samples_per_prompt
+    selector = _declared_config_value(config, "trainer.trajectory_selector.type")
+    rows_per_prompt = 1 if selector == "best_of_n" else plan.n_samples_per_prompt
+    rows = plan.policy_mini_batch_size * rows_per_prompt
     microbatch = mesh["data"] * mesh["expert"] * plan.micro_train_batch_size_per_gpu
     if rows % microbatch:
         raise ValueError("Levanter optimizer batches must divide the native execution microbatch")
@@ -1102,7 +1104,8 @@ def _launch_config_yaml(
             **({"coordinator_iris_job_id": coordinator_iris_job_id} if coordinator_iris_job_id is not None else {}),
         },
         "runtime": {
-            "profile": _declared_config_value(recipe, "trainer.strategy"),
+            # Both strategies use SkyRL's Torch host environment. Levanter runs in a separate JAX process.
+            "profile": "megatron",
             "entrypoint": "",
             "experiments_dir": "/app/experiments",
             "task_env": task_env,

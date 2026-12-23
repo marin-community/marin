@@ -640,6 +640,24 @@ def test_generation_plan_rejects_geometry_conflicts(failure):
             dataclasses.replace(spec, topology=topology, config_yaml="entrypoint: generate\n" + spec.config_yaml)
 
 
+def test_levanter_preflight_uses_selected_rows_for_batch_sharding() -> None:
+    spec = _spec()
+    plan = dataclasses.replace(_role_plan(), colocate_all=False, policy_mini_batch_size=2)
+    topology = dataclasses.replace(spec.topology, num_nodes=2, role_plan=plan)
+    recipe = yaml.safe_load(_config_yaml(strategy="levanter"))
+    recipe["trainer"]["policy"] = {
+        "levanter_config": {
+            "mesh_axes": {"replica_dcn": 1, "replica": 1, "data": 2, "expert": 2, "model": 1, "context": 1}
+        }
+    }
+    recipe["generator"]["weight_sync_transport"] = "expert_block"
+    # All eight sampled rows fit the four GPUs, but best-of-N leaves only two.
+    dataclasses.replace(spec, topology=topology, config_yaml=yaml.safe_dump(recipe))
+    recipe["trainer"]["trajectory_selector"] = {"type": "best_of_n"}
+    with pytest.raises(ValueError, match="Levanter optimizer batches"):
+        dataclasses.replace(spec, topology=topology, config_yaml=yaml.safe_dump(recipe))
+
+
 def _colocated_expert_block_spec(entrypoint: str | None = None) -> SkyRLSpec:
     plan = dataclasses.replace(
         _role_plan(),

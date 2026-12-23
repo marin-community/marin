@@ -763,6 +763,9 @@ def build_config_task_command(args: SimpleNamespace) -> list[str]:
         launch_config.task_path,
     ]
     pythonpath = f"{APP_DIR}:{SKYRL_HOME}:{SKYRL_HOME}/skyrl-train"
+    if args.config.skyrl.get("trainer", {}).get("strategy") == "levanter":
+        # The worker uses Marin's stdlib learner protocol without installing the JAX stack into SkyRL.
+        pythonpath += f":{APP_DIR}/lib/marin/src"
     return _build_task_shell(args, controller_cmd, pythonpath)
 
 
