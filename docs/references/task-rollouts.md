@@ -447,7 +447,9 @@ per-model `limit`: `output` is each request's output limit and `context` is the 
 history to, so a request cannot exceed the served window. OpenCode installs that provider package and its own
 plugin package into `~/.config/opencode` on first run, so the task machine needs egress for them; a pinned bundle
 removes the need for Node, but not that download. The harness sets `OPENCODE_FAKE_VCS` and
-`OPENCODE_DISABLE_FFF`, as Harbor does, and runs `opencode run --format=json --thinking --auto`.
+`OPENCODE_DISABLE_FFF`, as Harbor does, and runs `opencode run --format=json --thinking --auto`. Its configuration
+disables OpenCode's session-title agent: that agent asks the model for a name beside the episode's first request,
+which the relay refuses as an overlapping request, and a run keeps no session to name.
 
 A run's JSON stream can report an error event and still exit zero, so a small Node filter passes the stream to
 `/logs/agent/opencode.txt` and fails the command on the last error event. The harness then classifies the exit as

@@ -49,6 +49,9 @@ INSTALLED_AGENT_DIR = "/opt/harbor-opencode"
 """Where the pinned bundle lands, with its ``bin`` holding OpenCode and Node."""
 OUTPUT_FILENAME = "opencode.txt"
 CONFIG_RELATIVE_PATH = ".config/opencode/opencode.json"
+TITLE_AGENT = "title"
+"""OpenCode's session-title agent. It asks the model for a name beside the episode's first request, which the model
+relay refuses as an overlapping request, and a run keeps no session to name, so every configuration disables it."""
 CONFIG_MARGIN_TOKENS = 1024
 """Room left in a model's context limit for the chat template's own tokens, above the prompt OpenCode keeps."""
 AUTHENTICATION_FAILURE_MARKER = "HARBOR_OPENCODE_MODEL_AUTHENTICATION_ERROR"
@@ -183,6 +186,7 @@ class OpencodeOptions:
         """OpenCode's configuration: the relay as the model's provider, and the task's MCP servers."""
         document: dict[str, Any] = {
             "$schema": "https://opencode.ai/config.json",
+            "agent": {TITLE_AGENT: {"disable": True}},
             "provider": {
                 PROVIDER: {
                     "npm": OPENAI_COMPATIBLE_PACKAGE,

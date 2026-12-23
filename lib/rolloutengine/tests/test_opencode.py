@@ -79,6 +79,7 @@ def test_opencode_config_registers_the_relay_as_the_models_provider():
     assert provider["options"] == {"baseURL": "http://127.0.0.1:8788/v1", "apiKey": "EMPTY"}
     assert provider["models"] == {MODEL: {"name": MODEL, "limit": options.model_limit()}}
     assert document["mcp"] == {"search": {"type": "remote", "url": "http://127.0.0.1:9000/sse", "oauth": False}}
+    assert document["agent"] == {"title": {"disable": True}}
     assert "chat_template_kwargs" not in json.dumps(document)
 
 
