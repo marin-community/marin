@@ -34,6 +34,8 @@ RELAY_TIMEOUT_MARGIN = 30.0
 API_KEY = "EMPTY"
 """The credential an installed agent sends. The relay ignores it; the policy model's credentials stay on the host."""
 PROVIDER = "hosted_vllm"
+AGENT_LOGS_DIR = "/logs/agent"
+"""Where an installed agent writes its output stream, which the task machine collects."""
 """The provider name both agents register for the policy model, Harbor's name for a hosted vLLM endpoint."""
 OUTPUT_PREVIEW_CHARACTERS = 1000
 

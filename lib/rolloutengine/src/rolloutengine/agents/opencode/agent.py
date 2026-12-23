@@ -20,6 +20,7 @@ from typing import Any
 from rolloutengine.agents.bundle import NodeBundle, bin_directory, install_bundle
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.installed import (
+    AGENT_LOGS_DIR,
     API_KEY,
     PROVIDER,
     RELAY_PORT,
@@ -39,7 +40,6 @@ OPENCODE_HARNESS = "opencode"
 PROVIDER_DISPLAY_NAME = "Hosted vLLM"
 OPENAI_COMPATIBLE_PACKAGE = "@ai-sdk/openai-compatible"
 """The provider package OpenCode installs to call an OpenAI-compatible endpoint with chat completions."""
-AGENT_LOGS_DIR = "/logs/agent"
 INSTALLED_AGENT_DIR = "/opt/harbor-opencode"
 """Where the pinned bundle lands, with its ``bin`` holding OpenCode and Node."""
 OUTPUT_FILENAME = "opencode.txt"

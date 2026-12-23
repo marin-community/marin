@@ -27,6 +27,7 @@ from taskcompendium.models import ProviderRequirement
 
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.installed import (
+    AGENT_LOGS_DIR,
     API_KEY,
     PROVIDER,
     RELAY_PORT,
@@ -44,7 +45,6 @@ from rolloutengine.harness.core import HarnessContext
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 
 PI_HARNESS = "pi"
-AGENT_LOGS_DIR = "/logs/agent"
 INSTALLED_AGENT_DIR = "/installed-agent"
 OUTPUT_FILENAME = "pi.txt"
 API_BASE_ENV = "HARBOR_PI_API_BASE"

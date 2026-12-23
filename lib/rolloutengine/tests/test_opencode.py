@@ -117,7 +117,7 @@ async def test_opencode_installs_its_bundle_before_checking_the_version(tmp_path
     assert agent.version == INSTALLED_OPENCODE_VERSION
 
 
-async def test_opencode_setup_rejects_a_mismatched_version(tmp_path):
+async def test_opencode_setup_rejects_a_mismatched_version():
     environment = RecordingEnvironment("1.18.0\n")
     agent = OpencodeAgent(
         OpencodeOptions(model=MODEL, max_input_tokens=32768, max_output_tokens=4096, version=INSTALLED_OPENCODE_VERSION),
