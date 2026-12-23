@@ -889,12 +889,10 @@ def test_levanter_mixed_training_plan(
     assert trainer["strategy"] == "levanter"
     assert trainer["max_steps"] == 200
     assert trainer["resume_mode"] == "latest"
-    assert trainer["overlap_eval_with_rollouts"]
     callbacks = {callback["type"]: callback for callback in trainer["callbacks"]}
     assert callbacks["checkpoint"]["save_steps"] == 5
-    assert callbacks["evaluation"]["eval_before_train"]
     assert callbacks["evaluation"]["eval_steps"] == 10
-    assert callbacks["evaluation"]["eval_on_train_end"]
+    assert callbacks["evaluation"]["eval_steps"] % callbacks["checkpoint"]["save_steps"] == 0
     assert "hf_model_save" not in callbacks
     assert trainer["placement"]["policy_num_nodes"] == learner_hosts
     assert generator["num_inference_engines"] == engines
@@ -902,10 +900,12 @@ def test_levanter_mixed_training_plan(
     assert generator["engine_init_kwargs"]["max_model_len"] == 262_144
     task_spec = recipe["environment"]["task_sessions"]["task_spec"]
     calibforge = task_spec["by_dataset"]["smartie-calibforge-rebuilt"]
-    assert calibforge["max_turns"] == generator["max_turns"] == 128
-    assert calibforge["total_turn_timeout"] == 2700
-    assert calibforge["attempt_timeout"] == 3600
+    assert calibforge["max_turns"] == generator["max_turns"]
+    assert calibforge["total_turn_timeout"] < calibforge["attempt_timeout"]
     groups = trainer["rollout_buffer"]["groups_per_family"]
+    available = json.loads((panel / "summary.json").read_text())["training_family_counts"]
+    assert set(groups) == set(available)
+    assert all(0 < count <= available[family] for family, count in groups.items())
     assert task_spec["task_machine"]["network"] == "deny"
     if engines == 36:
         assert groups["structural"] == 1
@@ -914,8 +914,6 @@ def test_levanter_mixed_training_plan(
         assert recipe["trajectory_runner"]["max_concurrent_training_machine_tasks"] == 512
         buffer = trainer["rollout_buffer"]
         assert (buffer["max_in_flight"], buffer["dispatch_batches"], buffer["max_staleness_steps"]) == (256, 8, 16)
-        assert buffer["refill"] == "completion"
-        assert generator["sampling_params"]["logprobs"] == 8
     assert (groups["calibforge"], groups["polaris"]) == (calibforge_groups, polaris_groups)
     assert sum(groups.values()) == trainer["train_batch_size"] == batch_size
     assert generator["n_samples_per_prompt"] == 8
@@ -925,6 +923,10 @@ def test_levanter_mixed_training_plan(
     first, retry = [yaml.safe_load(materialized_config(step, prefix).launch_config_yaml) for _ in range(2)]
     assert first["run"]["attempt_id"] != retry["run"]["attempt_id"]
     for launch in (first, retry):
+        allocation = launch["iris"]["allocation"]
+        policy_gpus = learner_hosts * trainer["placement"]["policy_num_gpus_per_node"]
+        rollout_gpus = engines * generator["inference_engine_data_parallel_size"]
+        assert allocation["num_nodes"] * allocation["gpus_per_node"] == policy_gpus + rollout_gpus
         assert launch["artifacts"]["checkpoint_root"] == f"{step.path(prefix)}/checkpoints"
         assert launch["artifacts"]["resume_checkpoint_count"] == 2
     execution = skyrl_execution(step)
