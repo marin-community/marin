@@ -51,11 +51,11 @@ from levanter.grug.attention import (
     ragged_paged_attention,
 )
 from levanter.grug.attention._paged import (
-    FUSED_KV_APPEND_MAX_TOKENS,
+    FUSED_KV_DECODE_MAX_TOKENS,
     FUSED_KV_PREFILL_MAX_TOKENS,
-    RPA_V3_ALIGNMENT,
     PagedAttentionImplementation,
     ragged_paged_attention_append,
+    supports_tpu_v3_layout,
 )
 from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp, validate_captured_experts
 from levanter.grug.sharding import (
@@ -465,6 +465,12 @@ def _inference_kv_heads(config: SnowballConfig, kv_axis: str) -> int:
     return (config.num_kv_heads + expert_size - 1) // expert_size * expert_size
 
 
+class _PagedAttentionConfig(NamedTuple):
+    implementation: PagedAttentionImplementation | None
+    kv_axis: Literal["model", "expert"]
+    fused_kv_tokens: int
+
+
 class SnowballAttention(eqx.Module):
     """GQA + half-RoPE + XSA + per-head sigmoid gate (pinned production attention).
 
@@ -567,15 +573,14 @@ class SnowballAttention(eqx.Module):
         pos_ids: jax.Array,
         *,
         mode: Literal["short", "long"],
-        implementation: PagedAttentionImplementation | None = None,
-        kv_axis: Literal["model", "expert"] = "model",
-        fused_kv_tokens: int = FUSED_KV_APPEND_MAX_TOKENS,
+        attention_config: _PagedAttentionConfig,
     ) -> tuple[jax.Array, KvPageCache]:
         """Write the new keys and values, then attend over each request's cached prefix."""
         cfg = self.cfg
         head_dim = cfg.inferred_head_dim
         q, k, v = self._project_qkv(x, disable_rope=mode == "long", position_ids=pos_ids[:, None])
         token_axis = batch_info.new_token_dests.axes[0]
+        kv_axis = attention_config.kv_axis
         kv_heads = _inference_kv_heads(cfg, kv_axis)
         extra_heads = kv_heads - cfg.num_kv_heads
         kv_axes = (token_axis, Axis("kv_head", kv_heads), Axis("head_size", head_dim))
@@ -597,10 +602,9 @@ class SnowballAttention(eqx.Module):
         sliding_window = cfg.sliding_window if mode == "short" else None
         scale = head_dim**-0.5
         if (
-            implementation == "tpu_v3"
-            and q.shape[0] <= fused_kv_tokens
-            and q.dtype == cache.kv_pages.dtype == jnp.bfloat16
-            and head_dim == batch_info.page_size == RPA_V3_ALIGNMENT
+            attention_config.implementation == "tpu_v3"
+            and q.shape[0] <= attention_config.fused_kv_tokens
+            and supports_tpu_v3_layout(q, cache.kv_pages.array)
         ):
             out, pages = ragged_paged_attention_append(
                 q,
@@ -620,7 +624,7 @@ class SnowballAttention(eqx.Module):
                 *metadata,
                 sm_scale=scale,
                 sliding_window=sliding_window,
-                implementation=implementation,
+                implementation=attention_config.implementation,
             )
         if kv_axis == "expert":
             out = reshard(out, P(_BATCH_AXES, None, None, None))[:, : cfg.num_kv_heads]
@@ -935,9 +939,7 @@ class SnowballBlock(eqx.Module):
         token_valid: Array,
         *,
         return_routes: bool = False,
-        implementation: PagedAttentionImplementation | None = None,
-        kv_axis: Literal["model", "expert"] = "model",
-        fused_kv_tokens: int = FUSED_KV_APPEND_MAX_TOKENS,
+        attention_config: _PagedAttentionConfig,
     ) -> tuple[MoeForwardOutput, KvPageCache]:
         attn_in = self.attn_gated_norm(self.rms_attn(x))
 
@@ -948,9 +950,7 @@ class SnowballBlock(eqx.Module):
                 batch_info,
                 pos_ids,
                 mode="long" if long_context else "short",
-                implementation=implementation,
-                kv_axis=kv_axis,
-                fused_kv_tokens=fused_kv_tokens,
+                attention_config=attention_config,
             )
 
         if isinstance(use_long, bool):
@@ -1392,7 +1392,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             unroll=unroll,
             window_batch=window_batch,
             capture_routes=capture_routes,
-            fused_kv_tokens=(FUSED_KV_PREFILL_MAX_TOKENS if prefill else FUSED_KV_APPEND_MAX_TOKENS),
+            fused_kv_tokens=(FUSED_KV_PREFILL_MAX_TOKENS if prefill else FUSED_KV_DECODE_MAX_TOKENS),
         )
         if sample_indices is None:
             logits = jnp.einsum(
@@ -1429,6 +1429,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         hidden = self.transformer.token_embed.at[tokens].get(out_sharding=_activation_spec())
         hidden = self.transformer.embed_gated_norm(self.transformer.embed_norm(hidden))
         token_valid = jnp.arange(tokens.shape[0]) < batch_info.num_new_tokens
+        attention_config = _PagedAttentionConfig(self._paged_attention, self._kv_axis, fused_kv_tokens)
         if isinstance(kv_cache, ListCache) and unroll:
             layers = []
             routes_by_layer = []
@@ -1443,9 +1444,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                     use_long,
                     token_valid,
                     return_routes=capture_routes,
-                    implementation=self._paged_attention,
-                    kv_axis=self._kv_axis,
-                    fused_kv_tokens=fused_kv_tokens,
+                    attention_config=attention_config,
                 )
                 hidden = result.output
                 layers.append(cache)
@@ -1472,9 +1471,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                 use_long,
                 token_valid,
                 return_routes=capture_routes,
-                implementation=self._paged_attention,
-                kv_axis=self._kv_axis,
-                fused_kv_tokens=fused_kv_tokens,
+                attention_config=attention_config,
             )
             pages = jax.lax.dynamic_update_index_in_dim(pages, cache.kv_pages.array, layer, axis=0)
             routes = None if result.routes is None else result.routes[:, 0]

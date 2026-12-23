@@ -14,7 +14,7 @@ from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
 
-from levanter.kernels.pallas._ragged_paged_attention_v3_layout import next_power_of_2
+from levanter.kernels.pallas._ragged_paged_attention_v3_layout import RPA_V3_ALIGNMENT, next_power_of_2
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.kernels.pallas.paged_attention import tpu_paged_attention, tpu_paged_attention_available
 from levanter.kernels.pallas.ragged_paged_attention_v3 import ragged_paged_attention as tpu_ragged_paged_attention_v3
@@ -29,9 +29,13 @@ _RPA_V3_VMEM_LIMIT_BYTES = MappingProxyType(
     }
 )
 _RPA_V3_WIDE_DECODE_TILES = (4096, 2048)
-FUSED_KV_APPEND_MAX_TOKENS = 32
+FUSED_KV_DECODE_MAX_TOKENS = 32
 FUSED_KV_PREFILL_MAX_TOKENS = 8192
-RPA_V3_ALIGNMENT = 128
+
+
+def supports_tpu_v3_layout(q: jax.Array, kv_pages: jax.Array) -> bool:
+    """Check the query and cache layout shared by both TPU v3 attention paths."""
+    return q.dtype == kv_pages.dtype == jnp.bfloat16 and q.shape[-1] == kv_pages.shape[1] == RPA_V3_ALIGNMENT
 
 
 def ragged_paged_attention(
@@ -88,8 +92,7 @@ def ragged_paged_attention(
             raise ValueError("tpu_v3 paged attention requires TPU v5p or v6e")
         supports_v3 = (
             (sliding_window is None or q.shape[0] > _TPU_QUERIES_PER_BLOCK)
-            and q.dtype == kv_pages.dtype == jnp.bfloat16
-            and q.shape[-1] == kv_pages.shape[1] == RPA_V3_ALIGNMENT
+            and supports_tpu_v3_layout(q, kv_pages)
             and isinstance(sm_scale, (float, int))
         )
         backend = _tpu_v3_attention if supports_v3 else _tpu_attention
@@ -174,10 +177,8 @@ def ragged_paged_attention_append(
         raise ValueError("Fused paged KV append requires TPU v5p or v6e")
     if q.shape[0] > FUSED_KV_PREFILL_MAX_TOKENS:
         raise ValueError(f"Fused paged KV append supports batches of up to {FUSED_KV_PREFILL_MAX_TOKENS} tokens")
-    if q.dtype != k.dtype or q.dtype != v.dtype or q.dtype != kv_pages.dtype or q.dtype != jnp.bfloat16:
-        raise ValueError("Fused paged KV append requires BF16 queries, keys, values, and cache pages")
-    if q.shape[-1] != RPA_V3_ALIGNMENT or kv_pages.shape[1] != RPA_V3_ALIGNMENT:
-        raise ValueError("Fused paged KV append requires 128-wide heads and 128-token pages")
+    if not supports_tpu_v3_layout(q, kv_pages) or k.dtype != q.dtype or v.dtype != q.dtype:
+        raise ValueError("Fused paged KV append requires BF16 arrays, 128-wide heads and 128-token pages")
 
     def attend(q, k, v, pages, lengths, indices, offsets, num_seqs):
         return _tpu_v3(
@@ -221,7 +222,7 @@ def _tpu_v3(
     decode_block = (512 if sliding_window is not None else 1024) if append else 2048
     decode_compute_block = 512
     decode_cores = 1
-    if append and sliding_window is None and q.shape[0] <= FUSED_KV_APPEND_MAX_TOKENS and q.shape[2] == 4:
+    if append and sliding_window is None and q.shape[0] <= FUSED_KV_DECODE_MAX_TOKENS and q.shape[2] == 4:
         if chip == pltpu.ChipVersion.TPU_V6E and q.shape[1] == 1:
             decode_block, decode_compute_block = _RPA_V3_WIDE_DECODE_TILES
         elif chip == pltpu.ChipVersion.TPU_V5P and q.shape[1] == 2:

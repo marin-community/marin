@@ -21,6 +21,9 @@ import jax
 from jax._src import dtypes
 
 
+RPA_V3_ALIGNMENT = 128
+
+
 def cdiv(a, b):
     assert b != 0
     return (a + b - 1) // b
@@ -30,24 +33,12 @@ def align_to(x, a):
     return cdiv(x, a) * a
 
 
-def get_dtype_bitwidth(dtype):
-    return dtypes.itemsize_bits(dtype)
-
-
 def get_dtype_packing(dtype):
-    bits = get_dtype_bitwidth(dtype)
-    return 32 // bits
+    return 32 // dtypes.itemsize_bits(dtype)
 
 
 def next_power_of_2(x: int):
-    """Finds the smallest power of 2 >= x using bit manipulation.
-
-    Args:
-      x: The input number (should be an integer).
-
-    Returns:
-      The smallest integer power of 2 that is >= x.
-    """
+    """Return the smallest power of two greater than or equal to x."""
     assert x > 0
     if x == 1:
         return 1

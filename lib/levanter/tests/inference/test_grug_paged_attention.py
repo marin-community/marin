@@ -25,6 +25,8 @@ class _PagedCase(NamedTuple):
 
 
 _SCALE = 0.17
+_BF16_RTOL = 0.008
+_BF16_ATOL = 2e-4
 
 
 def _mixed_case(dtype, kv_heads=2):
@@ -159,7 +161,9 @@ def test_grug_tpu_v3_paged_attention_matches_dense(window, offsets):
     actual = attention(*args)
     expected = _dense_reference(args, window, None, scale)
     assert actual.dtype == args.q.dtype
-    np.testing.assert_allclose(np.asarray(actual, np.float32), np.asarray(expected, np.float32), rtol=0.008, atol=2e-4)
+    np.testing.assert_allclose(
+        np.asarray(actual, np.float32), np.asarray(expected, np.float32), rtol=_BF16_RTOL, atol=_BF16_ATOL
+    )
     np.testing.assert_array_equal(actual[offsets[2] :], jnp.zeros_like(actual[offsets[2] :]))
 
 
@@ -232,4 +236,6 @@ def test_grug_tpu_fused_append_updates_only_addressed_tokens(window, width, quer
     np.testing.assert_array_equal(updated, expected_pages)
     args = _PagedCase(q, expected_pages, lengths, indices, offsets, num_seqs)
     expected = _dense_reference(args, window, None, scale)
-    np.testing.assert_allclose(np.asarray(actual, np.float32), np.asarray(expected, np.float32), rtol=0.008, atol=2e-4)
+    np.testing.assert_allclose(
+        np.asarray(actual, np.float32), np.asarray(expected, np.float32), rtol=_BF16_RTOL, atol=_BF16_ATOL
+    )

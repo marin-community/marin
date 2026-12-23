@@ -26,7 +26,7 @@ during inference.
 """
 import functools
 import math
-from enum import Enum
+from enum import Enum, auto
 
 import jax
 import jax.numpy as jnp
@@ -36,6 +36,7 @@ from jax.experimental.pallas import tpu as pltpu
 from jax.typing import DTypeLike
 
 from levanter.kernels.pallas._ragged_paged_attention_v3_layout import (
+    RPA_V3_ALIGNMENT,
     align_to,
     cdiv,
     get_dtype_packing,
@@ -52,12 +53,12 @@ class RpaCase(Enum):
 
     - DECODE: Sequences are in decode-only mode (q_len = 1).
     - PREFILL: Sequences are in prefill-only mode (q_len > 1, static).
-    - MIXED: Sequences can be a mix of prefill and decode (q_len > 1, dynamic).
+    - MIXED: Prefill and decode sequences have dynamic query lengths.
     """
 
-    DECODE = 0
-    PREFILL = 1
-    MIXED = 2
+    DECODE = auto()
+    PREFILL = auto()
+    MIXED = auto()
 
     @property
     def symbol(self):
@@ -120,7 +121,7 @@ def get_vmem_estimate_bytes(
     bkv_stride = cdiv(actual_num_kv_heads * 2, kv_packing)
     if has_bank_conflicts(bkv_stride):
         bkv_stride += 1
-    head_dim = align_to(actual_head_dim, 128)
+    head_dim = align_to(actual_head_dim, RPA_V3_ALIGNMENT)
 
     total_bits = (
         # bkv_x2_ref
@@ -151,7 +152,7 @@ def get_kv_cache_shape(
         page_size,
         align_to(actual_num_kv_heads * 2, kv_packing) // kv_packing,
         kv_packing,
-        align_to(actual_head_dim, 128),
+        align_to(actual_head_dim, RPA_V3_ALIGNMENT),
     )
 
 
@@ -262,7 +263,7 @@ def _ragged_paged_attention_kernel_loop(
     assert o_hbm_ref.dtype == q_dtype
     assert get_dtype_packing(q_dtype) == q_packing
     assert get_dtype_packing(kv_dtype) == kv_packing
-    assert head_dim % 128 == 0
+    assert head_dim % RPA_V3_ALIGNMENT == 0
     assert bkv_sz % page_size == 0
     bkv_p = bkv_sz // page_size
     num_seqs = end_seq_idx - start_seq_idx
@@ -991,7 +992,7 @@ def merge_kv(
     actual_num_kv_heads_x2 = actual_num_kv_heads * 2
     num_kv_heads_x2 = align_to(actual_num_kv_heads_x2, kv_packing)
 
-    head_dim = align_to(actual_head_dim, 128)
+    head_dim = align_to(actual_head_dim, RPA_V3_ALIGNMENT)
     kv = jnp.pad(
         jnp.concat([k, v], axis=-1).reshape(max_num_tokens, actual_num_kv_heads_x2, actual_head_dim),
         (
@@ -1020,7 +1021,7 @@ def prepare_inputs(
     actual_num_q_heads_per_kv_head = actual_num_q_heads // actual_num_kv_heads
     q_packing = get_dtype_packing(q.dtype)
     num_q_heads_per_kv_head = align_to(actual_num_q_heads_per_kv_head, q_packing)
-    head_dim = align_to(actual_head_dim, 128)
+    head_dim = align_to(actual_head_dim, RPA_V3_ALIGNMENT)
     q = (
         jnp.pad(
             q.reshape(
@@ -1237,8 +1238,8 @@ def static_validate_inputs(
         head_dim,
     ) = kv_cache.shape
 
-    if head_dim != align_to(actual_head_dim, 128):
-        raise ValueError(f"Expected {head_dim=} is equal to {align_to(actual_head_dim, 128)=}")
+    if head_dim != align_to(actual_head_dim, RPA_V3_ALIGNMENT):
+        raise ValueError(f"Expected {head_dim=} is equal to {align_to(actual_head_dim, RPA_V3_ALIGNMENT)=}")
     # Note: we expect the kv quantization happens outside of the RPA kernel.
     if not (kv_cache.dtype == k.dtype == v.dtype):
         raise ValueError(f"Expected {kv_cache.dtype=} to be equal to {k.dtype=} and {v.dtype=}.")
@@ -1333,7 +1334,7 @@ def get_default_block_sizes(
 
     kv_packing = get_dtype_packing(kv_dtype)
     num_kv_heads_x2 = next_power_of_2(align_to(actual_num_kv_heads * 2, kv_packing))
-    head_dim = align_to(head_dim, 128)
+    head_dim = align_to(head_dim, RPA_V3_ALIGNMENT)
     num_q_heads_per_kv_head = next_power_of_2(actual_num_q_heads // actual_num_kv_heads)
 
     max_q = next_power_of_2(max_num_tokens)
@@ -1741,7 +1742,6 @@ def ragged_paged_attention(
             "bkv_csz": block_sizes[3],
         }
 
-    # Decode-only
     q, kv_cache = run_rpa_kernel(
         q,
         kv_cache,
@@ -1750,7 +1750,6 @@ def ragged_paged_attention(
         case=RpaCase.DECODE,
     )
     if chunk_prefill_size is not None:
-        # Prefill-only
         q, kv_cache = run_rpa_kernel(
             q,
             kv_cache,
@@ -1758,7 +1757,6 @@ def ragged_paged_attention(
             static_q_len=chunk_prefill_size,
             case=RpaCase.PREFILL,
         )
-    # Mixed
     q, kv_cache = run_rpa_kernel(
         q,
         kv_cache,
