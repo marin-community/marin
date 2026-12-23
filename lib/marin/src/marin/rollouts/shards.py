@@ -6,9 +6,9 @@
 A shard row names one source, one teacher and the task ids assigned to that pair (see the seed-task
 rollout plan). The driver materializes the shard as an immutable evaluation corpus, runs it through
 ``run_evaluation`` with the pool's own environment and agent harness, and writes one parquet whose
-rows carry the plan's rollout columns. Task ids already written to that parquet are left out of the
-next corpus, so a preemption only loses the shard in flight; the FineStore archive under the same
-root resumes every attempt that was finished.
+rows carry the plan's rollout columns. Pool task keys already written to that parquet are left out
+of the next corpus, so a preemption only loses the shard in flight; the FineStore archive under the
+same root resumes every attempt that was finished.
 """
 
 import argparse
@@ -295,6 +295,8 @@ def environment_requirements(
         if document.get(name) is not None:
             common[name] = document[name]
     if document.get("storage_mb") is not None:
+        # The program applies the provider's disk cap on every deployment, so a task's applied disk
+        # matches between a local calibration and a cluster run; the row records both values.
         common["storage_mb"] = min(document["storage_mb"], DAYTONA_MAX_SANDBOX_DISK_MB)
     if kind == "image":
         image = document.get("image")
@@ -613,6 +615,7 @@ def collect_rollout_rows(
             continue
         blob = reader.read_blob(attempt["result_blob"])
         if blob is None:
+            logger.warning("Shard %s: attempt for %s names a missing evidence blob", shard.shard_id, task_key)
             continue
         rows.append(rollout_row(attempt, json.loads(blob), seed_rows[task_key], shard=shard, run_id=run_id))
     return rows
