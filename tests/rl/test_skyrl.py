@@ -17,6 +17,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import pyarrow as pa
+import pyarrow.parquet as pq
 import yaml
 from finestore.rl.run_records import (
     AttemptRecord,
@@ -928,6 +930,18 @@ def test_native_writers_round_trip_through_stored_readers(tmp_path, monkeypatch)
         StepContext.for_run(str(tmp_path), str(tmp_path), runtime_args=step.runtime_args, deps=step.deps)
     )
     launch = yaml.safe_load(config.launch_config_yaml)
+    selection = tmp_path / "selection"
+    selection.mkdir()
+    pq.write_table(pa.table({"task_spec": []}), selection / "train.parquet")
+    launch["inputs"]["train_data"] = [
+        {
+            "kind": "directory",
+            "uri": str(selection),
+            "identity": "tests/iceball-gsm8k@2026.08.01",
+            "local_path": str(selection),
+            "relative_path": "train.parquet",
+        }
+    ]
     launch["artifacts"] = {
         key: str(tmp_path / value)
         for key, value in {
