@@ -42,6 +42,7 @@ from marin.rollouts.evaluation import (
 )
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import require_secret
 from rolloutengine.agents.model_relay import VllmTokenizer
 from rolloutengine.agents.opencode.agent import OPENCODE_HARNESS, OPENCODE_INSTALL, OpencodeOptions, opencode_harness
 from rolloutengine.agents.pi.agent import PiOptions, PiThinking, PiThinkingFormat, pi_harness
@@ -82,6 +83,7 @@ EPISODE_TIMEOUT = 7200.0
 """How long one agent episode may run; a task that needs longer is rare, and this bounds a stuck agent."""
 ATTEMPT_TIMEOUT = EPISODE_TIMEOUT + 600.0
 SANDBOX_ORG_KEYS = {"data": "DAYTONA_DATA_API_KEY", "rl": "DAYTONA_RL_API_KEY"}
+STANDARD_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 
 
 @dataclass(frozen=True)
@@ -107,7 +109,14 @@ def read_queue(manifest: str, teacher: str, region: str, stream: int) -> list[Qu
     return queue
 
 
-def run_config(teacher: Teacher, *, org: str, concurrency: int, backend: str = "daytona") -> EvaluationRunConfig:
+def run_config(
+    teacher: Teacher,
+    *,
+    org: str,
+    concurrency: int,
+    backend: str = "daytona",
+    judge_model: str | None = None,
+) -> EvaluationRunConfig:
     """The run's identity and limits for one teacher, one sandbox account and one replica's rate.
 
     ``backend`` selects where a task's machine runs: Daytona for the providers' managed sandboxes, or the
@@ -128,10 +137,18 @@ def run_config(teacher: Teacher, *, org: str, concurrency: int, backend: str = "
         chat_template_kwargs=dict(teacher.chat_template_kwargs),
         thinking_off_template_kwargs=dict(teacher.thinking_off_template_kwargs),
         agent_extra_body=dict(teacher.agent_extra_body),
-        judge=JudgeIdentity(
-            deployment="in-cluster-vllm",
-            default_model=teacher.served_model,
-            models={teacher.served_model: teacher.revision},
+        judge=(
+            JudgeIdentity(
+                deployment="together-serverless",
+                default_model=judge_model,
+                models={judge_model: f"together/{judge_model}"},
+            )
+            if judge_model
+            else JudgeIdentity(
+                deployment="in-cluster-vllm",
+                default_model=teacher.served_model,
+                models={teacher.served_model: teacher.revision},
+            )
         ),
         pi_thinking_format=PiThinkingFormat(teacher.thinking_format),
         terminus_interleaved_thinking=teacher.interleaved_thinking,
@@ -242,10 +259,15 @@ def run_one(
     rollout_parquet: str,
     endpoint: str,
     backend: str = "daytona",
+    judge_base_url: str | None = None,
+    judge_api_key: str | None = None,
+    judge_model: str | None = None,
 ) -> dict[str, Any]:
     """Run one shard to its current end and report what it wrote."""
     shard = queue_row.shard
-    config = execution_config(run_config(teacher, org=org, concurrency=concurrency, backend=backend))
+    config = execution_config(
+        run_config(teacher, org=org, concurrency=concurrency, backend=backend, judge_model=judge_model)
+    )
     tokenizer = load_tokenizer(
         config.model.tokenizer,
         revision=config.model.tokenizer_revision,
@@ -268,10 +290,18 @@ def run_one(
                 harnesses=harnesses(config, client, teacher.thinking),
                 completion_model=CompletionModel(client, config.model.name),
                 tokenizer=tokenizer,
-                judge_connection=JudgeConnection(
-                    base_url=endpoint,
-                    api_key="unused",
-                    default_model=config.model.name,
+                judge_connection=(
+                    JudgeConnection(
+                        base_url=judge_base_url,
+                        api_key=judge_api_key or "unused",
+                        default_model=judge_model,
+                    )
+                    if judge_base_url
+                    else JudgeConnection(
+                        base_url=endpoint,
+                        api_key="unused",
+                        default_model=config.model.name,
+                    )
                 ),
             )
 
@@ -340,8 +370,29 @@ def main() -> None:
         default=0.0,
         help="Seconds to wait before the first shard, so a fleet restart does not burst the provider's create rate.",
     )
+    parser.add_argument(
+        "--judge-base-url",
+        default=None,
+        help="OpenAI-compatible judge base URL for a remote judge; default keeps the served teacher as judge.",
+    )
+    parser.add_argument(
+        "--judge-api-key-env",
+        default="TOGETHER_API_KEY",
+        help="Secret/variable name for the remote judge key when --judge-base-url is set.",
+    )
+    parser.add_argument(
+        "--judge-model",
+        default=None,
+        help="Model served by --judge-base-url (default: zai-org/GLM-5.3-Flash).",
+    )
     arguments = parser.parse_args()
     configure_coreweave_s3()
+    judge_model = arguments.judge_model
+    if arguments.judge_base_url:
+        judge_model = judge_model or STANDARD_JUDGE_MODEL
+        judge_api_key = require_secret(arguments.judge_api_key_env)
+    else:
+        judge_api_key = None
     teacher = teachers()[arguments.teacher]
     queue = read_queue(arguments.manifest, arguments.teacher, arguments.region, arguments.stream)
     if arguments.max_shards is not None:
@@ -398,6 +449,9 @@ def main() -> None:
                 out_root=arguments.out_root,
                 endpoint=endpoint,
                 backend=arguments.backend,
+                judge_base_url=arguments.judge_base_url,
+                judge_api_key=judge_api_key,
+                judge_model=judge_model,
             )
             if entry["state"] != "complete":
                 still.append(queue_row)
@@ -419,6 +473,9 @@ def run_shard_row(
     out_root: str,
     endpoint: str,
     backend: str = "daytona",
+    judge_base_url: str | None = None,
+    judge_api_key: str | None = None,
+    judge_model: str | None = None,
 ) -> dict[str, Any]:
     """Record a shard as running, run it, and record what it produced."""
     shard = queue_row.shard
@@ -447,6 +504,9 @@ def run_shard_row(
         rollout_parquet=f"{out_root}/rollouts/{shard.shard_id}.parquet",
         endpoint=endpoint,
         backend=backend,
+        judge_base_url=judge_base_url,
+        judge_api_key=judge_api_key,
+        judge_model=judge_model,
     )
     write_ledger(out_root, entry)
     print(json.dumps(entry, sort_keys=True), flush=True)
