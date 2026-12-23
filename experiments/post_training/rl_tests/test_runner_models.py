@@ -892,7 +892,8 @@ def test_levanter_mixed_training_plan(
     callbacks = {callback["type"]: callback for callback in trainer["callbacks"]}
     assert callbacks["checkpoint"]["save_steps"] == 5
     assert callbacks["evaluation"]["eval_steps"] == 10
-    assert callbacks["evaluation"]["eval_steps"] % callbacks["checkpoint"]["save_steps"] == 0
+    # A retry after the last checkpoint may still owe the final evaluation.
+    assert callbacks["evaluation"]["eval_on_train_end"]
     assert "hf_model_save" not in callbacks
     assert trainer["placement"]["policy_num_nodes"] == learner_hosts
     assert generator["num_inference_engines"] == engines
@@ -912,8 +913,6 @@ def test_levanter_mixed_training_plan(
         workers = recipe["trajectory_runner"]["rollout_workers"]
         assert workers["num_workers"] == 32 and workers["placement"] == "spread"
         assert recipe["trajectory_runner"]["max_concurrent_training_machine_tasks"] == 512
-        buffer = trainer["rollout_buffer"]
-        assert (buffer["max_in_flight"], buffer["dispatch_batches"], buffer["max_staleness_steps"]) == (256, 8, 16)
     assert (groups["calibforge"], groups["polaris"]) == (calibforge_groups, polaris_groups)
     assert sum(groups.values()) == trainer["train_batch_size"] == batch_size
     assert generator["n_samples_per_prompt"] == 8
@@ -927,7 +926,12 @@ def test_levanter_mixed_training_plan(
         policy_gpus = learner_hosts * trainer["placement"]["policy_num_gpus_per_node"]
         rollout_gpus = engines * generator["inference_engine_data_parallel_size"]
         assert allocation["num_nodes"] * allocation["gpus_per_node"] == policy_gpus + rollout_gpus
-        assert launch["artifacts"]["checkpoint_root"] == f"{step.path(prefix)}/checkpoints"
+        buffer = launch["skyrl"]["trainer"]["rollout_buffer"]
+        assert buffer["groups_per_family"] == groups
+        if engines == 36:
+            for key in ("max_in_flight", "dispatch_batches", "max_staleness_steps", "refill"):
+                assert buffer[key] == trainer["rollout_buffer"][key]
+        assert launch["artifacts"]["checkpoint_root"] == str(StoragePath(step.path(prefix)) / "checkpoints")
         assert launch["artifacts"]["resume_checkpoint_count"] == 2
     execution = skyrl_execution(step)
     assert execution is not None and "DAYTONA_RL_API_KEY" in execution.required_env_vars

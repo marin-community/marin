@@ -92,6 +92,7 @@ ONE_RACK = Layout(
     role_topology=RoleTopologyMode.NVLINK_DOMAIN,
 )
 _BIG_MOCHI_DEFAULT_RACKS = 3
+_BIG_MOCHI_GPUS_PER_ENGINE = 16
 _BIG_MOCHI_JOB_HOURS = 120
 _BIG_MOCHI_COORDINATOR_HOURS = _BIG_MOCHI_JOB_HOURS + 24
 
@@ -109,8 +110,8 @@ def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_b
                 _ONE_RACK_PLAN,
                 policy_num_nodes=16,
                 num_inference_engines=MOCHI_ENGINES_PER_RACK * (racks - 1),
-                inference_engine_data_parallel_size=16,
-                inference_engine_expert_parallel_size=16,
+                inference_engine_data_parallel_size=_BIG_MOCHI_GPUS_PER_ENGINE,
+                inference_engine_expert_parallel_size=_BIG_MOCHI_GPUS_PER_ENGINE,
                 train_batch_size=train_batch_size,
                 policy_mini_batch_size=train_batch_size,
             ),
@@ -372,8 +373,8 @@ def _levanter_base(layout: Layout) -> Preset:
     assert isinstance(layout.workload, Training)
     plan = replace(
         layout.workload.plan,
-        inference_engine_expert_parallel_size=16,
-        inference_engine_data_parallel_size=16,
+        inference_engine_expert_parallel_size=_BIG_MOCHI_GPUS_PER_ENGINE,
+        inference_engine_data_parallel_size=_BIG_MOCHI_GPUS_PER_ENGINE,
         entrypoint=entrypoint.value,
     )
     layout = replace(layout, workload=Training(plan, policy_strict_spread_pg=True), priority="batch")
