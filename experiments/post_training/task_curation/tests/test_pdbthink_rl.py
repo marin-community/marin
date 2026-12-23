@@ -64,8 +64,8 @@ def fixture_rows():
 ROWS = fixture_rows()
 
 
-def convert_published_row(data, split, *, group=None):
-    subset = f"{split}/{group or data['family']}"
+def convert_published_row(data, split):
+    subset = f"{split}/{data['family']}"
     source = next(source for source in sources() if source.info.subset == subset)
     context = fixture_context(source.config)
     recipe = source_recipe(source.config, {}, context.grader_environment)
@@ -78,7 +78,6 @@ def convert_published_row(data, split, *, group=None):
 
 def test_sources_select_groups_and_splits_before_sampling(tmp_path):
     splits = ("train", "validation", "test")
-    screened = {"G01", "G02", "G03", "P02", "P03", "S01", "S02", "S03", "S04", "S08", "S09"}
     # Include other splits in each shard to exercise both membership constraints.
     rows = [{"split": split, "family": family} for split in splits for family in FAMILIES]
     directory = tmp_path / "release/data"
@@ -86,8 +85,6 @@ def test_sources_select_groups_and_splits_before_sampling(tmp_path):
     for split in splits:
         pq.write_table(pa.Table.from_pylist(rows), directory / f"{split}-00000.parquet")
     expected = {f"{split}/{family}": {(split, family)} for split in splits for family in FAMILIES}
-    expected["train"] = {("train", family) for family in FAMILIES}
-    expected["train/mochi-sft-screened"] = {("train", family) for family in screened}
     selected = {}
     for source in sources():
         expected_type = "RLVR" if source.info.subset.split("/")[0] == "train" else "eval"
@@ -133,16 +130,6 @@ def test_conversion_preserves_tool_free_input_and_private_scorer(data):
 def test_training_recipe_refuses_heldout_questions(data):
     with pytest.raises(ValueError):
         convert_published_row(data, "train")
-
-
-def test_screened_source_preserves_selected_tasks_and_refuses_other_groups():
-    data = next(row for row in ROWS if row["family"] == "G01")
-    screened = convert_published_row(data, "train", group="mochi-sft-screened")
-    individual = convert_published_row(data, "train")
-    assert screened.model_dump(exclude={"id", "source"}) == individual.model_dump(exclude={"id", "source"})
-    # Bypassing the raw selector must not admit an excluded group into this source.
-    with pytest.raises(ValueError, match="another question group"):
-        convert_published_row({**data, "family": "G04"}, "train", group="mochi-sft-screened")
 
 
 async def test_exact_chat_sends_only_the_original_conversation():

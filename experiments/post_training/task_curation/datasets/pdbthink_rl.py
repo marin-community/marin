@@ -18,34 +18,40 @@ benchmark panel needs another overlap check. See the published evidence:
 https://huggingface.co/datasets/timodonnell/pdbthink-rl/blob/7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74/release/validation.json
 https://huggingface.co/datasets/timodonnell/pdbthink-rl/blob/7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74/release/audits/exclusion.json
 
-Use `pdbthink-rl` for all 19 groups in the training split, with catalog ID
-`OpenAthena:pdbthink-rl/train`. Validation and test remain separate sources.
-
-Use `pdbthink-rl-train-mochi-sft-screened` to select the 11 question groups accepted by
-the Mochi-SFT sequential screening run, informally called the "30% threshold":
-https://github.com/marin-community/marin/pull/13611#issuecomment-7872763497
-This preset freezes that run's pass decisions. They apply to step 400407, at most
-16 rollouts per task and a 16,384-token output budget.
-Select a combined source or individual groups explicitly with `--source`. An unnamed
-curation sweep includes all 21 training sources, so their overlapping rows are processed
-more than once.
+Each of the 19 question groups has a separate source in each original split. For
+example, `pdbthink-rl-train-g01` has catalog ID `OpenAthena:pdbthink-rl/train/G01`;
+replace `train` with `validation` or `test` for held-out sources. An unnamed curation
+sweep processes the 19 training groups once each. Each task retains its `family`,
+`split` and `source_group` labels.
 
 Print a conversion plan with:
 
     uv run python -m experiments.post_training.task_curation.driver --mode quick \
-      --source pdbthink-rl-train-mochi-sft-screened --output-root /tmp/pdbthink-screened
+      --source pdbthink-rl-train-g01 --output-root /tmp/pdbthink-g01
 
-After FULL curation, select catalog ID `OpenAthena:pdbthink-rl/train/mochi-sft-screened`
-in the experiment's task-set definition, where task quotas are configured. See
-`docs/references/task-curation.md#define-and-lock-a-task-set` for the build and lock
-workflow. The screened source must pass curation before building a training task set.
+The Mochi-SFT sequential screen accepted 11 groups, informally called the "30% threshold":
+https://github.com/marin-community/marin/pull/13611#issuecomment-7872763497
+Those pass decisions apply to step 400407, at most 16 rollouts per task and a
+16,384-token output budget. After FULL curation, select them in the experiment's
+task-set definition with this `sources` mapping:
 
-All 19 groups are also available separately in each original split. For example,
-`pdbthink-rl-train-g01` has catalog ID `OpenAthena:pdbthink-rl/train/G01`; replace
-`train` with `validation` or `test` for held-out sources. Choose one combined training
-source, or individual sources for per-group quotas, to avoid overlapping inputs in
-a task set. Each task retains its `family`,
-`split` and `source_group` labels.
+    {
+      "OpenAthena:pdbthink-rl/train/G01": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/G02": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/G03": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/P02": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/P03": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/S01": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/S02": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/S03": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/S04": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/S08": "protein-coordinate-reasoning",
+      "OpenAthena:pdbthink-rl/train/S09": "protein-coordinate-reasoning"
+    }
+
+Configure quotas and held-out inputs in that definition. To use all groups, list all
+19 training source IDs instead. See `docs/references/task-curation.md#define-and-lock-a-task-set`
+for the build and lock workflow.
 """
 
 import hashlib
@@ -98,22 +104,6 @@ FAMILIES = (
     "S08",
     "S09",
     "T01",
-)
-# Frozen decisions from the Mochi-SFT step 400407 sequential screen, with up to 16 rollouts
-# per task and a 16,384-token output budget (the informal "30% threshold").
-# https://github.com/marin-community/marin/pull/13611#issuecomment-7872763497
-MOCHI_SFT_SCREENED_FAMILIES = (
-    "G01",
-    "G02",
-    "G03",
-    "P02",
-    "P03",
-    "S01",
-    "S02",
-    "S03",
-    "S04",
-    "S08",
-    "S09",
 )
 SOLUTION_PATH = "solution/answer.txt"
 STATUS_ADAPTER_PATH = "pdbthink_rl_grader.py"
@@ -216,27 +206,21 @@ def original_solution(task: TaskSpec) -> Reply:
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
-        _source("train", IntendedUse.TRAIN, group=None, families=FAMILIES),
-        *(
-            _source(split, use, group=family, families=(family,))
-            for split, use in (
-                ("train", IntendedUse.TRAIN),
-                ("validation", IntendedUse.EVAL),
-                ("test", IntendedUse.EVAL),
-            )
-            for family in FAMILIES
-        ),
-        _source("train", IntendedUse.TRAIN, group="mochi-sft-screened", families=MOCHI_SFT_SCREENED_FAMILIES),
+        _source(split, use, family=family)
+        for split, use in (
+            ("train", IntendedUse.TRAIN),
+            ("validation", IntendedUse.EVAL),
+            ("test", IntendedUse.EVAL),
+        )
+        for family in FAMILIES
     ]
 
 
-def _source(
-    split: str, use: IntendedUse, *, group: str | None, families: tuple[str, ...]
-) -> RlDataSource[CurationRecipe]:
+def _source(split: str, use: IntendedUse, *, family: str) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         pipeline=process_rows,
         config=CurationRecipe(
-            name=f"{DATASET}-{split}-{group.lower()}" if group else DATASET,
+            name=f"{DATASET}-{split}-{family.lower()}",
             version=VERSION,
             intended_use=use,
             source=HfSource(
@@ -244,10 +228,10 @@ def _source(
                 REVISION,
                 (f"release/data/{split}-*.parquet",),
                 SourceFormat.PARQUET,
-                select=partial(select, split=split, families=families),
+                select=partial(select, split=split, families=(family,)),
                 decode=decode,
             ),
-            convert=partial(convert, split=split, families=families),
+            convert=partial(convert, split=split, families=(family,)),
             rubric=RUBRIC,
             controls=Controls(golden=original_solution),
             grader=GRADER_PACKAGES,
@@ -256,7 +240,7 @@ def _source(
             origin=SourceOrigin.OPENATHENA,
             upstream_dataset=DATASET,
             upstream_name="PDBThink RL Coordinate Tasks",
-            subset=f"{split}/{group}" if group else split,
+            subset=f"{split}/{family}",
             upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
             build_path="PDBThink RL coordinate-task intake",
             data_restriction=DataRestriction.OPEN,
