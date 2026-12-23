@@ -44,6 +44,7 @@ from taskcompendium.models import (
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
 from rolloutengine.agents.pi import agent as pi_agent
+from rolloutengine.agents.pi import worker as pi_worker
 from rolloutengine.agents.pi.agent import (
     CONNECTION_FAILURE_MARKER,
     MCP_INTERFACE,
@@ -967,7 +968,7 @@ async def test_pi_relay_extends_request_timeout_beyond_default_for_slow_model_tu
 @requires_worker_pi
 async def test_worker_pi_sends_reasoning_effort_on_the_wire_for_a_reasoning_effort_teacher(monkeypatch):
     bodies: list[dict[str, Any]] = []
-    relay_class = pi_agent.ModelRelay
+    relay_class = pi_worker.ModelRelay
 
     class RecordingRelay(relay_class):
         async def handle(self, request):
@@ -975,7 +976,7 @@ async def test_worker_pi_sends_reasoning_effort_on_the_wire_for_a_reasoning_effo
                 bodies.append(json.loads(request.body))
             return await super().handle(request)
 
-    monkeypatch.setattr(pi_agent, "ModelRelay", RecordingRelay)
+    monkeypatch.setattr(pi_worker, "ModelRelay", RecordingRelay)
 
     async def complete(_prompt):
         return turn({"role": "assistant", "content": "done"})
