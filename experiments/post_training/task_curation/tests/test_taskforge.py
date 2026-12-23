@@ -270,3 +270,41 @@ def test_an_ambiguous_doubled_working_directory_is_rejected(inputs, solve):
 
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, DOUBLED_WORKDIR)
+
+
+def grouped_task(**groups: dict[str, bytes]) -> TaskSpec:
+    """A file task in ``/app`` with the given files added to its resource groups."""
+    task = staged_task()
+    added = {
+        group: getattr(task.resources, group) + tuple(inline_resource(path, data) for path, data in files.items())
+        for group, files in groups.items()
+    }
+    return task.model_copy(update={"resources": task.resources.model_copy(update=added)})
+
+
+@pytest.mark.parametrize("release", sorted(RELEASES))
+@pytest.mark.parametrize(("shared", "private"), [("app/app/d.csv", "app/d.csv"), ("app/d.csv", "app/app/d.csv")])
+def test_matching_inputs_in_two_groups_become_one_shared_input(release, shared, private):
+    result = converted(release, grouped_task(all={shared: b"1"}, worker={private: b"1", "app/app/w.csv": b"2"}))
+
+    assert not isinstance(result, ImportRejection)
+    task = TaskSpec.model_validate_json(result.task.model_dump_json())
+    assert input_paths(task) == {"app/d.csv": b"1"}
+    assert {resource.path: resource_bytes(resource) for resource in task.resources.worker} == {"app/w.csv": b"2"}
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [
+        {"all": {"app/app/d.csv": b"1"}, "worker": {"app/d.csv": b"2"}},
+        {"all": {"app/d.csv": b"1"}, "worker": {"app/app/d.csv": b"2"}},
+        {"all": {"app/app/d.csv": b"1"}, "verifier": {"app/d.csv": b"1"}},
+        {"all": {"app/app/d.csv": b"1"}, "oracle": {"app/d.csv/x": b"1"}},
+    ],
+    ids=["all doubled, bytes differ", "worker doubled, bytes differ", "verifier has the path", "oracle has a directory"],
+)
+def test_a_moved_input_that_conflicts_with_another_group_is_rejected(groups):
+    result = converted(CANONICAL_RELEASE, grouped_task(**groups))
+
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, DOUBLED_WORKDIR)

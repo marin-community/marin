@@ -25,8 +25,9 @@ import re
 from collections.abc import Iterator
 
 from finestore.rl.status_taxonomy import DataRestriction
+from pydantic import ValidationError
 from shellbox.image import TaskResource
-from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader, grades_with_judge
+from taskcompendium.models import CONVERSATION_ANSWERS, ResourceGroups, TaskSpec, VerifyitGrader, grades_with_judge
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -114,24 +115,27 @@ def _names_doubled_directory(task: TaskSpec, prefix: str) -> bool:
     return any(pattern.search(resource_bytes(resource).decode(errors="replace")) for resource in resources)
 
 
-def _undoubled_inputs(resources: tuple[TaskResource, ...], prefix: str) -> tuple[TaskResource, ...] | str:
-    """The resources with the repeated directory stripped once, or why that is unsafe.
+def _undoubled_inputs(groups: ResourceGroups, prefix: str) -> dict[str, tuple[TaskResource, ...]] | str:
+    """The ``all`` and ``worker`` inputs with the repeated directory stripped once, or why that is unsafe.
 
-    A doubled file whose single-level copy already exists is dropped when the bytes match.
+    The worker receives both groups, so one path may appear only once across them. Of two copies with
+    the same bytes, the ``all`` copy stays, because the oracle and verifier receive that group too.
     """
-    by_path = {resource.path: resource for resource in resources}
-    kept: list[TaskResource] = []
-    for resource in resources:
-        if not resource.path.startswith(prefix):
-            kept.append(resource)
-            continue
-        path = resource.path[len(prefix) // 2 :]
-        existing = by_path.get(path)
-        if existing is None:
-            kept.append(resource.model_copy(update={"path": path}))
-        elif resource_bytes(existing) != resource_bytes(resource):
-            return f"{resource.path} and {path} hold different bytes"
-    return tuple(kept)
+    staged: dict[str, TaskResource] = {}
+    kept: dict[str, tuple[TaskResource, ...]] = {}
+    for group, resources in (("all", groups.all), ("worker", groups.worker)):
+        members: list[TaskResource] = []
+        # Within a group, files already in the working directory come first and win over doubled copies.
+        for resource in sorted(resources, key=lambda resource: resource.path.startswith(prefix)):
+            path = resource.path[len(prefix) // 2 :] if resource.path.startswith(prefix) else resource.path
+            existing = staged.get(path)
+            if existing is None:
+                staged[path] = resource.model_copy(update={"path": path})
+                members.append(staged[path])
+            elif resource_bytes(existing) != resource_bytes(resource):
+                return f"the copies of {path} hold different bytes"
+        kept[group] = tuple(members)
+    return kept
 
 
 def _fix_doubled_workdir(task: TaskSpec) -> tuple[TaskSpec, NormalizationChange | None] | ImportRejection:
@@ -139,20 +143,24 @@ def _fix_doubled_workdir(task: TaskSpec) -> tuple[TaskSpec, NormalizationChange 
     groups = task.resources
     if prefix is None or not any(resource.path.startswith(prefix) for resource in groups.all + groups.worker):
         return task, None
-    if _names_doubled_directory(task, prefix):
+
+    def rejection(detail: str) -> ImportRejection:
         return ImportRejection(
-            kind=ImportFailureKind.SOURCE_DEFECT,
-            reason=DOUBLED_WORKDIR,
-            detail=f"{task.id}: the task text names the doubled directory /{prefix.rstrip('/')}",
+            kind=ImportFailureKind.SOURCE_DEFECT, reason=DOUBLED_WORKDIR, detail=f"{task.id}: {detail}"
         )
-    fixed = {}
-    for group in ("all", "worker"):
-        result = _undoubled_inputs(getattr(groups, group), prefix)
-        if isinstance(result, str):
-            return ImportRejection(
-                kind=ImportFailureKind.SOURCE_DEFECT, reason=DOUBLED_WORKDIR, detail=f"{task.id}: {result}"
-            )
-        fixed[group] = result
+
+    if _names_doubled_directory(task, prefix):
+        return rejection(f"the task text names the doubled directory /{prefix.rstrip('/')}")
+    inputs = _undoubled_inputs(groups, prefix)
+    if isinstance(inputs, str):
+        return rejection(inputs)
+    moved = task.model_copy(update={"resources": groups.model_copy(update=inputs)})
+    try:
+        # model_copy skips validation, and a moved input can still collide with an oracle or verifier file.
+        fixed = TaskSpec.model_validate_json(moved.model_dump_json())
+    except ValidationError as error:
+        reasons = "; ".join(problem["msg"] for problem in error.errors(include_input=False))
+        return rejection(f"the task is invalid once its inputs move: {reasons}")
     paths = sorted(resource.path for resource in groups.all + groups.worker if resource.path.startswith(prefix))
     change = NormalizationChange(
         field="resources",
@@ -160,7 +168,7 @@ def _fix_doubled_workdir(task: TaskSpec) -> tuple[TaskSpec, NormalizationChange 
         original=json.dumps(paths),
         replacement=json.dumps([path[len(prefix) // 2 :] for path in paths]),
     )
-    return task.model_copy(update={"resources": groups.model_copy(update=fixed)}), change
+    return fixed, change
 
 
 def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection:
