@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 import tomlkit
+from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
 from shellbox.requirements import DOCKER_IMAGE_PATTERN
 from taskcompendium.convert.script_grader import GRADE_ARGV
@@ -59,6 +60,7 @@ from verifyit.spec import (
     render_spec,
 )
 
+from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     DOCKERFILE,
     TASKTROVE_REPO,
@@ -66,6 +68,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import (
     is_verifyit_context_path,
+    verifyit_build_context,
 )
 from experiments.post_training.task_curation.tasktrove.source_images import ARC_SOURCES, PYTEST_ENV, source_actor_build
 
@@ -358,6 +361,19 @@ def _reference_leak(instruction: str, spec: Spec | None) -> str | None:
     return None
 
 
+def _with_verifier_install(actor_build: DockerBuildContext, package: Path) -> DockerBuildContext:
+    """The actor build with the bundled verifier installed, for a Harbor task graded in that machine."""
+    if any(is_verifyit_context_path(resource.path) for resource in actor_build.files):
+        return actor_build
+    recipe = next(resource for resource in actor_build.files if resource.path == "Dockerfile")
+    extras = tuple(
+        resource.model_copy(update={"path": "environment/" + resource.path})
+        for resource in actor_build.files
+        if resource.path != "Dockerfile"
+    )
+    return verifyit_build_context(resource_bytes(recipe).decode(), extras, package=package)
+
+
 def harbor_payload(
     row: dict[str, Any],
     *,
@@ -399,6 +415,13 @@ def harbor_payload(
     actor_build = environment.docker_build
     if actor_build is None:
         actor_build = source_actor_build(task, source=source, mode=verifier.mode, package=verifyit_package_root)
+    elif task.source.dataset == TASKTROVE_REPO and environment_mode == VerifierEnvironmentMode.SHARED:
+        # The task's actor environment keeps only the source image; Harbor grades inside that machine,
+        # so the exported build adds the bundled verifier install when the task does not carry it.
+        actor_build = _with_verifier_install(
+            actor_build,
+            verifyit_package_root if verifyit_package_root is not None else VERIFYIT_PACKAGE,
+        )
     # ARC's Harbor compatibility recipe supplies scorer imports independently of its native package lock.
     if environment.packages_lock is not None and (actor_build is None or source not in ARC_SOURCES):
         raise UnsupportedHarborTask("Agent package locks require an environment build")

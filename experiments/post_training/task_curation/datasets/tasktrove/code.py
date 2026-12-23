@@ -50,7 +50,10 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio
     hidden_case_rejection,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.taco import convert_taco
-from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import verifyit_build_context
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import (
+    plain_build_context,
+    verifyit_build_context,
+)
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
@@ -126,18 +129,30 @@ def stdio_task(row: RawRow, context: ConversionContext, convert: ConvertFn) -> N
 
 
 def source_stdio_task(row: RawRow, convert: ConvertFn) -> NormalizedTask | ImportRejection:
-    """Keep the source actor image and grade captured submissions in a fresh copy."""
+    """Keep the source actor image and grade captured submissions in a fresh copy.
+
+    The actor runs the source's own image; only the grader's fresh copy carries the bundled verifyit
+    install, so the spec does not serialise that build context twice.
+    """
     converted = archive_conversion(row.data, convert)
     if isinstance(converted, ImportRejection):
         return converted
-    build = verifyit_build_context(converted.dockerfile, archive_resources(row.data).oracle, package=VERIFYIT_PACKAGE)
-    environment = EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, docker_build=build)
+    grader_build = verifyit_build_context(
+        converted.dockerfile, archive_resources(row.data).oracle, package=VERIFYIT_PACKAGE
+    )
+    grader_environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS, docker_build=grader_build
+    )
+    actor_build = plain_build_context(converted.dockerfile, archive_resources(row.data).oracle)
+    actor_environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS, docker_build=actor_build
+    )
     task = converted_workspace_task(
         row,
         converted,
         instruction=converted.instruction,
-        environment=environment,
-        grader_environment=environment,
+        environment=actor_environment,
+        grader_environment=grader_environment,
         output_paths=SOLUTION_PATHS,
     )
     return NormalizedTask(task, ())
