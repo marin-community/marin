@@ -4,6 +4,7 @@
 import asyncio
 import json
 import sys
+import tempfile
 
 import pytest
 from shellbox.machine import ExitReason, Result
@@ -14,8 +15,9 @@ from rolloutengine.harness.shell import ToolContext
 from rolloutengine.harness.stdio_mcp import StdioMcpProvider
 
 SERVER = """
-import json, sys
+import json, os, stat, sys
 
+assert stat.S_ISFIFO(os.fstat(0).st_mode), "a server may read its input asynchronously, which needs a pipe"
 print("starting")
 initialized = False
 for line in sys.stdin:
@@ -33,7 +35,7 @@ for line in sys.stdin:
         if arguments.get("reject"):
             print(json.dumps({"id": request["id"], "error": {"code": -32603, "message": "bad call"}}))
             continue
-        text = request["params"]["name"] + " " + str(arguments["n"])
+        text = request["params"]["name"] + " " + str(arguments["n"]) + "x" * arguments.get("rows", 0)
         result = {"content": [{"type": "text", "text": text}], "isError": arguments["n"] < 0}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """
@@ -43,13 +45,16 @@ pytestmark = pytest.mark.asyncio
 
 
 class SubprocessMachine:
-    """Runs commands on the host, which is all the provider needs of a machine."""
+    """Runs commands on the host and redirects their input from a file, as the Daytona machine does."""
 
     async def run(self, command):
-        process = await asyncio.create_subprocess_exec(
-            *command.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-        stdout, stderr = await process.communicate(command.stdin)
+        with tempfile.TemporaryFile() as stdin:
+            stdin.write(command.stdin)
+            stdin.seek(0)
+            process = await asyncio.create_subprocess_exec(
+                *command.argv, stdin=stdin, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            stdout, stderr = await process.communicate()
         return Result(process.returncode, stdout, stderr, False, False, ExitReason.EXITED)
 
 
@@ -58,6 +63,11 @@ class SubprocessMachine:
     [
         pytest.param({"n": 3}, "sample 3", id="text"),
         pytest.param({"n": -1}, json.dumps({"error": "sample -1"}), id="tool_error"),
+        pytest.param(
+            {"n": 3, "rows": 2_000_000},
+            f"sample 3{'x' * 19_992}\n[Truncated: showing 20000 of 2000008 characters.]",
+            id="long_text",
+        ),
         pytest.param({"reject": True}, json.dumps({"error": "bad call"}), id="protocol_error"),
         pytest.param(
             {"crash": True},

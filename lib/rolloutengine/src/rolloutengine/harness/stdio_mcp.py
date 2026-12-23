@@ -16,7 +16,11 @@ from rolloutengine.harness.shell import ToolCallResult, ToolContext
 
 PROTOCOL_VERSION = "2025-06-18"
 CALL_ID = 2
+# A server may read its input asynchronously, which fails on the regular file that some machines redirect from.
+PIPED_INPUT = ("sh", "-c", 'cat | "$@"', "sh")
 ERROR_TAIL_CHARS = 2000
+OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024
+OBSERVATION_CHARS = 20_000
 
 
 def _call_input(name: str, arguments: dict[str, JsonValue]) -> bytes:
@@ -52,6 +56,13 @@ def _error(message: str) -> str:
     return json.dumps({"error": message})
 
 
+def _shortened(text: str) -> str:
+    """Keep the start of a long result, so that one call cannot fill the model's context window."""
+    if len(text) <= OBSERVATION_CHARS:
+        return text
+    return f"{text[:OBSERVATION_CHARS]}\n[Truncated: showing {OBSERVATION_CHARS} of {len(text)} characters.]"
+
+
 def _observation(result: Result) -> str:
     """The tool's text. A failure is an observation too, because the agent can break its own machine."""
     response = _call_response(result.stdout)
@@ -64,7 +75,7 @@ def _observation(result: Result) -> str:
     content = response["result"]["content"]
     if any(block["type"] != "text" for block in content):
         raise NotImplementedError("MCP tool results other than text")
-    text = "\n".join(block["text"] for block in content)
+    text = _shortened("\n".join(block["text"] for block in content))
     return _error(text) if response["result"].get("isError") else text
 
 
@@ -75,7 +86,10 @@ class StdioMcpSession:
 
     async def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallResult:
         # The harness's turn limits bound the call.
-        result = await self.machine.run(Command(self.server.command, stdin=_call_input(name, arguments)))
+        command = (*PIPED_INPUT, *self.server.command)
+        result = await self.machine.run(
+            Command(command, stdin=_call_input(name, arguments), output_limit_bytes=OUTPUT_LIMIT_BYTES)
+        )
         return ToolCallResult(_observation(result))
 
     async def close(self) -> None:
