@@ -37,6 +37,15 @@ from experiments.post_training.task_curation.scripts.nemotron_websearch_corpus i
     start_server,
 )
 
+CONTEXT_TOKENS = 131_072
+"""The context the served Inkling teacher runs with in the #155 teacher config."""
+
+PROMPT_ALLOWANCE = 8_192
+"""The most a question with five snippets and the abstention option can spend on its prompt."""
+
+MAX_OUTPUT_TOKENS = CONTEXT_TOKENS - PROMPT_ALLOWANCE
+"""The teacher's real output budget: its whole context less a generous prompt allowance."""
+
 CLOSED_BOOK = "closed-book"
 SERVED_CRAWL = "served-crawl"
 CANDIDATE = "candidate"
@@ -120,11 +129,13 @@ def served_model(base_url: str, timeout: int) -> str:
     return models["data"][0]["id"]
 
 
-def complete(base_url: str, model: str, text: str, timeout: int) -> Completion:
+def complete(base_url: str, model: str, text: str, timeout: int, max_tokens: int) -> Completion:
     """One deterministic chat completion from an OpenAI-compatible endpoint, with reasoning on.
 
-    The budget covers the reasoning the served model writes before its answer: a reply that stops on
-    length has not answered, and the comparison counts it as no letter rather than retrying it.
+    The served teacher reasons at `reasoning_effort: xhigh` and writes its reasoning before the
+    answer, so the budget is the teacher's whole context less a prompt allowance; a reply that still
+    stops on length has not answered, and the comparison counts it as no letter rather than retrying
+    it. The deadline is the 2-hour evaluation request timeout the teacher config names.
     """
     request = urllib.request.Request(
         f"{base_url}/chat/completions",
@@ -133,8 +144,8 @@ def complete(base_url: str, model: str, text: str, timeout: int) -> Completion:
                 "model": model,
                 "messages": [{"role": "user", "content": text}],
                 "temperature": 0,
-                "max_tokens": 8192,
-                "chat_template_kwargs": {"enable_thinking": True},
+                "max_tokens": max_tokens,
+                "chat_template_kwargs": {"reasoning_effort": "xhigh"},
             }
         ).encode(),
         headers={"Content-Type": "application/json"},
@@ -179,9 +190,9 @@ def requests_for(sample, evidence: dict[str, list[list[dict]]]) -> list[Request]
     return requests
 
 
-def ask(base_url: str, model: str, request: Request, timeout: int) -> Answer:
+def ask(base_url: str, model: str, request: Request, timeout: int, max_tokens: int) -> Answer:
     """Answer one request and score it with the grader the converted task carries."""
-    completion = complete(base_url, model, request.prompt, timeout)
+    completion = complete(base_url, model, request.prompt, timeout, max_tokens)
     spec = declaration.mcq_spec(request.contract)
     graded = grade_mcq_candidate(spec, completion.reply)
     return Answer(
@@ -239,7 +250,8 @@ def main() -> None:
     parser.add_argument("--sample", type=int, default=200)
     parser.add_argument("--seed", type=int, default=20261223)
     parser.add_argument("--workers", type=int, default=8)
-    parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--timeout", type=int, default=7200, help="per-request deadline; the teacher config allows two hours")
+    parser.add_argument("--max-tokens", type=int, default=MAX_OUTPUT_TOKENS, help="the reply cap the teacher serves with")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -256,7 +268,9 @@ def main() -> None:
     print(f"tasks {len(sample)} of {len(staged)}, prompts {len(requests)}, rejected {dict(rejected)}", flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        answers = list(pool.map(lambda request: ask(base_url, model, request, args.timeout), requests))
+        answers = list(
+            pool.map(lambda request: ask(base_url, model, request, args.timeout, args.max_tokens), requests)
+        )
     summary = summarize(answers)
     StoragePath(args.out).write_text(
         json.dumps(
