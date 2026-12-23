@@ -461,6 +461,7 @@ async def run_pi(
         "Pi",
         agent=agent,
         context=context,
+        machine=context.machine,
         instruction=instruction,
         complete=complete,
         tokenize=tokenize,

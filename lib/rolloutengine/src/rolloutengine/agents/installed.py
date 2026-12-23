@@ -16,6 +16,7 @@ from typing import NoReturn, Protocol
 
 from shellbox import http_service
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
+from shellbox.machine import Machine
 from taskcompendium.models import ProviderRequirement, TaskSpec
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
@@ -197,6 +198,7 @@ async def run_installed_agent(
     *,
     agent: InstalledAgent,
     context: HarnessContext,
+    machine: Machine,
     instruction: str,
     complete: AgentCompletion,
     tokenize: PromptTokenizer,
@@ -220,9 +222,7 @@ async def run_installed_agent(
         return turn
 
     relay = ModelRelay(relayed_complete, tokenize)
-    async with serve_model_relay(
-        context.machine, relay, port=relay_port, request_timeout=relay_request_timeout(context.limits)
-    ):
+    async with serve_model_relay(machine, relay, port=relay_port, request_timeout=relay_request_timeout(context.limits)):
         await agent.setup()
         if setup_timeout is not None:
             context.begin_turn_budget()

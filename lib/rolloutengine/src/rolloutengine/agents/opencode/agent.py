@@ -237,6 +237,7 @@ async def run_opencode(options: OpencodeOptions, context: HarnessContext, comple
         "OpenCode",
         agent=agent,
         context=context,
+        machine=context.machine,
         instruction=instruction,
         complete=complete,
         tokenize=_no_tokenization,

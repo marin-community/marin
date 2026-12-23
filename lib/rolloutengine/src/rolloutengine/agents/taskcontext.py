@@ -42,12 +42,11 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, McpSe
         if provider.action_interface != MCP_INTERFACE:
             continue
         state = provider.initial_state
-        if (
-            not isinstance(state, dict)
-            or state.keys() != {"transport", "url"}
-            or state["transport"] not in MCP_TRANSPORTS
-            or not isinstance(state["url"], str)
-        ):
+        if not isinstance(state, dict) or state.keys() != {"transport", "url"}:
             raise UnsupportedTask(f"MCP server {name!r} must name an SSE or streamable HTTP transport and its URL")
-        servers[name] = McpServer(transport=state["transport"], url=state["url"])
+        transport = state["transport"]
+        url = state["url"]
+        if not isinstance(transport, str) or transport not in MCP_TRANSPORTS or not isinstance(url, str):
+            raise UnsupportedTask(f"MCP server {name!r} must name an SSE or streamable HTTP transport and its URL")
+        servers[name] = McpServer(transport=transport, url=url)
     return servers
