@@ -62,8 +62,12 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     TaskSpec,
 )
-from experiments.post_training.atlas_v2.stages.convert import ConversionResult
+from experiments.post_training.atlas_v2.stages.convert import ConversionResult, TaskRejection
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
+from experiments.post_training.task_curation.datasets.tasktrove.openswe_task_licenses import (
+    TaskLicenseDecision,
+    decide_task_license,
+)
 from experiments.post_training.task_curation.images.build import compile_lock, runtime_requirements
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
@@ -398,6 +402,13 @@ def convert_prebuilt_cohort_rows(
     if not isinstance(cohort, PrebuiltCohort):
         raise ValueError(f"Expected PrebuiltCohort for {source.info.id!r}, got {type(cohort).__name__}")
     tasks: list[TaskSpec] = []
+    rejections: list[TaskRejection] = []
+    rejection_reasons: dict[str, int] = {}
+
+    def reject(task_id: str, reason: str) -> None:
+        rejections.append(TaskRejection(task_id=task_id, reason=reason))
+        rejection_reasons[reason] = rejection_reasons.get(reason, 0) + 1
+
     for row in rows:
         raw_spec = row.get(TASK_SPEC_COLUMN)
         if isinstance(raw_spec, str):
@@ -406,6 +417,12 @@ def convert_prebuilt_cohort_rows(
             tc_spec = TaskCompendiumSpec.model_validate(raw_spec)
         else:
             raise ValueError(f"PrebuiltCohort row missing {TASK_SPEC_COLUMN!r} for {source.info.id!r}")
+        decision: TaskLicenseDecision | None = None
+        if cohort.task_license_policy is not None:
+            decision = decide_task_license(tc_spec, cohort.task_license_policy)
+            if not decision.keep:
+                reject(tc_spec.id, decision.reason)
+                continue
         env_rewrite: str | None = None
         if source.info.id == "TaskTrove:smartie-calibforge-rebuilt-v1":
             tc_spec, rewritten_calibforge = _bake_calibforge_init_deps(tc_spec)
@@ -421,6 +438,10 @@ def convert_prebuilt_cohort_rows(
             "source_id": source.info.id,
             "dataset": cohort.repo,
         }
+        if decision is not None:
+            task_meta["upstream_license"] = decision.license_id
+            if decision.attribution is not None:
+                task_meta["attribution"] = decision.attribution
         if env_rewrite is not None:
             task_meta["env_rewrite"] = env_rewrite
         tasks.append(
@@ -439,7 +460,12 @@ def convert_prebuilt_cohort_rows(
                 metadata=task_meta,
             )
         )
-    return ConversionResult(tasks=tasks, raw_rows=len(rows), rejection_reasons={})
+    return ConversionResult(
+        tasks=tasks,
+        raw_rows=len(rows),
+        rejection_reasons=rejection_reasons,
+        rejections=tuple(rejections),
+    )
 
 
 class MainRecipeRowConverter:

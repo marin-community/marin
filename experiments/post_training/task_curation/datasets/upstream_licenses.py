@@ -179,6 +179,18 @@ MMLU_REDUX = _card_pin(
     card_sha256="efcd94c67e758b1a661beedbeb450c8700d57da40e2befe1b8d33e56548b6b5e",
     quoted_lines=["license: cc-by-4.0", "- **License:** CC-BY-4.0"],
 )
+# OpenSWE's own LICENSE at the pin is a zero-byte blob, so the card's front matter is its
+# only declaration: `license: other` with `license_name: mixed-permissive-and-cc-by-4.0`.
+# The card names one concrete SPDX id, CC-BY-4.0; the permissive repositories behind the
+# rest of the cohort are granted by each task's own repository license, which the cohort's
+# per-task policy requires and records.
+GAIR_OPENSWE = _card_pin(
+    "GAIR/OpenSWE",
+    "a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+    license_ids=("cc-by-4.0",),
+    card_sha256="7c7298490869ce58649cb957458dc604862a3fb37377f324e9a4aba3df500481",
+    quoted_lines=["license: other", "license_name: mixed-permissive-and-cc-by-4.0"],
+)
 _LAUDE_DATASETS = "https://codeload.github.com/laude-institute/harbor-datasets/tar.gz/"
 _PENFEVER_DATASETS = "https://codeload.github.com/penfever/harbor-datasets/tar.gz/"
 
@@ -226,6 +238,11 @@ PAYLOAD_UPSTREAMS: tuple[tuple[str, str, LicenseSourcePin], ...] = (
         "terminal-bench/terminal-bench-2-1",
         "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a",
         TERMINAL_BENCH,
+    ),
+    (
+        "open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1",
+        "f63e303750661a9172c1bbf9921c3fefab24ab78",
+        GAIR_OPENSWE,
     ),
 )
 
