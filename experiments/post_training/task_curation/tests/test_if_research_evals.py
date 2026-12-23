@@ -8,20 +8,16 @@ import json
 import pytest
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
-    ConversationTrace,
-    GradingAttempt,
     StatedFormat,
-    TextMessage,
     VerifyitGrader,
     verifyit_spec,
 )
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask
-from taskcompendium.runtime.task_grading import grade_task
 from verifyit.spec import Constraint, IfevalSpec
 
 from experiments.post_training.task_curation.datasets import dolci_precise_if, ifbench, structeval, structeval_grade
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
-from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
+from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task, grade_reply
 
 STRUCTEVAL_ROW = {
     "task_id": "fixture-structured",
@@ -85,8 +81,7 @@ def test_ifbench_grades_multi_constraint_replies_in_process():
         ),
     }
     task = converted_task(ifbench.sources()[0].config, row)
-    answer = TextMessage(role="assistant", content="red, blue")
-    result = grade_task(task, GradingAttempt(ConversationTrace(events=(*task.context.events, answer))))
+    result = grade_reply(task, "red, blue")
     assert (result.status, result.reward) == (Outcome.GRADED, 0.5)
 
 

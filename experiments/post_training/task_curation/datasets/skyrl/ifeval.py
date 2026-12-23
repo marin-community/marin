@@ -109,7 +109,7 @@ def partial_credit_task(
     evidence: Mapping[str, Any],
     answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
-    """Grade the fraction of a conversation's IFEval constraints the reply satisfies."""
+    """Build a conversation task whose reward is the fraction of IFEval constraints satisfied."""
     package = verifyit_package(IfevalSpec(tuple(constraints), partial_credit=True))
     return conversation_task(row, events=events, package=package, evidence=evidence, answer_format=answer_format)
 

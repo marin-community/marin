@@ -22,13 +22,14 @@ from verifyit.grade import (
     InvalidTask,
     Reward,
     empty_output_policy,
+    empty_output_reward,
     parse_contract,
     read_contract,
     read_output,
     scored,
 )
 from verifyit.modes import litmus_score
-from verifyit.spec import EmptyOutputPolicy, LitmusSpec
+from verifyit.spec import LitmusSpec
 
 CUSTOM_EXTRACTION_TIMEOUT = 10.0
 
@@ -73,8 +74,8 @@ def _grade_litmus_contract(contract: Mapping[str, Any], text: str) -> Reward:
 def grade_litmus_resource_candidate(spec: LitmusSpec, candidate: str, contract_data: bytes) -> Reward:
     """Grade answer text against a Litmus contract supplied as UTF-8 JSON bytes."""
     contract = parse_contract(contract_data, spec.contract)
-    if not candidate.strip() and empty_output_policy(spec) is EmptyOutputPolicy.ZERO:
-        return scored(0.0, reason="empty_output")
+    if (empty := empty_output_reward(spec, candidate)) is not None:
+        return empty
     if contract.get("output_regex") is None:
         return _grade_litmus_contract(contract, candidate)
     # Dataset-provided patterns can backtrack without bound on model output.

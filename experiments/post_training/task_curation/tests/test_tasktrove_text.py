@@ -309,7 +309,7 @@ def test_math_grades_in_process_and_keeps_source_evidence_and_oracle(name, files
     assert all(resource.mtime_ns is None for resource in task.resources.oracle)
     expected = json.loads(files["tests/verifier_data.json"])["expected_answer"]
     control = math_sources.math_golden(task)
-    assert isinstance(control, Reply) and isinstance(control.event, TextMessage)
+    assert isinstance(control.event, TextMessage)
     assert control.event.content == rf"\boxed{{{expected}}}"
     assert grade_reply(task, control) == 1.0
     assert grade_reply(task, answer_reply(task, r"\boxed{-123456789}")) == 0.0

@@ -35,7 +35,6 @@ from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, Impor
 from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
 from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime.resources import resource_bytes
-from taskcompendium.runtime.task_grading import grade_task
 from taskcompendium.submission import submission_instruction
 from verifyit.spec import Constraint, IfevalSpec
 
@@ -45,6 +44,7 @@ from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
     converted_task,
     fixture_context,
+    grade_reply,
 )
 
 RECIPES = {
@@ -241,13 +241,6 @@ CODE_SOURCES = {"apps", "eurus2_code", "verifiable_code", "gretel_text_to_sql"}
 PREFERENCE_SOURCES = {name for name in ROWS if name.startswith(("hh_", "kto_"))}
 
 
-def grade_reply(task: TaskSpec, reply: str):
-    return grade_task(
-        task,
-        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))),
-    )
-
-
 def verifier_file(task: TaskSpec, path: str) -> bytes:
     return resource_bytes(next(resource for resource in task.resources.verifier if resource.path == path))
 
@@ -430,10 +423,7 @@ def test_ifeval_empty_control_runs_in_process(name):
 
 def _check_nemotron_reward(row, reply, reward):
     task = converted_task(RECIPES["nemotron_if"], row)
-    result = grade_task(
-        task,
-        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))),
-    )
+    result = grade_reply(task, reply)
     assert (result.status, result.reward) == (Outcome.GRADED, reward)
 
 
@@ -487,14 +477,8 @@ def test_nemotron_paragraphs_follow_the_prompts_markdown_divider(reply, reward):
 def test_rlvr_ifeval_grader_accepts_reported_format_cases_and_rejects_ignored_instructions(descriptor, passing, failing):
     row = {**ROWS["rlvr_ifeval"], "ground_truth": json.dumps(descriptor)}
     task = converted_task(RECIPES["rlvr_ifeval"], row)
-    positive = grade_task(
-        task,
-        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=passing)))),
-    )
-    negative = grade_task(
-        task,
-        GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=failing)))),
-    )
+    positive = grade_reply(task, passing)
+    negative = grade_reply(task, failing)
     assert (positive.status, positive.reward) == (Outcome.GRADED, 1.0)
     assert (negative.status, negative.reward) == (Outcome.GRADED, 0.0)
 

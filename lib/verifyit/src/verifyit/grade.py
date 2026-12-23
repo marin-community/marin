@@ -250,6 +250,13 @@ def empty_output_policy(spec: Spec) -> EmptyOutputPolicy:
     return policy
 
 
+def empty_output_reward(spec: Spec, text: str) -> Reward | None:
+    """Return the verdict for a blank reply when the task assigns it zero credit."""
+    if not text.strip() and empty_output_policy(spec) is EmptyOutputPolicy.ZERO:
+        return scored(0.0, reason="empty_output")
+    return None
+
+
 def read_output(spec: Spec, workspace: Path) -> str | None:
     """Read a present answer under its task policy; an absent file is never an answer."""
     policy = empty_output_policy(spec)

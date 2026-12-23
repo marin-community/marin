@@ -9,10 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
-    ConversationTrace,
-    GradingAttempt,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     task_subset,
     verifyit_spec,
@@ -21,13 +18,12 @@ from taskcompendium.pipeline.conversion import row_source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow, Reply, SourceRecipe
 from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
-from taskcompendium.runtime.task_grading import grade_task
 from taskcompendium.submission import submission_instruction
 from verifyit.spec import McqExtraction, McqSpec
 
 from experiments.post_training.task_curation.datasets.finedna import genomeqa, genomeqa_overlap
 from experiments.post_training.task_curation.pipeline import source_recipe
-from experiments.post_training.task_curation.tests.conversion import fixture_context
+from experiments.post_training.task_curation.tests.conversion import fixture_context, grade_reply
 
 
 def genomeqa_recipe() -> tuple[SourceRecipe, ConversionContext]:
@@ -79,10 +75,7 @@ def test_select_and_grade_genomeqa(tmp_path: Path, system: str, suffix: str):
         ("Answer: **B**", 1),
         ("ANSWER: A", 0),
     ]:
-        attempt = GradingAttempt(
-            ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply)))
-        )
-        result = grade_task(task, attempt)
+        result = grade_reply(task, reply)
         assert (result.status, result.reward) == (Outcome.GRADED, reward)
 
 

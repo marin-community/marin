@@ -4,20 +4,17 @@
 import pytest
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
-    ConversationTrace,
-    GradingAttempt,
     Source,
     TaskSpec,
-    TextMessage,
     VerifyitGrader,
     verifyit_spec,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import NormalizedTask, RawRow
-from taskcompendium.runtime.task_grading import grade_task
 from verifyit.spec import LitmusSpec
 
 from experiments.post_training.task_curation.datasets.litmus.tasks import convert, golden
+from experiments.post_training.task_curation.tests.conversion import grade_reply
 
 
 def litmus_row(extraction: dict) -> RawRow:
@@ -44,10 +41,7 @@ def graded_reward(task: TaskSpec, answer: str) -> float:
     assert isinstance(task.grader, VerifyitGrader)
     assert task.grader.placement is None
     assert isinstance(verifyit_spec(task.grader), LitmusSpec)
-    attempt = GradingAttempt(
-        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=answer)))
-    )
-    result = grade_task(task, attempt)
+    result = grade_reply(task, answer)
     assert result.status == Outcome.GRADED and result.reward is not None
     return result.reward
 

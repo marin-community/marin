@@ -21,9 +21,9 @@ from jsonschema.validators import validator_for
 
 from verifyit.compat import tomllib
 from verifyit.file_ops.read import read_text
-from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
+from verifyit.grade import InvalidTask, Reward, empty_output_policy, empty_output_reward, read_output, scored
 from verifyit.modes.extract import unwrap_fence
-from verifyit.spec import EmptyOutputPolicy, JsonSchemaSpec, SchemaFormat
+from verifyit.spec import JsonSchemaSpec, SchemaFormat
 
 
 def stringify_dates(node: Any) -> Any:
@@ -138,8 +138,8 @@ def validate_json_schema(spec: JsonSchemaSpec) -> None:
 
 def grade_json_resource_candidate(spec: JsonSchemaSpec, text: str, schema_data: bytes) -> Reward:
     """Grade document text against a schema supplied as UTF-8 resource bytes."""
-    if not text.strip() and empty_output_policy(spec) is EmptyOutputPolicy.ZERO:
-        return scored(0.0, reason="empty_output")
+    if (empty := empty_output_reward(spec, text)) is not None:
+        return empty
     try:
         schema_text = schema_data.decode()
     except UnicodeDecodeError as error:

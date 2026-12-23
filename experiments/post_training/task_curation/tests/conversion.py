@@ -8,10 +8,12 @@ import tarfile
 from collections.abc import Mapping
 from typing import Any
 
-from taskcompendium.models import TaskSpec
+from taskcompendium.grading_result import GradeResult
+from taskcompendium.models import ConversationTrace, GradingAttempt, TaskSpec, TextMessage
 from taskcompendium.pipeline.conversion import row_source, row_task_id
 from taskcompendium.pipeline.inputs import ConversionContext, StagedInputs
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
+from taskcompendium.runtime.task_grading import grade_task
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.environment import Environment, Placement, placement
@@ -69,6 +71,12 @@ def converted_task(pipeline: CurationRecipe, data: dict[str, Any], *, inputs: St
         raise AssertionError(f"{pipeline.name} rejected its fixture row: {result}")
     task = result.task if isinstance(result, NormalizedTask) else result
     return task
+
+
+def grade_reply(task: TaskSpec, reply: str) -> GradeResult:
+    """Grade a text reply in the context of a converted task without a grading machine."""
+    answer = TextMessage(role="assistant", content=reply)
+    return grade_task(task, GradingAttempt(ConversationTrace(events=(*task.context.events, answer))))
 
 
 def tasktrove_row(files: Mapping[str, bytes], *, path: str = "fixture-task") -> dict[str, Any]:
