@@ -8,14 +8,16 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any
 
-from experiments.seed_rollouts.ricardo_bindings.corpora import CorpusTask
+from experiments.seed_rollouts.ricardo_bindings.corpora import (
+    HTML_COMMENT,
+    CorpusTask,
+    repo_keys_from_text,
+)
 
 WORD = re.compile(r"[a-z0-9_]+")
 TOKEN = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)+")
-GITHUB_URL = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
-OWNER_REPO = re.compile(r"([A-Za-z0-9_.-]+)__([A-Za-z0-9_.-]+)")
+COMMIT_HEX = re.compile(r"\b[0-9a-f]{40}\b")
 
 STOPWORDS = frozenset(
     "the and for with from that this your you are into its their there these those have will"
@@ -25,7 +27,7 @@ STOPWORDS = frozenset(
 
 
 def normalized_text(text: str | None) -> str:
-    text = re.sub(r"<!--.*?-->", " ", text or "", flags=re.S)
+    text = HTML_COMMENT.sub(" ", text or "")
     return " ".join(WORD.findall(text.lower()))
 
 
@@ -34,19 +36,14 @@ def word_tokens(text: str | None) -> frozenset[str]:
 
 
 def extract_identifiers(text: str) -> set[str]:
-    ids: set[str] = set()
-    for owner, repo in GITHUB_URL.findall(text or ""):
-        repo = repo.removesuffix(".git").strip(".,;:)'\"")
-        ids.add(f"github.com/{owner}/{repo}".lower())
-        ids.add(f"{owner}/{repo}".lower())
-        ids.add(f"{owner}__{repo}".lower())
-    for owner, repo in OWNER_REPO.findall(text or ""):
-        ids.add(f"{owner}/{repo}".lower())
-        ids.add(f"{owner}__{repo}".lower())
+    identifiers = set(repo_keys_from_text(text))
+    for key in list(identifiers):
+        if "/" in key:
+            identifiers.add(f"github.com/{key}")
     for token in TOKEN.findall(text or ""):
         if "__" in token or "-" in token:
-            ids.add(token.lower())
-    return ids
+            identifiers.add(token.lower())
+    return identifiers
 
 
 def parse_task_repos(task_id: str) -> tuple[str, ...]:
@@ -63,6 +60,37 @@ def parse_task_repos(task_id: str) -> tuple[str, ...]:
             keys.add(f"{owner}/{repo}".lower())
             keys.add(f"{owner}__{repo}".lower())
     return tuple(sorted(keys))
+
+
+@dataclass(frozen=True)
+class PromptMatch:
+    kind: str
+    score: float
+    tasks: tuple[CorpusTask, ...] = ()
+    best: tuple[CorpusTask, ...] = ()
+
+
+@dataclass(frozen=True)
+class CorpusMatch:
+    alias_hits: tuple[str, ...]
+    prompt_kind: str
+    prompt_score: float
+    prompt_best: tuple[str, ...]
+    repo_hits: tuple[str, ...]
+    matched: tuple[str, ...]
+
+
+@dataclass
+class TaskMatch:
+    repo_keys: tuple[str, ...]
+    commit_count: int
+    prompt_chars: int
+    corpora: dict[str, CorpusMatch]
+    bound: bool = False
+    bound_corpus: str | None = None
+    bound_tasks: tuple[str, ...] = ()
+    match_kind: str | None = None
+    match_score: float | None = None
 
 
 @dataclass
@@ -97,13 +125,13 @@ class CorpusIndex:
                     self.inverted.setdefault(token, set()).add(position)
         return self
 
-    def match_prompt(self, text: str) -> dict[str, Any]:
+    def match_prompt(self, text: str) -> PromptMatch:
         norm = normalized_text(text)
         if not norm:
-            return {"kind": "none", "score": 0.0}
+            return PromptMatch(kind="none", score=0.0)
         exact = self.exact_prompt.get(norm)
         if exact:
-            return {"kind": "exact", "score": 1.0, "tasks": exact}
+            return PromptMatch(kind="exact", score=1.0, tasks=tuple(exact))
         # A full-instruction containment only counts when the shorter prompt is a substantial
         # fraction of the longer one: shared boilerplate prefixes alone are not a match.
         for position, task in enumerate(self.tasks):
@@ -112,10 +140,10 @@ class CorpusIndex:
                 continue
             shorter, longer = (norm, other) if len(norm) <= len(other) else (other, norm)
             if len(shorter) >= 300 and len(shorter) >= 0.5 * len(longer) and shorter in longer:
-                return {"kind": "contains", "score": 0.95, "tasks": [task]}
+                return PromptMatch(kind="contains", score=0.95, tasks=(task,))
         tokens = word_tokens(text)
         if not tokens:
-            return {"kind": "none", "score": 0.0}
+            return PromptMatch(kind="none", score=0.0)
         counts: Counter[int] = Counter()
         for token in tokens:
             if len(token) >= 5:
@@ -133,8 +161,8 @@ class CorpusIndex:
             elif abs(score - best_score) <= 1e-12:
                 best.append(self.tasks[position])
         if best_score >= 0.85:
-            return {"kind": "fuzzy", "score": round(best_score, 4), "tasks": best}
-        return {"kind": "none", "score": round(best_score, 4), "best": best[:3]}
+            return PromptMatch(kind="fuzzy", score=round(best_score, 4), tasks=tuple(best))
+        return PromptMatch(kind="none", score=round(best_score, 4), best=tuple(best[:3]))
 
     def match_alias(self, identifiers: set[str], task_id: str) -> list[CorpusTask]:
         hits: list[CorpusTask] = []
@@ -168,15 +196,12 @@ class UpstreamTask:
     split: str
     upstream_task_id: str
     row_count: int = 0
-    kept_row_count: int = 0
     record_types: Counter[str] = field(default_factory=Counter)
     prompt_samples: dict[str, str] = field(default_factory=dict)
     identifiers: set[str] = field(default_factory=set)
     structured_identifiers: set[str] = field(default_factory=set)
     repos: set[str] = field(default_factory=set)
     commits: set[str] = field(default_factory=set)
-    task_tokens: set[str] = field(default_factory=set)
-    trace_ids: set[str] = field(default_factory=set)
 
     def observe(
         self,
@@ -186,13 +211,9 @@ class UpstreamTask:
         record_type: str,
         user_text: str,
         full_text: str | None,
-        kept: bool,
     ) -> None:
         self.row_count += 1
         self.record_types[record_type or "unknown"] += 1
-        self.kept_row_count += int(kept)
-        if trace_id:
-            self.trace_ids.add(trace_id)
         key = "trace" if record_type == "trace" else (record_type or "other")
         if key not in self.prompt_samples or len(user_text) > len(self.prompt_samples[key]):
             self.prompt_samples[key] = user_text
@@ -202,65 +223,55 @@ class UpstreamTask:
         self.structured_identifiers.update(structured)
         self.identifiers.update(structured)
         if full_text:
-            for owner, repo in GITHUB_URL.findall(full_text):
-                repo = repo.removesuffix(".git").strip(".,;:)'\"")
-                key = f"{owner}/{repo}".lower()
-                self.repos.add(key)
-                self.repos.add(f"{owner}__{repo}".lower())
-                self.identifiers.add(key)
-            for owner, repo in OWNER_REPO.findall(full_text):
-                key = f"{owner}/{repo}".lower()
-                self.repos.add(key)
-                self.repos.add(f"{owner}__{repo}".lower())
-                self.identifiers.add(key)
-            self.commits.update(m.lower() for m in re.findall(r"\b[0-9a-f]{40}\b", full_text))
-        self.task_tokens.update(word_tokens(user_text))
-        # Keep the prompt data compact: the matcher recomputes tokens from samples.
+            keys = repo_keys_from_text(full_text)
+            repos = {key for key in keys if "/" in key}
+            self.repos.update(repos)
+            self.identifiers.update(repos)
+            self.identifiers.update(key for key in keys if "__" in key)
+            self.commits.update(match.lower() for match in COMMIT_HEX.findall(full_text))
 
     def best_prompt(self) -> str:
         return self.prompt_samples.get("trace") or max(self.prompt_samples.values(), key=len, default="")
 
 
-def match_upstream_task(task: UpstreamTask, indexes: dict[str, CorpusIndex], corpus_names: list[str]) -> dict[str, Any]:
+def match_upstream_task(task: UpstreamTask, indexes: dict[str, CorpusIndex], corpus_names: list[str]) -> TaskMatch:
     prompt = task.best_prompt()
     repo_keys = tuple(sorted(set(parse_task_repos(task.upstream_task_id)) | task.repos))
-    result: dict[str, Any] = {
-        "repo_keys": list(repo_keys),
-        "commit_count": len(task.commits),
-        "prompt_chars": len(prompt),
-        "corpora": {},
-        "bound": False,
-    }
+    result = TaskMatch(
+        repo_keys=repo_keys,
+        commit_count=len(task.commits),
+        prompt_chars=len(prompt),
+        corpora={},
+    )
     for name in corpus_names:
         index = indexes[name]
         alias_hits = index.match_alias(task.structured_identifiers, task.upstream_task_id)
         prompt_match = index.match_prompt(prompt)
         repo_hits = index.match_repos(repo_keys)
-        matched_tasks = []
-        kind = None
+        matched_tasks: list[CorpusTask] = []
+        kind: str | None = None
         score = 0.0
         if alias_hits:
             matched_tasks = alias_hits
             kind = "identifier"
             score = 1.0
-        elif prompt_match["kind"] != "none":
-            matched_tasks = prompt_match.get("tasks") or []
-            kind = prompt_match["kind"]
-            score = float(prompt_match.get("score") or 0.0)
-        entry = {
-            "alias_hits": [t.task_spec_id for t in alias_hits[:10]],
-            "prompt_kind": prompt_match["kind"],
-            "prompt_score": prompt_match["score"],
-            "prompt_best": [t.task_spec_id for t in prompt_match.get("tasks", prompt_match.get("best", []))[:5]],
-            "repo_hits": [t.task_spec_id for t in repo_hits[:10]],
-        }
+        elif prompt_match.kind != "none":
+            matched_tasks = list(prompt_match.tasks)
+            kind = prompt_match.kind
+            score = prompt_match.score
+        matched_ids = tuple(task.task_spec_id for task in matched_tasks[:10])
         if matched_tasks:
-            entry["matched_tasks"] = [t.task_spec_id for t in matched_tasks[:10]]
-            entry["matched"] = [t.task_spec_id for t in matched_tasks[:10]]
-            result["bound"] = True
-            result.setdefault("bound_corpus", name)
-            result.setdefault("bound_tasks", [t.task_spec_id for t in matched_tasks[:10]])
-            result["match_kind"] = kind
-            result["match_score"] = score
-        result["corpora"][name] = entry
+            result.bound = True
+            result.bound_corpus = result.bound_corpus or name
+            result.bound_tasks = result.bound_tasks or matched_ids
+            result.match_kind = result.match_kind or kind
+            result.match_score = score if result.match_score is None else result.match_score
+        result.corpora[name] = CorpusMatch(
+            alias_hits=tuple(task.task_spec_id for task in alias_hits[:10]),
+            prompt_kind=prompt_match.kind,
+            prompt_score=prompt_match.score,
+            prompt_best=tuple(task.task_spec_id for task in (prompt_match.tasks or prompt_match.best)[:5]),
+            repo_hits=tuple(task.task_spec_id for task in repo_hits[:10]),
+            matched=matched_ids,
+        )
     return result

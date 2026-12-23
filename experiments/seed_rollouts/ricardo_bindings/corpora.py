@@ -28,9 +28,9 @@ ATLAS_SWEBENCH_PRO = "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending
 ATLAS_SWEBENCH_SCIENCE = "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-swebench-science-pi-xhigh/85f8ae82ec03/v2/tasks.parquet"
 ATLAS_TERMINAL_BENCH_2_0 = "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-terminal-bench-2.0/78a5b7b2f455/v2/tasks.parquet"
 ATLAS_SOURCES = {
-    "swebench_pro": ("Harbor:swebench-pro", ATLAS_SWEBENCH_PRO),
-    "swebench_science": ("Harbor:swebench-science-pi-xhigh", ATLAS_SWEBENCH_SCIENCE),
-    "terminal_bench": ("Harbor:terminal-bench-2.0", ATLAS_TERMINAL_BENCH_2_0),
+    "Harbor:swebench-pro": ("swebench_pro", ATLAS_SWEBENCH_PRO),
+    "Harbor:swebench-science-pi-xhigh": ("swebench_science", ATLAS_SWEBENCH_SCIENCE),
+    "Harbor:terminal-bench-2.0": ("terminal_bench", ATLAS_TERMINAL_BENCH_2_0),
 }
 
 HARBOR_REGISTRY = (
@@ -49,8 +49,8 @@ DEEP_SWE_HARBOR_COMMIT = "2c2fbebdb78ce13705a1b9f40c60cd870ff75761"
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 GITHUB_URL = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
 OWNER_REPO = re.compile(r"([A-Za-z0-9_.-]+)__([A-Za-z0-9_.-]+)")
-COMMIT_HEX = re.compile(r"\b[0-9a-f]{40}\b")
 INSTANCE_PATH = re.compile(r"^instance_(?P<org>[^_]+)__(?P<rest>.+)$")
+INSTANCE_SUFFIX = re.compile(r"-(?:[0-9a-f]{40}|vnan|v[0-9a-f]+(?:-|$))")
 
 
 @dataclass(frozen=True)
@@ -65,11 +65,23 @@ class CorpusTask:
     image: str | None = None
     image_digest: str | None = None
     grader: str | None = None
-    upstream_metadata: dict[str, Any] | None = None
 
 
-def _clean_prompt(text: str | None) -> str:
+def clean_prompt(text: str | None) -> str:
     return HTML_COMMENT.sub(" ", text or "").strip()
+
+
+def repo_keys_from_text(text: str) -> frozenset[str]:
+    """Repository keys (``owner/repo`` and ``owner__repo``) named in text."""
+    keys: set[str] = set()
+    for owner, repo in GITHUB_URL.findall(text or ""):
+        repo = repo.removesuffix(".git").strip(".,;:)'\"")
+        keys.add(f"{owner}/{repo}".lower())
+        keys.add(f"{owner}__{repo}".lower())
+    for owner, repo in OWNER_REPO.findall(text or ""):
+        keys.add(f"{owner}/{repo}".lower())
+        keys.add(f"{owner}__{repo}".lower())
+    return frozenset(keys)
 
 
 def _http_text(url: str, timeout: float = 30.0) -> str:
@@ -81,16 +93,22 @@ def _http_json(url: str, timeout: float = 60.0) -> Any:
     return json.loads(_http_text(url, timeout=timeout))
 
 
-def _repo_keys_from_text(text: str) -> tuple[str, ...]:
-    keys: set[str] = set()
-    for owner, repo in GITHUB_URL.findall(text or ""):
-        repo = repo.removesuffix(".git").strip(".,;:)'\"")
-        keys.add(f"{owner}/{repo}".lower())
-        keys.add(f"{owner}__{repo}".lower())
-    for owner, repo in OWNER_REPO.findall(text or ""):
-        keys.add(f"{owner}/{repo}".lower())
-        keys.add(f"{owner}__{repo}".lower())
-    return tuple(sorted(keys))
+def _fetch_many(items: list[tuple[str, str]]) -> dict[str, str]:
+    """Fetch named URLs concurrently and fail closed if any corpus file is unavailable."""
+
+    def fetch(item: tuple[str, str]) -> tuple[str, str]:
+        name, url = item
+        try:
+            return name, _http_text(url, timeout=30.0)
+        except Exception as error:
+            raise RuntimeError(f"failed to fetch corpus task {url}") from error
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        return dict(pool.map(fetch, items))
+
+
+def _decode_task_json(value: Any) -> dict[str, Any]:
+    return json.loads(value) if isinstance(value, str) else value
 
 
 def _image_from_task_json(task_json: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -117,125 +135,85 @@ def _image_from_task_json(task_json: dict[str, Any]) -> tuple[str | None, str | 
     return None, None
 
 
-def _parse_atlas_task(row: dict[str, Any], corpus: str) -> CorpusTask:
-    task_json = row["task_json"]
-    if isinstance(task_json, str):
-        task_json = json.loads(task_json)
-    labels = task_json.get("labels") or {}
-    harbor_path = labels.get("harbor_path") or str(row["task_id"])
-    prompt = _clean_prompt(row.get("prompt") or "")
-    if not prompt:
-        events = (task_json.get("context") or {}).get("events") or []
-        if events:
-            prompt = _clean_prompt(events[0].get("content") or "")
-    image, digest = _image_from_task_json(task_json)
-    grader = json.dumps(task_json.get("grader"), sort_keys=True) if task_json.get("grader") is not None else None
-    repo_keys = set(_repo_keys_from_text(prompt))
+def _atlas_repo_keys(corpus: str, harbor_path: str, manifest: dict[str, Any] | None) -> tuple[str, ...]:
+    keys: set[str] = set()
     if corpus == "swebench_pro":
         match = INSTANCE_PATH.match(harbor_path)
         if match:
             org = match.group("org")
             rest = match.group("rest")
-            repo = re.split(r"-(?:[0-9a-f]{40}|vnan|v[0-9a-f]+(?:-|$))", rest, maxsplit=1)[0]
-            repo = repo.strip("-")
+            repo = INSTANCE_SUFFIX.split(rest, maxsplit=1)[0].strip("-")
             if org and repo:
-                repo_keys.add(f"{org}/{repo}".lower())
-                repo_keys.add(f"{org}__{repo}".lower())
-    if corpus == "swebench_science":
-        manifest = row.get("_manifest") or {}
-        repo_url = manifest.get("repository_url") or ""
-        if repo_url:
-            repo_keys.update(_repo_keys_from_text(repo_url))
+                keys.add(f"{org}/{repo}".lower())
+                keys.add(f"{org}__{repo}".lower())
+    elif corpus == "swebench_science" and manifest:
+        keys.update(repo_keys_from_text(str(manifest.get("repository_url") or "")))
+    return tuple(sorted(keys))
+
+
+def _parse_atlas_task(row: dict[str, Any], corpus: str, manifest: dict[str, Any] | None = None) -> CorpusTask:
+    task_json = _decode_task_json(row["task_json"])
+    labels = task_json.get("labels") or {}
+    harbor_path = str(labels.get("harbor_path") or row["task_id"])
+    prompt = clean_prompt(row.get("prompt") or "")
+    if not prompt:
+        events = (task_json.get("context") or {}).get("events") or []
+        if events:
+            prompt = clean_prompt(events[0].get("content") or "")
+    image, digest = _image_from_task_json(task_json)
+    grader = json.dumps(task_json.get("grader"), sort_keys=True) if task_json.get("grader") is not None else None
     return CorpusTask(
         corpus=corpus,
         task_spec_id=harbor_path,
         prompt=prompt,
-        repo_keys=tuple(sorted(repo_keys)),
+        repo_keys=_atlas_repo_keys(corpus, harbor_path, manifest),
         aliases=tuple(sorted({harbor_path, str(row["task_id"])})),
         image=image,
         image_digest=digest,
         grader=grader,
-        upstream_metadata={
-            "atlas_task_id": row["task_id"],
-            "labels": labels,
-            "manifest": row.get("_manifest"),
-        },
     )
 
 
-def _load_atlas_corpus(corpus: str, url: str) -> list[CorpusTask]:
+def _load_atlas_corpus(corpus: str, url: str, source_key: str) -> list[CorpusTask]:
     fs, _ = filesystem_for(url)
     with fs.open(url, "rb") as stream:
         table = pq.read_table(stream, columns=["task_id", "prompt", "task_json"])
-    rows = table.to_pylist()
     manifests: dict[str, dict[str, Any]] = {}
-    if corpus == "swebench_science":
+    if source_key == "swebench_science":
         for line in _http_text(SWEBENCH_SCIENCE_MANIFEST).splitlines():
             if line.strip():
                 item = json.loads(line)
                 manifests[str(item.get("task_path", "")).rsplit("/", 1)[-1]] = item
     tasks = []
-    for row in rows:
-        task_json = row["task_json"]
-        if isinstance(task_json, str):
-            task_json = json.loads(task_json)
+    for row in table.to_pylist():
+        task_json = _decode_task_json(row["task_json"])
         harbor_path = str((task_json.get("labels") or {}).get("harbor_path") or row["task_id"])
-        if corpus == "swebench_science":
-            row["_manifest"] = manifests.get(harbor_path, {})
-        tasks.append(_parse_atlas_task(row, corpus))
+        tasks.append(_parse_atlas_task(row, corpus, manifests.get(harbor_path)))
     log.info("loaded %d tasks for %s", len(tasks), corpus)
     return tasks
 
 
-def _github_instructions(repo: str, commit: str, root: str, suffix: str = "instruction.md") -> dict[str, str]:
+def _github_instruction_paths(repo: str, commit: str, root: str) -> list[tuple[str, str]]:
     tree = _http_json(f"https://api.github.com/repos/{repo}/git/trees/{commit}?recursive=1")
-    paths = sorted(
-        entry["path"]
-        for entry in tree.get("tree", [])
-        if entry.get("type") == "blob" and entry["path"].startswith(f"{root}/") and entry["path"].endswith(f"/{suffix}")
-    )
-    tasks: dict[str, str] = {}
-    for path in paths:
-        task_name = path.split("/")[-2]
-        tasks[task_name] = path
-
-    def fetch(item: tuple[str, str]) -> tuple[str, str]:
-        name, path = item
-        url = f"https://raw.githubusercontent.com/{repo}/{commit}/{path}"
-        try:
-            return name, _http_text(url, timeout=30.0)
-        except Exception as error:
-            log.warning("could not fetch %s: %s", url, error)
-            return name, ""
-
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        fetched = dict(pool.map(fetch, tasks.items()))
-    return fetched
+    items = []
+    for entry in sorted(tree.get("tree", []), key=lambda item: item.get("path", "")):
+        path = entry["path"]
+        if entry.get("type") == "blob" and path.startswith(f"{root}/") and path.endswith("/instruction.md"):
+            name = path.split("/")[-2]
+            items.append((name, f"https://raw.githubusercontent.com/{repo}/{commit}/{path}"))
+    return items
 
 
-def _load_terminal_bench_2_1() -> list[CorpusTask]:
-    instructions = _github_instructions(TERMINAL_BENCH_2_1_REPO, TERMINAL_BENCH_2_1_COMMIT, "tasks")
+def _load_github_corpus(corpus: str, repo: str, commit: str) -> list[CorpusTask]:
+    fetched = _fetch_many(_github_instruction_paths(repo, commit, "tasks"))
     return [
         CorpusTask(
-            corpus="Harbor:terminal-bench-2.1",
-            task_spec_id="Harbor:terminal-bench-2.1/" + name,
-            prompt=_clean_prompt(prompt),
+            corpus=corpus,
+            task_spec_id=f"{corpus}/{name}",
+            prompt=clean_prompt(prompt),
             aliases=(name,),
         )
-        for name, prompt in sorted(instructions.items())
-    ]
-
-
-def _load_terminal_bench_science() -> list[CorpusTask]:
-    instructions = _github_instructions(TERMINAL_BENCH_SCIENCE_REPO, TERMINAL_BENCH_SCIENCE_COMMIT, "tasks")
-    return [
-        CorpusTask(
-            corpus="Harbor:terminal-bench-science",
-            task_spec_id="Harbor:terminal-bench-science/" + name,
-            prompt=_clean_prompt(prompt),
-            aliases=(name,),
-        )
-        for name, prompt in sorted(instructions.items())
+        for name, prompt in sorted(fetched.items())
     ]
 
 
@@ -244,39 +222,34 @@ def _load_deep_swe() -> list[CorpusTask]:
     dataset = next(
         entry for entry in registry if entry.get("name") == DEEP_SWE_DATASET and entry.get("version") == "1.1"
     )
-    tasks = []
+    items = []
     for task in dataset["tasks"]:
-        name = task["name"]
-        path = task["path"]
         commit = task.get("git_commit_id") or DEEP_SWE_HARBOR_COMMIT
-        url = f"https://raw.githubusercontent.com/penfever/harbor-datasets/{commit}/{path}/instruction.md"
-        tasks.append((name, url))
-
-    def fetch(item: tuple[str, str]) -> CorpusTask:
-        name, url = item
-        try:
-            prompt = _http_text(url, timeout=30.0)
-        except Exception as error:
-            log.warning("could not fetch %s: %s", url, error)
-            prompt = ""
-        return CorpusTask(
+        url = f"https://raw.githubusercontent.com/penfever/harbor-datasets/{commit}/{task['path']}/instruction.md"
+        items.append((task["name"], url))
+    fetched = _fetch_many(items)
+    return [
+        CorpusTask(
             corpus="Harbor:deep-swe-litecontainer",
             task_spec_id="Harbor:deep-swe-litecontainer/" + name,
-            prompt=_clean_prompt(prompt),
-            repo_keys=_repo_keys_from_text(prompt),
+            prompt=clean_prompt(prompt),
+            repo_keys=tuple(sorted(repo_keys_from_text(prompt))),
             aliases=(name,),
         )
-
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        return list(pool.map(fetch, tasks))
+        for name, prompt in sorted(fetched.items())
+    ]
 
 
 def load_corpora() -> dict[str, list[CorpusTask]]:
-    """All corpus task records that can bind the Ricardo splits, keyed by split."""
+    """All corpus task records that can bind the Ricardo splits, keyed by corpus source id."""
     corpora: dict[str, list[CorpusTask]] = {}
-    for split, (source_id, url) in ATLAS_SOURCES.items():
-        corpora[source_id] = _load_atlas_corpus(split, url)
-    corpora["Harbor:terminal-bench-2.1"] = _load_terminal_bench_2_1()
-    corpora["Harbor:terminal-bench-science"] = _load_terminal_bench_science()
+    for source_id, (source_key, url) in ATLAS_SOURCES.items():
+        corpora[source_id] = _load_atlas_corpus(source_id, url, source_key)
+    corpora["Harbor:terminal-bench-2.1"] = _load_github_corpus(
+        "Harbor:terminal-bench-2.1", TERMINAL_BENCH_2_1_REPO, TERMINAL_BENCH_2_1_COMMIT
+    )
+    corpora["Harbor:terminal-bench-science"] = _load_github_corpus(
+        "Harbor:terminal-bench-science", TERMINAL_BENCH_SCIENCE_REPO, TERMINAL_BENCH_SCIENCE_COMMIT
+    )
     corpora["Harbor:deep-swe-litecontainer"] = _load_deep_swe()
     return corpora
