@@ -422,16 +422,14 @@ grading runs in a later pass; the pool's grading terms stay in the task's grader
 `pi` is the only agent harness this path runs, and `opencode` rows need the Harbor-package path.
 
 The driver publishes the shard once as an immutable corpus under `--corpus-root`, named by a digest
-of the shard's tasks, protocol, model and rollout settings, and a rerun reuses it. The run itself
-writes a FineStore archive under `--archive-root` so a preempted pass resumes its finished attempts;
-after the pass the driver packs every finished attempt into one `evidence.parquet` under
-`--archive-root/SHARD_ID` and removes the per-attempt archive, so a shard's object count does not grow
-with its rollouts. The packed rows keep `pool_task_key`, the pool's `task_id`, trial, retry, outcome,
-error, token counts and the raw attempt evidence, so a report reads them by pool task key. The
-rollout parquet holds the plan's rollout columns plus `pool_task_key` and `outcome`; task keys whose
-rows record `infra_error` or `unavailable` stay pending, so a later shard retries them instead of
-scoring them zero. The parquet is replaced from a staged object after each run and merged over the
-rows it already holds.
+of the shard's tasks, protocol, model and rollout settings, and a rerun reuses it. Each pass runs into
+a FineStore archive under `--archive-root`, so a preempted pass resumes the attempts it finished;
+once the pass is written, the driver keeps one packed `evidence.parquet` per shard under
+`--archive-root/SHARD_ID` and removes the per-attempt archive, so the object count scales with shards
+rather than rollouts. The packed evidence is keyed by `pool_task_key` and keeps each finished
+attempt's raw evidence. The rollout parquet holds the plan's rollout columns plus `pool_task_key` and
+`outcome`; task keys whose rows record `infra_error` or `unavailable` stay pending, so a later shard
+retries them instead of scoring them zero, and each run replaces the parquet with its merged rows.
 
 ## Regrade stored model responses
 

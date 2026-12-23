@@ -7,8 +7,9 @@ A shard row names one source, one teacher and the task ids assigned to that pair
 rollout plan). The driver materializes the shard as an immutable evaluation corpus, runs it through
 ``run_evaluation`` with the pool's own environment and agent harness, and writes one parquet whose
 rows carry the plan's rollout columns. Pool task keys already written to that parquet are left out
-of the next corpus, so a preemption only loses the shard in flight; the FineStore archive under the
-same root resumes every attempt that was finished.
+of the next corpus, so a preemption only loses the shard in flight; the pass runs into a FineStore
+archive that resumes every attempt already finished, and the driver packs those attempts into one
+evidence parquet per shard once the pass is over.
 """
 
 import argparse
@@ -115,6 +116,7 @@ SEED_CONVERSION_REVISION = "2026.12.22.1"
 SEED_TASK_TAG = "eval"
 NO_GRADER_REASON = "Seed-task grading runs as a separate pass after generation"
 HARNESS_PI = "pi"
+POOL_TASK_KEY = "POOL_TASK_KEY"
 HARNESS_OPENCODE = "opencode"
 HARNESS_CHAT = "chat"
 # Outcomes that retry in a later shard instead of counting as a written task.
@@ -219,12 +221,12 @@ def read_seed_rows(pool: str, task_keys: Collection[str]) -> dict[str, dict[str,
     path = StoragePath(pool)
     wanted = frozenset(task_keys)
     positions: dict[str, int] = {}
-    for position, row in enumerate(parquet_rows(path, columns=("POOL_TASK_KEY",))):
-        if row["POOL_TASK_KEY"] in wanted and row["POOL_TASK_KEY"] not in positions:
-            positions[row["POOL_TASK_KEY"]] = position
+    for position, row in enumerate(parquet_rows(path, columns=(POOL_TASK_KEY,))):
+        if row[POOL_TASK_KEY] in wanted and row[POOL_TASK_KEY] not in positions:
+            positions[row[POOL_TASK_KEY]] = position
     if missing := wanted - positions.keys():
         raise KeyError(f"The pool has no row for {len(missing)} task keys, such as {sorted(missing)[:5]}")
-    found = {row["POOL_TASK_KEY"]: row for row in parquet_rows(path, positions=sorted(positions.values()))}
+    found = {row[POOL_TASK_KEY]: row for row in parquet_rows(path, positions=sorted(positions.values()))}
     if missing := wanted - found.keys():
         raise KeyError(f"The pool's row positions did not yield {len(missing)} task keys")
     return found
@@ -356,7 +358,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
     }
     _, uploaded = setup_files(row["ENVIRONMENT_FILES"]) if shard.agentic else ({}, {})
     return TaskSpec(
-        id=row["POOL_TASK_KEY"],
+        id=row[POOL_TASK_KEY],
         source=Source(
             dataset=shard.pool,
             revision=shard.pool_revision,
@@ -564,7 +566,7 @@ def rollout_row(
     error_class = (failure.get("exception_type") or outcome) if unfinished else None
     return {
         "task_id": row["TASK_ID"],
-        "pool_task_key": row["POOL_TASK_KEY"],
+        "pool_task_key": row[POOL_TASK_KEY],
         "source": row["SOURCE"],
         "atlas_source_id": shard.atlas_source_id,
         "task_license": row["LICENSE"],
@@ -592,6 +594,25 @@ def rollout_row(
     }
 
 
+def finished_attempts(
+    reader: ReadView, *, shard: ShardRow, seed_rows: Mapping[str, Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """The archive's finished attempts for this shard's pool rows, in archive order."""
+    return [
+        attempt
+        for attempt in reader.iter_rows(ATTEMPTS_TABLE)
+        if attempt["phase"] == "finished" and attempt["task_id"] in seed_rows
+    ]
+
+
+def attempt_blob(reader: ReadView, attempt: Mapping[str, Any], shard: ShardRow) -> bytes | None:
+    """The attempt's raw evidence bytes, or None when its blob is gone, which an archive fault causes."""
+    blob = reader.read_blob(attempt["result_blob"]) if attempt["result_blob"] else None
+    if blob is None:
+        logger.warning("Shard %s: attempt for %s names a missing evidence blob", shard.shard_id, attempt["task_id"])
+    return blob
+
+
 def collect_rollout_rows(
     archive: str,
     *,
@@ -602,20 +623,17 @@ def collect_rollout_rows(
     """One row per pool task key from the archive's latest finished attempt, in shard order."""
     reader = ReadView(archive)
     latest: dict[str, Mapping[str, Any]] = {}
-    for row in reader.iter_rows(ATTEMPTS_TABLE):
-        if row["phase"] != "finished" or row["task_id"] not in seed_rows:
-            continue
-        previous = latest.get(row["task_id"])
-        if previous is None or (row["trial"], row["retry"]) > (previous["trial"], previous["retry"]):
-            latest[row["task_id"]] = row
+    for attempt in finished_attempts(reader, shard=shard, seed_rows=seed_rows):
+        previous = latest.get(attempt["task_id"])
+        if previous is None or (attempt["trial"], attempt["retry"]) > (previous["trial"], previous["retry"]):
+            latest[attempt["task_id"]] = attempt
     rows = []
     for task_key in shard.task_keys:
         attempt = latest.get(task_key)
-        if attempt is None or not attempt["result_blob"]:
+        if attempt is None:
             continue
-        blob = reader.read_blob(attempt["result_blob"])
+        blob = attempt_blob(reader, attempt, shard)
         if blob is None:
-            logger.warning("Shard %s: attempt for %s names a missing evidence blob", shard.shard_id, task_key)
             continue
         rows.append(rollout_row(attempt, json.loads(blob), seed_rows[task_key], shard=shard, run_id=run_id))
     return rows
@@ -674,12 +692,8 @@ def collect_evidence_rows(
     """One row per finished attempt, carrying the attempt's own fields and its evidence blob."""
     reader = ReadView(archive)
     rows = []
-    for attempt in reader.iter_rows(ATTEMPTS_TABLE):
-        if attempt["phase"] != "finished" or attempt["task_id"] not in seed_rows:
-            continue
-        blob = reader.read_blob(attempt["result_blob"]) if attempt["result_blob"] else None
-        if blob is None:
-            logger.warning("Shard %s: attempt for %s names a missing evidence blob", shard.shard_id, attempt["task_id"])
+    for attempt in finished_attempts(reader, shard=shard, seed_rows=seed_rows):
+        blob = attempt_blob(reader, attempt, shard)
         rows.append(
             {
                 "pool_task_key": attempt["task_id"],
