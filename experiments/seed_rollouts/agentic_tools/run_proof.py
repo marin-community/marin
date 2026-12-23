@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
 """Run the agentic-tools proof shards through `python -m marin.rollouts.shards` on one teacher.
 
 Resolves the teacher's in-cluster endpoint, writes a local EvaluationRunConfig with the standing
