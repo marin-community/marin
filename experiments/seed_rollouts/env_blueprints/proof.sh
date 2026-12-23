@@ -12,7 +12,8 @@ BACKEND="${4:-daytona}"
 ROOT="s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_blueprints"
 cd /Users/benfeuer/Documents/marin-worktrees/seed-env-blueprints
 if [ "$BACKEND" = "local" ]; then
-  PROFILE=(--container-profile container_profile_userns --cpu 8 --memory 32GB --disk 80GB)
+  # One Lean proof compiles Mathlib in kernel replay; a 4-way shard on one pod runs out of memory.
+  PROFILE=(--container-profile container_profile_userns --cpu 8 --memory "${MEMORY:-64GB}" --disk 80GB)
   SECRETS=(--secret-ref secret/tasks/users/me/hf)
   RUNNER_BACKEND=(--backend local)
 else
@@ -35,7 +36,7 @@ uv run --no-sync iris --cluster=marin job run \
     --teacher deepseek-v4.1-flash-1214 \
     --region cw-rno2a \
     --endpoint /serve/teacher-deepseek \
-    --concurrency 4 \
+    --concurrency "${CONCURRENCY:-4}" \
     --out-root "${ROOT}/proofs/${KEY}${ATTEMPT}" \
     --stream 0 \
     --max-shards 1 \
