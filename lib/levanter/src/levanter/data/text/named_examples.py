@@ -4,14 +4,32 @@
 """Conversions between raw LM examples and Haliax model inputs."""
 
 
+import dataclasses
+
 import haliax as hax
 import jax
 import jax.numpy as jnp
 from haliax import Axis, AxisSelector, NamedArray
 
-from levanter.data.text.examples import LmExample
+from haliax.partitioning import ResourceMapping
+
+from levanter.data.text.examples import LabeledLmExample, LmExample
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.layers.attention import AttentionMask
+
+
+def lm_batch_pspecs(
+    example: LmExample | LabeledLmExample, Batch: Axis, Pos: Axis, axis_resources: ResourceMapping | None
+):
+    """Place token fields on position and the key segments on key_position."""
+    token_spec = hax.partitioning.pspec_for_axis((Batch, Pos), axis_resources)
+    batch_spec = hax.partitioning.pspec_for_axis(Batch, axis_resources)
+    specs = jax.tree.map(lambda array: token_spec if array.ndim else batch_spec, example)
+    if example.attn_mask.segment_ids is None:
+        return specs
+    key_spec = hax.partitioning.pspec_for_axis((Batch, Pos.alias("key_position")), axis_resources)
+    mask = dataclasses.replace(specs.attn_mask, segment_ids=(token_spec, key_spec))
+    return dataclasses.replace(specs, attn_mask=mask)
 
 
 def grug_attention_mask_from_named(mask: AttentionMask) -> GrugAttentionMask:

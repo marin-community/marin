@@ -268,6 +268,12 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
     def vocab_size(self) -> int:
         return self.Vocab.size
 
+    def evaluation_logits(self, example: LmExample, batch_axis: Axis) -> NamedArray:
+        """Project the hidden states for evaluation, discarding auxiliary MoE losses."""
+        tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
+        hidden, _ = split_activations(self.activations(tokens, key=None, attn_mask=mask))
+        return hax.dot(hidden, self.get_lm_head(), axis=self.Embed)
+
     def compute_next_token_loss(
         self,
         example: LmExample,

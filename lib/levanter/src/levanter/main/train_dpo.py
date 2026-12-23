@@ -611,6 +611,7 @@ def main(config: TrainDpoConfig):
             reference_model,
             example,
             beta=config.beta,
+            batch_axis=config.trainer.batch_axis_name,
             key_chosen=key_chosen,
             key_rejected=key_rejected,
         )

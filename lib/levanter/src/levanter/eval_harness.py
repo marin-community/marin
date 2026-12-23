@@ -56,7 +56,7 @@ from levanter.inference.engine import Request as GenRequest
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.utils import INVALID
 from levanter.grug.attention import AttentionMask
-from levanter.data.text.named_examples import named_lm_inputs
+from levanter.data.text.named_examples import lm_batch_pspecs, named_lm_inputs
 from levanter.models.gpt2 import Gpt2Config
 from levanter.models.loss import fused_cross_entropy_loss_and_logsumexp_penalty
 from levanter.tokenizers import MarinTokenizer
@@ -368,8 +368,8 @@ class _LmEvalHarnessWorker:
         return out
 
     def _broadcast_payload(self, payload: LmExample):
-        spec = hax.partitioning.pspec_for_axis((self.EvalBatch, self.EvalPos), self.axis_resources)
-        return broadcast_shard(payload, jax.tree.map(lambda _: spec, payload))
+        specs = lm_batch_pspecs(payload, self.EvalBatch, self.EvalPos, self.axis_resources)
+        return broadcast_shard(payload, specs)
 
     def process_loglikelihood(self, packed_request):
         out = self._jit_loglikelihood(self.model, packed_request)

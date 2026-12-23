@@ -32,14 +32,13 @@ from levanter.compat.hf_checkpoints import HFCompatConfig, build_generation_conf
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
 from levanter.data.text.examples import LmExample
-from levanter.data.text.named_examples import named_lm_inputs
 from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
 from levanter.main.model_init import prepare_model_init_context
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from jax.sharding import PartitionSpec as P
-from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement, split_activations
+from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
@@ -538,11 +537,7 @@ def main(config: TrainLmConfig):
         @named_jit(axis_resources=compute_axis_mapping)
         def compute_logits(model: LmHeadModel, example: LmExample):
             model = trainer.mp.cast_to_compute(model)
-            tokens, mask = named_lm_inputs(example, model.Pos, config.trainer.EvalBatch)
-            activations, _ = split_activations(model.activations(tokens, key=None, attn_mask=mask))
-            head = model.get_lm_head()
-            logits = hax.dot(activations, head, axis=model.Embed)
-            return logits
+            return model.evaluation_logits(example, config.trainer.EvalBatch)
 
         if config.log_entropy:
             for name, dataset in config.data.validation_sets(Pos).items():

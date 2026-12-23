@@ -23,9 +23,8 @@ from levanter.data.text.datasets import LmDataConfig
 from levanter.eval import LossFnOutput, TaggedEvaluator, eval_model, lm_eval_loss
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.models.llama import LlamaConfig
-from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement, split_activations
+from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
 from levanter.data.text.examples import LmExample
-from levanter.data.text.named_examples import named_lm_inputs
 from levanter.trainer import TrainerConfig
 
 
@@ -122,11 +121,7 @@ def main(config: EvalLmConfig):
         @hax.named_jit(axis_resources=compute_axis_mapping)
         def compute_logits(model: LmHeadModel, example: LmExample):
             model = mp.cast_to_compute(model)
-            tokens, mask = named_lm_inputs(example, model.Pos, config.trainer.EvalBatch)
-            activations, _ = split_activations(model.activations(tokens, key=None, attn_mask=mask))
-            head = model.get_lm_head()
-            logits = hax.dot(activations, head, axis=model.Embed)
-            return logits
+            return model.evaluation_logits(example, config.trainer.EvalBatch)
 
         # initialize the model
         if config.checkpoint_path is not None:
