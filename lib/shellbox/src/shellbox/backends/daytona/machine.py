@@ -88,6 +88,8 @@ from shellbox.process_session import finish_owned, own_cleanup
 from shellbox.task import MachineFactory
 from shellbox.transfer import upload_resource_archive
 
+# The provider rejects a sandbox whose disk request exceeds this, with a permanent validation error.
+DAYTONA_MAX_SANDBOX_DISK_MB = 10 * 1024
 DEFAULT_SANDBOX_TTL_MINUTES = 360
 DEFAULT_AUTO_STOP_MINUTES = 30
 DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
@@ -1128,6 +1130,10 @@ class DaytonaMachineFactory(MachineFactory):
         source = spec.source
         if not isinstance(source, DockerfileSource | DockerBuildContext | RegistryImage):
             raise UnsupportedMachineSpec("Daytona requires a registry image or Docker build context")
+        if spec.storage_mb is not None and spec.storage_mb > DAYTONA_MAX_SANDBOX_DISK_MB:
+            raise UnsupportedMachineSpec(
+                f"Daytona caps a sandbox disk at {DAYTONA_MAX_SANDBOX_DISK_MB} MB, not {spec.storage_mb} MB"
+            )
         user = spec.required_command_user
         if user is not None and user not in ROOT_COMMAND_USERS and ":" in user:
             raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
