@@ -31,6 +31,9 @@ from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, Command, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
 
+from experiments.seed_rollouts.env_blueprints.pilot import POOL
+from experiments.seed_rollouts.modes import SOURCE_MODES, environment_document
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("probe-grader")
 
@@ -59,9 +62,6 @@ def grader_of(graders: str, task_id: str) -> tuple[dict[str, Any], dict[str, Any
 
 def environment_of(task_id: str) -> dict[str, Any]:
     """The blueprint's environment document for the source this task belongs to."""
-    from experiments.seed_rollouts.env_blueprints.pilot import POOL
-    from experiments.seed_rollouts.modes import SOURCE_MODES, environment_document
-
     with StoragePath(POOL).open("rb") as stream:
         rows = pq.read_table(stream, filters=[("TASK_ID", "=", task_id)], columns=["SOURCE"]).to_pylist()
     decision = SOURCE_MODES[rows[0]["SOURCE"]]
