@@ -298,10 +298,8 @@ def convert_hardmath(row: RawRow, _context: ConversionContext) -> TaskSpec | Imp
         if not all(name in question for name in ("a_{1}", "a_{2}", "a_{3}")):
             return source_defect("invalid_question", "Symbolic nondimensionalization requires the three coefficients")
         if not hardmath.symbolic_target_matches(question):
-            return source_defect(
-                hardmath.Rejection.NONDIMENSIONALIZATION_TARGET_MISMATCH,
-                hardmath.REJECTION_DETAILS[hardmath.Rejection.NONDIMENSIONALIZATION_TARGET_MISMATCH],
-            )
+            rejection = hardmath.Rejection.NONDIMENSIONALIZATION_TARGET_MISMATCH
+            return source_defect(rejection.value, hardmath.REJECTION_DETAILS[rejection])
         boxed = extract_boxed(answer)
         if not boxed or not boxed.startswith(r"\epsilon="):
             return source_defect("invalid_reference", "Symbolic nondimensionalization requires an epsilon equation")
