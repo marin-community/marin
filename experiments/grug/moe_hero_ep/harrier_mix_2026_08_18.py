@@ -47,6 +47,14 @@ HARRIER_MIX_2026_08_18_STORE = ArtifactStep.adopt(
     "2026.08.18",
     source="s3://marin-us-east-02a/marin/datakit/store_4d2e363d",
 )
+# The 2026.08.16 build of the same 200 cells (``harrier_mix_2026_08_17_1``'s store) in marin-us-east-06a. It holds
+# at least the 2026.08.18 tokens in every cell; the Mochi-vs-Belay d2048 runs read it because ``store_4d2e363d``
+# is gone from every CoreWeave bucket.
+HARRIER_2026_08_16_STORE_US_EAST_06A = ArtifactStep.adopt(
+    "datakit/store/harrier-all-sources-k40-q5-us-east-06a",
+    "2026.08.16",
+    source="s3://marin-us-east-06a/marin/datakit/store_0381a974",
+)
 
 
 @dataclass(frozen=True)
@@ -109,6 +117,9 @@ def harrier_mix_2026_08_18_data_config(
     max_seq_len: int,
     experiment_flops: float,
     validation: Sequence[ArtifactStep[TokenizedCache]],
+    store: ArtifactStep = HARRIER_MIX_2026_08_18_STORE,
+    shuffle: bool | None = None,
+    skip_initial_phase: bool = False,
 ) -> LmDataConfig:
     """Start on Harrier, switch to the selected September mixture at 108000/390251 of training.
 
@@ -117,6 +128,10 @@ def harrier_mix_2026_08_18_data_config(
     Simulated epoching is on by default; it is dropped once ``experiment_flops`` (the run's analytic
     training-FLOP budget) exceeds ``SIMULATED_EPOCHING_MAX_FLOPS``, so an expensive run trains on the
     raw mixture rather than a simulated larger budget.
+
+    ``store`` is the cell store to read. ``shuffle`` overrides the loader's default per-cell shuffle (True: a full
+    permutation of each cell). ``skip_initial_phase`` drops the Harrier phase: the main mixture runs from step 0 to the
+    cooldown.
     """
     available_tokens = dict(_SPEC.available_tokens)
     phase_weights = tuple(dict(weights) for weights in _SPEC.phase_weights)
@@ -124,7 +139,7 @@ def harrier_mix_2026_08_18_data_config(
         cell: DatasetComponent(
             source=None,
             cache_dir=prefix_join(
-                ctx.artifact_path(HARRIER_MIX_2026_08_18_STORE),
+                ctx.artifact_path(store),
                 f"cluster={int(cell[1:3])}/quality={int(cell[4])}",
             ),
             format=TextLmDatasetFormat(),
@@ -153,10 +168,11 @@ def harrier_mix_2026_08_18_data_config(
     cooldown_step = _phase_1_start_step(total_steps, batch_size)
     val_zero_weights = {name: 0.0 for name in val_components}
     # A short diagnostic can round both transitions to the same block; cooldown wins there.
-    stages = {
-        step: {**weights, **val_zero_weights}
-        for step, weights in zip((0, switch_step, cooldown_step), phase_weights, strict=True)
-    }
+    stage_starts = (0, switch_step, cooldown_step)
+    if skip_initial_phase:
+        stage_starts, phase_weights = (0, cooldown_step), phase_weights[1:]
+    stages = {step: {**weights, **val_zero_weights} for step, weights in zip(stage_starts, phase_weights, strict=True)}
+    shuffle_args = {} if shuffle is None else {"shuffle": shuffle}
     return LmDataConfig(
         tokenizer=marin_tokenizer,
         cache_dir=None,
@@ -166,4 +182,5 @@ def harrier_mix_2026_08_18_data_config(
         mixture_block_size=_MIXTURE_BLOCK_SIZE,
         target_budget=target_budget,
         experiment_budget=experiment_budget,
+        **shuffle_args,
     )

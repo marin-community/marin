@@ -70,11 +70,17 @@ from experiments.grug.fast_track.train import (
     run_grug,
 )
 from experiments.grug.moe.launch_datakit_moe_mix import _val_component
+from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import (
+    HARRIER_2026_08_16_STORE_US_EAST_06A,
+    harrier_mix_2026_08_18_data_config,
+)
+from experiments.grug.moe_hero_ep.hero_recipe import validation_datasets
+from experiments.marin_tokenizer import marin_tokenizer
 
 # Run defaults.
 H100_LADDER_SIZES = ("d512", "d768", "d1024", "d1280", "d1536")
 # Hero-shaped validation rung on one GB200 rack as the hero uses it: 16 nodes x 4 GPUs, expert parallel over all 64.
-GB200_SIZES = ("gb200-d6144",)
+GB200_SIZES = ("gb200-d6144", "gb200-d2048")
 LADDER_SIZES = H100_LADDER_SIZES + GB200_SIZES
 # GB200 runs load every CUDA module at startup: a run that loads the shared XLA autotune cache autotunes nothing at
 # compile time, so kernels (e.g. XLA's CUB sort) would first load lazily inside the first step while NCCL kernels spin,
@@ -164,6 +170,20 @@ class Recipe(StrEnum):
     """KDA local layers, MLA (KV latent) + Inkling global layers, Block AttnRes; see ``_kma_model``."""
 
 
+class TrainData(StrEnum):
+    """What the run trains on."""
+
+    V16384 = "v16384"
+    """The 16k BPE flat cache (``--train-cache``), straight through."""
+    HARRIER_MAIN_COOLDOWN = "harrier-main-cooldown"
+    """The Mochi (Harrier 2026.08.18) 200-cell mix on the 2026.08.16 store in marin-us-east-06a with the 128k Marin
+    tokenizer, simulated epoching and Paloma + uncheatable evals as the Mochi scaling ladder reads it, but without the
+    Harrier phase (the main mix runs until the cooldown) and with each cell fully permuted."""
+
+
+MARIN_TOKENIZER_VOCAB = 128256
+
+
 class MatchMode(StrEnum):
     """How to budget a run against its variant's baseline (dense@DENSE_TPP / MoE@MOE_TPP).
 
@@ -237,6 +257,8 @@ class H100LadderRung:
     moe_ragged_chunks: int = 2
     # Hero-scale memory: bf16 device params with a pinned-host fp32 master and offloaded optimizer state.
     hero_memory: bool = False
+    # Data-parallel replicas of the model: experts are sharded over the devices of one replica.
+    replicas: int = 1
 
     @property
     def global_device_count(self) -> int:
@@ -276,6 +298,18 @@ def _h100_ladder_rung(size: str) -> H100LadderRung:
             hero_memory=True,
             # One round: 17.54 s/step vs 17.71 s with two at the hero gate (lc1-gb200-rc1 vs prof201), and it fits.
             moe_ragged_chunks=1,
+        )
+    if size == "gb200-d2048":
+        # The Mochi-vs-Belay d2048 shape (#13705): 32 layers, 16 heads x 128, GQA 4 local / 2 global KV heads, on two
+        # GB200 racks with experts sharded within each rack and the two racks data parallel.
+        return H100LadderRung(
+            SmallShape(2048, 32, 16, 4, 2),
+            gpus_per_task=4,
+            nodes=32,
+            baseline_batch=4096,
+            device="GB200",
+            moe_ragged_chunks=1,
+            replicas=2,
         )
     raise ValueError(f"size must be one of {list(LADDER_SIZES)}, got {size!r}")
 
@@ -442,6 +476,9 @@ def build_h100_ladder_run(
     grad_accum_microbatches: int = 1,
     checkpoint_keep: tuple[tuple[int, int | None], ...] = (),
     stop_after_steps: int | None = None,
+    train_data: TrainData = TrainData.V16384,
+    steps_per_eval: int | None = None,
+    resume_save_interval: timedelta = RESUME_SAVE_INTERVAL,
 ) -> ArtifactStep[ThroughputResult]:
     """Build one H100 scaling-ladder rung.
 
@@ -455,6 +492,8 @@ def build_h100_ladder_run(
     ``collective_overlap_limit`` overrides XLA's concurrent-collective limit (None: the mode default).
     ``ragged_transport`` picks the XLA kernel when ``model_settings`` select ``moe_implementation=ragged_all_to_all``;
     ``single_process`` runs one JAX process owning every GPU of the task, which its peer-writing kernels need.
+    ``train_data`` picks the training data (``TrainData``); ``steps_per_eval`` adds periodic evals (default: the
+    final step only); ``resume_save_interval`` is the rolling temporary checkpoint cadence.
     """
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
@@ -462,6 +501,8 @@ def build_h100_ladder_run(
         raise ValueError("wandb_project must not be empty")
 
     rung = _h100_ladder_rung(size)
+    if train_data is TrainData.HARRIER_MAIN_COOLDOWN:
+        tokenizer, vocab_size = marin_tokenizer, MARIN_TOKENIZER_VOCAB
     model = dataclasses.replace(_h100_ladder_model(rung, dense=dense), vocab_size=vocab_size)
     if recipe is Recipe.KMA:
         model = _kma_model(model)
@@ -479,10 +520,10 @@ def build_h100_ladder_run(
         if master_param_mode == MasterParamMode.FP32_PINNED_HOST
         else "params=float32,compute=bfloat16,output=bfloat16"
     )
-    expert_axis_size = 1 if dense else rung.global_device_count
-    if rung.global_device_count % (expert_axis_size * (1)) != 0:
+    expert_axis_size = 1 if dense else rung.global_device_count // rung.replicas
+    if rung.global_device_count % (expert_axis_size * rung.replicas) != 0:
         raise ValueError(
-            f"expert_axis ({expert_axis_size}) * replica_axis ({(1)}) must divide "
+            f"expert_axis ({expert_axis_size}) * replica_axis ({rung.replicas}) must divide "
             f"global_device_count ({rung.global_device_count})"
         )
 
@@ -522,7 +563,7 @@ def build_h100_ladder_run(
     # Only the end-of-run eval: the periodic one lands on the last step, where the forced final pass skips it.
     # no_eval disables it entirely below (the forced final callback would otherwise still run a full eval, so
     # pushing the interval past the end is not enough).
-    steps_per_eval = num_steps
+    steps_per_eval = num_steps if steps_per_eval is None else steps_per_eval
     if optimizer_kind is OptimizerKind.ADAMW:
         train_flops = _compute_match_flops(model_config=model) * batch_size * num_steps
         optimizer = AdamConfig(learning_rate=adamw_learning_rate(train_flops))
@@ -541,7 +582,7 @@ def build_h100_ladder_run(
         watch_mode=WatchMode.INLINE,
         save_checkpoints=save_checkpoints,
         expert_axis_size=expert_axis_size,
-        replica_axis_size=(1),
+        replica_axis_size=rung.replicas,
         opt_state_offload=opt_state_offload,
         master_param_mode=master_param_mode,
         ema_beta=ema_beta,
@@ -573,12 +614,18 @@ def build_h100_ladder_run(
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
     eval_tag = tokenizer.rsplit("/", 1)[-1]
-    validation = [
-        *uncheatable_datasets(tokenizer=tokenizer, tag=eval_tag).values(),
-        *paloma_datasets(
-            tokenizer=tokenizer, tag=eval_tag, raw_prefix=_PALOMA_DETOK_RAW, version=PALOMA_DETOK_VERSION
-        ).values(),
-    ]
+    if train_data is TrainData.HARRIER_MAIN_COOLDOWN:
+        # The Mochi scaling ladder's eval sets (experiments.grug.moe_hero_ep.launch_scaling_ladder).
+        validation = [*validation_datasets(), *uncheatable_datasets(tokenizer=marin_tokenizer).values()]
+        data_deps: tuple[ArtifactStep, ...] = (HARRIER_2026_08_16_STORE_US_EAST_06A,)
+    else:
+        validation = [
+            *uncheatable_datasets(tokenizer=tokenizer, tag=eval_tag).values(),
+            *paloma_datasets(
+                tokenizer=tokenizer, tag=eval_tag, raw_prefix=_PALOMA_DETOK_RAW, version=PALOMA_DETOK_VERSION
+            ).values(),
+        ]
+        data_deps = ()
 
     def build_config(ctx: StepContext) -> GrugRunConfig:
         permanent_checkpoint_path = prefix_join(ctx.output_path, "checkpoints")
@@ -625,16 +672,29 @@ def build_h100_ladder_run(
             checkpointer=CheckpointerConfig(
                 base_path=permanent_checkpoint_path,
                 temporary_base_path=temporary_checkpoint_path,
-                save_interval=RESUME_SAVE_INTERVAL,
+                save_interval=resume_save_interval,
                 keep=[dict(every=every, until=until) for every, until in checkpoint_keep] or None,
                 append_run_id_to_base_path=False,
                 delete_old_temp_checkpoints=True,
                 keep_last_temporary_checkpoints=1,
             ),
         )
-        data = _flat_cache_data_config(
-            ctx=ctx, validation=validation, tokenizer=tokenizer, train_cache_dir=train_cache_dir
-        )
+        if train_data is TrainData.HARRIER_MAIN_COOLDOWN:
+            data = harrier_mix_2026_08_18_data_config(
+                ctx=ctx,
+                total_steps=num_steps,
+                batch_size=batch_size,
+                max_seq_len=SEQ_LEN,
+                experiment_flops=_compute_match_flops(model_config=model) * batch_size * num_steps,
+                validation=validation,
+                store=HARRIER_2026_08_16_STORE_US_EAST_06A,
+                shuffle=True,
+                skip_initial_phase=True,
+            )
+        else:
+            data = _flat_cache_data_config(
+                ctx=ctx, validation=validation, tokenizer=tokenizer, train_cache_dir=train_cache_dir
+            )
         return GrugRunConfig(
             model=model,
             data=data,
@@ -690,7 +750,7 @@ def build_h100_ladder_run(
         artifact_type=ThroughputResult,
         run=run_grug,
         build_config=build_config,
-        deps=(*validation,),
+        deps=(*data_deps, *validation),
         runtime_args={"train_resources": train_resources},
     )
 
@@ -1039,6 +1099,21 @@ def _layer_skip_rule(
     "launcher builds/prints the plan locally.",
 )
 @click.option(
+    "--train-data",
+    type=click.Choice([d.value for d in TrainData]),
+    default=TrainData.V16384.value,
+    show_default=True,
+    help="Training data (TrainData).",
+)
+@click.option("--eval-every", type=int, default=None, help="Eval every N steps (default: the final step only).")
+@click.option(
+    "--resume-save-minutes",
+    type=int,
+    default=int(RESUME_SAVE_INTERVAL.total_seconds() // 60),
+    show_default=True,
+    help="Rolling temporary checkpoint cadence in minutes.",
+)
+@click.option(
     "--target-cluster",
     default=None,
     help="Pin the submitted job to this Iris cluster. Omit to let Iris select an H100 cluster.",
@@ -1092,6 +1167,9 @@ def main(
     priority: str,
     job_env: tuple[str, ...],
     submit: bool,
+    train_data: str,
+    eval_every: int | None,
+    resume_save_minutes: int,
     target_cluster: str | None,
 ) -> ArtifactStep[ThroughputResult]:
     if submit:
@@ -1142,6 +1220,9 @@ def main(
         grad_accum_microbatches=grad_accum_microbatches,
         checkpoint_keep=tuple(_keep_policy(entry) for entry in checkpoint_keep.split(",") if entry),
         stop_after_steps=stop_after_steps,
+        train_data=TrainData(train_data),
+        steps_per_eval=eval_every,
+        resume_save_interval=timedelta(minutes=resume_save_minutes),
     )
 
 

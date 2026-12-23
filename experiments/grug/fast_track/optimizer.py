@@ -428,8 +428,6 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         bimaxwell_switch = int(BIMAXWELL_START_FRAC * num_train_steps) if self.muon_bimaxwell else None
 
         def clipped(*components):
-            if self.max_grad_norm:
-                components = (optax.clip_by_global_norm(self.max_grad_norm), *components)
             return optax.chain(*components)
 
         def muonh_at(lr):
@@ -485,9 +483,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "embed2": adam_at(adam_lr * self.embed2_lr_mult),
                 "router": adam_at(adam_lr * self.router_lr_mult, decay=True),
             }
-            return optax.multi_transform(
+            grouped = optax.multi_transform(
                 {name: _named_scope_transform(f"opt_{name}", tx) for name, tx in transforms.items()}, self.create_mask
             )
+            # One clip on the global norm of every gradient, as the hero's trainer clips.
+            if self.max_grad_norm:
+                return optax.chain(optax.clip_by_global_norm(self.max_grad_norm), grouped)
+            return grouped
 
         return optax.inject_hyperparams(optimizer)(learning_rate=learning_rate_schedule, adam_lr=adam_lr_schedule)
 
