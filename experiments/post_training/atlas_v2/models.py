@@ -325,6 +325,12 @@ class RLSource:
     license_sha256: str | None = None
 
     def component_digests(self) -> "RegistryDigests":
+        """Return the component digests this declaration stamps on a registry row.
+
+        The composite ``spec_digest`` covers only the drift baseline, so a converter change leaves it
+        unchanged: Atlas serves the archived converted tasks of an already-converted source, and the
+        converter declared on main cannot invalidate them. ``converter_digest`` is still returned.
+        """
         upstream = self.upstream.to_dict()
         if self.license_sha256 is not None:
             upstream["license_sha256"] = self.license_sha256
@@ -338,7 +344,6 @@ class RLSource:
                 "source_id": self.source_id,
                 "intended_use": self.intended_use,
                 "upstream_digest": upstream_digest,
-                "converter_digest": converter_digest,
                 "env_digest": env_digest,
                 "grader_digest": grader_digest,
                 "modes_digest": modes_digest,

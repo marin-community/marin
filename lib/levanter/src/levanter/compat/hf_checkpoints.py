@@ -299,6 +299,27 @@ class HFCompatConfig(LmConfig["LmWithHfSerializationMixin"]):
         define this as a @cached_property on your config class."""
         pass
 
+    def hf_checkpoint_converter_for_source(
+        self,
+        ref: RepoRef | str | None,
+        tokenizer: MarinTokenizer | PreTrainedTokenizerBase,
+        *,
+        check_tokenizer: bool = False,
+    ) -> "HfLmCheckpointConverter":
+        """Bind the converter to the source and tokenizer chosen by the caller."""
+        converter = self.hf_checkpoint_converter()
+        if check_tokenizer:
+            converter.warn_if_tokenizer_mismatch(tokenizer)
+        return converter.replaced(reference_checkpoint=ref, tokenizer=tokenizer)
+
+    def hf_checkpoint_vocab(self, hf_config: HfConfig, tokenizer_vocab: Axis) -> Axis:
+        """Resolve the source vocabulary axis before building a model template."""
+        return tokenizer_vocab.resize(hf_config.vocab_size)
+
+    def with_hf_architecture(self, converter: "HfLmCheckpointConverter") -> "HFCompatConfig":
+        """Read architecture from the converter's reference checkpoint."""
+        return converter.config_from_hf_config(converter.default_hf_config)
+
 
 class HfSerializableConfig(Protocol):
     """Configuration contract for checkpoint deserialization."""
@@ -1292,7 +1313,7 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
 
         # Vocab: first we have to resize the vocab as loaded from the checkpoint
         tokenizer_Vocab = self.Vocab
-        Vocab = tokenizer_Vocab.resize(hf_config.vocab_size)
+        Vocab = config.hf_checkpoint_vocab(hf_config, tokenizer_Vocab)
 
         def initialize():
             return model_cls.init(Vocab, config, key=PRNGKey(0))
