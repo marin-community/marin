@@ -27,7 +27,7 @@ def archives(root: str) -> list[str]:
     path = StoragePath(f"{root}/archives")
     if not path.exists():
         return []
-    return sorted(str(path / entry.rstrip("/")) for entry in path.ls() if entry.rstrip("/").count("/") == 0)
+    return sorted(str(child) for child in path.ls())
 
 
 def tally(root: str) -> dict:
