@@ -12,10 +12,16 @@ import pytest
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.evaluation.benchmarks.livecodebench_pro import HERE, PROMPT, TESTS_INPUT, source
+from experiments.evaluation.benchmarks import fresh_contests, livecodebench_pro
+from experiments.evaluation.benchmarks.livecodebench_pro import HERE, PROMPT, TESTS_INPUT
 from experiments.post_training.task_curation.tests.conversion import convert_row, fixture_context
 
-PROBLEM = "1983A"
+# Both benchmarks select and convert with LiveCodeBench Pro's code; each pairs with a problem on its archive list.
+DECLARATIONS = pytest.mark.parametrize(
+    ("declaration", "problem"),
+    [(livecodebench_pro.source, "1983A"), (fresh_contests.source, "nwerc2026-A-autobahn")],
+    ids=["livecodebench-pro", "fresh-contests"],
+)
 CONFIG = (
     "type: default\ntime_limit: 1s\nmemory_limit: 256m\nchecker: checker.cpp\ninput_prefix: ''\n"
     "output_prefix: ''\ninput_suffix: .in\noutput_suffix: .ans\nsubtasks:\n  - score: 100\n    n_cases: 2\n"
@@ -61,9 +67,9 @@ def archive_bytes(checker: str = CHECKER, tests: dict[str, str] = TESTS) -> byte
     return buffer.getvalue()
 
 
-def source_row(statement: str = "Print a + b.") -> dict:
+def source_row(problem: str, statement: str = "Print a + b.") -> dict:
     return {
-        "problem_id": PROBLEM,
+        "problem_id": problem,
         "problem_title": "Sum",
         "difficulty": "easy",
         "problem_statement": statement,
@@ -71,19 +77,20 @@ def source_row(statement: str = "Print a + b.") -> dict:
         "link": "https://codeforces.com/problemset/problem/1983/A",
         "time_limit": 1000,
         "memory_limit": 256,
+        "contest_date": "2026-11-29",
     }
 
 
-def recipe():
-    dataset = source().config
+def recipe(declaration):
+    dataset = declaration().config
     assert dataset is not None
     return dataset.recipe
 
 
-def selected(tmp_path, row: dict, archive: bytes | None = None) -> bool:
-    (tmp_path / f"{PROBLEM}.zip").write_bytes(archive if archive is not None else archive_bytes())
-    context = fixture_context(recipe(), {TESTS_INPUT: StoragePath(str(tmp_path))})
-    return recipe().source.select(row, context)
+def selected(tmp_path, declaration, row: dict, archive: bytes | None = None) -> bool:
+    (tmp_path / f"{row['problem_id']}.zip").write_bytes(archive if archive is not None else archive_bytes())
+    pipeline = recipe(declaration)
+    return pipeline.source.select(row, fixture_context(pipeline, {TESTS_INPUT: StoragePath(str(tmp_path))}))
 
 
 @pytest.mark.parametrize(
@@ -99,28 +106,51 @@ def test_extraction_takes_the_last_cpp_block_with_an_include_else_the_code_aroun
     assert grader().extract_code(reply) == program
 
 
-def test_conversion_prompts_with_the_official_prefix_and_ships_the_archive_and_its_cases(tmp_path):
-    (tmp_path / f"{PROBLEM}.zip").write_bytes(archive_bytes())
-    task = convert_row(recipe(), source_row(), inputs={TESTS_INPUT: StoragePath(str(tmp_path))})
+@DECLARATIONS
+def test_conversion_prompts_with_the_official_prefix_and_ships_the_archive_and_its_cases(tmp_path, declaration, problem):
+    (tmp_path / f"{problem}.zip").write_bytes(archive_bytes())
+    task = convert_row(recipe(declaration), source_row(problem), inputs={TESTS_INPUT: StoragePath(str(tmp_path))})
 
     assert task.context.events[0].content == PROMPT + "Print a + b."
     files = {resource.path: resource for resource in task.resources.verifier}
+    assert resource_bytes(files["tests.zip"]) == archive_bytes()
     config = json.loads(resource_bytes(files["config.json"]))
     assert config["cases"] == [["testdata/1.in", "testdata/1.ans"], ["testdata/2.in", "testdata/2.ans"]]
     assert (config["time_limit"], config["memory_mb"]) == (1.0, 256)
 
 
-def test_interactive_problems_are_not_selected(tmp_path):
-    assert selected(tmp_path, source_row())
-    assert not selected(tmp_path, source_row("This is an interactive problem.\n\nGuess the number."))
+def test_fresh_contests_items_are_grouped_by_difficulty_and_contest_date(tmp_path):
+    problem = "nwerc2026-A-autobahn"
+    (tmp_path / f"{problem}.zip").write_bytes(archive_bytes())
+    dataset = fresh_contests.source().config
+    assert dataset is not None
+    task = convert_row(dataset.recipe, source_row(problem), inputs={TESTS_INPUT: StoragePath(str(tmp_path))})
+
+    assert dataset.item_builder(task).groups == {"difficulty": "easy", "contest_date": "2026-11-29"}
 
 
+@DECLARATIONS
+def test_interactive_problems_are_not_selected(tmp_path, declaration, problem):
+    assert selected(tmp_path, declaration, source_row(problem))
+    statement = "This is an interactive problem.\n\nGuess the number."
+    assert not selected(tmp_path, declaration, source_row(problem, statement))
+
+
+@DECLARATIONS
+def test_problems_without_a_listed_archive_are_not_selected(tmp_path, declaration, problem):
+    assert selected(tmp_path, declaration, source_row(problem))
+    assert not selected(tmp_path, declaration, source_row("unlisted"))
+
+
+@DECLARATIONS
 @pytest.mark.parametrize(("reads_answer", "judgeable"), [(True, False), (False, True)])
-def test_tests_that_share_an_input_must_agree_when_the_checker_reads_the_answer(tmp_path, reads_answer, judgeable):
+def test_tests_that_share_an_input_must_agree_when_the_checker_reads_the_answer(
+    tmp_path, declaration, problem, reads_answer, judgeable
+):
     checker = "int main() { long long x = ans.readLong(); }" if reads_answer else "int main() { ouf.readLong(); }"
     tests = {"1.in": "1 2\n", "1.ans": "3\n", "2.in": "1 2\n", "2.ans": "4\n"}
 
-    assert selected(tmp_path, source_row(), archive_bytes(checker, tests)) == judgeable
+    assert selected(tmp_path, declaration, source_row(problem), archive_bytes(checker, tests)) == judgeable
 
 
 @pytest.mark.skipif(
