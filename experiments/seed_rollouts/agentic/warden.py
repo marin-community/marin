@@ -25,8 +25,18 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 IDLE_THRESHOLD_MINUTES = 60
+# The purge's own append-only record of what it deleted, read back into the status object below.
+PURGE_LEDGER = "/tmp/daytona-stale-deletions.jsonl"
 # The account-wide purge and the headroom reading, both Shellbox entry points the job's extras install.
-PURGE = ("shellbox-daytona-stale", "--all", "--delete", "--threshold", str(IDLE_THRESHOLD_MINUTES))
+PURGE = (
+    "shellbox-daytona-stale",
+    "--all",
+    "--delete",
+    "--threshold",
+    str(IDLE_THRESHOLD_MINUTES),
+    "--ledger",
+    PURGE_LEDGER,
+)
 USAGE = ("shellbox-daytona-usage", "--all", "--cpu", "4", "--memory-gib", "8", "--disk-gib", "10", "--json")
 
 
@@ -41,6 +51,12 @@ def run(command: tuple[str, ...]) -> dict:
     }
 
 
+def purge_records() -> int:
+    """How many sandbox decisions the purge has recorded so far."""
+    path = Path(PURGE_LEDGER)
+    return len(path.read_text().splitlines()) if path.exists() else 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, help="Where to write the warden's status object.")
@@ -53,6 +69,7 @@ def main() -> None:
         entry = {
             "observed_at": datetime.now(UTC).isoformat(),
             "purge": run(PURGE),
+            "purged_records": purge_records(),
             "usage": run(USAGE),
         }
         StoragePath(arguments.out).write_text(json.dumps(entry, indent=1, sort_keys=True))
