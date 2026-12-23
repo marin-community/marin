@@ -25,11 +25,12 @@ from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, SourceTaskDataset, TaskD
 from skyrl_train.entrypoints.main_base import BasePPOExp
 from skyrl_train.rollouts.context import TrainingContext
 from skyrl_train.task_inputs import task_messages
-from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader
+from taskcompendium.models import ExitCodeReward, GraderMachine, ScriptGrader, VerifyitGrader
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace, WhitespaceSplit
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
+from verifyit.spec import JudgeSpec
 
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT, text_task, write_selection_panel
 
@@ -37,6 +38,34 @@ from tests.cpu.task_specs import NATIVE_ENVIRONMENT, text_task, write_selection_
 class _StubTokenizer:
     def apply_chat_template(self, messages, add_generation_prompt):
         return messages if isinstance(messages, str) else "".join(message["content"] for message in messages)
+
+
+_JUDGE = JudgeSpec(model="judge", rubric="checklist", criteria=("Is it right?",))
+_GRADER_MACHINE = GraderMachine(environment=NATIVE_ENVIRONMENT)
+
+
+@pytest.mark.parametrize(
+    ("grader", "has_machine"),
+    [
+        (ScriptGrader(argv=("true",), placement=_GRADER_MACHINE, reward=ExitCodeReward(), judge=_JUDGE), True),
+        (
+            VerifyitGrader(
+                mode="judge",
+                parameters={"model": "judge", "rubric": "checklist", "criteria": ["Is it right?"]},
+                placement=_GRADER_MACHINE,
+            ),
+            False,
+        ),
+    ],
+    ids=("script", "verifyit"),
+)
+def test_only_a_script_judge_gets_a_verifier_machine(grader, has_machine):
+    config = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)
+    row = {TASK_SPEC_COLUMN: text_task().model_copy(update={"grader": grader}).model_dump_json()}
+
+    prompt = dataset_tasks._canonical_task_prompt(row, 0, environment_configs=config)
+    spec = TaskRolloutSpec.from_artifact(prompt[TASK_ROLLOUT_COLUMN])
+    assert (spec.verifier_machine is not None) is has_machine
 
 
 @pytest.mark.parametrize(
