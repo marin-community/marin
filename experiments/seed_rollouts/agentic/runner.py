@@ -268,6 +268,12 @@ def main() -> None:
     parser.add_argument("--stream", type=int, required=True, help="This runner's slot in its teacher's placement.")
     parser.add_argument("--max-shards", type=int, default=None, help="Stop after this many shards.")
     parser.add_argument(
+        "--revisit-passes",
+        type=int,
+        default=2,
+        help="Extra passes over shards that finished with tasks still pending on infrastructure.",
+    )
+    parser.add_argument(
         "--stop-after-empty",
         type=int,
         default=2,
@@ -290,36 +296,19 @@ def main() -> None:
         sum(len(row.shard.task_keys) for row in queue),
     )
     endpoint = resolve_endpoint(arguments.endpoint, arguments.wait_endpoint)
+    pending: list[QueueRow] = []
     empty = 0
     for queue_row in queue:
-        shard = queue_row.shard
-        if shard.sandbox_org not in SANDBOX_ORG_KEYS:
-            raise ValueError(f"Shard {shard.shard_id} names no sandbox account")
-        write_ledger(
-            arguments.out_root,
-            {
-                "shard_id": shard.shard_id,
-                "teacher": shard.teacher,
-                "region": shard.region,
-                "root": current_root(),
-                "state": "running",
-                "rows_written": None,
-                "failures": None,
-            },
-        )
-        entry = run_one(
+        entry = run_shard_row(
             queue_row,
             teacher=teacher,
-            org=shard.sandbox_org,
             concurrency=arguments.concurrency,
             endpoint_name=arguments.endpoint,
-            corpus_root=f"{arguments.out_root}/corpora",
-            archive_root=f"{arguments.out_root}/archives",
-            rollout_parquet=f"{arguments.out_root}/rollouts/{shard.shard_id}.parquet",
+            out_root=arguments.out_root,
             endpoint=endpoint,
         )
-        write_ledger(arguments.out_root, entry)
-        print(json.dumps(entry, sort_keys=True), flush=True)
+        if entry["state"] != "complete":
+            pending.append(queue_row)
         empty = 0 if entry["rows_written"] else empty + 1
         if empty >= arguments.stop_after_empty:
             logger.error(
@@ -328,6 +317,73 @@ def main() -> None:
                 empty,
             )
             return
+    # A task whose attempt failed on infrastructure (a quota rejection during a restart, a lost sandbox)
+    # stays pending, so give those shards one more pass rather than leaving gaps in the pass.
+    for attempt in range(arguments.revisit_passes):
+        if not pending:
+            return
+        logger.info("%s: revisiting %d incomplete shards", arguments.endpoint, len(pending))
+        progressed = 0
+        still: list[QueueRow] = []
+        for queue_row in pending:
+            entry = run_shard_row(
+                queue_row,
+                teacher=teacher,
+                concurrency=arguments.concurrency,
+                endpoint_name=arguments.endpoint,
+                out_root=arguments.out_root,
+                endpoint=endpoint,
+            )
+            if entry["state"] != "complete":
+                still.append(queue_row)
+            progressed += int(entry["rows_written"] or 0)
+        logger.info(
+            "%s: revisit %d left %d incomplete and wrote %d rows", arguments.endpoint, attempt, len(still), progressed
+        )
+        pending = still
+        if not progressed:
+            return
+
+
+def run_shard_row(
+    queue_row: QueueRow,
+    *,
+    teacher: Teacher,
+    concurrency: int,
+    endpoint_name: str,
+    out_root: str,
+    endpoint: str,
+) -> dict[str, Any]:
+    """Record a shard as running, run it, and record what it produced."""
+    shard = queue_row.shard
+    if shard.sandbox_org not in SANDBOX_ORG_KEYS:
+        raise ValueError(f"Shard {shard.shard_id} names no sandbox account")
+    write_ledger(
+        out_root,
+        {
+            "shard_id": shard.shard_id,
+            "teacher": shard.teacher,
+            "region": shard.region,
+            "root": current_root(),
+            "state": "running",
+            "rows_written": None,
+            "failures": None,
+        },
+    )
+    entry = run_one(
+        queue_row,
+        teacher=teacher,
+        org=shard.sandbox_org,
+        concurrency=concurrency,
+        endpoint_name=endpoint_name,
+        corpus_root=f"{out_root}/corpora",
+        archive_root=f"{out_root}/archives",
+        rollout_parquet=f"{out_root}/rollouts/{shard.shard_id}.parquet",
+        endpoint=endpoint,
+    )
+    write_ledger(out_root, entry)
+    print(json.dumps(entry, sort_keys=True), flush=True)
+    return entry
 
 
 if __name__ == "__main__":
