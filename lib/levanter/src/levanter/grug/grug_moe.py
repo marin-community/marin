@@ -15,6 +15,7 @@ Implementation overview:
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import cast
 
@@ -374,17 +375,51 @@ class QBRoutedMoE(eqx.Module):
         return routed, router_stats
 
 
-def validate_ragged_transport_options(
-    implementation: MoeImplementation | None,
-    *,
-    shadow_experts: ShadowExperts | None,
-    overflow_rounds: OverflowRounds | None,
-) -> None:
-    """Validate ragged transport settings that are independent of the mesh."""
-    if overflow_rounds is not None and implementation != "ragged_all_to_all":
-        raise ValueError(f"overflow_rounds requires ragged_all_to_all, got {implementation!r}")
-    if shadow_experts is not None and implementation != "ragged_all_to_all":
-        raise ValueError(f"shadow_experts requires ragged_all_to_all, got {implementation!r}")
+@dataclass(frozen=True, kw_only=True)
+class MoeDispatchConfig:
+    """Static execution settings shared by expert weights and functional MoE calls.
+
+    The default backend is `ring_gather_combine` on GPUs and `ring` elsewhere.
+    Without an expert axis of size two or more, EP backends fall back to local `scatter`.
+    Set `capacity_factor=None` for mesh-dependent dropless capacity on backends that support it.
+
+    `pooled_transport_capacity_factor` limits sends per destination pool for
+    `fixed_pooled_wave_all_to_all` or per destination shard for `ring_filtered`.
+    `num_expert_waves` sets the wave count for the pooled backend.
+    `expert_chunks` splits the local `sonic_cute` expert bank into equal chunks.
+
+    `combine_in_fp32` weights and sums expert outputs in float32, including the ring
+    psum-scatter, then casts once to the input dtype. The ring and local scatter paths
+    support it.
+
+    On `ragged_all_to_all`, `shadow_experts` computes the busiest experts on each
+    shard outside the transport capacity. `overflow_rounds` carries excess assignments
+    in additional rounds sized by `OverflowRounds.rows_per_token`.
+    """
+
+    implementation: MoeImplementation | None = None
+    capacity_factor: float | None = _DEFAULT_EP_CAPACITY_FACTOR
+    pooled_transport_capacity_factor: float | None = None
+    expert_chunks: int = 1
+    num_expert_waves: int = 1
+    combine_in_fp32: bool = False
+    shadow_experts: ShadowExperts | None = None
+    overflow_rounds: OverflowRounds | None = None
+
+    def __post_init__(self) -> None:
+        validate_moe_implementation(self.implementation)
+        if self.overflow_rounds is not None and self.implementation != "ragged_all_to_all":
+            raise ValueError(f"overflow_rounds requires ragged_all_to_all, got {self.implementation!r}")
+        if self.shadow_experts is not None and self.implementation != "ragged_all_to_all":
+            raise ValueError(f"shadow_experts requires ragged_all_to_all, got {self.implementation!r}")
+
+    def validate_transport_capacity(self) -> None:
+        """Check the sender capacity when planning expert-parallel execution."""
+        if (
+            self.implementation in _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS
+            and self.pooled_transport_capacity_factor is None
+        ):
+            raise ValueError(f"{self.implementation} requires pooled_transport_capacity_factor")
 
 
 class MoEExpertMlp(eqx.Module):
@@ -393,15 +428,8 @@ class MoEExpertMlp(eqx.Module):
     w_gate: jax.Array
     w_up: jax.Array
     w_down: jax.Array
-    implementation: MoeImplementation = eqx.field(static=True)
     activation: MoeActivation = eqx.field(static=True)
-    capacity_factor: float | None = eqx.field(static=True)
-    pooled_transport_capacity_factor: float | None = eqx.field(static=True, default=None)
-    expert_chunks: int = eqx.field(static=True, default=1)
-    num_expert_waves: int = eqx.field(static=True, default=1)
-    combine_in_fp32: bool = eqx.field(static=True, default=False)
-    shadow_experts: ShadowExperts | None = eqx.field(static=True, default=None)
-    overflow_rounds: OverflowRounds | None = eqx.field(static=True, default=None)
+    dispatch: MoeDispatchConfig = eqx.field(static=True)
 
     @staticmethod
     def init(
@@ -412,18 +440,12 @@ class MoEExpertMlp(eqx.Module):
         initializer_std: float,
         key: jax.Array,
         gate_up_initializer_std: float | None = None,
-        implementation: MoeImplementation | str | None = None,
         activation: MoeActivation = ActivationFunctionEnum.silu,
-        capacity_factor: float | None = _DEFAULT_EP_CAPACITY_FACTOR,
-        pooled_transport_capacity_factor: float | None = None,
-        expert_chunks: int = 1,
-        num_expert_waves: int = 1,
-        combine_in_fp32: bool = False,
-        shadow_experts: ShadowExperts | None = None,
-        overflow_rounds: OverflowRounds | None = None,
+        dispatch: MoeDispatchConfig = MoeDispatchConfig(),
         pspecs: MoEExpertMlpPspecs = MoEExpertMlpPspecs(),
     ) -> "MoEExpertMlp":
-        resolved_implementation = resolve_moe_implementation(implementation)
+        if dispatch.implementation is None:
+            dispatch = replace(dispatch, implementation=resolve_moe_implementation(None))
         k_gate, k_up, k_down = jax.random.split(key, 3)
         # `w_gate`/`w_up` contract over `hidden_dim`, so their fan-in moves when the experts run
         # in a latent space; `w_down` contracts over `intermediate_dim` and is unaffected.
@@ -432,15 +454,8 @@ class MoEExpertMlp(eqx.Module):
             w_gate=_init_weight(k_gate, (num_experts, hidden_dim, intermediate_dim), gate_up_std, pspecs.w_gate_up),
             w_up=_init_weight(k_up, (num_experts, hidden_dim, intermediate_dim), gate_up_std, pspecs.w_gate_up),
             w_down=_init_weight(k_down, (num_experts, intermediate_dim, hidden_dim), initializer_std, pspecs.w_down),
-            implementation=resolved_implementation,
             activation=activation,
-            capacity_factor=capacity_factor,
-            pooled_transport_capacity_factor=pooled_transport_capacity_factor,
-            expert_chunks=expert_chunks,
-            num_expert_waves=num_expert_waves,
-            combine_in_fp32=combine_in_fp32,
-            shadow_experts=shadow_experts,
-            overflow_rounds=overflow_rounds,
+            dispatch=dispatch,
         )
 
     @named_call
@@ -463,16 +478,9 @@ class MoEExpertMlp(eqx.Module):
             self.w_down,
             token_valid=token_valid,
             activation=self.activation,
-            implementation=self.implementation,
+            dispatch=self.dispatch,
             mesh=mesh,
-            capacity_factor=self.capacity_factor,
-            pooled_transport_capacity_factor=self.pooled_transport_capacity_factor,
             report_capacity_overflow=report_capacity_overflow,
-            expert_chunks=self.expert_chunks,
-            num_expert_waves=self.num_expert_waves,
-            combine_in_fp32=self.combine_in_fp32,
-            shadow_experts=self.shadow_experts,
-            overflow_rounds=self.overflow_rounds,
         )
 
 
@@ -486,16 +494,9 @@ def moe_mlp(
     *,
     token_valid: Bool[Array, "T"] | None = None,
     activation: MoeActivation = ActivationFunctionEnum.silu,
-    implementation: MoeImplementation | str | None = None,
+    dispatch: MoeDispatchConfig = MoeDispatchConfig(),
     mesh: jax.sharding.Mesh | jax.sharding.AbstractMesh | None = None,
-    capacity_factor: float | None = _DEFAULT_EP_CAPACITY_FACTOR,
-    pooled_transport_capacity_factor: float | None = None,
     report_capacity_overflow: bool = False,
-    expert_chunks: int = 1,
-    num_expert_waves: int = 1,
-    combine_in_fp32: bool = False,
-    shadow_experts: ShadowExperts | None = None,
-    overflow_rounds: OverflowRounds | None = None,
 ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
     """Functional routed MoE MLP core used by Grug modules and benchmarks.
 
@@ -506,14 +507,9 @@ def moe_mlp(
     `token_valid` excludes invalid positions from dispatch, capacity accounting,
     and expert gradients. Omitted validity treats every token as valid.
 
-    `implementation=None` picks `ring_gather_combine` on GPUs and `ring` on other backends. Expert-parallel
-    implementations such as these run only on an expert axis of size two or more. Without one they fall back to the
-    local `scatter` path, so a single-device call never reaches them.
+    `dispatch` selects the backend, capacity limits and combine precision.
 
-    `capacity_factor=None` selects dropless capacity from the EP backend and the active mesh.
-    Backends with a separately configured transport cap still require explicit capacity settings.
-
-    With `implementation="ragged_all_to_all"` on an expert axis of size two or
+    With `dispatch.implementation="ragged_all_to_all"` on an expert axis of size two or
     more, SiLU experts with bfloat16 or float32 tokens on an SM100 GPU with
     QuACK installed take the combine-weight gradient on the expert side, from
     the expert MLP's own backward, so the backward keeps neither the expert
@@ -527,29 +523,9 @@ def moe_mlp(
 
     Set `report_capacity_overflow=True` to also return sender and receiver
     capacity drops plus padding-skipped assignment counts.
-
-    `expert_chunks` applies only to the local `sonic_cute` FSDP path. Values
-    greater than one split the expert bank into equal, statically sized chunks.
-
-    `pooled_transport_capacity_factor` sets the sender capacity for each
-    destination pool (`fixed_pooled_wave_all_to_all`) or destination shard
-    (`ring_filtered`). `num_expert_waves` sets the static wave count for the
-    fixed pooled-wave implementation.
-
-    `combine_in_fp32=True` weights and sums the expert outputs in float32 (float32 combine weights, and on the
-    ring paths a float32 psum-scatter), casting to `x`'s dtype once at the end. Only the `ring`,
-    `ring_gather_combine` and local `scatter` paths support it. Off, they cast the weights to `x`'s dtype first.
-
-    `shadow_experts` computes each expert-parallel group's most-loaded experts on every shard of the
-    group, outside the transport and its capacity (`ShadowExperts`). It requires `ragged_all_to_all` on an
-    expert axis of size two or more; callers that leave expert parallelism must clear it.
-
-    `overflow_rounds` requires `ragged_all_to_all` and transports all remaining assignments in
-    additional rounds. `OverflowRounds()` reserves one row per token, with a minimum of one
-    row per local expert. `OverflowRounds(rows_per_token=4)` reserves four rows per token.
-    When reporting dispatch counts, `overflow_round_count` is shared by all expert-parallel groups.
+    With overflow rounds enabled, the round count is shared by all expert-parallel groups.
     """
-    resolved_implementation = resolve_moe_implementation(implementation)
+    resolved_implementation = resolve_moe_implementation(dispatch.implementation)
 
     if mesh is None:
         mesh = _current_mesh()
@@ -573,7 +549,7 @@ def moe_mlp(
             f"selected_experts/combine_weights token dim ({selected_experts.shape[0]}) must match x token "
             f"dim ({x.shape[0]})"
         )
-    if combine_in_fp32:
+    if dispatch.combine_in_fp32:
         combine_weights = combine_weights.astype(jnp.float32)
     if token_valid is None:
         token_valid = jnp.ones((x.shape[0],), dtype=jnp.bool_)
@@ -601,14 +577,12 @@ def moe_mlp(
     has_expert_axis = _mesh_has_axis(mesh, "expert")
     expert_axis_size = _mesh_axis_size(mesh, "expert")
     expert_parallel = mesh is not None and not mesh.empty and has_expert_axis and expert_axis_size > 1
-    if combine_in_fp32 and expert_parallel and resolved_implementation not in ("ring", "ring_gather_combine"):
+    if dispatch.combine_in_fp32 and expert_parallel and resolved_implementation not in ("ring", "ring_gather_combine"):
         raise ValueError(
             "combine_in_fp32 with expert parallelism is implemented only for ring and ring_gather_combine; "
             f"got implementation={resolved_implementation!r}"
         )
-    validate_ragged_transport_options(
-        resolved_implementation, shadow_experts=shadow_experts, overflow_rounds=overflow_rounds
-    )
+    shadow_experts = dispatch.shadow_experts
     if shadow_experts is not None:
         if not expert_parallel:
             raise ValueError(f"shadow_experts requires an expert axis of size two or more, got {expert_axis_size}")
@@ -626,8 +600,8 @@ def moe_mlp(
             activation_fn=activation_fn,
             num_experts=num_experts,
             implementation=resolved_implementation,
-            expert_chunks=expert_chunks,
-            combine_in_fp32=combine_in_fp32,
+            expert_chunks=dispatch.expert_chunks,
+            combine_in_fp32=dispatch.combine_in_fp32,
         )
         if report_capacity_overflow:
             return out, dispatch_counts(
@@ -646,7 +620,7 @@ def moe_mlp(
             raise ValueError(
                 f"expert-parallel moe_mlp needs the token dim sharded over 'expert'; got token spec {token_spec}"
             )
-        if expert_chunks != 1:
+        if dispatch.expert_chunks != 1:
             raise ValueError("expert_chunks must be 1 when expert parallelism is active")
         if resolved_implementation not in _EP_MOE_IMPLEMENTATIONS:
             raise ValueError(
@@ -656,12 +630,8 @@ def moe_mlp(
             )
         if num_experts % expert_axis_size != 0:
             raise ValueError(f"num_experts={num_experts} must be divisible by expert axis size={expert_axis_size}")
-        if (
-            resolved_implementation in _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS
-            and pooled_transport_capacity_factor is None
-        ):
-            raise ValueError(f"{resolved_implementation} requires pooled_transport_capacity_factor")
-
+        dispatch.validate_transport_capacity()
+        capacity_factor = dispatch.capacity_factor
         if capacity_factor is None:
             if resolved_implementation in ("ring", "ring_gather_combine"):
                 capacity_factor = float(expert_axis_size)
@@ -682,30 +652,30 @@ def moe_mlp(
             shard_local_fn = partial(
                 _moe_mlp_ep_ring_local,
                 make_dispatch_combine=_scatter_add_dispatch_combine,
-                combine_in_fp32=combine_in_fp32,
+                combine_in_fp32=dispatch.combine_in_fp32,
             )
         elif resolved_implementation == "ring_gather_combine":
             shard_local_fn = partial(
                 _moe_mlp_ep_ring_local,
                 make_dispatch_combine=_gather_dispatch_combine,
-                combine_in_fp32=combine_in_fp32,
+                combine_in_fp32=dispatch.combine_in_fp32,
             )
         elif resolved_implementation == "ring_filtered":
             shard_local_fn = partial(
                 _moe_mlp_ep_ring_filtered_local,
-                transport_capacity_factor=pooled_transport_capacity_factor,
+                transport_capacity_factor=dispatch.pooled_transport_capacity_factor,
             )
         elif resolved_implementation == "ragged_all_to_all":
             shard_local_fn = partial(
-                _moe_mlp_ep_ragged_a2a_local, shadow_experts=shadow_experts, overflow_rounds=overflow_rounds
+                _moe_mlp_ep_ragged_a2a_local, shadow_experts=shadow_experts, overflow_rounds=dispatch.overflow_rounds
             )
         elif resolved_implementation == "fixed_all_to_all":
             shard_local_fn = _moe_mlp_ep_fixed_a2a_local
         elif resolved_implementation == "fixed_pooled_wave_all_to_all":
             shard_local_fn = partial(
                 _moe_mlp_ep_fixed_pooled_wave_a2a_local,
-                transport_capacity_factor=pooled_transport_capacity_factor,
-                num_expert_waves=num_expert_waves,
+                transport_capacity_factor=dispatch.pooled_transport_capacity_factor,
+                num_expert_waves=dispatch.num_expert_waves,
             )
         elif resolved_implementation == "deepep":
             shard_local_fn = _moe_mlp_ep_deepep_local
@@ -744,7 +714,7 @@ def moe_mlp(
                 CapacityDrops(
                     sender_dropped=P(),
                     receiver_dropped=P(),
-                    overflow_round_count=P() if overflow_rounds is not None else None,
+                    overflow_round_count=P() if dispatch.overflow_rounds is not None else None,
                 ),
             ),
             check_vma=False,
@@ -762,7 +732,7 @@ def moe_mlp(
     selected_experts_spec = _value_spec_or_default(selected_experts, token_spec, replace_replicated=True)
     combine_weights_spec = _value_spec_or_default(combine_weights, token_spec, replace_replicated=True)
     token_valid_spec = _value_spec_or_default(token_valid, token_spec, replace_replicated=True)
-    if expert_chunks > 1 and resolved_implementation == "sonic_cute":
+    if dispatch.expert_chunks > 1 and resolved_implementation == "sonic_cute":
         # The chunked sonic_cute path all-gathers the hidden dim per expert-chunk over ``data``, so it
         # needs a real data axis; without one the local kernel hits an unbound-axis error.
         if not _mesh_has_axis(mesh, "data") or _mesh_axis_size(mesh, "data") <= 1:
@@ -800,8 +770,8 @@ def moe_mlp(
             activation_fn=activation_fn,
             num_experts=num_experts,
             implementation=resolved_implementation,
-            expert_chunks=expert_chunks,
-            combine_in_fp32=combine_in_fp32,
+            expert_chunks=dispatch.expert_chunks,
+            combine_in_fp32=dispatch.combine_in_fp32,
         )
         local_token_sharding_axes = _axis_names(x_spec[0])
         if report_capacity_overflow and local_token_sharding_axes:
@@ -834,6 +804,7 @@ __all__ = [
     "MOE_RECEIVER_DROPPED_ASSIGNMENTS_METRIC",
     "MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC",
     "MOE_VALID_ASSIGNMENTS_METRIC",
+    "MoeDispatchConfig",
     "MoeDispatchCounts",
     "MoeActivation",
     "MoEExpertMlp",
@@ -853,5 +824,4 @@ __all__ = [
     "resolve_moe_implementation",
     "split_moe_w13_output",
     "validate_moe_implementation",
-    "validate_ragged_transport_options",
 ]
