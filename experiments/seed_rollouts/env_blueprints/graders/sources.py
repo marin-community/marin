@@ -21,6 +21,7 @@ import logging
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -328,28 +329,44 @@ def server_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
     """Rows of a source whose parquet files are too heavy to download, read from the dataset server.
 
     A row's image column comes back as a URL, so this reads the identifier and the reference's own
-    measurement for every row of every per-family configuration without moving the drawings.
+    fields for every row of every per-family configuration without moving the drawings. Each
+    configuration's split is paged on its own worker: the server answers one page at a time and a
+    sequential scan of sixty splits takes most of an hour.
     """
     splits = json.loads(urllib.request.urlopen(f"{SERVER}/splits?dataset={rule.repo}", timeout=60).read())
-    configs = sorted({entry["config"] for entry in splits["splits"]} - {"all", "default"})
-    for config in configs:
-        for split in sorted({entry["split"] for entry in splits["splits"] if entry["config"] == config}):
-            offset = 0
-            while True:
-                query = f"dataset={rule.repo}&config={config}&split={split}&offset={offset}&length={SERVER_PAGE}"
-                url = f"{SERVER}/rows?{query}"
-                try:
-                    page = json.loads(urllib.request.urlopen(url, timeout=120).read())
-                except urllib.error.HTTPError as error:
-                    # A shard the server cannot page has no index; its rows stay ungradeable rather than
-                    # failing the whole source.
-                    logger.warning("%s %s/%s cannot be paged: %s", rule.source, config, split, error.code)
-                    break
-                for entry in page["rows"]:
-                    yield {field: entry["row"].get(field) for field in rule.reference_fields}
-                if len(page["rows"]) < SERVER_PAGE:
-                    break
-                offset += SERVER_PAGE
+    pairs = sorted(
+        {(entry["config"], entry["split"]) for entry in splits["splits"]} - {("all", "train"), ("all", "test")}
+    )
+
+    def page(offset: int, config: str, split: str) -> dict[str, Any] | None:
+        query = f"dataset={rule.repo}&config={config}&split={split}&offset={offset}&length={SERVER_PAGE}"
+        for attempt in range(2):
+            try:
+                return json.loads(urllib.request.urlopen(f"{SERVER}/rows?{query}", timeout=30).read())
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as error:
+                if attempt == 1:
+                    logger.warning("%s %s/%s page %d unreadable: %s", rule.source, config, split, offset, error)
+                    return None
+        return None
+
+    def walk(config: str, split: str) -> list[dict[str, Any]]:
+        kept: list[dict[str, Any]] = []
+        offset = 0
+        while True:
+            answer = page(offset, config, split)
+            if answer is None:
+                break
+            rows = answer["rows"]
+            for entry in rows:
+                kept.append({field: entry["row"].get(field) for field in rule.reference_fields})
+            if len(rows) < SERVER_PAGE:
+                break
+            offset += SERVER_PAGE
+        return kept
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for chunk in pool.map(lambda pair: walk(*pair), pairs):
+            yield from chunk
 
 
 def upstream_rows(rule: GradeRule) -> Iterator[dict[str, Any]]:
