@@ -21,7 +21,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 from typing import Any
 
 import pyarrow as pa
@@ -34,7 +33,6 @@ from experiments.seed_rollouts.ricardo_bindings.corpora import load_corpora
 from experiments.seed_rollouts.ricardo_bindings.match import (
     UpstreamTask,
     build_indexes,
-    extract_identifiers,
     match_upstream_task,
     normalized_text,
 )
@@ -101,9 +99,7 @@ def _user_text(value: Any) -> str:
             if isinstance(message, dict) and message.get("role") == "user"
         ).strip()
         if not text:
-            text = "\n\n".join(
-                str(message.get("content", "")) for message in value if isinstance(message, dict)
-            ).strip()
+            text = "\n\n".join(str(message.get("content", "")) for message in value if isinstance(message, dict)).strip()
         return text
     return str(value or "").strip()
 
@@ -173,9 +169,7 @@ def scan_upstream(
             if prompt_column is None:
                 raise ValueError(f"{name} has no prompt column: {schema_names}")
             optional = [
-                column
-                for column in ("benchmark", "id", "task_id", "trace_id", "record_type")
-                if column in schema_names
+                column for column in ("benchmark", "id", "task_id", "trace_id", "record_type") if column in schema_names
             ]
             columns = list(dict.fromkeys([prompt_column, *optional]))
             for batch in parquet.iter_batches(batch_size=4096, columns=columns):

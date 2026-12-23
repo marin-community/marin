@@ -16,9 +16,6 @@ WORD = re.compile(r"[a-z0-9_]+")
 TOKEN = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)+")
 GITHUB_URL = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
 OWNER_REPO = re.compile(r"([A-Za-z0-9_.-]+)__([A-Za-z0-9_.-]+)")
-PAPER_ID = re.compile(r"pb-([0-9]{4}_[0-9]{4,5})")
-TASK_SYNTH = re.compile(r"tasksynth-[A-Za-z0-9-]+")
-PR_NUMBER = re.compile(r"(?:-pr|-)([0-9]{2,})")
 
 STOPWORDS = frozenset(
     "the and for with from that this your you are into its their there these those have will"
@@ -79,7 +76,7 @@ class CorpusIndex:
     inverted: dict[str, set[int]] = field(default_factory=dict)
     norms: list[str] = field(default_factory=list)
 
-    def build(self) -> "CorpusIndex":
+    def build(self) -> CorpusIndex:
         self.norms = [normalized_text(task.prompt) for task in self.tasks]
         for position, task in enumerate(self.tasks):
             norm = self.norms[position]
@@ -199,7 +196,9 @@ class UpstreamTask:
         key = "trace" if record_type == "trace" else (record_type or "other")
         if key not in self.prompt_samples or len(user_text) > len(self.prompt_samples[key]):
             self.prompt_samples[key] = user_text
-        structured = extract_identifiers(row_id) | extract_identifiers(trace_id) | set(parse_task_repos(self.upstream_task_id))
+        structured = (
+            extract_identifiers(row_id) | extract_identifiers(trace_id) | set(parse_task_repos(self.upstream_task_id))
+        )
         self.structured_identifiers.update(structured)
         self.identifiers.update(structured)
         if full_text:
@@ -222,9 +221,7 @@ class UpstreamTask:
         return self.prompt_samples.get("trace") or max(self.prompt_samples.values(), key=len, default="")
 
 
-def match_upstream_task(
-    task: UpstreamTask, indexes: dict[str, CorpusIndex], corpus_names: list[str]
-) -> dict[str, Any]:
+def match_upstream_task(task: UpstreamTask, indexes: dict[str, CorpusIndex], corpus_names: list[str]) -> dict[str, Any]:
     prompt = task.best_prompt()
     repo_keys = tuple(sorted(set(parse_task_repos(task.upstream_task_id)) | task.repos))
     result: dict[str, Any] = {
