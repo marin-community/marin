@@ -16,9 +16,9 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 import yaml
 from finestore.rl.run_records import (
     AttemptRecord,
