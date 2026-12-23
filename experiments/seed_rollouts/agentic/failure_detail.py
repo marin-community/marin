@@ -25,6 +25,7 @@ def main() -> None:
     parser.add_argument("--root", required=True, help="The lane's data root.")
     parser.add_argument("--type", required=True, help="Only failures whose exception type is this.")
     parser.add_argument("--limit", type=int, default=1, help="How many records to print.")
+    parser.add_argument("--contains", default=None, help="Only failures whose text contains this.")
     arguments = parser.parse_args()
     configure_coreweave_s3()
     shown = 0
@@ -36,6 +37,8 @@ def main() -> None:
             blob = reader.read_blob(row["result_blob"])
             failure = (json.loads(blob).get("failure") or {}) if blob else {}
             if failure.get("exception_type") != arguments.type:
+                continue
+            if arguments.contains is not None and arguments.contains not in json.dumps(failure):
                 continue
             print(json.dumps({"task": row["task_id"], "failure": failure}, indent=1)[:6000])
             shown += 1
