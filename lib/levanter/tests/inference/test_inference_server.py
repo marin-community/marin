@@ -4,6 +4,7 @@
 import dataclasses
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import equinox as eqx
 import haliax as hax
@@ -91,6 +92,10 @@ def llama_model_config(local_gpt2_tokenizer_path):
 
 @pytest.fixture(scope="module")
 def generated_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer):
+    return _init_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer)
+
+
+def _init_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer):
     tokenizer = local_gpt2_tokenizer.with_chat_template(TEST_CHAT_TEMPLATE)
 
     with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
@@ -338,6 +343,7 @@ class _DeterministicCompletionScoringModel(eqx.Module):
 class _FakeCompletionContext:
     def __init__(self, max_seq_len: int = 4096):
         self.config = InferenceServerConfig(service=InferenceEngineConfig(max_seq_len=max_seq_len))
+        self.engine = SimpleNamespace(config=self.config.service)
         self.model = _DeterministicCompletionScoringModel()
         self.tokenizer = _OpenAITestTokenizer()
         self.submitted_requests = 0
@@ -836,6 +842,36 @@ def test_openai_rejects_stop_sequences_that_exceed_engine_capacity(test_client):
         json={"model": TEST_MODEL_NAME, "prompt": "A", "max_tokens": 1, "stop": stops},
     )
     assert response.status_code == 400
+
+
+def test_oversized_choices_do_not_interrupt_grpc_generation(
+    inference_server_config, trainer_config, llama_model_config, local_gpt2_tokenizer
+):
+    # CPU mesh tests can reset JAX's backend while the module-scoped model is still cached.
+    model, tokenizer = _init_model_and_tokenizer(trainer_config, llama_model_config, local_gpt2_tokenizer)
+    service = dataclasses.replace(inference_server_config.service, max_pages=3)
+    server = InferenceServer.create(dataclasses.replace(inference_server_config, service=service), model, tokenizer)
+    try:
+        with (
+            TestClient(server.app) as client,
+            grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
+        ):
+            stub = inference_pb2_grpc.InferenceStub(channel)
+            # A partial prompt page is private to each choice. Two choices need four pages.
+            request = inference_pb2.GenerateRequest(prompt_token_ids=[18, 7, 3], max_new_tokens=6, temperature=0)
+            active = stub.Generate.future(request, timeout=_GRPC_TEST_TIMEOUT)
+            response = client.post(
+                "/v1/completions",
+                json={"model": TEST_MODEL_NAME, "prompt": "A", "max_tokens": 8, "n": 2},
+            )
+            assert response.status_code == 400
+            request = inference_pb2.GenerateRequest(prompt_token_ids=[18, 7, 3], max_new_tokens=6, num_choices=2)
+            with pytest.raises(grpc.RpcError) as rejected:
+                stub.Generate(request, timeout=_GRPC_TEST_TIMEOUT)
+            assert rejected.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+            assert len(active.result().choices[0].token_ids) == 6
+    finally:
+        server.shutdown()
 
 
 def test_invalid_openai_prompt_does_not_fail_grpc_generation(test_client):
