@@ -1,0 +1,39 @@
+# run105 step-50 loop-judge-control: Mochi SFT step 400407 after 50 RL steps of the control arm.
+# Same architecture and serving layout as Mochi-SFT-step400407.yaml (TP1/DP16/EP16 over four 4x GB200
+# tasks); the weights are the step-50 checkpoint exported by each run's own export job to the 02a bucket.
+# Compare only against the initializer's mini run (pipeline-...-mini5-...), never the full policy.
+name: mochi-rl-loop-judge-control-step50
+location: s3://marin-us-east-02a/marin/users/benfeuer/checkpoints/mochi-rl/mochi-loop-judge-control-805ebafc4e-in-a45fbd4e/2026.11.25/exports/global_step_50/policy
+tokenizer: marin-community/marin-tokenizer-tools
+tokenizer_revision: 3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09  # gitleaks:allow (public Hugging Face commit SHA)
+apply_chat_template: true
+resource_hint:
+  gpu:
+    GB200: 4
+  cpu: 100
+  memory: 880g
+  disk: 1t
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 1
+  data_parallel_size: 16
+  gpu_memory_utilization: 0.9
+  max_model_len: 131072
+  max_num_batched_tokens: 2048
+  max_num_seqs: 64
+  tool_call_parser: hermes
+  reasoning_parser: grug
+  vllm_use_nccl_symm_mem: true
+  auto_overrides: false
+  vllm_extra_args:
+  - --enable-expert-parallel
+  - --model-loader-extra-config
+  - '{"distributed": true, "concurrency": 4, "memory_limit": 17179869184}'
+  - --compilation-config
+  - '{"cudagraph_mode": "FULL_AND_PIECEWISE", "splitting_ops": ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv"], "inductor_compile_config": {"enable_auto_functionalized_v2": false, "combo_kernels": true, "benchmark_combo_kernel": true}}'
+  - --default-chat-template-kwargs
+  - '{"enable_thinking": true}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true

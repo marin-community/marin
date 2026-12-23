@@ -1,0 +1,42 @@
+# Launch28 big Mochi v10, global_step_24: the terminal committed checkpoint of
+# /benfeuer/launch28-big-mochi-v10-20261221 (Big Mochi task selection launch28@2026.12.19.16718253,
+# 64 prompt groups x 8 samples, closure-compiler penalty from #115, MuonH with FP32 master offload).
+# The run was sealed after step 24 by user decision; the policy was exported by the run's own
+# export job (vendor/skyrl/cloud/iris/export_hf_checkpoint.py) from the native global_step_24
+# checkpoint. Serving matches Mochi-SFT-step400407: TP1/DP16/EP16 over four 4x GB200 tasks.
+# GB200 serving in 08a reads the 02a policy export directly, as the Launch27 lane did.
+name: mochi-launch28-step24
+location: s3://marin-us-east-02a/marin/users/benfeuer/checkpoints/mochi-rl/big-mochi-26066da83d-in-b2bf0967-resume-step-11/2026.11.25/exports/global_step_24/policy
+tokenizer: marin-community/marin-tokenizer-tools
+tokenizer_revision: 3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09  # gitleaks:allow (public Hugging Face commit SHA)
+apply_chat_template: true
+resource_hint:
+  gpu:
+    GB200: 4
+  cpu: 100
+  memory: 880g
+  disk: 1t
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 1
+  data_parallel_size: 16
+  gpu_memory_utilization: 0.9
+  max_model_len: 131072
+  max_num_batched_tokens: 2048
+  max_num_seqs: 64
+  tool_call_parser: hermes
+  reasoning_parser: grug
+  vllm_use_nccl_symm_mem: true
+  auto_overrides: false
+  vllm_extra_args:
+  - --enable-expert-parallel
+  - --model-loader-extra-config
+  - '{"distributed": true, "concurrency": 4, "memory_limit": 17179869184}'
+  - --compilation-config
+  - '{"cudagraph_mode": "FULL_AND_PIECEWISE", "splitting_ops": ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv"], "inductor_compile_config": {"enable_auto_functionalized_v2": false, "combo_kernels": true, "benchmark_combo_kernel": true}}'
+  - --default-chat-template-kwargs
+  - '{"enable_thinking": true}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true
