@@ -19,7 +19,7 @@ https://huggingface.co/datasets/timodonnell/pdbthink-rl/blob/7724388831f4fdeaa8b
 https://huggingface.co/datasets/timodonnell/pdbthink-rl/blob/7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74/release/audits/exclusion.json
 
 Use `pdbthink-rl` for all 19 groups in the training split, with catalog ID
-`timodonnell:pdbthink-rl/train`. Validation and test remain separate sources.
+`OpenAthena:pdbthink-rl/train`. Validation and test remain separate sources.
 
 Use `pdbthink-rl-train-mochi-sft-screened` to select the 11 question groups accepted by
 the Mochi-SFT sequential screening run, informally called the "30% threshold":
@@ -35,13 +35,13 @@ Print a conversion plan with:
     uv run python -m experiments.post_training.task_curation.driver --mode quick \
       --source pdbthink-rl-train-mochi-sft-screened --output-root /tmp/pdbthink-screened
 
-After FULL curation, select catalog ID `timodonnell:pdbthink-rl/train/mochi-sft-screened`
+After FULL curation, select catalog ID `OpenAthena:pdbthink-rl/train/mochi-sft-screened`
 in the experiment's task-set definition, where task quotas are configured. See
 `docs/references/task-curation.md#define-and-lock-a-task-set` for the build and lock
 workflow. The screened source must pass curation before building a training task set.
 
 All 19 groups are also available separately in each original split. For example,
-`pdbthink-rl-train-g01` has catalog ID `timodonnell:pdbthink-rl/train/G01`; replace
+`pdbthink-rl-train-g01` has catalog ID `OpenAthena:pdbthink-rl/train/G01`; replace
 `train` with `validation` or `test` for held-out sources. Choose one combined training
 source, or individual sources for per-group quotas, to avoid overlapping inputs in
 a task set. Each task retains its `family`,
@@ -253,7 +253,7 @@ def _source(
             grader=GRADER_PACKAGES,
         ),
         info=SourceInfo(
-            origin=SourceOrigin.TIMODONNELL,
+            origin=SourceOrigin.OPENATHENA,
             upstream_dataset=DATASET,
             upstream_name="PDBThink RL Coordinate Tasks",
             subset=f"{split}/{group}" if group else split,
