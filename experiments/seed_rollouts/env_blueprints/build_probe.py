@@ -90,7 +90,8 @@ async def probe(key: str, *, org: str) -> dict[str, Any]:
                 result = await machine.run(
                     Command(argv=("sh", "-lc", blueprint.check), user="root", timeout=CHECK_TIMEOUT)
                 )
-                report["check_exit"] = result.returncode
+                report["check_exit"] = result.exit_code
+                report["check_reason"] = str(result.reason)
                 report["check_stdout"] = result.stdout.decode(errors="replace")[-2000:]
                 report["check_stderr"] = result.stderr.decode(errors="replace")[-2000:]
             finally:
