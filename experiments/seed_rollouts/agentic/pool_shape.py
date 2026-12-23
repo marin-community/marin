@@ -10,6 +10,7 @@ one JSON report.
 """
 
 import json
+import re
 from collections import Counter
 
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -41,6 +42,39 @@ def machine_shape(environment: str | None) -> dict:
     }
 
 
+def image_registries(environment: str | None) -> tuple[str, ...]:
+    """The registry host of every image reference an environment names (its own, or its Dockerfile's FROM)."""
+    text = (environment or "").strip()
+    if not text:
+        return ()
+    references: list[str] = []
+    if text.startswith("{"):
+        document = json.loads(text)
+        if document.get("image"):
+            references.append(document["image"])
+        if document.get("dockerfile"):
+            references.extend(_from_references(document["dockerfile"]))
+    else:
+        references.extend(_from_references(text))
+    return tuple(sorted({_registry(reference) for reference in references}))
+
+
+def _from_references(dockerfile: str) -> list[str]:
+    """Every base image a Dockerfile names in a FROM line, ignoring build-stage aliases."""
+    found = []
+    for line in dockerfile.splitlines():
+        match = re.match(r"\s*FROM\s+(?:--\S+\s+)?(\S+)", line, re.IGNORECASE)
+        if match and match.group(1).lower() != "scratch" and not match.group(1).startswith("$"):
+            found.append(match.group(1))
+    return found
+
+
+def _registry(reference: str) -> str:
+    """The registry host of an image reference, defaulting to Docker Hub."""
+    head = reference.split("/", 1)[0]
+    return head if "." in head or ":" in head else "docker.io"
+
+
 def main() -> None:
     configure_coreweave_s3()
     held = {row["pool_task_key"] for row in parquet_rows(StoragePath(HELD), columns=("pool_task_key",))}
@@ -49,6 +83,8 @@ def main() -> None:
     over: Counter = Counter()
     by_harness: Counter = Counter()
     by_source_over: Counter = Counter()
+    registries: Counter = Counter()
+    by_source_registry: Counter = Counter()
     declared_disk_over = 0
     no_environment = 0
     for row in parquet_rows(StoragePath(POOL), columns=COLUMNS):
@@ -59,6 +95,9 @@ def main() -> None:
         shape = machine_shape(row["ENVIRONMENT"])
         shapes[(shape.get("kind"), shape.get("cpus"), shape.get("memory_mb"), shape.get("storage_mb"))] += 1
         by_harness[row["HARNESS"]] += 1
+        hosts = image_registries(row["ENVIRONMENT"])
+        registries[hosts] += 1
+        by_source_registry[(row["SOURCE"], hosts, row["HARNESS"])] += 1
         if row["POOL_TASK_KEY"] in held:
             over["held"] += 1
             continue
@@ -82,6 +121,11 @@ def main() -> None:
         "over_provider_maximum": dict(over),
         "sources_over_maximum": {f"{source} {kind}": count for (source, kind), count in by_source_over.most_common(25)},
         "declared_disk_over_cap": declared_disk_over,
+        "image_registries": {str(key): value for key, value in registries.most_common()},
+        "sources_by_registry": {
+            f"{source} {hosts} {harness}": count
+            for (source, hosts, harness), count in by_source_registry.most_common(40)
+        },
     }
     print(json.dumps(report, indent=1, sort_keys=True))
 
