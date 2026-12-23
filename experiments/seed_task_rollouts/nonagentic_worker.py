@@ -18,7 +18,6 @@ The lane's launcher, placement and ledger live in marin-logbooks,
 """
 
 import argparse
-import asyncio
 import json
 import logging
 import time
@@ -27,14 +26,10 @@ from datetime import UTC, datetime
 
 import pyarrow.parquet as pq
 from iris.client.client import iris_ctx
-from levanter.compat.hf_checkpoints import load_tokenizer
-from marin.evaluation.task_worker import episode_harnesses, execution_config, model_client
 from marin.rollouts import shards
 from marin.rollouts.evaluation import EvaluationRunConfig
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rolloutengine.chat import ChatModel
-from rolloutengine.completion import CompletionModel
 
 logger = logging.getLogger("seed-rollout-nonagentic")
 
@@ -74,7 +69,7 @@ def resolve_endpoint(name: str, wait_seconds: float) -> str:
 
 def shard_progress(shard: shards.ShardRow, rollout_parquet: str) -> tuple[int, int]:
     """Rows written for this shard and task keys that still need a rollout."""
-    written = shards.written_task_ids(rollout_parquet)
+    written = shards.written_task_keys(rollout_parquet)
     done = sum(1 for key in shard.task_keys if key in written)
     return done, len(shard.task_keys) - done
 
@@ -93,46 +88,6 @@ def shard_totals(rollout_parquet: str) -> dict[str, int]:
     }
 
 
-def execute_shard(
-    shard: shards.ShardRow,
-    *,
-    corpus_root: str,
-    archive_root: str,
-    rollout_parquet: str,
-    config: EvaluationRunConfig,
-    endpoint: str,
-    trust_remote_code: bool,
-) -> None:
-    """Run one shard against its served teacher.
-
-    This mirrors ``marin.rollouts.shards.execute_shard``, which pins ``trust_remote_code`` to False; a
-    teacher whose tokenizer ships custom code (Kimi's does) needs it loaded. The flag travels in the
-    slot's queue rather than the run config, which refuses fields the driver does not declare.
-    """
-    config = execution_config(config)
-    tokenizer = load_tokenizer(
-        config.model.tokenizer, revision=config.model.tokenizer_revision, trust_remote_code=trust_remote_code
-    )
-
-    async def run() -> None:
-        deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
-        async with model_client(endpoint, "unused", config.limits.model_turn_timeout) as client, deployment as machines:
-            await shards.run_shard(
-                shard,
-                corpus_root=corpus_root,
-                archive_root=archive_root,
-                rollout_parquet=rollout_parquet,
-                config=config,
-                model=ChatModel(client, config.model.name, max_tokens=None),
-                machines=machines,
-                harnesses=episode_harnesses(config, client),
-                completion_model=CompletionModel(client, config.model.name),
-                tokenizer=tokenizer,
-            )
-
-    asyncio.run(run())
-
-
 def run_shard_once(
     shard: shards.ShardRow,
     config: EvaluationRunConfig,
@@ -141,17 +96,16 @@ def run_shard_once(
     corpus_root: str,
     archive_root: str,
     rollout_root: str,
-    trust_remote_code: bool,
 ) -> str:
     rollout_parquet = str(StoragePath(rollout_root) / f"{shard.shard_id}.parquet")
-    execute_shard(
+    shards.execute_shard(
         shard,
         corpus_root=corpus_root,
         archive_root=archive_root,
         rollout_parquet=rollout_parquet,
         config=config,
         endpoint=endpoint,
-        trust_remote_code=trust_remote_code,
+        api_key="unused",
     )
     return rollout_parquet
 
@@ -230,7 +184,6 @@ def run_slot(
                 corpus_root=corpus_root,
                 archive_root=archive_root,
                 rollout_root=rollout_root,
-                trust_remote_code=bool(slot_queue.get("trust_remote_code", False)),
             )
         except Exception as error:
             logger.warning("shard %s failed: %s", shard_id, traceback.format_exc(limit=3))
