@@ -139,7 +139,7 @@ def _split_offsets(fs: Any) -> dict[str, tuple[int, int]]:
 
 
 def scan_upstream(
-    pool: dict[int, dict[str, Any]], fs: Any
+    pool: dict[int, dict[str, Any]], fs: Any, split_counts: dict[str, int]
 ) -> tuple[dict[tuple[str, str], UpstreamTask], list[dict[str, Any]], dict[str, Any]]:
     token = get_secret("HF_TOKEN")
     api = HfApi()
@@ -243,8 +243,11 @@ def scan_upstream(
         if local_seen != expected_rows:
             raise ValueError(f"{split}: scanned {local_seen} rows, expected {expected_rows}")
         scanned_target_rows += local_seen
-    if verified != len(pool):
-        raise ValueError(f"verified {verified} kept rows but the pool holds {len(pool)} Ricardo rows")
+    expected_target = sum(int(split_counts.get(split, 0)) for split in TARGET_SPLITS)
+    if verified != expected_target:
+        raise ValueError(f"verified {verified} kept rows but the 7 target splits hold {expected_target}")
+    if len(kept_rows) != expected_target:
+        raise ValueError(f"recorded {len(kept_rows)} kept rows but the 7 target splits hold {expected_target}")
     report = {
         "scanned_rows": scanned_target_rows,
         "verified_kept_rows": verified,
@@ -263,7 +266,7 @@ def main() -> None:
 
     fs, _ = filesystem_for(PREFIX)
     pool, split_counts = pool_kept_rows(fs)
-    tasks, kept_rows, scan_report = scan_upstream(pool, fs)
+    tasks, kept_rows, scan_report = scan_upstream(pool, fs, split_counts)
 
     corpora = load_corpora()
     indexes = build_indexes(corpora)
