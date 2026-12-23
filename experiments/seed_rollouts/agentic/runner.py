@@ -107,8 +107,13 @@ def read_queue(manifest: str, teacher: str, region: str, stream: int) -> list[Qu
     return queue
 
 
-def run_config(teacher: Teacher, *, org: str, concurrency: int) -> EvaluationRunConfig:
-    """The run's identity and limits for one teacher, one sandbox account and one replica's rate."""
+def run_config(teacher: Teacher, *, org: str, concurrency: int, backend: str = "daytona") -> EvaluationRunConfig:
+    """The run's identity and limits for one teacher, one sandbox account and one replica's rate.
+
+    ``backend`` selects where a task's machine runs: Daytona for the providers' managed sandboxes, or the
+    local bwrap backend on the runner's own CPU host for an image whose disk needs pass Daytona's 10 GB
+    cap (the Lean grader's Mathlib image does not fit in a Daytona sandbox).
+    """
     return EvaluationRunConfig(
         model=ModelIdentity(
             name=teacher.served_model,
@@ -141,15 +146,20 @@ def run_config(teacher: Teacher, *, org: str, concurrency: int) -> EvaluationRun
             verifier_timeout=None,
             cleanup_timeout=60,
         ),
-        deployment=ShellboxConfig(
-            order=(Backend.DAYTONA,),
-            options={Backend.DAYTONA: {"api_key_env": SANDBOX_ORG_KEYS[org], "image_build": "declarative"}},
+        deployment=(
+            ShellboxConfig(order=(Backend.LOCAL,))
+            if backend == "local"
+            else ShellboxConfig(
+                order=(Backend.DAYTONA,),
+                options={Backend.DAYTONA: {"api_key_env": SANDBOX_ORG_KEYS[org], "image_build": "declarative"}},
+            )
         ),
         task_machine=MachineRuntimeSpec(
             network=NetworkPolicy.DENY,
             cpus=SANDBOX_CPUS,
             memory_mb=SANDBOX_MEMORY_MB,
-            storage_mb=SANDBOX_DISK_MB,
+            # The local bwrap backend does not quota disk; Daytona caps it at the provider maximum.
+            storage_mb=None if backend == "local" else SANDBOX_DISK_MB,
             gpus=0,
             startup_timeout=900,
             cleanup_timeout=60,
@@ -231,10 +241,11 @@ def run_one(
     archive_root: str,
     rollout_parquet: str,
     endpoint: str,
+    backend: str = "daytona",
 ) -> dict[str, Any]:
     """Run one shard to its current end and report what it wrote."""
     shard = queue_row.shard
-    config = execution_config(run_config(teacher, org=org, concurrency=concurrency))
+    config = execution_config(run_config(teacher, org=org, concurrency=concurrency, backend=backend))
     tokenizer = load_tokenizer(
         config.model.tokenizer,
         revision=config.model.tokenizer_revision,
@@ -318,6 +329,12 @@ def main() -> None:
     )
     parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
     parser.add_argument(
+        "--backend",
+        default="daytona",
+        choices=("daytona", "local"),
+        help="Where a task's machine runs: a Daytona sandbox, or the runner host's local bwrap backend.",
+    )
+    parser.add_argument(
         "--start-delay",
         type=float,
         default=0.0,
@@ -352,6 +369,7 @@ def main() -> None:
             endpoint_name=arguments.endpoint,
             out_root=arguments.out_root,
             endpoint=endpoint,
+            backend=arguments.backend,
         )
         if entry["state"] != "complete":
             pending.append(queue_row)
@@ -379,6 +397,7 @@ def main() -> None:
                 endpoint_name=arguments.endpoint,
                 out_root=arguments.out_root,
                 endpoint=endpoint,
+                backend=arguments.backend,
             )
             if entry["state"] != "complete":
                 still.append(queue_row)
@@ -399,6 +418,7 @@ def run_shard_row(
     endpoint_name: str,
     out_root: str,
     endpoint: str,
+    backend: str = "daytona",
 ) -> dict[str, Any]:
     """Record a shard as running, run it, and record what it produced."""
     shard = queue_row.shard
@@ -426,6 +446,7 @@ def run_shard_row(
         archive_root=f"{out_root}/archives",
         rollout_parquet=f"{out_root}/rollouts/{shard.shard_id}.parquet",
         endpoint=endpoint,
+        backend=backend,
     )
     write_ledger(out_root, entry)
     print(json.dumps(entry, sort_keys=True), flush=True)

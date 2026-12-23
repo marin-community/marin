@@ -55,6 +55,9 @@ POOL_COLUMNS = [
     "ENVIRONMENT",
     "ENVIRONMENT_FILES",
     "WORKDIR",
+    "VERIFIER_RESOURCES",
+    "OUTPUT_PATHS",
+    "ANSWER_TYPE",
 ]
 DOCKERFILE_ENVIRONMENT = {
     "type": "dockerfile",
@@ -568,6 +571,44 @@ def test_main_reports_a_dry_run(tmp_path, monkeypatch, capsys):
     shards.main()
 
     assert json.loads(capsys.readouterr().out) == {"shard": "fixture-source-1", "tasks": 1, "written": 0, "pending": 1}
+
+
+def test_a_row_carries_its_verifier_resources_output_paths_and_answer_type(tmp_path):
+    verifier = [
+        {
+            "path": "config.json",
+            "source": {"kind": "inline_file", "content_base64": "eyJhIjogMX0="},
+        }
+    ]
+    row = pool_row("fixture:lean-1", environment=IMAGE_ENVIRONMENT, harness="pi", mode="agentic")
+    row.update(
+        {
+            "VERIFIER_RESOURCES": json.dumps(verifier),
+            "OUTPUT_PATHS": json.dumps(["/work/Main.lean"]),
+            "ANSWER_TYPE": "file",
+        }
+    )
+    pool = write_pool(
+        tmp_path / "pool.parquet",
+        [
+            {
+                **row,
+                "VERIFIER_RESOURCES": json.dumps(verifier),
+                "OUTPUT_PATHS": json.dumps(["/work/Main.lean"]),
+                "ANSWER_TYPE": "file",
+            }
+        ],
+    )
+    rows = shards.read_seed_rows(pool, ["fixture:lean-1"])
+    task = shards.seed_task_spec(
+        rows["fixture:lean-1"],
+        shard=shard(pool, ("fixture:lean-1",), agentic=True, harness="pi"),
+        source_row="s:0",
+    )
+
+    assert [resource.path for resource in task.resources.verifier] == ["config.json"]
+    assert task.output_paths == ("/work/Main.lean",)
+    assert task.answer_type is AnswerType.FILE
 
 
 def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):

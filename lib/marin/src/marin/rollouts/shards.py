@@ -453,10 +453,14 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
             else EnvironmentRequirements()
         ),
         resources=ResourceGroups(
-            worker=tuple(_inline_file(path, payload) for path, payload in sorted(uploaded.items()))
+            worker=tuple(_inline_file(path, payload) for path, payload in sorted(uploaded.items())),
+            verifier=tuple(
+                TaskResource.model_validate(resource) for resource in json.loads(row.get("VERIFIER_RESOURCES") or "[]")
+            ),
         ),
-        answer_type=AnswerType.TEXT,
+        answer_type=AnswerType(row.get("ANSWER_TYPE") or AnswerType.TEXT.value),
         answer_format=PlainText(),
+        output_paths=tuple(json.loads(row.get("OUTPUT_PATHS") or "[]")),
         grader=_row_grader(row["GRADER"]),
         tags=(SEED_TASK_TAG,),
         labels=labels,

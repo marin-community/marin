@@ -1,0 +1,166 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Bind a Lean proof row to the workspace grader #152 validated, with the row's own frozen contract.
+
+The environment and the grader are #152's (lean-snowball): the pinned OCI image
+``ghcr.io/marin-community/rollout-images@sha256:f6a9282e...`` (Lean v4.34.1, Mathlib, ``lean-verify``),
+the agent's ``/work`` workspace with a ``lean`` shim on ``PATH``, and ``lean_workspace_grade.py`` — which
+replays the submitted ``/work/Main.lean`` through ``lean_grade.py`` in the Lean kernel, including the
+#12511 prefix and axiom checks.
+
+Each pool row carries its own frozen contract (``prefix``, ``statement``, ``target``) in the verifier's
+``config.json`` and seeds ``/work/Main.lean`` with the same statement left as ``sorry``. The contract is
+read from the row's own task text, which the pool built from the upstream theorem; nothing is fetched at
+grade time.
+"""
+
+import base64
+import json
+import re
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from experiments.post_training.task_curation.datasets.lean.proofs import (
+    LEAN_KERNEL_IMAGE,
+    ImportRejection,
+    statement_contract,
+)
+
+HERE = Path(__file__).resolve().parent
+LEAN_REPO = Path(__file__).resolve().parents[3] / "experiments/post_training/task_curation/datasets/lean"
+LEAN_GRADE = LEAN_REPO / "lean_grade.py"
+LEAN_WORKSPACE_GRADE = LEAN_REPO / "lean_workspace_grade.py"
+SCORER_TIMEOUT = 480.0
+GRADER_MEMORY_MB = 8192
+MAIN_LEAN = "/work/Main.lean"
+INSTRUCTIONS = """Replace the `sorry` in `Main.lean` with a complete Lean 4 proof (Lean v4.34.1, Mathlib v4.34.1).
+
+Your working directory is `/work`.
+The fixed target file is `/work/Main.lean` (relative path `Main.lean`).
+Mathlib source files are installed at `/opt/lean/mathlib` (also linked at `/deps/mathlib`).
+The protected declaration is `{target}`. Its statement and all declarations above it must remain unchanged \
+when verified.
+{informal_block}
+Check your proof with `lean -j1 Main.lean` (you can search Mathlib under `/opt/lean/mathlib` or `/deps/mathlib` \
+and use scratch `.lean` files). Do not use `sorry`, `admit`, `native_decide`, or new axioms. Fix every compiler \
+error and any `sorry` warning before submitting with `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`."""
+AGENT_SETUP = (
+    "mkdir -p /work /tmp/lean-shims && "
+    "([ -e /deps/mathlib ] || (mkdir -p /deps && ln -s /opt/lean/mathlib /deps/mathlib)) 2>/dev/null || true && "
+    'printf \'#!/bin/sh\\nexport LEAN_PATH="${LEAN_PATH:-$(cat /opt/lean/lean-path)}"\\n'
+    'exec "$(cat /opt/lean/lean-bin)" "$@"\\n\' > /tmp/lean-shims/lean && '
+    "chmod 755 /tmp/lean-shims/lean"
+)
+AGENT_ENV = {"PATH": "/tmp/lean-shims:/opt/elan/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+FENCED = re.compile(r"```(?:lean4|lean)?\n(.*?)```", re.DOTALL)
+SIGNATURE = re.compile(r"`(theorem\s+.*?)`\s*$", re.DOTALL)
+DECLARATION = re.compile(r"^\s*(?:theorem|lemma)\s+([A-Za-z_][A-Za-z0-9_'.]*)", re.MULTILINE)
+MALFORMED_COMMENT = re.compile(r"--/")
+
+
+def lean_code(task: str) -> str | None:
+    """The Lean code block a Lean task carries: the inner block of a Goedel v3 signature, else the first."""
+    if "## Lean 4 Theorem Signature" in task:
+        after = task.split("## Lean 4 Theorem Signature", 1)[1]
+        blocks = FENCED.findall(after)
+        inner = [block for block in blocks if "theorem " in block and "must not be weakened" not in block]
+        return inner[0].strip() if inner else None
+    if "Lean 4 Theorem Signature:" in task:
+        found = SIGNATURE.search(task.strip())
+        return found.group(1).strip() if found else None
+    blocks = FENCED.findall(task)
+    return blocks[0].strip() if blocks else None
+
+
+def contract_of(source: str, task: str) -> dict[str, Any] | None:
+    """The frozen contract of one Lean row, from the theorem its task states."""
+    code = lean_code(task)
+    if code is None:
+        return None
+    # The Goedel-Lean transcripts close their docstring as ``--/``; Lean's docstring closes with ``-/``.
+    code = MALFORMED_COMMENT.sub("-/", code)
+    lines = code.splitlines()
+    # The declaration starts at the theorem, or at the docstring written directly above it, which the
+    # frozen statement keeps: ``statement_contract`` strips comments from the statement itself.
+    start = next(
+        (index for index, line in enumerate(lines) if line.strip().startswith(("theorem", "lemma", "/--"))),
+        None,
+    )
+    if start is None:
+        return None
+    prefix = "\n".join(lines[:start]).strip() or "import Mathlib"
+    if "import Mathlib" not in prefix:
+        prefix = f"import Mathlib\n{prefix}"
+    statement = "\n".join(lines[start:]).strip()
+    if not statement.rstrip().endswith("sorry"):
+        statement = f"{statement.rstrip()}\n  sorry" if statement.rstrip().endswith("by") else statement
+    found = DECLARATION.search(statement)
+    if found is None:
+        return None
+    target = found.group(1).split(".")[-1]
+    contract = statement_contract(prefix, statement, target)
+    if isinstance(contract, ImportRejection):
+        return None
+    return asdict(contract)
+
+
+def inline(name: str, payload: bytes) -> dict[str, Any]:
+    """An inline TaskResource for a verifier file."""
+    return {
+        "path": name,
+        "source": {"kind": "inline_file", "content_base64": base64.b64encode(payload).decode("ascii")},
+    }
+
+
+def lean_workspace_row(source: str, task: str) -> dict[str, Any] | None:
+    """The grader, environment, resources and prompt of one Lean row, or None when its theorem is unusable."""
+    contract = contract_of(source, task)
+    if contract is None:
+        return None
+    prefix, statement, target = contract["prefix"], contract["statement"], contract["target"]
+    initial = f"{prefix.rstrip()}\n\n{statement.rstrip()} by\n  sorry\n"
+    write_main = "printf '%s' '" + base64.b64encode(initial.encode()).decode("ascii") + "' | base64 -d > /work/Main.lean"
+    environment = {
+        "type": "image",
+        "image": LEAN_KERNEL_IMAGE,
+        "network": "deny",
+        "cpus": 4,
+        "memory_mb": GRADER_MEMORY_MB,
+        "working_directory": "/work",
+        "setup_commands": [AGENT_SETUP, write_main],
+        "environment_variables": AGENT_ENV,
+    }
+    grader = {
+        "kind": "script",
+        "argv": ["python3", "/tests/lean_workspace_grade.py"],
+        "cwd": "/",
+        "placement": {
+            "kind": "grader_machine",
+            "environment": {
+                "type": "image",
+                "image": LEAN_KERNEL_IMAGE,
+                "network": "deny",
+                "cpus": 4,
+                "memory_mb": GRADER_MEMORY_MB,
+            },
+        },
+        "answer_path": None,
+        "reward": {"kind": "stdout"},
+        "timeout": SCORER_TIMEOUT,
+    }
+    verifier = [
+        inline("lean_grade.py", LEAN_GRADE.read_bytes()),
+        inline("lean_workspace_grade.py", LEAN_WORKSPACE_GRADE.read_bytes()),
+        inline("config.json", json.dumps(contract, sort_keys=True).encode()),
+    ]
+    informal = INSTRUCTIONS.format(version="4.34.1", target=target, informal_block="")
+    return {
+        "grader": grader,
+        "environment": environment,
+        "verifier_resources": verifier,
+        "output_paths": [MAIN_LEAN],
+        "answer_type": "file",
+        "task": f"{task}\n\n{informal}",
+    }
