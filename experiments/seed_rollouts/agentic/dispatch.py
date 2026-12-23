@@ -99,6 +99,13 @@ def submit_arguments(teacher: str, slot: Slot, manifest: str, out_root: str) -> 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--teacher", action="append", help="Only these teachers; default every one.")
+    parser.add_argument(
+        "--skip",
+        action="append",
+        default=[],
+        metavar="TEACHER:STREAM",
+        help="Do not submit this stream; used while a smoke run owns it.",
+    )
     parser.add_argument("--manifest", default=MANIFEST, help="Dispatchable manifest parquet.")
     parser.add_argument("--out-root", default=OUT_ROOT, help="Root for rollouts, archives and the ledger.")
     parser.add_argument("--dry-run", action="store_true", help="Print the submissions without running them.")
@@ -108,6 +115,8 @@ def main() -> None:
         if arguments.teacher and teacher not in arguments.teacher:
             continue
         for slot in placement.slots:
+            if f"{teacher}:{slot.stream}" in arguments.skip:
+                continue
             command = submit_arguments(teacher, slot, arguments.manifest, arguments.out_root)
             if arguments.dry_run:
                 submitted.append({"teacher": teacher, "slot": slot.stream, "command": " ".join(command)})
