@@ -326,9 +326,8 @@ class NativePolicyRuntime:
 
     def checkpoint(self, method: str, payload: dict) -> dict:
         path = payload["ckpt_dir"]
-        run_id = self.settings["run_id"]
         if method == "save_checkpoint":
-            policy_id = self.policy_id if self.policy_id is not None else f"{run_id}:{self.version}"
+            policy_id = self.policy_id if self.policy_id is not None else f"{self.settings['run_id']}:{self.version}"
             save_checkpoint(
                 self.state,
                 int(self.state.step),
@@ -340,7 +339,7 @@ class NativePolicyRuntime:
             if metadata["source"] != self.source_identity:
                 raise ValueError("Policy checkpoint initializer identity differs from the active recipe")
             version = metadata["policy_version"]
-            policy_id = metadata.get("policy_id", f"{run_id}:{version}")
+            policy_id = metadata.get("policy_id")
             if not isinstance(policy_id, str) or not policy_id:
                 raise ValueError("Policy checkpoint contains an invalid policy ID")
             restored = load_checkpoint(

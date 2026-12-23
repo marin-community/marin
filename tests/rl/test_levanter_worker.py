@@ -5,6 +5,7 @@
 
 import concurrent.futures
 import copy
+import json
 import os
 import socket
 import sys
@@ -124,16 +125,10 @@ def _learner_processes(config, process_count):
             child.close()
 
 
-@pytest.mark.timeout(180)
-@pytest.mark.parametrize("process_count", [1, pytest.param(2, marks=pytest.mark.multidevice)])
-def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process_count):
-    initializer = tmp_path / "initializer"
-    initializer.mkdir()
-    _hf_initializer(initializer)
+def _worker_config(tmp_path, initializer, process_count):
     local_count = jax.local_device_count(backend="cpu")
     count = local_count * process_count
-    batch_size = count * 2
-    config = {
+    return {
         "runtime": {
             "mesh_axes": {"replica_dcn": 1, "replica": 1, "data": count, "expert": 1, "model": 1, "context": 1},
             "checkpoint_dir": str(tmp_path),
@@ -155,7 +150,7 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
         "seed": 41,
         "bf16": True,
         "num_training_steps": 3,
-        "mini_batch_size": batch_size,
+        "mini_batch_size": count * 2,
         "micro_batch_size_per_device": 1,
         "eps_clip_low": 0.2,
         "eps_clip_high": 0.2,
@@ -169,6 +164,35 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
             "weight_decay": 0.0,
         },
     }
+
+
+def test_native_learner_rejects_anonymous_checkpoint(tmp_path):
+    initializer = tmp_path / "initializer"
+    initializer.mkdir()
+    _hf_initializer(initializer)
+    config = _worker_config(tmp_path, initializer, process_count=1)
+    path = tmp_path / "checkpoint"
+    checkpoint = {"ckpt_dir": str(path)}
+    with _learner_processes(config, 1) as (children, _):
+        child = children[0]
+        child.request("save_checkpoint", checkpoint)
+        metadata_path = path / "metadata.json"
+        metadata = json.loads(metadata_path.read_text())
+        del metadata["policy_id"]
+        metadata_path.write_text(json.dumps(metadata))
+        with pytest.raises(RuntimeError, match="invalid policy ID"):
+            child.request("load_checkpoint", checkpoint)
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize("process_count", [1, pytest.param(2, marks=pytest.mark.multidevice)])
+def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process_count):
+    initializer = tmp_path / "initializer"
+    initializer.mkdir()
+    _hf_initializer(initializer)
+    config = _worker_config(tmp_path, initializer, process_count)
+    count = config["runtime"]["mesh_axes"]["data"]
+    batch_size = config["mini_batch_size"]
     tokens = np.tile(np.array([0, 2, 3, 4, 5, 6], dtype=np.int32), (batch_size, 1))
     arrays = {
         "tokens": tokens,
