@@ -41,15 +41,11 @@ class _InterleavedKvPageCache(PageCache):
     kv_pages: NamedArray
 
     def reset(self) -> Self:
-        """Return a reset version of this cache."""
         reset_pages = jnp.zeros_like(self.kv_pages.array)
         return dataclasses.replace(self, kv_pages=NamedArray(reset_pages, self.kv_pages.axes))
 
     def copy_page(self, src_page: int, dst_page: int) -> Self:
-        """Copy the entire contents of page ``src_page`` into ``dst_page``.
-
-        This is used when creating clones that should have an identical last partial page, but mapped to a fresh page.
-        """
+        """Give a cloned sequence its own copy of the final partial page."""
         pages = self.kv_pages.at[_PAGE_AXIS, dst_page].set(self.kv_pages[_PAGE_AXIS, src_page])
         return dataclasses.replace(self, kv_pages=pages)
 
