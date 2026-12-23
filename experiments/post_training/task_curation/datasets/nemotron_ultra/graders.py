@@ -28,6 +28,7 @@ from taskcompendium.convert.code import (
     python_reply,
     validate_code_cases,
 )
+from taskcompendium.convert.json_schema import rewrite_schema
 from taskcompendium.convert.nemotron_ultra import (
     PLACEHOLDER_FIELD,
     BlendRequest,
@@ -794,48 +795,10 @@ def convert_code(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     )
 
 
-SCHEMA_MAPPING_KEYWORDS = ("$defs", "definitions", "dependentSchemas", "patternProperties", "properties")
-SCHEMA_SEQUENCE_KEYWORDS = ("allOf", "anyOf", "oneOf", "prefixItems")
-SCHEMA_VALUE_KEYWORDS = (
-    "additionalItems",
-    "additionalProperties",
-    "contains",
-    "else",
-    "if",
-    "items",
-    "not",
-    "propertyNames",
-    "then",
-    "unevaluatedItems",
-    "unevaluatedProperties",
-)
-
-
-def _deduplicate_required_fields(value: Any) -> bool:
-    """Remove repeated JSON Schema ``required`` names and report whether any list changed."""
-    changed = False
-    if isinstance(value, dict):
-        required = value.get("required")
-        if isinstance(required, list) and all(isinstance(field, str) for field in required):
-            unique = list(dict.fromkeys(required))
-            if unique != required:
-                value["required"] = unique
-                changed = True
-        for keyword in SCHEMA_MAPPING_KEYWORDS:
-            child = value.get(keyword)
-            if isinstance(child, dict):
-                for schema in child.values():
-                    changed = _deduplicate_required_fields(schema) or changed
-        for keyword in SCHEMA_SEQUENCE_KEYWORDS:
-            child = value.get(keyword)
-            if isinstance(child, list):
-                for schema in child:
-                    changed = _deduplicate_required_fields(schema) or changed
-        for keyword in SCHEMA_VALUE_KEYWORDS:
-            child = value.get(keyword)
-            if isinstance(child, dict):
-                changed = _deduplicate_required_fields(child) or changed
-    return changed
+def _deduplicate_required_fields(node: dict) -> None:
+    required = node.get("required")
+    if isinstance(required, list) and all(isinstance(field, str) for field in required):
+        node["required"] = list(dict.fromkeys(required))
 
 
 def convert_structured_output(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -850,17 +813,17 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
     try:
         # The scorer's OpenAPI validator checks the fixed 2020-12 metaschema even when the row
         # declares another draft.
-        schema = json.loads(schema_str)
+        original = json.loads(schema_str)
     except json.JSONDecodeError as error:
         return source_defect("invalid_structured_schema", str(error))
-    repaired_required = _deduplicate_required_fields(schema)
+    schema = rewrite_schema(original, _deduplicate_required_fields)
     try:
         Draft202012Validator.check_schema(schema)
     except SchemaError as error:
         return source_defect("invalid_structured_schema", str(error))
     data = dict(row.data)
     changes = ()
-    if repaired_required:
+    if schema != original:
         data["schema_str"] = json.dumps(schema, ensure_ascii=False, sort_keys=True)
         changes = (
             NormalizationChange(
@@ -879,7 +842,7 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
             "missing_structured_tool_schema", "Typed terminal tool grading requires the public tool declaration"
         )
     if changes:
-        request = replace(request, changes=(*request.changes, *changes))
+        request = replace(request, changes=changes + request.changes)
     answer_type = AnswerType.NATIVE_ACTION if mode == "tool_call" else AnswerType.TEXT
     return _scored(row, request, STRUCTURED_OUTPUT_GRADE, context, answer_type=answer_type)
 

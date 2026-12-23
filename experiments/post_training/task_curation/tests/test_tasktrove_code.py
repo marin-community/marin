@@ -348,6 +348,23 @@ def test_structured_outputs_ask_for_the_answer_in_the_reply():
     assert [change.field for change in result.changes] == ["instruction"]
 
 
+def test_structured_outputs_preserve_keyword_named_properties_and_record_both_repairs():
+    schema = {
+        "type": "object",
+        "properties": {"required": {"type": "string"}},
+        "required": {"group": ["required"]},
+        "examples": [{"required": "Ada", "minimum": None}],
+    }
+    result = convert_row(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
+    assert isinstance(result, NormalizedTask)
+    repair, delivery = result.changes
+    assert repair.field == "schema"
+    assert json.loads(repair.original) == schema
+    assert json.loads(repair.replacement) == {**schema, "required": ["required"]}
+    assert delivery.field == "instruction"
+    assert delivery.replacement == result.task.context.events[0].content
+
+
 def test_structured_outputs_reject_a_required_field_the_schema_forbids():
     schema = {
         "type": "object",
