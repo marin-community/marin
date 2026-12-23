@@ -232,6 +232,11 @@ def run_one(
     except EvaluationInfrastructureError as error:
         # A shard that finished some tasks keeps them; the rest retry in a later shard.
         failure = error
+    except Exception as error:
+        # A shard whose first attempts all fail the same way raises out of the pass, and one teacher
+        # that cannot serve a harness at all must not take its whole queue down with it.
+        logger.exception("Shard %s raised out of its pass", shard.shard_id)
+        failure = error
     rows = written_rows(rollout_parquet)
     summary = shards.rollout_summary(rows)
     complete = len(rows) == len(shard.task_keys) and failure is None
@@ -262,6 +267,12 @@ def main() -> None:
     parser.add_argument("--out-root", required=True, help="Root for the shards' corpora, archives and ledger.")
     parser.add_argument("--stream", type=int, required=True, help="This runner's slot in its teacher's placement.")
     parser.add_argument("--max-shards", type=int, default=None, help="Stop after this many shards.")
+    parser.add_argument(
+        "--stop-after-empty",
+        type=int,
+        default=2,
+        help="Stop the stream after this many consecutive shards that write no rows.",
+    )
     parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
     arguments = parser.parse_args()
     configure_coreweave_s3()
@@ -279,6 +290,7 @@ def main() -> None:
         sum(len(row.shard.task_keys) for row in queue),
     )
     endpoint = resolve_endpoint(arguments.endpoint, arguments.wait_endpoint)
+    empty = 0
     for queue_row in queue:
         shard = queue_row.shard
         if shard.sandbox_org not in SANDBOX_ORG_KEYS:
@@ -308,6 +320,14 @@ def main() -> None:
         )
         write_ledger(arguments.out_root, entry)
         print(json.dumps(entry, sort_keys=True), flush=True)
+        empty = 0 if entry["rows_written"] else empty + 1
+        if empty >= arguments.stop_after_empty:
+            logger.error(
+                "%s: %d consecutive shards wrote nothing, so this stream stops instead of failing the queue",
+                arguments.endpoint,
+                empty,
+            )
+            return
 
 
 if __name__ == "__main__":
