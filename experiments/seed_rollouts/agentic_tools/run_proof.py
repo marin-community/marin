@@ -36,7 +36,6 @@ PREFIX = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222"
 DEFAULT_MANIFEST = f"{PREFIX}/agentic_tools/proof_manifest.parquet"
 DEFAULT_OUT = f"{PREFIX}/agentic_tools/proof_r1"
 TEACHER = "deepseek-v4.1-flash-1214"
-ENDPOINT_PREFIX = "/serve/teacher-deepseek"
 JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 
 
@@ -62,6 +61,7 @@ def main() -> None:
     parser.add_argument("--manifest", default=DEFAULT_MANIFEST)
     parser.add_argument("--out-root", default=DEFAULT_OUT)
     parser.add_argument("--teacher", default=TEACHER)
+    parser.add_argument("--region", default="cw-rno2a")
     parser.add_argument("--workers", type=int, default=5)
     parser.add_argument("--sources", nargs="*", default=(), help="Optional source names or substrings to run")
     args = parser.parse_args()
@@ -81,7 +81,8 @@ def main() -> None:
     )
     local_config = Path("/tmp/agentic_tools_proof_config.json")
     local_config.write_text(config.model_dump_json(indent=2))
-    solver_endpoint = _resolve_endpoint(ENDPOINT_PREFIX)
+    endpoint_prefix = teacher.endpoint_names(args.region)[0]
+    solver_endpoint = _resolve_endpoint(endpoint_prefix)
     env = dict(os.environ)
     env["EVALUATION_SOLVER_ENDPOINT"] = solver_endpoint
     env["EVALUATION_SOLVER_API_KEY"] = "not-required"
@@ -93,8 +94,10 @@ def main() -> None:
         shards = [row for row in shards if any(token in row.source for token in args.sources)]
     log.info("Running %d proof shards for %s at %s", len(shards), args.teacher, solver_endpoint)
 
+    out_root = StoragePath(args.out_root)
+
     def run_one(shard) -> dict:
-        out = f"{args.out_root}/{shard.shard_id}"
+        out = str(out_root / shard.shard_id)
         cmd = [
             sys.executable,
             "-m",
@@ -125,7 +128,7 @@ def main() -> None:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         outcomes = list(pool.map(run_one, shards))
-    StoragePath(f"{args.out_root}/proof_results.json").write_text(json.dumps(outcomes, indent=2, sort_keys=True))
+    (out_root / "proof_results.json").write_text(json.dumps(outcomes, indent=2, sort_keys=True))
     log.info("PROOF_DONE %s", outcomes)
 
 

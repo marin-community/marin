@@ -183,7 +183,7 @@ def _stringify(value: Any, max_chars: int = 120_000) -> str:
         return value.strip()
     try:
         text = json.dumps(value, ensure_ascii=False, indent=2)
-    except Exception:
+    except (TypeError, ValueError):
         text = str(value).strip()
     if len(text) > max_chars:
         text = text[:max_chars] + "\n...[truncated]"
@@ -195,9 +195,9 @@ def _render_messages(messages: Any, tools: Any = None) -> str:
         return ""
     parts: list[str] = []
     if tools:
-        t_str = _stringify(tools)
-        if t_str and t_str not in ("[]", "{}"):
-            parts.append(f"## Available Tools\n```json\n{t_str}\n```")
+        tools_text = _stringify(tools)
+        if tools_text and tools_text not in ("[]", "{}"):
+            parts.append(f"## Available Tools\n```json\n{tools_text}\n```")
     for message in messages:
         if not isinstance(message, dict):
             continue
@@ -836,10 +836,11 @@ def main() -> None:
                 }
             )
         manifest_table = pa.Table.from_pylist(manifest_rows)
+        proof_root = StoragePath(args.proof_root)
         manifest_local = tmp_dir / "proof_manifest.parquet"
         pq.write_table(manifest_table, manifest_local)
-        manifest_uri = f"{args.proof_root}/proof_manifest.parquet"
-        StoragePath(args.proof_root).mkdirs()
+        manifest_uri = str(proof_root / "proof_manifest.parquet")
+        proof_root.mkdirs()
         StoragePath(manifest_uri).write_bytes(manifest_local.read_bytes())
 
         proof_urls: list[str] = []
@@ -874,7 +875,7 @@ def main() -> None:
             "upstream_commit": UPSTREAM_COMMIT,
             "snapshot_root": SNAPSHOT_ROOT,
         }
-        StoragePath(f"{args.proof_root}/inventory.json").write_text(json.dumps(inventory, indent=2, sort_keys=True))
+        (proof_root / "inventory.json").write_text(json.dumps(inventory, indent=2, sort_keys=True))
         log.info("Inventory: %s", json.dumps(inventory))
 
 
