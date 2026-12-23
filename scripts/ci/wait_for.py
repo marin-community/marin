@@ -63,10 +63,17 @@ quoted token each) or stdin (one per line; ``#`` comments):
 Prints one JSON object naming the arm that fired and its payload. Exit ``0`` an arm
 fired, ``2`` --timeout elapsed, ``1`` error. Exit ``0`` means an arm fired, not that
 CI passed — read ``result.conclusion``.
+
+Many waits often run at once under one GitHub identity. The identity probe reads
+the GraphQL viewer, which has its own quota, and a request rejected by a primary
+or secondary rate limit is retried after the advertised delay instead of failing
+the wait. Each arm also starts at a random point inside the first interval, so a
+batch of waits does not poll in lockstep.
 """
 
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -110,6 +117,79 @@ _DURATION_UNITS = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 
 class GhError(RuntimeError):
     """A `gh` invocation failed (non-zero exit or unparseable output)."""
+
+
+class GhRateLimited(GhError):
+    """GitHub rejected a `gh` request under a primary or secondary rate limit.
+
+    The rejection comes from the shared identity rather than from the query, so
+    it is transient: waiting ``retry_after`` and polling again is the recovery.
+    """
+
+    def __init__(self, message: str, *, retry_after: float):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+# Secondary limits arrive as 403 with an explanatory message and often a
+# ``Retry-After`` header; a drained core quota reports 403 ``API rate limit
+# exceeded`` and a 429 surfaces as ``Too Many Requests``. None of these mean the
+# wait is broken, so every one of them is retried instead of counted as a
+# source failure.
+_RATE_LIMIT_STATUS_RE = re.compile(r"HTTP (?:403|429)\b")
+_RATE_LIMIT_PHRASES = ("rate limit", "rate-limit", "secondary limit", "abuse detection", "too many requests")
+_RETRY_AFTER_RE = re.compile(r"\bretry-after:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+_RATE_LIMIT_RESET_RE = re.compile(r"\bx-ratelimit-reset:\s*(\d+)", re.IGNORECASE)
+_RETRY_HINT_RE = re.compile(
+    r"\b(?:retry|try again|wait)\b[^.\n]{0,30}?\b(\d+(?:\.\d+)?)\s*(?:seconds?|secs?)\b", re.IGNORECASE
+)
+_RATE_LIMIT_DEFAULT_DELAY = 60.0
+_RATE_LIMIT_MAX_DELAY = 900.0
+_RATE_LIMIT_JITTER = 0.2
+
+
+def is_rate_limit_rejection(message: str) -> bool:
+    """Whether gh's error text reports a GitHub rate-limit rejection."""
+    if "HTTP 429" in message:
+        return True
+    if not _RATE_LIMIT_STATUS_RE.search(message):
+        return False
+    lowered = message.lower()
+    return any(phrase in lowered for phrase in _RATE_LIMIT_PHRASES)
+
+
+def rate_limit_delay(message: str, *, now: float) -> float:
+    """Seconds to wait before retrying a rejected request, as GitHub advertises it.
+
+    Prefer the transport's ``Retry-After``, then the epoch at which the quota
+    resets, then a delay stated in the message, and fall back to a conservative
+    default — a secondary limit clears within a minute far more often than not.
+    """
+    if header := _RETRY_AFTER_RE.search(message):
+        return _clamp_delay(float(header.group(1)))
+    if reset := _RATE_LIMIT_RESET_RE.search(message):
+        return _clamp_delay(max(1.0, float(reset.group(1)) - now))
+    if hint := _RETRY_HINT_RE.search(message):
+        return _clamp_delay(float(hint.group(1)))
+    return _RATE_LIMIT_DEFAULT_DELAY
+
+
+def _clamp_delay(delay: float) -> float:
+    """Keep a rate-limit delay inside the window one wait is willing to sleep through."""
+    return min(max(delay, 1.0), _RATE_LIMIT_MAX_DELAY)
+
+
+def _spread(delay: float) -> float:
+    """A delay plus a random offset in [0, delay*jitter), so lanes do not retry in lockstep."""
+    return delay + random.uniform(0.0, delay * _RATE_LIMIT_JITTER)
+
+
+def _gh_failure(args: list[str], *, returncode: int, stderr: str) -> GhError:
+    """The error a failed `gh` call raises: rate limits are transient, the rest are not."""
+    command = f"`gh {' '.join(args)}`"
+    if is_rate_limit_rejection(stderr):
+        return GhRateLimited(f"{command} rate limited: {stderr}", retry_after=rate_limit_delay(stderr, now=time.time()))
+    return GhError(f"{command} failed (exit {returncode}): {stderr}")
 
 
 class EventKind(StrEnum):
@@ -157,7 +237,7 @@ def parse_spec(line: str) -> EventSpec:
 def _gh(args: list[str], *, timeout: float = GH_TIMEOUT) -> str:
     proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
-        raise GhError(f"`gh {' '.join(args)}` failed (exit {proc.returncode}): {proc.stderr.strip()}")
+        raise _gh_failure(args, returncode=proc.returncode, stderr=proc.stderr.strip())
     return proc.stdout
 
 
@@ -181,10 +261,13 @@ def gh_pr_checks(pr: str, repo: str) -> list[dict]:
         text=True,
         timeout=GH_TIMEOUT,
     )
+    stderr = proc.stderr.strip()
     out = proc.stdout.strip()
     if not out:
-        if proc.returncode != 0 and not proc.stderr.strip().startswith(_GH_NO_CHECKS_PREFIX):
-            raise GhError(f"`gh pr checks {pr}` failed (exit {proc.returncode}): {proc.stderr.strip()}")
+        # A nonzero exit with populated rows only reports failing or pending checks;
+        # an empty body plus an unexpected message is a failed call.
+        if proc.returncode != 0 and not stderr.startswith(_GH_NO_CHECKS_PREFIX):
+            raise _gh_failure(["pr", "checks", pr], returncode=proc.returncode, stderr=stderr)
         return []
     try:
         return json.loads(out)
@@ -256,8 +339,18 @@ def resolve_repo(repo: str | None) -> str:
     return data["nameWithOwner"]  # pyrefly: ignore  # gh JSON shape
 
 
+# The REST ``/user`` endpoint shares the core bucket that every concurrent waiter
+# drains, and a drained bucket is indistinguishable from a bad credential. The
+# GraphQL viewer query has its own quota.
+_VIEWER_QUERY = "query { viewer { login } }"
+
+
 def authenticated_user() -> str:
-    return _gh(["api", "user", "--jq", ".login"]).strip()
+    """Return the login behind the current credential, over GraphQL."""
+    login = _gh(["api", "graphql", "-f", f"query={_VIEWER_QUERY}", "--jq", ".data.viewer.login"]).strip()
+    if not login:
+        raise GhError("`gh api graphql` returned no viewer login")
+    return login
 
 
 class PollResult(NamedTuple):
@@ -817,6 +910,7 @@ class _Armed:
     backoff: ExponentialBackoff
     due_at: float
     errors: int = 0
+    rate_limit_delay: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -846,6 +940,11 @@ def _timeout_result(sources: list[Source]) -> dict:
     }
 
 
+def _start_offset(initial: float) -> float:
+    """A random first-check offset in ``[0, initial)`` so concurrent waits do not poll in lockstep."""
+    return random.uniform(0.0, initial)
+
+
 def select_loop(sources: list[Source], *, deadline: float | None, backoff: BackoffConfig) -> dict:
     """Check each source on its own backoff and honor asynchronous source wakeups."""
     wakeup = Event()
@@ -853,7 +952,11 @@ def select_loop(sources: list[Source], *, deadline: float | None, backoff: Backo
         source._attach_wakeup(wakeup)
     now = time.monotonic()
     armed = [
-        _Armed(s, ExponentialBackoff(backoff.initial, backoff.maximum, backoff.factor, backoff.jitter), now)
+        _Armed(
+            s,
+            ExponentialBackoff(backoff.initial, backoff.maximum, backoff.factor, backoff.jitter),
+            now + _start_offset(backoff.initial),
+        )
         for s in sources
     ]
     while True:
@@ -871,6 +974,20 @@ def select_loop(sources: list[Source], *, deadline: float | None, backoff: Backo
             continue
         try:
             result = next_arm.source.check()
+        except GhRateLimited as exc:
+            # Every waiter shares one identity and one quota, so a rejection says
+            # nothing about this source. Back off, spread out from the other lanes,
+            # and stay armed instead of burning the source-error budget.
+            delay = exc.retry_after
+            if next_arm.rate_limit_delay:
+                delay = max(delay, next_arm.rate_limit_delay * backoff.factor)
+            next_arm.rate_limit_delay = _clamp_delay(delay)
+            click.echo(
+                f"[wait_for] {next_arm.source.label}: rate limited, retrying in {next_arm.rate_limit_delay:.0f}s: {exc}",
+                err=True,
+            )
+            next_arm.due_at = time.monotonic() + _spread(next_arm.rate_limit_delay)
+            continue
         except (GhError, OSError, subprocess.SubprocessError) as exc:
             next_arm.errors += 1
             click.echo(
@@ -881,6 +998,7 @@ def select_loop(sources: list[Source], *, deadline: float | None, backoff: Backo
             next_arm.due_at = time.monotonic() + next_arm.backoff.next_interval()
             continue
         next_arm.errors = 0
+        next_arm.rate_limit_delay = 0.0
         if result is not None:
             return {
                 "event": next_arm.source.kind,
@@ -904,6 +1022,26 @@ def read_specs(argv_specs: tuple[str, ...], *, use_stdin: bool | None) -> list[E
     if not raw:
         raise click.UsageError("no events given; pass specs as arguments or on stdin")
     return [parse_spec(s) for s in raw]
+
+
+def retry_rate_limited[T](call: Callable[[], T], *, backoff: BackoffConfig, deadline: float | None) -> T:
+    """Run a startup probe, waiting out GitHub rate-limit rejections.
+
+    Every concurrent waiter shares one identity, so a rejection at startup means
+    "too many waiters", not "bad credential". Wait as long as the caller's own
+    ``--timeout`` budget allows, then surface the rejection.
+    """
+    delay = 0.0
+    while True:
+        try:
+            return call()
+        except GhRateLimited as exc:
+            delay = _clamp_delay(max(exc.retry_after, delay * backoff.factor))
+            wait = _spread(delay)
+            if deadline is not None and time.monotonic() + wait >= deadline:
+                raise
+            click.echo(f"[wait_for] rate limited, retrying in {delay:.0f}s: {exc}", err=True)
+            time.sleep(wait)
 
 
 def _wait_for_iris_job(
@@ -934,7 +1072,11 @@ def _iris_job_waiter_from_job_info() -> Callable[[JobName], JobStatus]:
 )
 @click.option("--timeout", default=None, help="Overall deadline, e.g. 90, 30m, 4h. Default: wait indefinitely.")
 @click.option("--poll-timeout", default="120", help="Per-attempt timeout for `poll` commands.")
-@click.option("--initial-interval", default="10", help="First selector-polled source backoff interval.")
+@click.option(
+    "--initial-interval",
+    default="10",
+    help="First selector-polled source backoff interval; each arm first polls at a random point inside it.",
+)
 @click.option("--max-interval", default="120", help="Selector-polled source backoff ceiling.")
 @click.option("--factor", default=2.0, type=float, help="Selector-polled source backoff growth factor.")
 @click.option("--jitter", default=0.1, type=float, help="Selector-polled source backoff jitter fraction in [0, 1).")
@@ -977,10 +1119,26 @@ def main(
     needs_iris = any(s.kind is EventKind.IRIS_JOB for s in parsed)
 
     try:
-        resolved_repo = resolve_repo(repo) if needs_github else ""
+        deadline = None if timeout is None else time.monotonic() + parse_duration(timeout)
+        backoff = BackoffConfig(
+            initial=parse_duration(initial_interval),
+            maximum=parse_duration(max_interval),
+            factor=factor,
+            jitter=jitter,
+        )
+        resolved_repo = (
+            retry_rate_limited(lambda: resolve_repo(repo), backoff=backoff, deadline=deadline) if needs_github else ""
+        )
         ignored = set(ignore_authors)
         if needs_authors and not include_self:
-            ignored.add(authenticated_author(in_loom_session=bool(os.environ.get(_LOOM_SESSION_ENV))))
+            in_loom_session = bool(os.environ.get(_LOOM_SESSION_ENV))
+            ignored.add(
+                retry_rate_limited(
+                    lambda: authenticated_author(in_loom_session=in_loom_session),
+                    backoff=backoff,
+                    deadline=deadline,
+                )
+            )
         iris_job_waiter = _iris_job_waiter_from_job_info() if needs_iris else None
         sources = [
             build_source(
@@ -993,13 +1151,6 @@ def main(
             )
             for s in parsed
         ]
-        deadline = None if timeout is None else time.monotonic() + parse_duration(timeout)
-        backoff = BackoffConfig(
-            initial=parse_duration(initial_interval),
-            maximum=parse_duration(max_interval),
-            factor=factor,
-            jitter=jitter,
-        )
         result = select_loop(sources, deadline=deadline, backoff=backoff)
     except GhError as exc:
         raise click.ClickException(str(exc)) from exc
