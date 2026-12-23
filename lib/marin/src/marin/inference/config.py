@@ -13,7 +13,7 @@ import tomllib
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, JobTags, ResourceConfig, TpuConfig
 from iris.cluster.types import JobCategory
@@ -480,15 +480,22 @@ def levanter_data_parallel_size(num_chips: int, tensor_parallel_size: int, exper
     return data
 
 
+class LevanterCheckpointLoadMode(StrEnum):
+    STANDARD = "standard"
+    SNOWBALL_LAYERWISE = "snowball_layerwise"
+
+
 @dataclass(frozen=True)
 class LevanterEngineConfig:
     max_seqs: int = 16
     page_size: int = 128
     hbm_utilization: float = 0.8
     expert_parallel_size: int = DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE
-    checkpoint_load_mode: Literal["standard", "snowball_layerwise"] = "standard"
+    checkpoint_load_mode: LevanterCheckpointLoadMode = LevanterCheckpointLoadMode.STANDARD
 
     def __post_init__(self) -> None:
+        if self.checkpoint_load_mode not in LevanterCheckpointLoadMode:
+            raise ValueError(f"Unknown Levanter checkpoint load mode {self.checkpoint_load_mode!r}")
         if self.expert_parallel_size < 1:
             raise ValueError("expert_parallel_size must be positive")
         if self.max_seqs <= 0:

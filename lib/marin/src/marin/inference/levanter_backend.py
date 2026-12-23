@@ -26,6 +26,7 @@ from transformers import PreTrainedTokenizerBase
 from marin.inference.backend import ModelSpec
 from marin.inference.config import (
     DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
+    LevanterCheckpointLoadMode,
     LevanterEngineConfig,
     levanter_data_parallel_size,
 )
@@ -178,7 +179,7 @@ class LevanterBackend:
         )
 
         with trainer.use_device_mesh():
-            if self.config.checkpoint_load_mode == "snowball_layerwise":
+            if self.config.checkpoint_load_mode == LevanterCheckpointLoadMode.SNOWBALL_LAYERWISE:
                 if not isinstance(model_config, SnowballConfig):
                     raise ValueError("Layerwise serving load requires a Snowball checkpoint")
                 model = load_snowball_serving_model(
