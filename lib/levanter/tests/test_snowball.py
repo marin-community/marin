@@ -547,6 +547,17 @@ def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_
                 )
 
 
+def test_fixed_attention_rejects_document_bounds():
+    cfg = _tiny_config(shared_attention_implementation="fixed_schedule")
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
+        ids = _device_batched_ids(cfg.vocab_size, 8).array
+        lower = jnp.where(ids < 4, 0, 4)
+        mask = GrugAttentionMask.causal().with_fa4_bounds(lower, jnp.ones_like(ids, dtype=bool))
+        with pytest.raises(ValueError, match="custom bounds"):
+            model.transformer(ids, mask)
+
+
 def test_snowball_forward_shapes_and_finite():
     cfg = _tiny_config()
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
