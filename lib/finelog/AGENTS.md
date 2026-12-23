@@ -212,10 +212,14 @@ Regional forwarders also send `ReportRelayStatus` directly to the hub every 30
 seconds. The forwarding JWT determines the cluster identity, and each report is
 a complete namespace snapshot with visible, published, and settled positions.
 The hub keeps the latest report in memory, rejects stale report sequences, and
-uses its own clock to record publication and cursor progress. `ListRelayStatus`
-is the monitoring read surface. This heartbeat must remain independent of
-`WriteRows`: its purpose is to expose a stuck data path without relying on data
-that would have to traverse that path.
+uses its own clock to record publication and cursor progress. A report from a
+new boot (a new relay process) retires the previous boot. The hub ignores a
+retired boot while the current boot keeps reporting and accepts it again once
+the current boot has been silent for two intervals, so a second relay of the
+cluster that stops does not hide the relay that keeps reporting.
+`ListRelayStatus` is the monitoring read surface. This heartbeat must remain
+independent of `WriteRows`: its purpose is to expose a stuck data path without
+relying on data that would have to traverse that path.
 
 The SQL editor completes identifiers from `ListNamespaces`, so the vocabulary is
 this store's namespaces and columns rather than a general SQL dictionary.
