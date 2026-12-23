@@ -41,9 +41,11 @@ def shard_names(root: str) -> dict[str, str]:
 
 
 def teacher_of(shard_id: str) -> str:
-    """The teacher a shard id names, or the id itself when it is not a pool shard."""
+    """The teacher and harness a shard id names, as one report key."""
     parts = shard_id.split("__")
-    return parts[1] if len(parts) > 1 else shard_id
+    if len(parts) > 2:
+        return f"{parts[1]}|{parts[2]}"
+    return shard_id
 
 
 def tally(root: str) -> dict:
