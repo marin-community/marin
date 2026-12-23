@@ -94,7 +94,7 @@ RL_TRAINING_BASE = RecipePatch(
             overlong=sections.Overlong(penalty_scale=0.0),
             reasoning_span=sections.ReasoningSpan(penalty=0.1, target="marker"),
         ),
-        engine_init_kwargs={"moe_backend": "triton", "enable_auto_tools": True, "tool_parser": "hermes"},
+        engine_init_kwargs={"moe_backend": "triton", "enable_auto_tools": True, "tool_parser": "hermes_after_thinking"},
     ),
     extra_env={"NCCL_IB_HCA": "ibp", "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"},
 )
