@@ -194,8 +194,9 @@ On CPU, the typed learner reproduced exact native restart state and live
 replay after an interrupted checkpoint write. Two real Torch Gloo receivers
 also received 7,876,160 bytes each per policy version across two versions,
 with zero byte differences from the prior build after a real optimizer
-update. H100 vLLM and NCCL remain accelerator gates. The frozen smoke and
-matched learner runs keep the existing learner pipe.
+update. At that revision, H100 vLLM and NCCL still needed testing.
+The frozen smoke and matched learner runs used the existing learner pipe.
+See [Status](#status) for the later H100 results.
 [Typed learner source and proof receipts][typed-learner-source] ·
 [Frozen learner pipe][worker-pipe] · [Replay encoding][replay]
 
@@ -246,8 +247,8 @@ regional temporary storage and optimizer recovery in the checkpoint store.
 Iris is configured to provision the same locked Levanter environment on
 all five nodes. The native bootstrap checks that SkyRL can import the host
 client and that the isolated JAX interpreter can import the binary endpoint.
-These checks passed on CPU with JAX and JAXLIB 0.11.0. GPU startup remains a
-qualification step.
+These bootstrap checks passed on CPU with JAX and JAXLIB 0.11.0. The
+[40-H100 smoke](#status) subsequently verified GPU startup.
 
 Regional TensorStore is the first deployment transport. At 67.078B
 parameters, including about 17 million FP32 routing values, one write and
@@ -831,8 +832,7 @@ witnesses stamped 26 to the same original GPU child. The step-25 checkpoint
 marker committed, and the final panel scored 0.2700 over the same 100 tasks
 and exact prompt tokens. The successful child consumed 38.12 million loss
 tokens over 3,785 seconds of active training and used 56.26 H100-hours.
-The final checkpoint phase took 505 seconds and the final evaluation took
-94 seconds. The two interrupted children have separate evidence.
+The [matched comparison](#status) summarizes the timing for both arms. The two interrupted children have separate evidence.
 
 The first Levanter child used the same five physical H100 hosts in the same
 Iris task order as the accepted control. Its initial score was 0.2900 across the same 100 exact
@@ -1404,6 +1404,10 @@ requires the pinned 67B weights, production response budget, accelerator
 handoff and FA4 scorer.
 [8K TPU context probe][iris-native-8k-context] ·
 [24K TPU context probe][iris-native-24k-context]
+
+The inventory command below uses the research checkout at `07bddc836e`
+(artifact version `2026.11.21.5`). The probe module lives in that archived
+checkout. See the [qualification report][snowball-status] for context.
 
 On the eight-H100 regional worker, run the probe with the locked `pipeline`
 environment used for the isolated CUDA learner, including JAX and JAXLIB
@@ -2282,7 +2286,8 @@ JAX_PLATFORMS=cuda JAX_DEFAULT_MATMUL_PRECISION=default \
   local elapsed time. The comparison needs neither synchronized host clocks
   nor replay frame changes. A loopback run through the real Ray processes and
   a committed CPU snapshot joined all four choices to one admitted group and
-  traced one queued cancellation. H100 timing still needs a matched run.
+  traced one queued cancellation. See the subsequent [matched backend
+  pilot](#status) for H100 timing.
 
   A two-CPU rehearsal combined the serving changes with the production
   rollout coordinator, task worker, and admission buffer. The reference
