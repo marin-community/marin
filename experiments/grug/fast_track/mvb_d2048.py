@@ -15,6 +15,8 @@ cells without the Harrier phase and with each cell fully permuted (``TrainData.H
     # seed the XLA autotune cache (one GPU), then the run
     uv run python -m experiments.grug.fast_track.mvb_d2048 --run-id <id>-seed --seed-xla-autotune-cache --run
     uv run python -m experiments.grug.fast_track.mvb_d2048 --run-id <id> --run
+    # a smoke of the same program: N steps, no checkpoints, no eval
+    uv run python -m experiments.grug.fast_track.mvb_d2048 --run-id <id>-smoke --smoke 200 --run
 
 Arguments after these are passed to ``experiments.grug.fast_track.launch`` and override it.
 """
@@ -107,7 +109,13 @@ def recipe_args() -> list[str]:
 
 
 def main(argv: list[str]) -> None:
-    args = [*recipe_args(), *argv]
+    args = recipe_args()
+    if "--smoke" in argv:
+        # A short run of the same program: no checkpoints, no eval, stop after N steps of the full schedule.
+        i = argv.index("--smoke")
+        steps, argv = argv[i + 1], argv[:i] + argv[i + 2 :]
+        args = [a for a in args if a != "--save-checkpoints"] + ["--no-eval", "--stop-after-steps", steps]
+    args = [*args, *argv]
     sys.argv = [sys.argv[0], *args]
     launch.main.main(args=args)
 
