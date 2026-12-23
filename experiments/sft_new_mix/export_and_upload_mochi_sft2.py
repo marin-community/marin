@@ -91,7 +91,9 @@ license: openmdw-1.1
 - **Architecture:** 535B-A23B Grug MoE with ShortConv (BF16 split-expert safetensors).
 - **Initialization:** `open-athena/Marin-Mochi-535B-A23B@sft-fullab-v2-step-400407` (`step-400407`).
 - **Training mix (90/10, 4,324 updates at 262k context, batch 32):**
-  - 90% new SFT pool (6.32B unique Mochi tokens, equal-passes proportional): 9-split `ricdomolm/deepseek-synthetic@68135eb2` (decontaminated), audited Goedel-Prover-V3, verified Nemotron Lean proofs, and verified `open-athena/bigmochi-trace-repair@cd45daa1`.
+  - 90% new SFT pool (6.32B unique Mochi tokens, equal-passes proportional): 9-split
+    `ricdomolm/deepseek-synthetic@68135eb2` (decontaminated), audited Goedel-Prover-V3,
+    verified Nemotron Lean proofs, and verified `open-athena/bigmochi-trace-repair@cd45daa1`.
   - 10% Arm A clean-books long-context replay (Common Pile pre-1929 books + Library of Congress).
 - **Native checkpoint:** `{checkpoint}`
 - **Tokenizer:** `{MOCHI_TOKENIZER_URI}@{MOCHI_TOKENIZER_REVISION}`
