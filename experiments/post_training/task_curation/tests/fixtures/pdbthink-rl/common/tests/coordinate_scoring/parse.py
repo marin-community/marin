@@ -5,9 +5,9 @@
 
 Only the ``FINAL`` field is scored. The parser is deliberately forgiving about
 harmless surface variation (whitespace, markdown emphasis, trailing full stops,
-case) and deliberately strict about content: an answer that names extra items,
-uses the wrong separator or omits the field scores zero and is reported as a
-format error.
+case). Missing ``FINAL`` fields and unparseable answers are format errors.
+Set-valued answers can receive partial credit; exact membership is required
+for correctness.
 """
 
 from __future__ import annotations
