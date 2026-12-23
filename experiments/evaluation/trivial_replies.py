@@ -105,7 +105,11 @@ def evaluate_reply(datasets: tuple[str, ...], output: str, config: EvaluationRun
     """
     configure_coreweave_s3()
     config = execution_config(reply_config(config, reply))
-    tokenizer = load_tokenizer(config.model.tokenizer, revision=config.model.tokenizer_revision, trust_remote_code=False)
+    tokenizer = load_tokenizer(
+        config.model.tokenizer,
+        revision=config.model.tokenizer_revision,
+        trust_remote_code=config.model.trust_remote_code,
+    )
     model = partial(reply_turn, reply=reply)
 
     async def evaluate() -> None:

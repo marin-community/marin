@@ -78,6 +78,7 @@ from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, InlineFile, RegistryImage, TaskResource
 from shellbox.machine import (
+    DAYTONA_MAX_SANDBOX_DISK_MB,
     LINUX_PROCESS_CAPABILITIES,
     Command,
     CommandOutputLost,
@@ -2613,6 +2614,15 @@ def test_daytona_rejects_add_inputs_before_building(tmp_path, instruction, image
         asyncio.run(factory.create(spec))
     assert not client.snapshot.snapshots
     assert client.params is None
+
+
+def test_daytona_rejects_a_disk_above_the_provider_cap():
+    factory = DaytonaMachineFactory(lambda: LocalDaytona())
+    spec = MachineSpec(source=RegistryImage("ubuntu:24.04"), storage_mb=DAYTONA_MAX_SANDBOX_DISK_MB + 1)
+
+    assert not factory.matches(spec)
+    with pytest.raises(UnsupportedMachineSpec, match="caps a sandbox disk"):
+        asyncio.run(factory.create(spec))
 
 
 @pytest.mark.parametrize("source_kind", ["registry", "dockerfile"])

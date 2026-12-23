@@ -1,0 +1,273 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Build one serialized TaskSpec grader per pool row of a held agentic source, from its own reference.
+
+The pool's ``GRADER`` column held prose for every source, so a shard could not grade its rows. This job
+reads the pool's rows of a source, reads that source's upstream dataset, joins them (by the pool's task-id
+suffix, which is the upstream id or the upstream row's index), and writes one row per pool task with the
+serialized grader, the task text the row should carry when the pool's text embeds the reference, and the
+reason a task stays ungradeable when the source's own reference cannot check it.
+
+    uv run iris --cluster=marin job run --target-cluster cw-rno2a --no-wait \
+      --cpu 8 --memory 32GB --disk 40GB --secret-ref secret/tasks/users/me/hf --no-wait -- \
+      uv run --no-sync python -m experiments.seed_rollouts.env_blueprints.build_graders
+"""
+
+import argparse
+import collections
+import json
+import logging
+import re
+from datetime import UTC, datetime
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
+
+from experiments.seed_rollouts.env_blueprints.graders.sources import RULES, GradeRule, grader_for, upstream_rows
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger("blueprint-graders")
+
+POOL = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/seed_tasks.filtered.v3.parquet"
+COMBINED = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_blueprints/graders.parquet"
+OUT = COMBINED
+REPORT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/env_blueprints/graders.json"
+COLUMNS = (
+    "POOL_TASK_KEY",
+    "SOURCE",
+    "TASK_ID",
+    "GRADER",
+    "TASK",
+    "UNGRADEABLE_REASON",
+)
+PROBE_CHARS = 24
+
+
+def pool_rows(pool: str, sources: frozenset[str]) -> dict[str, list[dict[str, Any]]]:
+    """The pool's rows of each source, in pool order."""
+    by_source: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    with StoragePath(pool).open("rb") as stream:
+        parquet = pq.ParquetFile(stream)
+        for batch in parquet.iter_batches(batch_size=16384, columns=["POOL_TASK_KEY", "SOURCE", "TASK_ID", "TASK"]):
+            for row in batch.to_pylist():
+                if row["SOURCE"] in sources:
+                    by_source[row["SOURCE"]].append(row)
+    return by_source
+
+
+def identity(rule: GradeRule) -> dict[str, Any]:
+    """The upstream join: rows keyed by their id, by their own scene text, or in the source's order."""
+    keyed: dict[str, dict[str, Any]] = {}
+    scenes: dict[str, dict[str, Any]] = {}
+    ordered: list[dict[str, Any]] = []
+    for row in upstream_rows(rule):
+        ordered.append(row)
+        if rule.shape.endswith("by_id"):
+            key = row.get("id")
+            if key is None:
+                raise ValueError(f"{rule.source} has an upstream row without an id")
+            keyed[str(key)] = row
+        elif rule.shape.endswith("by_scene"):
+            reference = textual_reference(row)
+            if reference is not None:
+                scenes[probe_text(reference)] = row
+    return {"keyed": keyed, "ordered": ordered, "scenes": scenes}
+
+
+def scene_of(task: str) -> str | None:
+    """The scene a geometry task states, which is the source's own description after its marker."""
+    return scene_after_marker(task)
+
+
+def probe_text(task: str) -> str:
+    """A distinctive fragment of a task's own text, for checking that a join points at the right row."""
+    return " ".join(task.split())[:PROBE_CHARS]
+
+
+SCENE_MARKER = "Scene:"
+
+
+def scene_after_marker(text: str) -> str | None:
+    """The scene a geometry task states: its own wording after the marker the renderer introduces it with."""
+    position = text.rfind(SCENE_MARKER)
+    if position < 0:
+        return None
+    return probe_text(text[position + len(SCENE_MARKER) :].lstrip(": \n\t"))
+
+
+def textual_reference(row: dict[str, Any]) -> str | None:
+    """The upstream field that carries the task's own wording, when the source ships one.
+
+    A chat-formatted source keeps the wording in its user turn, introduced by the scene marker; the
+    reference is the scene itself, so the marker is stripped on both sides of the join.
+    """
+    for field in ("prompt", "input", "question", "description", "text"):
+        value = row.get(field)
+        if isinstance(value, str) and len(value.strip()) > PROBE_CHARS:
+            return value
+    messages = row.get("messages")
+    if isinstance(messages, list):
+        for message in reversed(messages):
+            if isinstance(message, dict) and message.get("role") == "user":
+                content = str(message.get("content") or "")
+                text = scene_after_marker(content) or content
+                if len(text.strip()) > PROBE_CHARS:
+                    return text
+    return None
+
+
+def stated_composition(task: str) -> str | None:
+    """The heavy-atom composition a composition task asks for, as the pool's own text states it."""
+    found = re.search(r"composition:\s*(\S+)", task)
+    return found.group(1) if found else None
+
+
+def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, Any]) -> tuple[list[dict[str, Any]], dict]:
+    """One grader row per pool task of ``rule``'s source, with what the join and the reference imply."""
+    out = []
+    agree = 0
+    stated = 0
+    for pool_row in rows:
+        suffix = pool_row["TASK_ID"].split(":", 1)[1]
+        if rule.shape.endswith("by_index"):
+            index = int(suffix)
+            upstream = table["ordered"][index] if 0 <= index < len(table["ordered"]) else None
+        elif rule.shape.endswith("by_scene"):
+            scene = scene_of(pool_row["TASK"])
+            upstream = table["scenes"].get(scene) if scene is not None else None
+        else:
+            upstream = table["keyed"].get(suffix)
+        if upstream is None:
+            out.append(
+                {
+                    "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
+                    "SOURCE": rule.source,
+                    "TASK_ID": pool_row["TASK_ID"],
+                    "GRADER": None,
+                    "TASK": None,
+                    "UNGRADEABLE_REASON": f"no upstream row for {suffix!r}",
+                }
+            )
+            continue
+        reference = textual_reference(upstream)
+        if reference is not None and probe_text(reference) not in " ".join(pool_row["TASK"].split()):
+            raise ValueError(
+                f"{pool_row['TASK_ID']} does not carry its upstream row's text; the join is misaligned\n"
+                f"pool: {' '.join(pool_row['TASK'].split())[-400:]}\n"
+                f"upstream: {' '.join(reference.split())[:400]}"
+            )
+        built = grader_for(rule, upstream)
+        if built is None:
+            out.append(
+                {
+                    "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
+                    "SOURCE": rule.source,
+                    "TASK_ID": pool_row["TASK_ID"],
+                    "GRADER": None,
+                    "TASK": None,
+                    "UNGRADEABLE_REASON": f"the source's own reference cannot check this {rule.build} task",
+                }
+            )
+            continue
+        grader, repaired = built
+        if rule.build == "smiles":
+            formula = str(grader["parameters"]["heavy_atom_formula"])
+            asked = stated_composition(pool_row["TASK"])
+            if asked is not None:
+                stated += 1
+                agree += int(asked == formula)
+                # The pool computed this composition from the row's own reference SMILES at build time, and
+                # it is the composition the task text asks for. Grading holds the answer to that same value,
+                # so a task and its grader cannot disagree; the agreement count reports how far the pool's
+                # derivation sits from RDKit's reading of the same reference.
+                grader["parameters"]["heavy_atom_formula"] = asked
+            repaired = None
+        out.append(
+            {
+                "POOL_TASK_KEY": pool_row["POOL_TASK_KEY"],
+                "SOURCE": rule.source,
+                "TASK_ID": pool_row["TASK_ID"],
+                "GRADER": json.dumps(grader, sort_keys=True),
+                "TASK": repaired,
+                "UNGRADEABLE_REASON": None,
+            }
+        )
+    return out, {"stated_compositions": stated, "agreeing_compositions": agree}
+
+
+def per_source(out: str, source: str) -> str:
+    """The grader file of one source, beside the combined file the pilot reads."""
+    slug = source.lower().replace("/", "_").replace(":", "_").replace(" ", "_")
+    return str(StoragePath(out).parent / "graders" / f"{slug}.parquet")
+
+
+def merge(path: str, rows: list[dict[str, Any]]) -> None:
+    """Write one source's grader rows, and rebuild the combined file from every source's own file."""
+    schema = pa.schema([(name, pa.string()) for name in COLUMNS])
+    destination = StoragePath(path)
+    destination.parent.mkdirs()
+    with destination.open("wb") as stream:
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), stream)
+    combined = destination.parent.parent / StoragePath(COMBINED).name
+    everything: list[dict[str, Any]] = []
+    for part in sorted(destination.parent.ls(), key=str)[:100]:
+        with StoragePath(part).open("rb") as stream:
+            everything.extend(pq.read_table(stream).to_pylist())
+    with combined.open("wb") as stream:
+        pq.write_table(pa.Table.from_pylist(everything, schema=schema), stream)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pool", default=POOL)
+    parser.add_argument("--out", default=OUT)
+    parser.add_argument("--report", default=REPORT)
+    parser.add_argument("--source", action="append", help="Only these sources; default every rule.")
+    arguments = parser.parse_args()
+    configure_coreweave_s3()
+    rules = [rule for rule in RULES if arguments.source is None or rule.source in arguments.source]
+    wanted = frozenset(rule.source for rule in rules)
+    pool = pool_rows(arguments.pool, wanted)
+    missing = wanted - set(pool)
+    if missing:
+        raise ValueError(f"the pool has no rows of {sorted(missing)}")
+    report: dict[str, Any] = {}
+    for rule in rules:
+        logger.info("%s: reading its upstream dataset", rule.source)
+        try:
+            table = identity(rule)
+            built, stats = graded_rows(rule, pool[rule.source], table)
+        except ValueError as error:
+            # A join this lane cannot verify contributes no graders: a wrong reference would grade the
+            # right answer wrong, which is worse than holding the source.
+            logger.error("%s: %s", rule.source, error)
+            report[rule.source] = {"join_failed": str(error)[:1200]}
+            continue
+        merge(per_source(arguments.out, rule.source), built)
+        graded = sum(1 for row in built if row["GRADER"] is not None)
+        report[rule.source] = {
+            "pool_rows": len(pool[rule.source]),
+            "upstream_rows": len(table["ordered"]),
+            "graded": graded,
+            "repaired_task_text": sum(1 for row in built if row["TASK"] is not None),
+            "ungradeable": len(built) - graded,
+            "build": rule.build,
+            **stats,
+        }
+        logger.info("%s: %d graded, %d ungradeable", rule.source, graded, len(built) - graded)
+    StoragePath(arguments.report).write_text(
+        json.dumps(
+            {"pool": arguments.pool, "read_at": datetime.now(UTC).isoformat(), "sources": report},
+            indent=1,
+            sort_keys=True,
+        )
+    )
+    print(json.dumps(report, indent=1, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

@@ -44,9 +44,9 @@ from taskcompendium.models import (
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
 from rolloutengine.agents.pi import agent as pi_agent
+from rolloutengine.agents.pi import install as pi_install
 from rolloutengine.agents.pi.agent import (
     CONNECTION_FAILURE_MARKER,
-    MCP_INTERFACE,
     AgentKilledBySignalError,
     ContextLengthExceededError,
     ModelAuthenticationError,
@@ -55,10 +55,12 @@ from rolloutengine.agents.pi.agent import (
     PiOptions,
     PiThinking,
     PiThinkingFormat,
-    mcp_servers,
     pi_harness,
+    pi_mcp_servers,
 )
+from rolloutengine.agents.pi.install import PiInstall
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
+from rolloutengine.agents.taskcontext import MCP_INTERFACE
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
@@ -159,6 +161,72 @@ cat pi-events.jsonl
     return MachineEnvironment(LocalPi(), "fixture")
 
 
+PI_INSTALL = PiInstall(
+    node_url="https://example.invalid/node.tar.xz",
+    node_sha256="a" * 64,
+    package="@mariozechner/pi-coding-agent@9.9.9",
+    version=INSTALLED_PI_VERSION,
+)
+
+
+def test_pi_install_rejects_a_bundle_without_a_pin_or_a_version():
+    with pytest.raises(ValueError, match="pinned sha256"):
+        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="abc", package="pi@1", version="1")
+    with pytest.raises(ValueError, match="the version it provides"):
+        PiInstall(node_url="https://example.invalid/n.tar.xz", node_sha256="a" * 64, package="pi@1", version="")
+
+
+def test_pi_options_must_agree_with_the_installs_version():
+    with pytest.raises(ValueError, match="pinned install provides"):
+        PiOptions(
+            model=MODEL,
+            thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+            max_input_tokens=32768,
+            max_output_tokens=4096,
+            version="another-version",
+            install=PI_INSTALL,
+        )
+
+
+async def test_pi_installs_its_bundle_before_checking_the_version(tmp_path, monkeypatch):
+    commands = []
+    uploads = []
+
+    class FakeEnvironment:
+        async def exec(self, command, **kwargs):
+            commands.append((command, kwargs.get("user"), kwargs.get("env")))
+            if command.endswith("--version"):
+                return pi_agent.ExecResult(stdout=f"{INSTALLED_PI_VERSION}\n", stderr="", return_code=0)
+            return pi_agent.ExecResult(stdout="", stderr="", return_code=0)
+
+        async def upload_file(self, source_path, target_path):
+            uploads.append((str(source_path), target_path))
+
+    tarball = tmp_path / "pi-bundle.tar.gz"
+    tarball.write_bytes(b"fixture")
+    monkeypatch.setattr(pi_install, "bundle_tarball", lambda install: tarball)
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        install=PI_INSTALL,
+    )
+    agent = PiAgent(options, FakeEnvironment(), {})
+
+    await agent.setup()
+
+    assert uploads == [(str(tarball), "/tmp/pi-bundle.tar.gz")]
+    assert commands[-1] == ("set -o pipefail; pi --version", None, commands[-1][2])
+    installed = [
+        index for index, (command, _, _) in enumerate(commands) if command.startswith("mkdir -p /opt/harbor-pi")
+    ]
+    version = [index for index, (command, _, _) in enumerate(commands) if command.endswith("--version")]
+    assert installed and installed[0] < version[0]
+    assert commands[-1][2]["PATH"].startswith("/opt/harbor-pi/bin:")
+    assert agent.version == INSTALLED_PI_VERSION
+
+
 @pytest.mark.skipif(
     shutil.which("node") is None or shutil.which("stdbuf") is None, reason="Pi's launch command needs Node and coreutils"
 )
@@ -175,7 +243,7 @@ async def test_pi_launch_and_error_classification(local_pi_environment, tmp_path
     mcp_extension.touch()
     monkeypatch.setattr(pi_agent, "MCP_EXTENSION_PATH", str(mcp_extension))
     server_url = "http://127.0.0.1:8000/sse"
-    servers = mcp_servers({"search": mcp_provider("sse", server_url)})
+    servers = pi_mcp_servers({"search": mcp_provider("sse", server_url)})
     settings_path = tmp_path / ".pi" / "agent" / "settings.json"
     settings_path.parent.mkdir(parents=True)
     settings_path.write_text(
@@ -962,3 +1030,33 @@ async def test_pi_relay_extends_request_timeout_beyond_default_for_slow_model_tu
     assert rollout.stop_reason == "stop"
     assert extended_machine.answers[1].status_code == 200
     assert "Done." in extended_machine.answers[1].text
+
+
+def test_pi_sends_the_thinking_level_in_the_field_the_teachers_tokenizer_reads():
+    chat_template = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        thinking=PiThinking.MAX,
+    )
+    reasoning_effort = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.REASONING_EFFORT,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        thinking=PiThinking.MAX,
+    )
+
+    chat_compat = chat_template.provider_document()["providers"]["hosted_vllm"]["compat"]
+    effort_compat = reasoning_effort.provider_document()["providers"]["hosted_vllm"]["compat"]
+
+    assert chat_compat["chatTemplateKwargs"] == {"enable_thinking": {"$var": "thinking.enabled"}}
+    assert chat_compat["thinkingFormat"] == "chat-template"
+    assert "chatTemplateKwargs" not in effort_compat
+    assert effort_compat["supportsReasoningEffort"] is True
+    assert effort_compat["thinkingFormat"] == "openai"
+    assert effort_compat["requiresReasoningContentOnAssistantMessages"] is False
+    assert "thinkingLevelMap" not in json.dumps(chat_template.provider_document())
+    model = reasoning_effort.provider_document()["providers"]["hosted_vllm"]["models"][0]
+    assert model["thinkingLevelMap"] == {"xhigh": "max", "max": "max"}
