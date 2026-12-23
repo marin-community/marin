@@ -117,8 +117,8 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     ScriptGrader,
     TaskSpec,
-    VerifyitGrader,
     grader_environment,
+    grades_with_host_judge,
     grades_with_judge,
     judge_spec,
 )
@@ -1020,11 +1020,7 @@ async def _score_rollout(
         )
     engine = RolloutEngine(machines, {harness: runner}, host_environment=task_secrets)
     # A host judge grades without a machine; an agent-machine grader uses the task machine and its network.
-    grader_build = (
-        None
-        if isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
-        else grader_environment(task.grader)
-    )
+    grader_build = None if grades_with_host_judge(task.grader) else grader_environment(task.grader)
     verifier = None if grader_build is None else grader_runtime(config.verifier_machine, grader_build, task_machine)
     spec = TaskRolloutSpec(
         task=task,

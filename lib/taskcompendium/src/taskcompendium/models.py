@@ -645,6 +645,11 @@ def grades_with_judge(grader: Grader) -> bool:
     return judge_spec(grader) is not None
 
 
+def grades_with_host_judge(grader: Grader) -> bool:
+    """Whether the host calls the judge itself, so no grading machine is used. A script judge runs in a machine."""
+    return isinstance(grader, VerifyitGrader) and grades_with_judge(grader)
+
+
 def judge_spec(grader: Grader) -> JudgeSpec | None:
     """The declared judge service contract, independent of the grader's execution location."""
     if isinstance(grader, ScriptGrader):
