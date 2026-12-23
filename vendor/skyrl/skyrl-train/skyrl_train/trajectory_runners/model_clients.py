@@ -22,7 +22,7 @@ from verifyit.reasoning_markup import (
     reasoning_span_violation,
     reasoning_closer_from_prompt,
 )
-from verifyit.tool_call_markup import has_tool_call_after_reasoning
+from verifyit.tool_call_markup import has_unparsed_tool_call
 from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation, compile_structure, localize_sampled_tokens
 from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 
@@ -587,7 +587,7 @@ class DirectModelClient:
                 reasoning_violation,
                 reasoning_violation_token,
                 closure_violations,
-                unparsed_tool_call=not message.get("tool_calls") and has_tool_call_after_reasoning(decoded),
+                unparsed_tool_call=has_unparsed_tool_call(decoded, message),
             )
 
         results = await asyncio.gather(

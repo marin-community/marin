@@ -9,7 +9,7 @@ from typing import Any
 
 import openai
 from openai.types.chat import ChatCompletion
-from verifyit.tool_call_markup import has_tool_call_after_reasoning
+from verifyit.tool_call_markup import has_unparsed_tool_call
 
 from rolloutengine.models import ContextRejected, ModelRequest, ModelResponseError, ModelTurn, TokenUsage
 
@@ -117,5 +117,5 @@ class ChatModel:
             text=message["content"],
             metadata=metadata,
             usage=TokenUsage(usage.prompt_tokens, usage.completion_tokens),
-            unparsed_tool_call=not message.get("tool_calls") and has_tool_call_after_reasoning(message["content"]),
+            unparsed_tool_call=has_unparsed_tool_call(message["content"], message),
         )

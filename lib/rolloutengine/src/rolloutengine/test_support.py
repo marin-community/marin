@@ -27,7 +27,6 @@ from taskcompendium.models import (
     TextMessage,
 )
 from verifyit.spec import NumericSpec
-from verifyit.tool_call_markup import has_tool_call_after_reasoning
 
 from rolloutengine.chat import ChatModel
 from rolloutengine.engine import RolloutEngine
@@ -56,14 +55,21 @@ SENT_FIELDS = ("command", "user", "cwd", "env", "timeout", "upload", "content")
 class ReplayModel:
     messages: list[dict]
     requests: list[ModelRequest] = field(default_factory=list)
+    unparsed_replies: int = 0
+    """How many replies, from the first, hold a tool call that the server could not parse."""
 
     async def complete(self, request: ModelRequest) -> ModelTurn:
         self.requests.append(request)
         index = len(self.requests) - 1
         prompt = (*request.continuation.served_token_ids, 90, 91) if request.continuation is not None else (10, 11)
-        message = self.messages[index]
-        unparsed = not message.get("tool_calls") and has_tool_call_after_reasoning(message.get("content") or "")
-        return ModelTurn(message, prompt, (20 + index,), (-0.5,), "stop", unparsed_tool_call=unparsed)
+        return ModelTurn(
+            self.messages[index],
+            prompt,
+            (20 + index,),
+            (-0.5,),
+            "stop",
+            unparsed_tool_call=index < self.unparsed_replies,
+        )
 
 
 def arithmetic_task(**update) -> TaskSpec:

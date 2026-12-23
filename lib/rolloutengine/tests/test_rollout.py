@@ -449,7 +449,8 @@ async def test_unreadable_tool_calls_get_an_error_until_the_retries_run_out(retr
             *[unreadable] * invalid_replies,
             shell_call("echo 12 > /workspace/answer"),
             {"role": "assistant", "content": "Done"},
-        ]
+        ],
+        unparsed_replies=invalid_replies,
     )
     record = await engine(
         model, {"local": RecordingShellSimFactory()}, harnesses=shell_harnesses(invalid_tool_call_retries=retries)
@@ -461,19 +462,6 @@ async def test_unreadable_tool_calls_get_an_error_until_the_retries_run_out(retr
     assert len(errors) == min(retries, invalid_replies)
     invalid_steps = [step for step in conversation.steps if step.transition.metrics.get("invalid_tool_call")]
     assert len(invalid_steps) == min(retries + 1, invalid_replies)
-
-
-@pytest.mark.parametrize("retries", [0, 1])
-async def test_a_call_drafted_in_the_reasoning_is_not_retried(retries):
-    reply = {"role": "assistant", "content": "<think>draft <tool_call>oops</think>Done."}
-    record = await engine(
-        ReplayModel([reply]),
-        {"local": RecordingShellSimFactory()},
-        harnesses=shell_harnesses(invalid_tool_call_retries=retries),
-    ).run_task(rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime()))
-
-    (step,) = record.rollout.conversations[-1].steps
-    assert "invalid_tool_call" not in step.transition.metrics
 
 
 async def test_shell_harness_cuts_each_command_output_at_its_limit():

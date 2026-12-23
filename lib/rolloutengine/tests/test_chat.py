@@ -375,3 +375,31 @@ async def test_a_stated_format_task_sends_only_the_source_turn():
     ]
     assert result.grade.status is Outcome.GRADED
     assert result.grade.reward == 1
+
+
+@pytest.mark.parametrize(
+    ("content", "requests", "invalid"),
+    [
+        ("<think>draft <tool_call>oops</think>Done.", 1, 0),
+        ("<think>Plan.</think><tool_call>oops", 2, 1),
+        ("<think>Never closed. <tool_call>oops", 2, 1),
+    ],
+)
+async def test_only_a_broken_call_after_the_reasoning_is_retried(content, requests, invalid):
+    server = ChatServer([completion({"content": content}), completion({"content": "Done."})])
+    harness = ShellHarness(
+        command_timeout=None, tools={LOOKUP_INTERFACE: Lookup({"a": "12"})}, invalid_tool_call_retries=1
+    )
+    task = arithmetic_task(
+        environment_requirements=EnvironmentRequirements(
+            tool_providers={"values": ProviderRequirement(action_interface=LOOKUP_INTERFACE, initial_state=None)}
+        )
+    )
+
+    result = await RolloutEngine(ShellboxContext(), {"agent": harness}).run_task(
+        rollout_spec(task, harness="agent", trace=TraceMode.MESSAGES), server.model()
+    )
+
+    assert len(server.requests) == requests
+    steps = result.rollout.conversations[-1].steps
+    assert sum("invalid_tool_call" in step.transition.metrics for step in steps) == invalid
