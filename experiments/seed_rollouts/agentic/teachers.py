@@ -28,6 +28,7 @@ class Teacher:
     license: str
     context_window: int
     thinking_format: str
+    thinking: str | None
     interleaved_thinking: bool
     chat_template_kwargs: MappingProxyType
     thinking_off_template_kwargs: MappingProxyType
@@ -57,6 +58,7 @@ def teachers() -> dict[str, Teacher]:
             license=document["license"],
             context_window=document["context_window"],
             thinking_format=document["thinking_format"],
+            thinking=document.get("thinking"),
             interleaved_thinking=bool(document["interleaved_thinking"]),
             chat_template_kwargs=MappingProxyType(dict(document["chat_template_kwargs"])),
             thinking_off_template_kwargs=MappingProxyType(dict(document["thinking_off_template_kwargs"])),
