@@ -60,8 +60,9 @@ def pool_rows(pool: str, sources: frozenset[str]) -> dict[str, list[dict[str, An
 
 
 def identity(rule: GradeRule) -> dict[str, Any]:
-    """The upstream join: rows keyed by their id, or in the source's own order for an index join."""
+    """The upstream join: rows keyed by their id, by their own scene text, or in the source's order."""
     keyed: dict[str, dict[str, Any]] = {}
+    scenes: dict[str, dict[str, Any]] = {}
     ordered: list[dict[str, Any]] = []
     for row in upstream_rows(rule):
         ordered.append(row)
@@ -70,7 +71,18 @@ def identity(rule: GradeRule) -> dict[str, Any]:
             if key is None:
                 raise ValueError(f"{rule.source} has an upstream row without an id")
             keyed[str(key)] = row
-    return {"keyed": keyed, "ordered": ordered}
+        elif rule.shape.endswith("by_scene"):
+            reference = textual_reference(row)
+            if reference is not None:
+                scenes[probe_text(reference)] = row
+    return {"keyed": keyed, "ordered": ordered, "scenes": scenes}
+
+
+def scene_of(task: str) -> str | None:
+    """The scene a geometry task states, which is the source's own description after its marker."""
+    marker = "Scene: "
+    position = task.rfind(marker)
+    return probe_text(task[position + len(marker) :]) if position >= 0 else None
 
 
 def probe_text(task: str) -> str:
@@ -103,6 +115,9 @@ def graded_rows(rule: GradeRule, rows: list[dict[str, Any]], table: dict[str, An
         if rule.shape.endswith("by_index"):
             index = int(suffix)
             upstream = table["ordered"][index] if 0 <= index < len(table["ordered"]) else None
+        elif rule.shape.endswith("by_scene"):
+            scene = scene_of(pool_row["TASK"])
+            upstream = table["scenes"].get(scene) if scene is not None else None
         else:
             upstream = table["keyed"].get(suffix)
         if upstream is None:

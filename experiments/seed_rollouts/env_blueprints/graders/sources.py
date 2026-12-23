@@ -89,7 +89,7 @@ RULES: tuple[GradeRule, ...] = (
         source="kyhe/spec-first-geometry-tikz",
         repo="kyhe/spec-first-geometry-tikz",
         revision="7656a85f9dedd2338c310cf5c85f37064757f8bb",
-        shape="jsonl_by_index",
+        shape="jsonl_by_scene",
         build="tikz_figure",
         reference_fields=("tikz", "description"),
     ),
