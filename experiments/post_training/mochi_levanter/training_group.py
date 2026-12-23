@@ -109,7 +109,7 @@ class LevanterPolicyGroup:
             self.kill_actors()
             raise
 
-    def initialize(self) -> int:
+    def initialize(self) -> None:
         """Start all native ranks from the SFT export before the trainer checks for a checkpoint."""
         if self.hosts:
             raise RuntimeError("Native policy group already started")
@@ -132,7 +132,6 @@ class LevanterPolicyGroup:
             if len({row["device"] for row in reports}) != self.world_size:
                 raise RuntimeError("Native ranks must use distinct GPUs")
             self.step = int(reports[0]["step"])
-            return self.step
 
     def _reports(self, refs: list, *, expected_step: int | None) -> list[dict]:
         """Require a complete, ordered set of acknowledgements before exposing a new version."""

@@ -68,6 +68,8 @@ def validate_learner(cfg: DictConfig) -> None:
     else:
         _validate_layout(cfg, policy_hosts=small_hosts, engines=1)
     algorithm = trainer.algorithm
+    if algorithm.use_entropy_loss:
+        raise ValueError("Mochi reports policy entropy but does not optimize an entropy penalty")
     policy = trainer.policy
     generation = cfg.generator
     if (

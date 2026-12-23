@@ -295,8 +295,6 @@ class MochiExperiment(BasePPOExp):
 @ray.remote(num_cpus=1, max_retries=0, max_calls=1)
 def train(cfg: DictConfig, *, ray_teardown_owner: RayTeardownOwner):
     validate_learner(cfg)
-    if cfg.trainer.algorithm.use_entropy_loss:
-        raise ValueError("Mochi reports policy entropy but does not optimize an entropy penalty")
     experiment = MochiExperiment(
         cfg, ray_teardown_owner=ray_teardown_owner, shutdown_watchdog_timeout=TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT
     )

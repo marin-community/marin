@@ -90,8 +90,8 @@ def test_native_optimizer_preserves_nondefault_recipe_and_rejects_schedule_drift
 
 
 def test_learner_scores_follow_admission_order_across_expert_and_context_shards():
-    # Two short documents fit together, two more packs cross CP boundaries,
-    # and the final EP rank is idle. The middle action is a tool observation.
+    # Two short documents fit together and two more packs cross CP boundaries.
+    # The middle action is a tool observation.
     rows = tuple(
         ReplayRow(np.arange(length), np.array([1, 0, 1]), rollout_logprobs=np.arange(3 * index, 3 * index + 3))
         for index, length in enumerate((4, 4, 6, 8))
@@ -252,6 +252,10 @@ def test_mochi_preflight_requires_a_dedicated_group_before_inference(driver, opt
     placement.policy_strict_spread_pg = False
     cfg.runtime.placement.policy = {"pool": "training"}
     validate_learner(cfg)
+    cfg.trainer.algorithm.use_entropy_loss = True
+    with pytest.raises(ValueError, match="entropy penalty"):
+        validate_learner(cfg)
+    cfg.trainer.algorithm.use_entropy_loss = False
     placement.policy_per_gpu_bundles = True
     with pytest.raises(ValueError, match="whole-host policy bundles"):
         validate_learner(cfg)
@@ -268,7 +272,7 @@ def test_native_policy_uses_resolved_training_schedule(driver, optimizer_config,
         cfg.generator.engine_init_kwargs.max_model_len = 262144
     driver._configure_training_schedule()
     experiment = SimpleNamespace(cfg=cfg, policy_pg=SimpleNamespace(bundle_specs=[{"GPU": 4, "CPU": 4}]))
-    monkeypatch.setattr(LevanterPolicyGroup, "initialize", lambda self: 0)
+    monkeypatch.setattr(LevanterPolicyGroup, "initialize", lambda self: None)
     MochiExperiment.start_policy(experiment, driver)
     assert driver.policy_model.options.total_steps == expected
 
