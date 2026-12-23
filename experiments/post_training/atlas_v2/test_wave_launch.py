@@ -118,29 +118,26 @@ class _FakeEndpoint:
         return False
 
 
-class _FakeClient:
+def test_submit_wave_launch_maps_spec_onto_iris_client(monkeypatch, tmp_path) -> None:
     submitted: dict[str, object] = {}
 
-    def __enter__(self):
-        return self
+    class FakeClient:
+        def __enter__(self):
+            return self
 
-    def __exit__(self, *args):
-        return False
+        def __exit__(self, *args):
+            return False
 
-    def submit(self, **kwargs):
-        self.submitted.update(kwargs)
-        return SimpleNamespace(job_id=JobName.from_string("/benfeuer/atlas-wave"))
+        def submit(self, **kwargs):
+            submitted.update(kwargs)
+            return SimpleNamespace(job_id=JobName.from_string("/benfeuer/atlas-wave"))
 
-
-def test_submit_wave_launch_maps_spec_onto_iris_client(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(wave_launch, "connect_controller", lambda *, cluster_name: _FakeEndpoint())
-    monkeypatch.setattr(wave_launch.IrisClient, "remote", classmethod(lambda cls, *args, **kwargs: _FakeClient()))
+    monkeypatch.setattr(wave_launch.IrisClient, "remote", classmethod(lambda cls, *args, **kwargs: FakeClient()))
     spec = build_wave_launch_spec(job_name="atlas-wave", command=("python", "_run_m3_batch.py"))
-    _FakeClient.submitted = {}
 
     submission = submit_wave_launch(spec, iris_cluster="marin", workspace=tmp_path)
 
-    submitted = _FakeClient.submitted
     assert submitted["container_profile"] == job_pb2.CONTAINER_PROFILE_USERNS
     assert submitted["egress_policy"] == job_pb2.EGRESS_POLICY_ALLOWLIST
     assert submitted["egress_allow"] == spec.egress_allow
