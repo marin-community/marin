@@ -559,16 +559,13 @@ def test_explicit_resume_can_expand_dispatch_or_age_with_writer_provenance(tmp_p
     current.max_staleness_steps = age
     current.object_store_root = "s3://bucket/second"
     implicit = checkpoint_driver()
+    implicit.cfg.data.train_data = reader.cfg.data.train_data
     implicit.cfg.trainer.rollout_buffer = current
     with pytest.raises(ValueError, match="provenance"):
         implicit.load_checkpoints()
 
     reader.cfg.trainer.ckpt_path = str(tmp_path / "new")
     reader.cfg.trainer.resume_path = str(tmp_path / "global_step_200")
-    assert reader.load_checkpoints()[0] == 200
-    assert reader._restored_rollout_state == rollout
-    assert (current.max_in_flight, current.dispatch_batches, current.max_staleness_steps) == (6, dispatch, age)
-    assert current.object_store_root == "s3://bucket/second"
     current.max_staleness_steps = 7
     with pytest.raises(ValueError, match="max_staleness_steps"):
         reader.load_checkpoints()
@@ -580,6 +577,18 @@ def test_explicit_resume_can_expand_dispatch_or_age_with_writer_provenance(tmp_p
     current.dispatch_batches = 2
     with pytest.raises(ValueError, match="dispatch_batches"):
         reader.load_checkpoints()
+
+    current.dispatch_batches = dispatch
+    step, _ = reader.load_checkpoints()
+    assert step == 200
+    assert reader._restored_rollout_state == rollout
+
+    # A later restart must use the expanded buffer without importing the original run again.
+    reader.global_step = step + 1
+    reader._finish_checkpoint_upload_blocking(reader._snapshot_checkpoint(reader._restored_rollout_state))
+    implicit.cfg.trainer.ckpt_path = reader.cfg.trainer.ckpt_path
+    assert implicit.load_checkpoints()[0] == 201
+    assert implicit._restored_rollout_state == rollout
 
 
 def test_mix_transition_checks_artifacts_quotas_and_committed_ledger(tmp_path, checkpoint_driver):
