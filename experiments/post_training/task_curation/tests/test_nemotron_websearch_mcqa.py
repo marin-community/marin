@@ -176,8 +176,8 @@ def test_phrase_support_counts_only_a_pair_the_evidence_states_together() -> Non
     """A collection can carry an option's words without ever stating the option."""
     phrases = corpus.distinctive_phrases("transient transaminase elevation confirms hepatotoxicity")
     assert phrases == {"transient transaminase", "transaminase elevation", "elevation confirms", "confirms hepatotoxicity"}
-    assert corpus.phrase_support("transient transaminase elevation confirms hepatotoxicity", phrases) == 1.0
-    assert corpus.phrase_support("transient findings unrelated to the transaminase pathway", phrases) == 0.0
+    assert corpus.support("transient transaminase elevation confirms hepatotoxicity", phrases) == 1.0
+    assert corpus.support("transient findings unrelated to the transaminase pathway", phrases) == 0.0
 
 
 def test_a_question_whose_evidence_names_every_option_is_not_distinctive() -> None:

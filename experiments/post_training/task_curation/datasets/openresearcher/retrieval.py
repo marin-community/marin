@@ -100,7 +100,8 @@ def best_passage(text: str, tokenizer: Tokenizer, max_tokens: int, query: str) -
 
 
 def snippet(text: str, tokenizer: Tokenizer, max_tokens: int, query: str | None = None) -> str:
-    """The document body truncated to the state's snippet budget, and unchanged when it fits."""
+    """What one search hit shows: the body unchanged when it fits the budget, otherwise the passage
+    that names the most query words, and the head when no query names one."""
     tokens = tokenizer.encode(text, add_special_tokens=False)
     if len(tokens) <= max_tokens:
         return text

@@ -111,13 +111,23 @@ class RetrievalRecord:
 
 
 @dataclass(frozen=True)
+class DocumentCheck:
+    """One complete document, read the way ``get_document`` serves it."""
+
+    docid: str
+    found: bool
+    bytes: int
+    sha256: str
+
+
+@dataclass(frozen=True)
 class Measurement:
     """What one coverage run measured over the pinned population."""
 
     source: bytes
     records: list[RetrievalRecord]
     rejected: Counter
-    document_check: dict[str, Any] | None
+    document_check: DocumentCheck | None
 
 
 def bytes_sha256(data: bytes) -> str:
@@ -141,24 +151,16 @@ def distinctive_phrases(option: str) -> frozenset[str]:
     return frozenset(f"{first} {second}" for first, second in zip(words, words[1:], strict=False))
 
 
-def support(evidence: str, terms: frozenset[str]) -> float:
-    """The share of ``terms`` present in ``evidence``."""
-    if not terms:
-        return 0.0
-    haystack = normalize(evidence)
-    return round(sum(term in haystack for term in terms) / len(terms), 6)
+def support(evidence: str, pieces: frozenset[str]) -> float:
+    """The share of ``pieces`` present in ``evidence``, for single terms and adjacent pairs alike.
 
-
-def phrase_support(evidence: str, phrases: frozenset[str]) -> float:
-    """The share of ``phrases`` present verbatim in ``evidence``.
-
-    A document collection can carry an option's words without ever stating the option; adjacent
-    content-word pairs are the cheapest test of whether it states it.
+    A collection can carry an option's words without ever stating the option, so the same share is
+    taken over its adjacent content-word pairs.
     """
-    if not phrases:
+    if not pieces:
         return 0.0
     haystack = normalize(evidence)
-    return round(sum(phrase in haystack for phrase in phrases) / len(phrases), 6)
+    return round(sum(piece in haystack for piece in pieces) / len(pieces), 6)
 
 
 def evidence_text(hits: Sequence[dict[str, Any]]) -> str:
@@ -173,7 +175,7 @@ def retrieval_record(
     evidence = evidence_text(hits)
     terms_by_letter = {label: distinctive_terms(text) for label, text in contract.options}
     support_by_letter = {label: support(evidence, terms) for label, terms in terms_by_letter.items()}
-    phrase_by_letter = {label: phrase_support(evidence, distinctive_phrases(text)) for label, text in contract.options}
+    phrase_by_letter = {label: support(evidence, distinctive_phrases(text)) for label, text in contract.options}
     keyed = support_by_letter[contract.expected]
     best_option, best_support = max(
         ((label, value) for label, value in support_by_letter.items() if label != contract.expected),
@@ -376,13 +378,13 @@ def probe_batches(
         yield ask(server, {"queries": probes[start : start + QUERY_BATCH]}, state)["results"]
 
 
-def read_document(server: subprocess.Popen[str], docid: str, state: dict[str, Any]) -> dict[str, Any]:
+def read_document(server: subprocess.Popen[str], docid: str, state: dict[str, Any]) -> DocumentCheck:
     """Read one complete document the way ``get_document`` does, which the snippets never exercise."""
     found = ask(server, {"docid": docid}, state)["document"]
     if found is None:
-        return {"docid": docid, "found": False}
+        return DocumentCheck(docid=docid, found=False, bytes=0, sha256="")
     text = found["text"].encode()
-    return {"docid": docid, "found": True, "bytes": len(text), "sha256": bytes_sha256(text)}
+    return DocumentCheck(docid=docid, found=True, bytes=len(text), sha256=bytes_sha256(text))
 
 
 def start_server(runtime: Path, root: Path) -> subprocess.Popen[str]:
@@ -457,7 +459,7 @@ def snapshot_files(
     version: str,
     state: dict[str, Any],
     index_documents: int,
-    document_check: dict[str, Any] | None = None,
+    document_check: DocumentCheck | None = None,
 ) -> tuple[dict[str, bytes], dict[str, Any]]:
     """The pinned rows, their retrieval records and the manifest, sealed over what is written."""
     measured = coverage(records)
@@ -505,7 +507,7 @@ def snapshot_files(
             "snippet_max_tokens": state["snippet_max_tokens"],
             "probe": "the question before its first option line, with no option text",
             "distinctive_term_length": DISTINCTIVE_TERM_LENGTH,
-            "document_check": document_check,
+            "document_check": asdict(document_check) if document_check is not None else None,
             **measured,
         },
     }

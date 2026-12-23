@@ -28,8 +28,9 @@ module inside the actor machine lives in
 
 The index build recorded `documents=14878084`, `content_mismatches=0` over the whole corpus, and its
 file manifest is `index-manifest.json` beside the `bm25/` directory. The image was built from
-repository commit `036cceab…`, which this directory's runtime reproduces; the image digest, not the
-commit, is what a task pins, so the pinned corpus stays byte-identical while this code is maintained.
+repository commit `036cceab…`; the image digest, not the commit, is what a task pins, so the pinned
+corpus stays byte-identical while this code is maintained, and the runtime here has since changed how
+a snippet is chosen (see [Rebuilding](#rebuilding)).
 The image's state file repeats the pin every task declares:
 
 ```json
@@ -48,9 +49,10 @@ The image's state file repeats the pin every task declares:
 {"name": "search", "arguments": {"query": "intimal hyperplasia"}, "state": {…}}
 ```
 
-`search` answers with five hits of `{"docid", "score", "snippet"}`, where a snippet is the document
-body truncated to 512 tokens; `get_document` answers with `{"docid", "text"}` or `null`. A request
-whose state differs from the image's `state.json` fails instead of reading the wrong index.
+`search` answers with five hits of `{"docid", "score", "snippet"}`, where a snippet is the passage of
+the document that names the most query words within the state's 512-token budget, or the whole body
+when it fits; `get_document` answers with `{"docid", "text"}` or `null`. A request whose state differs
+from the image's `state.json` fails instead of reading the wrong index.
 
 ## Corpus
 

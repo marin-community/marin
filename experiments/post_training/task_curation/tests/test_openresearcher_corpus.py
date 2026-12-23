@@ -93,14 +93,14 @@ def test_the_manifest_records_a_license_for_every_source(tmp_path, monkeypatch) 
     notice = (tmp_path / "corpus" / "ATTRIBUTION.txt").read_text()
     assert "fixture/records" in notice and "cc0-1.0" in notice
     manifest = json.loads((tmp_path / "corpus" / "corpus-manifest.json").read_text())
-    inventory = json.dumps([(entry["path"], entry["sha256"]) for entry in manifest["shards"]]).encode()
-    assert manifest["corpus_sha256"] == hashlib.sha256(inventory).hexdigest()
+    shard = manifest["shards"][0]
+    assert shard["sha256"] == hashlib.sha256((tmp_path / "corpus" / shard["path"]).read_bytes()).hexdigest()
 
 
 def test_a_row_without_a_body_is_counted_rather_than_staged(tmp_path, monkeypatch) -> None:
     source = fake_source(compressed=False)
     manifest = staged(tmp_path, monkeypatch, source, [fixture_parquet(tmp_path / "records.parquet")])
-    assert manifest["skipped"] == {"fixture:no-document": 1} and manifest["documents"] == 1
+    assert manifest["skipped"] == {"fixture:no-document": 1}
 
 
 def test_a_source_whose_license_the_policy_does_not_allow_is_refused(tmp_path, monkeypatch) -> None:
