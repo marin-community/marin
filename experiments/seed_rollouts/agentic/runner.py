@@ -36,6 +36,7 @@ from marin.rollouts.evaluation import (
     EpisodeBudget,
     EvaluationInfrastructureError,
     EvaluationRunConfig,
+    JudgeIdentity,
     ModelIdentity,
 )
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -47,10 +48,12 @@ from rolloutengine.agents.pi.install import PiInstall
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import Harness
+from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import RolloutLimits
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
+from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
 
@@ -119,6 +122,11 @@ def run_config(teacher: Teacher, *, org: str, concurrency: int) -> EvaluationRun
         chat_template_kwargs=dict(teacher.chat_template_kwargs),
         thinking_off_template_kwargs=dict(teacher.thinking_off_template_kwargs),
         agent_extra_body=dict(teacher.agent_extra_body),
+        judge=JudgeIdentity(
+            deployment="in-cluster-vllm",
+            default_model=teacher.served_model,
+            models={teacher.served_model: teacher.revision},
+        ),
         pi_thinking_format=PiThinkingFormat(teacher.thinking_format),
         terminus_interleaved_thinking=teacher.interleaved_thinking,
         concurrency=concurrency,
@@ -171,7 +179,11 @@ def harnesses(config: EvaluationRunConfig, client, thinking: str | None) -> dict
             )
         )
 
-    return {"pi": lambda _agent, _budget: pi_harness(options, tokenizer), OPENCODE_HARNESS: opencode}
+    return {
+        "pi": lambda _agent, _budget: pi_harness(options, tokenizer),
+        OPENCODE_HARNESS: opencode,
+        "shell": lambda _agent, _budget: ShellHarness(command_timeout=None),
+    }
 
 
 def resolve_endpoint(name: str, wait: float) -> str:
@@ -244,6 +256,11 @@ def run_one(
                 harnesses=harnesses(config, client, teacher.thinking),
                 completion_model=CompletionModel(client, config.model.name),
                 tokenizer=tokenizer,
+                judge_connection=JudgeConnection(
+                    base_url=endpoint,
+                    api_key="unused",
+                    default_model=config.model.name,
+                ),
             )
 
     try:

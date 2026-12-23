@@ -15,7 +15,9 @@ import asyncio
 import json
 import logging
 import shlex
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from shellbox import http_service
@@ -412,6 +414,16 @@ class OpencodeAgent:
             f"{shlex.quote(serialized)} {shlex.quote(CONFIG_RELATIVE_PATH)}"
         )
 
+    async def _stage_instruction(self, instruction: str) -> str:
+        """Upload the raw UTF-8 instruction to a temp file so OpenCode reads it via stdin without CLI quoting."""
+        result = await self.exec_as_agent(command="mktemp /tmp/harbor-opencode-prompt.XXXXXXXX")
+        target = result.stdout.strip().splitlines()[-1].strip()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            local_path = Path(temp_dir) / "instruction.txt"
+            local_path.write_text(instruction, encoding="utf-8")
+            await self.environment.upload_file(local_path, target)
+        return target
+
     async def run(self, instruction: str) -> None:
         """Run OpenCode on ``instruction`` until it exits.
 
@@ -421,16 +433,19 @@ class OpencodeAgent:
             AgentKilledBySignalError: A signal ended a command.
             NonZeroAgentExitCodeError: A command, or OpenCode, failed otherwise.
         """
-        escaped_instruction = shlex.quote(instruction)
+        prompt_path = await self._stage_instruction(instruction)
+        quoted_prompt = shlex.quote(prompt_path)
         config_path = f'"$HOME/{CONFIG_RELATIVE_PATH}"'
-        runtime_prelude = "set -e; " f"trap 'rm -f {config_path}' EXIT; " f"{self.register_config_command()}; "
+        runtime_prelude = (
+            "set -e; " f"trap 'rm -f {config_path} {quoted_prompt}' EXIT; " f"{self.register_config_command()}; "
+        )
         try:
             await self.exec_as_agent(
                 command=(
                     f"{runtime_prelude}"
                     f"opencode --model={PROVIDER}/{self.options.model} "
-                    f"run --format=json --thinking --auto -- {escaped_instruction} "
-                    "2>&1 </dev/null | "
+                    f"run --format=json --thinking --auto < {quoted_prompt} "
+                    "2>&1 | "
                     f"node -e {shlex.quote(VALIDATE_OUTPUT_SCRIPT)} | "
                     f"stdbuf -oL tee {AGENT_LOGS_DIR}/{OUTPUT_FILENAME}"
                 ),

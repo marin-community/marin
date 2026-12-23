@@ -146,12 +146,11 @@ fi
 while (( $# )); do
   case "$1" in
     --model=*|run|--format=json|--thinking|--auto) shift ;;
-    --) shift; break ;;
     *) exit 2 ;;
   esac
 done
-[[ $# == 1 ]] || exit 2
-printf '%s' "$1" > instruction.txt
+[[ $# == 0 ]] || exit 2
+cat > instruction.txt
 cp opencode.json opencode-config.json
 cat opencode-events.jsonl
 {body}
