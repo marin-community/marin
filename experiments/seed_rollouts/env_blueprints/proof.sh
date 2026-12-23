@@ -18,7 +18,7 @@ uv run --no-sync iris --cluster=marin job run \
   --extra daytona --priority interactive \
   --description "Prove the ${KEY} blueprint on a small ${SOURCE} shard through the standard runner" \
   --no-wait -- \
-  uv run --no-sync python experiments/seed_rollouts/agentic/runner.py \
+  uv run --no-sync --with rdkit python experiments/seed_rollouts/agentic/runner.py \
     --manifest "${ROOT}/pilots/${KEY}/manifest.parquet" \
     --teacher deepseek-v4.1-flash-1214 \
     --region cw-rno2a \
